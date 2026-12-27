@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -12,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -136,6 +138,18 @@ private class ModelOptions(val state: HostUiState, val routine: Routine) {
 }
 
 @Composable
+internal fun RoutineDetailSwitch(label: String, checked: Boolean, enabled: Boolean, toggle: (Boolean) -> Unit) {
+    Box(
+        Modifier.size(48.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = toggle)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        YuyuSwitch(checked, toggle, modifier = Modifier.clearAndSetSemantics {}, enabled = enabled)
+    }
+}
+
+@Composable
 internal fun RoutineCardSettings(
     page: RoutinePageState, state: HostUiState, routine: Routine, clock: RoutineClock,
     editable: Boolean, navigate: (AppRoute) -> Unit,
@@ -179,9 +193,9 @@ internal fun RoutineCardSettings(
                 if (inherited) openBot else ({ page.edit(Editor.LEVEL) }))
             val webLabel = t("Use the web")
             Setting(webLabel, "", YuyuIcon.Globe, editable, null, trailing = {
-                YuyuSwitch(routine.scope.web, {
+                RoutineDetailSwitch(webLabel, routine.scope.web, editable) {
                     page.save(routine, RoutineChange.Scope(routine.scope.copy(web = it)))
-                }, modifier = Modifier.semantics { contentDescription = webLabel }, enabled = editable)
+                }
             })
             Box {
                 Setting(t("Time limit"), limitLabel(routine.timeLimitMinutes), YuyuIcon.Timer, editable, { limits = true })

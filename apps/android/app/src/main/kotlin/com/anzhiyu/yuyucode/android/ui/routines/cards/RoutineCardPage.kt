@@ -19,7 +19,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -44,7 +43,6 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.PullToRefresh
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
-import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.routines.cards.*
@@ -560,8 +558,7 @@ private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enable
                 color = if (paused) colors.att else colors.ink)
             Text(note, style = YuyuType.facts.copy(fontSize = 14.5.sp), color = colors.ink2)
         }
-        if (!done) YuyuSwitch(routine.enabled, toggle, enabled = enabled,
-            modifier = Modifier.semantics { contentDescription = t("Enabled") })
+        if (!done) RoutineDetailSwitch(t("Enabled"), routine.enabled, enabled, toggle)
     }
 }
 
