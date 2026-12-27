@@ -1638,8 +1638,8 @@ struct ArtifactViewer: View {
 
   static func symbol(_ access: ShareAccess) -> ImageResource {
     switch access {
-    case .private: .user
-    case .code: .lock
+    case .private: .lock
+    case .code: .key
     case .public: .globe
     }
   }
