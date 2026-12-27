@@ -2,6 +2,7 @@
 // still runs. Asked for before a server or a team goes, and with it all that the app knows of them.
 
 import type { MembershipScope, TeamTaskRun } from '@shared/teams'
+import { TEAM_TASKS } from '@shared/yuyu/features'
 import { platform } from '@renderer/lib/platform'
 import { ask, taskClient } from './client'
 import { holdsWork, lookInto, type Look } from './look'
@@ -18,7 +19,7 @@ export async function findLeft(
   teamIds: readonly string[],
   scope?: MembershipScope,
 ): Promise<Left[] | null> {
-  if (scope && !taskClient()) return []
+  if (scope && !taskClient() && !TEAM_TASKS) return []
   const runs = await ask((client) => (scope ? client.runsForLeave(scope) : client.runs()))
   if (!runs.ok) return null
   const left = runs.data.map(async (run): Promise<Left[]> => {
@@ -56,47 +57,79 @@ export async function clearLeft(
   if (!deletes) return null
   // One that was still starting may have its copy by now.
   const now = await findLeft(teamIds)
-  return now ? deleteCopies(now) : 'notDeleted'
-}
-
-async function deleteCopies(
-  copies: readonly Left[],
-  checkAgain = false,
-): Promise<LeftFailure | null> {
-  for (const { run } of copies) {
+  if (!now) return 'notDeleted'
+  for (const { run } of now) {
     const { runId } = run
     if (!runId) continue
-    if (checkAgain && holdsWork((await lookInto(runId)).found)) return 'notDeleted'
     const deleted = await ask((client) => client.removeWorktree({ runId }))
     if (!deleted.ok && deleted.code !== 'not_found') return 'notDeleted'
   }
   return null
 }
 
-/** A server may refuse the departure even after the preview. Stop first, but delete only
- * after an acknowledgement, and only the attempts in the question the user answered. */
+interface DeletionReport {
+  deleted: number
+  kept: number
+  unknown: number
+  records: number
+}
+
+// An acknowledgement applies only to the files and commits in that particular preview.
+function matchesCopy(before: Left, after: Left, acceptsLoss: boolean): boolean {
+  const seen = before.look?.found
+  const current = after.look?.found
+  if (!seen?.exists || !current?.exists) return false
+  return (
+    seen.runId === before.run.runId &&
+    current.runId === after.run.runId &&
+    current.runId === seen.runId &&
+    current.branch === seen.branch &&
+    current.baseCommit === seen.baseCommit &&
+    current.headCommit === seen.headCommit &&
+    current.aheadCommits === seen.aheadCommits &&
+    current.dirtyFiles.length === seen.dirtyFiles.length &&
+    current.dirtyFiles.every((path, index) => path === seen.dirtyFiles[index]) &&
+    (acceptsLoss || !holdsWork(current))
+  )
+}
+
+/** Stop before asking to leave. Only an acknowledged departure can authorize deletion. */
 export async function leaveWithCopies(
   scope: MembershipScope,
   shown: readonly Left[] | null,
   deletes: boolean,
   acceptsLoss: boolean,
   leave: () => Promise<boolean>,
-): Promise<LeftFailure | 'changed' | null> {
+): Promise<LeftFailure | 'changed' | DeletionReport | null> {
+  if (!shown) return 'changed'
   const teams = [scope.teamId]
-  const stopped = await clearLeft(shown ?? [], teams, false)
+  const stopped = await clearLeft(shown, teams, false)
   if (stopped) return stopped
   const now = await findLeft(teams, scope)
-  if (!now) {
-    if (shown || deletes) return 'changed'
-  } else {
-    for (const { run, look } of now) {
-      if (run.endedAt === null || !shown?.some((one) => one.run.attemptId === run.attemptId)) {
-        return 'changed'
-      }
-      if (mayGoOn(run)) return 'notStopped'
-      if (deletes && !acceptsLoss && (!look || holdsWork(look.found))) return 'changed'
+  if (!now) return 'changed'
+  const previews = new Map(shown.map((one) => [one.run.attemptId, one]))
+  for (const copy of now) {
+    const { run } = copy
+    const before = previews.get(run.attemptId)
+    if (run.endedAt === null || !before) return 'changed'
+    if (mayGoOn(run)) return 'notStopped'
+    if (deletes && !matchesCopy(before, copy, acceptsLoss)) return 'changed'
+  }
+  if (!(await leave()) || !deletes) return null
+
+  const report: DeletionReport = { deleted: 0, kept: 0, unknown: 0, records: 0 }
+  for (const copy of now) {
+    const { runId } = copy.run
+    if (!runId || !matchesCopy(copy, { run: copy.run, look: await lookInto(runId) }, acceptsLoss)) {
+      report.kept++
+      continue
+    }
+    const result = await ask((client) => client.removeWorktree({ runId }))
+    if (!result.ok) report.unknown++
+    else {
+      report.deleted++
+      if (result.data?.recordPending) report.records++
     }
   }
-  if (!(await leave()) || !deletes || !now) return null
-  return deleteCopies(now, !acceptsLoss)
+  return report.kept || report.unknown || report.records ? report : null
 }

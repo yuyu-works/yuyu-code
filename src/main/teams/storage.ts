@@ -193,6 +193,10 @@ export interface StoredTeamState {
   method4Confirmation: Method4PreviewConfirmation | null
   deviceResetNotices: TeamDeviceResetNotice[]
   removedInfo: { byName: string | null; at: number | null; keysCleared: boolean } | null
+  /** A voluntary departure keeps the task run directory but has no removal notice. */
+  leftVoluntarily?: true
+  /** The server confirmed this departure before the local keys could be rewritten. */
+  clearingProject?: string
   postRemovalChecklists: TeamPostRemovalChecklist[]
   companyRecoveryNotice: NonNullable<TeamDetailSnapshot['companyRecoveryNotice']> | null
   /** This computer dropped its keys here, so the server may not let it in again on its word. */

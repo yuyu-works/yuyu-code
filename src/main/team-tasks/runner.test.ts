@@ -837,6 +837,36 @@ describe('something that was withdrawn', () => {
 })
 
 describe('after a run', () => {
+  it('does not recreate the run record if locking finishes after deletion', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const lock = Promise.withResolvers<void>()
+    ann.host.before = async (method) => {
+      if (method === 'teamIsolation.lockWorktree') await lock.promise
+    }
+    const leaving = ann.runner.left(ann.dir)
+    await world.clock.until(() => ann.host.did('lockWorktree').length === 1)
+    done(await ann.runner.removeWorktree({ runId: attemptId }))
+    lock.resolve()
+    await world.clock.during(leaving)
+    expect(journal(ann)).toEqual([])
+  })
+
+  it('distinguishes a removed worktree from its remaining run record', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const record = join(ann.dir, 'task-runs', attemptId + '.json')
+    rmSync(record)
+    mkdirSync(record)
+    const result = await ann.runner.removeWorktree({ runId: attemptId })
+    expect(ann.host.did('cleanupWorktree')).toHaveLength(1)
+    expect(result).toEqual({ ok: true, data: { recordPending: true } })
+  })
+
   it('has its result sent by the member, and its worktree removed', async () => {
     const task = await given()
     const ann = desk()

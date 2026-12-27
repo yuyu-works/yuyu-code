@@ -559,6 +559,9 @@ export interface LeaveMembershipInput extends MembershipScope {
 
 export type EmptyProjects = Array<{ id: string; code: string }>
 
+/** Only a confirmed departure can have local cleanup outstanding. */
+export type LeaveMembershipResult = TeamActionResult<EmptyProjects> & { cleanupPending?: true }
+
 /** Preload & web API for team workspaces, device enrollment, keys, recovery, binding, and resources. */
 export interface TeamsApi {
   snapshot(): Promise<TeamsSnapshot>
@@ -665,7 +668,7 @@ export interface TeamsApi {
   /** Compares the team's record and those of its projects, and gives back what the server lost. */
   replayRestoreHistory(teamId: string): Promise<TeamActionResult<TeamRestoreReport>>
   /** Available in the desktop app only. */
-  leave?(input: LeaveMembershipInput): Promise<TeamActionResult<EmptyProjects>>
+  leave?(input: LeaveMembershipInput): Promise<LeaveMembershipResult>
   createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>>
   setProjectMemberRole(params: {
     teamId: string

@@ -60,6 +60,8 @@ interface Known {
   live: TaskRun | null
   /** The member was taken out, so it never begins if it has not yet. */
   left?: boolean
+  /** A lock or a stop receipt can be saved while the member deletes this copy. */
+  saving?: Promise<void>
 }
 
 /** What was shown, by the ID that starts it. */
@@ -189,14 +191,28 @@ export class TeamTaskRunner {
     })
   }
 
-  removeWorktree({ runId }: { runId: string }): Promise<TeamTaskResult> {
-    return this.guarded(async () => {
+  removeWorktree({
+    runId,
+  }: {
+    runId: string
+  }): Promise<TeamTaskResult<void | { recordPending: true }>> {
+    return this.guarded<void | { recordPending: true }>(async () => {
       const run = await this.find(runId)
       if (!run) return fail('not_found')
       if (run.live && !run.live.over) return fail('not_allowed', 'The run goes on')
-      await this.host.request('teamIsolation.cleanupWorktree', { runId, confirmed: true })
+      const result = await this.host.request('teamIsolation.cleanupWorktree', {
+        runId,
+        confirmed: true,
+      })
+      if (!result.removed) return fail('service')
       this.known.delete(runId)
-      await run.store.removeRun(runId)
+      await run.saving?.catch(() => {})
+      try {
+        await run.store.removeRun(runId)
+      } catch (error) {
+        this.options.log.warn('The worktree was removed but its run record remains', error)
+        return ok({ recordPending: true })
+      }
       return ok(undefined)
     })
   }
@@ -258,11 +274,20 @@ export class TeamTaskRunner {
       }
     }
   }
-  private async lock({ stored, store, live }: Known): Promise<void> {
+  private async lock(run: Known): Promise<void> {
+    const { stored, live } = run
     await live?.stop('member_revoked')
     await this.host.request('teamIsolation.lockWorktree', { runId: stored.attemptId })
     stored.locked = true
-    await store.writeRun(stored)
+    await this.saveRun(run, stored)
+  }
+
+  /** Drain writes already started before removing a record. Never recreate it afterwards. */
+  private saveRun(run: Known, stored: StoredRun): Promise<void> {
+    if (this.known.get(stored.attemptId) !== run) return Promise.resolve()
+    const previous = run.saving ?? Promise.resolve()
+    run.saving = previous.catch(() => {}).then(() => run.store.writeRun(stored))
+    return run.saving
   }
 
   /** Ends all runs before the app goes, and waits a moment for the server to hear of it. */
@@ -383,7 +408,8 @@ export class TeamTaskRunner {
       const { teamId, projectId } = ref
       const { resources, latest } = loads
       const run = new TaskRun({
-        ...{ stored, store, client, clock, host: this.host, leaseGen: answer.data.leaseGen },
+        ...{ stored, client, clock, host: this.host, leaseGen: answer.data.leaseGen },
+        store: { writeRun: (state) => this.saveRun(known, state) },
         loads: { resources: resources.map(({ entry }) => entry), latest },
         readContent: () => this.options.teams.runContent(teamId, projectId),
         ...{ changed: this.options.changed, gone: release },

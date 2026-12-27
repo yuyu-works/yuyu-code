@@ -195,6 +195,8 @@ function DeleteCopyDialog({
       onAct={async () => {
         const result = await send('delete', () => ask((client) => client.removeWorktree({ runId })))
         if (!result.ok) return
+        if (result.data?.recordPending)
+          toast(t('copies.recordPending'), undefined, { tone: 'warning' })
         onDeleted(runId)
         onClose()
         void readRuns()

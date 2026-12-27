@@ -607,7 +607,10 @@ describe('permission to delete worktrees on leaving', () => {
       expect(input).toEqual(scope)
       return { ok: true, data: runs }
     }
-    tasks.api.inspectWorktree = async () => ({ ok: true, data: { ...found } })
+    tasks.api.inspectWorktree = async ({ runId }) => ({
+      ok: true,
+      data: { ...found, runId, dirtyFiles: [...found.dirtyFiles] },
+    })
     tasks.api.removeWorktree = async ({ runId }) => {
       calls.push('delete ' + runId)
       return { ok: true, data: undefined }
@@ -636,6 +639,71 @@ describe('permission to delete worktrees on leaving', () => {
     expect(calls).toEqual(['stop', 'leave', 'leave', 'delete a'])
   })
 
+  it.each(['before', 'during', 'unreadable'] as const)(
+    'limits an acknowledgement when a second copy changes %s departure',
+    async (when) => {
+      const { run, runs, calls, found, leave } = setup()
+      runs.push({ ...run, attemptId: 'b', runId: 'b' })
+      let changed = false
+      tasks.api.inspectWorktree = async ({ runId }) => {
+        if (runId === 'b' && changed && when === 'unreadable') return { ok: false, code: 'service' }
+        const dirtyFiles = runId === 'a' ? ['old.txt'] : changed ? ['draft.txt'] : []
+        return { ok: true, data: { ...found, runId, dirtyFiles } }
+      }
+      const shown = await findLeft([ids.teamId], scope)
+      changed = when === 'before'
+      const result = await leaveWithCopies(scope, shown, true, true, async () => {
+        changed = true
+        return leave()
+      })
+      expect(calls).toEqual(when === 'before' ? [] : ['leave', 'delete a'])
+      if (when === 'before') expect(result).toBe('changed')
+      else expect(result).toMatchObject({ deleted: 1, kept: 1 })
+    },
+  )
+
+  it('does not leave when the runs could not be read', async () => {
+    const { calls, leave } = setup()
+    tasks.api.runsForLeave = async () => ({ ok: false, code: 'service' })
+    const shown = await findLeft([ids.teamId], scope)
+    expect(shown).toBeNull()
+    expect(await leaveWithCopies(scope, shown, false, false, leave)).toBe('changed')
+    expect(calls).toEqual([])
+  })
+
+  it('keeps even an acknowledged copy if the changed files or commit are different', async () => {
+    const { calls, found, leave } = setup()
+    found.dirtyFiles = ['before']
+    const shown = await findLeft([ids.teamId], scope)
+    found.dirtyFiles = ['after']
+    expect(await leaveWithCopies(scope, shown, true, true, leave)).toBe('changed')
+    found.dirtyFiles = ['before']
+    const changeCommit = async () => {
+      found.headCommit = 'replacement'
+      return leave()
+    }
+    expect(await leaveWithCopies(scope, shown, true, true, changeCommit)).toMatchObject({ kept: 1 })
+    expect(calls).toEqual(['leave'])
+  })
+
+  it('counts confirmed deletions separately from unknown results and stale records', async () => {
+    const { run, runs, calls, leave } = setup()
+    for (const id of ['b', 'c']) runs.push({ ...run, runId: id, attemptId: id })
+    const shown = await findLeft([ids.teamId], scope)
+    tasks.api.removeWorktree = async ({ runId }) => {
+      calls.push('delete ' + runId)
+      if (runId === 'b') return { ok: false, code: 'not_found' }
+      return { ok: true, data: runId === 'c' ? { recordPending: true } : undefined }
+    }
+    expect(await leaveWithCopies(scope, shown, true, false, leave)).toEqual({
+      deleted: 2,
+      kept: 0,
+      unknown: 1,
+      records: 1,
+    })
+    expect(calls).toEqual(['leave', 'delete a', 'delete b', 'delete c'])
+  })
+
   it('asks again about new attempts or changes, even if deletion was selected', async () => {
     const { run, runs, calls, found, leave } = setup()
     const shown = await findLeft([ids.teamId], scope)
@@ -650,7 +718,9 @@ describe('permission to delete worktrees on leaving', () => {
       found.dirtyFiles.push('work')
       return leave()
     }
-    expect(await leaveWithCopies(scope, shown, true, false, editMeanwhile)).toBe('notDeleted')
+    expect(await leaveWithCopies(scope, shown, true, false, editMeanwhile)).toMatchObject({
+      kept: 1,
+    })
     expect(calls).toEqual(['leave'])
   })
 })

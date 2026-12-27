@@ -123,8 +123,8 @@ import {
   type CreateProjectInput,
   type CreateTeamInput,
   type DecryptedResourceVersion,
-  type EmptyProjects,
   type LeaveMembershipInput,
+  type LeaveMembershipResult,
   type LocalRepoBindingRecord,
   type MembershipScope,
   type MyPendingEnrollmentView,
@@ -191,7 +191,7 @@ import {
   whyLeft,
   type TeamFailure,
 } from './failures'
-import { dropProjectAccess, matchesMembership, requestLeave, withoutProject } from './leave'
+import { DepartureCleanup, matchesMembership, requestLeave, withoutProject } from './leave'
 import { inspectLocalFolderForRepo } from './repo-binding'
 import {
   deleteTeamLocalDirectory,
@@ -1165,6 +1165,7 @@ function unreadProject(teamId: string, projectId: string): TeamProjectSummary {
 }
 
 export class TeamManager {
+  private readonly departures: DepartureCleanup
   private activeTeamId: string | null = null
   private keyringAvailable = true
   /** Why the alarms that stand were raised, by team and project. */
@@ -1186,6 +1187,7 @@ export class TeamManager {
   private readonly rekeyJitterMs: number
 
   constructor(private readonly options: TeamManagerOptions) {
+    this.departures = new DepartureCleanup(options)
     this.now = options.now ?? Date.now
     this.rekeyJitterMs = options.rekeyJitterMs ?? 3_000
   }
@@ -2021,6 +2023,11 @@ export class TeamManager {
         if (needsRetry(summary)) waiting.add(summary.instanceId)
       }
       for (const account of this.options.listAccounts()) {
+        for (const id of this.departures.pendingFor(account)) {
+          void this.exclusive(id, () => this.departures.readState(account, id)).catch(() =>
+            this.retryLater(),
+          )
+        }
         if (waiting.has(account.instanceId)) void this.syncAccount(account, true)
       }
     }, RETRY_MS)
@@ -2050,13 +2057,15 @@ export class TeamManager {
       try {
         await this.exclusive(teamId, run)
       } catch (err) {
+        if (this.departures.pendingFor(account).length) this.retryLater()
         this.options.log.warn('Team sync failed', { teamId, error: String(err) })
       }
     }
     const showSaved = (teamId: string, connection: TeamConnection) =>
       each(teamId, async () => {
-        this.teamInstances.set(teamId, instanceId)
         const local = await this.readLocal(account, teamId)
+        if (local.localState.leftVoluntarily) return this.forgetTeam(teamId)
+        this.teamInstances.set(teamId, instanceId)
         this.show(this.savedDetail(account, teamId, local, connection))
       })
 
@@ -2112,7 +2121,8 @@ export class TeamManager {
     } catch (err) {
       if (err instanceof ReceiptKeysUnreadError) {
         const local = await this.readLocal(account, teamId)
-        this.show(this.savedDetail(account, teamId, local, 'offline'))
+        if (!local.localState.leftVoluntarily)
+          this.show(this.savedDetail(account, teamId, local, 'offline'))
       }
       this.options.log.warn('Team sync failed', { teamId, error: String(err) })
       return mapProtocolError(err)
@@ -2128,7 +2138,9 @@ export class TeamManager {
     const local = await this.readLocal(account, teamId)
     const { localState } = local
     const asSaved = (connection: TeamConnection, failure?: TeamFailure): SyncOutcome => ({
-      detail: this.savedDetail(account, teamId, local, connection),
+      detail: localState.leftVoluntarily
+        ? undefined
+        : this.savedDetail(account, teamId, local, connection),
       failure,
     })
 
@@ -2151,6 +2163,7 @@ export class TeamManager {
       this.pullChain(localState.teamChain, (seq) => http.getTeamChain(teamId, seq)),
     ])
     const meta = teams?.find((t) => t.id === teamId)
+    if (localState.leftVoluntarily && !pulled.ok) return {}
     if (!pulled.ok) {
       // A refusal alone says nothing about a removal: the account's own list has to agree.
       const out = isServerRefusal(pulled) && teams !== null && !meta
@@ -2212,6 +2225,7 @@ export class TeamManager {
     const replay = await this.acceptTeamChain(ctx, teamId, localState, chain)
     if (!replay) return asSaved('online')
     localState.removedInfo = null
+    delete localState.leftVoluntarily
     delete localState.missingInRestoreAt
     const checking = new Set(
       recheck
@@ -2289,7 +2303,7 @@ export class TeamManager {
     return place !== undefined && place.members.get(me)!.role !== 1
   }
 
-  async leave(input: LeaveMembershipInput): Promise<TeamActionResult<EmptyProjects>> {
+  async leave(input: LeaveMembershipInput): Promise<LeaveMembershipResult> {
     const { teamId, projectId, instanceId, myAccountId } = input
     const detail = this.details.get(teamId)
     const resolved = await this.resolveTeamContext(teamId)
@@ -2313,23 +2327,15 @@ export class TeamManager {
       return left
     }
     if (input.confirmedEmptyProjects === null) return left
+    const cleaned = await this.departures.confirmed(ctx, teamId, projectId)
+    if (!cleaned) this.retryLater()
     if (projectId === null) {
-      await this.wipe(ctx, teamId, false)
       this.forgetTeam(teamId)
       this.emit()
     } else {
-      // A positive reply ends the grant even for a former lead. Keep the signed history intact.
-      const secrets = local?.secrets
-      if (secrets) {
-        dropProjectAccess(secrets, projectId)
-        await this.saveSecrets(ctx, teamId, secrets)
-      }
-      const { userDataPath, leftProject } = this.options
-      const dir = teamDirPath(userDataPath, ctx.storageKey, myAccountId, teamId)
-      leftProject?.(teamId, projectId, dir)
       this.show(withoutProject(detail, projectId))
     }
-    return left
+    return cleaned ? left : { ...left, cleanupPending: true }
   }
 
   /** Forgets a team this account or computer is no longer in, except for the notice of it. */
@@ -2780,7 +2786,7 @@ export class TeamManager {
   private async readLocal(account: TeamAccountContext, teamId: string): Promise<LocalTeam> {
     const { userDataPath, cipher } = this.options
     const { storageKey, accountId } = account
-    const localState = await readTeamState(userDataPath, storageKey, accountId, teamId)
+    const localState = await this.departures.readState(account, teamId)
     try {
       const secrets = await readTeamSecrets(userDataPath, storageKey, accountId, teamId, cipher)
       return { secrets, keysUnread: false, localState }

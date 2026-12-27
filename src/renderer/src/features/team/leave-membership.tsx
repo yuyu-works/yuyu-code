@@ -1,8 +1,7 @@
 import { useState } from 'react'
 import type {
-  EmptyProjects,
+  LeaveMembershipResult,
   MembershipScope,
-  TeamActionResult,
   TeamDetailSnapshot,
   TeamProjectSummary,
 } from '@shared/teams'
@@ -13,12 +12,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { toast } from '@renderer/components/ui/toast'
 import { openNewSession, openTeamMembers } from '@renderer/stores/view'
 import { RemoveQuestion } from './tasks/remove-question'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { Button } from './team-parts'
 
-type Answer = TeamActionResult<EmptyProjects>
+type Answer = LeaveMembershipResult
 
 async function askToLeave(
   scope: MembershipScope,
@@ -73,6 +73,9 @@ export function LeaveMembership({
       return false
     }
     close()
+    if (answer.cleanupPending) {
+      toast(t('teamWorkspace.leave.cleanupPending'), undefined, { tone: 'warning' })
+    }
     if (project) openTeamMembers(teamId)
     else openNewSession(null, null)
     return true
