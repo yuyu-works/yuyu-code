@@ -58,6 +58,7 @@ import {
   buildView,
   collapsedViewChanged,
   diffView,
+  matchesPendingRequest,
   mayStillAnswer,
   nextCollapsedStuckSyncAt,
   type BuiltView,
@@ -919,7 +920,7 @@ export class IslandBridge {
         this.placed.collapsed()
         return
       case 'answer':
-        void this.answer(message.id, message.request, message.option, message.seen)
+        void this.answer(message)
     }
   }
 
@@ -995,12 +996,8 @@ export class IslandBridge {
    * Answers a request the helper was sent and that still waits, with one of the options it was
    * sent; anything else is refused without reaching a host.
    */
-  private async answer(
-    id: string,
-    requestKey: string,
-    optionId: string,
-    seen: string | undefined,
-  ): Promise<void> {
+  private async answer(message: Extract<IslandToMain, { type: 'answer' }>): Promise<void> {
+    const { id, request: requestKey, option: optionId, seen } = message
     const reply = (result: AnswerResult) => this.send({ type: 'answered', id, ...result })
     const sent = this.sent.requests.get(requestKey)
     const call = sent?.answers.get(optionId)
@@ -1023,6 +1020,13 @@ export class IslandBridge {
     }
     // The helper reuses the entry key when a tool asks for another permission.
     const requestId = call.method === 'permissions.respond' ? call.params.requestId : null
+    if (
+      (message.requestId !== undefined && message.requestId !== requestId) ||
+      !matchesPendingRequest(call, cached)
+    ) {
+      reply({ result: 'failed', message: t('island.notWaiting') })
+      return
+    }
     const answerKey = JSON.stringify([requestKey, requestId])
     const active = this.answering.get(answerKey)
     const granting = sent.granting.has(optionId)

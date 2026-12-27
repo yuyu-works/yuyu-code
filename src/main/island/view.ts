@@ -528,6 +528,16 @@ function answerAllowsRequest(answer: HostAnswer, pending: PendingRequest): boole
   return false
 }
 
+/** The entry key alone does not identify which permission a button answers. */
+export function matchesPendingRequest(answer: HostAnswer, pending: PendingRequest): boolean {
+  if (answer.method === 'permissions.respond') {
+    return pending.kind === 'tool' && pending.permission.requestId === answer.params.requestId
+  }
+  return answer.method === 'browser.answerOrigin'
+    ? pending.kind === 'origin'
+    : pending.kind === 'app'
+}
+
 export function mayStillAnswer(
   sent: SentRequest,
   optionId: string,
@@ -535,7 +545,9 @@ export function mayStillAnswer(
   seen?: string,
 ): boolean {
   const answer = sent.answers.get(optionId)
-  if (!answer || pending.entryId !== sent.entryId) return false
+  if (!answer || pending.entryId !== sent.entryId || !matchesPendingRequest(answer, pending)) {
+    return false
+  }
   // Only the card that was sent can say which button granted access.
   if (!sent.granting.has(optionId)) return !answerAllowsRequest(answer, pending)
   if (!answerAllowsRequest(answer, pending)) return false
@@ -585,7 +597,13 @@ function buildRequest(
 ): BuiltRequest {
   const key = `${rowKey}#${pending.entryId}`
   const answers = new Map<string, HostAnswer>()
-  const base = { key, row: rowKey, task: null, askedAt }
+  const base = {
+    key,
+    row: rowKey,
+    task: null,
+    askedAt,
+    ...(pending.kind === 'tool' ? { requestId: pending.permission.requestId } : {}),
+  }
   const make = (
     kind: IslandRequestKind,
     title: string,
@@ -1441,6 +1459,7 @@ function sameRequest(a: IslandRequest, b: IslandRequest): boolean {
   if (a === b) return true
   if (
     a.key !== b.key ||
+    a.requestId !== b.requestId ||
     a.row !== b.row ||
     a.kind !== b.kind ||
     a.title !== b.title ||
