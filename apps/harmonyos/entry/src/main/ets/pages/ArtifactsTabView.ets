@@ -4,6 +4,8 @@
 // - Multi-select mode with group selection, Liquid Glass bottom bar, published-link-aware batch delete confirmation & Undo toast
 // - Bottom Recently deleted row launching RecentlyDeletedArtifactsPage.
 
+import BuildProfile from 'BuildProfile';
+import { ShareGallery } from '../yuyu/share/ShareGallery';
 import { common } from '@kit.AbilityKit';
 import { ARTIFACT_TITLE_MAX_CHARS } from '@yuyu/kit';
 import type { ArtifactExportFormat, ArtifactSummary, HostSummary } from '@yuyu/kit';
@@ -250,12 +252,13 @@ export struct ArtifactsTabView {
     if (!this.store.isHostCloudEnabled(a.hostId) || !this.online(a)) return '';
     const pub = cachedPublishedArtifact(this.store, a.hostId, a.id);
     if (pub !== undefined) {
-      if (pub.access === 'code') return 'lock';
+      if (pub.access === 'code') return 'key';
+      if (pub.access === 'private') return 'lock';
       if (pub.access === 'public') return 'globe';
       return '';
     }
     const mark = this.store.publishedArtifacts.get(a.hostId)?.find((m: PublishedArtifactMark): boolean => m.id === a.id);
-    return mark !== undefined ? (mark.access === 'code' ? 'lock' : 'globe') : '';
+    return mark !== undefined ? (mark.access === 'code' ? 'key' : 'globe') : '';
   }
 
   private time(a: ArtifactSummary): string {
@@ -407,7 +410,7 @@ export struct ArtifactsTabView {
           void copyPublishedArtifactLink(this.store, a, this.strings.language);
         });
       }
-      if (this.store.isHostCloudEnabled(a.hostId)) {
+      if (this.store.isHostCloudEnabled(a.hostId) || this.online(a)) {
         MenuItem({ content: this.copy().shareEllipsis }).onClick((): void => {
           this.open(a, 'share');
         });
@@ -868,6 +871,10 @@ export struct ArtifactsTabView {
 
       if (this.confirmingBatchDelete) {
         this.BatchDeleteConfirmModal();
+      }
+      if (BuildProfile.DEBUG) {
+        ShareGallery({ palette: this.palette, dark: this.dark, zh: this.strings.language === 'zh-CN',
+          step: this.store.textSizeIndex, still: this.store.reduceMotion });
       }
       Column().width(0).height(0).bindSheet($$this.viewing, this.Detail, { height: SheetSize.LARGE, showClose: false });
       Column().width(0).height(0).bindSheet($$this.recentlyDeletedOpen, this.RecentlyDeletedSheet, { height: SheetSize.LARGE, showClose: false });
