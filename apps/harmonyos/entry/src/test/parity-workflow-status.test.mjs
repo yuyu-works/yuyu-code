@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { all, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { homeNested } from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import { homeWords } from '../main/ets/yuyu/parity/YuyuHomeText.ts';
+import { projectListView } from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 
 const parts = {
   homeWords, scaledFont: n => n, ListScroller: class {},
   ...load('theme/BotV2Strings.ets'), ...load('theme/HomeNewSessionStrings.ets'),
 };
 const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', parts);
-const { YuyuSessionList } = load('yuyu/parity/YuyuProjectListPage.ets', parts);
+const { YuyuHomeStatus } = load('yuyu/parity/YuyuHomeCards.ets', parts);
+const { YuyuSessionList } = load('yuyu/parity/YuyuProjectListPage.ets', { ...parts, YuyuHomeStatus });
 
 const steps = [
   { id: 'a', name: 'Plan', state: 'done', rounds: 1, sessionId: 'plan' },
@@ -20,6 +22,40 @@ const steps = [
   { id: 'e', name: 'Review', state: 'needs_you', rounds: 1 },
 ];
 const children = homeNested({ node: { hostId: 'host', task: { steps }, children: [] } });
+
+test('Project shows a running step without a false pending count', () => {
+  const page = Object.assign(new YuyuSessionList.struct(), { language: 'en', palette: {} });
+  function show(state, pendingRequestCount) {
+    const step = { id: 'test', name: 'Test', state, rounds: 0 };
+    if (state !== 'waiting') Object.assign(step, { rounds: 1, startedAt: 1, sessionId: 'test' });
+    const task = { id: 'task', hostId: 'host', projectPath: '/work', agents: [], updatedAt: 2,
+      status: 'running', running: state === 'running', needsYou: state === 'needs_you', steps: [step] };
+    const taskSessions = pendingRequestCount === undefined ? [] :
+      [{ id: 'host/test', hostId: 'host', origin: 'task', phase: state, pendingRequestCount }];
+    const home = { sessions: [], bots: [], projectsByHost: {}, tasks: [task], taskSessions };
+    const [group] = projectListView({ hostId: 'host', path: '/work', phase: 'ready', home }, '', 2).groups;
+    if (state === 'running' && !pendingRequestCount) {
+      assert.equal(group.kind, 'running');
+      assert.equal(group.count, 1);
+    }
+    const [row] = group.rows;
+    page.build = () => page.Children({ row, children: homeNested(row) });
+    return textNodes(page).map(node => node.text);
+  }
+
+  assert.deepEqual(show('waiting'), ['Test', 'Queued']);
+  assert.deepEqual(show('running'), ['Test']);
+  assert.deepEqual(show('running', 0), ['Test']);
+  assert.equal(all(page, 'TurnDots').length, 1);
+  assert.equal(all(page, 'Row')[0].accessibilityText[0], 'Test Running');
+  assert.deepEqual(show('running', 1), ['Test', '1']);
+  assert.deepEqual(show('running', 3), ['Test', '3']);
+  assert.equal(all(page, 'TurnDots').length, 0);
+  assert.deepEqual(show('running', 0), ['Test']);
+  assert.equal(all(page, 'TurnDots').length, 1);
+  assert.deepEqual(show('needs_you'), ['Test', '1']);
+  assert.deepEqual(show('needs_you', 0), ['Test', '1']);
+});
 
 for (const [name, Page, separator] of [['Home', YuyuHomePage, ' · '], ['Project', YuyuSessionList, ' ']]) {
   for (const [language, statuses] of [

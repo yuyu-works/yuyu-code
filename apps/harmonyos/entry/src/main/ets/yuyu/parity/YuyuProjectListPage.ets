@@ -410,7 +410,8 @@ export struct YuyuSessionList {
               .fontColor(this.palette.ink3).constraintSize({ maxWidth: '28%' });
           }
           if (child.waiting || child.running) {
-            YuyuHomeStatus({ state: child.waiting ? 'wait' : 'run', waiting: child.session?.pendingRequestCount || 1,
+            YuyuHomeStatus({ state: child.waiting ? 'wait' : 'run',
+              waiting: child.session?.pendingRequestCount || (child.step ? 0 : 1),
               palette: this.palette, reduceMotion: this.reduceMotion });
           } else if (child.done) {
             YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.success });
