@@ -61,7 +61,8 @@ export type MarketConnection =
   | { state: 'needs-reconnect'; reason: string } // the token expired and could not be renewed
   // A replacement sign-in still needs the server the first client installed.
   | { state: 'error'; message: string; superseded?: true }
-export type MarketConnections = Record<string, MarketConnection>
+/** A snapshot can include a pending sign-in before there is a saved connection. */
+export type MarketConnections = Record<string, MarketConnection & { connecting?: true }>
 
 export interface MarketConnectParams {
   serverId: string

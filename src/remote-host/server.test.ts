@@ -3233,6 +3233,9 @@ describe("an owner's calls beyond its sessions", () => {
     ['early', 'in flight', 'connected'],
     ['cancel', 'after', 'none'],
     ['cancel', 'before', 'none'],
+    ['cancel', 'before', 'local pending'],
+    ['cancel', 'after', 'local connected'],
+    ['cancel', 'none', 'local connected'],
     ['uninstall', 'none', 'pending'],
     ['uninstall', 'other device', 'pending'],
     ['other service', 'before', 'pending'],
@@ -3246,6 +3249,8 @@ describe("an owner's calls beyond its sessions", () => {
     ['cancel', 'cached list', 'none'],
     ['cancel', 'cached list', 'pending'],
     ['cancel', 'cached list', 'connected'],
+    ['cancel', 'cached list', 'local pending'],
+    ['cancel', 'cached list', 'local connected'],
     ['existing', 'cached list', 'pending'],
     ['reinstall', 'cached list', 'pending'],
     ['mixed edit', 'cached list', 'pending'],
@@ -3315,6 +3320,11 @@ describe("an owner's calls beyond its sessions", () => {
         const { id, method, params } = message as
           | { id: number; method: 'market.connect'; params: MarketConnectParams }
           | { id: number; method: 'market.cancelConnect'; params: { loginId: string } }
+          | { id: number; method: 'market.connections'; params: undefined }
+        if (method === 'market.connections') {
+          port.send({ type: 'response', id, result: service.view() })
+          return
+        }
         if (method === 'market.cancelConnect') {
           service.cancel(params.loginId)
           cancelled.resolve(() => port.send({ type: 'response', id }))
@@ -3376,7 +3386,8 @@ describe("an owner's calls beyond its sessions", () => {
     }
     // Hold the replacement claim until the old phone has tried to undo its install.
     // In the delayed cleanup case, let the replacement finish first.
-    const desktop = phase !== 'cancel' ? service.connect(server.id).catch(() => null) : null
+    const connectLocally = () => service.connect(server.id).catch(() => null)
+    const desktop = phase !== 'cancel' ? connectLocally() : null
     if (phase === 'early') (await started.promise)()
     if (phase === 'starting') {
       await expect(first).rejects.toMatchObject({ code: 'conflict' })
@@ -3393,13 +3404,17 @@ describe("an owner's calls beyond its sessions", () => {
         ),
       )
     }
-    // A second phone finds the installed server only after the old login has ended.
-    const tablet = cancellation && replacementState !== 'none' ? await readOnTablet() : null
+    // A local window goes straight to the agent host, bypassing both device ports.
+    const local = replacementState.startsWith('local ')
+    const tablet =
+      cancellation && !local && replacementState !== 'none' ? await readOnTablet() : null
     const replacement = tablet
       ? tablet.port.request('market.connect', { serverId: server.id, openOnHost: true })
-      : desktop
-    if (tablet) await claiming.promise
-    if (replacementState === 'connected') {
+      : local
+        ? connectLocally()
+        : desktop
+    if (tablet || local) await claiming.promise
+    if (replacementState.endsWith('connected')) {
       claim.resolve()
       await phone.port.until(() =>
         phone.port.events.some(
@@ -3427,8 +3442,11 @@ describe("an owner's calls beyond its sessions", () => {
       expect(servers().map((item) => item.id)).toEqual([server.id])
     }
     const patch = phase === 'mixed edit' ? { ...remove, git: { backgroundFetch: true } } : remove
+    // A direct uninstall by ID skips the cleanup read, even after a local takeover.
     const protectedInstall =
-      !!tablet || ['starting', 'waiting', 'early', 'other service'].includes(phase)
+      !!tablet ||
+      (local && read !== 'none') ||
+      ['starting', 'waiting', 'early', 'other service'].includes(phase)
     const writes = [admin('settings.update', { patch })]
     // Both iOS subscriptions can start cleanup before either write gets a reply.
     if (whole && protectedInstall) writes.push(admin('settings.update', { patch }))

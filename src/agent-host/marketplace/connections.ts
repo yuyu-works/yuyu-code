@@ -169,6 +169,11 @@ export class MarketConnectionsService {
     for (const server of this.deps.servers()) {
       if (oauthServer(server)) out[server.id] = this.connection(server)
     }
+    // A window can already need the server while its settings claim is still pending.
+    for (const { serverId } of this.logins.values()) {
+      const connection = out[serverId]
+      if (connection && connection.state !== 'connected') connection.connecting = true
+    }
     return out
   }
 

@@ -2028,7 +2028,9 @@ class DeviceSession {
     { kind: NotedKind; sessionId: unknown; title: string | null }
   >()
   private readonly titles = new SessionTitles()
-  private readonly mcpInstalls = new LegacyMcpInstalls()
+  private readonly mcpInstalls = new LegacyMcpInstalls(() =>
+    this.ask('market.connections', undefined),
+  )
   private readonly uploads: Uploads
   private readonly downloads: Downloads
   private readonly forwards: HostForwards

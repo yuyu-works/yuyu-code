@@ -6,7 +6,12 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { HostEvent } from '@shared/agent-host'
 import type { AdminAnswer } from '@shared/host-control'
-import type { ConnectStart, MarketConnectParams, MarketServer } from '@shared/marketplace'
+import type {
+  ConnectStart,
+  MarketConnectParams,
+  MarketConnections,
+  MarketServer,
+} from '@shared/marketplace'
 import { canonicalJson } from '@shared/mcp-tool-schema'
 import type { FromPort } from '@shared/port-rpc'
 import type { HostSettingsPart } from '@shared/remote/host-admin'
@@ -70,6 +75,8 @@ export class LegacyMcpInstalls {
   private known?: MarketServer[]
   private readonly fresh = new Map<string, Install>()
 
+  constructor(private readonly connections: () => Promise<MarketConnections>) {}
+
   observe(settings: HostSettingsPart): void {
     const servers = settings?.marketplace?.mcp
     if (!Array.isArray(servers)) return
@@ -90,21 +97,35 @@ export class LegacyMcpInstalls {
     }
   }
 
-  private cleanup(market: NonNullable<SettingsPatch['marketplace']>): AdminAnswer | undefined {
+  private async cleanup(
+    market: NonNullable<SettingsPatch['marketplace']>,
+  ): Promise<AdminAnswer | undefined> {
     const remove = market.mcpEdit?.remove
     const removed = Array.isArray(remove) && remove.length === 1 ? remove[0] : undefined
     let key: string | undefined
     for (const [id, install] of this.fresh) {
       const { login } = install
-      if (login?.phase !== 'failed' || !(login.superseded || install.claim?.replaced)) continue
+      if (login?.phase !== 'failed') continue
       if (install.cleanupLists) {
         // Both iOS subscriptions can undo the same install. Reject every matching
         // snapshot in full to preserve sibling edits. Explicit uninstall uses mcpEdit.
         if (!market.mcp) continue
         key ??= listKey(market.mcp)
         if (!install.cleanupLists.includes(key)) continue
-      } else {
-        if (!install.reread || removed !== id) continue
+      } else if (!install.reread || removed !== id) continue
+
+      // A window connects directly to the agent host. After a cancellation there is
+      // no live login to supersede, so check there before forwarding this cleanup.
+      const replaced = () => login.superseded || install.claim?.replaced
+      if (!replaced()) {
+        const current = (await this.connections())[id]
+        if (current?.connecting || current?.state === 'connected') login.superseded = true
+        // A retry, reinstall or device claim can cross the read. A missing entry
+        // does not establish that the server is idle.
+        const idle = current?.state === 'disconnected' || current?.state === 'error'
+        if (idle && !replaced() && this.fresh.get(id) === install) continue
+      }
+      if (!install.cleanupLists && this.fresh.get(id) === install) {
         // A manual removal by ID is indistinguishable from this cleanup on the first try.
         this.fresh.delete(id)
       }
@@ -118,8 +139,10 @@ export class LegacyMcpInstalls {
     run: () => Promise<AdminAnswer>,
   ): Promise<AdminAnswer> {
     const market = method === 'settings.update' ? mcpOnly(params) : undefined
-    const conflict = market && this.cleanup(market)
-    if (conflict) return conflict
+    if (market?.mcp || market?.mcpEdit?.remove) {
+      const conflict = await this.cleanup(market)
+      if (conflict) return conflict
+    }
     const puts = market?.mcpEdit?.put
     const list = market?.mcp
     const appended = list && this.known && isDeepStrictEqual(list.slice(0, -1), this.known)
@@ -164,7 +187,7 @@ export class LegacyMcpInstalls {
   }
 
   private finish(id: string, install: Install, failure?: Failure): void {
-    if (failure && (failure.superseded || install.claim)) install.login = failure
+    if (failure) install.login = failure
     else this.fresh.delete(id)
   }
 
