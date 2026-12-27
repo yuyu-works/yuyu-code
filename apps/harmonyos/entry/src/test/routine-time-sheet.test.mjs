@@ -105,3 +105,16 @@ test('the interval count uses the same short minute unit as the presets', t => {
   controls(sheet).find(c => c.label === '+').press();
   assert.ok(textNodes(sheet).some(node => node.text === '31 min'));
 });
+
+test('a repeated clock label survives a fall-back transition and later changes in both layouts', t => {
+  const sheet = open(YuyuRoutineTimeSheet, { palette: {}, initial: { kind: 'every', minutes: 60, from: 0 } });
+  t.after(() => sheet.aboutToDisappear());
+  for (const size of [2, 5]) {
+    sheet.sizeIndex = size;
+    sheet.preview = ['01:30', '01:30', '02:30'];
+    const times = () => textNodes(sheet).filter(node => node.set.constraintSize?.[0].minHeight === 44).map(node => node.text);
+    assert.deepEqual(times(), sheet.preview);
+    sheet.preview = ['01:30', '02:30', '03:30'];
+    assert.deepEqual(times(), sheet.preview);
+  }
+});

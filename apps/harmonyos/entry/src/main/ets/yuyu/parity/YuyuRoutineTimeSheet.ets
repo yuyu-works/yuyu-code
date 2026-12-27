@@ -356,14 +356,14 @@ export struct YuyuRoutineTimeSheet {
               if (this.stackPreview()) {
                 ForEach(this.preview, (value: string) => {
                   this.PreviewTime(value);
-                }, (value: string): string => value);
+                }, (value: string, index: number): string => String(index) + ':' + value);
               } else {
                 Row({ space: 6 }) {
                   ForEach(this.preview, (value: string) => {
                     Column() {
                       this.PreviewTime(value);
                     }.layoutWeight(1);
-                  }, (value: string): string => value);
+                  }, (value: string, index: number): string => String(index) + ':' + value);
                 }.width('100%');
               }
             }.width('100%').onSizeChange((_, size): void => { this.previewWidth = Number(size.width) || 0; });
