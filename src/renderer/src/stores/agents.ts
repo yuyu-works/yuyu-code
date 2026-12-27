@@ -114,11 +114,8 @@ export function createAgentsStore(
   let listGeneration = 0
   const preferredOrder = (): readonly AgentId[] | undefined => options?.getAgentOrder?.()
   const startRead = () => {
-    const share = options?.hostId ? beginHostAgentRead(options.hostId) : undefined
-    return (statuses: AgentStatus[]) => {
-      store.getState().setAll(statuses)
-      share?.(statuses)
-    }
+    const apply = store.getState().setAll
+    return options?.hostId ? beginHostAgentRead(options.hostId, apply) : apply
   }
   const store: AgentsStoreHook = create<AgentsStore>()((set, get) => ({
     byId: {},
@@ -394,17 +391,50 @@ function setHost(hostId: string, change: (agents: HostAgents) => HostAgents): vo
 }
 
 // Settings, update checks and the connection can all return a full list for the same host.
-const hostAgentReads = new Map<string, { requested: number; applied: number }>()
+interface HostAgentReads {
+  requested: number
+  applied: number
+  /** The last request already in flight when this agent changed or was removed. */
+  changedThrough: Map<AgentId, number>
+}
 
-function beginHostAgentRead(hostId: string) {
-  const reads = hostAgentReads.get(hostId) ?? { requested: 0, applied: 0 }
+const hostAgentReads = new Map<string, HostAgentReads>()
+
+function noteHostAgentChange(hostId: string, id: AgentId): void {
+  const reads = hostAgentReads.get(hostId)
+  if (reads && reads.requested > reads.applied) reads.changedThrough.set(id, reads.requested)
+}
+
+function beginHostAgentRead(hostId: string, syncSettings?: (statuses: AgentStatus[]) => void) {
+  const reads = hostAgentReads.get(hostId) ?? {
+    requested: 0,
+    applied: 0,
+    changedThrough: new Map<AgentId, number>(),
+  }
   hostAgentReads.set(hostId, reads)
   const request = ++reads.requested
   return (statuses: AgentStatus[]) => {
-    if (hostAgentReads.get(hostId) !== reads || request < reads.applied) return false
+    if (hostAgentReads.get(hostId) !== reads) return
+    const current = useAgentsStore.getState().hosts[hostId]
+    if (request < reads.applied) {
+      // A newer connection read may have filled only the shared list during Settings' first load.
+      if (current) syncSettings?.(current.order.map((id) => current.byId[id]!))
+      return
+    }
     reads.applied = request
+    if (reads.changedThrough.size) {
+      statuses = filterValidAgentStatuses<AgentStatus>(statuses).filter(
+        (status) => (reads.changedThrough.get(status.id) ?? 0) < request,
+      )
+      for (const [id, through] of reads.changedThrough) {
+        const status = current?.byId[id]
+        if (through >= request && status) statuses.push(status)
+        if (through <= request) reads.changedThrough.delete(id)
+      }
+    }
     setHostAgents(hostId, statuses)
-    return true
+    syncSettings?.(statuses)
+    return statuses
   }
 }
 
@@ -469,8 +499,8 @@ export function agentChecksOff(byId: Partial<Record<AgentId, AgentStatus>> | und
 /** Triggers `agents.checkUpdates` on an online remote host and updates its stored agent list. */
 export async function checkHostAgentUpdates(hostId: string): Promise<AgentStatus[]> {
   const apply = beginHostAgentRead(hostId)
-  const statuses = await hostAt(hostId, 'agents.checkUpdates', undefined)
-  if (!apply(statuses)) throw new Error('The agent check was superseded')
+  const statuses = apply(await hostAt(hostId, 'agents.checkUpdates', undefined))
+  if (!statuses) throw new Error('The agent check was superseded')
   return statuses
 }
 
@@ -511,6 +541,7 @@ export function markHostAgentUpdated(hostId: string, agentId: AgentId): void {
 
 export function hostAgentChanged(hostId: string, status: AgentStatus): void {
   if (!hasValidAgentId<AgentStatus>(status)) return
+  noteHostAgentChange(hostId, status.id)
   useAgentsStore.setState((state) => {
     const prevAgents = state.hosts[hostId] ?? NO_AGENTS
     const nextAgents: HostAgents = {
@@ -535,6 +566,7 @@ export function hostAgentChanged(hostId: string, status: AgentStatus): void {
 }
 
 export function hostAgentRemoved(hostId: string, agentId: AgentId): void {
+  noteHostAgentChange(hostId, agentId)
   setHost(hostId, (agents) => withoutAgent(agents, agentId))
 }
 

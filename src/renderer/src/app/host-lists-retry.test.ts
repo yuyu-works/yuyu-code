@@ -70,6 +70,7 @@ async function setup(answer: Answer) {
   } as never
   const [lists, reads, { useHostsStore }, { useSessionsStore }, { useProjectsStore }, agents] =
     await load()
+  const { hostAt } = await import('@renderer/lib/host')
   useHostsStore.setState({ status: status as never })
   const handlers = {
     event: vi.fn(),
@@ -83,6 +84,8 @@ async function setup(answer: Answer) {
     ...reads,
     handlers,
     agents,
+    settingsFor: (hostId: string) =>
+      agents.createAgentsStore((method, params) => hostAt(hostId, method, params), { hostId }),
     listed: lists.hostListed,
     failed: lists.hostListsFailed,
     emit: (hostId: string, kind: 'open' | 'closed') => listener(hostId, { kind }),
@@ -239,14 +242,15 @@ it('reads the agents again on their own', async () => {
   expect(env.useListReads.getState().failed).toEqual({})
 })
 
+const agent = (id: string) =>
+  ({
+    id: 'codex',
+    harnessId: 'codex',
+    account: { kind: 'account', id, label: 'Test', email: null },
+    state: 'ready',
+  }) as AgentStatus
+
 it('keeps cached agents out of limit retries until this connection answers', async () => {
-  const agent = (id: string) =>
-    ({
-      id: 'codex',
-      harnessId: 'codex',
-      account: { kind: 'account', id, label: 'Test', email: null },
-      state: 'ready',
-    }) as AgentStatus
   const fresh = Promise.withResolvers<AgentStatus[]>()
   const late = Promise.withResolvers<AgentStatus[]>()
   const env = await setup((hostId, method) => {
@@ -318,18 +322,76 @@ it('does not roll back a newer agent list when a settings read answers last', as
   const env = await setup((_hostId, method) =>
     method === 'agents.check' ? old.promise : [current],
   )
-  const { hostAt } = await import('@renderer/lib/host')
-  const settings = env.agents.createAgentsStore(
-    (method, params) => hostAt(HOST_A, method, params),
-    {
-      hostId: HOST_A,
-    },
-  )
+  const settings = env.settingsFor(HOST_A)
   const checking = settings.getState().check()
   await env.agents.readHostAgents(HOST_A)
   old.resolve([])
   await checking
   expect(env.agents.isCurrentAgentChoice(HOST_A, current)).toBe(true)
+  expect(settings.getState().byId.codex).toBe(current)
+})
+
+it('keeps account changes and removals ahead of a late environment reload', async () => {
+  const old = Promise.withResolvers<AgentStatus[]>()
+  const { agents, settingsFor } = await setup((_hostId, method) =>
+    method === 'agents.reloadEnvironment' ? old.promise : undefined,
+  )
+  const settings = settingsFor(HOST_A)
+  const previous = agent('previous')
+  const current = agent('current')
+  const removed = { ...agent('removed'), id: 'codex~removed' } as const
+  const untouched = { ...agent('untouched'), id: 'codex~other' } as const
+  agents.setHostAgents(HOST_A, [previous, removed])
+  settings.getState().setAll([previous, removed])
+  const loading = settings.getState().reloadEnvironment()
+  agents.hostAgentChanged(HOST_A, current)
+  settings.getState().setOne(current)
+  agents.hostAgentRemoved(HOST_A, removed.id)
+  settings.getState().remove(removed.id)
+
+  const seen: AgentStatus[] = []
+  const stop = settings.subscribe(({ byId }) => {
+    if (byId.codex) seen.push(byId.codex)
+  })
+  old.resolve([previous, removed, untouched])
+  await loading
+  stop()
+  expect(seen).not.toContain(previous)
+  expect(agents.isCurrentAgentChoice(HOST_A, previous)).toBe(false)
+  expect(agents.isCurrentAgentChoice(HOST_A, current)).toBe(true)
+  for (const list of [settings.getState(), agents.useAgentsStore.getState().hosts[HOST_A]!]) {
+    expect(list.byId.codex).toBe(current)
+    expect(list.byId[removed.id]).toBeUndefined()
+    expect(list.byId[untouched.id]).toBe(untouched)
+  }
+})
+
+it('preserves events across overlapping reads but accepts a list requested afterward', async () => {
+  const old = Promise.withResolvers<AgentStatus[]>()
+  const check = Promise.withResolvers<AgentStatus[]>()
+  const latest = agent('latest')
+  let first = true
+  const { agents } = await setup((_hostId, method) => {
+    if (method === 'agents.checkUpdates') return check.promise
+    if (method === 'agents.list') return first ? old.promise : [latest]
+  })
+  const reading = agents.readHostAgents(HOST_A)
+  const checking = agents.checkHostAgentUpdates(HOST_A)
+  const current = agent('current')
+  const removed = { ...agent('removed'), id: 'codex~removed' } as const
+  agents.hostAgentChanged(HOST_A, current)
+  agents.hostAgentRemoved(HOST_A, removed.id)
+  old.resolve([removed])
+  await reading
+  expect(agents.isCurrentAgentChoice(HOST_A, current)).toBe(true)
+  expect(agents.isCurrentAgentChoice(HOST_A, removed)).toBe(false)
+  check.resolve([agent('previous'), removed])
+  expect(await checking).toEqual([current])
+  expect(agents.isCurrentAgentChoice(HOST_A, current)).toBe(true)
+
+  first = false
+  await agents.readHostAgents(HOST_A)
+  expect(agents.isCurrentAgentChoice(HOST_A, latest)).toBe(true)
 })
 
 it('does not ask every host again at the same moment', async () => {
