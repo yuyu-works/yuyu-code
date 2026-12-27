@@ -43,6 +43,48 @@ function entryOf(over, permission = {}) {
 }
 const permissionOf = (over, permission) => entryOf(over, permission).permission;
 
+test('command context requires review and binds the answer to the original input', () => {
+  const rawInput = 'pwd';
+  const plain = permissionOf({ rawInput });
+  assert.equal(permissionNotice(plain, '', false).allowOnce, true);
+  for (const extra of [{ cwd: '/demo/sub' }, { env: { MODE: 'demo', API_TOKEN: 'sample' } }, { remote: { host: 'demo' } }]) {
+    const commandInput = JSON.stringify({ command: rawInput, ...extra });
+    const perm = permissionOf({ rawInput, commandInput });
+    const notice = permissionNotice(perm, '', false);
+    assert.equal(notice.allowOnce, false);
+    assert.doesNotMatch(notice.body + notice.expanded, /demo|sample/);
+    assert.match(permissionTarget(perm).detail, /demo/);
+    assert.doesNotMatch(permissionTarget(perm).detail, /sample/);
+    assert.equal(permissionFitsLine(perm), false);
+    assert.equal(dockAllowStep(perm, 'line', false, true), 'open');
+    assert.notEqual(permissionToVerify(perm, 'allow'), permissionToVerify(plain, 'allow'));
+    assert.notEqual(permissionOpenKey(perm), permissionOpenKey(plain));
+  }
+  for (const commandInput of [false, '', '{', '{}', '{"command":{"lengths":[8]}}', '{"command":"pwd","cwd":"/demo"}\n{"env":\n…']) {
+    const perm = permissionOf({ rawInput, commandInput });
+    assert.equal(permissionNotice(perm, '', false).allowOnce, false);
+    assert.equal(mayAllowPermission(perm, 'open'), false);
+  }
+});
+
+test('command references keep the shell wrapper and argument boundaries, even before a clipped tail', () => {
+  const rawInput = 'echo a b';
+  const args = permissionOf({ rawInput, commandInput: '{"command":{"lengths":[4,3]},"cwd":"/demo"}' });
+  assert.match(permissionTarget(args).detail, /\["echo","a b"\]/);
+  const wrapped = permissionOf({ rawInput, commandInput:
+    '{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}\n{"env":"sample\n…' });
+  assert.match(permissionTarget(wrapped).detail, /sh -c echo a b/);
+  assert.match(permissionTarget(wrapped).detail, /demo/);
+  assert.doesNotMatch(permissionTarget(wrapped).detail, /sample/);
+  assert.equal(mayAllowPermission(wrapped, 'open'), false);
+  const work = parseBotWorkRequestEntry({
+    id: 'w', workSessionId: 's', toolKind: 'execute', toolTitle: 'Run', rawInput,
+    commandInput: args.commandInput, permission: { requestId: 'r1', options: OPTIONS },
+  });
+  assert.equal(permissionFitsLine(work.permission), false);
+  assert.match(permissionTarget(work.permission).detail, /demo/);
+});
+
 /** Every text a place shows for a request: the box, the lines, the notification, the swarm and Bot cards. */
 function everyPlace(entry) {
   const perm = entry.permission;

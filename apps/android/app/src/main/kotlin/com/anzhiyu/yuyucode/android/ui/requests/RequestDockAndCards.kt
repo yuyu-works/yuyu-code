@@ -661,7 +661,7 @@ private fun PermissionRequestBody(
         distinctPermissionOptionsByLabel(orderPermissionOptions(options, risk))
             .filter { (allowStep != AllowStep.OPEN && !mustShowAll) || !it.option.kind.allows }
     }
-    var unseenAllow by remember(request.id) { mutableStateOf<Pair<String, Map<String, Any?>>?>(null) }
+    var unseenAllow by remember(request.id, tool.commandInput, tool.rawInput) { mutableStateOf<Pair<String, Map<String, Any?>>?>(null) }
     val onAllow: (String, Map<String, Any?>) -> Unit = { decision, payload ->
         when {
             folds?.interceptAllow(true) == true -> Unit

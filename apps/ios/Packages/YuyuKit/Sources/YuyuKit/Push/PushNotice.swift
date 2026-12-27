@@ -253,6 +253,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     case allow
     /// Escalated Bot work file change without shown change details; user must open the app.
     case rejectUnshownBotWorkEdit
+    case rejectCommandContext
     /// Request is no longer waiting in the session.
     case notFound
   }
@@ -266,11 +267,13 @@ public struct PushNotice: Codable, Hashable, Sendable {
     for entry in entries {
       switch entry {
       case .botWorkRequest(let work) where work.waits && work.permission?.requestId == requestId:
+        if work.commandInput != nil { return .rejectCommandContext }
         if work.lacksEditChanges {
           return .rejectUnshownBotWorkEdit
         }
         return .allow
       case .tool(let tool) where tool.permissionResult == nil && tool.permission?.requestId == requestId:
+        if tool.commandInput != nil { return .rejectCommandContext }
         return .allow
       default:
         continue

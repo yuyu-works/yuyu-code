@@ -326,7 +326,7 @@ export function allowOnceOption(
   projectPath: string,
   rules?: { requireEditChanges?: boolean },
 ): string | null {
-  if (!tool || tool.question !== undefined) return null
+  if (!tool || tool.question !== undefined || tool.commandInput != null) return null
   if (askedAccessOf({ permission: { options }, content: tool.content }) !== null) return null
   const asks = tool.permission
   if (asks?.plan || asks?.questions || asks?.elicitation) return null
@@ -358,6 +358,7 @@ export function workRequestNotice(
     locations: draft.locations,
     content: draft.content ?? [],
     ...(draft.rawInput !== undefined ? { rawInput: draft.rawInput } : {}),
+    ...(draft.commandInput !== undefined ? { commandInput: draft.commandInput } : {}),
     permission,
     permissionResult: null,
   }

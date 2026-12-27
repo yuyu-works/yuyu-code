@@ -3,6 +3,7 @@
 // call (its description) and the paths in `locations` are never shown as the command, and a request
 // whose command, file or address did not arrive says so.
 
+import { commandContext } from './CommandContext';
 import type { DiffFile, McpToolRef, PermissionRequest, ThreadEntry, ToolInputDigest, ToolKind } from './DomainModels';
 import { approvalDisplayTool, yuyuApprovalLabel } from '../yuyu/YuyuBrand';
 import type { ApprovalToolLabel } from './SessionMenuModel';
@@ -412,6 +413,12 @@ function targetOf(
 export function permissionTarget(permission: PermissionRequest, folder?: string): PermissionTarget {
   const raw = permission.rawInput ?? '';
   const ref = approvalDisplayTool(permission);
+  if (permission.commandInput !== undefined) {
+    const context = commandContext(permission.commandInput, raw);
+    const target = targetOf(permission, 'command', raw, context.detail);
+    if (!context.complete) target.cutShort = true;
+    return target;
+  }
   const mcp = ref ?? mcpToolOfTitle(permission.title);
   if (mcp !== undefined) {
     const target = targetOf(permission, 'tool', `${mcp.server}: ${mcp.tool}`, raw);
@@ -654,6 +661,10 @@ function noticeAllowsOnce(permission: PermissionRequest, target: PermissionTarge
 }
 
 export function permissionNotice(permission: PermissionRequest, folder: string, zh: boolean): PermissionNotice {
+  if (permission.commandInput !== undefined) {
+    const body = permissionHeadline(permission, folder, zh);
+    return { body, expanded: body, allowOnce: false };
+  }
   const target = permissionTarget(permission, folder);
   const all = previewText(permissionTargetText(target, zh), NOTICE_LINES, NOTICE_CHARS);
   const notes = permissionNotes(permission, target);
@@ -682,7 +693,7 @@ export function permissionArrivedWhole(permission: PermissionRequest): boolean {
 
 /** Whether `permissionTargetLine` leaves nothing out, so that a line that wraps shows the whole request. */
 export function permissionFitsLine(permission: PermissionRequest, folder: string = ''): boolean {
-  if (!permissionArrivedWhole(permission)) return false;
+  if (permission.commandInput !== undefined || !permissionArrivedWhole(permission)) return false;
   const target = permissionTarget(permission, folder);
   if (target.missing || target.inputMissing) return false;
   if (target.kind === 'command' && (filledLines(target.text, true).comments > 0 || target.detail.length > 0)) return false;
@@ -713,6 +724,7 @@ export function mayAllowPermission(permission: PermissionRequest, place: Permiss
 
 /** Whether the computer sent no command, file or address, which only the request's own card can still allow. */
 export function permissionLacksTarget(permission: PermissionRequest): boolean {
+  if (permission.commandInput !== undefined) return false;
   if (permission.plan !== undefined || permission.elicitation !== undefined) return false;
   const target = permissionTarget(permission);
   return target.missing && target.kind !== 'tool' && target.detail.trim().length === 0;
@@ -732,6 +744,7 @@ export function boxAllowStep(
   ownCard: boolean,
   folder: string = '',
 ): AllowStep {
+  if (!ownCard && !open && permission.commandInput !== undefined && permissionArrivedWhole(permission)) return 'open';
   if (permissionLacksTarget(permission)) return ownCard ? 'warn' : 'elsewhere';
   if (!permissionArrivedWhole(permission)) return 'never';
   return mayAllowPermission(permission, open ? 'open' : 'box', folder) ? 'now' : 'open';
@@ -750,6 +763,7 @@ export function dockAllowStep(
 ): AllowStep {
   if (permissionLacksTarget(permission)) return 'elsewhere';
   if (!permissionArrivedWhole(permission)) return 'never';
+  if (permission.commandInput !== undefined && !open) return 'open';
   return inSight || mayAllowPermission(permission, open ? 'open' : place, folder) ? 'now' : 'open';
 }
 
@@ -806,7 +820,7 @@ export function permissionToVerify(permission: PermissionRequest | undefined, op
   return JSON.stringify([
     permission.sessionId, permission.requestId, permission.actionKind, permission.toolKind, permission.title,
     permission.titleMessage, permission.summary, permission.command, permission.filePath, permission.locationPaths,
-    permission.mcpTool, permission.displayMcpTool, permission.rawInput, permission.rawInputDigest,
+    permission.mcpTool, permission.displayMcpTool, permission.rawInput, permission.commandInput, permission.rawInputDigest,
     permission.description, permission.questionText,
     permission.risk, permission.risky, permission.reason, permission.texts, permission.diff, permission.diffs,
     permission.plan, permission.planVersion, permission.elicitation, permission.askedElicitation,
@@ -816,6 +830,9 @@ export function permissionToVerify(permission: PermissionRequest | undefined, op
 
 /** Names what was opened, so that another request, or other content of the same one, starts closed again. */
 export function permissionOpenKey(permission: PermissionRequest): string {
+  if (permission.commandInput !== undefined) {
+    return JSON.stringify([permission.requestId, permission.rawInput, permission.commandInput]);
+  }
   const target = permissionTarget(permission);
   return `${permission.requestId}\n${target.text}\n${target.detail}`;
 }

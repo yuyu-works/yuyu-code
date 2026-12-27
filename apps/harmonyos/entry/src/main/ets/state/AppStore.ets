@@ -8479,8 +8479,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     let verified: ((fallback: boolean, resending?: boolean) => boolean) | undefined = undefined;
     const sessionAllow = optionId === KETTU_ALLOW_SESSION_OPTION_ID;
     const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
-    if (verifyFull || notificationController.snapshot().prefs.requireAuthBeforeAllow) {
-      const permission = this.permissionForAnswer(sessionId, requestId);
+    const verify = verifyFull || notificationController.snapshot().prefs.requireAuthBeforeAllow;
+    const permission = this.permissionForAnswer(sessionId, requestId);
+    // An immediate answer can still wait in the write queue or take the Bot fallback.
+    if (verify || permission?.commandInput !== undefined || permission?.toolKind === 'execute') {
       const kind = permission?.options.find((option) => option.optionId === optionId)?.kind;
       const refusal = kind === 'reject_once' || kind === 'reject_always' || kind === 'deny' ||
         kind === 'reject' || kind === 'cancelled';
@@ -8509,7 +8511,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             before !== undefined && permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) === before;
         };
         if (target === undefined || primary === undefined || before === undefined ||
-          await securityLock.verifySensitiveAction(prompt) !== 'success' || !verified(false)) {
+          (verify && await securityLock.verifySensitiveAction(prompt) !== 'success') || !verified(false)) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
       }

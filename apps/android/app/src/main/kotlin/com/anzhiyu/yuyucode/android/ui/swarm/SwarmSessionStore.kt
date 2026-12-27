@@ -194,7 +194,7 @@ internal fun permissionApproval(
         requestedAt = requestedAt,
         // With no text to decide on, or access asks not shown here, the dialog opens the member's session instead.
         approveOptionId = pickAllowOption(request.permission.options)?.id?.takeIf {
-            !request.tool.asksForAccess &&
+            !presentation.hasContext && !request.tool.asksForAccess &&
                 allowStep(presentation, inOwnSession = false) == AllowStep.ANSWER
         },
         rejectOptionId = pickRejectOption(request.permission.options)?.id,

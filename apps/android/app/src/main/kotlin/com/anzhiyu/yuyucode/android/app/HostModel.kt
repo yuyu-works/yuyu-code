@@ -3601,6 +3601,15 @@ class HostModel(
                 app?.onRequestGone(this@HostModel, sessionId)
                 return@launch
             }
+            val hasContext = when (request) {
+                is ThreadRequest.Permission -> request.tool.commandInput != null
+                is ThreadRequest.BotWorkRequest -> request.entry.commandInput != null
+                else -> false
+            }
+            if (allow && hasContext) {
+                onNotSent(YuyuStrings.t("Open Kettu to allow this request."))
+                return@launch
+            }
             val decision = if (allow) "allow_once" else "reject_once"
             if (answerCall(sessionId, request, decision, emptyMap()) == null) {
                 didNotGet()

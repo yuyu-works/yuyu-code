@@ -705,7 +705,7 @@ export function extractSwarmPendingApprovals(
           requestedAt: askedAt,
           // Without the whole request, when asked access or diffs are not shown here, on plans, or on
           // destructive commands, the button opens the session instead of approving in one tap.
-          approveOptionId: !asksForAccess(perm) && !isDestructivePermission(perm) &&
+          approveOptionId: perm.commandInput === undefined && !asksForAccess(perm) && !isDestructivePermission(perm) &&
             !isPlanApproval(perm) && perm.elicitation === undefined && !hasDiff && permissionArrivedWhole(perm)
             ? pickAllowOptionId(perm.options)
             : null,

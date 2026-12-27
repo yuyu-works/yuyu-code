@@ -6,6 +6,16 @@ import os
 
 private nonisolated struct InlineApprovalRejected: Error, Sendable {}
 
+private func pendingEntries(_ client: HostClient, _ sessionId: String) async throws -> [ThreadEntry] {
+  do {
+    let open = try await client.requests(sessionId)
+    return open.entries.map { ThreadEntry(json: $0) }
+  } catch let error as HostRequestError where error.unknownMethod {
+    let snapshot = try await client.snapshot(sessionId)
+    return try ThreadState(snapshot: snapshot).entries
+  }
+}
+
 extension NotificationsModel {
   /// How long an answer from a notification or Live Activity may take, within iOS's background budget.
   private static let answerLimit: Duration = .seconds(20)
@@ -45,14 +55,7 @@ extension NotificationsModel {
         signingHostId: notice.host, app: app, timeout: Self.answerLimit
       ) { client, _ in
         if allow {
-          let liveEntries: [ThreadEntry]
-          do {
-            let open = try await client.requests(sessionId)
-            liveEntries = open.entries.map { ThreadEntry(json: $0) }
-          } catch let error as HostRequestError where error.unknownMethod {
-            let snapshot = try await client.snapshot(sessionId)
-            liveEntries = try ThreadState(snapshot: snapshot).entries
-          }
+          let liveEntries = try await pendingEntries(client, sessionId)
           if revalidateWidget {
             switch SessionsSnapshot.Row.revalidateWidgetAllow(
               entries: liveEntries,
@@ -74,6 +77,8 @@ extension NotificationsModel {
               break
             case .notFound:
               throw HostRequestError(code: "not_found", message: "")
+            case .rejectCommandContext:
+              throw InlineApprovalRejected()
             case .rejectUnshownBotWorkEdit:
               throw InlineApprovalRejected()
             }
@@ -145,6 +150,13 @@ extension NotificationsModel {
           try await client.respondToQuestions(
             sessionId, requestId: requestId, answers: [QuestionAnswer(question: 0, choices: [choiceIndex])])
         } else {
+          if allows {
+            let entries = try await pendingEntries(client, sessionId)
+            guard PushNotice.checkNotificationAllow(entries: entries, requestId: requestId) == .allow else {
+              throw InlineApprovalRejected()
+            }
+            try await AppLock.checkExternal()
+          }
           try await client.respondToPermission(sessionId, requestId: requestId, optionId: optionId)
         }
       }
@@ -152,7 +164,7 @@ extension NotificationsModel {
         notice: notice, tone: tone, heading: heading, pill: String(localized: "Sent"))
       await finishAnswered(
         notice, sessionId: sessionId, feedbackShownAt: feedbackShownAt, previousWaitingCount: previousCount)
-    } catch is AppLock.ExternalActionLocked {
+    } catch is InlineApprovalRejected, is AppLock.ExternalActionLocked {
       syncLiveActivitiesNow(force: true)
       await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     } catch let error as HostRequestError where error.code == "not_found" {

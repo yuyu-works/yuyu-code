@@ -344,6 +344,7 @@ internal fun syntheticBotWorkToolEntry(entry: BotWorkRequestEntry): ToolEntry = 
     content = entry.content,
     locations = entry.locations,
     rawInput = entry.rawInput,
+    commandInput = entry.commandInput,
     description = entry.reason,
     permission = entry.permission,
     permissionResult = entry.permissionResult,

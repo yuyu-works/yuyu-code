@@ -290,6 +290,37 @@ describe('a request in a notification', () => {
     expect(said(files('delete', '/work/app/a\u202e.ts')).allow).toBeNull()
   })
 
+  it('keeps command context out of notices and requires opening the request', () => {
+    const permission = { requestId: 'r', options }
+    const commandInput = JSON.stringify({ command: 'pwd', cwd: '/demo/sub' })
+    const tool = { ...run('pwd'), commandInput, permission }
+    expect(allowOnceOption(tool, options, FOLDER)).toBeNull()
+    expect(liveQuickOptions(tool, options, undefined, false, FOLDER)).toEqual({
+      actionKind: 'execute',
+    })
+    const notice = workRequestNotice(
+      {
+        kind: 'bot_work_request',
+        workSessionId: 'w',
+        workSessionTitle: 'Check',
+        workAgentId: 'codex',
+        workHostId: null,
+        workHostName: null,
+        toolTitle: 'Check',
+        toolKind: 'execute',
+        locations: [],
+        rawInput: 'pwd',
+        commandInput,
+        permission,
+        permissionResult: null,
+      },
+      permission,
+      FOLDER,
+    )
+    expect(notice.request).toEqual({ id: 'r' })
+    expect(notice.body).not.toContain('/demo/sub')
+  })
+
   it('blocks Allow once and quickOptions on destructive or full-access prompts', () => {
     const destructivePerm: PendingPermission = { requestId: 'r', options, risk: 'destructive' }
     const destructiveTool = { ...run('rm -rf ~'), permission: destructivePerm }

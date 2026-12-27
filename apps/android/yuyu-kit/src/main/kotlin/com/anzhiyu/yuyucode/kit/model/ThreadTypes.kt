@@ -837,6 +837,8 @@ data class ToolEntry(
     val elicitation: AskedElicitation? = null,
     /** What [title] says when Kettu wrote it; null again once the agent gave the call one of its own. */
     val titleTemplate: HostMessage? = null,
+    /** Original call when the shell text omits arguments such as the working directory. */
+    val commandInput: String? = null,
 ) {
     @Serializable(with = ToolKindSerializer::class)
     enum class Kind(val rawValue: String) {

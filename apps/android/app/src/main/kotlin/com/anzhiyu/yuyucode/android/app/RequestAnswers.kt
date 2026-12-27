@@ -1,10 +1,12 @@
 package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.android.system.ApprovalGate
+import com.anzhiyu.yuyucode.android.system.loadedPermissions
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
+import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -355,7 +357,25 @@ class RequestAnswerer(
         request = request,
         allows = allows || grantsSessionAccess(optionId),
         grantsFullAccess = grantsSessionAccess(optionId),
-        call = { it.respondToPermission(sessionId, requestId, optionId) },
+        call = { host ->
+            if ((allows || grantsSessionAccess(optionId)) && request == null) {
+                val entries = try {
+                    host.requests(sessionId).entries
+                } catch (e: HostRpcException) {
+                    if (e.code != "unknown_method" && e.code != "method_not_found") throw e
+                    host.snapshot(sessionId).entries
+                }
+                val waiting = waitingRequests(entries.map { ThreadEntry.fromJson(it) })
+                val live = loadedPermissions(waiting).firstOrNull { it.permission.requestId == requestId }
+                check(
+                    live != null && live.tool.commandInput == null &&
+                        !live.tool.asksForAccess && !live.permission.asksForAccess &&
+                        live.permission.options.any { it.id == optionId && it.kind == PermissionKind.ALLOW_ONCE } &&
+                        buildPermissionRequestPresentation(live).offersAllowOnce
+                ) { YuyuStrings.t("Open Kettu to allow this request.") }
+            }
+            host.respondToPermission(sessionId, requestId, optionId)
+        },
         onAccepted = onAccepted,
         onFailed = onFailed,
         onAnswered = onAnswered,
@@ -392,7 +412,7 @@ class RequestAnswerer(
                     val authorized = if (subject == null) {
                         mayAuthorize(checkAllow, grantsFullAccess)
                     } else coroutineScope {
-                        // Start inline so an immediate decision needs no second lookup.
+                        // An immediate decision still rechecks commands, even without a prompt.
                         val check = async(start = CoroutineStart.UNDISPATCHED) {
                             mayAuthorize(checkAllow, grantsFullAccess)
                         }
@@ -402,7 +422,12 @@ class RequestAnswerer(
                     if (!authorized) return@launch
                 }
                 fun changedWhileWaiting(): Boolean {
-                    if ((waited || batchAllow) && currentRequest(sessionId, requestId)?.approvalSubject() != subject) {
+                    val command = when (subject) {
+                        is ThreadRequest.Permission -> subject.tool.toolKind == ToolEntry.Kind.EXECUTE || subject.tool.commandInput != null
+                        is ThreadRequest.BotWorkRequest -> subject.entry.toolKind == ToolEntry.Kind.EXECUTE || subject.entry.commandInput != null
+                        else -> false
+                    }
+                    if ((command || waited || batchAllow) && currentRequest(sessionId, requestId)?.approvalSubject() != subject) {
                         return true
                     }
                     val change = (subject as? ThreadRequest.BotChange)?.entry ?: return false
@@ -413,7 +438,7 @@ class RequestAnswerer(
                 }
                 if (changedWhileWaiting()) {
                     // A side chat can still show a card fetched outside the main session cache.
-                    if (request is ThreadRequest.BotWorkRequest) {
+                    if (request is ThreadRequest.BotWorkRequest || (!batchAllow && request is ThreadRequest.Permission)) {
                         val words = YuyuStrings.t("Couldn't send your answer")
                         edit(sessionId) { it.copy(failures = it.failures + (requestId to words)) }
                         onFailed(words)
@@ -1110,7 +1135,7 @@ internal suspend fun executeBatchPermissionAnswers(
     val failed = java.util.concurrent.ConcurrentHashMap<String, String>()
     val pending = mutableListOf<CompletableDeferred<String?>>()
     for (target in targets) {
-        if (allow && target.request.tool.rawInput != null &&
+        if (allow && (target.request.tool.commandInput != null || target.request.tool.rawInput != null) &&
             !buildPermissionRequestPresentation(target.request).fitsOneLine
         ) continue
         val (decision, payload) = batchPermissionAnswerSpec(target.request.permission, allow = allow) ?: continue

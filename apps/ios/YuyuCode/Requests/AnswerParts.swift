@@ -450,7 +450,7 @@ struct AskSubject: View {
   var onWholeChange: ((Bool) -> Void)? = nil
 
   var body: some View {
-    if let text = subject.text {
+    if let text = subject.reviewText {
       VStack(alignment: .leading, spacing: 0) {
         AskCode(text: text, lines: lines, indent: indent, spotId: spotId, onWholeChange: onWholeChange)
         if subject.isCut {
@@ -527,7 +527,7 @@ struct SubjectDrawer: View {
             if subject.isCut {
               AskFact(icon: .alertCircle, text: Text(verbatim: subject.cutWarning))
             }
-          } else if let text = subject.text {
+          } else if let text = subject.reviewText {
             let drawn = VisibleText.marked(text)
             Text(verbatim: drawn)
               .font(Typography.mono(14, relativeTo: .subheadline, protected: true))

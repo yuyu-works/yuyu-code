@@ -44,6 +44,15 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   // hint out of both the encoded subject and the equality checks before answering.
   private var builtinName: String?
 
+  // Keep arguments out of previews, notifications and encoded subjects.
+  private var contextKey: String?
+  private var contextDetail: String?
+  public var reviewText: String? {
+    guard let contextDetail, !contextDetail.isEmpty, let text else { return text }
+    return text + "\n" + contextDetail
+  }
+  public var unreadableContext: Bool { contextKey != nil && isCut }
+
   private enum CodingKeys: String, CodingKey {
     case kind, text, isCut, hasDiff, digest, agentTitle, agentNote, reason
   }
@@ -108,7 +117,10 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
       kind = .input
       text = sent
     }
-    isCut = Self.isCutByComputer(tool.rawInput) || Self.isCutByComputer(text)
+    let context = tool.commandInput.map { CommandContext($0, raw: tool.rawInput) }
+    contextKey = context == nil ? nil : tool.permissionReviewKey
+    contextDetail = context?.detail
+    isCut = context?.complete == false || Self.isCutByComputer(tool.rawInput) || Self.isCutByComputer(text)
     hasDiff = toolHasDiff
     digest = text == nil ? tool.rawInputDigest : nil
     let title = Self.filled(tool.title)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -144,7 +156,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.kind == rhs.kind && lhs.text == rhs.text && lhs.isCut == rhs.isCut && lhs.hasDiff == rhs.hasDiff
       && lhs.digest == rhs.digest && lhs.agentTitle == rhs.agentTitle && lhs.agentNote == rhs.agentNote
-      && lhs.reason == rhs.reason
+      && lhs.reason == rhs.reason && lhs.contextKey == rhs.contextKey
   }
 
   public func hash(into hasher: inout Hasher) {
@@ -156,6 +168,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     hasher.combine(agentTitle)
     hasher.combine(agentNote)
     hasher.combine(reason)
+    hasher.combine(contextKey)
   }
 
   public var id: Self { self }
@@ -230,7 +243,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// Whether one line shows all of it, so a place with no more room may offer to allow it. The rule
   /// is the desktop's for its notifications: a command of one step, no longer than the line.
   public var isWholeInLine: Bool {
-    guard !isIncomplete, !hasDiff else { return false }
+    guard contextKey == nil, !isIncomplete, !hasDiff else { return false }
     guard let text = told?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return false }
     guard Self.fitsLine(text), !text.contains(where: \.isNewline), !text.contains(Self.gap) else {
       return false
@@ -248,7 +261,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// command by its name, and `lineFits` says that its width cuts none of that. `cardShown` is nil
   /// when nobody can tell, which counts as not shown. A tool that takes no input has no more to show.
   public func allowsInOneStep(lineFits: Bool, cardShown: Bool?) -> Bool {
-    guard !isCut else { return false }
+    guard contextKey == nil, !isCut else { return false }
     guard let text else { return !isMissing || cardShown == true }
     if cardShown == true { return true }
     let line = name ?? preview
@@ -709,6 +722,7 @@ extension ToolEntry {
       let note: String?
       let locations: [Location]
       let input: String?
+      let commandInput: String?
       let digest: InputDigest?
       let diffs: [ToolDiff]
       let access: [String]
@@ -720,7 +734,8 @@ extension ToolEntry {
     }
     let review = Review(
       kind: toolKind, title: title, note: description, locations: locations,
-      input: rawInput, digest: rawInputDigest, diffs: diffs, access: askedAccess, permission: permission)
+      input: rawInput, commandInput: commandInput, digest: rawInputDigest, diffs: diffs, access: askedAccess,
+      permission: permission)
     return DockScrollKey.make(requestKey: "\(id):\(permission?.requestId ?? "")", content: review)
   }
 

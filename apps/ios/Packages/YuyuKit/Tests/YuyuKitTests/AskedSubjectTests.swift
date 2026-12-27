@@ -39,6 +39,52 @@ struct AskedSubjectTests {
       fallbackTitle: "Approval", folder: folder)
   }
 
+  @Test func commandContextRequiresReview() throws {
+    var entry = json(raw: "pwd")
+    let plain = try tool(entry)
+    #expect(plain.isBatchSafePermission)
+    for input in [
+      #"{"command":"pwd","cwd":"/demo/sub"}"#,
+      #"{"command":"pwd","env":{"MODE":"demo","API_TOKEN":"sample"}}"#,
+      #"{"command":"pwd","remote":{"host":"demo"}}"#, "{",
+    ] {
+      entry["commandInput"] = .string(input)
+      let request = try tool(entry)
+      #expect(!request.isBatchSafePermission)
+      #expect(!AskedSubject(request).isWholeInLine)
+      #expect(approval(entry)?.approveOptionId == nil)
+      #expect(request.permissionReviewKey != plain.permissionReviewKey)
+      #expect(!AskedSubject(request).allowsInOneStep(lineFits: true, cardShown: true))
+      #expect(PushNotice.checkNotificationAllow(entries: [.tool(request)], requestId: "req") == .rejectCommandContext)
+      #expect(!LiveActivityShown.allowsLocalInlineApproval(for: request, folder: nil))
+      #expect(SessionsSnapshot.Row.widgetInlinePermission(for: request, folder: nil, blockInlineAllow: false) == nil)
+      if input != "{" {
+        let shown = try #require(AskedSubject(request).reviewText)
+        #expect(shown.contains("demo"))
+        #expect(!shown.contains("command: null"))
+        #expect(!shown.contains("sample"))
+        #expect(!AskedSubject(request).line.contains("demo"))
+      }
+    }
+  }
+
+  @Test func commandReferencesAndClippedArguments() throws {
+    var entry = json(raw: "echo a b")
+    entry["commandInput"] = #"{"command":{"lengths":[4,3]},"cwd":"/demo"}"#
+    let args = AskedSubject(try tool(entry))
+    #expect(args.reviewText?.contains(#"["echo","a b"]"#) == true)
+    entry["commandInput"] = .string(
+      #"{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}"# + "\n{\"env\":\"sample\n…")
+    entry["kind"] = "bot_work_request"
+    entry["workSessionId"] = "session"
+    guard case .botWorkRequest(let work) = ThreadEntry(json: entry) else { throw CancellationError() }
+    let subject = AskedSubject(work.syntheticToolEntry)
+    #expect(subject.unreadableContext)
+    #expect(subject.reviewText?.contains("sh -c echo a b") == true)
+    #expect(subject.reviewText?.contains("demo") == true)
+    #expect(subject.reviewText?.contains("sample") == false)
+  }
+
   @Test(
     arguments: [
       (nil, nil), ("Runs the login tests", nil), (nil, "It needs the network"),

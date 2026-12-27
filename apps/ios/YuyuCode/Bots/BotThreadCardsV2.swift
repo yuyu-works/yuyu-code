@@ -1082,7 +1082,7 @@ struct BotWorkRequestCard: View {
       }
       if targetHost == nil { missingPairing }
 
-      if let text = subject.text {
+      if let text = subject.reviewText {
         AskCode(
           text: text, lines: 3, size: 12, indent: 0,
           spotId: entry.waits ? entry.permission?.requestId : nil,
@@ -1144,9 +1144,11 @@ struct BotWorkRequestCard: View {
             }
           } else {
             let destroys = entry.syntheticToolEntry.effectivePermissionRisk == .destructive
-            let botMcpOption = destroys ? nil : perm.options.first { $0.id == kettuAllowBotMcpOptionId }
+            let botMcpOption =
+              destroys || subject.unreadableContext ? nil : perm.options.first { $0.id == kettuAllowBotMcpOptionId }
             let standardOptions = perm.options.filter {
-              $0.id != kettuAllowBotMcpOptionId && !(destroys && $0.kind.allows && $0.kind != .allowOnce)
+              $0.id != kettuAllowBotMcpOptionId && !(subject.unreadableContext && $0.kind.allows)
+                && !(destroys && $0.kind.allows && $0.kind != .allowOnce)
             }
             VStack(spacing: 8) {
               if !standardOptions.isEmpty {
@@ -1213,11 +1215,11 @@ struct BotWorkRequestCard: View {
   }
 
   private func answer(_ permission: PendingPermission, _ option: PendingPermission.Option, _ subject: AskedSubject) {
-    if option.kind.allows, entry.lacksEditChanges { return }
+    if option.kind.allows, entry.lacksEditChanges || subject.unreadableContext { return }
     if option.kind.allows, foldGate.revealIfFolded() { return }
     let send = {
       answered += 1
-      model.answerer.permission(permission.requestId, option)
+      model.answerer.permission(permission.requestId, option, reviewed: entry.syntheticToolEntry)
     }
     guard subject.isIncomplete, option.kind.allows else { return send() }
     confirming = RequestAnswer(

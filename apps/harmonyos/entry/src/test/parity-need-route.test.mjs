@@ -814,6 +814,25 @@ test('a missing batch receipt stays visible when a later host refuses its answer
   assert.deepEqual(notices, [words.needWords('en').writeFailed]);
 });
 
+test('an allowing write still checks the reviewed command context without a prompt', async () => {
+  const { store } = openApp();
+  const perm = request('h1').request.entry.permission;
+  perm.rawInput = perm.command;
+  perm.commandInput = JSON.stringify({ command: perm.command, cwd: '/demo' });
+  store.permissionForAnswer = () => perm;
+  store.hostOnline = () => true;
+  store.botWorkApprovalRouteFor = () => undefined;
+  let guard;
+  store.clients.get('h1').call = async (_frame, _upload, check) => {
+    guard = check;
+    return {};
+  };
+  await store.resolvePermission('h1/s', 'token', 'yes');
+  assert.equal(guard(), true);
+  perm.commandInput = JSON.stringify({ command: perm.command, cwd: '/demo/sub' });
+  assert.equal(guard(), false);
+});
+
 test('single permission answers still report a host failure and do not use the batch guard', async () => {
   const { store } = openApp();
   store.hostOnline = () => true;

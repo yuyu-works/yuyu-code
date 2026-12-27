@@ -126,6 +126,46 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun commandContextInvalidatesAnOldNotificationButPlainCommandsStillWork() {
+        for (legacy in listOf(false, true)) {
+            val context = if (legacy) "" else ""","commandInput":"{\"command\":\"pwd\",\"cwd\":\"/demo\"}" """
+            val entries = """[{"kind":"tool","id":"t","title":"Run","toolKind":"execute","rawInput":"pwd"$context,
+                "permission":{"requestId":"r","options":[{"id":"yes","name":"Allow once","kind":"allow_once"}]}}]"""
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            if (legacy) {
+                channel.fail("sessions.requests", "unknown_method")
+                    .respondJson("sessions.snapshot", """{"session":{},"seq":1,"entries":$entries}""")
+            } else {
+                channel.respondJson("sessions.requests", """{"entries":$entries}""")
+            }
+            answerer(channel).answerPermissionOption("s", "r", "yes", allows = true)
+            assertEquals(legacy, channel.recorded.any { it.method == "permissions.respond" })
+        }
+    }
+
+    @Test
+    fun commandContextMustMatchEvenWithoutAnAuthenticationPrompt() {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        fun at(path: String) = request.copy(tool = request.tool.copy(
+            toolKind = ToolEntry.Kind.EXECUTE,
+            rawInput = "pwd",
+            commandInput = """{"command":"pwd","cwd":"$path"}""",
+        ))
+        val current = at("/demo/sub")
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> true },
+            computerName = { "Test" },
+            currentRequest = { _, _ -> current },
+        )
+        answers.answer("s", at("/demo"), "allow_once")
+        assertTrue(channel.recorded.isEmpty())
+        answers.answer("s", current, "allow_once")
+        assertEquals(listOf("permissions.respond"), channel.recorded.map { it.method })
+    }
+
+    @Test
     fun batchRechecksEachPermissionBeforeDispatch() = runBlocking {
         val channel = FixtureChannel().respondOk("permissions.respond")
         val current = mutableMapOf<String, ThreadRequest.Permission>()

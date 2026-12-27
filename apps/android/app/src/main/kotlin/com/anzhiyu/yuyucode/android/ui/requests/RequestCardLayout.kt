@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.ToolInputDigest
+import com.anzhiyu.yuyucode.kit.model.commandContext
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -51,6 +52,8 @@ internal data class PermissionRequestPresentation(
     val contentDigested: Boolean = false,
     /** What the agent says about the request. Never what the request would do. */
     val agentWords: List<String>,
+    val hasContext: Boolean = false,
+    val incompleteContext: Boolean = false,
 ) {
     /**
      * Whether the computer sent no command, file or address for a request that has one, or only a
@@ -63,7 +66,7 @@ internal data class PermissionRequestPresentation(
 
     /** Whether the computer truncated an over-64-KiB input (`…\n…`) so expanding on the phone still misses the end. */
     val inputCut: Boolean
-        get() = isHostCutInput(targetText) || isHostCutInput(inputText)
+        get() = incompleteContext || isHostCutInput(targetText) || isHostCutInput(inputText)
 
     /** [targetText] as a row's detail: with hidden characters marked, or that it was not sent. */
     val detail: String
@@ -72,7 +75,7 @@ internal data class PermissionRequestPresentation(
     /** Whether [line] is the whole request, as a row of a list or a notification can show it. */
     val fitsOneLine: Boolean
         get() {
-            if (inputCut || textMissing) return false
+            if (hasContext || inputCut || textMissing) return false
             val text = targetText?.trim()
                 ?: return !textMissing && line.length <= ONE_LINE_PATH_MAX && saysRequestWhole(line)
             if (toolName != null || !saysRequestWhole(text)) return false
@@ -174,6 +177,7 @@ internal fun allowStep(
     inOwnSession: Boolean,
     folded: Boolean = false,
 ): AllowStep = when {
+    presentation.hasContext && presentation.inputCut -> AllowStep.OPEN
     presentation.textMissing || presentation.inputCut ->
         if (inOwnSession) AllowStep.CONFIRM else AllowStep.OPEN
     folded -> AllowStep.SHOW
@@ -240,6 +244,7 @@ internal fun buildPermissionRequestPresentation(
     tool: ToolEntry,
     permissionReason: String? = null,
 ): PermissionRequestPresentation {
+    val context = tool.commandContext()
     val rawInput = tool.rawInput?.takeIf { it.isNotBlank() }
     val paths = (tool.locations.map { it.path } + tool.content.filterIsInstance<ToolContent.Diff>().map { it.path })
         .filter { it.isNotBlank() }
@@ -274,7 +279,9 @@ internal fun buildPermissionRequestPresentation(
         actionTagKey = permissionActionTagKey(tool.toolKind),
         targetText = targetText,
         toolName = toolName,
-        inputText = rawInput.takeIf { it != targetText },
+        inputText = context?.detail?.takeIf { it.isNotEmpty() } ?: rawInput.takeIf { it != targetText },
+        hasContext = context != null,
+        incompleteContext = context?.complete == false,
         omittedInput = tool.rawInputDigest.takeIf { rawInput == null },
         contentDigested = tool.isDigested,
         agentWords = words,

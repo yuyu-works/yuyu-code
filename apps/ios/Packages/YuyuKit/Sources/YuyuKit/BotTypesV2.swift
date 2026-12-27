@@ -2344,6 +2344,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
   public var toolKind: ToolEntry.Kind
   public var locations: [ToolEntry.Location]
   public var rawInput: String?
+  public var commandInput: String?
   /// The lists of the access it asks for; empty where it asks for none or its computer sent no list.
   public var content: [ToolContent]
   public var permission: PendingPermission?
@@ -2398,6 +2399,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       permission: asked,
       permissionResult: permissionResult,
       rawInput: rawInput,
+      commandInput: commandInput,
       rawInputDigest: nil,
       description: nil,
       label: nil,
@@ -2447,6 +2449,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
     toolKind = try c.decodeIfPresent(ToolEntry.Kind.self, forKey: .toolKind) ?? .other
     locations = try c.decodeIfPresent([ToolEntry.Location].self, forKey: .locations) ?? []
     rawInput = try c.decodeIfPresent(String.self, forKey: .rawInput)
+    commandInput = try c.decodeIfPresent(String.self, forKey: .commandInput)
     content = try c.decodeIfPresent([ToolContent].self, forKey: .content) ?? []
     permission = try c.decodeIfPresent(PendingPermission.self, forKey: .permission)
     permissionResult = try c.decodeIfPresent(PermissionResult.self, forKey: .permissionResult)

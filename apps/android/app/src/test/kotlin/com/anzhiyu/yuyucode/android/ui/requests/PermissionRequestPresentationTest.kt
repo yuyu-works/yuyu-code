@@ -1,6 +1,10 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -116,6 +120,44 @@ class PermissionRequestPresentationTest {
 
     private fun rowTitle(request: ThreadRequest) =
         resolveInboxRowTitle(entry(request), RequestStore.Snapshot()).first
+
+    @Test
+    fun commandContextRequiresReview() {
+        val plain = request(input = "pwd")
+        assertTrue(buildPermissionRequestPresentation(plain).offersAllowOnce)
+        for (input in listOf(
+            """{"command":"pwd","cwd":"/demo/sub"}""",
+            """{"command":"pwd","env":{"MODE":"demo","API_TOKEN":"sample"}}""",
+            """{"command":"pwd","remote":{"host":"demo"}}""",
+            "{",
+        )) {
+            val encoded = JsonPrimitive(input)
+            val wire = Json.parseToJsonElement(
+                """{"kind":"tool","id":"t","title":"Run","toolKind":"execute","rawInput":"pwd","commandInput":$encoded}""",
+            )
+            val req = plain.copy(tool = (ThreadEntry.fromJson(wire.jsonObject) as ThreadEntry.Tool).entry)
+            val shown = buildPermissionRequestPresentation(req)
+            assertFalse(shown.offersAllowOnce)
+            assertFalse(isInboxEntryBatchEligible(entry(req)))
+            assertNull(widget(null, listOf(req)).allowOptionId)
+            assertNull(permissionApproval(req, "e1", "tester", "s1", 0L).approveOptionId)
+            assertFalse(shown.headline.contains("demo"))
+            assertFalse(shown.inputText.orEmpty().contains("sample"))
+            if (input != "{") assertTrue(shown.inputText.orEmpty().contains("demo"))
+        }
+    }
+
+    @Test
+    fun commandContextExpandsStoredArgumentsAndHidesClippedTails() {
+        val plain = request(input = "echo a b")
+        fun shown(input: String) = buildPermissionRequestPresentation(plain.copy(tool = plain.tool.copy(commandInput = input)))
+        val args = shown("""{"command":{"lengths":[4,3]},"cwd":"/demo"}""")
+        assertTrue(args.inputText.orEmpty().contains("""["echo","a b"]"""))
+        val wrapped = shown("""{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}""" + "\n{\"env\":\"sample\n…")
+        assertTrue(wrapped.inputText.orEmpty().contains("sh -c echo a b"))
+        assertFalse(wrapped.inputText.orEmpty().contains("sample"))
+        assertEquals(AllowStep.OPEN, allowStep(wrapped, inOwnSession = true))
+    }
 
     @Test
     fun fileRequestsKeepAllTargetsForReview() {
