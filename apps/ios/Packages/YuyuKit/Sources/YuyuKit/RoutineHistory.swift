@@ -43,6 +43,28 @@ public struct RoutineHistory: Sendable {
     return run.time ?? run.endedAt
   }
 
+  /// Only pages read during this pass can authorize the host's all-or-nothing mark.
+  /// Publish each page immediately, including when the following read fails.
+  public static func readUnseen(
+    isolation: isolated (any Actor)? = #isolation,
+    _ unseen: Routine.Unseen, read: (Double?) async throws -> RunPage, publish: (RunPage) -> Void
+  ) async throws -> Bool {
+    var before: Double?
+    var ids = Set<String>()
+    var runs: [RoutineRun] = []
+    repeat {
+      try Task.checkCancellation()
+      let page = try await read(before)
+      try Task.checkCancellation()
+      let added = page.runs.filter { ids.insert($0.id).inserted }
+      runs.append(contentsOf: added)
+      publish(RunPage(runs: runs, older: page.older))
+      if !hasMoreUnseen(runs, unseen: unseen) { return true }
+      guard let cursor = page.older, !added.isEmpty, before.map({ cursor < $0 }) ?? true else { return false }
+      before = cursor
+    } while true
+  }
+
   /// A whole-routine markSeen includes stopped and interrupted runs as well as results.
   /// Count those records when deciding if there are unread IDs on the next page.
   public static func hasMoreUnseen(_ runs: [RoutineRun], unseen: Routine.Unseen) -> Bool {

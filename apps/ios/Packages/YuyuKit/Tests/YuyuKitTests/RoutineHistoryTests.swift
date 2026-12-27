@@ -65,4 +65,35 @@ import YuyuKit
     #expect(RoutineHistory.remaining(until: 86_399_999, now: now) == .hours(23))
     #expect(RoutineHistory.remaining(until: 86_400_000, now: now) == .days(1))
   }
+
+  @Test(arguments: [0, 1, 2])
+  func marksOnlyAfterEveryUnseenPageWasRead(successfulPages: Int) async {
+    struct Offline: Error {}
+    let first = (1...50).map { run(String($0), .succeeded, Double(100 - $0)) }
+    let last = run("last", .failed, 1)
+    var shown: [RoutineRun] = []
+    let complete = try? await RoutineHistory.readUnseen(.init(failed: 1, ended: 51)) { cursor in
+      if cursor == nil && successfulPages > 0 { return RunPage(runs: first, older: 50) }
+      if cursor == 50 && successfulPages > 1 { return RunPage(runs: [last], older: nil) }
+      throw Offline()
+    } publish: {
+      shown = $0.runs
+    }
+    #expect((complete == true) == (successfulPages == 2))
+    #expect(shown.count == [0, 50, 51][successfulPages])
+  }
+
+  @Test func missingOrRepeatedUnseenIDsDoNotAuthorizeAMark() async throws {
+    let first = run("first", .failed, 1)
+    let complete = try await RoutineHistory.readUnseen(.init(failed: 2, ended: 2)) { cursor in
+      RunPage(runs: [first], older: 1)
+    } publish: { _ in
+    }
+    #expect(!complete)
+    let missing = try await RoutineHistory.readUnseen(.init(failed: 2, ended: 2)) { _ in
+      RunPage(runs: [first], older: nil)
+    } publish: { _ in
+    }
+    #expect(!missing)
+  }
 }

@@ -20,6 +20,7 @@ struct RoutineCardPage: View {
   @State private var grantError: String?
   @State private var fresh = 0
   @State private var loaded = false
+  @State private var refresh = 0
 
   private var store: RoutinesStore { app.requests.routines }
   private var routine: Routine? { store.routine(host.id, routineId) }
@@ -76,9 +77,9 @@ struct RoutineCardPage: View {
         runNow(routine)
       }
     }
-    .task(id: "\(live)#\(host.welcomeGeneration)") { await load() }
+    .task(id: "\(live)#\(host.welcomeGeneration)#\(refresh)") { await load() }
     .onChange(of: routine?.unseen) {
-      if loaded { rememberAndMarkSeen() }
+      if loaded, let unseen = routine?.unseen, unseen.ended > 0 || unseen.failed > 0 { refresh += 1 }
     }
     // A host refresh may even remove the routine. Keep the sheet on the route and show any
     // error after dismissal, when the presenting page can display its alert again.
@@ -253,35 +254,38 @@ struct RoutineCardPage: View {
       return
     }
     await store.load(host)
-    guard !Task.isCancelled, routine != nil else { return }
-    await store.loadRuns(host, routineId)
-    // The host marks every page at once. Capture unread IDs before the first mark, but
-    // leave older, already-read history for the explicit Earlier runs button.
-    while !Task.isCancelled, live, let routine, let cursor = store.older(host.id, routineId),
-      RoutineHistory.hasMoreUnseen(store.history(host.id, routine), unseen: routine.unseen)
-    {
-      await store.loadEarlierRuns(host, routineId)
-      if store.older(host.id, routineId) == cursor { break }
+    guard !Task.isCancelled, let target = routine else { return }
+    let readList = store.lists[host.id]?.error == nil
+    do {
+      let complete = try await RoutineHistory.readUnseen(target.unseen) { cursor in
+        try await host.client.runs(routineId, before: cursor)
+      } publish: { page in
+        store.putRuns(host.id, routineId, page)
+        remember(target, runs: page.runs)
+      }
+      guard !Task.isCancelled, live, let current = routine else { return }
+      if current.unseen != target.unseen {
+        refresh += 1
+        return
+      }
+      if readList, complete, current.unseen.ended > 0 || current.unseen.failed > 0 {
+        try await host.client.markSeen(routineId)
+      }
+    } catch {
+      guard !Task.isCancelled else { return }
+      store.actionError = host.words(for: error)
     }
     guard !Task.isCancelled else { return }
     loaded = true
-    rememberAndMarkSeen()
     if let made = try? await host.client.artifacts(), !Task.isCancelled {
       artifacts = Dictionary(grouping: made, by: \.sessionId)
     }
   }
 
-  private func rememberAndMarkSeen() {
-    guard let routine else { return }
-    remember(routine)
-    guard live, routine.unseen.ended > 0 || routine.unseen.failed > 0 else { return }
-    Task { try? await host.client.markSeen(routine.id) }
-  }
-
-  private func remember(_ routine: Routine) {
+  private func remember(_ routine: Routine, runs page: [RoutineRun]? = nil) {
     let unseen = max(routine.unseen.ended, routine.unseen.failed)
     guard unseen > 0 else { return }
-    let runs = store.history(host.id, routine)
+    let runs = page ?? store.history(host.id, routine)
     visit.unread.formUnion(RoutineHistory.unread(runs, limit: unseen))
     fresh = max(fresh, unseen, visit.unread.count)
   }

@@ -372,6 +372,10 @@ final class RoutinesStore {
 
   func older(_ hostId: String, _ routineId: String) -> Double? { runs["\(hostId)/\(routineId)"]?.older }
 
+  func putRuns(_ hostId: String, _ routineId: String, _ page: RunPage) {
+    runs["\(hostId)/\(routineId)"] = page
+  }
+
   /// Reads a routine's latest runs, keeping the earlier ones already read.
   func loadRuns(_ host: HostModel, _ routineId: String) async {
     guard let page = try? await host.client.runs(routineId) else { return }
