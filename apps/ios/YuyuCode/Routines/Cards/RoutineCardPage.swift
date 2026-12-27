@@ -295,7 +295,7 @@ struct RoutineCardPage: View {
 enum RoutineCardSchedule {
   static func words(_ schedule: Schedule, clock: RoutineScheduleClock) -> String {
     switch schedule {
-    case .every(let minutes, _) where minutes == 60: return RoutineFormat.cadence(schedule)
+    case .every: return RoutineFormat.cadence(schedule)
     case .once(let at):
       let date = clock.date(once: at)
       let time = clock.format(date, .dateTime.hour().minute())
