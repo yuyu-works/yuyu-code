@@ -718,13 +718,15 @@ test('quick approval needs exactly one allow_once without a note and may retain 
   assert.deepEqual(sent, [['a/s', 'permission', 'no']]);
 });
 
-test('agent profiles keep a single tinted ground and the example icons use their own wash', t => {
+test('agent tints sit on a card even in a waiting row and the example icons use their own wash', t => {
   const { store, page } = fixture(t);
   const palette = LIGHT_PALETTE;
-  for (const [agentId, ground] of [['claude-code~work', palette.attTint], ['codex~home', palette.violetTint],
+  for (const [agentId, ground] of [['claude-code~work', scope.withAlpha(palette.att, 0.1)],
+    ['codex~home', scope.withAlpha(palette.violet, 0.12)],
     ['another', palette.subtle]]) {
     const avatar = open(scope.RoutineCardAvatar, { store, agentId, palette });
-    assert.equal(all(avatar, 'Stack')[0].backgroundColor[0], ground);
+    assert.equal(all(avatar, 'Stack')[0].backgroundColor[0], palette.card);
+    assert.equal(all(avatar, 'Row')[0].backgroundColor[0], ground);
   }
   store.routines = [];
   page.update();

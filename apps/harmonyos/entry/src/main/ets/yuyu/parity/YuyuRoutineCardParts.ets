@@ -36,10 +36,9 @@ export struct RoutineCardAvatar {
   @Prop reduceMotion: boolean = false;
 
   private ground(): string {
-    if (this.botId && this.store.botById(this.hostId, this.botId)) return this.palette.controlTint;
     const harness = harnessIdOf(this.agentId);
-    if (harness === 'claude-code') return this.palette.attTint;
-    if (harness === 'codex') return this.palette.violetTint;
+    if (harness === 'claude-code') return withAlpha(this.palette.att, 0.1);
+    if (harness === 'codex') return withAlpha(this.palette.violet, 0.12);
     return this.palette.subtle;
   }
 
@@ -55,11 +54,13 @@ export struct RoutineCardAvatar {
           ground: this.palette.card, isDark: this.isDark, reduceMotion: this.reduceMotion, status: '',
         });
       } else {
+        Row().width(this.faceSize).height(this.faceSize).backgroundColor(this.ground());
         AgentBubble({ agentId: this.agentId, agentName: this.agentId, isDark: this.isDark,
-          bubbleColor: withAlpha(this.ground(), 0), ink: this.palette.ink, bubbleSize: this.faceSize });
+          bubbleColor: withAlpha(this.palette.card, 0), ink: this.palette.ink, bubbleSize: this.faceSize });
       }
     }.width(this.faceSize).height(this.faceSize).borderRadius(this.faceSize * 0.28)
-    .backgroundColor(this.ground()).clip(true).accessibilityLevel('no');
+    .backgroundColor(this.botId && this.store.botById(this.hostId, this.botId) ? this.palette.controlTint : this.palette.card)
+    .clip(true).accessibilityLevel('no');
   }
 }
 
