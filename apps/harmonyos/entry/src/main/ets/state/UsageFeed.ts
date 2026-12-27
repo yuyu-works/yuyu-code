@@ -32,20 +32,29 @@ function samePage(page: UsagePage, query: UsageQuery): boolean {
     sameNumbers(page.starts, query.starts);
 }
 
-// A day is an index into this computer's own heatmap. Both boundaries must match,
-// including on short or long local days. Keep the original rows for single-host views.
-function alignedSummary(page: UsagePage, starts: number[]): UsageSummary {
-  const summary = page.summary;
-  if (sameNumbers(page.starts, starts)) return summary;
+function dayIndices(starts: number[]): Map<number, number> {
   const indices = new Map<number, number>();
   for (let i = 0; i + 1 < starts.length; i++) indices.set(starts[i], i);
+  return indices;
+}
+
+// A day is an index into this computer's own heatmap. Both boundaries must match,
+// including on short or long local days.
+function alignedDays(page: UsagePage, starts: number[], indices: Map<number, number>): DayUsage[] {
   const days: DayUsage[] = [];
-  for (const row of summary.days) {
+  for (const row of page.summary.days) {
     const day = indices.get(page.starts[row.day]);
     if (day !== undefined && page.starts[row.day + 1] === starts[day + 1]) {
       days.push({ day, agentId: row.agentId, parts: row.parts });
     }
   }
+  return days;
+}
+
+function alignedSummary(page: UsagePage, starts: number[]): UsageSummary {
+  const summary = page.summary;
+  if (sameNumbers(page.starts, starts)) return summary;
+  const days = alignedDays(page, starts, dayIndices(starts));
   return { days, clock: summary.clock, models: summary.models, projects: summary.projects,
     sources: summary.sources, first: summary.first, agents: summary.agents, pricesAsOf: summary.pricesAsOf };
 }
@@ -100,6 +109,53 @@ export function offlineCachedPage(cached: UsagePage, range: UsageRange, today: n
 function minimum(values: Array<number | null>): number | null {
   const found = values.filter((value: number | null): boolean => value !== null) as number[];
   return found.length === 0 ? null : Math.min(...found);
+}
+
+function offlineMatch(candidates: SavedUsage[], query: UsageQuery): SavedUsage | undefined {
+  let match: SavedUsage | undefined;
+  const summaries: UsageSummary[] = [];
+  let remaining: Map<number, number> | undefined;
+  let from = Infinity;
+  let to = -Infinity;
+  // Reads are saved in completion order, even when two finish in the same millisecond.
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const item = candidates[i];
+    if (item.page.calendar.timeZone !== query.calendar.timeZone) continue;
+    if (match === undefined && samePage(item.page, query)) return item;
+    const page = offlineCachedPage(item.page, query.choice, query.today);
+    if (page === null) continue;
+    if (match === undefined && page.range.from <= query.range.from && page.range.to >= query.range.to) {
+      return { page, choice: query.choice, readAt: item.readAt };
+    }
+
+    // Keep the heatmap outside the selection too. Claim days after copying all
+    // their agent rows, including days with no rows (a known zero).
+    if (remaining === undefined) remaining = dayIndices(query.starts);
+    const days = alignedDays(page, query.starts, remaining);
+    let contributes = false;
+    for (let d = 0; d + 1 < page.starts.length; d++) {
+      const start = page.starts[d];
+      const end = page.starts[d + 1];
+      const day = remaining.get(start);
+      if (day === undefined || query.starts[day + 1] !== end) continue;
+      remaining.delete(start);
+      if (start < page.range.from || end > page.range.to) continue;
+      contributes = true;
+      from = Math.min(from, start);
+      to = Math.max(to, end);
+    }
+    if (!contributes) continue;
+    if (match === undefined) match = { page, choice: query.choice, readAt: item.readAt };
+    const summary = page.summary;
+    summaries.push({ days, clock: [], models: [], projects: [], sources: summary.sources,
+      first: summary.first, agents: summary.agents, pricesAsOf: summary.pricesAsOf });
+    if (remaining.size === 0) break;
+  }
+  if (match === undefined || summaries.length === 1) return match;
+  const combined: UsagePage = { calendar: query.calendar, today: match.page.today, starts: query.starts,
+    range: { from, to }, summary: mergeUsageSummaries(summaries), hours: null, clock: match.page.clock,
+    scope: query.scope, cached: true, dailyOnly: true };
+  return { page: combined, choice: query.choice, readAt: match.readAt };
 }
 
 export function mergeUsageSummaries(list: UsageSummary[]): UsageSummary {
@@ -495,17 +551,8 @@ export class UsageFeed {
     for (const host of this.hosts) {
       const saved = this.saved.get(host.id) ?? [];
       const candidates = saved.filter((item: SavedUsage): boolean => item.page.scope === query.scope);
-      let match = candidates.find((item: SavedUsage): boolean => samePage(item.page, query));
-      if (!host.online && match === undefined) {
-        const local = candidates.filter(item => item.page.calendar.timeZone === query.calendar.timeZone);
-        if (this.range.kind === 'custom') {
-          match = local.slice().reverse().find((item: SavedUsage): boolean => sameChoice(item.choice, this.range));
-        }
-        for (let i = local.length - 1; match === undefined && i >= 0; i--) {
-          const page = offlineCachedPage(local[i].page, this.range, query.today);
-          if (page !== null) match = { page, choice: this.range, readAt: local[i].readAt };
-        }
-      }
+      const match = host.online ? candidates.find((item: SavedUsage): boolean => samePage(item.page, query)) :
+        offlineMatch(candidates, query);
       const last = candidates[candidates.length - 1];
       const status = this.statuses.get(host.id) ?? null;
       if (host.online && fresh === undefined) fresh = match?.page;

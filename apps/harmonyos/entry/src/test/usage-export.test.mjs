@@ -312,6 +312,80 @@ test('offline All time and custom ranges align days before the newest heatmap st
   }
 });
 
+test('offline ranges keep days only the refreshed computer read before the week changed', async t => {
+  const shared = calendar.heatmapRange(calendar.add(2, from)).from;
+  const earlier = calendar.add(-1, shared);
+  const { feed, a, offline, state, tab } = await acrossMidnight(t, { kind: 'days', days: 7 }, {
+    a: [[earlier, 5], [shared, 30]], b: [[shared, 60]],
+  });
+  const refreshed = { ...a, online: false };
+  feed.updateHosts([offline, refreshed]);
+  for (const [start, end, expected] of [[earlier, earlier, [5]], [shared, shared, [90]], [earlier, shared, [5, 90]]]) {
+    feed.setRange({ kind: 'custom', from: start, to: end });
+    const p = state().page;
+    const dashboard = await dashboardFor(p, null);
+    const run = await exported(p, 'tokens', null);
+    const data = JSON.parse(run('json').text);
+    const rows = csv(run('csv').text);
+    const total = expected.reduce((sum, value) => sum + value, 0);
+    assert.deepEqual([dashboard.facts.tokens, data.totals.tokens, Number(rows[0].total_tokens)], [total, total, total]);
+    assert.equal(tab.allAgentsValue(p), String(total));
+    assert.deepEqual(dashboard.trend.bars.map(bar => bar.total), expected);
+    assert.deepEqual(data.series.points.map(point => point.tokens), expected);
+    assert.deepEqual(rows.filter(row => row.section === 'daily').map(row => Number(row.total_tokens)), expected);
+    assert.deepEqual(p.hostIds, ['b', 'a']);
+    assert.equal(data.filters.host, 'Two, One');
+  }
+  feed.updateHosts([refreshed]);
+  assert.equal((await dashboardFor(state().page, null)).facts.tokens, 35);
+  feed.setRange({ kind: 'all' });
+  assert.equal((await dashboardFor(state().page, null)).facts.tokens, 35);
+});
+
+test('offline days prefer a newer zero to an older exact range and ignore another time zone', async t => {
+  const today = calendar.add(2, from);
+  const shared = calendar.heatmapRange(today).from;
+  const earlier = calendar.add(-1, shared);
+  const range = { kind: 'custom', from: earlier, to: shared };
+  const host = { id: 'a', name: 'One', online: true };
+  let local = calendar;
+  let state;
+  const feed = new UsageFeed(async (_, method, params) => {
+    if (method !== 'usage.summary') throw Error('unavailable');
+    const days = params.from === earlier ? [
+      { day: params.dayStarts.indexOf(earlier), agentId, input: 3 },
+      { day: params.dayStarts.indexOf(earlier), agentId: 'other', input: 2 },
+      { day: params.dayStarts.indexOf(shared), agentId, input: local === calendar ? 30 : 100 },
+    ] : [{ day: params.dayStarts.indexOf(today), agentId, input: 7 }];
+    const models = days.map(row => ({ ...row, model: 'M' }));
+    return { days, models, projects: [], sources: {}, agents: [agentId, 'other'], pricesAsOf: '', first: earlier };
+  }, value => { state = value; }, () => local, () => today);
+  t.after(() => feed.close());
+  feed.setRange(range);
+  feed.open([host]);
+  await new Promise(setImmediate);
+  feed.setRange({ kind: 'days', days: 7 });
+  await new Promise(setImmediate);
+  local = new UsageCalendar(1, 'Other');
+  feed.setRange(range);
+  await new Promise(setImmediate);
+  feed.updateHosts([{ ...host, online: false }]);
+  local = calendar;
+  feed.setRange(range);
+  const p = state.page;
+  const run = await exported(p, 'tokens', null);
+  const data = JSON.parse(run('json').text);
+  const dashboard = await dashboardFor(p, null);
+  assert.equal(dashboard.facts.tokens, 5);
+  assert.equal(dashboard.activity.days.at(-1).parts.input, 7);
+  assert.deepEqual(data.breakdowns.agents.map(row => row.tokens), [3, 2]);
+  assert.deepEqual(data.series.points.map(point => point.tokens), [5, 0]);
+  assert.deepEqual(csv(run('csv').text).filter(row => row.section === 'daily').map(row => row.total_tokens), ['5', '0']);
+  assert.equal(data.filters.dailyOnly, true);
+  assert.deepEqual(data.breakdowns.models, []);
+  assert.equal(p.hours, null);
+});
+
 test('across midnight a previously selected day keeps matching hourly readings from both computers', async t => {
   const { state } = await acrossMidnight(t, { kind: 'custom', from, to: from });
   const data = JSON.parse((await exported(state().page))('json').text);
