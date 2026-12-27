@@ -747,7 +747,7 @@ test('New session orders accounts within install groups as each computer reports
 });
 
 test('an agent status received during an agents.list read wins on the detail page', () => {
-  const client = new LiveSessions('mac', 'Studio Mac', true);
+  const client = new LiveSessions('mac', 'Studio Mac');
   const before = { id: 'codex', name: 'Desk', state: 'ready', subscription: { renews: false } };
   const request = client.listAgents();
   const stopped = { ...before, subscription: { renews: true, stopped: { at: 1234 } } };

@@ -398,6 +398,24 @@ class NewSessionLogicTest {
     }
 
     @Test
+    fun automaticSubmissionChecksTheLoginAfterPreparationAndUpload() {
+        val first = agent("codex", "Work").copy(account = AgentAccount("account", "Work", id = "first"))
+        val other = agent("other", "Personal")
+        val host = HostUiState("host", "Computer", agents = listOf(first, other), settingsReadFinished = true)
+        val replacement = first.copy(account = first.account!!.copy(id = "second"))
+        val changed = host.copy(agents = listOf(replacement, other))
+        val automatic = SessionSubmission(first, null)
+        assertTrue(automatic.matches(host))
+        assertTrue(automatic.matches(host.copy(agents = listOf(first.copy(state = "starting"), other))))
+        assertEquals(first.id, sessionStartAgent(changed, null))
+        assertFalse(automatic.matches(changed))
+        assertFalse(automatic.matches(host.copy(agents = listOf(first.copy(account = null), other))))
+        assertFalse(automatic.matches(host.copy(defaultAgentId = other.id)))
+        assertTrue(SessionSubmission(replacement, null).matches(changed))
+        assertFalse(SessionSubmission(replacement, SessionAccountChoice(first)).matches(changed))
+    }
+
+    @Test
     fun restoredDraftChecksTheLoginBehindTheSameRegistration() {
         val first = agent("codex~work", "Work").copy(account = AgentAccount("account", "Work", id = "first"))
         val second = first.copy(account = first.account!!.copy(id = "second"))

@@ -44,7 +44,6 @@ final class HostModel: Identifiable {
   var hostSettings: HostSettings? { accountSettings.value }
   var waitingForSettings: Bool { accountSettings.waiting }
   private(set) var changingAccount = false
-  @ObservationIgnored private var accountRevision = 0
   /// Shared by the Marketplace, task deliveries and pending publish cards on this computer.
   private(set) var marketAccount: MarketAccount?
   @ObservationIgnored private var marketAccountRead: Task<Void, Never>?
@@ -1459,13 +1458,11 @@ final class HostModel: Identifiable {
 
   /// 主动拉取主机最新智能体列表并写入缓存，作为重命名等管理操作后事件广播的兜底同步。
   func refreshAgents() async {
-    let revision = accountRevision
+    let revision = cache.accountRevision
     let connection = welcomeGeneration
     guard state.isConnected, let latest = try? await client.agents(), state.isConnected,
-      connection == welcomeGeneration, revision == accountRevision
+      connection == welcomeGeneration, cache.loadAgents(latest, askedAt: revision)
     else { return }
-    accountRevision += 1
-    cache.loadAgents(latest)
     saveLists()
   }
 
@@ -2608,16 +2605,14 @@ final class HostModel: Identifiable {
     let reply: HostSettings
     do {
       reply = try await client.changeAccount(change, from: latest) { [self] removed in
-        accountRevision += 1
         cache.invalidateRegistration(removed)
         saveLists()
       }
     } catch {
       if current(), let read = try? await client.hostSettings(), current() {
         acceptSettings(read, askedAt: asked)
-        if let fresh = try? await client.agents(), current() {
-          accountRevision += 1
-          cache.loadAgents(fresh)
+        let accountsAt = cache.accountRevision
+        if let fresh = try? await client.agents(), current(), cache.loadAgents(fresh, askedAt: accountsAt) {
           saveLists()
         }
       }
@@ -2630,12 +2625,12 @@ final class HostModel: Identifiable {
       guard sessionDefault == id else { throw failed }
       return
     }
+    let accountsAt = cache.accountRevision
     let list = try await client.agents()
     guard current(), let confirmed = hostSettings, change.matches(confirmed) else { throw failed }
     if case .remove(let removed) = change,
       list.contains(where: { $0.id == removed && $0.registered != false }) { throw failed }
-    accountRevision += 1
-    cache.loadAgents(list)
+    guard cache.loadAgents(list, askedAt: accountsAt) else { throw failed }
     saveLists()
   }
 
@@ -2951,7 +2946,7 @@ final class HostModel: Identifiable {
       supportsDelta: supportsDelta,
       forceFull: !hasLiveSessionSync || !cache.loaded
     )
-    let accountsAt = accountRevision
+    let accountsAt = cache.accountRevision
     let accountConnection = welcomeGeneration
     let lists = await client.lists(since: syncToken.since)
     guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
@@ -2984,12 +2979,10 @@ final class HostModel: Identifiable {
     }
     var metadataLists = lists
     metadataLists.sessions = .failure(CancellationError())
-    if accountsAt != accountRevision || accountConnection != welcomeGeneration {
+    if accountConnection != welcomeGeneration {
       metadataLists.agents = .failure(CancellationError())
-    } else if case .success = metadataLists.agents {
-      accountRevision += 1
     }
-    cache.load(metadataLists)
+    cache.load(metadataLists, agentsAskedAt: accountsAt)
     // Read again once the connection is back.
     guard !lists.isInterrupted else { return }
     note(lists.gaps, of: [.sessions, .projects, .agents, .agentOptions])

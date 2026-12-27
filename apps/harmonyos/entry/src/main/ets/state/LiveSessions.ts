@@ -120,7 +120,7 @@ import {
   parseIdleReleaseState, parseInstalledPlugins, parseOwnRelayCheck, parseRelayRegionSamples,
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
-import { SUBSCRIPTION_DATES, validSubscriptionDay } from './UsageSubscriptions';
+import { validSubscriptionDay } from './UsageSubscriptions';
 import type { SubscriptionChange } from './UsageSubscriptions';
 import {
   parseClaudeSettings, parseHostEnvironment,
@@ -2577,10 +2577,7 @@ export class LiveSessions {
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
   private summaryCache: Map<string, CachedSummaryEntry> = new Map();
 
-  private readonly subscriptionDates: boolean;
-
-  constructor(hostId: string, hostName: string, subscriptionDates: boolean = SUBSCRIPTION_DATES) {
-    this.subscriptionDates = subscriptionDates;
+  constructor(hostId: string, hostName: string) {
     this.hostId = hostId;
     this.hostName = hostName;
   }
@@ -4998,12 +4995,11 @@ export class LiveSessions {
         const raw = event.agent ?? event.status ?? event;
         const rich = parseRichAgentStatus(raw);
         if (rich === undefined || this.removedAgents.has(rich.id)) return {};
-        if (this.subscriptionDates || rich.registered === false || !rich.enabled) {
-          for (const read of this.pending.values()) {
-            if (read.request.method !== 'agents.list' && read.request.method !== 'agents.check') continue;
-            if (!read.agentEvents) read.agentEvents = new Map();
-            read.agentEvents.set(rich.id, object(raw));
-          }
+        // Even a ready registration can now belong to a different login.
+        for (const read of this.pending.values()) {
+          if (read.request.method !== 'agents.list' && read.request.method !== 'agents.check') continue;
+          if (!read.agentEvents) read.agentEvents = new Map();
+          read.agentEvents.set(rich.id, object(raw));
         }
         return { agentChanged: parseLiveAgentStatus(object(raw)), richAgentChanged: this.keepInstallLog(rich) };
       }

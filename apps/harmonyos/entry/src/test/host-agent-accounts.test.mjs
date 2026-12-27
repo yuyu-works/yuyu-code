@@ -22,8 +22,14 @@ async function paired() {
     settings: { general: { defaultAgent: A }, disabledAgents: ['other'], agentOrder: [A, B, C] },
     agents: [A, B, C].map(account), calls: [], store,
   };
-  const client = new HostSessions('h1', 'Mac', async raw => {
+  const client = new HostSessions('h1', 'Mac', async (raw, upload, response, canSend) => {
     const { id, method, params } = JSON.parse(raw);
+    if (method === 'sessions.create' && mac.queue) {
+      mac.queued = canSend(false, false);
+      await mac.queue;
+      mac.canReplay = canSend(true, false);
+      if (!canSend(false, true)) throw new Error('stale');
+    }
     mac.calls.push([method, params]);
     const reply = result => client.receive({ id, type: 'response', result: structuredClone(result) });
     if (method === 'settings.get') {
@@ -455,6 +461,99 @@ test('a login replacement under the same registration blocks live and restored d
   await restored.start();
   assert.deepEqual(mac.calls.slice(start).filter(([m]) => ['sessions.prepare', 'sessions.create'].includes(m))
     .map(([m, params]) => [m, params.agentId]), [['sessions.prepare', B], ['sessions.create', B]]);
+});
+
+test('a login push wins over an older list for live and restored choices', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  const key = store.newSessionDraftId;
+  const original = composer(store);
+  store.setDraft(key, original.prompt);
+  original.chooseAgent(B);
+  await turn();
+  const list = Promise.withResolvers();
+  mac.waitList = list.promise;
+  const stale = store.refreshHostAgents('h1');
+  await turn();
+  assert.equal(mac.waitList, undefined);
+  const wire = store.clients.get('h1').wire;
+  const checking = wire.checkAgents();
+  const replacement = account(B);
+  replacement.account.id = 'replacement';
+  store.clients.get('h1').receive({ type: 'agent.status', status: replacement });
+  assert.equal(original.accountUnavailable(), true);
+  list.resolve();
+  await stale;
+  const checked = wire.receive({ type: 'response', id: checking.id, result: mac.agents });
+  assert.equal(checked.richAgents.find(agent => agent.id === B).account.id, 'replacement');
+  const restored = composer(store);
+  restored.restoreOptions();
+  const before = mac.calls.length;
+  for (const page of [original, restored]) {
+    page.syncAgentsFromStore();
+    await page.prepare();
+    await page.start();
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.preparedId, '');
+  }
+  assert.equal(store.hostRichAgent('h1', B).account.id, 'replacement');
+  assert.equal(store.hostRichAgent('h1', C).account.id, C);
+  assert.equal(store.draftOptions(key).accountId, B);
+  assert.equal(store.draftText(key), 'Test');
+  assert.deepEqual(mac.calls.slice(before).filter(([m]) => ['sessions.prepare', 'sessions.create'].includes(m)), []);
+  restored.chooseAgent(B);
+  await turn();
+  await restored.start();
+  assert.equal(mac.calls.filter(([m]) => m === 'sessions.create').length, 1);
+});
+
+for (const [replace, prepared] of [[true, true], [true, false], [false, true]]) {
+  test(`queued automatic create keeps later edits, replaced=${replace}, prepared=${prepared}`, async () => {
+    const mac = await paired();
+    const { store } = mac;
+    const page = composer(store);
+    const key = store.newSessionDraftId;
+    store.setDraft(key, page.prompt);
+    if (!prepared) page.agentId = A;
+    page.syncAgentsFromStore();
+    await turn();
+    assert.equal(page.explicitAgent, false);
+    assert.equal(page.preparedId, prepared ? 'held-' + A : '');
+    const queue = Promise.withResolvers();
+    mac.queue = queue.promise;
+    const start = page.start();
+    await turn();
+    assert.equal(mac.queued, true);
+    page.editPrompt('Later edit');
+    const status = account(A);
+    if (replace) status.account.id = 'replacement';
+    store.clients.get('h1').receive({ type: 'agent.status', status });
+    queue.resolve();
+    await start;
+    assert.equal(mac.calls.filter(([m]) => m === 'sessions.create').length, replace ? 0 : 1);
+    assert.equal(mac.canReplay, !replace);
+    assert.equal(page.failed, replace);
+    assert.equal(store.draftText(key), 'Later edit');
+    assert.equal(page.prompt, 'Later edit');
+    if (replace) {
+      page.syncAgentsFromStore();
+      assert.equal(page.preparedId, '');
+    }
+  });
+}
+
+test('an automatic start cannot adopt a preparation from the previous login', async () => {
+  const mac = await paired();
+  const page = composer(mac.store);
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.preparedId, 'held-' + A);
+  const changed = account(A);
+  changed.account.id = 'replacement';
+  mac.store.clients.get('h1').receive({ type: 'agent.status', status: changed });
+  await page.start();
+  const create = mac.calls.find(([m]) => m === 'sessions.create');
+  assert.equal(create?.[1].preparedId, undefined);
 });
 
 test('a queued create rechecks the login after preparation', async () => {

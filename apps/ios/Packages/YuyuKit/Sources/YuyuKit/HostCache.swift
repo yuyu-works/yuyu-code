@@ -20,6 +20,10 @@ public struct HostCache: Sendable {
   /// The No project group's orders; nil until a host that keeps them has said.
   public private(set) var noProject: NoProject?
   public private(set) var agents: [AgentStatus] = []
+  /// A list may race a status push for just one of its registrations.
+  public private(set) var accountRevision = 0
+  private var lastAgentListRevision = 0
+  private var agentStatusRevisions: [String: Int] = [:]
   private var removedRegistrations: Set<String> = []
   public private(set) var agentOptions: [AgentOptions] = []
   /// The host's workflow tasks; empty on a host from before them.
@@ -152,7 +156,7 @@ public struct HostCache: Sendable {
 
   /// Takes what could be read of the lists: one that failed stays as it was, and so does an item
   /// the host sent that this device could not read.
-  public mutating func load(_ reply: HostListsReply) {
+  public mutating func load(_ reply: HostListsReply, agentsAskedAt: Int? = nil) {
     if case .success(let sync) = reply.sessions {
       if let delta = sync.delta {
         apply(delta: delta, unread: sync.unread)
@@ -168,7 +172,7 @@ public struct HostCache: Sendable {
       known.insert(.projects)
     }
     if case .success(let items) = reply.agents {
-      loadAgents(items.filled { id in agents.first { $0.id == id } })
+      loadAgents(items.filled { id in agents.first { $0.id == id } }, askedAt: agentsAskedAt)
     }
     if case .success(let items) = reply.agentOptions {
       agentOptions = items.filled { id in agentOptions.first { $0.agentId == id } }
@@ -178,15 +182,37 @@ public struct HostCache: Sendable {
 
   /// A status event can predate removal. Only a fresh list can confirm a new registration.
   public mutating func invalidateRegistration(_ id: String) {
+    advanceAgentList()
     removedRegistrations.insert(id)
     agents.removeAll { $0.id == id }
     if prepared?.agentId == id { dropPrepared() }
   }
 
-  public mutating func loadAgents(_ list: [AgentStatus]) {
-    agents = list
-    for agent in list where agent.registered != false { removedRegistrations.remove(agent.id) }
+  private mutating func advanceAgentList() {
+    accountRevision += 1
+    lastAgentListRevision = accountRevision
+    agentStatusRevisions.removeAll()
+  }
+
+  /// Reject reads overtaken by a removal or a whole list. Keep newer statuses in the host's order,
+  /// including registrations first seen while the list was in flight.
+  @discardableResult
+  public mutating func loadAgents(_ list: [AgentStatus], askedAt: Int? = nil) -> Bool {
+    let revision = askedAt ?? accountRevision
+    guard revision >= lastAgentListRevision else { return false }
+    var merged = list
+    for status in agents where agentStatusRevisions[status.id, default: 0] > revision {
+      if let index = merged.firstIndex(where: { $0.id == status.id }) {
+        merged[index] = status
+      } else {
+        merged.append(status)
+      }
+    }
+    advanceAgentList()
+    agents = merged
+    for agent in merged where agent.registered != false { removedRegistrations.remove(agent.id) }
     known.insert(.agents)
+    return true
   }
 
   /// Updates the non-session base lists alongside a finished `sessions.list` sync.
@@ -585,6 +611,8 @@ public struct HostCache: Sendable {
       applySessionRemovedEvent(id, rev: rev)
     case .agentStatus(let status):
       guard !removedRegistrations.contains(status.id) else { return }
+      accountRevision += 1
+      agentStatusRevisions[status.id] = accountRevision
       if let index = agents.firstIndex(where: { $0.id == status.id }) {
         agents[index] = status
       } else {

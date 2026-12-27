@@ -161,6 +161,13 @@ internal class SessionAccountChoice(val accountId: String?, private val picked: 
         ?: (status.registered != false && !accountId.isNullOrBlank() && accountId == status.account?.id)
 }
 
+/** The login shown at submit time, even when the agent follows the host default. */
+internal class SessionSubmission(private val agent: AgentStatus, private val choice: SessionAccountChoice?) {
+    fun matches(state: HostUiState): Boolean =
+        sessionStartAgent(state, agent.id.takeIf { choice != null }, choice) == agent.id &&
+            state.agents.any { agent.sameRegistration(it) }
+}
+
 internal fun sessionStartAgent(state: HostUiState, explicit: String?, choice: SessionAccountChoice? = null): String? {
     if (state.changingAccount || !state.settingsReadFinished) return null
     val agents = state.agents.menuAgents()

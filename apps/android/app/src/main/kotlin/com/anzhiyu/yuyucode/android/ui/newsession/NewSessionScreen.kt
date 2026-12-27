@@ -977,9 +977,11 @@ fun NewSessionScreen(
             )
 
     val onSubmit: () -> Unit = {
+        val submitted = drafts.store.read(opened.draft.id)
         submitNewSession(
             scope = scope,
             host = selectedHost,
+            selectedAgent = selectedAgent,
             isOnline = isOnline,
             form = form,
             selectedWorkflow = selectedWorkflow,
@@ -988,9 +990,10 @@ fun NewSessionScreen(
             preparedController = preparedController,
             attachmentsController = attachmentsController,
             onSent = {
-                form.draftFieldValue = programmaticDraftValue("")
-                form.pendingPluginMentions = emptyList()
-                drafts.sent(opened.draft.id)
+                drafts.sent(opened.draft.id, submitted) {
+                    form.draftFieldValue = programmaticDraftValue("")
+                    form.pendingPluginMentions = emptyList()
+                }
             },
             onNavigate = onNavigate,
         )
@@ -1186,6 +1189,7 @@ private fun stagePickedUris(
 private fun submitNewSession(
     scope: CoroutineScope,
     host: HostModel?,
+    selectedAgent: AgentStatus?,
     isOnline: Boolean,
     form: NewSessionFormState,
     selectedWorkflow: WorkflowEntry?,
@@ -1197,7 +1201,8 @@ private fun submitNewSession(
     onNavigate: (AppRoute) -> Unit,
 ) {
     val h = host ?: return
-    val promptText = form.draftFieldValue.text.trim()
+    val submittedField = form.draftFieldValue
+    val promptText = submittedField.text.trim()
     val stagedSnapshot = attachmentsController.state.value
     if ((promptText.isEmpty() && stagedSnapshot.isEmpty) || stagedSnapshot.isBusy || form.submitting) return
     if (form.composeKind == ComposeKind.Workflow && stagedSnapshot.isNotEmpty) return
@@ -1210,7 +1215,7 @@ private fun submitNewSession(
         return
     }
     val agentId = form.effectiveAgentId
-    if (agentId == null) {
+    if (agentId == null || selectedAgent == null || selectedAgent.id != agentId) {
         form.errorText = YuyuStrings.t("Choose an agent first.")
         return
     }
@@ -1227,10 +1232,14 @@ private fun submitNewSession(
 
     val submittingHost = form.selectedHostId
     val choice = form.accountChoice
+    val submission = SessionSubmission(selectedAgent, choice)
     val epoch = h.state.value.connectionEpoch
-    fun stillSelected(): Boolean = h.isOnline && h.state.value.connectionEpoch == epoch &&
-        form.selectedHostId == submittingHost && (!form.agentUserSelected || submittingHost == h.id) &&
-        form.accountChoice === choice && form.startAgent(h.state.value) == agentId
+    fun stillSelected(): Boolean {
+        val state = h.state.value
+        return h.isOnline && state.connectionEpoch == epoch &&
+            form.selectedHostId == submittingHost && (!form.agentUserSelected || submittingHost == h.id) &&
+            form.accountChoice === choice && form.effectiveAgentId == agentId && submission.matches(state)
+    }
     if (!stillSelected()) return
     val effectiveProjectPath = form.effectiveProjectPath
     val composeKind = form.composeKind
@@ -1239,6 +1248,15 @@ private fun submitNewSession(
     val pinsSnapshot = form.stepPins.toMap().takeIf { it.isNotEmpty() }
     val pluginRefsSnapshot = form.pendingPluginMentions
     val roleRef = form.activeRole?.ref
+
+    suspend fun finishSubmission() {
+        val attachments = attachmentsController.state.value
+        if (form.draftFieldValue === submittedField && form.pendingPluginMentions == pluginRefsSnapshot &&
+            !attachments.isBusy && attachments.items == stagedSnapshot.items &&
+            form.selectedHostId == submittingHost && form.accountChoice === choice &&
+            form.effectiveAgentId == agentId && form.effectiveProjectPath == effectiveProjectPath
+        ) onSent()
+    }
 
     form.submitting = true
     form.errorText = null
@@ -1292,7 +1310,7 @@ private fun submitNewSession(
             runCatching {
                 withContext(NonCancellable) {
                     check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
-                    h.client.startTask(req).also { onSent() }
+                    h.client.startTask(req).also { finishSubmission() }
                 }
             }
                 .onSuccess { created ->
@@ -1314,6 +1332,7 @@ private fun submitNewSession(
                 uploaded += attachmentsController.uploadAll(
                     items = pendingItems,
                     upload = { bytes, mimeType, name, thumb ->
+                        check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
                         h.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
                     },
                     rollback = { attId -> h.client.removeAttachment(attId) },
@@ -1339,7 +1358,7 @@ private fun submitNewSession(
                         worktree = wt,
                         role = roleRef,
                         provider = providerArg,
-                    ).also { onSent() }
+                    ).also { finishSubmission() }
                 }
             }.onSuccess { created ->
                 if (preparedId != null && created.id == preparedId) {

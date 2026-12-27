@@ -230,7 +230,7 @@ export struct NewSessionPage {
   @State private accountId: string = '';
   private pickedAccount?: () => boolean;
   @State private needsAccountChoice: boolean = false;
-  private preparedRevision: number = 0;
+  private preparedCurrent?: () => boolean;
   // A pane can be recreated under the lock screen. Ignore input until its own draft is back.
   @State private draftPending: boolean = false;
   // False while a computer's agents and projects load: what the page shows then was not chosen.
@@ -515,7 +515,7 @@ export struct NewSessionPage {
     const latest = this.store.hostAgentsByHost[this.hostId];
     if (latest === undefined) return;
     this.agents = latest;
-    if (this.accountUnavailable() || this.preparedRevision !== this.removalRevision()) {
+    if (this.accountUnavailable() || (this.preparedCurrent && !this.preparedCurrent())) {
       this.discardCurrentPrepared(this.hostId);
     }
     if (this.needsAccountChoice || this.explicitAgent || this.selectedRole !== null || this.shareId || this.modeTab !== 'session') return;
@@ -1005,6 +1005,7 @@ export struct NewSessionPage {
   }
 
   private discardCurrentPrepared(hostId: string): void {
+    this.preparedCurrent = undefined;
     if (this.preparedId.length > 0) {
       void this.store.discardSession(hostId, this.preparedId);
       this.preparedId = '';
@@ -1012,6 +1013,7 @@ export struct NewSessionPage {
   }
 
   private currentPreparedConfig(): SessionConfig[] | undefined {
+    if (this.preparedCurrent && !this.preparedCurrent()) return undefined;
     return this.preparedId.length > 0 ? this.store.preparedConfigsByKey[this.hostId + '/' + this.preparedId] : undefined;
   }
 
@@ -1081,8 +1083,8 @@ export struct NewSessionPage {
     if (!this.selectionCurrent(host.id, agent)) return;
     const path = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
     try {
-      const current = (): boolean => this.generation === generation && revision === this.removalRevision() &&
-        this.selectionCurrent(host.id, agent);
+      const current = this.store.hostAccountGuard(host.id, agent, (): boolean =>
+        this.generation === generation && revision === this.removalRevision() && this.selectionCurrent(host.id, agent));
       const prepared = await this.store.prepareSession(host.id, agent, path, sent, this.providerArgForStart(),
         current);
       if (prepared === null) return;
@@ -1090,7 +1092,7 @@ export struct NewSessionPage {
         void this.store.discardSession(host.id, prepared.id);
         return;
       }
-      this.preparedRevision = revision;
+      this.preparedCurrent = current;
       this.preparedId = prepared.id;
       // Apply choices made while the host was opening the session.
       const latest = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
@@ -1417,7 +1419,9 @@ export struct NewSessionPage {
     const worktree = this.canPickWorktree() ? resolveNewWorktree(this.worktreeChoice) : undefined;
     const wf = this.modeTab === 'workflow' ? this.selectedWorkflow() : undefined;
     const revision = this.removalRevision();
-    const current = (): boolean => revision === this.removalRevision() && this.selectionCurrent(host.id, agent);
+    // Automatic choices follow the default between attempts, but each queued write owns one login.
+    const current = this.store.hostAccountGuard(host.id, agent, (): boolean =>
+      revision === this.removalRevision() && this.selectionCurrent(host.id, agent));
     try {
       if (wf !== undefined && text.length > 0) {
         // Keep the first attempt's login for retries and draft saves, even for an automatic choice.
@@ -1458,7 +1462,10 @@ export struct NewSessionPage {
       if (trial && trial.text.trim() === text) trial.text = '';
       // The host borrows options from a preparation but cannot adopt it when a role adds tools.
       if (role !== undefined && preparedId.length > 0) void this.store.discardSession(host.id, preparedId);
-      if (this.hostId === host.id && this.preparedId === preparedId) this.preparedId = '';
+      if (this.hostId === host.id && this.preparedId === preparedId) {
+        this.preparedCurrent = undefined;
+        this.preparedId = '';
+      }
       if (this.visible) {
         this.onCreated(id);
       }

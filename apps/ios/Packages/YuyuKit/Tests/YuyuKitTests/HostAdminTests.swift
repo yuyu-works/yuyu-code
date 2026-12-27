@@ -1040,6 +1040,47 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(cache.agents.isEmpty)
   }
 
+  @Test func loginPushWinsOverLateAgentListsForLiveAndRestoredChoices() throws {
+    let original = try account("codex~work")
+    let other = try account("other")
+    var replacement = original
+    replacement.account?.id = "second"
+    var draft = SessionDraft(text: "Keep this")
+    draft.newSessionAgent = original.id
+    draft.newSessionAccountID = original.account?.id
+    let saved = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
+
+    for metadata in [false, true] {
+      var cache = HostCache()
+      cache.loadAgents([original])
+      let askedAt = cache.accountRevision
+      cache.apply(.agentStatus(replacement))
+      let stale = [original, other]
+      if metadata {
+        let reply = HostListsReply(
+          sessions: .failure(CancellationError()), projects: .failure(CancellationError()),
+          agents: .success(try HostItems(JSONValue(encoding: stale), id: "id")),
+          agentOptions: .failure(CancellationError()))
+        cache.load(reply, agentsAskedAt: askedAt)
+      } else {
+        cache.loadAgents(stale, askedAt: askedAt)
+      }
+      #expect(cache.agents == [replacement, other])
+      for choice in [NewSessionChoice(original), try #require(saved.newSessionChoice)] {
+        #expect(NewSessionAccount(agents: cache.agents, settings: nil, last: other.id, explicit: choice) == nil)
+      }
+      let pick = NewSessionChoice(replacement)
+      #expect(NewSessionAccount(agents: cache.agents, settings: nil, last: other.id, explicit: pick)?.id == original.id)
+      #expect(saved.text == "Keep this")
+      let next = cache.accountRevision
+      cache.invalidateRegistration(original.id)
+      cache.loadAgents(stale, askedAt: next)
+      #expect(cache.agents == [other])
+      cache.loadAgents(stale, askedAt: cache.accountRevision)
+      #expect(cache.agents == stale)
+    }
+  }
+
   @Test func restoredDraftChecksTheLoginBehindTheSameRegistration() throws {
     var original = try account("codex~work")
     original.account = .init(kind: "account", label: "Work", id: "first")
