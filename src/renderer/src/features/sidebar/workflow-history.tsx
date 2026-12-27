@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FlowIcon } from '@hugeicons/core-free-icons'
+import { Clock01Icon } from '@hugeicons/core-free-icons'
 import type { TaskSummary } from '@shared/workflow'
 import {
   DropdownMenu,
@@ -17,7 +17,10 @@ function RecordItem({ task }: { task: TaskSummary }) {
   const { t, i18n } = useTranslation('tasks')
   const source = useSessionsStore((s) => (task.from ? s.byId[task.from.sessionId] : undefined))
   return (
-    <DropdownMenuItem onClick={() => openTaskOn(task.id, hostOfPath(task.projectPath))}>
+    <DropdownMenuItem
+      className="h-auto! min-h-12! py-1.5!"
+      onClick={() => openTaskOn(task.id, hostOfPath(task.projectPath))}
+    >
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium">{task.title}</div>
         <div className="truncate text-hint text-tertiary">
@@ -52,7 +55,7 @@ export function WorkflowHistory({ history }: { history: TaskSummary[] }) {
           />
         }
       >
-        <Glyph icon={FlowIcon} size={13} />
+        <Glyph icon={Clock01Icon} size={13} />
         {history.length}
       </DropdownMenuTrigger>
       {open && (

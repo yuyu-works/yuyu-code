@@ -38913,6 +38913,21 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(hosts).toEqual({ t2: hostId, t3: 'host-b' })
     })
 
+    it('retains the offline snapshot until reconnect or removal', async () => {
+      const { tasksHostClosed, useTasksStore } = await import('./tasks')
+      const task = taskView('t1', 'snapshot', 100)
+      useTasksStore.getState().receive(task, 'host-a')
+      tasksHostClosed('host-a', true)
+      expect(useTasksStore.getState().views.t1).toBe(task)
+      const { load, answer } = await pendingList('host-a')
+      answer([taskView('t1', 'updated', 200)])
+      await load
+      expect(useTasksStore.getState().views.t1).toBeUndefined()
+      expect(useTasksStore.getState().summaries.t1?.title).toBe('updated')
+      tasksHostClosed('host-a')
+      expect(useTasksStore.getState().summaries.t1).toBeUndefined()
+    })
+
     it('does not bring back a task whose host disconnected while the action ran', async () => {
       const { tasksHostClosed, useTasksStore } = await import('./tasks')
       useTasksStore.getState().receive(taskView('t1', 'before', 100), 'host-a')

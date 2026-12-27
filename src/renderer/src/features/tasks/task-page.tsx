@@ -119,6 +119,7 @@ import { updateTask } from './actions'
 import { TaskInspector, type TaskInspectorTab } from './task-inspector'
 import { ReturnLink, WorkflowSourceNotice, WorkflowTabs } from './workflow-return'
 import { TaskRing } from './task-ring'
+import { ReturnTimeline } from './return-timeline'
 import { StartedFrom, Timeline } from './timeline'
 import { useTaskSessions, useTaskView } from './use-task'
 
@@ -179,7 +180,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
 
   const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
-  const inspectorOpen = inspectorPref ?? (hasNeeds ? true : readInspectorOpen())
+  const inspectorOpen = inspectorPref ?? (hasNeeds || (!task?.from && readInspectorOpen()))
   const inspectorTab: TaskInspectorTab = userTab ?? 'step'
   const workbenchLayout = resolveTaskWorkbenchLayout({
     hasView: !!view,
@@ -243,8 +244,8 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const ready = !!view
   useLayoutEffect(() => {
     const element = scroller.current
-    if (ready && element) element.scrollTop = element.scrollHeight
-  }, [ready, flow])
+    if (ready && element) element.scrollTop = task?.from?.sessionId ? 0 : element.scrollHeight
+  }, [ready, flow, task?.from?.sessionId])
 
   // Shown, it counts as read, but for the user's own mark, which opening it took back already.
   const unread = task?.unread === true && !task.manualUnread
@@ -264,6 +265,8 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   if (view) {
     body = flow ? (
       <Flowchart view={view} selectedStepId={effectiveStepId} onSelectStep={handleSelectStep} />
+    ) : task.from ? (
+      <ReturnTimeline view={view} onSelectStep={handleSelectStep} />
     ) : (
       <Timeline view={view} onSelectStep={handleSelectStep} />
     )
@@ -298,7 +301,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       {/* Single pinned top guidance bar whenever any step needs attention (zero duplicate NeedCards) */}
       {view && !away && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
       {/* Top Deliverables Card visible across both Flowchart & Timeline once the task ends */}
-      {view && view.status !== 'running' && <TopDeliverablesCard view={view} />}
+      {view && (!task.from || flow) && view.status !== 'running' && (
+        <TopDeliverablesCard view={view} />
+      )}
       {view && <KeptWorktreesCard view={view} />}
       {flow ? (
         // The vertical flowchart's canvas fills the sheet and pans/zooms smoothly.
@@ -313,7 +318,15 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         </div>
       ) : (
         <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-          <div className="ks-thread ks-thread__column mx-auto w-full px-6 pt-4 pb-6">{body}</div>
+          <div
+            className={
+              task.from
+                ? 'mx-auto w-full px-7 pt-8 pb-6'
+                : 'ks-thread ks-thread__column mx-auto w-full px-6 pt-4 pb-6'
+            }
+          >
+            {body}
+          </div>
         </div>
       )}
       <div className="px-5 pb-4">
@@ -512,7 +525,7 @@ function TaskBar({
             style={{ minWidth: width }}
             className={TITLE_FIELD}
           />
-        ) : (
+        ) : task.from && !flow ? null : (
           <Button
             ref={titleRef}
             variant="ghost"

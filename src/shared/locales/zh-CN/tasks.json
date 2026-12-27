@@ -52,7 +52,12 @@
     "output": "做好的东西",
     "elapsed": "用了 {{time}}",
     "back": "回到「{{name}}」",
-    "complete": "已完成 {{steps}} 步。"
+    "complete": "已完成 {{steps}} 步。",
+    "stoppedShort": "停下了",
+    "skipped": "没有开始",
+    "origin": "来源",
+    "started": "开始",
+    "branch": "分支"
   },
   "row": {
     "startedHere": "从这里开始",

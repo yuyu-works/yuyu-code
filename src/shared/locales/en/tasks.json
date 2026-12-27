@@ -52,7 +52,12 @@
     "output": "Work kept",
     "elapsed": "Took {{time}}",
     "back": "Back to {{name}}",
-    "complete": "Completed {{steps}} steps."
+    "complete": "Completed {{steps}} steps.",
+    "stoppedShort": "Stopped",
+    "skipped": "Not started",
+    "origin": "Source",
+    "started": "Started",
+    "branch": "Branch"
   },
   "row": {
     "startedHere": "Started here",
