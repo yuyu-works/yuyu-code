@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Signing in to a server that keeps an account: starts it on the computer, shows the code or
 /// where the browser waits, and says when it is ready. Installed first when it is new there.
@@ -133,7 +133,7 @@ struct MarketSignInView: View {
       .hairlineCard(radius: 16)
 
       MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-        Task { await model.cancelConnect() }
+        model.cancelConnect(serverId: serverId)
         putAway()
       }
       .padding(.top, 4)
@@ -216,7 +216,7 @@ struct MarketSignInView: View {
         }
 
         MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-          Task { await model.cancelConnect() }
+          model.cancelConnect(serverId: serverId)
           putAway()
         }
       }
@@ -259,7 +259,7 @@ struct MarketSignInView: View {
           reopenFallbackToCopy = true
         }
       case .ended:
-        await model.expireConnect(serverId: serverId)
+        break
       }
     }
   }
@@ -323,7 +323,7 @@ struct MarketSignInView: View {
       .sensoryFeedback(.success, trigger: copiedCode)
 
       MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-        Task { await model.cancelConnect() }
+        model.cancelConnect(serverId: serverId)
         putAway()
       }
     }
@@ -341,7 +341,7 @@ struct MarketSignInView: View {
         startConnect()
       }
       MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-        Task { await model.cancelConnect() }
+        model.cancelConnect(serverId: serverId)
         putAway()
       }
     }

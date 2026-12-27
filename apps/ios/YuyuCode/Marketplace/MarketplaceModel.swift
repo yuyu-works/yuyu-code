@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What a Marketplace row or page shows: a server of the catalog or one Kettu keeps, or a skill.
 enum MarketItem: Hashable, Identifiable {
@@ -173,6 +173,16 @@ final class MarketplaceModel {
   /// What is being installed or changed, by item id.
   var busy: Set<String> = []
   var connecting: ConnectFlow?
+  // A newer attempt can already have finished by the time an older cleanup returns.
+  @ObservationIgnored private var loginRevision = 0
+  @ObservationIgnored private var loginTimeout: Task<Void, Never>?
+  @ObservationIgnored private var activeLogin: MarketLogin? {
+    willSet {
+      activeLogin?.cancel()
+      loginTimeout?.cancel()
+      loginTimeout = nil
+    }
+  }
   /// The latest change, for the page's toast.
   var toast: MarketToast?
   var query = ""
@@ -226,6 +236,13 @@ final class MarketplaceModel {
 
   func clearAccountData() {
     accountRevision &+= 1
+    loginRevision &+= 1
+    // The host invalidates this model on disconnect as well as on an account change.
+    if activeLogin != nil {
+      activeLogin = nil
+      connecting?.fresh = false
+      connecting?.phase = .failed(String(localized: "The sign-in did not finish."))
+    }
     communityPages = [:]
     communityInstalled = nil
     listings = [:]
@@ -256,8 +273,13 @@ final class MarketplaceModel {
   /// Takes what the host says changed.
   private func take(_ event: JSONValue, allowPublic: Bool = true) async {
     if let change = MarketConnectionChange(event: event) {
-      connections[change.serverId] = change.connection
-      finishConnect(change)
+      if let attempt = activeLogin, attempt.serverId == change.serverId {
+        if let result = attempt.receive(change, from: host.id) {
+          await finishConnect(result, for: attempt)
+        }
+      } else {
+        connections[change.serverId] = change.connection
+      }
       return
     }
     switch event["type"]?.stringValue {
@@ -825,48 +847,65 @@ final class MarketplaceModel {
   ) async {
     guard let id = server?.id ?? keptOne?.id, let title = server?.title ?? keptOne?.title else { return }
     if let flow = connecting, flow.serverId == id, flow.phase == .starting { return }
-    connecting = ConnectFlow(serverId: id, title: title, fresh: false, showReady: showReady, phase: .starting)
-    if let server, keptServer(id) == nil {
-      connecting?.fresh = true
+    let attempt = MarketLogin(hostId: host.id, serverId: id)
+    let revision = accountRevision
+    loginRevision &+= 1
+    let round = loginRevision
+    let fresh = connecting?.serverId == id && connecting?.fresh == true
+    activeLogin = attempt
+    connecting = ConnectFlow(serverId: id, title: title, fresh: fresh, showReady: showReady, phase: .starting)
+    if let server, !fresh, keptServer(id) == nil {
       let others = (kept?.mcp ?? []).filter { $0.id != id }
       do {
-        try await saveServers(
+        let saved = try await host.client.setMarketServers(
           others + [
             MarketServer(
               id: id, name: MarketServer.name(for: id, kept: others), title: title, source: Self.source(of: id),
               version: server.version, spec: server.spec, agents: agents, on: true)
           ])
+        guard activeLogin === attempt else {
+          if round == loginRevision { await dropFresh(id) }
+          return
+        }
+        kept = saved
+        connecting?.fresh = true
       } catch {
-        connecting = ConnectFlow(
-          serverId: id, title: title, fresh: false, showReady: showReady, phase: .failed(error.localizedDescription))
-        return
+        return await fail(attempt, error.localizedDescription)
       }
-      // Cancelled while it was saved.
-      guard connecting?.serverId == id else { return await dropFresh(id) }
     }
     let openOnHost = (server?.spec.oauthFlow ?? keptOne?.spec.oauthFlow) != "device"
     let start: ConnectStart
+    attempt.begin()
     do {
       start = try await host.client.marketConnect(serverId: id, openOnHost: openOnHost)
     } catch {
-      return await fail(id, error.localizedDescription)
+      return await fail(attempt, error.localizedDescription)
     }
-    guard let flow = connecting, flow.serverId == id, flow.phase == .starting else {
-      try? await host.client.cancelConnect(start.loginId)
+    guard revision == accountRevision, host.id == attempt.hostId else { return }
+    guard activeLogin === attempt else {
+      if !start.loginId.isEmpty { try? await host.client.cancelConnect(start.loginId) }
       return
     }
     connecting?.phase = .waiting(start)
-    // The sign-in ends in `market.connectionChanged`; past five minutes it is given up.
-    try? await Task.sleep(for: .seconds(300))
-    if case .waiting(let waiting)? = connecting?.phase, waiting.loginId == start.loginId {
-      try? await host.client.cancelConnect(start.loginId)
-      await fail(id, String(localized: "It timed out before the sign-in finished."))
+    if let result = attempt.started(start) {
+      return await finishConnect(result, for: attempt)
+    }
+    loginTimeout = Task { [weak self, weak attempt, loginId = start.loginId] in
+      do { try await Task.sleep(for: .seconds(300)) } catch { return }
+      guard let self, let attempt, self.activeLogin === attempt else { return }
+      self.loginTimeout = nil
+      await self.fail(attempt, String(localized: "It timed out before the sign-in finished."))
+      if !loginId.isEmpty, self.accountRevision == revision {
+        try? await self.host.client.cancelConnect(loginId)
+      }
     }
   }
 
-  private func finishConnect(_ change: MarketConnectionChange) {
-    guard let flow = connecting, case .waiting(let start) = flow.phase, start.loginId == change.loginId else { return }
-    if case .connected(let account) = change.connection {
+  private func finishConnect(_ change: MarketConnectionChange, for attempt: MarketLogin) async {
+    guard activeLogin === attempt, let flow = connecting else { return }
+    connections[change.serverId] = change.connection
+    if change.signedIn, case .connected(let account) = change.connection {
+      activeLogin = nil
       if flow.showReady {
         connecting = ConnectFlow(
           serverId: flow.serverId, title: flow.title, fresh: false, showReady: true, phase: .ready(account: account))
@@ -882,53 +921,74 @@ final class MarketplaceModel {
         case .needsReconnect(let reason): reason
         default: change.error ?? String(localized: "The sign-in did not finish.")
         }
-      Task { await fail(flow.serverId, change.error ?? why) }
+      await fail(attempt, change.error ?? why)
     }
   }
 
-  private func fail(_ id: String, _ why: String) async {
-    guard let flow = connecting, flow.serverId == id else { return }
-    if flow.fresh { await dropFresh(id) }
+  private func fail(_ attempt: MarketLogin, _ why: String) async {
+    guard activeLogin === attempt, let flow = connecting else { return }
+    activeLogin = nil
     connecting = ConnectFlow(
-      serverId: id, title: flow.title, fresh: false, showReady: flow.showReady, phase: .failed(why))
+      serverId: flow.serverId, title: flow.title, fresh: false, showReady: flow.showReady, phase: .failed(why))
+    if flow.fresh { await dropFresh(flow.serverId) }
   }
 
   private func dropFresh(_ id: String) async {
-    try? await saveServers((kept?.mcp ?? []).filter { $0.id != id })
+    let round = loginRevision
+    guard let saved = try? await host.client.editMarketServers(remove: [id], kept: kept?.mcp ?? []),
+      round == loginRevision
+    else { return }
+    kept = saved
   }
 
   /// 通知宿主机重新在本地浏览器中打开进行中的 OAuth 授权页；无头宿主或旧版宿主优雅降级为复制链接。
   func openConnectOnHost(loginId: String) async -> ReopenConnectOutcome {
+    guard let attempt = activeLogin, case .waiting(let start)? = connecting?.phase, start.loginId == loginId else {
+      return .ended
+    }
+    guard !loginId.isEmpty else { return .fallbackToCopy }
     do {
       let result = try await host.client.marketOpenConnect(loginId: loginId)
+      guard activeLogin === attempt else { return .ended }
       return result.opened ? .opened : .fallbackToCopy
-    } catch let error as HostRequestError {
-      if error.code == "not_found" { return .ended }
-      return .fallbackToCopy
     } catch {
+      guard activeLogin === attempt else { return .ended }
+      if (error as? HostRequestError)?.code == "not_found" {
+        await fail(attempt, String(localized: "This sign-in expired. Try again."))
+        return .ended
+      }
       return .fallbackToCopy
     }
   }
 
-  /// 将等待中的登录流标记为已失效，便于提示用户重新发起授权。
-  func expireConnect(serverId: String) async {
-    await fail(serverId, String(localized: "This sign-in expired. Try again."))
-  }
-
   /// Stops a Connect under way; a server it added goes again.
-  func cancelConnect() async {
-    guard let flow = connecting else { return }
+  func cancelConnect(serverId: String) {
+    guard let flow = connecting, flow.serverId == serverId else { return }
+    let revision = accountRevision
+    let round = loginRevision
+    activeLogin = nil
     connecting = nil
-    if case .waiting(let start) = flow.phase { try? await host.client.cancelConnect(start.loginId) }
-    if flow.fresh { await dropFresh(flow.serverId) }
+    Task {
+      if case .waiting(let start) = flow.phase, !start.loginId.isEmpty, revision == accountRevision {
+        try? await host.client.cancelConnect(start.loginId)
+      }
+      if flow.fresh, round == loginRevision { await dropFresh(serverId) }
+    }
   }
 
   func disconnect(_ server: MarketServer) async {
+    if activeLogin?.serverId == server.id {
+      activeLogin = nil
+      connecting = nil
+    }
+    let round = loginRevision
     do {
       try await host.client.disconnectServer(server.id)
+      guard round == loginRevision else { return }
       connections[server.id] = .disconnected
       show(String(localized: "Disconnected from \(server.title)."))
     } catch {
+      guard round == loginRevision else { return }
       show(String(localized: "Couldn't disconnect \(server.title): \(error.localizedDescription)"), ok: false)
     }
   }
