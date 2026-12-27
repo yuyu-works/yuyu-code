@@ -412,10 +412,12 @@ export class BotShareQueue {
         await this.io.save(next);
       } catch (error) {
         // Record the stop in this same write slot, before another page can resume delivery.
-        // A failed pre-send save also leaves a waiting share on disk. Keep any uncertain receipt.
+        // A failed pre-send save or an unsaved stop can leave a waiting share on disk.
+        // Keep the same item on repeat removal so cancelling still guards it during the write.
+        const retryingRemoval = removing?.failure?.kind === 'cancel_failed';
         if (removing && this.find(removing.id) === removing &&
-          (removing.status === 'waiting_host' || removing.failure?.kind === 'not_saved')) {
-          this.replace(withStatus(removing, 'failed', { kind: 'cancel_failed' }));
+          (removing.status === 'waiting_host' || removing.failure?.kind === 'not_saved' || retryingRemoval)) {
+          if (!retryingRemoval) this.replace(withStatus(removing, 'failed', { kind: 'cancel_failed' }));
           await this.io.save(this.items.filter(item => ids.has(item.id)));
         }
         throw error as Error;
