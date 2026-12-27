@@ -501,6 +501,7 @@ import {
   isQueuedResume,
   isResumedOut,
   updateTurnFailureError,
+  classifyCutProbe,
   compareAutoResumeCandidates,
   continuesOnlyByUser,
   RESUME_BACKGROUND_PROMPT,
@@ -535,7 +536,7 @@ import { ChannelInbound } from './channel-inbound'
 import { ChannelReplies, stillAnswers } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
-import { RequestWorkers } from './request-worker'
+import { RequestWorkers, workPermissionCeiling } from './request-worker'
 import { BotWorkOrigins, originOfSource, remoteWorkRequests } from './work-origins'
 import { cutByRestart, hasCard, isUnreadWork, queuesAfter, type QueueChange } from './work-state'
 import { WorkLevels } from './work-levels'
@@ -752,6 +753,7 @@ export class BotManager {
   private readonly pendingRework = new Map<string, BotRequestReworkBoundary>()
   private readonly remoteRetries = new RemoteWorkRetries({
     request: (id) => this.requests.get(id),
+    allowed: (request, level) => this.canRetryRemoteWork(request, level),
     stopped: (r) =>
       this.disposed ||
       !this.bots.has(r.botId) ||
@@ -765,7 +767,9 @@ export class BotManager {
     rearm: (r, retry) =>
       this.rearmForRework(r.targetHostId, retry.sessionId, { byUser: true, remoteRetry: retry }),
     apply: (r, state) => {
-      if (state.archivedAt == null) this.workers.seen(r.targetHostId, r.sessionId!, state)
+      if (state.archivedAt == null || this.remoteRetries.startedTurn(r)) {
+        this.workers.seen(r.targetHostId, r.sessionId!, state)
+      }
       return this.applySessionState(r, state)
     },
   })
@@ -15597,6 +15601,34 @@ export class BotManager {
     await this.persistRequests()
   }
 
+  /** The existing remote session cannot be lowered in place. Never widen its original grant. */
+  private canRetryRemoteWork(request: BotRequest, level?: BotGrantLevel): boolean {
+    const bot = this.bots.get(request.botId)
+    if (!bot || bot.paused || request.pendingRoutineStop) return false
+    const original = workPermissionCeiling(request)
+    if (original === 'full' && this.routineAccessRevoked(request)) return false
+    const granted = grantLevelForTarget(
+      bot.grants,
+      this.requestTemporaryGrants(bot, request),
+      {
+        hostId: request.targetHostId,
+        path: request.projectPath,
+        source: request.extraFolder ? 'extra_folder' : 'project',
+      },
+      request.targetPlatform,
+    )
+    if (granted === null) return false
+    const ceiling = minGrantLevel(
+      granted,
+      request.turnCeiling,
+      this.workLevels.entryCeilingNow(request),
+    )
+    return (
+      grantLevelRank(original) <= grantLevelRank(ceiling) &&
+      (!level || grantLevelRank(level) <= grantLevelRank(original))
+    )
+  }
+
   /** Only the executing computer can reopen its own failed request. Passive updates never do. */
   async remoteWorkRetry(
     hostId: string | null,
@@ -18318,12 +18350,6 @@ export class BotManager {
           }
           continue
         }
-        const retry = this.remoteRetries.startedTurn(request)
-        if (retry?.hasResult(probe.state)) {
-          if (!retry.priorFailure(request, probe.state))
-            await this.applySessionState(request, probe.state)
-          continue
-        }
         const verdict = this.classifyCutProbe(request, probe.state)
         if (verdict.kind === 'settle') {
           await this.applySessionState(request, probe.state)
@@ -18527,76 +18553,12 @@ export class BotManager {
     }
   }
 
-  /** 分析中断任务探测结果，区分正常结算、需等用户或可自动恢复，供批量启动扫描与单条中断复用。 */
-  private classifyCutProbe(
-    request: BotRequest,
-    update: {
-      status: string
-      permissionCount: number
-      error?: string | null
-      archivedAt?: number | null
-      workPending?: boolean
-      lastTurnEndedAt?: number | null
-      lastTurnReason?: StopReason | 'failed' | 'limit' | null
-      interrupted?: SessionInterrupted | null
-    },
-  ):
-    | { kind: 'settle' }
-    | {
-        kind: 'wait_user'
-        requireUser: boolean
-        waitingBackground: boolean
-        interruptedReason: SessionInterruptedReason | null
-      }
-    | {
-        kind: 'auto_resume'
-        waitingBackground: boolean
-        interruptedReason: SessionInterruptedReason | null
-      } {
-    if (
-      BOT_TERMINAL_STATUSES.has(request.status) ||
-      request.archivedAt !== null ||
-      update.archivedAt != null
-    ) {
-      return { kind: 'settle' }
-    }
-    resumeArrived(request, update)
-    const cutAt = request.cutAt
-    if (cutAt === undefined) return { kind: 'settle' }
-    const failed = updateTurnFailureError(update) !== null
-    const working =
-      update.status === 'running' ||
-      update.status === 'starting' ||
-      update.status === 'awaiting_permission' ||
-      (!failed && update.workPending === true)
-    const sessionInterrupted = update.interrupted ?? null
-    if (working || update.lastTurnReason === 'cancelled') return { kind: 'settle' }
-    if (!failed && this.hasOpenChildWork(request)) return { kind: 'settle' }
-    const ended = update.lastTurnEndedAt
-    // An unknown end (an older computer) counts as cut only when the turn failed.
-    const cutOff =
-      failed ||
-      sessionInterrupted !== null ||
-      ended === null ||
-      (ended !== undefined &&
-        ended < cutAt &&
-        (request.status === 'running' || isQueuedResume(request)))
-    if (!cutOff) return { kind: 'settle' }
-
-    const bot = this.bots.get(request.botId)
-    const requireUser = continuesOnlyByUser(sessionInterrupted)
-    const waitingBackground = sessionInterrupted?.waitingBackground === true
-    const interruptedReason = sessionInterrupted?.reason ?? null
-    const waitForUser =
-      !bot ||
-      requireUser ||
-      bot.paused ||
-      !request.sessionId ||
-      (interruptedReason !== 'update' && isResumedOut(request))
-    if (waitForUser) {
-      return { kind: 'wait_user', requireUser, waitingBackground, interruptedReason }
-    }
-    return { kind: 'auto_resume', waitingBackground, interruptedReason }
+  private classifyCutProbe(request: BotRequest, update: WorkSessionUpdate) {
+    if (this.remoteRetries.startedTurn(request)?.hasResult(update))
+      return { kind: 'settle' } as const
+    return classifyCutProbe(request, update, this.bots.get(request.botId), () =>
+      this.hasOpenChildWork(request),
+    )
   }
 
   /** 启动恢复：将在建会话阶段意外中断（仍停留在 received 或无 sessionId 的 running）的僵尸请求结算为失败。 */
@@ -19073,23 +19035,7 @@ export class BotManager {
    * Settles work whose computer went away against its session's state. Returns true when it was
    * handled here, false when the update goes on as an ordinary one.
    */
-  private async settleCut(
-    request: BotRequest,
-    update: {
-      status: string
-      permissionCount: number
-      error?: string | null
-      workPending?: boolean
-      lastTurnEndedAt?: number | null
-      lastTurnReason?: StopReason | 'failed' | 'limit' | null
-      interrupted?: SessionInterrupted | null
-    },
-  ): Promise<boolean> {
-    if (this.remoteRetries.startedTurn(request)?.hasResult(update)) {
-      delete request.cutAt
-      delete request.reconnectedAt
-      return false
-    }
+  private async settleCut(request: BotRequest, update: WorkSessionUpdate): Promise<boolean> {
     const failed = updateTurnFailureError(update) !== null
     const working =
       update.status === 'running' ||
@@ -20073,17 +20019,27 @@ export class BotManager {
       return
     }
     const wasHeld = request.errorCode === 'bot_dependency_unread'
+    const retry = this.remoteRetries.startedTurn(request)
+    if (retry?.priorFailure(request, update)) return
+    const retryResult = retry?.hasResult(update)
     const cutBefore = request.cutAt
+    if (retryResult) {
+      delete request.cutAt
+      delete request.reconnectedAt
+    }
     resumeArrived(request, update)
     const prevBranch = request.branch
     const prevArchivedAt = request.archivedAt
     if (update.branch) request.branch = update.branch
     if (update.archivedAt) request.archivedAt = update.archivedAt
     const newlyArchived = prevArchivedAt === null && request.archivedAt !== null
+    // The first summary of a finished retry can already carry its archive time.
+    // Keep that time while recording the outcome once, without reopening an archived request.
+    const finishingRetry = newlyArchived && retryResult
     // 处于终态或已归档的任务绝不因被动会话状态更新重新打开；
     // 仅由 sendToWorkSession 与 rearmForRework 在显式返工发送前重新武装。
     const wasTerminalOrArchived =
-      BOT_TERMINAL_STATUSES.has(request.status) || request.archivedAt !== null
+      BOT_TERMINAL_STATUSES.has(request.status) || (request.archivedAt !== null && !finishingRetry)
     if (wasTerminalOrArchived) {
       this.remoteRetries.delete(request.id)
       this.pendingRework.delete(request.id)
@@ -20181,7 +20137,8 @@ export class BotManager {
     const prevAgent = request.agentId
     let cardDropped = false
     let assistantAsked: Bot | null = null
-    const terminalOrArchived = BOT_TERMINAL_STATUSES.has(prevStatus) || request.archivedAt !== null
+    const terminalOrArchived =
+      BOT_TERMINAL_STATUSES.has(prevStatus) || (request.archivedAt !== null && !finishingRetry)
     if (!wasTerminalOrArchived && terminalOrArchived) return
     if (!terminalOrArchived) {
       const enteredActiveTurn =

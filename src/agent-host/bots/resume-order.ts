@@ -1,10 +1,23 @@
 // Which Bot sessions go on after a restart, in what order and with what words.
 
-import { type Bot, type BotGrantLevel, type BotRequest, compareBotQueue } from '@shared/bots'
-import type { FromSession, SessionInterrupted, StopReason } from '@shared/thread'
+import {
+  BOT_TERMINAL_STATUSES,
+  type Bot,
+  type BotGrantLevel,
+  type BotRequest,
+  compareBotQueue,
+} from '@shared/bots'
+import type {
+  FromSession,
+  SessionInterrupted,
+  SessionInterruptedReason,
+  StopReason,
+} from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { t } from '../i18n'
+import type { WorkSessionUpdate } from './manager-state'
+import { resumeArrived } from './remote-resume'
 import { hostOutdated } from './webhook-fields'
 
 /** Work that gave its slot up waiting for the user: timed out, or queued to carry on. */
@@ -142,4 +155,68 @@ export function resumeFromOutside(
     access: level === 'read' ? 'ask' : (asker.access ?? 'act'),
     bot: { id: bot.id, name: bot.name, avatar: bot.avatar, level },
   }
+}
+
+/** Classify a reconnect probe before scheduling any automatic continuation. */
+export function classifyCutProbe(
+  request: BotRequest,
+  update: WorkSessionUpdate,
+  bot: Bot | undefined,
+  hasOpenChildWork: () => boolean,
+):
+  | { kind: 'settle' }
+  | {
+      kind: 'wait_user'
+      requireUser: boolean
+      waitingBackground: boolean
+      interruptedReason: SessionInterruptedReason | null
+    }
+  | {
+      kind: 'auto_resume'
+      waitingBackground: boolean
+      interruptedReason: SessionInterruptedReason | null
+    } {
+  if (
+    BOT_TERMINAL_STATUSES.has(request.status) ||
+    request.archivedAt !== null ||
+    update.archivedAt != null
+  ) {
+    return { kind: 'settle' }
+  }
+  resumeArrived(request, update)
+  const cutAt = request.cutAt
+  if (cutAt === undefined) return { kind: 'settle' }
+  const failed = updateTurnFailureError(update) !== null
+  const working =
+    update.status === 'running' ||
+    update.status === 'starting' ||
+    update.status === 'awaiting_permission' ||
+    (!failed && update.workPending === true)
+  const sessionInterrupted = update.interrupted ?? null
+  if (working || update.lastTurnReason === 'cancelled') return { kind: 'settle' }
+  if (!failed && hasOpenChildWork()) return { kind: 'settle' }
+  const ended = update.lastTurnEndedAt
+  // An unknown end (an older computer) counts as cut only when the turn failed.
+  const cutOff =
+    failed ||
+    sessionInterrupted !== null ||
+    ended === null ||
+    (ended !== undefined &&
+      ended < cutAt &&
+      (request.status === 'running' || isQueuedResume(request)))
+  if (!cutOff) return { kind: 'settle' }
+
+  const requireUser = continuesOnlyByUser(sessionInterrupted)
+  const waitingBackground = sessionInterrupted?.waitingBackground === true
+  const interruptedReason = sessionInterrupted?.reason ?? null
+  const waitForUser =
+    !bot ||
+    requireUser ||
+    bot.paused ||
+    !request.sessionId ||
+    (interruptedReason !== 'update' && isResumedOut(request))
+  if (waitForUser) {
+    return { kind: 'wait_user', requireUser, waitingBackground, interruptedReason }
+  }
+  return { kind: 'auto_resume', waitingBackground, interruptedReason }
 }

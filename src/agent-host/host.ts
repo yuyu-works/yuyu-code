@@ -903,7 +903,7 @@ export class AgentHost {
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
   private sessionsLoaded = false
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
-  private readonly retryingBotWork = new Set<string>()
+  private readonly retryingBotWork = new Map<string, string>()
   /** Calls to paired computers through the parent, with what it answers after their limit. */
   private readonly bridgeCalls = new BridgeCalls({
     send: (message) => this.options.send(message),
@@ -4530,12 +4530,14 @@ export class AgentHost {
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
-      checkRemoteWorkRetry: async (hostId, sessionId) => {
+      checkRemoteWorkRetry: async (hostId, sessionId, level) => {
+        const attempt = this.retryingBotWork.get(sessionId)
+        if (level && !attempt) return false
         const answer = await this.botRemoteCall({
           kind: 'work_retry',
           hostId,
           sessionId,
-          action: 'check',
+          ...(level && attempt ? { action: 'confirm', level, attempt } : { action: 'check' }),
         })
         return answer.ok && answer.data === true
       },
@@ -11101,8 +11103,7 @@ export class AgentHost {
     resolve(answer)
   }
 
-  private async rearmRemoteWork(hostId: string, sessionId: string) {
-    const attempt = mcpId()
+  private async rearmRemoteWork(hostId: string, sessionId: string, attempt: string) {
     const call = (action: 'begin' | 'rollback') =>
       this.botRemoteCall({ kind: 'work_retry', hostId, sessionId, action, attempt })
     const answer = await call('begin')
@@ -12603,12 +12604,13 @@ export class AgentHost {
         if (sessions.isBotWork(sessionId)) {
           if (this.retryingBotWork.has(sessionId))
             throw new HostError('busy', t('session.botWork.readOnly'))
-          this.retryingBotWork.add(sessionId)
+          const attempt = mcpId()
+          this.retryingBotWork.set(sessionId, attempt)
           try {
             await sessions.assertUserRetryableBotWork(sessionId, !!switchAgent)
             // yuyu: another agent takes over only once the Bot's own computer agrees.
             const home = switchAgent ? sessions.botRefOf(sessionId)?.homeHostId : null
-            const rearm = home ? await this.rearmRemoteWork(home, sessionId) : null
+            const rearm = home ? await this.rearmRemoteWork(home, sessionId, attempt) : null
             try {
               const started = await this.userSends.run(sessionId, () =>
                 sessions.retryBotWork(sessionId, portId, switchAgent),

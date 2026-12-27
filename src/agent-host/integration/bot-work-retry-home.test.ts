@@ -3,6 +3,7 @@
 // own, so only a confirmed two-way pairing says that both are one computer.
 import { afterEach, expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
+import type { BotRemoteCall } from '@shared/bots'
 import { startTestHost, type TestHost } from '../testing/harness'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -64,11 +65,61 @@ it('answers a retry only for the computer the work was sent to', async () => {
 
   const retry = { sessionId: 'work-1', action: 'check' as const }
   const runner = { id: RUNNER_DEVICE, name: 'DevBox', hostId: RUNNER_HOST }
-  expect(await home.connect(runner).request('bots.workRetry', retry)).toBe(true)
+  const paired = home.connect(runner)
+  expect(await paired.request('bots.workRetry', retry)).toBe(true)
   for (const device of [
     { id: RUNNER_DEVICE, name: 'DevBox' },
     { id: RUNNER_DEVICE, name: 'DevBox', hostId: 'c'.repeat(32) },
   ]) {
     expect(await home.connect(device).request('bots.workRetry', retry)).toBe(false)
   }
+  await home.host.bots.onRemoteEvent({
+    kind: 'session_update',
+    hostId: RUNNER_HOST,
+    sessionId: retry.sessionId,
+    status: 'failed',
+    permissionCount: 0,
+    error: 'Quota',
+  })
+  const begin = { ...retry, action: 'begin' as const, attempt: 'one' }
+  const confirm = { ...begin, action: 'confirm' as const, level: 'read' as const }
+  expect(await paired.request('bots.workRetry', begin)).toBe(true)
+  expect(await paired.request('bots.workRetry', { ...confirm, level: 'full' })).toBe(false)
+  expect(await paired.request('bots.workRetry', confirm)).toBe(true)
+  expect(await paired.request('bots.workRetry', confirm)).toBe(false)
+})
+
+it('rolls back the same remote retry when the home replaced the work without a stop', async () => {
+  const calls: BotRemoteCall[] = []
+  home = await startTestHost({
+    fakeAs: ['grok'],
+    onBotRemoteCall: (call) => {
+      if (call.kind !== 'work_retry') return { ok: false, code: 'failed', message: 'No route' }
+      if (call.action !== 'check') calls.push(call)
+      return { ok: true, data: call.action !== 'confirm' }
+    },
+  })
+  const window = home.connect()
+  const { sessionId } = await home.host.sessions.createBotWorkSession({
+    projectPath: home.project,
+    agentId: 'fake-agent',
+    model: null,
+    prompt: '/error --silent',
+    title: 'Test',
+    level: 'read',
+    bot: { botId: 'dev', role: 'work', sourceKind: 'main', homeHostId: RUNNER_HOST },
+  })
+  await window.open(sessionId)
+  await window.until(() => window.summary(sessionId)?.canRetryBotWorkWithAgent === true)
+  await expect(
+    window.request('sessions.retry', { sessionId, switchAgent: { agentId: 'grok' } }),
+  ).rejects.toMatchObject({ code: 'restricted' })
+  const first = calls[0]
+  if (first?.kind !== 'work_retry' || first.action !== 'begin') throw new Error('Missing begin')
+  expect(calls).toEqual([
+    first,
+    { ...first, action: 'confirm', level: 'read' },
+    { ...first, action: 'rollback' },
+  ])
+  expect(home.host.sessions.summary(sessionId).agentId).toBe('fake-agent')
 })

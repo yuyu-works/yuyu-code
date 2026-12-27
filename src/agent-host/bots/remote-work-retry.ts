@@ -1,5 +1,6 @@
 import type { HostContract } from '@shared/agent-host'
-import type { BotRemoteEvent, BotRequest, BotWorkSessionState } from '@shared/bots'
+import { isAgentId } from '@shared/agents'
+import type { BotGrantLevel, BotRemoteEvent, BotRequest, BotWorkSessionState } from '@shared/bots'
 import type { BotReworkRearmHandle } from './manager-deps'
 import type { WorkSessionUpdate } from './manager-state'
 import { updateTurnFailureError } from './resume-order'
@@ -8,6 +9,7 @@ type Update = Extract<BotRemoteEvent, { kind: 'session_update' }>
 
 interface RetryHost {
   request(id: string): BotRequest | undefined
+  allowed(request: BotRequest, level?: BotGrantLevel): boolean
   stopped(request: BotRequest): boolean
   lastEnd(request: BotRequest): number | undefined
   read(request: BotRequest): Promise<BotWorkSessionState | null>
@@ -39,11 +41,24 @@ export class RemoteWorkRetries {
 
   async answer(
     request: BotRequest,
-    { action, attempt }: HostContract['bots.workRetry']['params'],
+    params: HostContract['bots.workRetry']['params'],
   ): Promise<boolean> {
-    if (action === 'check') return request.status === 'failed' || request.status === 'running'
-    if (!attempt || request.status !== 'failed' || this.host.stopped(request)) return false
+    if (this.host.stopped(request)) return false
+    if (params.action === 'check') {
+      return (
+        (request.status === 'failed' || request.status === 'running') && this.host.allowed(request)
+      )
+    }
+    const { action, attempt } = params
+    if (!attempt || request.status !== 'failed') return false
     const retry = this.pending.get(request.id)
+    if (action === 'confirm') {
+      if (retry?.attempt !== attempt || !this.current(request, retry) || retry.confirmed)
+        return false
+      if (!this.host.allowed(request, params.level)) return false
+      retry.confirmed = true
+      return true
+    }
     const seen = this.attempts.get(request) ?? new Set<string>()
     this.attempts.set(request, seen)
     if (action === 'rollback') {
@@ -55,10 +70,11 @@ export class RemoteWorkRetries {
     }
     // The runner serializes retries. If only its outgoing link failed there is no reconnect
     // event here, so verify the previous attempt when the user selects an agent again.
-    if (seen.has(attempt)) return false
+    if (seen.has(attempt) || !this.host.allowed(request)) return false
     if (retry) {
       if (!(await this.reconcile(request, retry))) return false
-      if (!this.current(request, retry) || seen.has(attempt)) return false
+      if (!this.current(request, retry) || seen.has(attempt) || !this.host.allowed(request))
+        return false
     }
     seen.add(attempt)
     this.pending.set(request.id, new RemoteWorkRetry(request, attempt, this.host.lastEnd(request)))
@@ -88,9 +104,9 @@ export class RemoteWorkRetries {
     for (const [id, retry] of [...this.pending]) {
       const request = this.host.request(id)
       if (request?.targetHostId !== hostId) continue
-      if ((await this.reconcile(request, retry)) && this.current(request, retry)) {
-        this.pending.delete(id)
-      }
+      // A probe can beat the handoff. Keep watching across later disconnects until a
+      // turn, a matching rollback or a fresh selection resolves this attempt.
+      await this.reconcile(request, retry)
     }
   }
 
@@ -99,24 +115,30 @@ export class RemoteWorkRetries {
     if (!this.current(request, retry)) return false
     const state = await this.host.read(request)
     if (!state || !this.current(request, retry)) return false
-    if (state.archivedAt == null) {
-      if (!retry.turnSeen(state)) {
-        return updateTurnFailureError(state) !== null
-      }
+    if (retry.turnSeen(state)) {
       if (!(await this.confirm(request, retry))) return false
+    } else if (state.archivedAt == null) {
+      return updateTurnFailureError(state) !== null
     }
     await this.host.apply(request, state)
     return false
   }
 
   private async confirm(request: BotRequest, retry: RemoteWorkRetry): Promise<boolean> {
+    if (!retry.confirmed && !this.host.allowed(request)) return false
     const rearmed = await this.host.rearm(request, retry)
-    return !!rearmed && request.status === 'running' && this.started.get(request) === retry
+    return (
+      !!rearmed &&
+      request.status === 'running' &&
+      !request.supersededBy &&
+      request.archivedAt === null &&
+      this.started.get(request) === retry
+    )
   }
 
   /** Ignore a late failure before it can put the old agent back on the request. */
   ignore(request: BotRequest, event: Update): boolean {
-    if (!this.attempts.has(request) || event.archivedAt != null) return false
+    if (!this.attempts.has(request)) return false
     if (request.supersededBy || request.archivedAt !== null || request.status === 'cancelled') {
       return true
     }
@@ -125,8 +147,9 @@ export class RemoteWorkRetries {
 
   confirmUpdate(request: BotRequest, event: Update): Promise<boolean> | undefined {
     const retry = this.pending.get(request.id)
-    if (!retry || event.archivedAt != null) return
-    return retry.turnSeen(event) ? this.confirm(request, retry) : Promise.resolve(false)
+    if (!retry) return
+    if (retry.turnSeen(event)) return this.confirm(request, retry)
+    if (event.archivedAt == null) return Promise.resolve(false)
   }
 
   /** A probe may have settled this very turn before its resume marker reached the home. */
@@ -146,6 +169,7 @@ export class RemoteWorkRetries {
 }
 
 export class RemoteWorkRetry {
+  confirmed = false
   private readonly agentId: BotRequest['agentId']
   readonly sessionId: string
 
@@ -158,8 +182,9 @@ export class RemoteWorkRetry {
     this.agentId = request.agentId
   }
 
-  /** Compare only times from the executing computer. */
+  /** An account change also identifies a new result when the runner's clock went back. */
   turnSeen(update: WorkSessionUpdate): boolean {
+    if (update.archivedAt != null && !this.hasResult(update)) return false
     if (
       update.status === 'running' ||
       update.status === 'starting' ||
@@ -169,24 +194,42 @@ export class RemoteWorkRetry {
     ) {
       return true
     }
-    if (update.lastTurnEndedAt == null) return false
-    if (this.endedAt !== undefined) return update.lastTurnEndedAt > this.endedAt
-    // An older failure may lack its end. A completed turn on the replacement is still identifiable.
-    return update.agentId !== undefined && update.agentId !== this.agentId
+    if (!this.hasResult(update)) return false
+    if (isAgentId(update.agentId) && update.agentId !== this.agentId) {
+      // Before starting, a handoff briefly shows the new agent with the old failure.
+      return (
+        update.status !== 'closed' ||
+        updateTurnFailureError(update) === null ||
+        (update.lastTurnEndedAt != null && update.lastTurnEndedAt !== this.endedAt)
+      )
+    }
+    return (
+      this.endedAt !== undefined &&
+      update.lastTurnEndedAt != null &&
+      update.lastTurnEndedAt > this.endedAt
+    )
   }
 
   priorFailure(request: BotRequest, update: WorkSessionUpdate): boolean {
     if (updateTurnFailureError(update) === null) return false
+    if (isAgentId(update.agentId) && request.agentId !== this.agentId) {
+      return update.agentId === this.agentId
+    }
     if (this.endedAt !== undefined && update.lastTurnEndedAt != null) {
       return update.lastTurnEndedAt <= this.endedAt
     }
-    return request.agentId !== this.agentId && update.agentId === this.agentId
+    return false
   }
 
   /** A finished retry is not a cut turn, even if the two computers' clocks disagree. */
   hasResult(update: WorkSessionUpdate): boolean {
     return (
-      (update.status === 'ready' || update.status === 'closed' || update.status === 'failed') &&
+      (update.status === 'ready' ||
+        update.status === 'closed' ||
+        update.status === 'failed' ||
+        update.status === 'auth_required') &&
+      update.permissionCount === 0 &&
+      (update.workPending !== true || updateTurnFailureError(update) !== null) &&
       (update.lastTurnEndedAt != null || updateTurnFailureError(update) !== null)
     )
   }

@@ -6574,14 +6574,14 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  async function makeBot(manager: BotManager) {
+  async function makeBot(manager: BotManager, level: 'commands' | 'full' = 'commands') {
     const bot = await manager.create({
       name: 'Dev',
       handle: 'dev',
       agentId: 'claude-code',
       grants: [
         { kind: 'computer', hostId: null, level: 'commands' },
-        { kind: 'computer', hostId: 'devbox', level: 'commands' },
+        { kind: 'computer', hostId: 'devbox', level },
       ],
       limits: { maxConcurrent: 1, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10 },
     })
@@ -6599,10 +6599,14 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       prompt: title,
     })
 
-  async function beginRemoteRetry(reason: 'limit' | 'failed', endedAt: number | null = 500) {
+  async function beginRemoteRetry(
+    reason: 'limit' | 'failed',
+    endedAt: number | null = 500,
+    level: 'commands' | 'full' = 'commands',
+  ) {
     online = true
     const manager = makeManager()
-    const bot = await makeBot(manager)
+    const bot = await makeBot(manager, level)
     const work = await dispatchRemote(manager, bot.id)
     const hostId = 'devbox'
     const sessionId = work.sessionId!
@@ -6634,6 +6638,135 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     const old = remoteState
     return { manager, hostId, update, current, failed, begin, reconnect, rollback, old }
   }
+
+  it.each(['removed', 'read'] as const)(
+    'refuses a remote retry after the original grant is %s',
+    async (change) => {
+      const { manager, hostId, failed, begin, rollback } = await beginRemoteRetry('limit')
+      expect(failed.level).toBe('commands')
+      await manager.update(failed.botId, {
+        grants: change === 'removed' ? [] : [{ kind: 'computer', hostId, level: 'read' }],
+      })
+      online = true
+      const check = () =>
+        manager.remoteWorkRetry(hostId, { sessionId: begin.sessionId, action: 'check' })
+      expect(await check()).toBe(false)
+      expect(
+        await manager.remoteWorkRetry(hostId, { ...begin, action: 'confirm', level: 'commands' }),
+      ).toBe(false)
+      expect(await rollback()).toBe(true)
+      expect(await manager.remoteWorkRetry(hostId, { ...begin, attempt: 'next' })).toBe(false)
+    },
+  )
+
+  it('keeps a remote retry within the original grant when a wider grant is available', async () => {
+    const { manager, hostId, failed, begin } = await beginRemoteRetry('failed')
+    await manager.update(failed.botId, { grants: [{ kind: 'computer', hostId, level: 'full' }] })
+    const confirm = { ...begin, action: 'confirm' as const, level: 'commands' as const }
+    expect(await manager.remoteWorkRetry(hostId, { ...confirm, level: 'full' })).toBe(false)
+    expect(await manager.remoteWorkRetry(hostId, { ...confirm, attempt: 'other' })).toBe(false)
+    expect(await manager.remoteWorkRetry(hostId, confirm)).toBe(true)
+  })
+
+  it('preserves a remote retry with a valid full grant', async () => {
+    const { manager, hostId, failed, begin } = await beginRemoteRetry('failed', 500, 'full')
+    expect(failed.level).toBe('full')
+    expect(
+      await manager.remoteWorkRetry(hostId, { ...begin, action: 'confirm', level: 'full' }),
+    ).toBe(true)
+  })
+
+  it('rechecks the grant after probing the previous remote retry', async () => {
+    const { manager, hostId, failed, begin, old } = await beginRemoteRetry('failed')
+    online = true
+    const probe = Promise.withResolvers<BotWorkSessionState>()
+    pendingProbe = probe.promise
+    remoteCalls.length = 0
+    const next = manager.remoteWorkRetry(hostId, { ...begin, attempt: 'next' })
+    await vi.waitFor(() => expect(remoteCalls.some((c) => c.kind === 'session_state')).toBe(true))
+    await manager.update(failed.botId, { grants: [] })
+    probe.resolve(old)
+    expect(await next).toBe(false)
+  })
+
+  it.each([900, 500, 400])(
+    'settles a remote retry after an old failure on the first reconnect (end %s)',
+    async (lastTurnEndedAt) => {
+      const { manager, hostId, update, current, reconnect, rollback, old } =
+        await beginRemoteRetry('limit')
+      await reconnect()
+      expect((await current()).status).toBe('failed')
+      online = false
+      await manager.onRemoteEvent({ kind: 'host_offline', hostId })
+      remoteState = {
+        ...old,
+        agentId: 'claude-code~backup',
+        lastTurnEndedAt,
+        lastTurnReason: 'end_turn',
+      }
+      await reconnect()
+      await reconnect()
+      await manager.onRemoteEvent({ ...update, ...old, resumedAt: 600 })
+      expect(await rollback()).toBe(false)
+      expect(await current()).toMatchObject({ status: 'delivered', agentId: remoteState.agentId })
+      expect(remoteCalls.filter((c) => c.kind === 'read_session_reply')).toHaveLength(1)
+      expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(false)
+    },
+  )
+
+  it.each(['probe', 'push', 'cut'])(
+    'settles an archived remote retry once from a %s without reviving stale work',
+    async (source) => {
+      const { manager, hostId, update, current, reconnect, old } = await beginRemoteRetry('failed')
+      const agentId = 'claude-code~backup'
+      if (source === 'cut') {
+        await manager.onRemoteEvent({ ...update, agentId, status: 'running', permissionCount: 0 })
+        await manager.onRemoteEvent({ kind: 'host_offline', hostId })
+      }
+      remoteState = {
+        ...old,
+        agentId,
+        status: 'closed',
+        lastTurnReason: 'end_turn',
+        lastTurnEndedAt: 400,
+        archivedAt: 450,
+      }
+      online = true
+      if (source === 'push') await manager.onRemoteEvent({ ...update, ...remoteState })
+      else await reconnect()
+      expect(await current()).toMatchObject({
+        status: 'delivered',
+        agentId,
+        archivedAt: 450,
+        error: null,
+      })
+      await manager.onRemoteEvent({ ...update, ...old, archivedAt: 550 })
+      await manager.onRemoteEvent({ ...update, ...old, resumedAt: 700 })
+      expect(await current()).toMatchObject({
+        status: 'delivered',
+        agentId,
+        archivedAt: 450,
+        error: null,
+      })
+      expect(remoteCalls.filter((c) => c.kind === 'read_session_reply')).toHaveLength(1)
+      expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(false)
+    },
+  )
+
+  it('attributes another failure to the replacement even when its clock went back', async () => {
+    const { manager, update, current, old } = await beginRemoteRetry('failed')
+    const agentId = 'claude-code~backup'
+    await manager.onRemoteEvent({ ...update, status: 'running', agentId, permissionCount: 0 })
+    await manager.onRemoteEvent({
+      ...update,
+      ...old,
+      agentId,
+      error: 'New failure',
+      lastTurnEndedAt: 400,
+    })
+    await manager.onRemoteEvent({ ...update, ...old })
+    expect(await current()).toMatchObject({ status: 'failed', agentId, error: 'New failure' })
+  })
 
   it.each(['limit', 'failed'] as const)(
     'never sends a plain resume after losing the remote retry reply and rollback (%s)',
@@ -6707,7 +6840,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   })
 
   it('ignores a remote retry once another request has taken over', async () => {
-    const { manager, hostId, update, failed, current, reconnect, rollback } =
+    const { manager, hostId, update, failed, current, reconnect, rollback, begin } =
       await beginRemoteRetry('limit')
     const next = await manager.dispatch({
       botId: failed.botId,
@@ -6717,6 +6850,9 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       title: 'Replacement',
       prompt: 'Run tests',
     })
+    expect(
+      await manager.remoteWorkRetry(hostId, { ...begin, action: 'confirm', level: 'commands' }),
+    ).toBe(false)
     await reconnect()
     await manager.onRemoteEvent({
       ...update,

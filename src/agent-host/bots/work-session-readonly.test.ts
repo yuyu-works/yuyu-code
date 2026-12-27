@@ -264,7 +264,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     nativeFork?: boolean
     failInitialStart?: boolean
     narrowBackup?: boolean
-    checkRemoteWorkRetry?: () => Promise<boolean>
+    checkRemoteWorkRetry?: (home: string, sessionId: string, level?: string) => Promise<boolean>
     threads?: ThreadStore | null
   }) {
     let acpSeq = 1
@@ -838,6 +838,44 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     expect(h.sessions['continues'].has(sessionId)).toBe(false)
     h.finishPrompt()
   })
+
+  it.each(['superseded', 'offline', 'allowed'])(
+    'rechecks a remote retry at takeover even if the stop was lost (%s)',
+    async (result) => {
+      const check = vi.fn(async (_home: string, _session: string, level?: string) => {
+        if (!level) return true
+        if (result === 'offline') throw new Error('Disconnected')
+        return result === 'allowed'
+      })
+      const h = createSessionHarness({ checkRemoteWorkRetry: check })
+      await h.sessions.load()
+      const { sessionId } = await h.sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'Compile',
+        title: 'Compile',
+        level: 'commands',
+        bot: { botId: 'dev', role: 'work', sourceKind: 'main', homeHostId: 'home' },
+      })
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+      h.failPrompt(new Error('Failure'))
+      await vi.waitFor(() =>
+        expect(h.sessions.summary(sessionId).canRetryBotWorkWithAgent).toBe(true),
+      )
+      const retry = h.sessions.retryBotWork(sessionId, undefined, { agentId: 'claude-code~backup' })
+      if (result === 'allowed') {
+        await expect(retry).resolves.toBe(true)
+        await vi.waitFor(() => expect(h.promptCallCount()).toBe(2))
+        h.finishPrompt()
+      } else {
+        await expect(retry).rejects.toMatchObject({ code: 'restricted' })
+        expect(h.promptCallCount()).toBe(1)
+        expect(h.sessions.summary(sessionId).agentId).toBe('claude-code')
+      }
+      expect(check).toHaveBeenCalledWith('home', sessionId, 'commands')
+    },
+  )
 
   it('hides switching until a separate Bot home confirms support', async () => {
     let supported = false

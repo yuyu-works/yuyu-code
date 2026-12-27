@@ -1419,7 +1419,8 @@ export async function handleBotRemoteCall(params: {
           data: await callHost(call.hostId, 'bots.workRetry', {
             sessionId: call.sessionId,
             action: call.action,
-            ...(call.attempt ? { attempt: call.attempt } : {}),
+            ...(call.action !== 'check' ? { attempt: call.attempt } : {}),
+            ...(call.action === 'confirm' ? { level: call.level } : {}),
           }),
         }
       case 'dispatch_session': {

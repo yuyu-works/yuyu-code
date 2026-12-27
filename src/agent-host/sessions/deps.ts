@@ -789,7 +789,7 @@ export interface SessionManagerDeps {
   botWorkHasUnfinishedRequest?(sessionId: string): boolean
   /** Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts. */
   botWorkSuperseded?(sessionId: string): boolean
-  checkRemoteWorkRetry?(hostId: string, sessionId: string): Promise<boolean>
+  checkRemoteWorkRetry?(hostId: string, sessionId: string, level?: BotGrantLevel): Promise<boolean>
   /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
   /** Whether a workflow, a Bot, another computer or the inbox still waits on the session. */

@@ -3414,15 +3414,15 @@ export const BOT_WORKSPACE_READ_MAX_BYTES = 512 * 1024
 export type BotWorkPermissionAnswer =
   { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues }
 
+/** Only the final check of a particular retry can authorize a takeover. */
+export type BotWorkRetryParams =
+  | { sessionId: string; action: 'check' }
+  | { sessionId: string; action: 'begin' | 'rollback'; attempt: string }
+  | { sessionId: string; action: 'confirm'; attempt: string; level: BotGrantLevel }
+
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
-  | {
-      kind: 'work_retry'
-      hostId: string
-      sessionId: string
-      action: 'check' | 'begin' | 'rollback'
-      attempt?: string
-    }
+  | ({ kind: 'work_retry'; hostId: string } & BotWorkRetryParams)
   | { kind: 'list_targets' }
   | { kind: 'account_context' }
   | {

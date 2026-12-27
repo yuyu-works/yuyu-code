@@ -1,6 +1,28 @@
 // Small checks of a Bot's sessions.
 
-import type { BotSessionRef } from '@shared/bots'
+import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
+import type { SessionRecord } from '../storage'
+import type { SessionManagerDeps } from './deps'
+import { restrictedSession } from './notices'
+
+/** The home may have replaced the work while the runner was preparing a handoff. */
+export async function confirmBotRetry(
+  record: SessionRecord,
+  deps: SessionManagerDeps,
+  levelNow: () => BotGrantLevel,
+): Promise<void> {
+  const home = record.bot?.homeHostId
+  if (home) {
+    const level = levelNow()
+    const allowed = await deps.checkRemoteWorkRetry?.(home, record.id, level).catch(() => false)
+    if (!allowed || record.bot?.homeHostId !== home || levelNow() !== level) {
+      throw restrictedSession('session.botWork.readOnly')
+    }
+  }
+  if (deps.botWorkSuperseded?.(record.id) || record.lastTurn?.reason === 'cancelled') {
+    throw restrictedSession('session.botWork.readOnly')
+  }
+}
 
 export function isExternalBotSource(kind: BotSessionRef['sourceKind']): boolean {
   return kind === 'channel' || kind === 'routine' || kind === 'webhook'

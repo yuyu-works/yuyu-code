@@ -264,6 +264,7 @@ import type {
   BotReassignParams,
   BotReassignResult,
   BotRoutingMode,
+  BotWorkRetryParams,
   BotWorkVisibility,
   BotRequest,
   BotSessionRef,
@@ -3391,7 +3392,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
     result: BotRequest
   }
   'bots.workRetry': {
-    params: { sessionId: string; action: 'check' | 'begin' | 'rollback'; attempt?: string }
+    params: BotWorkRetryParams
     result: boolean
   }
   'bots.retryPending': { params: { requestId: string }; result: BotRequest }

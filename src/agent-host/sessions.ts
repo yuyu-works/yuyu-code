@@ -1151,7 +1151,7 @@ import {
   defaultCancelTaskPrompt,
 } from './sessions/agent-tasks'
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
-import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
+import { isExternalBotSource, botMemoryOnFinish, confirmBotRetry } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
@@ -4231,17 +4231,11 @@ export class SessionManager {
   /** A separate Bot home must support rearming too. Older homes never opt in. */
   private checkRemoteRetry(sessionId: string): void {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    const home = record?.bot?.homeHostId
-    if (
-      !home ||
-      record.origin !== 'bot_work' ||
-      !this.deps.checkRemoteWorkRetry ||
-      this.checkingRemoteRetry.has(sessionId)
-    )
-      return
+    const home = record?.origin === 'bot_work' && record.bot?.homeHostId
+    const check = this.deps.checkRemoteWorkRetry
+    if (!home || !check || this.checkingRemoteRetry.has(sessionId)) return
     this.checkingRemoteRetry.add(sessionId)
-    void this.deps
-      .checkRemoteWorkRetry(home, sessionId)
+    void check(home, sessionId)
       .catch(() => false)
       .then((allowed) => {
         this.checkingRemoteRetry.delete(sessionId)
@@ -23027,6 +23021,13 @@ export class SessionManager {
 
     let startNew = !live.record.acpSessionId
     const activeHandoff = this.beginHandoff(live)
+    const confirm = async () => {
+      if (!botWork) return
+      await confirmBotRetry(live.record, this.deps, () =>
+        this.levelNow(live.record, live.thread.session.config),
+      )
+      if (this.isArchived(live.record)) throw restrictedSession('session.botWork.readOnly')
+    }
     try {
       if (
         (live.record.agentId !== switchAgent.agentId ||
@@ -23053,13 +23054,13 @@ export class SessionManager {
             : (switchAgent.options ?? {}),
           switchAgent.summarize === true,
           switchAgent.provider,
-          { ...activeHandoff, retry: true },
+          { ...activeHandoff, retry: confirm },
           roleTransition,
         )
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
         this.applyBotChatLevelToTakeover(live)
         live.failure = null
-      }
+      } else await confirm()
       if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
 
       if (failed) {
@@ -28605,7 +28606,7 @@ export class SessionManager {
     values: Record<string, string | boolean>,
     summarize: boolean,
     provider?: SessionProviderView | null,
-    handoff?: { token: symbol; generation: number; retry?: boolean },
+    handoff?: { token: symbol; generation: number; retry?: () => Promise<void> },
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
     maxRank?: ModeRank,
   ): Promise<boolean> {
@@ -28721,6 +28722,10 @@ export class SessionManager {
         assertOwned,
       })
       assertOwned()
+      if (handoff?.retry) {
+        await handoff.retry()
+        assertOwned()
+      }
       const { back, earlier, fromTurn } = result
       const first =
         handoff?.retry && from !== agentId && !record.acpSessionId && !record.lastTurn && live.first
