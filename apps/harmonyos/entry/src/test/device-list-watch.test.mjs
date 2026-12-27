@@ -5,7 +5,10 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { deviceOpenMatches, parseMobileDeviceWireEvent } from '../main/ets/state/MobileDeviceProtocol.ts';
+import { openApp } from './app-store.mjs';
+import {
+  buildDeviceSessionParams, deviceOpenMatches, parseMobileDeviceInfo, parseMobileDeviceWireEvent,
+} from '../main/ets/state/MobileDeviceProtocol.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -213,20 +216,27 @@ const other = { hostId: 'h2', id: 'h2/s', title: 'Other computer' };
 const mine = { hostId: 'h1', id: 'h1/s', title: 'My session', projectPath: '/project' };
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+function deviceStore() {
+  const lock = { lockCount: 0, isLocked: false, snapshot: () => ({ loaded: true, locked: lock.isLocked }) };
+  const { store } = openApp(new Map(), { securityLock: lock, buildDeviceSessionParams, parseMobileDeviceInfo });
+  return { store, lock };
+}
+
 async function deviceList(t, devices = [], sessions = [other, mine], pageName = 'HostDevicesPage') {
   const calls = [], toasts = [];
-  const store = {
+  const { store, lock } = deviceStore();
+  Object.assign(store, {
     sessions, listMobileDevicesFull: async () => devices, fetchDevicesEnvironment: async () => ({ ios: true }),
-    listTerminalsFull: async () => [], hostById: () => ({}), findSession: id => sessions.find(s => s.id === id),
+    listTerminalsFull: async () => [], hostById: () => ({}),
     listAllowedDevices: async () => ['phone'], forgetAllowedDevice: async (...args) => calls.push(['forget',...args]),
     hostOnline: () => true, isHostConnected: () => true, desktopReachable: () => true,
     refreshBrowserTabs: async () => [], browserTabsForSession: () => [],
     retainDeviceListWatch: (host, token) => calls.push(['retain',host,token]),
     releaseDeviceListWatch: (host, token) => calls.push(['release',host,token]),
     onHostEvent: fn => { store.event = fn; return () => { store.event = null; }; },
-    deviceOpen: async (...args) => { calls.push(['open',...args]); return used; },
+    deviceOpen: async (host, id, session) => { calls.push(['open', host, id, session]); return used; },
     showToast: message => toasts.push(message),
-  };
+  });
   const { deviceDisconnectLabel, formatLiveCopy } = load('components/LiveSurfaceParts.ets', kit);
   const parts = {
     deviceDisconnectLabel, formatLiveCopy,
@@ -245,7 +255,7 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
   });
   t.after(() => page.aboutToDisappear());
   await settle();
-  return { store, page, calls, toasts, actions: () => calls.filter(([type]) => ['open','view','forget'].includes(type)) };
+  return { store, page, calls, toasts, lock, actions: () => calls.filter(([type]) => ['open','view','forget'].includes(type)) };
 }
 
 test('an empty computer explains how to find devices and a free one needs a local session', async t => {
@@ -284,8 +294,8 @@ test('cancellation and a lease taken during selection never issue open', async t
 test('opening a free device waits for success and cannot navigate back across a host change', async t => {
   const { page, store, calls, actions } = await deviceList(t, [free]);
   let resolve;
-  store.deviceOpen = (...args) => {
-    calls.push(['open', ...args]);
+  store.deviceOpen = (host, id, session) => {
+    calls.push(['open', host, id, session]);
     return new Promise(r => { resolve = r; });
   };
   page.selectDevice(free);
@@ -321,17 +331,192 @@ test('the session picker waits before selecting and never takes an operator from
   await page.openDeviceSurface(held);
   assert.deepEqual(actions(), []);
   let resolve;
-  store.deviceOpen = (...args) => {
-    calls.push(['open',...args]);
+  store.deviceOpen = (host, id, session) => {
+    calls.push(['open', host, id, session]);
     return new Promise(r => { resolve = r; });
   };
   const opening = page.openDeviceSurface(free);
   await settle();
   assert.equal(page.selectedDevice(), null);
+  store.event('h1', { type: 'devices.changed', raw: { devices: [{ ...used, operator: { user: true } }] } });
   resolve(used);
   await opening;
   assert.equal(page.selectedDevice()?.id, 'phone');
+  assert.equal(page.selectedDevice()?.operator.user, true);
   assert.deepEqual(actions(), [['open','h1','phone','s']]);
+});
+
+for (const name of ['HostDevicesPage', 'SurfacesPage']) {
+  test(name + ' drops a device open across a lock, even after unlock', async t => {
+    const { page, store, actions, lock } = await deviceList(t, [free], [mine], name);
+    const list = Promise.withResolvers();
+    store.listMobileDevicesFull = () => list.promise;
+    if (name === 'HostDevicesPage') page.selectDevice(free);
+    const opening = name === 'HostDevicesPage' ? page.chooseSession(mine) : page.openDeviceSurface(free);
+    lock.lockCount++;
+    list.resolve([free]);
+    await opening;
+    assert.deepEqual(actions(), []);
+    assert.equal(page.busy, false);
+    assert.ok(!page.openingDeviceId);
+    store.listMobileDevicesFull = async () => [free];
+    lock.isLocked = true;
+    if (name === 'HostDevicesPage') {
+      page.selectDevice(free);
+      await page.chooseSession(mine);
+    } else await page.openDeviceSurface(free);
+    assert.deepEqual(actions(), []);
+  });
+
+  test(name + ' ignores an open receipt after a newer release', async t => {
+    const { page, store, actions } = await deviceList(t, [free], [mine], name);
+    const pending = Promise.withResolvers();
+    store.deviceOpen = () => pending.promise;
+    if (name === 'HostDevicesPage') page.selectDevice(free);
+    const opening = name === 'HostDevicesPage' ? page.chooseSession(mine) : page.openDeviceSurface(free);
+    await settle();
+    for (const device of [used, free]) {
+      store.event('h1', { type: 'devices.changed', raw: { devices: [device] } });
+    }
+    pending.resolve(used);
+    await opening;
+    assert.deepEqual(actions(), []);
+    assert.equal(page.devices[0].sessionId, undefined);
+  });
+}
+
+test('locking while the computer opens a device invalidates both the write and navigation', async t => {
+  const { page, lock, store, actions, toasts } = await deviceList(t, [free]);
+  const pending = Promise.withResolvers();
+  let allowed;
+  store.deviceOpen = (_host, _id, _session, current) => { allowed = current; return pending.promise; };
+  page.selectDevice(free);
+  const opening = page.chooseSession(mine);
+  await settle();
+  assert.equal(allowed(), true);
+  lock.isLocked = true;
+  assert.equal(allowed(), false);
+  pending.resolve(used);
+  await opening;
+  assert.deepEqual(actions(), []);
+  assert.deepEqual(toasts, []);
+  store.event('h1', { type: 'devices.changed', raw: { devices: [used] } });
+  page.selectDevice(used);
+  assert.deepEqual(actions(), []);
+});
+
+test('switching tabs retires a queued open and its late reply on the same host and session', async t => {
+  const second = { ...used, id: 'second' };
+  const { page, store, toasts } = await deviceList(t, [free, { ...used, id: 'first' }, second], [mine], 'SurfacesPage');
+  const pending = Promise.withResolvers();
+  let allowed;
+  store.deviceOpen = (_host, _id, _session, current) => { allowed = current; return pending.promise; };
+  const opening = page.openDeviceSurface(free);
+  await settle();
+  page.selectTab('device', second.id);
+  const canWrite = allowed?.();
+  pending.resolve(used);
+  await opening;
+  assert.equal(page.selectedDevice()?.id, second.id);
+  assert.equal(canWrite, false);
+  assert.equal(page.openingDeviceId, '');
+  assert.deepEqual(toasts, []);
+});
+
+function preview() {
+  const { store, lock } = deviceStore();
+  const writes = [], toasts = [];
+  store.sessions = [other, mine];
+  store.readySession = other.id;
+  store.showToast = message => toasts.push(message);
+  store.clients.get('h1').call = (request, _upload, allowed, mode) => {
+    const reply = Promise.withResolvers();
+    writes.push({ request, allowed, mode, reply });
+    return reply.promise;
+  };
+  const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
+    ...kit, ...load('theme/SessionStrings.ets'), emptySecuritySnapshot: lock.snapshot,
+    DeviceVideoController: class {},
+  });
+  const device = { ...used, operator: { sessionId: 's', user: false } };
+  const page = Object.assign(new DeviceViewerPage.struct(), {
+    store, hostId: mine.hostId, sessionId: 's', fullSessionId: mine.id,
+    device, initialDevice: device, isOnScreen: true,
+  });
+  return { page, store, writes, lock, toasts };
+}
+
+test('a computer preview stops its own turn without opening the thread and reports refusal', async () => {
+  const { page, store, writes, toasts } = preview();
+  assert.equal(store.isLive(mine.id), false);
+  const stop = page.handleStopTurn();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].request.method, 'sessions.cancel');
+  assert.deepEqual(writes[0].request.params, { sessionId: 's' });
+  assert.equal(writes[0].allowed(), true);
+  assert.equal(writes[0].mode, 'noReplay');
+  writes[0].reply.reject(new Error('refused'));
+  await stop;
+  assert.equal(toasts.length, 1);
+  assert.equal(page.controlBusy, false);
+});
+
+test('device writes keep the original lock and lease checks until the first frame', async () => {
+  const { page, store, writes, lock } = preview();
+  const open = store.deviceOpen('h1', free.id, 's', store.deviceActionGuard('h1'));
+  assert.equal(writes[0].request.method, 'devices.open');
+  assert.equal(writes[0].allowed(), true);
+  lock.lockCount++;
+  assert.equal(writes[0].allowed(), false);
+  writes[0].reply.resolve({ result: used });
+  await open;
+  const take = page.handleTakeOver();
+  assert.equal(writes[1].request.method, 'devices.stopAgent');
+  assert.deepEqual(writes[1].request.params, { deviceId: free.id, sessionId: 's' });
+  page.device.operator.user = true;
+  assert.equal(writes[1].allowed(), false);
+  writes[1].reply.resolve({});
+  await take;
+  const handBack = page.handleHandBack();
+  assert.equal(writes[2].request.method, 'devices.handBack');
+  assert.equal(writes[2].allowed(), true);
+  writes[2].reply.resolve({});
+  await handBack;
+});
+
+test('a stale device stop cannot affect the next device or clear its busy flag', async () => {
+  const { page, writes, toasts } = preview();
+  const first = page.handleStopTurn();
+  page.initialDevice = { ...page.device, id: 'second' };
+  page.onDevicePropChanged();
+  const second = page.handleStopTurn();
+  assert.equal(writes.length, 2);
+  assert.equal(writes[0].allowed(), false);
+  writes[0].reply.reject(new Error('late'));
+  await first;
+  assert.equal(page.controlBusy, true);
+  assert.deepEqual(toasts, []);
+  writes[1].reply.resolve({});
+  await second;
+  assert.equal(page.controlBusy, false);
+});
+
+test('preview controls reject locked, inactive or mismatched targets before sending', async () => {
+  const { page, writes, lock } = preview();
+  lock.isLocked = true;
+  await page.handleStopTurn();
+  lock.isLocked = false;
+  page.inactive = true;
+  await page.handleStopTurn();
+  page.inactive = false;
+  page.fullSessionId = other.id;
+  await page.handleStopTurn();
+  page.fullSessionId = mine.id;
+  page.device.operator.sessionId = 'different';
+  await page.handleStopTurn();
+  page.device.sessionId = 'different';
+  await page.handleTakeOver();
+  assert.deepEqual(writes, []);
 });
 
 test('allowed mobile devices still use the independent forget request', async t => {

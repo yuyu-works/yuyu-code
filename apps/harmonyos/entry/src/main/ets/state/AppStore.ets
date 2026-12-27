@@ -10714,13 +10714,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     );
   }
 
-  // The home list can stop a running turn without opening its thread.
-  async sessionActionResult(id: string, action: 'cancel'): Promise<SessionActionResult> {
+  // Home and device previews can stop a running turn without opening its thread.
+  async sessionActionResult(id: string, action: 'cancel', current?: () => boolean): Promise<SessionActionResult> {
     const session = this.findSession(id);
     if (session === undefined || !this.isHostConnected(session.hostId)) return { ok: false };
     const target = this.target(id);
     if (target === undefined) return { ok: false };
-    return { ok: await this.call(id, target, target.client.wire.sessionAction(action, target.id)) };
+    const request = target.client.wire.sessionAction(action, target.id);
+    if (!current) return { ok: await this.call(id, target, request) };
+    // A preview owns its own failure message. A late refusal must not mark the thread.
+    try {
+      await target.client.call(request, undefined, current, 'noReplay');
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
   }
 
   async sessionAction(id: string, action: 'cancel' | 'resumeQueue' | 'retry'): Promise<boolean> {
@@ -17454,8 +17462,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.requestHost(hostId, 'devices.forget', buildDeviceForgetParams(deviceId));
   }
 
-  async deviceOpen(hostId: string, deviceId: string, sessionId: string): Promise<MobileDeviceInfo | null> {
-    const raw = await this.requestHost(hostId, 'devices.open', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)));
+  // Capture the host and lock count at the tap, before waiting for device discovery.
+  deviceActionGuard(hostId: string): () => boolean {
+    if (!this.clients.has(hostId) || !this.desktopReachable(hostId)) return (): boolean => false;
+    const allowed = this.hostWriteGuard(hostId);
+    return (): boolean => {
+      const state = securityLock.snapshot();
+      return state.loaded && !state.locked && !state.authenticating && allowed();
+    };
+  }
+
+  async deviceOpen(hostId: string, deviceId: string, sessionId: string,
+    current: () => boolean): Promise<MobileDeviceInfo | null> {
+    const raw = await this.requestHost(hostId, 'devices.open', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)),
+      undefined, current, 'noReplay');
     return parseMobileDeviceInfo(raw);
   }
 
@@ -17490,12 +17510,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseMobileDeviceScreenshot(raw);
   }
 
-  async deviceHandBack(hostId: string, deviceId: string, sessionId: string): Promise<void> {
-    await this.requestHost(hostId, 'devices.handBack', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)));
+  async deviceHandBack(hostId: string, deviceId: string, sessionId: string, current: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'devices.handBack', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)),
+      undefined, current, 'noReplay');
   }
 
-  async deviceStopAgent(hostId: string, deviceId: string, sessionId: string): Promise<void> {
-    await this.requestHost(hostId, 'devices.stopAgent', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)));
+  async deviceStopAgent(hostId: string, deviceId: string, sessionId: string, current: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'devices.stopAgent', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)),
+      undefined, current, 'noReplay');
   }
 
   async deviceAppearance(hostId: string, deviceId: string, sessionId: string): Promise<MobileDeviceAppearance | null> {

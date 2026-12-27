@@ -9,13 +9,15 @@ import { devicePreviewText } from '../yuyu/YuyuDeviceText';
 import { BackArrow } from '../components/BackStep';
 import { TurnDots } from '../components/TurnDots';
 import { YuyuIcon } from '../components/YuyuIcon';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 
 let hostDeviceWatchSeq: number = 0;
 
 @Component
 export struct HostDevicesPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(HOST_FOREGROUND_KEY) foreground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) inactive: boolean = false;
   @ObjectLink store: AppStore;
   @Prop @Watch('onHostChanged') hostId: string = '';
   @Prop palette: ThemePalette;
@@ -109,7 +111,8 @@ export struct HostDevicesPage {
   }
 
   private selectDevice(device: MobileDeviceInfo): void {
-    if (this.busy || this.loading || !this.watched || this.watched !== this.hostId) return;
+    if (this.busy || this.loading || !this.watched || this.watched !== this.hostId ||
+      !this.foreground || this.inactive || !this.store.deviceActionGuard(this.hostId)()) return;
     const current = this.devices.find((d: MobileDeviceInfo): boolean => d.id === device.id);
     if (!current || current.sessionId !== device.sessionId) {
       this.store.showToast(devicePreviewText(this.language).refreshOwner);
@@ -135,24 +138,31 @@ export struct HostDevicesPage {
     if (!raw) return;
     const epoch = this.epoch;
     const revision = this.revision;
+    const allowed = this.store.deviceActionGuard(host);
+    const current = (): boolean => epoch === this.epoch && this.choice === id && host === this.hostId &&
+      this.foreground && !this.inactive && allowed();
+    if (!current()) return;
     this.busy = true;
     try {
       const list = await this.store.listMobileDevicesFull(host);
-      if (epoch !== this.epoch || this.choice !== id) return;
+      if (!current()) return;
       if (revision === this.revision) this.devices = list;
-      const current = this.devices.find((d: MobileDeviceInfo): boolean => d.id === id);
-      if (!current || current.sessionId || current.state === 'unavailable' ||
-        !this.sessions().some((s: SessionSummary): boolean => s.id === session.id)) {
+      const available = (): boolean => this.sessions().some((s: SessionSummary): boolean => s.id === session.id);
+      const device = this.devices.find((d: MobileDeviceInfo): boolean => d.id === id);
+      const canOpen = (): boolean => current() && available() && this.devices.some((d: MobileDeviceInfo): boolean =>
+        d.id === id && !d.sessionId && d.state !== 'unavailable');
+      if (!device || !canOpen()) {
         this.store.showToast(devicePreviewText(this.language).refreshOwner);
         return;
       }
-      const opened = await this.store.deviceOpen(host, id, raw);
-      if (epoch !== this.epoch || this.choice !== id) return;
-      if (opened && deviceOpenMatches(current, opened, raw, this.devices) &&
-        this.sessions().some((s: SessionSummary): boolean => s.id === session.id)) this.onOpen(session.id, opened.id);
-      else this.store.showToast(devicePreviewText(this.language).refreshOwner);
+      const before = this.devices;
+      const opened = await this.store.deviceOpen(host, id, raw, canOpen);
+      if (!current()) return;
+      if (opened && deviceOpenMatches(device, opened, raw, this.devices, before !== this.devices) && available()) {
+        this.onOpen(session.id, opened.id);
+      } else this.store.showToast(devicePreviewText(this.language).refreshOwner);
     } catch (err) {
-      if (epoch === this.epoch) this.store.showToast((err as Error).message);
+      if (current()) this.store.showToast((err as Error).message);
     } finally {
       if (epoch === this.epoch) {
         this.choice = '';
