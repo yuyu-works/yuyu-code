@@ -260,6 +260,9 @@ test('an unseen tail failure must not mark the whole routine, a complete retry k
   await tick();
   assert.deepEqual(seen, []);
   assert.match(textOn(page), /Failed page/);
+  const partial = mountedComponent(page, scope.YuyuRoutineResults);
+  assert.deepEqual(partial.plan.rows.map(r => [r.run.id, r.unread]), [['1', true]]);
+  assert.equal(partial.older, 2);
   fail = false;
   page.historyRevision++;
   textOn(page);
@@ -633,4 +636,19 @@ test('history pagination and a successful reread leave an in-flight confirmation
   assert.equal(valid(), false);
   gate.resolve();
   await tick();
+});
+
+test('a refresh of the newest page preserves an exhausted history', async t => {
+  const run = id => ({ id, routineId: 'daily', status: 'succeeded', seen: true, startedAt: Number(id) });
+  const { page } = await detail(t, { read: async (_, __, p) =>
+    p.before ? { runs: [run('1')] } : { runs: [run('2')], older: 2 } });
+  textOn(page);
+  await tick();
+  const list = mountedComponent(page, scope.YuyuRoutineResults);
+  assert.equal(list.older, 2);
+  await list.read(list.older);
+  assert.equal(list.older, undefined);
+  await list.read();
+  assert.equal(list.older, undefined);
+  assert.deepEqual(list.plan.rows.map(r => r.run.id), ['2', '1']);
 });

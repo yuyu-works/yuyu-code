@@ -85,7 +85,7 @@ export interface RoutineHistory {
 // Count only runs actually returned in this read, never a cached last-run digest.
 export async function readRoutineHistory(
   routineId: string, expected: number, read: (before?: number) => Promise<RoutineRunPage>,
-  current: () => boolean,
+  current: () => boolean, onPage?: (progress: RoutineHistory) => void,
 ): Promise<RoutineHistory> {
   const result: RoutineHistory = { runs: [], unread: [], complete: false };
   const ids = new Set<string>();
@@ -100,6 +100,8 @@ export async function readRoutineHistory(
       if (unreadRoutineEnd(run)) result.unread.push(run.id);
     }
     result.older = page.older;
+    // Publish the verified prefix even if the next request fails. Only a complete read may mark it seen.
+    onPage?.(result);
     if (result.unread.length >= expected || page.older === undefined) {
       result.complete = result.unread.length === expected;
       return result;

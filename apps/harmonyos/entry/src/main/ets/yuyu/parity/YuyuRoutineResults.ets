@@ -1,7 +1,7 @@
 import { isDestructivePermission, permissionNotes, permissionTarget, isRunActive, isRunFailed, isWorkflowSuggestionWaiting, yuyuActivityTitle } from '@yuyu/kit';
 import type { ArtifactSummary, Routine, RoutineRun, RoutineRunPage } from '@yuyu/kit';
 import { readRoutineHistory, resultPreview, routineResults } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
-import type { RoutineResultPlan, RoutineResultRow } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
+import type { RoutineHistory, RoutineResultPlan, RoutineResultRow } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
 import { openRequestHeadline } from '../../components/RequestCopy';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
 import { requestStrings } from '../../theme/RequestStrings';
@@ -102,6 +102,7 @@ export struct YuyuRoutineResults {
   @State private answering: boolean = false;
   private stale: PendingSessionAskState | undefined = undefined;
   private history: RoutineRun[] = [];
+  private reachedEnd: boolean = false;
   private blue: string[] = [];
   private visit: number = 0;
   private historyRead: number = 0;
@@ -178,18 +179,23 @@ export struct YuyuRoutineResults {
         const seen = new Set<string>(this.history.map(run => run.id));
         this.history = this.history.concat(page.runs.filter(run => !seen.has(run.id)));
         this.older = page.older === before ? undefined : page.older;
+        this.reachedEnd = this.older === undefined;
         this.displayRuns();
         return;
       }
       const expected = routineUnread(this.rt);
-      const result = await readRoutineHistory(id, expected, cursor => this.page(cursor), current);
+      const previous = this.history;
+      const result = await readRoutineHistory(id, expected, cursor => this.page(cursor), current, (progress: RoutineHistory) => {
+        const fresh = new Set<string>(progress.runs.map(run => run.id));
+        const tail = previous.filter(run => !fresh.has(run.id) && !isRunActive(run.status));
+        this.history = progress.runs.concat(tail);
+        if (progress.older === undefined) this.reachedEnd = true;
+        if (this.reachedEnd) this.older = undefined;
+        else if (!tail.length || this.older === undefined) this.older = progress.older;
+        this.blue = Array.from(new Set<string>(this.blue.concat(progress.unread)));
+        this.displayRuns();
+      });
       if (!current()) return;
-      const fresh = new Set<string>(result.runs.map(run => run.id));
-      const tail = this.history.filter(run => !fresh.has(run.id) && !isRunActive(run.status));
-      this.history = result.runs.concat(tail);
-      if (!tail.length || this.older === undefined) this.older = result.older;
-      this.blue = Array.from(new Set<string>(this.blue.concat(result.unread)));
-      this.displayRuns();
       const latest = this.store.routineFor(host, id);
       if (expected && latest && routineUnread(latest) === expected) {
         if (result.complete) await this.store.markRoutineSeen(host, id);
