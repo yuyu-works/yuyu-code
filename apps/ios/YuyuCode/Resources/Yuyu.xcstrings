@@ -122,9 +122,15 @@
         }
       }
     },
-    "~%@": {
+    "Estimated date %@": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%@"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",

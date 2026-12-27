@@ -21,7 +21,7 @@ struct SubscriptionWords {
   var date: String {
     guard let date = plan.date else { return String(localized: "Set end date", table: "Yuyu") }
     let label = Self.display(date.day)
-    return date.source == "estimated" ? String(localized: "~\(label)", table: "Yuyu") : label
+    return date.source == "estimated" ? String(localized: "Estimated date \(label)", table: "Yuyu") : label
   }
 
   var title: String {
