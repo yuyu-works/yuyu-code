@@ -11,6 +11,7 @@ struct AgentPage: View {
   @Environment(\.dismiss) private var dismiss
   /// The account whose settings show; nil until another than the page's own is picked.
   @State private var picked: String?
+  @State private var choosingAccount = false
   @State private var confirm: Confirmation?
   @State private var failure: String?
   @State private var busy = false
@@ -251,7 +252,13 @@ struct AgentPage: View {
     return Section {
       ForEach(accounts) { account in
         accountRow(account, several: several)
-        if account.id == agent.id { AgentLimits(host: host, agent: account) }
+        if account.id == agent.id {
+          if YuyuBrand.SUBSCRIPTION_DATES {
+            accountDetails(account)
+          } else {
+            AgentLimits(host: host, agent: account)
+          }
+        }
       }
     } header: {
       SetHead(title: several ? Text("Accounts") : Text("Account"), count: several ? accounts.count : nil) {
@@ -265,6 +272,60 @@ struct AgentPage: View {
     }
   }
 
+  @ViewBuilder private func accountDetails(_ account: AgentStatus) -> some View {
+    let stopped = account.subscription?.stopped != nil
+    if let plan = account.subscription, stopped || !account.subscriptionLoginExpired {
+      SubscriptionSection(host: host, agent: account, plan: plan) { choosingAccount = true }
+        .id(account.accountIdentity)
+        .confirmationDialog(
+          String(localized: "Choose another account", table: "Yuyu"),
+          isPresented: $choosingAccount, titleVisibility: .visible
+        ) {
+          ForEach(accounts) { candidate in
+            if candidate.id != account.id && !candidate.isOff && !candidate.subscriptionLoginExpired
+              && candidate.signIn == "signed-in" && candidate.subscription?.stopped == nil
+            {
+              Button(candidate.account?.email ?? candidate.name) { pick(candidate) }
+            }
+          }
+          if ["claude-code", "codex", "deepseek"].contains(harness) {
+            Button("Add account") { signingIn = SignInTarget(agent: account, adding: true) }
+          }
+          Button("Cancel", role: .cancel) {}
+        }
+    }
+    if stopped {
+      let limits = host.planLimits(of: account)
+      if let read = limits.map(\.observedAt).max() {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Last read before the subscription stopped: \(UsageFormat.monthDayTime(read))", tableName: "Yuyu")
+          ForEach(limits.cardWindows(now: Date.now.timeIntervalSince1970 * 1000), id: \.limit.window) { window in
+            Text(verbatim: QuotaWindowRow.name(window.limit) + " · " + window.formattedPercent(in: .used))
+          }
+        }.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+      }
+    } else if account.subscriptionLoginExpired {
+      Text("Sign in to see your plan, date and limits.", tableName: "Yuyu")
+        .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+    } else {
+      AgentLimits(host: host, agent: account)
+    }
+    if account.subscription != nil || !account.limits.isEmpty {
+      Button {
+        app.open(.usage(hostId: host.id, agent: account.id))
+      } label: {
+        SetRow(Text("View usage for this account", tableName: "Yuyu"), lead: .none) { SetChevron() }
+      }
+    }
+  }
+
+  private func pick(_ selected: AgentStatus) {
+    guard !busy, let account = accounts.first(where: { $0.id == selected.id }),
+      account.accountIdentity == selected.accountIdentity
+    else { return }
+    withAnimation(.snappy) { picked = account.id }
+  }
+
   private func identity(_ account: AgentStatus) -> String {
     let name = account.account?.email ?? account.name
     return "\(name) (\(account.id))"
@@ -275,16 +336,23 @@ struct AgentPage: View {
       || (account.account != nil && account.signIn == "required")
     let needsSignIn = host.requiresOfficialSignIn(account)
     let selected = account.id == agent?.id
+    let risk = SubscriptionRisk(
+      account.subscription, expired: expired, today: SubscriptionDay.string(.now))
     return VStack(alignment: .leading, spacing: 6) {
       HStack {
         Button {
-          withAnimation(.snappy) { picked = account.id }
+          pick(account)
         } label: {
           VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: account.account?.email ?? account.name)
               .foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
             if several {
               Text(verbatim: account.id).font(.caption).foregroundStyle(Palette.ink3)
+            }
+            if YuyuBrand.SUBSCRIPTION_DATES, risk != .login,
+              let badge = SubscriptionWords.badge(risk, left: account.subscription.flatMap { SubscriptionWords($0).left })
+            {
+              SubscriptionBadge(text: badge, stopped: risk == .stopped)
             }
             if selected && several {
               Text("Viewing settings", tableName: "Yuyu").font(.caption).foregroundStyle(Palette.ink3)
@@ -309,8 +377,12 @@ struct AgentPage: View {
         .accessibilityLabel(Text("Manage \(identity(account))", tableName: "Yuyu"))
       }
       if needsSignIn || expired || (account.account == nil && account.apiKey != nil) {
-        Button("Sign in") { signingIn = SignInTarget(agent: account) }.buttonStyle(.secondary(.small))
-          .disabled(!host.state.isConnected || busy)
+        Button {
+          signingIn = SignInTarget(agent: account)
+        } label: {
+          if YuyuBrand.SUBSCRIPTION_DATES && expired { Text("Sign in again", tableName: "Yuyu") } else { Text("Sign in") }
+        }
+        .buttonStyle(.secondary(.small)).disabled(!host.state.isConnected || busy)
       }
       if host.offersCodexDeviceSignIn(account) {
         CodexDeviceSignInButton(host: host, agent: account).buttonStyle(.borderless).disabled(busy)
@@ -322,12 +394,24 @@ struct AgentPage: View {
   private func accountNote(
     _ account: AgentStatus, several: Bool, expired: Bool, needsSignIn: Bool
   ) -> Text? {
+    let original = legacyNote(account, several: several, expired: expired, needsSignIn: needsSignIn)
+    guard YuyuBrand.SUBSCRIPTION_DATES, several, account.id != agent?.id, !expired, !needsSignIn,
+      let plan = account.subscription, plan.date != nil,
+      SubscriptionRisk(plan, expired: false, today: SubscriptionDay.string(.now)) == .other
+    else { return original }
+    let date = Text(verbatim: SubscriptionWords(plan).title)
+    return original.map { Text("\($0) · \(date)") } ?? date
+  }
+
+  private func legacyNote(
+    _ account: AgentStatus, several: Bool, expired: Bool, needsSignIn: Bool
+  ) -> Text? {
     if expired { return Text("Its sign-in has expired") }
     if needsSignIn { return Text("Not signed in") }
     let plan = account.account.map { $0.plan ?? $0.label }
     // The first row already says the kind of a sign-in without an email.
     let shown = account.account?.email == nil && !several ? nil : plan
-    guard several, account.id != agent?.id,
+    guard several, account.id != agent?.id, !YuyuBrand.SUBSCRIPTION_DATES || account.subscription?.stopped == nil,
       let window = host.planLimits(of: account).tightest(now: Date.now.timeIntervalSince1970 * 1000)
     else { return shown.map { Text(verbatim: $0) } ?? (account.account == nil ? Text("Account not reported") : nil) }
     let used =

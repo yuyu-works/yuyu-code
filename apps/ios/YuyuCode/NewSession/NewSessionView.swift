@@ -751,7 +751,7 @@ struct NewSessionView: View {
       choosingAgent = true
     } label: {
       if unavailable {
-        Text("Choose another account", tableName: "Yuyu")
+        Text("Choose another account to continue", tableName: "Yuyu")
       } else {
         ModelChipLabel(
           agentId: agent, options: options, fallback: place.agentName(agent), role: role?.title,
