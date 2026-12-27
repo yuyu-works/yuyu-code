@@ -2336,6 +2336,20 @@ describe('Pi and Profer CLI identification', () => {
     }
   }
 
+  it('sends the missing Profer setup hint in the client language', async () => {
+    const profer = buildCatalog(null, 'darwin', 'arm64').find((def) => def.id === 'profer')!
+    const detect = () => detectAgent(profer, posixDetectContext({}))
+    const en = await withLocale('en', detect)
+    const zh = await withLocale('zh-CN', detect)
+    if (en.state !== 'not-installed' || zh.state !== 'not-installed') {
+      throw new Error('Expected missing Profer')
+    }
+    expect(en.detailTemplate).toEqual({ key: 'detect.hint.profer' })
+    expect(zh.detail).toContain('加入 PATH')
+    expect(templateText(en.detailTemplate, 'zh-CN')).toBe(zh.detail)
+    expect(templateText(zh.detailTemplate, 'en')).toBe(en.detail)
+  })
+
   it('requires ACP help for Profer on PATH and when chosen explicitly', async () => {
     const profer = buildCatalog(null, 'darwin', 'arm64').find((def) => def.id === 'profer')
     expect(profer).toMatchObject({
@@ -2344,6 +2358,7 @@ describe('Pi and Profer CLI identification', () => {
     })
     expect(profer!.installs).toBeUndefined()
     expect(profer!.terminalLogins).toBeUndefined()
+    const broken = '/broken/profer'
     const legacy = '/legacy/profer'
     const old = '/old/profer'
     const cli = '/bin/profer'
@@ -2354,6 +2369,7 @@ describe('Pi and Profer CLI identification', () => {
       run: async ({ program, args }) => {
         if (args.join(' ') === '--version') return makeProgramRun({ stdout: '0.1.4' })
         expect(args).toEqual(['acp', '--help'])
+        if (program === broken) return makeProgramRun({ code: null, error: 'EACCES' })
         if (program === legacy) return makeProgramRun({ code: 1, stdout: 'Unknown command acp' })
         return makeProgramRun({ stdout: program === cli ? 'Usage: profer acp' : 'Usage: profer' })
       },
@@ -2362,15 +2378,25 @@ describe('Pi and Profer CLI identification', () => {
       detectAgent(
         profer!,
         posixDetectContext(
-          { [legacy]: '', [old]: '', [cli]: '' },
+          { [broken]: '', [legacy]: '', [old]: '', [cli]: '' },
           { env: { PATH }, binaryOverride, probeCli: versions.probe.bind(versions) },
         ),
       )
+    const failed = await detect('/broken')
+    if (failed.state !== 'not-installed') throw new Error('Expected a Profer startup error')
+    expect(failed.detail).toContain('EACCES')
+    expect(failed.detailTemplate).toBeUndefined()
+
     expect(await detect('/legacy')).toMatchObject({
       state: 'not-installed',
       detail: expect.stringContaining('profer acp --help'),
+      detailTemplate: { key: 'detect.proferNoAcp' },
     })
     for (const result of [await detect('/old'), await detect('/bin', old)]) {
+      if (result.state !== 'not-installed') throw new Error('Expected unsupported Profer')
+      expect(result.detailTemplate).toEqual({ key: 'detect.proferNoAcp' })
+      expect(templateText(result.detailTemplate, 'en')).toBe(result.detail)
+      expect(templateText(result.detailTemplate, 'zh-CN')).toContain('请选择独立版 Profer CLI')
       expect(result).toMatchObject({
         state: 'not-installed',
         detail: expect.stringContaining('profer acp --help'),

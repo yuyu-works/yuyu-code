@@ -1032,6 +1032,7 @@ function cliProblem(
       if (def.id === 'profer') {
         return {
           detail: problem.reason,
+          detailTemplate: problem.reasonTemplate,
           reason: { kind: 'cannot-run', why: problem.reason },
         }
       }
@@ -1085,10 +1086,9 @@ async function findUserCli(
     return {
       missing: {
         state: 'not-installed',
-        detail:
-          def.id === 'profer'
-            ? tCatalog(def.install.hint)
-            : t('detect.cliMissing', { agent: def.name, command: cli.command }),
+        ...(def.id === 'profer'
+          ? { detail: tCatalog(def.install.hint), detailTemplate: template('detect.hint.profer') }
+          : { detail: t('detect.cliMissing', { agent: def.name, command: cli.command }) }),
         reason: { kind: 'not-installed' },
       },
     }

@@ -11,6 +11,7 @@ import {
   type InstalledCliProblem,
   type ProgramFailureCause,
 } from '@shared/agent-host'
+import { template, type MessageTemplate } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { wingetPackageFolder } from './binary-install'
@@ -750,6 +751,7 @@ export type CliVersion =
     }
   | {
       error: string
+      reasonTemplate?: MessageTemplate
       /** yuyu: It timed out or its file was busy, so it may run all the same. */
       inconclusive?: true
       output?: string
@@ -932,7 +934,8 @@ export class CliVersions {
     const transient = transientOf(help)
     if (failure && (transient || help.error)) return { answer: { error: failure }, transient }
     if (failure || !/\bacp\b/i.test(help.output.toString())) {
-      return { answer: { error: tYuyu('detect.proferNoAcp') }, transient: null }
+      const key = 'detect.proferNoAcp'
+      return { answer: { error: tYuyu(key), reasonTemplate: template(key) }, transient: null }
     }
     return this.ask(program, words, env)
   }

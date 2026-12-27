@@ -19,6 +19,7 @@ import type {
   LightAgentChoice,
   RichAgentStatus,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { hostMessage, parseHostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { AGENT_DOT_COLORS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 
 type WireObject = Record<string, unknown>;
@@ -255,6 +256,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
   // The host adds agents beside a harness's default one, as `<harness>~<name>`.
   const custom = o.isDefault === false;
   const harnessId = optStr(o.harnessId) ?? id.split('~')[0];
+  const detail = optStr(o.detail);
 
   return {
     id,
@@ -286,6 +288,10 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     authMethods,
     providers,
     installMethods,
+    manualSetup: !installed && harnessId === 'profer' && installMethods.length === 0 ? {
+      detail: detail ?? '',
+      message: parseHostMessage(o.detailTemplate) ?? (detail === undefined ? hostMessage('detect.hint.profer') : undefined),
+    } : undefined,
     task,
     updateAvailable: update !== undefined,
     latestVersion: optStr(update?.adapterVersion),
