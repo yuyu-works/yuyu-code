@@ -1130,7 +1130,8 @@ export struct NewSessionPage {
   private chooseAgent(agentId: string): boolean {
     if (this.starting) return false;
     if (!agentId) return false;
-    if (agentId === this.agentId && !this.accountUnavailable()) {
+    const sameAgent = agentId === this.agentId;
+    if (sameAgent && !this.accountUnavailable()) {
       this.selectAccount(agentId);
       this.keepOptions();
       return true;
@@ -1151,7 +1152,8 @@ export struct NewSessionPage {
     this.discardCurrentPrepared(this.hostId);
     this.agentId = agentId;
     this.agentSwitchNote = '';
-    this.picks = new Map();
+    // Confirming a replacement login must not reset a draft's mode to a broader default.
+    if (!sameAgent) this.picks = new Map();
     this.draftProviderSet = false;
     this.draftProvider = null;
     this.keepOptions();
@@ -1403,6 +1405,8 @@ export struct NewSessionPage {
     const projectPath = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
     const worktree = this.canPickWorktree() ? resolveNewWorktree(this.worktreeChoice) : undefined;
     const wf = this.modeTab === 'workflow' ? this.selectedWorkflow() : undefined;
+    const revision = this.removalRevision();
+    const current = (): boolean => revision === this.removalRevision() && this.selectionCurrent(host.id, agent);
     try {
       if (wf !== undefined && text.length > 0) {
         const mergedPins: Record<string, StepPick> = {};
@@ -1415,12 +1419,12 @@ export struct NewSessionPage {
           workflowId: wf.id,
           text,
           pace: this.taskPace,
-          agentId: this.agentId,
+          agentId: agent,
           options,
           pins: Object.keys(mergedPins).length > 0 ? mergedPins : undefined,
           worktree,
         };
-        const started = await this.store.startTask(host.id, input, trial ? undefined : this.draftId());
+        const started = await this.store.startTask(host.id, input, trial ? undefined : this.draftId(), current);
         if (trial && trial.text.trim() === text) trial.text = '';
         if (this.visible) {
           if (this.onCreatedTask !== undefined) {
@@ -1432,8 +1436,6 @@ export struct NewSessionPage {
         return;
       }
       const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? this.selectedRole.role.ref : undefined;
-      const revision = this.removalRevision();
-      const current = (): boolean => revision === this.removalRevision() && this.selectionCurrent(host.id, agent);
       const id = await this.store.createSession(host.id, agent, projectPath, options,
         text.length > 0 ? text : undefined, preparedId.length > 0 ? preparedId : undefined, worktree,
         this.providerArgForStart(), role, this.shareId, trial, current);

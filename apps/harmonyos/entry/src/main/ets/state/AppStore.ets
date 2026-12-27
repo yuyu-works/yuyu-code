@@ -4177,11 +4177,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // MARK: Full Workflow Task actions (mirroring iOS TaskPageModel & HostClient+Tasks)
 
-  async startTask(hostId: string, input: TaskStartInput, draftId?: string): Promise<TaskViewSummary> {
+  async startTask(hostId: string, input: TaskStartInput, draftId: string | undefined,
+    selectionCurrent: () => boolean): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const current = this.hostAccountGuard(hostId, input.agentId, selectionCurrent);
+    if (!current()) throw new Error('stale');
     const sent = draftId === undefined ? undefined : this.drafts.submittedVersion(draftId, hostId, input.text);
-    const res = await client.call(client.wire.startTask(input));
+    const res = await client.call(client.wire.startTask(input), undefined, current);
     if (res.taskView === undefined) throw new Error('Missing started task');
     this.upsertTask(res.taskView.summary);
     this.upsertTaskView(hostId, res.taskView);

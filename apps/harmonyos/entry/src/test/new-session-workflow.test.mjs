@@ -4,6 +4,7 @@ import * as kit from '@yuyu/kit';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { buildGitProjectPathParams } from '../main/ets/state/GitFilesProtocol.ts';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { appStoreFallbackError } from '../main/ets/state/LanguagePreferenceSync.ts';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
@@ -23,13 +24,16 @@ function workflowPage() {
   const requests = [];
   store.clients.get('h1').call = (request) => { requests.push(request); return reply.promise; };
   Object.assign(store, {
+    hostAgentsByHost: { h1: [{ id: 'pi' }] },
+    hostRichAgentsByHost: { h1: [{ id: 'pi', account: { id: 'original' } }] },
     workflowsLoadedByHost: { h1: true },
     workflows: [{ hostId: 'h1', id: 'one', approval: 'approved', workflow: {}, problems: [], pins: {} }],
     upsertTask() {}, upsertTaskView() {},
   });
   const page = Object.assign(new NewSessionPage.struct(), {
     store, hosts: store.hosts, visible: true, hostId: 'h1', agentId: 'pi', modeTab: 'workflow', optionsReady: true,
-    selectedWorkflowId: 'one', prompt: 'first', projectPath: '/p', projects: [{ path: '/p' }],
+    agents: store.hostAgentsByHost.h1, selectedWorkflowId: 'one', prompt: 'first',
+    projectPath: '/p', projects: [{ path: '/p' }],
     effectiveConfig: () => [], currentPreparedConfig: () => undefined, canPickWorktree: () => false,
   });
   const key = page.draftId();
@@ -90,6 +94,37 @@ test('task creation keeps a valid worktree branch and leaves automatic naming to
     assert.equal(resolveNewWorktree({ mode: 'worktree', base: 'dev', branch }), undefined);
   }
 });
+
+for (const change of ['explicit login replaced', 'automatic login replaced', 'registration removed and restored', 'unchanged']) {
+  test('a queued workflow rechecks its account at write time: ' + change, async () => {
+    const { page, store, key, requests } = workflowPage();
+    const queue = Promise.withResolvers();
+    let queued;
+    const client = new HostSessions('h1', 'Mac', async (raw, upload, response, canSend) => {
+      const request = JSON.parse(raw);
+      if (!canSend(false, false)) throw new Error('stale before queuing');
+      queued = request.method;
+      await queue.promise;
+      if (!canSend(false, true)) throw new Error('stale');
+      requests.push(request);
+      client.receive({ id: request.id, type: 'response', result: { id: 'task', rounds: [] } });
+    }, () => {});
+    store.clients.set('h1', client);
+    if (change !== 'automatic login replaced') page.chooseAgent('pi');
+    page.keepOptions();
+    const start = page.start();
+    assert.equal(queued, 'tasks.start');
+    const changed = change !== 'unchanged';
+    if (change === 'registration removed and restored') store.removalRevision.h1 = 1;
+    else if (changed) store.hostRichAgentsByHost.h1 = [{ id: 'pi', account: { id: 'replacement' } }];
+    queue.resolve();
+    await start;
+    assert.deepEqual(requests.map(r => r.method), changed ? [] : ['tasks.start']);
+    assert.equal(page.failed, changed);
+    assert.equal(store.draftText(key), changed ? 'first' : '');
+    if (changed) assert.equal(store.draftOptions(key).accountId, 'original');
+  });
+}
 
 test('a workflow receipt only clears its own version of the draft', async () => {
   for (const edit of ['unchanged', 'same page', 'another page', 'typed again']) {

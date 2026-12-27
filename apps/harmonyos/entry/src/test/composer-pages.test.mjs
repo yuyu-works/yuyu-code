@@ -778,6 +778,38 @@ function offerPermissionModes(store) {
   ] }];
 }
 
+for (const accountId of ['replaced', undefined]) {
+  test('reselecting a ' + (accountId ? 'replaced' : 'missing') + ' login keeps an attached draft read-only', async () => {
+    const { store, show, disk, key, answers, calls } = twoComputers();
+    offerPermissionModes(store);
+    store.availableAgents = async () => store.hostAgentsByHost.h1;
+    const file = { id: 'note', name: 'note.txt', type: 'text/plain' };
+    disk.set(key, { text: 'Review', held: [], attachmentHost: 'h1', attachments: [file],
+      options: { hostId: 'h1', agentId: 'codex', accountId, picks: { mode: 'read-only' } } });
+    answers['attachments.held'] = { heldAttachments: [file.id] };
+    const page = await show();
+    delete page.prepare; // Exercise preparation as well as creation after the new choice.
+    assert.equal(attachmentsReady(page.tiles()), true);
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.effectiveConfig()[0].value, 'read-only');
+    await page.start();
+    assert.equal(calls.some(c => c.method === 'sessions.create'), false);
+
+    assert.equal(page.chooseAgent('codex'), true);
+    await tick();
+    store.flushDraft(key);
+    const saved = disk.get(key).options;
+    const shown = page.effectiveConfig()[0].value;
+    await page.start();
+    const prepared = calls.find(c => c.method === 'sessions.prepare').params;
+    const sent = calls.find(c => c.method === 'sessions.create').params;
+    assert.equal(saved.accountId, 'login');
+    assert.deepEqual(sent.prompt[1].ref.attachment, file);
+    assert.deepEqual([saved.picks.mode, shown, prepared.options?.mode, sent.options.mode],
+      ['read-only', 'read-only', 'read-only', 'read-only']);
+  });
+}
+
 test('switching back after upload shows and sends the latest project and permission', async () => {
   const { store, show, disk, key, calls } = twoComputers();
   offerPermissionModes(store);
