@@ -356,6 +356,25 @@ private enum BotNotDonePatterns {
 }
 
 extension BotRequest {
+  public enum StepState: Equatable, Sendable {
+    case done, active, failed, pending
+  }
+
+  /// As on desktop, only the start time marks dispatch. A retry can retain an old branch,
+  /// and a remote session can report an error in the same reply that starts it.
+  public var executionProgress: (worktree: StepState, work: StepState) {
+    guard startedAt != nil else { return (.pending, .pending) }
+    let work: StepState =
+      switch status {
+      case .delivered: .done
+      case .running, .waitingUser, .approvalTimeout: .active
+      case .queued where releasedAt != nil: .active
+      case .failed, .expired, .cancelled: .failed
+      default: .pending
+      }
+    return (.done, work)
+  }
+
   /// Effective completion timestamp in milliseconds.
   public var endTimestampMs: Double {
     endedAt ?? updatedAt
