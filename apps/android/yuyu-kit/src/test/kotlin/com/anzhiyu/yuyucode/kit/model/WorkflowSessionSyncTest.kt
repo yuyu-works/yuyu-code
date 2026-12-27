@@ -177,6 +177,11 @@ class WorkflowSessionSyncTest {
 
         val entriesAfterFollowUp = entriesBeforeFollowUp + userEntry("u2", "actually let's just chat", at = 2_000.0)
         assertTrue(WorkflowSessionSync.activeWaitingSuggestions(listOf(card), entriesAfterFollowUp).isEmpty())
+
+        val reopened = WorkflowSessionSync.reconsidered(card, entriesAfterFollowUp)
+        assertEquals(listOf(reopened), WorkflowSessionSync.activeWaitingSuggestions(listOf(reopened), entriesAfterFollowUp))
+        val later = entriesAfterFollowUp + userEntry("u3", "New topic", at = 3_000.0)
+        assertTrue(WorkflowSessionSync.activeWaitingSuggestions(listOf(reopened), later).isEmpty())
     }
 
     @Test

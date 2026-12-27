@@ -39,6 +39,9 @@ object WorkflowSessionSync {
             entry.entry.approval != true &&
             entry.entry.kettuEvent?.isKettuDivider != true
 
+    fun reconsidered(suggestion: WorkflowSuggestion, entries: List<ThreadEntry>): WorkflowSuggestion =
+        suggestion.copy(reconsideredAfter = entries.lastOrNull(::isUserTurnBoundary)?.id.orEmpty())
+
     /**
      * Returns true when a subsequent user turn in [entries] has moved past [suggestion],
      * mirroring desktop `openSuggestion` and host `turnStarted` semantics.
@@ -49,6 +52,9 @@ object WorkflowSessionSync {
         hasOlder: Boolean = false,
     ): Boolean {
         if (entries.isEmpty()) return false
+        suggestion.reconsideredAfter?.let { anchor ->
+            return entries.lastOrNull(::isUserTurnBoundary)?.id.orEmpty() != anchor
+        }
 
         val toolIdx = entries.indexOfLast { entry ->
             entry is ThreadEntry.Tool && entry.entry.workflowSuggestionCardId() == suggestion.id

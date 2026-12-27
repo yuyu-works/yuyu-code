@@ -370,6 +370,34 @@ class SessionWorkflowStateSyncTest {
         assertTrue(session.state.value.suggestions.isEmpty())
         assertTrue(session.state.value.waitingRequests.isEmpty())
         assertTrue(session.state.value.pendingRequests.isEmpty())
+
+        // The same history must not hide an explicitly reconsidered workflow.
+        val stopped = suggestionJson(answer = buildJsonObject {
+            put("kind", "started")
+            put("taskId", "review")
+            put("items", buildJsonArray {})
+        })
+        val reopened = baseChannel(
+            tasksProvider = {
+                buildJsonArray {
+                    add(buildJsonObject {
+                        taskJson(id = "review", status = "cancelled").forEach { (key, value) -> put(key, value) }
+                        put("from", buildJsonObject { put("sessionId", "sess-1") })
+                    })
+                }
+            },
+            suggestionsProvider = { buildJsonArray { add(stopped) } },
+            snapshotProvider = { sessionSnapshotJson(entries = entriesWithFollowUp) },
+        ).handle("workflows.answerSuggestion") { waitingSuggestion }
+        val linkedHost = testHost(reopened)
+        linkedHost.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+        linkedHost.refreshAll()
+        val original = linkedHost.sessionModel("sess-1")
+        original.open()
+        assertEquals(1, original.state.value.suggestions.size)
+        assertTrue(original.state.value.pendingRequests.isEmpty())
+        original.reconsiderWorkflow("wfs-abcdefghijkl")
+        assertEquals(1, original.state.value.pendingRequests.size)
     }
 
     @Test

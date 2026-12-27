@@ -1049,6 +1049,8 @@ data class WorkflowSuggestion(
     val answer: Answer = Answer.Waiting,
     val device: FromDevice? = null,
     val createdAt: Double = 0.0,
+    /** The conversation boundary at an explicit restart, independent of the original tool call. */
+    @kotlinx.serialization.Transient val reconsideredAfter: String? = null,
 ) {
     @Serializable(with = SuggestionPurposeSerializer::class)
     enum class Purpose(val rawValue: String) {

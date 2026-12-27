@@ -825,7 +825,16 @@ class SessionModel(
         if (!startedTaskId.isNullOrBlank()) {
             removedTaskIds.remove(startedTaskId)
         }
-        rawSuggestions = rawSuggestions.filterNot { it.id == suggestion.id } + suggestion
+        val previous = rawSuggestions.firstOrNull { it.id == suggestion.id }
+        val next = when {
+            suggestion.answer !is WorkflowSuggestion.Answer.Waiting -> suggestion
+            previous?.answer is WorkflowSuggestion.Answer.Started -> {
+                host.answers.reopenWorkflow(ref.sessionId, ThreadRequest.WorkflowProposal(suggestion))
+                WorkflowSessionSync.reconsidered(suggestion, _state.value.entries)
+            }
+            else -> suggestion.copy(reconsideredAfter = previous?.reconsideredAfter)
+        }
+        rawSuggestions = rawSuggestions.filterNot { it.id == suggestion.id } + next
         _state.update { syncWorkflowSuggestions(it) }
     }
 
@@ -1525,8 +1534,13 @@ class SessionModel(
             runCatching {
                 val sug = host.client.workflowSuggestions(ref.sessionId)
                 if (fetchGen != suggestionsFetchGeneration) return@runCatching
+                val anchors = rawSuggestions.filter { it.reconsideredAfter != null }.associateBy { it.id }
                 rawSuggestions = mergeFetchedSuggestions(
-                    fetched = sug,
+                    fetched = sug.map { item ->
+                        if (item.answer is WorkflowSuggestion.Answer.Waiting && item.id in anchors)
+                            item.copy(reconsideredAfter = anchors[item.id]?.reconsideredAfter)
+                        else item
+                    },
                     startMutationRevision = startMutationRev,
                 )
                 _state.update { syncWorkflowSuggestions(it) }
