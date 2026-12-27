@@ -723,6 +723,8 @@
     "initializeFailed": "{{agent}} 初始化失败：{{reason}}",
     "openclawGatewayUnavailable": "{{agent}} 无法连接 OpenClaw Gateway。请启动 Gateway 或检查已配置的地址，然后重试。",
     "openclawGatewayAuth": "{{agent}} 无法通过 OpenClaw Gateway 的身份验证。请检查 Gateway token 或密码，然后重试。",
+    "openclawModel": "模型",
+    "openclawModelSwitchFailed": "OpenClaw 未能确认模型切换，请检查可用模型后重试。",
     "openclawCapabilities": "OpenClaw 的 ACP bridge 会把当前会话转发到 OpenClaw Gateway。它不接受每会话 MCP，不调用客户端文件读写方法，也不创建客户端终端。因此本会话无法使用 Kettu 的浏览器、制品、派会话和终端工具。请使用 OpenClaw 自己暴露的工具，避免请求这些不支持的客户端方法。",
     "hostStopping": "{{agent}} 没有启动：Kettu 正在停止。",
     "noNpm": "在 PATH 中找不到 npm。",
