@@ -407,7 +407,7 @@ export struct YuyuRoutineCardPage {
       this.promptError = routineCopy(this.lang).offlineNote;
       return false;
     }
-    if (rt.prompt !== this.promptBase?.prompt) {
+    if (!this.promptBase || rt.createdAt !== this.promptBase.createdAt || rt.prompt !== this.promptBase.prompt) {
       this.promptError = yuyuRoutineText(this.lang).promptConflict;
       return false;
     }
@@ -427,16 +427,37 @@ export struct YuyuRoutineCardPage {
 
   private async savePrompt(base: Routine, prompt: string): Promise<boolean> {
     const generation = this.store.hostConnectionGeneration(base.hostId);
+    let target = base;
     const current = (): boolean => {
       const rt = this.routine();
       return this.hostId === base.hostId && this.routineId === base.id && this.hostOnline() &&
         this.store.hostConnectionGeneration(base.hostId) === generation &&
-        rt?.prompt === base.prompt && rt.updatedAt === base.updatedAt;
+        !!rt && rt.createdAt === base.createdAt && rt.prompt === target.prompt && rt.updatedAt === target.updatedAt;
     };
+    // Reconnecting can leave a cached list in place. Only the host can confirm the draft's original text.
+    let fresh: Routine | undefined = undefined;
     try {
-      const saved = await this.store.updateRoutine(base.hostId, base.id, { prompt }, current);
+      fresh = await this.store.fetchFreshRoutine(base.hostId, base.id, current);
+    } catch {
+      this.promptError = yuyuRoutineText(this.lang).promptNotSaved;
+      return false;
+    }
+    if (!fresh || !this.hostOnline() || this.store.hostConnectionGeneration(base.hostId) !== generation) {
+      this.promptError = yuyuRoutineText(this.lang).promptNotSaved;
+      return false;
+    }
+    target = fresh;
+    if (fresh.hostId !== base.hostId || fresh.id !== base.id || fresh.createdAt !== base.createdAt ||
+      !current() || (fresh.prompt !== base.prompt && fresh.prompt !== prompt)) {
+      this.promptError = yuyuRoutineText(this.lang).promptConflict;
+      return false;
+    }
+    try {
+      const saved = fresh.prompt === prompt ? fresh :
+        await this.store.updateRoutine(fresh.hostId, fresh.id, { prompt }, current);
       const latest = this.routine();
       if (!latest || saved.hostId !== base.hostId || saved.id !== base.id || saved.prompt !== prompt ||
+        saved.createdAt !== base.createdAt || latest.createdAt !== base.createdAt ||
         latest.prompt !== prompt || latest.updatedAt !== saved.updatedAt ||
         this.store.hostConnectionGeneration(base.hostId) !== generation) {
         this.promptError = yuyuRoutineText(this.lang).promptConflict;

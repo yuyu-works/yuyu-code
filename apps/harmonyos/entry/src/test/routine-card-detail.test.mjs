@@ -898,3 +898,50 @@ test('the limit menu opens by the right edge and checks only the current value',
     }
   }
 });
+
+test('reconnecting checks the original prompt on the host before a restored draft can write', async t => {
+  for (const result of ['failed', 'missing', 'other', 'recreated', 'original', 'saved', 'reconnected']) {
+    const { page, store, mount, edit, refresh, writes } = await detail(t);
+    edit('prompt');
+    page.typePrompt('Draft');
+    const online = store.isHostConnected.bind(store);
+    store.isHostConnected = () => false;
+    page.aboutToDisappear();
+    const restored = mount();
+    store.isHostConnected = online;
+    restored.edit('prompt', restored.grantRevision);
+    const read = store.fetchFreshRoutine.bind(store);
+    if (result === 'failed') store.fetchFreshRoutine = async () => { throw Error('Read failed'); };
+    if (result === 'missing') store.fetchFreshRoutine = async () => undefined;
+    if (result === 'reconnected') store.fetchFreshRoutine = async (...args) => {
+      const row = await read(...args);
+      store.hostConnectionGeneration = () => 100;
+      return row;
+    };
+    await refresh({ prompt: result === 'saved' ? 'Draft' : result === 'other' ? 'Other' : 'First',
+      createdAt: result === 'recreated' ? 42 : 1 }, false);
+    await restored.closeEditor(true);
+    assert.deepEqual(writes, result === 'original' ? [{ prompt: 'Draft' }] : [], result);
+    assert.equal(restored.editingPrompt, 'Draft');
+    if (result === 'original' || result === 'saved') {
+      assert.equal(restored.promptEdited, false);
+      assert.equal(restored.promptBase.prompt, 'Draft');
+      assert.equal(restored.editor, '');
+    } else {
+      assert.equal(restored.editor, 'prompt');
+      assert.equal(restored.promptEdited, true);
+      assert.equal(restored.promptError, ['other', 'recreated'].includes(result) ?
+        words.yuyuRoutineText('en').promptConflict : words.yuyuRoutineText('en').promptNotSaved);
+      if (result === 'failed') {
+        store.fetchFreshRoutine = read;
+        await restored.closeEditor(true);
+        assert.deepEqual(writes, [{ prompt: 'Draft' }]);
+      } else {
+        await restored.closeEditor();
+        assert.equal(restored.editor, '');
+        restored.aboutToDisappear();
+        if (result !== 'recreated') assert.equal(mount().editingPrompt, 'Draft');
+      }
+    }
+  }
+});
