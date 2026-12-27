@@ -837,6 +837,36 @@ describe('something that was withdrawn', () => {
 })
 
 describe('after a run', () => {
+  it('does not recreate the run record if locking finishes after deletion', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const lock = Promise.withResolvers<void>()
+    ann.host.before = async (method) => {
+      if (method === 'teamIsolation.lockWorktree') await lock.promise
+    }
+    const leaving = ann.runner.left(ann.dir)
+    await world.clock.until(() => ann.host.did('lockWorktree').length === 1)
+    done(await ann.runner.removeWorktree({ runId: attemptId }))
+    lock.resolve()
+    await world.clock.during(leaving)
+    expect(journal(ann)).toEqual([])
+  })
+
+  it('distinguishes a removed worktree from its remaining run record', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const record = join(ann.dir, 'task-runs', attemptId + '.json')
+    rmSync(record)
+    mkdirSync(record)
+    const result = await ann.runner.removeWorktree({ runId: attemptId })
+    expect(ann.host.did('cleanupWorktree')).toHaveLength(1)
+    expect(result).toEqual({ ok: true, data: { recordPending: true } })
+  })
+
   it('has its result sent by the member, and its worktree removed', async () => {
     const task = await given()
     const ann = desk()
@@ -856,7 +886,11 @@ describe('after a run', () => {
     expect(inspected).toMatchObject({ baseCommit, dirtyFiles: ['README.md'] })
     done(await ann.runner.openWorktree({ runId: attemptId }))
     expect(ann.host.did('openWorktree')).toEqual([{ runId: attemptId }])
-    done(await ann.runner.removeWorktree({ runId: attemptId }))
+    const expectedDigest = 'a'.repeat(64)
+    done(await ann.runner.removeWorktree({ runId: attemptId, expectedDigest }))
+    expect(ann.host.did('cleanupWorktree')).toEqual([
+      { runId: attemptId, confirmed: true, expectedDigest },
+    ])
     expect(failed(await ann.runner.openWorktree({ runId: attemptId })).code).toBe('not_found')
     expect([done(await ann.runner.runs()), journal(ann)]).toEqual([[], []])
     await begun(ann, await given())
@@ -936,6 +970,23 @@ describe('after the app was gone', () => {
     done(await ann.runner.openWorktree({ runId: attemptId }))
     // It is not known that there is none.
     expect(failed(await ann.runner.openWorktree({ runId: unread })).code).toBe('service')
+  })
+
+  it('lists only runs of the departing project and account, and reports an unreadable folder', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    const { teamId, projectId, instanceId } = world
+    const scope = { teamId, projectId, instanceId, myAccountId: world.account('ann').accountId }
+    expect(done(await ann.runner.runs(scope))).toMatchObject([{ attemptId }])
+    expect(done(await ann.runner.runs({ ...scope, projectId: null }))).toMatchObject([
+      { attemptId },
+    ])
+    expect(done(await ann.runner.runs({ ...scope, projectId: generateUuidV4() }))).toEqual([])
+    expect(done(await ann.runner.runs({ ...scope, teamId: generateUuidV4() }))).toEqual([])
+    ann.state.folders = [desk('ann').dir]
+    expect(done(await ann.runner.runs(scope))).toEqual([])
+    unreadable(ann)
+    expect(failed(await ann.runner.runs(scope)).code).toBe('service')
   })
 
   it('gives back what it had asked for and never began', async () => {

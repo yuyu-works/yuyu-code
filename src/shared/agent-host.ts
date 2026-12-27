@@ -264,6 +264,7 @@ import type {
   BotReassignParams,
   BotReassignResult,
   BotRoutingMode,
+  BotWorkRetryParams,
   BotWorkVisibility,
   BotRequest,
   BotSessionRef,
@@ -3391,7 +3392,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
     result: BotRequest
   }
   'bots.workRetry': {
-    params: { sessionId: string; action: 'check' | 'begin' | 'rollback'; attempt?: string }
+    params: BotWorkRetryParams
     result: boolean
   }
   'bots.retryPending': { params: { requestId: string }; result: BotRequest }
@@ -5635,7 +5636,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
   /** Shows a worktree in this computer's file manager. */
   'teamIsolation.openWorktree': { params: { runId: string }; result: void }
   'teamIsolation.cleanupWorktree': {
-    params: { runId: string; confirmed: boolean }
+    params: { runId: string; confirmed: boolean; expectedDigest?: string }
     result: { removed: boolean }
   }
   /** Makes a worktree read-only, once its member may no longer work on the task. */
