@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import { firstMessageDraftId } from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText } from '../main/ets/state/DraftTypes.ts';
@@ -54,7 +54,9 @@ const parts = {
     }
   },
 };
-for (const path of ['theme/BotStrings.ets', 'theme/BotV2Strings.ets']) Object.assign(parts, load(path, parts));
+for (const path of ['theme/BotStrings.ets', 'theme/BotV2Strings.ets', 'theme/SessionStrings.ets']) {
+  Object.assign(parts, load(path, parts));
+}
 const { BotChatPage } = load('pages/BotChatPage.ets', parts);
 
 /** The page of a Bot with these chats. */
@@ -136,6 +138,170 @@ async function onPage(chats = [MAIN, SIDE], prepare = () => {}) {
     },
   });
 }
+
+const week = 7 * 24 * 60 * 60_000;
+
+// The computer ran the first message but lost its answer. Like Sends.prune, it keeps at most
+// 2,000 receipts (across all targets), including a receipt exactly seven days old.
+async function lostFirstReply(t, elapsed, later) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const receipts = new Map();
+  const runs = [];
+  const checks = [];
+  const attempts = [];
+  const key = firstMessageDraftId('h1', 'bot-busy', 'blank');
+  const attach = (store) => {
+    const client = store.clients.get('h1');
+    const normal = client.send;
+    client.send = async raw => {
+      const { id, method, params } = JSON.parse(raw);
+      if (method === 'bots.sendChat') {
+        attempts.push(params);
+        if (!receipts.has(params.requestId)) runs.push(params);
+        receipts.set(params.requestId, Date.now());
+        throw new Error('host_restarted');
+      }
+      if (method !== 'sessions.checkSend') return normal(raw);
+      checks.push(params);
+      client.receive({ type: 'response', id, result: { sent: receipts.has(params.requestId) } });
+    };
+  };
+  const phone = await onPage([EMPTY_MAIN, BLANK], attach);
+  phone.show('blank');
+  phone.store.checkSend = async () => { throw new Error('offline'); };
+  phone.page.pickedMode = 'plan';
+  phone.type('Hello');
+  await phone.send();
+  phone.page.aboutToDisappear();
+  await settled();
+  const original = phone.disk.get(key);
+  assert.equal(original.pending.unsure, true);
+  assert.equal(original.pending.requestId, runs[0].requestId);
+  t.mock.timers.setTime(Date.now() + elapsed);
+  for (let i = 0; i < later; i++) receipts.set('other-' + i, Date.now());
+  for (const [id, at] of receipts) {
+    if (at >= Date.now() - week && receipts.size <= 2000) break;
+    receipts.delete(id);
+  }
+  const back = await onPage([EMPTY_MAIN, BLANK], (store, disk) => {
+    disk.set(key, structuredClone(original));
+    attach(store);
+  });
+  const alerts = [];
+  back.page.getUIContext = () => ({ showAlertDialog: options => alerts.push(options) });
+  back.show('blank');
+  await settled();
+  assert.deepEqual(checks[0], { scope: 'bot-busy', requestId: runs[0].requestId });
+  return { ...back, key, original, runs, attempts, alerts, receipts };
+}
+
+for (const [reason, elapsed, later] of [['expiry', week + 1, 0], ['eviction', 1, 2000]]) {
+  test('first Bot receipt: no replay after ' + reason, async t => {
+    const phone = await lostFirstReply(t, elapsed, later);
+    await phone.send();
+    assert.equal(phone.runs.length, 1);
+    assert.equal(phone.attempts.length, 1);
+    assert.deepEqual(phone.view(), { chat: 'blank', session: '', typed: 'Hello' });
+    assert.equal(phone.page.pickedMode, 'plan');
+    assert.deepEqual(phone.disk.get(phone.key), phone.original);
+    assert.equal(phone.alerts.length, 1);
+    phone.alerts[0].primaryButton.action();
+    await phone.send();
+    phone.show('main');
+    phone.type('Other chat');
+    phone.alerts[1].secondaryButton.action();
+    await settled();
+    assert.equal(phone.runs.length, 1);
+    assert.equal(phone.view().typed, 'Other chat');
+    assert.deepEqual(phone.disk.get(phone.key), phone.original);
+  });
+}
+
+test('first Bot receipt: reconnect at the retention boundary clears only the delivered draft', async t => {
+  const phone = await lostFirstReply(t, week, 1999);
+  assert.equal(phone.attempts.length, 1);
+  assert.equal(phone.page.firstUnsure, false);
+  assert.equal(phone.view().typed, '');
+  assert.equal(phone.disk.has(phone.key), false);
+  phone.push(botAt(6000, [EMPTY_MAIN, SENT]));
+  assert.equal(phone.view().session, 'h1/sess-blank');
+});
+
+test('first Bot receipt: a new connection checks again without resending or losing later edits', async t => {
+  const phone = await lostFirstReply(t, 1, 2000);
+  phone.type('Edited');
+  const online = phone.store.hosts;
+  phone.store.hosts = [{ ...online[0], signal: 'offline' }];
+  phone.page.onStoreChanged();
+  phone.receipts.set(phone.runs[0].requestId, Date.now());
+  phone.store.hosts = online;
+  phone.page.onStoreChanged();
+  await settled();
+  assert.equal(phone.page.firstUnsure, false);
+  assert.equal(phone.view().typed, 'Edited');
+  assert.equal(phone.runs.length, 1);
+});
+
+test('first Bot receipt: a late receipt cancels an open resend confirmation', async t => {
+  const phone = await lostFirstReply(t, 1, 2000);
+  await phone.send();
+  assert.equal(phone.attempts.length, 1);
+  phone.receipts.set(phone.runs[0].requestId, Date.now());
+  t.mock.timers.tick(2000);
+  await settled();
+  assert.equal(phone.view().typed, '');
+  phone.alerts[0].secondaryButton.action();
+  await settled();
+  assert.equal(phone.attempts.length, 1);
+  assert.equal(phone.disk.has(phone.key), false);
+});
+
+test('first Bot receipt: the session appearing alone cannot release a stored first draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const key = firstMessageDraftId('h1', 'bot-busy', 'main');
+  let delivered = false;
+  const phone = await onPage([EMPTY_MAIN], store => {
+    store.setBotFirstDraft('h1', 'bot-busy', 'Hello', []);
+    store.checkSend = async () => delivered;
+    store.sendBotChat = async () => { throw new Error('host_restarted'); };
+  });
+  await phone.send();
+  phone.push(botAt(6000, [MAIN]));
+  assert.equal(phone.view().session, 'h1/sess-main');
+  assert.equal(phone.store.draftIsUnsure(key), true);
+  assert.equal(phone.store.draftText(key), 'Hello');
+  assert.equal(phone.store.draftText('h1/sess-main'), '');
+  assert.ok(textOn(phone.page).includes(personalAgentCopy('en').shareSendUnconfirmed));
+  delivered = true;
+  t.mock.timers.tick(2000);
+  await settled();
+  assert.equal(phone.page.firstUnsure, false);
+  assert.equal(phone.store.draftText(key), '');
+  assert.equal(phone.store.botFirstDraft('h1', 'bot-busy'), null);
+});
+
+test('first Bot receipt: only explicit confirmation replays the original request to the same chat', async t => {
+  const phone = await lostFirstReply(t, week + 1, 0);
+  await phone.send();
+  assert.equal(phone.attempts.length, 1);
+  phone.alerts[0].secondaryButton.action();
+  await settled();
+  assert.equal(phone.runs.length, 2);
+  assert.deepEqual(phone.runs[1], phone.runs[0]);
+  assert.equal(phone.view().typed, '');
+});
+
+test('first Bot receipt: a button timeout does not turn an in-flight message into a fresh draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const phone = await onPage([EMPTY_MAIN]);
+  phone.type('Hello');
+  await phone.send();
+  t.mock.timers.tick(30000);
+  await settled();
+  assert.equal(phone.view().typed, 'Hello');
+  assert.equal(phone.page.firstUnsure, true);
+  assert.equal(phone.asked.filter(call => call.method === 'bots.sendChat').length, 1);
+});
 
 test('a dictated first message uses the open chat and keeps its mode', async () => {
   const phone = await onPage();

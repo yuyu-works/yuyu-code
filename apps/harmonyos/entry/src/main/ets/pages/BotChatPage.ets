@@ -33,7 +33,6 @@ import type {
   BotView,
   ConfigChoice,
   QueuedBotShare,
-  HostSummary,
   SessionConfig,
   SessionSummary,
 } from '@yuyu/kit';
@@ -143,6 +142,7 @@ export struct BotChatPage {
   /** The first message came from elsewhere in part, so it is stored until it is sent. */
   private firstDraftStored: boolean = false;
   private firstFilesChecked: boolean = false;
+  private firstConnected: boolean = false;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -152,8 +152,8 @@ export struct BotChatPage {
     if (this.firstBox === null) return;
     if (recoveredText !== undefined) this.firstDraft = recoveredText;
     this.firstTiles = this.firstBox.items.slice();
-    this.storeFirstDraft();
     this.syncFirstSend();
+    this.storeFirstDraft();
   };
 
   onBack: () => void = () => {};
@@ -251,12 +251,8 @@ export struct BotChatPage {
     this.syncSessionAndVisibility();
   }
 
-  private firstDraftChatId(): string {
-    return this.effectiveChatId();
-  }
-
   private restoreFirstDraft(): void {
-    const id = firstMessageDraftId(this.hostId, this.botId, this.firstDraftChatId());
+    const id = firstMessageDraftId(this.hostId, this.botId, this.effectiveChatId());
     this.firstDraftId = id;
     this.firstCaret = -1;
     const options = this.store.draftOptions(id);
@@ -270,7 +266,8 @@ export struct BotChatPage {
     this.firstBox = this.store.openDraftBox(id, this.hostId, this.firstTilesChanged);
     this.firstTiles = this.firstBox.items.slice();
     this.firstUnsure = this.store.draftIsUnsure(id);
-    this.store.checkPendingSend(id);
+    this.firstConnected = this.hostConnected();
+    if (this.firstConnected) this.store.checkPendingSend(id);
   }
 
   /** The store empties the draft once the computer says its message had arrived. */
@@ -471,6 +468,9 @@ export struct BotChatPage {
       this.resetForChatSwitch();
     }
     this.syncFirstSend();
+    const connected = this.hostConnected();
+    if (connected && !this.firstConnected && this.firstUnsure) this.store.checkPendingSend(this.firstDraftId);
+    this.firstConnected = connected;
     // The computer may have let go of files that waited long; asks it each time it is back.
     if (!this.firstDraftStored) return;
     const online = this.store.canUpload(this.hostId);
@@ -480,7 +480,7 @@ export struct BotChatPage {
 
   /** The default chat has a session, begun here or elsewhere: what was stored for it goes there. */
   private onChatShown(): void {
-    if (this.isSendingFirst() || !this.showsDefaultChat()) return;
+    if (this.isSendingFirst() || this.firstUnsure || !this.showsDefaultChat()) return;
     if (this.firstDraftStored) {
       this.firstDraftStored = false;
       this.setFirstDraft('');
@@ -654,13 +654,9 @@ export struct BotChatPage {
     this.onOpenPanel(this.hostId, this.botId, 'tasks');
   }
 
-  private firstAttachmentsReady(): boolean {
-    return this.firstBox === null || this.firstBox.ready;
-  }
-
   private canSendFirst(hasText: boolean = this.firstDraft.trim().length > 0): boolean {
     if (this.isSendingFirst() || !this.hostConnected() || this.liveBot()?.paused === true) return false;
-    if (!this.firstAttachmentsReady()) return false;
+    if (this.firstBox !== null && !this.firstBox.ready) return false;
     return hasText || this.firstTiles.length > 0;
   }
 
@@ -698,23 +694,38 @@ export struct BotChatPage {
     this.setFirstDraft(this.firstDraft.length > 0 ? `${this.firstDraft}\n${text}` : text);
   }
 
-  private unsureWords(): string {
-    const name = this.store.hosts.find((host: HostSummary): boolean => host.id === this.hostId)?.name ?? '';
-    return sessionStrings(this.lang()).sendUnsure.replace('{host}', name);
-  }
-
-  private async sendFirstMessage(text: string, sourceKey: string = 'send_first'): Promise<void> {
-    if (!this.firstDraftId || !this.store.prepareDraftSend(this.firstDraftId)) return;
+  private async sendFirstMessage(text: string, sourceKey: string = 'send_first', reviewed: boolean = false): Promise<void> {
+    const draftId = this.firstDraftId;
+    if (!draftId || !this.store.prepareDraftSend(draftId) ||
+      this.shownChat !== this.chatInView() || this.rawSessionId().length > 0) return;
     const bot = this.liveBot();
     const trimmed = text.trim();
-    const hasAttachments = this.firstTiles.length > 0;
-    if (bot === undefined || (trimmed.length === 0 && !hasAttachments) ||
-      this.isSendingFirst() || !this.hostConnected() || bot.paused || !this.firstAttachmentsReady()) return;
+    if (bot === undefined || !this.canSendFirst(trimmed.length > 0)) return;
+
+    // Even a recent receipt can be evicted. Only a separate, explicit choice may replay this draft.
+    const options = this.firstOptions();
+    const sentFrom = this.shownChat;
+    if (!reviewed && this.store.draftIsUnsure(draftId)) {
+      this.store.checkPendingSend(draftId);
+      if (text !== this.firstDraft) return;
+      const allowed = this.store.hostWriteGuard(this.hostId);
+      const tiles = this.firstTiles;
+      const copy = this.personalCopy();
+      showAppAlert(this.getUIContext(), {
+        title: copy.shareQueueUncertain.replace('{name}', bot.name),
+        message: copy.shareQueueUncertainHint,
+        primaryButton: { value: botV2Strings(this.lang()).cancel, action: (): void => {} },
+        secondaryButton: { value: copy.shareQueueRetry, action: (): void => { void this.sendFirstMessage(text, sourceKey, true); } },
+      }, (): boolean => allowed() && this.shownChat === sentFrom && this.firstDraftId === draftId &&
+        this.store.draftIsUnsure(draftId) && this.firstDraft === text && this.store.draftText(draftId) === text &&
+        this.firstTiles === tiles && JSON.stringify(this.firstOptions()) === JSON.stringify(options),
+        (): void => { void this.sendFirstMessage(text, sourceKey); });
+      return;
+    }
 
     // Settled at the tap: the page may be on another chat once the message leaves or its answer comes.
     const hostId = this.hostId;
     const chatId = this.effectiveChatId();
-    const sentFrom = this.shownChat;
     const start: BotChatStart = {
       agentId: this.effectiveAgentId().length > 0 ? this.effectiveAgentId() : undefined,
       model: this.pickedModel.length > 0 ? this.pickedModel : undefined,
@@ -728,9 +739,7 @@ export struct BotChatPage {
     const stored = this.firstDraftStored;
     this.firstDraftStored = false;
     const prevDraft = this.firstDraft;
-    const draftId = this.firstDraftId;
     const box = this.firstBox;
-    const options = this.firstOptions();
     const records = box?.records() ?? [];
     const item = this.store.startSend(draftId, bot.id, trimmed, records, [], JSON.stringify(options));
     this.setFirstDraft('');
@@ -760,7 +769,7 @@ export struct BotChatPage {
       box?.releaseTiles(taken);
     } else if (res.status === 'failed' || res.status === 'timeout') {
       // Saved under its own chat first: this one may have been left while the message was on its way.
-      const error: Error = res.error ?? new Error('action_failed');
+      const error: Error = res.status === 'timeout' ? new Error('timeout') : res.error ?? new Error('action_failed');
       const kept = prevDraft.length > 0 ? prevDraft : text;
       const unsure = this.store.keepUnanswered(draftId, item, error as Error, kept, box, taken);
       if (!unsure) {
@@ -770,20 +779,14 @@ export struct BotChatPage {
       }
       this.store.setDraftOptions(draftId, options);
       this.store.flushDraft(draftId);
+      const failure = unsure ? '' : this.store.sendFailureWords(hostId, error, this.lang());
       if (this.firstDraftId === draftId) {
         this.firstDraft = this.store.draftText(draftId);
         this.firstUnsure = this.store.draftIsUnsure(draftId);
         this.firstDraftStored = stored && this.firstBox === box;
-        this.sendError = unsure ? '' : (res.status === 'timeout'
-          ? pendingErrorMessage(error, true, this.lang())
-          : this.store.sendFailureWords(hostId, error, this.lang()));
+        this.sendError = failure;
       }
-      if (!unsure) {
-        const toastMsg = res.status === 'timeout'
-          ? pendingErrorMessage(error, true, this.lang())
-          : this.store.sendFailureWords(hostId, error, this.lang());
-        this.store.showToast(toastMsg, '', undefined, 'alert');
-      }
+      if (!unsure) this.store.showToast(failure, '', undefined, 'alert');
     }
   }
 
@@ -1160,6 +1163,11 @@ export struct BotChatPage {
   @Builder
   private StatusBanners(bot: BotView) {
     Column({ space: 0 }) {
+      if (this.firstUnsure && this.rawSessionId().length > 0) {
+        Text(this.personalCopy().shareSendUnconfirmed).fontSize(scaledFont(12, this.store.textSizeIndex))
+          .fontColor(this.palette.warning)
+          .padding({ left: 14, right: 14, top: 7, bottom: 7 });
+      }
       if (!this.hostConnected()) {
         Row({ space: 7 }) {
           YuyuIcon({ icon: 'wifi-off', iconSize: 14, tint: this.palette.warning });
@@ -1420,7 +1428,7 @@ export struct BotChatPage {
   private FirstComposer(bot: BotView) {
     Column({ space: 6 }) {
       if (this.sendError.length > 0 || this.firstUnsure) {
-        Text(this.sendError.length > 0 ? this.sendError : this.unsureWords())
+        Text(this.sendError.length > 0 ? this.sendError : sessionStrings(this.lang()).deliveryUnknown)
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontColor(this.sendError.length > 0 ? this.palette.danger : this.palette.warning)
           .padding({ left: 16, right: 16 })
