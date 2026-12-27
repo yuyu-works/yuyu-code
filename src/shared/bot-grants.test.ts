@@ -42,6 +42,7 @@ import {
 import {
   BOT_GRANT_LEVELS,
   isBotGrant,
+  isBotTargetAccessOutcome,
   resolveAuthorizedTarget,
   type BotAuthorizedHost,
   type BotGrant,
@@ -372,6 +373,19 @@ describe('project access receipts from older hosts', () => {
     const card = { requestedFolder: true, existingFolderGrantLevel: 'write' as const }
     expect(botTargetAccessReceipt(card, outcome).level).toBe('read')
     expect(botTargetAccessReceipt(card, { ...outcome, promotedProject: true }).level).toBeNull()
+  })
+
+  it('distinguishes an incomplete registration from a legacy registration receipt', () => {
+    const card = { registerProjectOnly: true as const, grantsChecked: true as const }
+    const incomplete = { ...outcome, registrationIncomplete: true as const }
+    expect(isBotTargetAccessOutcome(incomplete)).toBe(true)
+    expect(isBotTargetAccessOutcome({ ...incomplete, promotedProject: true })).toBe(false)
+    expect(botTargetAccessReceipt(card, incomplete)).toMatchObject({
+      registered: false,
+      migrated: false,
+      level: 'read',
+    })
+    expect(botTargetAccessReceipt(card, outcome).registered).toBe(true)
   })
 })
 

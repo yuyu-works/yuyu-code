@@ -1189,7 +1189,10 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const file = projectsFile(tmpDir, () => {})
     const projects = new Projects({ file, platform: 'darwin' })
     await projects.load()
+    const listed: Project[] = []
+    projects.onChange((next) => listed.splice(0, listed.length, ...next))
     const { manager } = await createBotManager({
+      projects: listed,
       addProject: (folder, beforeAdd) => projects.add(folder, { beforeAdd }),
     })
     const bot = await manager.create({
@@ -1259,6 +1262,116 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     await h.decline()
     expect(await h.answer).toEqual({ decision: 'decline' })
     await h.file.flush()
+  })
+
+  it.each(['write failure', 'read-only list'])(
+    'reports an incomplete registration after saving access and retries once (%s)',
+    async (failure) => {
+      const h = await registrationCard()
+      const other = path.join(fakeHome, 'workspace', 'other')
+      await mkdir(other)
+      const existing = await h.projects.add(other, { name: 'Keep me' })
+      await h.file.flush()
+      const canonical = await realpath(h.dir)
+      const readme = path.join(h.dir, 'README.md')
+      await writeFile(readme, 'keep')
+      if (failure === 'read-only list') h.file.readOnly = true
+      else vi.spyOn(h.file, 'flushWritten').mockResolvedValueOnce(false)
+
+      await h.confirm()
+      const answer = await h.answer
+      expect(answer).toMatchObject({
+        decision: 'allow_permanent',
+        level: 'read',
+        registrationIncomplete: true,
+        applied: { registrationIncomplete: true, unlockedProjects: [] },
+      })
+      expect(answer).not.toHaveProperty('promotedProject')
+      expect((await h.sessions.snapshot(h.sessionId)).entries).toContainEqual(
+        expect.objectContaining({
+          kind: 'bot_target_access',
+          outcome: expect.objectContaining({ registrationIncomplete: true, level: 'read' }),
+        }),
+      )
+      expect(h.sessions.pendingBotTargetAsks(h.botId)).toEqual([])
+      const saved = await h.grants()
+      expect(saved).toMatchObject([{ kind: 'project', path: canonical, level: 'read' }])
+      const config = path.join(tmpDir, 'user-data', 'bots', h.botId, 'bot.json')
+      expect((JSON.parse(await readFile(config, 'utf8')) as Bot).grants).toEqual(saved)
+      const stored = async () => (await projectsFile(tmpDir, () => {}).load()).projects
+      const saveGrant = vi.spyOn(h.storage, 'saveBotConfig')
+      expect(h.projects.list()).toEqual([existing])
+      h.file.readOnly = false
+      await h.file.flush()
+      expect(await stored()).toMatchObject([{ path: existing.path, name: 'Keep me' }])
+
+      const request = { botId: h.botId, path: h.dir, reason: 'Read docs' }
+      const retry = await h.manager.inspectRegisterProject(request)
+      if (retry.kind !== 'ask') throw new Error('expected a registration retry')
+      const card = h.sessions.botTargetAccessAsked(h.sessionId, retry.card, 60_000)!
+      await h.sessions.answerBotTargetAccess(
+        h.sessionId,
+        card.entryId,
+        'allow_permanent',
+        'selected_projects',
+        [canonical],
+        undefined,
+        'read',
+        true,
+      )
+      expect(await card.answer).toMatchObject({ promotedProject: true, level: 'read' })
+      expect(await stored()).toMatchObject([
+        { path: existing.path, name: 'Keep me' },
+        { path: canonical },
+      ])
+      expect((await h.manager.inspectRegisterProject(request)).kind).toBe('already_registered')
+      expect(await h.grants()).toEqual(saved)
+      expect(saveGrant).not.toHaveBeenCalled()
+      expect(await readFile(readme, 'utf8')).toBe('keep')
+      await h.file.flush()
+    },
+  )
+
+  it('keeps concurrent project edits when a registration write fails', async () => {
+    const h = await registrationCard()
+    const other = path.join(fakeHome, 'workspace', 'other')
+    await mkdir(other)
+    const existing = await h.projects.add(other, { name: 'Original' })
+    await h.file.flush()
+    const started = Promise.withResolvers<void>()
+    const write = Promise.withResolvers<boolean>()
+    vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(() => {
+      started.resolve()
+      return write.promise
+    })
+    const pending = h.confirm()
+    await started.promise
+    try {
+      expect(h.projects.list()).toEqual([existing])
+      h.projects.archive(h.projects.matchPrimary(existing.path))
+    } finally {
+      write.resolve(false)
+      await pending
+    }
+    expect(await h.answer).toMatchObject({ registrationIncomplete: true })
+    await h.file.flush()
+    expect((await h.file.load()).projects).toMatchObject([
+      { path: existing.path, name: 'Original', archivedAt: expect.any(Number) },
+    ])
+  })
+
+  it('preserves a project archived after the card opened when registration fails', async () => {
+    const h = await registrationCard()
+    const existing = await h.projects.add(h.dir, { name: 'My docs' })
+    h.projects.archive(h.projects.matchPrimary(existing.path))
+    await h.file.flush()
+    const before = (await h.file.load()).projects
+    vi.spyOn(h.file, 'flushWritten').mockRejectedValueOnce(new Error('write failed'))
+    await h.confirm()
+    expect(await h.answer).toMatchObject({ registrationIncomplete: true })
+    await h.projects.flush()
+    expect((await h.file.load()).projects).toEqual(before)
+    expect(h.projects.list()).toMatchObject([{ name: 'My docs', archivedAt: expect.any(Number) }])
   })
 
   it('registers the reviewed directory when opened through a link', async () => {

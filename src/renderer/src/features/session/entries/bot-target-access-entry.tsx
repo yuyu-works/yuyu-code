@@ -699,6 +699,24 @@ function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: s
     const level = receipt.level
       ? t(`grants.levels.${receipt.level}`)
       : t('yuyu:botGrantLevelUnknown')
+    if (outcome.registrationIncomplete) {
+      return (
+        <div
+          data-entry-id={entry.id}
+          className={cn('ks-settings-line ks-settings-line--fail', className)}
+        >
+          <HugeiconsIcon
+            icon={CancelCircleIcon}
+            strokeWidth={1.9}
+            aria-hidden
+            className="size-3.5 shrink-0"
+          />
+          <span className="min-w-0 wrap-anywhere">
+            {t('targetAccess.registrationIncomplete', { name: markHidden(names), level })}
+          </span>
+        </div>
+      )
+    }
     return (
       <div data-entry-id={entry.id} className={cn('ks-settings-line', className)}>
         <HugeiconsIcon

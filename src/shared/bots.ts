@@ -462,8 +462,10 @@ export type BotTargetAccessOutcome =
       projectMode: BotHostProjectMode
       projectPaths: string[]
       level?: BotGrantLevel
-      /** True when the user explicitly promoted an unregistered local folder to a sidebar project. */
+      /** True when the local folder was saved as a sidebar project. */
       promotedProject?: true
+      /** Access was committed, but the sidebar write was not confirmed. */
+      registrationIncomplete?: true
       /** True when the user explicitly confirmed unregistering one or more local sidebar projects. */
       unregisteredProjects?: true
     }
@@ -4031,6 +4033,13 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
       o.projectPaths.every((p) => typeof p === 'string' && p.trim().length > 0) &&
       (o.level === undefined || isBotGrantLevel(o.level)) &&
       (o.promotedProject === undefined || o.promotedProject === true) &&
+      (o.registrationIncomplete === undefined ||
+        (o.registrationIncomplete === true &&
+          o.decision === 'allow_permanent' &&
+          o.projectMode === 'selected_projects' &&
+          o.projectPaths.length === 1 &&
+          o.promotedProject === undefined &&
+          o.unregisteredProjects === undefined)) &&
       (o.unregisteredProjects === undefined || o.unregisteredProjects === true) &&
       !(o.promotedProject === true && o.unregisteredProjects === true)
     )

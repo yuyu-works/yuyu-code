@@ -662,6 +662,7 @@
     "wantsMigrateProject": "将文件夹授权迁移为项目授权",
     "addedLine": "已加入授权：<b>{{name}}</b>（{{level}}）",
     "promotedLine": "已添加为项目并授权：<b>{{name}}</b>（{{level}}）",
+    "registrationIncomplete": "未能确认项目清单已保存。已保留对“{{name}}”的授权（{{level}}），请重试添加项目。",
     "unregisteredLine": "已从侧边栏移除：<b>{{name}}</b>",
     "migratedLine": "已迁移为项目授权：<b>{{name}}</b>（{{level}}）",
     "onceLine": "只这一次：<b>{{name}}</b>（{{level}}）",

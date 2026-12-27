@@ -1062,17 +1062,7 @@ export type BotTargetAccessAsk = BotTargetAccessCardDraft
 
 type AppliedTargetGrant = Awaited<ReturnType<BotTargets['applyTargetAccessGrant']>>
 
-export type BotTargetAccessAnswer =
-  | {
-      decision: 'allow_once' | 'allow_permanent'
-      projectMode: BotHostProjectMode
-      projectPaths: string[]
-      level?: BotGrantLevel
-      promotedProject?: true
-      applied?: AppliedTargetGrant
-      unregisteredProjects?: true
-    }
-  | { decision: 'decline' | 'expired' | 'ended' }
+export type BotTargetAccessAnswer = BotTargetAccessOutcome & { applied?: AppliedTargetGrant }
 
 export interface BotToolsDeps {
   /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
@@ -1392,6 +1382,21 @@ function errResult(
 
 function resultText(result: CallToolResult): string {
   return result.content.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('\n')
+}
+
+function incompleteRegistration(applied: AppliedTargetGrant, path: string): CallToolResult {
+  return errResult(
+    `Access was kept at level ${applied.level}, but saving the sidebar project list was not confirmed. Retry register_project for "${path}" without requesting more access.`,
+    'registration_incomplete',
+    {
+      outcome: 'registration_incomplete',
+      accessRetained: true,
+      projectPath: path,
+      promotedProject: false,
+      level: applied.level,
+      unlockedProjects: [],
+    },
+  )
 }
 
 /** A card's grants with the computer list and scope clients that predate grants still draw. */
@@ -2376,6 +2381,9 @@ export class BotTools {
             ...(cardFolder ? { folder: cardFolder } : {}),
             ...(registerProject ? { registerProject: true } : {}),
           }))
+        if (applied.registrationIncomplete) {
+          return incompleteRegistration(applied, grant.projectPaths[0]!)
+        }
         const scopeDesc = applied.promotedProject
           ? `registered project ${applied.unlockedProjects[0]?.path ?? cardFolder?.path ?? ''}`
           : cardFolder
@@ -2470,6 +2478,24 @@ export class BotTools {
       name: card.requestedProjectName ?? targetPath,
     }
     const askedLevel = card.level ?? level ?? 'read'
+    const registeredResult = (grant: AppliedTargetGrant, appliedDirectly: boolean) => {
+      if (grant.registrationIncomplete) return incompleteRegistration(grant, cardFolder.path)
+      const registered = grant.unlockedProjects[0] ?? cardFolder
+      const action = appliedDirectly ? 'Registered' : 'User confirmed adding'
+      return okResult(
+        `${action} "${registered.name}" (${registered.path}) as a sidebar project and authorized this Bot at level ${grant.level}.`,
+        {
+          outcome: 'allow_permanent',
+          ...(appliedDirectly ? { appliedDirectly: true } : {}),
+          promotedProject: true,
+          hostId: null,
+          hostName: grant.host.name,
+          projectMode: grant.projectMode,
+          unlockedProjects: grant.unlockedProjects,
+          level: grant.level,
+        },
+      )
+    }
     const applied = await direct(grants, (check) => {
       let changesGrant = grants
       return this.deps.applyTargetAccessGrant!({
@@ -2499,24 +2525,13 @@ export class BotTools {
       this.deps.recordTargetAccessApplied?.(caller.sessionId, card, {
         decision: 'allow_permanent',
         projectMode: applied.projectMode,
-        projectPaths: applied.unlockedProjects.map((p) => p.path),
+        projectPaths: [cardFolder.path],
         level: applied.level,
-        promotedProject: true,
+        ...(applied.registrationIncomplete
+          ? { registrationIncomplete: true as const }
+          : { promotedProject: true as const }),
       })
-      const registered = applied.unlockedProjects[0] ?? cardFolder
-      return okResult(
-        `Registered "${registered.name}" (${registered.path}) as a sidebar project and authorized this Bot at level ${applied.level}.`,
-        {
-          outcome: 'allow_permanent',
-          appliedDirectly: true,
-          promotedProject: true,
-          hostId: null,
-          hostName: applied.host.name,
-          projectMode: applied.projectMode,
-          unlockedProjects: applied.unlockedProjects,
-          level: applied.level,
-        },
-      )
+      return registeredResult(applied, true)
     }
     const key = `register_project:${botId}:${cardFolder.path}:${askedLevel}`
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
@@ -2539,19 +2554,7 @@ export class BotTools {
             folder: cardFolder,
             registerProject: true,
           }))
-        const registered = applied.unlockedProjects[0] ?? cardFolder
-        return okResult(
-          `User confirmed adding "${registered.name}" (${registered.path}) as a sidebar project and authorized this Bot at level ${applied.level}.`,
-          {
-            outcome: 'allow_permanent',
-            promotedProject: true,
-            hostId: null,
-            hostName: applied.host.name,
-            projectMode: applied.projectMode,
-            unlockedProjects: applied.unlockedProjects,
-            level: applied.level,
-          },
-        )
+        return registeredResult(applied, false)
       },
       onRejected: (decision) => {
         const msg =

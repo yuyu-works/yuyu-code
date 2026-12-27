@@ -597,6 +597,9 @@ export function botTargetAccessReceipt(
   outcome: Extract<BotTargetAccessOutcome, { decision: 'allow_once' | 'allow_permanent' }>,
 ) {
   const selected = outcome.level ?? card.level
+  if (outcome.registrationIncomplete) {
+    return { registered: false, migrated: false, level: selected ?? null }
+  }
   const permanent = outcome.decision === 'allow_permanent' && !outcome.unregisteredProjects
   const registered = permanent && !!(outcome.promotedProject || card.registerProjectOnly)
   const folder = card.existingFolderGrantLevel

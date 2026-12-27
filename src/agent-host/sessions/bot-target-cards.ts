@@ -401,12 +401,12 @@ export class BotTargetCards {
       projectMode: resolvedMode,
       projectPaths: resolvedPaths,
       ...(unregister ? { unregisteredProjects: true as const } : { level: allowed }),
-      ...(promote ? { promotedProject: true as const } : {}),
     }
     const migration =
       !folder && !unregister && (entry.existingFolderGrantLevel || wait.reviewingProject)
     const apply = this.host.deps.applyBotTargetGrant
     if (decision !== 'allow_permanent' || !(promote || migration) || !apply) {
+      if (promote) answer.promotedProject = true
       this.settleBotTargetAccess(sessionId, entryId, answer, device)
       return
     }
@@ -435,6 +435,16 @@ export class BotTargetCards {
         throw notFound(t('session.waiting.botTarget.gone'))
       }
     }
+    const appliedAnswer = (
+      applied: NonNullable<BotTargetAccessAnswer['applied']>,
+    ): BotTargetAccessAnswer => ({
+      ...answer,
+      decision,
+      level: applied.level,
+      applied,
+      ...(applied.registrationIncomplete ? { registrationIncomplete: true as const } : {}),
+      ...(applied.promotedProject ? { promotedProject: true as const } : {}),
+    })
     wait.applying = true
     return apply({
       botId: entry.botId,
@@ -473,7 +483,7 @@ export class BotTargetCards {
           checkActive()
           // Only the final file replacement is irreversible. Card teardown waits for its result.
           const committed: NonNullable<BotTargetWait['committed']> = {
-            answer: { ...answer, decision, level: applied.level, applied },
+            answer: appliedAnswer(applied),
             device,
           }
           if (!publish) {
@@ -495,17 +505,7 @@ export class BotTargetCards {
     })
       .then((applied) => {
         if (this.host.botTargetWaits.get(waitKey) !== wait) return
-        this.settleBotTargetAccess(
-          sessionId,
-          entryId,
-          {
-            ...answer,
-            decision,
-            level: applied.level,
-            applied,
-          },
-          device,
-        )
+        this.settleBotTargetAccess(sessionId, entryId, appliedAnswer(applied), device)
       })
       .finally(() => {
         delete wait.applying
@@ -628,6 +628,7 @@ export class BotTargetCards {
               projectPaths: answer.projectPaths,
               ...(answer.level ? { level: answer.level } : {}),
               ...(answer.promotedProject ? { promotedProject: true as const } : {}),
+              ...(answer.registrationIncomplete ? { registrationIncomplete: true as const } : {}),
               ...(answer.unregisteredProjects ? { unregisteredProjects: true as const } : {}),
             }
           : { decision: answer.decision }

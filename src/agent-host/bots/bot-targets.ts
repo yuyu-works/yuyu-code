@@ -50,7 +50,7 @@ import type { BotStorage } from './storage'
 import type { WatchedMap } from './manager-state'
 import type { BotManagerDeps, BotTargetAccessCardDraft } from './manager-deps'
 import { REMOTE_TARGETS_TTL_MS } from './manager-timings'
-import { targetPolicy } from './grants'
+import { sameBotGrantPermissions, targetPolicy } from './grants'
 import { botChangeError } from './agent-checks'
 import { requireBotPatch, saveBotPatch } from './bot-write'
 
@@ -77,6 +77,7 @@ interface AppliedGrant {
   unlockedProjects: { path: string; name: string }[]
   level: BotGrantLevel
   promotedProject?: boolean
+  registrationIncomplete?: true
 }
 
 interface ReviewGrant {
@@ -1765,26 +1766,25 @@ export class BotTargets {
     if (review) review.check(await resolve(bot))
     let project = folder
     let added: Project | undefined
+    let grantSaved = false
     let effectiveLevel = level
     const result = (): AppliedGrant => {
-      const updatedHost: BotHostTarget = {
-        ...host,
-        projects:
-          !register ||
-          host.projects.some(
-            (p) =>
-              normalizeBotProjectPath(p.path, host.platform) ===
-              normalizeBotProjectPath(project.path, host.platform),
-          )
-            ? host.projects
-            : [...host.projects, toHostTargetProject(added ?? project, host.platform)],
-      }
+      const base = { host, projectMode: 'selected_projects' as const, level: effectiveLevel }
+      // The grant can be committed before the sidebar write finishes, including during teardown.
+      if (register && !added) return { ...base, unlockedProjects: [], registrationIncomplete: true }
+      const key = normalizeBotProjectPath(project.path, host.platform)
+      const known = host.projects.some(
+        (p) => normalizeBotProjectPath(p.path, host.platform) === key,
+      )
+      const projects =
+        added && !known
+          ? [...host.projects, toHostTargetProject(added, host.platform)]
+          : host.projects
       return {
-        host: updatedHost,
-        projectMode: 'selected_projects' as const,
+        ...base,
+        host: { ...host, projects },
         unlockedProjects: [{ path: project.path, name: project.name }],
-        level: effectiveLevel,
-        ...(register ? { promotedProject: true } : {}),
+        ...(added ? { promotedProject: true } : {}),
       }
     }
     await this.host.writeBot(bot.id, async () => {
@@ -1838,7 +1838,8 @@ export class BotTargets {
           if (!retained) {
             throw new HostError('conflict', tYuyu('botGrantCard.limit', { max: BOT_MAX_GRANTS }))
           }
-          grantsChanged = true
+          // Retrying the sidebar write can reuse an identical saved grant.
+          grantsChanged = !register || !sameBotGrantPermissions(current.grants, nextGrants)
         }
 
         if (grantsChanged) {
@@ -1856,9 +1857,16 @@ export class BotTargets {
         } else if (review) {
           await review.commit(result())
         }
+        grantSaved = true
       }
-      if (registrationPath) added = await this.host.deps.addProject!(registrationPath, save)
-      else await save(folder)
+      if (!registrationPath) return save(folder)
+      try {
+        added = await this.host.deps.addProject!(registrationPath, save)
+      } catch (error) {
+        if (!grantSaved) throw error
+        // The committed grant remains valid. A retry must not remove an existing project.
+        this.host.deps.log('warn', 'Could not complete sidebar registration after saving access.')
+      }
     })
     const liveBot = this.host.bots.get(bot.id)
     if (!liveBot) throw notFound(`Bot ${bot.id} not found`)

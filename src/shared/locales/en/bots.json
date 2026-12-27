@@ -692,6 +692,7 @@
     "wantsMigrateProject": "migrate a folder grant to a project grant",
     "addedLine": "Added to grants: <b>{{name}}</b> ({{level}})",
     "promotedLine": "Added as project & authorized: <b>{{name}}</b> ({{level}})",
+    "registrationIncomplete": "Couldn’t confirm that the project list was saved. Access for {{name}} ({{level}}) was kept. Try adding the project again.",
     "unregisteredLine": "Removed from sidebar: <b>{{name}}</b>",
     "migratedLine": "Migrated to project grant: <b>{{name}}</b> ({{level}})",
     "onceLine": "Allowed just this once: <b>{{name}}</b> ({{level}})",
