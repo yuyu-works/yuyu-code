@@ -1013,8 +1013,146 @@ private final class ShareComputer: HostChannel {
     viewer.receive(confirmed)
     #expect(viewer.page == confirmed.page("a"))
     viewer.receive(try original.decode())
+    #expect(viewer.page?.code == nil && viewer.snapshot(input).plan.canRefresh)
+    computer.timedOut = nil
+    computer.reply = status(page: 11, access: .code)
+    await viewer.open()
     #expect(viewer.page == confirmed.page("a"))
     #expect(viewer.item(from: viewer.snapshot(input), now: input)?.code == "test")
+  }
+
+  @Test func sameVersionAccessReversalNeedsAReachableCheck() async throws {
+    let client = HostClient(channel: computer)
+    let viewer = ShareSession(id: "a", client: client)
+    let original = status(page: 11)
+    let coded = status(page: 11, access: .code)
+    computer.reply = original
+    await viewer.open()
+    computer.write = ["status": coded]
+    await viewer.perform(.access(.code), from: viewer.snapshot(input)) { input }
+    let menu = try #require(client.shareWrites.settings)
+    let row = try #require(menu.page("a"))
+    let held = viewer.snapshot(input)
+    #expect(client.shareWrites.item(for: row, in: menu)?.code == "test")
+    let reversed: SharingStatus = try original.decode()
+    viewer.receive(reversed)
+    #expect(viewer.item(from: held, now: input)?.code == nil)
+    #expect(client.shareWrites.item(for: row, in: menu)?.code == nil)
+    await client.shareWrites.read { menu }
+    computer.reply = status(page: 11, access: .code, unreached: true)
+    await viewer.open()
+    let waiting = viewer.snapshot(input)
+    #expect(waiting.plan.canRefresh && !waiting.plan.canSend)
+    #expect(viewer.item(from: waiting, now: input)?.url == row.url)
+    #expect(viewer.page?.code == nil && client.shareWrites.settings?.page("a")?.code == nil)
+    await client.shareWrites.read(refresh: true) { reversed }
+    #expect(viewer.page == reversed.page("a"))
+    #expect(viewer.snapshot(input).plan.levels == .on)
+    viewer.receive(try coded.decode())
+    #expect(viewer.page == reversed.page("a"))
+    #expect(client.shareWrites.item(for: row, in: menu)?.code == nil)
+  }
+
+  @Test(arguments: [nil, "b@example.com"] as [String?], [false, true])
+  func lateRefusalCannotRestoreAnotherAccountsPage(email: String?, returnEarly: Bool) async throws {
+    let client = HostClient(channel: computer)
+    let viewer = ShareSession(id: "a", client: client)
+    computer.reply = status(page: 11, access: .code)
+    await viewer.open()
+    let menu = try #require(client.shareWrites.settings)
+    let row = try #require(menu.page("a"))
+    let switched: SharingStatus = try status(email).decode()
+    computer.beforeReply = {
+      viewer.receive(switched)
+      #expect(viewer.page == nil && client.shareWrites.settings?.published.isEmpty == true)
+      if returnEarly { viewer.receive(menu) }
+    }
+    computer.write = ["failed": "network", "unchanged": true]
+    await viewer.perform(.newCode, from: viewer.snapshot(input)) { input }
+    if !returnEarly {
+      #expect(viewer.page == nil && client.shareWrites.settings?.published.isEmpty == true)
+      #expect(client.shareWrites.item(for: row, in: menu) == nil)
+    }
+    #expect(viewer.page?.code == nil && client.shareWrites.item(for: row, in: menu)?.code == nil)
+    viewer.receive(try status(page: 11, access: .code, code: "next").decode())
+    viewer.receive(menu)
+    #expect(viewer.page?.code == "next")
+  }
+
+  @Test(arguments: [SharePage.Action.access(.public), .newCode, .unpublish], [false, true])
+  func refreshConfirmsUnchangedAfterHostUncertainty(action: SharePage.Action, lateEvent: Bool) async throws {
+    let client = HostClient(channel: computer)
+    let viewer = ShareSession(id: "a", client: client)
+    let access: ShareAccess = action == .access(.public) ? .private : .code
+    let original = status(page: 11, access: access)
+    let uncertain = status(page: 11, access: access, unconfirmed: access == .private ? .public : .code)
+    computer.reply = original
+    await viewer.open()
+    let event: SharingStatus = try uncertain.decode()
+    if !lateEvent { computer.beforeReply = { viewer.receive(event) } }
+    await viewer.perform(action, from: viewer.snapshot(input), confirmed: true) { input }
+    computer.reply = status(page: 11, access: access, unreached: true)
+    await viewer.open()
+    #expect(viewer.page?.openTo == nil)
+    if lateEvent { viewer.receive(event) }
+    let restored: SharingStatus = try original.decode()
+    await client.shareWrites.read(refresh: true) {
+      client.shareWrites.receive(restored)
+      return restored
+    }
+    #expect(viewer.page == restored.page("a"))
+    #expect(viewer.snapshot(input).plan.levels == .on)
+    #expect(client.shareWrites.settings?.page("a") == restored.page("a"))
+    computer.reply = original
+    await viewer.open()
+    #expect(viewer.page == restored.page("a"))
+  }
+
+  @Test func aCheckedQueueCanClearAfterATimeout() async throws {
+    let original = status(page: 11, access: .code)
+    let viewer = await session(original)
+    computer.timedOut = "sharing.newCode"
+    await viewer.perform(.newCode, from: viewer.snapshot(input)) { input }
+    computer.timedOut = nil
+    await viewer.open()
+    #expect(viewer.page?.code == nil)
+    computer.reply = status(page: 11, access: .code, unconfirmed: .code)
+    await viewer.open()
+    #expect(viewer.page?.code == nil)
+    computer.reply = original
+    await viewer.open()
+    #expect(viewer.item(from: viewer.snapshot(input), now: input)?.code == "test")
+  }
+
+  @Test(arguments: [false, true])
+  func codeRotationFollowedByPrivateWinsOverTheLateReply(queued: Bool) async throws {
+    let client = HostClient(channel: computer)
+    let viewer = ShareSession(id: "a", client: client)
+    computer.reply = status(page: 11, access: .code)
+    await viewer.open()
+    let menu = try #require(client.shareWrites.settings)
+    let held = try #require(menu.page("a"))
+    let latest: SharingStatus = try status(page: 11).decode()
+    let rotated = status(page: 11, access: .code, code: "next")
+    let busy = status(page: 11, access: .code, unconfirmed: .code)
+    let event: SharingStatus = try busy.decode()
+    computer.beforeReply = {
+      if queued { viewer.receive(event) }
+      viewer.receive(latest)
+    }
+    computer.write = ["status": queued ? busy : rotated]
+    await viewer.perform(.newCode, from: viewer.snapshot(input)) { input }
+    #expect(viewer.page?.code == nil && !viewer.snapshot(input).plan.canSend)
+    #expect(client.shareWrites.settings?.page("a")?.code == nil)
+    computer.reply = status(page: 11)
+    await viewer.open()
+    #expect(viewer.page == latest.page("a"))
+    #expect(viewer.snapshot(input).plan.levels == .on)
+    viewer.receive(menu)
+    if !queued { viewer.receive(try rotated.decode()) }
+    #expect(client.shareWrites.item(for: held, in: menu)?.code == nil)
+    #expect(viewer.page == latest.page("a"))
+    #expect(computer.requests.filter { $0.method == "sharing.newCode" }.count == 1)
   }
 
   @Test func returningFromAnotherPageStillRejectsTheOriginalCode() async throws {

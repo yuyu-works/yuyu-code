@@ -205,7 +205,7 @@ public final class ShareSession {
   private func load(refresh: Bool = true) async throws -> Bool {
     requestNumber += 1
     let request = requestNumber
-    let before = shared.revision
+    let before = shared.beginRead(refresh: refresh)
     let generation = shared.generation[id, default: 0]
     let checking = shared.sending[id] == nil
     let answer = try await (refresh ? client.refreshSharing() : client.sharingStatus())
