@@ -425,6 +425,7 @@ export interface SettingsFile {
     botWork: boolean // a Bot's background work session finished a turn or failed
     updates: boolean // Kettu's new version downloaded, or waiting for a step of the user's
     planLimits: boolean // a plan limit window at 90%, used up, or reset after it was used up
+    subscriptionExpiry: boolean
     plugins: boolean // what plugins say with the system.notify permission
     pluginKinds: PluginNoticeChoices // how the kinds of notices plugins declare show, by entry; replaced whole
     sound: boolean
@@ -1446,6 +1447,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     botWork: false,
     updates: true,
     planLimits: true,
+    subscriptionExpiry: true,
     plugins: true,
     pluginKinds: {},
     sound: false,

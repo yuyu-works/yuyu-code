@@ -360,6 +360,13 @@ export type AppCommand =
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
+  | {
+      kind: 'open-subscription'
+      group?: string | null
+      agentId?: AgentId
+      hostId?: string | null
+      notice?: { title: string; body: string }
+    }
   | { kind: 'open-artifacts' }
   /** An artifact in its viewer, at a place in it, from a `yuyu://artifact/` deep link. */
   | { kind: 'open-artifact'; artifactId: string; place: ArtifactPlace | null }
@@ -702,6 +709,7 @@ export interface IpcInvokeContract
   'update:get-status': { args: []; result: UpdateStatus }
   'update:check': { args: []; result: UpdateStatus }
   'update:download': { args: []; result: void }
+  'update:download-only': { args: []; result: void }
   'update:cancel': { args: []; result: void }
   'update:restart': { args: []; result: void }
   'update:running-work': { args: []; result: RunningWork }
@@ -2404,7 +2412,9 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     check(): Promise<UpdateStatus>
     /** Update: downloads, then restarts once the download is ready. */
     download(): Promise<void>
-    /** Stops a download that `download()` started. */
+    /** Desktop only. Leave the update ready until an explicit restart. */
+    downloadOnly?(): Promise<void>
+    /** Stops a running download. */
     cancel(): Promise<void>
     /** Restart into the ready update, asking first about the work it would stop. */
     restart(): Promise<void>

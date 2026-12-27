@@ -171,6 +171,7 @@ import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { MAX_PINNED_MODELS, type HostEvent } from '@shared/agent-host'
 import { DYNAMIC_ISLAND_PLUGIN_ID, PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
 import { ISLAND_HOST_EVENTS, ISLAND_HOST_METHODS } from './island/host-feed'
@@ -225,6 +226,7 @@ import {
   notifyNotice,
   playAttentionSound,
   playScenarioSound,
+  DesktopExpiry,
   RepeatedNotices,
 } from './notifications'
 import { notificationSoundPlayer } from './notification-sound'
@@ -1487,6 +1489,9 @@ async function start(): Promise<void> {
   let syncingIslandSetting = false
   // Every host signed in to an account says its plan limit notices; this computer says each once.
   const repeatedNotices = new RepeatedNotices()
+  const expiry = SUBSCRIPTION_NOTICES
+    ? new DesktopExpiry(userDataPath, () => settings.get(), currentLocale)
+    : null
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
   // The notch island: macOS only, managed as Tier 3 native plugin, started once the first window shows.
   // The read-only sanitized JSON snapshot runs across all desktop platforms via the same multi-host feed.
@@ -1944,7 +1949,10 @@ async function start(): Promise<void> {
     },
     onAttention: (message) => {
       // While the island runs, it shows what needs the user in place of a notification.
-      if (!repeatedNotices.repeated(message)) {
+      if (message.kind === 'subscription-expiry') {
+        if (!expiry) return
+        expiry.receive(message, null)
+      } else if (!repeatedNotices.repeated(message)) {
         island.attention(message)
         if (island.shows(message)) {
           playAttentionSound(message, settings.get())
@@ -2419,7 +2427,12 @@ async function start(): Promise<void> {
     attention: (hostId, sent) => {
       const host = remoteHost.hosts?.find((known) => known.id === hostId)
       if (!host || typeof sent !== 'object' || sent === null) return
-      if (repeatedNotices.repeated(sent as HostAttention)) return
+      const notice = sent as HostAttention
+      if (notice.kind === 'subscription-expiry') {
+        expiry?.receive(notice, { id: hostId, name: hostDisplayName(host) })
+        return
+      }
+      if (repeatedNotices.repeated(notice)) return
       // Another host writes in its own language.
       const attention = alertText(sent as HostAttention, currentLocale())
       // While the island runs, it shows another host's too in place of a notification.
@@ -2443,6 +2456,7 @@ async function start(): Promise<void> {
       browserTabsReporter.hostClosed(hostId)
       remoteArtifacts.ended(hostId)
       island.remoteClosed(hostId)
+      expiry?.ended(hostId)
       trayHostAgents?.ended(hostId)
       agentHost.pushBotRemoteEvent({ kind: 'host_offline', hostId })
       agentHost.pushHostBridgeEvent({ kind: 'host_offline', hostId })
@@ -2515,6 +2529,7 @@ async function start(): Promise<void> {
     directWindowEvents: true,
   })
   hostSessionsRef.current = hostSessions
+  expiry?.connect(agentHost, hostSessions)
   if (trayPanel) {
     trayHostAgents = new TrayHostAgentsFeed({
       openHosts: () => hostSessions.openHosts(),
@@ -3700,6 +3715,7 @@ async function start(): Promise<void> {
     )
   syncCaptureShortcut(settings.get().shortcuts)
   settings.onChange((next, changed) => {
+    if (changed.has('notifications')) expiry?.changed()
     broadcast('settings:changed', next)
     configSync?.localChanged()
     const localeChanged = localeOf(next) !== currentLocale()

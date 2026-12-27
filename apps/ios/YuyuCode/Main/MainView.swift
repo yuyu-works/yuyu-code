@@ -73,6 +73,7 @@ enum AppRoute: Hashable {
   case hostProjects(String)
   case hostSessions(String, filter: HostSessionFilter)
   case hostSettings(String)
+  case hostSharing(String)
   /// A host's archived sessions.
   case archivedSessions(String)
   /// A page under a host's Manage.
@@ -458,6 +459,8 @@ struct RouteView: View {
     case .hostSessions(let id, let filter): SessionListView(hostId: id, filter: filter)
     case .hostSettings(let id):
       if let host = app.host(id) { GeneralSettingsPage(host: host) }
+    case .hostSharing(let id):
+      if let host = app.host(id) { SharingSettingsPage(host: host) }
     case .archivedSessions(let id):
       if let host = app.host(id) { ArchivedSessionsView(host: host) }
     case .manage(let id, let page):

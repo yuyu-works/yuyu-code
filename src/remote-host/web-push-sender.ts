@@ -5,6 +5,7 @@
 // subscription is gone ends it. The log says which device and why, never the content or the
 // subscription.
 
+import { expiryHostName } from '@shared/subscription-expiry'
 import { logDevicePush } from '@shared/log/requests'
 import { MAX_PUSH_BODY_TEXT, MAX_PUSH_TITLE, pushTag } from '@shared/remote/push'
 import { decodeRelayBytes, type RelayKey } from '@shared/remote/relay'
@@ -14,10 +15,12 @@ import { publicKeyBytes } from './devices'
 import type { PushJob } from './notifier'
 import {
   clip,
+  privatePushText,
   pushVariants,
   retryAfter,
   withoutActions,
   withoutParts,
+  type PushSenderOptions,
   type PushRetry,
 } from './push-sender'
 import { encryptWebPush, vapidAuthorization, type WebPushSecrets } from './web-push'
@@ -40,6 +43,10 @@ export interface WebPushDevice {
 }
 
 export interface WebPushSenderOptions {
+  locale?: PushSenderOptions['locale']
+  shouldSend?(job: WebAlert): boolean
+  accepted?(job: WebAlert): void
+  notSent?(job: WebAlert): void
   key: RelayKey
   /** The host's id, derived from `key`. */
   hostId: string
@@ -74,7 +81,9 @@ export class WebPushSender {
   private stopped = false
   private readonly timers = new Set<NodeJS.Timeout>()
 
-  constructor(private readonly options: WebPushSenderOptions) {
+  constructor(
+    private readonly options: WebPushSenderOptions & { shouldSend?(job: WebAlert): boolean },
+  ) {
     this.retry = { ...RETRY, ...options.retry }
     this.now = options.now ?? Date.now
     this.fetch = options.fetch ?? fetch
@@ -122,8 +131,13 @@ export class WebPushSender {
           reason: (error as Error)?.name === 'TimeoutError' ? 'no answer' : 'unreachable',
         }),
       )
-      if (!failure?.retry) return
+      if (!failure) return
+      if (!failure.retry) {
+        if (entry.job.event.kind === 'subscription-expiry') this.options.notSent?.(entry.job)
+        return
+      }
       if (attempt >= this.retry.attempts) {
+        if (entry.job.event.kind === 'subscription-expiry') this.options.notSent?.(entry.job)
         this.options.log(
           'warn',
           `Gave up a notification for device ${deviceId} after ${attempt} tries: ${failure.reason}`,
@@ -170,7 +184,23 @@ export class WebPushSender {
       this.options.log('warn', `A notification for device ${deviceId} is too long to send`)
       return { retry: false }
     }
+    if (
+      job.event.kind === 'subscription-expiry' &&
+      (this.options.shouldSend?.(job) === false ||
+        device.details !== this.options.device(deviceId)?.details)
+    )
+      return { retry: false }
     const body = encryptWebPush(payload, p256dh, secrets.auth)
+    const quota = job.event.kind === 'plan-limit'
+    if (quota) {
+      const current = this.options.device(deviceId)
+      if (
+        current?.web !== web ||
+        current.details !== device.details ||
+        this.options.shouldSend?.(job) === false
+      )
+        return { retry: false }
+    }
     const sentAt = this.now()
     const response = await this.fetch(web.endpoint, {
       method: 'POST',
@@ -187,7 +217,9 @@ export class WebPushSender {
         // A newer push of the same subject replaces this one while it waits at the push service.
         Topic: tag,
         Urgency:
-          job.event.kind === 'permission' || job.event.kind === 'device-request'
+          job.event.kind === 'permission' ||
+          job.event.kind === 'device-request' ||
+          (job.event.kind === 'subscription-expiry' && job.event.level === 'stopped')
             ? 'high'
             : 'normal',
       },
@@ -195,6 +227,7 @@ export class WebPushSender {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     if (response.ok) {
+      this.options.accepted?.(job)
       const acceptedAt = this.now()
       logDevicePush({
         device: deviceId,
@@ -207,8 +240,16 @@ export class WebPushSender {
     }
     const reason = `status ${response.status}`
     if (response.status === 404 || response.status === 410) {
+      if (job.event.kind === 'subscription-expiry' && this.options.shouldSend?.(job) === false)
+        return { retry: false }
       this.options.log('info', `The push service no longer takes device ${deviceId}'s subscription`)
-      this.options.gone(deviceId, web.endpoint)
+      if (
+        !this.stopped &&
+        this.options.device(deviceId)?.web === web &&
+        (!quota || this.options.shouldSend?.(job) !== false)
+      ) {
+        this.options.gone(deviceId, web.endpoint)
+      }
       return { retry: false }
     }
     if (response.status === 429 || response.status >= 500) {
@@ -231,7 +272,10 @@ export class WebPushSender {
     const base = {
       v: 1 as const,
       host: this.options.hostId,
-      hostName: this.options.hostName(),
+      hostName:
+        job.event.kind === 'subscription-expiry'
+          ? expiryHostName(this.options.hostName())
+          : this.options.hostName(),
       at: this.now(),
       tag,
     }
@@ -239,7 +283,7 @@ export class WebPushSender {
     const event = withoutParts(details ? job.event : withoutActions(job.event))
     const text = details
       ? { title: clip(job.title, MAX_PUSH_TITLE), body: clip(job.body, MAX_PUSH_BODY_TEXT) }
-      : {}
+      : privatePushText(event, this.options.locale?.())
     const variants = pushVariants({ ...base, ...text, ...event }, job, details)
     if (details) variants.push({ ...base, ...event })
     for (const content of variants) {

@@ -7,6 +7,7 @@ import {
   attentionSoundScenario,
   attentionTarget,
 } from './attention'
+import { validExpiryEvent } from './subscription-expiry'
 import type { HostAttention } from './remote/host-admin'
 
 describe('attentionNotice and workflow task navigation (#6204)', () => {
@@ -143,4 +144,42 @@ describe('attentionNotice and workflow task navigation (#6204)', () => {
     expect(notice!.body).toHaveLength(400)
     expect(notice!.body.endsWith('…')).toBe(true)
   })
+})
+
+it('routes expiry notices without a session and rejects unsafe markers', () => {
+  const key = 'b'.repeat(32)
+  const one = {
+    kind: 'subscription-expiry',
+    level: 'soon',
+    key,
+    agentId: 'codex',
+    title: '',
+    body: '',
+  } as HostAttention
+  expect(ATTENTION_SETTING[one.kind]).toBe('subscriptionExpiry')
+  expect(attentionTarget(one)?.command).toEqual({ kind: 'open-subscription', agentId: 'codex' })
+  expect(attentionTarget({ ...one, key: 'test@example.invalid' } as HostAttention)).toBeNull()
+  const many = {
+    ...one,
+    agentId: undefined,
+    level: 'stopped',
+    keys: [key, 'a'.repeat(32)],
+  } as HostAttention
+  expect(attentionTarget(many)?.command).toEqual({ kind: 'open-subscription' })
+  expect(attentionSoundScenario(many)).toBe('error')
+})
+
+it('accepts a browser account fingerprint only for a single expiry event', () => {
+  const key = 'a'.repeat(32)
+  const route = 'b'.repeat(32)
+  const single = {
+    kind: 'subscription-expiry',
+    level: 'soon',
+    key,
+    agentId: 'codex',
+    route,
+  } as const
+  expect(validExpiryEvent(single)).toBe(true)
+  expect(validExpiryEvent({ ...single, route: 'test@example.invalid' })).toBe(false)
+  expect(validExpiryEvent({ ...single, agentId: undefined, keys: [key, route] })).toBe(false)
 })
