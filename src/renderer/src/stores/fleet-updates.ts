@@ -2316,7 +2316,7 @@ export async function updateFleetNode(
         if (!options.joinBatch) notifyRemoteNoUpdate(hostId, next)
       } else if (outcome.kind === 'manual_link' || outcome.kind === 'unsupported') {
         if (!options.joinBatch) notifyRemoteUnavailable(hostId, outcome.kind)
-      } else {
+      } else if (!request?.cancelledBeforeReply(reply, next)) {
         setLocalError(key, outcome.error)
       }
     }

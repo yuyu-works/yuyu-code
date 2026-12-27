@@ -161,6 +161,19 @@ class RemoteBatchRequest {
     if (!this.matches(reply)) this.requestId = undefined
   }
 
+  /** The host can cancel a download and restore its offer before the start reply arrives. */
+  cancelledBeforeReply(reply: UpdateStatus, status: UpdateStatus | undefined): boolean {
+    if (status?.phase !== 'cancelled' || status.state.kind !== 'available') return false
+    if (reply.phase !== 'accepted' && reply.phase !== 'downloading') return false
+    if (!this.requestId || !this.matches(status)) return false
+    const { outcome } = status
+    return (
+      !outcome ||
+      (outcome.kind === 'cancelled' &&
+        (outcome.requestId == null || outcome.requestId === this.requestId))
+    )
+  }
+
   stop(node: FleetNodeSnapshot): string | undefined {
     if (this.requestId === undefined) {
       // Another host can make Stop available before this one sends its first event.

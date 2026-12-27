@@ -24203,6 +24203,56 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
+      describe.each(['whenIdle', 'downloadOnly'] as const)('%s early cancellation', (strategy) => {
+        const own = transfer('B', 'own')
+        const offer = { ...available, initiator: own.initiator, requestId: 'own' }
+        const outcome = {
+          kind: 'cancelled',
+          code: 'user_cancelled',
+          requestId: 'own',
+          at: NOW,
+        } as const
+        const cancelled = makeUpdateStatus({ ...offer, phase: 'cancelled', outcome })
+
+        it.each(['accepted', 'downloading'] as const)(
+          'keeps the cancellation on a late %s reply without hiding a rejection on another host',
+          async (phase) => {
+            const { fleet, request, changed } = await setupBatch(strategy, ['pc', 'other'])
+            const pending = Promise.withResolvers<typeof available>()
+            request.mockImplementation((id: string) =>
+              id === 'pc' ? pending.promise : Promise.resolve(offer),
+            )
+            const start = fleet.startFleetUpdateAll()
+            changed(cancelled)
+            pending.resolve(phase === 'accepted' ? { ...offer, phase } : own)
+            await start
+            const state = fleet.useFleetUpdatesStore.getState()
+            expect(state.remoteStatuses.pc).toEqual(cancelled)
+            expect(state.localErrors).toEqual({ other: 'update_not_started' })
+            expect(state.batchMembers).toEqual({})
+            expect(fleet.computeFleetSummary(NOW).nodes.find((n) => n.id === 'pc')?.phase).toBe(
+              'available',
+            )
+            expect(request).toHaveBeenCalledTimes(2)
+          },
+        )
+
+        it.each([
+          ['another device', { initiator: transfer('A', 'own').initiator }],
+          ['an older request', { requestId: 'old', outcome: null }],
+          ['an older outcome', { outcome: { ...outcome, requestId: 'old' } }],
+        ] as const)('does not credit a cancellation from %s', async (_, overrides) => {
+          const { fleet, request, changed } = await setupBatch(strategy)
+          const pending = Promise.withResolvers<typeof available>()
+          request.mockReturnValueOnce(pending.promise)
+          const start = fleet.startFleetUpdateAll()
+          changed({ ...cancelled, ...overrides })
+          pending.resolve(own)
+          await start
+          expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBe('update_not_started')
+        })
+      })
+
       it.each(['reply', 'broadcast'])(
         'stops both downloads even when the slow host first responds by %s after Stop',
         async (first) => {
