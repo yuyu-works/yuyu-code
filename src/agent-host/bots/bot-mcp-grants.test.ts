@@ -1501,7 +1501,9 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     })
     const original = await h.grants()
     const save = vi.spyOn(h.storage, 'saveBotConfig')
-    vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(async () => {
+    const flush = vi.spyOn(h.file, 'flushWritten')
+    flush.mockResolvedValueOnce(true) // Drain earlier writes before registration.
+    flush.mockImplementationOnce(async () => {
       save.mockRejectedValueOnce(new Error('write failed'))
       return false
     })
