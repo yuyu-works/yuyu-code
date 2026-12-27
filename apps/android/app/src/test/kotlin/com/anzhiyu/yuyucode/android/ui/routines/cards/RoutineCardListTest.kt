@@ -6,11 +6,13 @@ import com.anzhiyu.yuyucode.kit.model.RoutineList
 import com.anzhiyu.yuyucode.kit.model.RoutineListHost
 import com.anzhiyu.yuyucode.kit.model.RoutineRun
 import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
+import com.anzhiyu.yuyucode.kit.model.RunPage
 import com.anzhiyu.yuyucode.kit.model.RunStatus
 import com.anzhiyu.yuyucode.kit.model.RunTrigger
 import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.model.routineListPlan
 import java.time.ZoneOffset
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
@@ -19,6 +21,39 @@ class RoutineCardListTest {
         id = "r", name = "Daily", prompt = "Check", agentId = "codex",
         trigger = RoutineTrigger(schedule = Schedule.STANDARD),
     )
+
+    @Test
+    fun failureStreakSkipsMissedTicksAndOverlapsAcrossPagesAndCachesOnlyTheCount() = runBlocking {
+        val latest = RoutineRun("latest", "r", RunTrigger.Manual, status = RunStatus.Failed)
+        val skipped = latest.copy(id = "skip", status = RunStatus.Skipped, count = 4)
+        val older = latest.copy(id = "older", status = RunStatus.TimedOut)
+        val success = latest.copy(id = "ok", status = RunStatus.Succeeded)
+        val streak = RoutineFailureStreak(latest.id)
+        val reads = mutableListOf<Double?>()
+        streak.load { before ->
+            reads.add(before)
+            when (before) {
+                null -> RunPage(listOf(latest, skipped), older = 3.0)
+                3.0 -> RunPage(listOf(skipped, older, older, success, latest.copy(id = "old")), older = 1.0)
+                else -> error("Read past a successful run")
+            }
+        }
+        assertEquals(2, streak.count)
+        assertEquals(listOf(null, 3.0), reads)
+        streak.load { error("Scrolling back must reuse the count") }
+    }
+
+    @Test
+    fun staleOrIncompleteHistoryIsNotCached() = runBlocking {
+        val latest = RoutineRun("new", "r", RunTrigger.Manual, status = RunStatus.Failed)
+        val streak = RoutineFailureStreak(latest.id)
+        streak.load { RunPage(listOf(latest.copy(id = "old"))) }
+        assertEquals(0, streak.count)
+        streak.load { if (it == null) RunPage(listOf(latest), older = 3.0) else null }
+        assertEquals(0, streak.count)
+        streak.load { RunPage(listOf(latest, latest.copy(id = "cancel", status = RunStatus.Cancelled))) }
+        assertEquals(1, streak.count)
+    }
 
     @Test
     fun toggleReceiptUpdatesTheCurrentListBeforeARefreshCanFail() {

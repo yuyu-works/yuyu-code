@@ -97,6 +97,7 @@ import com.anzhiyu.yuyucode.kit.model.RoutineListPlan.Group
 import com.anzhiyu.yuyucode.kit.model.RoutineListPlan.Line
 import com.anzhiyu.yuyucode.kit.model.RoutineListPlan.Side
 import com.anzhiyu.yuyucode.kit.model.RoutineRun
+import com.anzhiyu.yuyucode.kit.model.RunPage
 import com.anzhiyu.yuyucode.kit.model.RunStatus
 import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -212,7 +213,12 @@ private data class Waiting(
     val since: Long?,
 )
 
-private data class ListEntry(val computer: Computer, val routine: Routine, val waiting: Waiting?) {
+private data class ListEntry(
+    val computer: Computer,
+    val routine: Routine,
+    val waiting: Waiting?,
+    val streak: RoutineFailureStreak? = null,
+) {
     val host get() = computer.host
     val active get() = routine.activeRun?.takeIf { it.status.isActive }
     val last get() = routine.lastRun
@@ -262,7 +268,11 @@ private fun rememberEntry(app: AppModel, computer: Computer, routine: Routine, r
     val run = routine.activeRun
     val sid = run?.sessionId
     if (!computer.online || run?.status != RunStatus.Waiting || sid.isNullOrBlank()) {
-        return ListEntry(computer, routine, null)
+        // Remember the result outside the lazy row, but only read history when it becomes visible.
+        val streak = routine.lastRun?.takeIf { it.status.isFailed }?.let { last ->
+            remember(computer.host, routine.id, last.id) { RoutineFailureStreak(last.id) }
+        }
+        return ListEntry(computer, routine, null, streak)
     }
     val host = computer.host
     val open = requests.asksByKey["${host.id}/$sid"]
@@ -865,22 +875,31 @@ private fun runResult(run: RoutineRun, zh: Boolean): String = when (run.status) 
     }
 }
 
-private suspend fun failureStreak(host: HostModel, last: RoutineRun): Int {
-    var before: Double? = null
-    var count = 0
-    while (host.isOnline) {
-        val page = host.client.runs(last.routineId, before)
-        if (page.runs.isEmpty()) break
-        for (run in page.runs) {
-            if (count == 0 && last.id != run.id) return 1
-            if (!run.status.isFailed) return count.coerceAtLeast(1)
-            count++
+internal class RoutineFailureStreak(private val lastId: String) {
+    var count by mutableIntStateOf(0)
+        private set
+
+    suspend fun load(read: suspend (Double?) -> RunPage?) {
+        if (count > 0) return
+        val seen = hashSetOf<String>()
+        var before: Double? = null
+        var failures = 0
+        pages@ while (true) {
+            val page = read(before) ?: return
+            if (page.runs.isEmpty()) break
+            for (run in page.runs.sortedByDescending { it.time ?: it.endedAt }) {
+                if (!seen.add(run.id) || run.status.isActive || run.status == RunStatus.Skipped) continue
+                if (failures == 0 && run.id != lastId) return
+                if (!run.status.isFailed) break@pages
+                failures++
+            }
+            val older = page.older ?: break
+            if (older >= (before ?: Double.POSITIVE_INFINITY)) return
+            before = older
         }
-        val older = page.older ?: break
-        if (older >= (before ?: Double.POSITIVE_INFINITY)) break
-        before = older
+        // Never cache an interrupted read, a stale page or any run's output.
+        count = failures
     }
-    return count.coerceAtLeast(1)
 }
 
 @Composable
@@ -899,11 +918,13 @@ private fun AttentionRow(
     val last = entry.last
     val failed = row.card == Card.FAILED && last != null
     val large = LocalDensity.current.fontScale >= 1.3f
-    var streak by remember(entry.host, last?.id) { mutableIntStateOf(1) }
-    if (failed && last != null) {
-        LaunchedEffect(entry.host, last.id) {
+    val streak = entry.streak?.count ?: 0
+    if (failed && last != null && entry.streak != null) {
+        LaunchedEffect(entry.streak) {
             try {
-                streak = failureStreak(entry.host, last)
+                entry.streak.load { before ->
+                    if (entry.host.isOnline) entry.host.client.runs(last.routineId, before) else null
+                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
