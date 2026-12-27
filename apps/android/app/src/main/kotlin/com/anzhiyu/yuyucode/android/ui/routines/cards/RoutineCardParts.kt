@@ -136,6 +136,8 @@ internal fun RoutineTimeSlot(
     }
 }
 
+internal enum class RoutineActionStyle { SECONDARY, PRIMARY, DANGER }
+
 @Composable
 internal fun RoutineCardActions(
     firstLabel: String,
@@ -144,6 +146,8 @@ internal fun RoutineCardActions(
     onSecond: (() -> Unit)? = null,
     enabled: Boolean = true,
     buttonHeight: Dp = 38.dp,
+    firstStyle: RoutineActionStyle = RoutineActionStyle.SECONDARY,
+    secondStyle: RoutineActionStyle = RoutineActionStyle.PRIMARY,
 ) {
     val colors = Palette.colors
     val radii = Palette.radii
@@ -152,7 +156,8 @@ internal fun RoutineCardActions(
     val interactive = enabled && !press.waits && !answersPaused()
 
     @Composable
-    fun Action(label: String, primary: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    fun Action(label: String, style: RoutineActionStyle, modifier: Modifier, onClick: () -> Unit) {
+        val primary = style == RoutineActionStyle.PRIMARY
         Box(
             modifier.heightIn(min = 48.dp).clip(shape).alpha(if (interactive) 1f else 0.55f)
                 .clickable(enabled = interactive, role = Role.Button) { press.run(onClick) },
@@ -167,7 +172,12 @@ internal fun RoutineCardActions(
             ) {
                 Text(
                     label, style = YuyuType.button.copy(fontWeight = FontWeight.SemiBold),
-                    textAlign = TextAlign.Center, color = if (primary) colors.onFill else colors.ink,
+                    textAlign = TextAlign.Center,
+                    color = when (style) {
+                        RoutineActionStyle.PRIMARY -> colors.onFill
+                        RoutineActionStyle.SECONDARY -> colors.ink
+                        RoutineActionStyle.DANGER -> colors.danger
+                    },
                 )
             }
         }
@@ -175,19 +185,19 @@ internal fun RoutineCardActions(
 
     BoxWithConstraints(Modifier.fillMaxWidth().dropsPausedTaps()) {
         if (secondLabel == null || onSecond == null) {
-            Action(firstLabel, false, Modifier.fillMaxWidth(), onFirst)
+            Action(firstLabel, firstStyle, Modifier.fillMaxWidth(), onFirst)
         } else {
             val units = maxOf(visualTextUnits(firstLabel), visualTextUnits(secondLabel))
             val width = (units * 8 * LocalDensity.current.fontScale).dp + 24.dp
             if (width * 2 + 10.dp > maxWidth) {
                 Column {
-                    Action(firstLabel, false, Modifier.fillMaxWidth(), onFirst)
-                    Action(secondLabel, true, Modifier.fillMaxWidth(), onSecond)
+                    Action(firstLabel, firstStyle, Modifier.fillMaxWidth(), onFirst)
+                    Action(secondLabel, secondStyle, Modifier.fillMaxWidth(), onSecond)
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Action(firstLabel, false, Modifier.weight(1f), onFirst)
-                    Action(secondLabel, true, Modifier.weight(1f), onSecond)
+                    Action(firstLabel, firstStyle, Modifier.weight(1f), onFirst)
+                    Action(secondLabel, secondStyle, Modifier.weight(1f), onSecond)
                 }
             }
         }
