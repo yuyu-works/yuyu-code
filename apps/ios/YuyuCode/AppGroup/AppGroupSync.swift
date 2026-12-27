@@ -180,27 +180,22 @@ extension AppModel {
           return SessionRef(hostId: item.host.id, sessionId: summary.id)
         })
       var runningBotRows: [SessionsSnapshot.Row] = []
-      var runningBotCount = 0
+      var runningByHost: [String: Int] = [:]
       var finishedBotToday = 0
-      for (host, summary) in activeBotSessions(on: loadedHosts, snapshotsProvider: snapshots) {
-        guard let bucket = SessionsSnapshot.classifyBotSession(summary, startOfDayMs: startOfDay) else { continue }
-        switch bucket {
-        case .waiting:
-          break
-        case .running:
-          let ref = SessionRef(hostId: host.id, sessionId: summary.id)
-          guard !waitingSessionRefs.contains(ref) else { continue }
-          runningBotCount += 1
+      for host in loadedHosts {
+        let activity = host.overviewActivity(
+          startOfDayMs: startOfDay,
+          isWaiting: { waitingSessionRefs.contains(SessionRef(hostId: host.id, sessionId: $0)) },
+          snapshotsProvider: snapshots)
+        runningByHost[host.id] = activity.running
+        finishedBotToday += activity.finishedBotsToday
+        for summary in activity.runningBots {
           let botName = botDisplayName(for: summary, on: host, snapshotsProvider: snapshots)
           let title = botSessionTitle(for: summary, on: host, botName: botName, snapshotsProvider: snapshots)
           let faceKey = botFaceKey(for: summary, on: host, snapshotsProvider: snapshots)
           runningBotRows.append(
             SessionsSnapshot.Row(
               running: summary, on: host, title: title, isBot: true, botName: botName, faceKey: faceKey))
-        case .finishedToday:
-          finishedBotToday += 1
-        case .idle:
-          break
         }
       }
       let finishedToday =
@@ -208,7 +203,6 @@ extension AppModel {
           !node.running && !node.needsYou && node.updatedAt >= startOfDay
         } + finishedBotToday
       let needsCount = widgetNeedsCount(nodes: nodes, botWaiting: botWaiting)
-      let runningCount = nodes.count(where: \.running) + runningBotCount
       let waitingRows = needs.map { item -> SessionsSnapshot.Row in
         if case .session(let summary) = item.kind, summary.origin == .botMain || summary.origin == .botWork {
           let botName = botDisplayName(for: summary, on: item.host, snapshotsProvider: snapshots)
@@ -239,7 +233,7 @@ extension AppModel {
         return SessionsSnapshot.Row(node, faceKey: faceKey)
       }
       var snapshot = SessionsSnapshot(
-        needs: needsCount, running: runningCount,
+        needs: needsCount, runningByHost: runningByHost,
         rows: waitingRows + runningHomeRows + runningBotRows,
         onlineHosts: onlineHosts,
         finishedToday: finishedToday > 0 ? finishedToday : nil,
@@ -295,30 +289,6 @@ extension AppModel {
       if nextNeedsCount != lastNeedsCount { continue }
       try? await Task.sleep(for: .seconds(2))
     }
-  }
-
-  /// Active (non-archived, non-prepared) Bot main and work sessions on loaded hosts, excluding
-  /// archived Bot chats.
-  private func activeBotSessions(
-    on loadedHosts: [HostModel],
-    snapshotsProvider: () -> [BotHomeHostSnapshot]
-  ) -> [(host: HostModel, summary: SessionSummary)] {
-    var result: [(host: HostModel, summary: SessionSummary)] = []
-    for host in loadedHosts {
-      for summary in host.summaries.values {
-        guard summary.archivedAt == nil, summary.prepared == nil, !host.isArchived(summary.id),
-          summary.origin == .botMain || summary.origin == .botWork
-        else { continue }
-        if summary.origin == .botMain,
-          let bot = resolvedBot(for: summary, on: host, snapshotsProvider: snapshotsProvider),
-          bot.chat(forSessionId: summary.id)?.archived == true
-        {
-          continue
-        }
-        result.append((host: host, summary: summary))
-      }
-    }
-    return result
   }
 
   /// Waiting Bot main sessions on loaded hosts eligible for widget approval rows (excluding

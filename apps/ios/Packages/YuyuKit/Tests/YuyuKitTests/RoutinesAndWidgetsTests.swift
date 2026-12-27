@@ -443,6 +443,64 @@ import YuyuKit
     return try JSONValue.object(obj).decode(as: SessionSummary.self)
   }
 
+  @Test func computerActivityIncludesBotWorkOnItsOwnHost() throws {
+    var child = try makeSummary(id: "child", origin: "user", status: "running")
+    child.parentId = "parent"
+    var archivedChild = try makeSummary(id: "hidden", origin: "bot_work", status: "running")
+    archivedChild.parentId = "archived"
+    let sessions = try [
+      makeSummary(id: "parent", origin: "user", status: "running", permissionCount: 1),
+      child,
+      makeSummary(id: "main", origin: "bot_main", status: "starting"),
+      makeSummary(id: "waiting", origin: "bot_main", status: "running", permissionCount: 1),
+      makeSummary(id: "work", origin: "bot_work", status: "awaiting_permission", permissionCount: 1),
+      makeSummary(id: "done", origin: "bot_work", status: "ready"),
+      makeSummary(id: "archived", origin: "user", archivedAt: 1_900),
+      archivedChild,
+      makeSummary(id: "chat", origin: "bot_main", status: "running"),
+      makeSummary(id: "prepared", origin: "bot_work", status: "running", prepared: true),
+    ]
+    let summaries = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
+    let tree = HomeTreeBuilder.build(summaries: summaries, tasks: [:], projects: [])
+    let activity = SessionsSnapshot.ComputerActivity(
+      nodes: tree.nodes, summaries: summaries, startOfDayMs: 1_500, isArchivedChat: { $0.id == "chat" })
+    #expect(activity.running == 3)
+    #expect(activity.runningBots.map(\.id).sorted() == ["main", "work"])
+    #expect(activity.finishedBotsToday == 1)
+    let countsOnly = SessionsSnapshot.ComputerActivity(
+      nodes: tree.nodes, summaries: summaries, startOfDayMs: .infinity, isArchivedChat: { $0.id == "chat" })
+    #expect(countsOnly.running == activity.running)
+    #expect(countsOnly.finishedBotsToday == 0)
+  }
+
+  @Test func computerTotalsSurviveTheWidgetRowLimit() throws {
+    func running(users: Int, jobs: Int) throws -> Int {
+      let sessions = try (0..<(users + jobs)).map { index in
+        try makeSummary(id: "\(index)", origin: index < users ? "user" : "bot_work", status: "running")
+      }
+      let summaries = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
+      let tree = HomeTreeBuilder.build(summaries: summaries, tasks: [:], projects: [])
+      return SessionsSnapshot.ComputerActivity(
+        nodes: tree.nodes, summaries: summaries, startOfDayMs: 1_500, isArchivedChat: { _ in false }
+      ).running
+    }
+    let totals = try ["a": running(users: 1, jobs: 16), "b": running(users: 3, jobs: 10)]
+    let rows = (0..<30).map { index in
+      SessionsSnapshot.Row(
+        hostId: index < 17 ? "a" : "b", itemId: "\(index)", title: "Work", waits: false, since: Double(index))
+    }
+    let snapshot = SessionsSnapshot(runningByHost: totals, rows: rows, hostNames: ["a": "A", "b": "B"])
+    let decoded = try JSONDecoder().decode(SessionsSnapshot.self, from: JSONEncoder().encode(snapshot))
+    #expect(decoded.liveActivityRunningCount(for: "a") == 30)
+    #expect(decoded.liveActivityRunningCount(for: "b") == 30)
+    #expect(decoded.rows.count == SessionsSnapshot.shown)
+    #expect(decoded.filtered(hostId: "a").rows.isEmpty)
+    #expect(decoded.filtered(hostId: "a").running == 17)
+    #expect(decoded.filtered(hostId: "b").running == 13)
+    #expect(decoded.filtered(hostId: nil).running == 30)
+    #expect(decoded.filtered(hostId: "other").running == 0)
+  }
+
   @Test func classifiesBotMainAndIsolatesReadOnlyBotWorkApprovals() throws {
     let startOfDay: Double = 1_500
 
@@ -530,6 +588,7 @@ import YuyuKit
     let legacy = try JSONDecoder().decode(SessionsSnapshot.self, from: Data(legacyJSON.utf8))
     #expect(legacy.rows.count == 1)
     #expect(legacy.rows[0].itemId == "s-legacy")
+    #expect(legacy.filtered(hostId: "h1").running == 1)
     #expect(legacy.rows[0].isBot == nil)
     #expect(legacy.rows[0].botName == nil)
   }
