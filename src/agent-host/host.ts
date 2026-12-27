@@ -280,6 +280,7 @@ import { AgentManager } from './agents'
 import { processLauncher } from './agent-manager/deps'
 import { buildCatalog, configFolders, type AgentDefinition } from './catalog'
 import { MAIN_BROWSER_SOURCE, SessionBrowserTabs } from './browser-tabs'
+import { browserTabSelector } from './host/browser-tab-selection'
 import {
   answerOf,
   BROWSER_GONE,
@@ -3286,7 +3287,13 @@ export class AgentHost {
             SURFACE_ACCESS_WAIT_MS,
           ),
         used: (sessionId, title) => this.sessions.surfaceUsed(sessionId, 'browser', title),
-        shared: (sessionId, tabId) => sharedWith(this.sharedTabs, tabId, sessionId),
+        shared: (sessionId, tabId) => {
+          if (sharedWith(this.sharedTabs, tabId, sessionId)) return true
+          const page = this.sessions.browserSession(sessionId) ?? sessionId
+          const source = this.browserTabSource(page)
+          const id = source && this.browserTabs.viewerId(source, page, tabId)
+          return !!id && sharedWith(this.sharedTabs, id, sessionId)
+        },
       },
       browserSession: (sessionId) => this.sessions.browserSession(sessionId),
       devices: {
@@ -10800,7 +10807,7 @@ export class AgentHost {
       this.browserRoutes.get(page) === previousRoute &&
       shouldBindBrowserRoute(answer, request.tool)
     ) {
-      this.browserRoutes.bind(page, routeForCall)
+      this.bindBrowserRoute(page, routeForCall)
     }
     if ('result' in answer) {
       const site = siteOf(answer.result.value.url)
@@ -10884,7 +10891,7 @@ export class AgentHost {
     for (const sessionId of sessionIds) {
       const page = this.sessions.browserSession(sessionId)
       if (!page) continue
-      this.browserRoutes.bind(page, { kind: 'main' })
+      this.bindBrowserRoute(page, { kind: 'main' })
     }
   }
 
@@ -10920,6 +10927,18 @@ export class AgentHost {
       this.options.hasMainBrowser === true,
       this.browserRoutes.get(page),
     )
+  }
+
+  private bindBrowserRoute(page: string, route: BrowserRoute): void {
+    const previous = this.browserTabSource(page)
+    this.browserRoutes.bind(page, route)
+    const source = this.browserTabSource(page)
+    if (previous === source) return
+    if (previous && previous !== MAIN_BROWSER_SOURCE) {
+      this.hub.send([previous], { type: 'browser.cancelTabSelection', sessionId: page })
+    }
+    // The new desktop may already have reported its tabs while the old one was bound.
+    this.emitBrowserTabs(page, this.browserTabs.list(page, source))
   }
 
   private bindBrowserRouteFromSource(page: string, source: string): void {
@@ -14305,7 +14324,7 @@ export class AgentHost {
           throw new HostError('forbidden', 'This session cannot bind a desktop browser')
         }
         const page = sessions.browserSession(sessionId) ?? sessionId
-        this.browserRoutes.bind(page, {
+        this.bindBrowserRoute(page, {
           kind: 'device',
           deviceId: device.id,
           portId: ctx.portId,
@@ -14317,6 +14336,11 @@ export class AgentHost {
           tabs: page ? this.browserTabs.list(page, this.browserTabSource(page)) : [],
         }
       },
+      'browser.selectTab': browserTabSelector(this, {
+        options: this.options,
+        routes: this.browserRoutes,
+        tabs: this.browserTabs,
+      }),
       'browser.reportTabs': ({ sessionId, tabs }, ctx) => {
         browserApp(ctx)
         this.reportBrowserTabs(ctx.portId, sessionId, tabs)
