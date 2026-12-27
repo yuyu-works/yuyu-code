@@ -9,6 +9,7 @@ import { buildPluginTokenParams } from '../main/ets/state/MarketplaceProtocol.ts
 import { HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import { shouldLeaveOverviewDetail } from '../main/ets/state/OverviewDecisionNote.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
+import { returnCopy } from '../main/ets/yuyu/YuyuWorkflowReturnText.ts';
 import { openApp } from './app-store.mjs';
 
 const choices = [
@@ -333,7 +334,7 @@ test('overview stays on a replacement form when the previous answer arrives', as
   assert.equal(page.desk.view.item.needItem.request.entry.permission.requestId, 'next');
 });
 
-const workflow = { ...kit, ...load('theme/WorkflowStrings.ets', kit), resolveProtectedPalette: () => ({}) };
+const workflow = { ...kit, returnCopy, ...load('theme/WorkflowStrings.ets', kit), resolveProtectedPalette: () => ({}) };
 const dock = load('components/TaskDock.ets', workflow);
 const { TaskScreen } = load('pages/TaskScreen.ets', { ...workflow, ...dock });
 

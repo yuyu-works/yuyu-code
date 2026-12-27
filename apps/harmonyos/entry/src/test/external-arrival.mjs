@@ -13,6 +13,7 @@ function abilityFor(page, parts) {
   const startup = { initialize: noop, ensureStorageInitialized: noop };
   const names = {
     ...kit, NOTIFICATION_INLINE_REPLY_KEY: 'kettuReplyText', UIAbility: class {}, PENDING_NOTIFICATION_ACTION_STORAGE_KEY: 'notice', BuildProfile: { DEBUG: false },
+    PersistentStorage: { persistProp: noop },
     AppStorage: { setOrCreate: (_key, value) => { page.pendingDeepLink = value; } },
     securityLock: { ...startup, lockIfDue() {} }, notificationController: { ...startup, takePress: () => null },
     registerHarmonyCrypto: noop, initializeAppearancePrefs: noop, initializeDeviceCache: noop,
