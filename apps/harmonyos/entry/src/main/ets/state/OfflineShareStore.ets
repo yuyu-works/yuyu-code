@@ -2,6 +2,7 @@
 // temporary grants, so each file is copied while the Want is alive. The copies stay in the files
 // directory until they are sent or removed, as the system may empty the cache at any time.
 
+import type { BusinessError } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
@@ -9,17 +10,167 @@ import { fileIo, fileUri } from '@kit.CoreFileKit';
 import {
   orphanStagedShareFiles,
   parseStoredBotShares,
+  shareAccountOf,
+  utf8Encode,
   SHARED_ATTACHMENT_MAX_BYTES,
 } from '@yuyu/kit';
-import type { QueuedBotShare } from '@yuyu/kit';
+import type { IncomingShareItem, PendingSystemShare, QueuedBotShare } from '@yuyu/kit';
+import { accountSession } from './AccountState';
+import { currentHostStorageScope } from './LiveHost';
 
 const PREFS_NAME: string = 'kettu-offline-bot-shares';
 const PREFS_KEY_QUEUE: string = 'queue';
+const PREFS_KEY_CLAIMS: string = 'claims';
 const STAGE_SUBDIR: string = 'shared-intake';
 
 let sharePrefs: preferences.Preferences | undefined;
 let stageDir: string = '';
+let inboxPath: string = '';
+let inbox: PendingSystemShare[] | undefined;
+const botClaims: Map<string, QueuedBotShare> = new Map();
+let arrivalSequence: number = 0;
 let persistTail: Promise<void> = Promise.resolve();
+
+export function nextShareSequence(): number { return ++arrivalSequence; }
+
+export function shareOwner(): string {
+  const account = shareAccountOf(accountSession.state);
+  return account.known ? JSON.stringify([currentHostStorageScope(), account.id]) : '';
+}
+
+// The queue ID includes the original server and phone account, even after a sign-in change.
+function claimId(share: PendingSystemShare): string {
+  try {
+    const owner = JSON.parse(share.owner) as string[];
+    if (Array.isArray(owner) && owner.length === 2) return JSON.stringify([owner[0], owner[1], share.payload.id]);
+  } catch {
+    // An unknown owner cannot match a Bot handoff.
+  }
+  return '';
+}
+
+function keepInboxClaims(items: ReadonlyArray<QueuedBotShare>): void {
+  const ids = inbox && new Set<string>(inbox.map(claimId));
+  botClaims.clear();
+  for (const item of items) {
+    if (!ids || ids.has(item.id)) botClaims.set(item.id, item);
+  }
+}
+
+export function readOfflineShareClaims(): QueuedBotShare[] {
+  return Array.from(botClaims.values());
+}
+
+function pruneStoredClaims(): void {
+  persistTail = persistTail.then(async (): Promise<void> => {
+    const saved = readStoredShares(PREFS_KEY_CLAIMS);
+    if (!sharePrefs || !saved?.length) return;
+    const retained = saved.filter((item: QueuedBotShare): boolean => botClaims.has(item.id));
+    if (retained.length === saved.length) return;
+    if (retained.length) sharePrefs.putSync(PREFS_KEY_CLAIMS, JSON.stringify(retained));
+    else sharePrefs.deleteSync(PREFS_KEY_CLAIMS);
+    await sharePrefs.flush();
+  }).catch((): void => {
+    // The inbox is already clear. The next queue save also prunes these claims.
+  });
+}
+
+export function pendingShares(): PendingSystemShare[] {
+  const owner = shareOwner();
+  return !owner ? [] : (inbox ?? []).filter((share: PendingSystemShare): boolean =>
+    share.owner === owner && !botClaims.has(claimId(share)));
+}
+
+function stagedPath(uri: string): string {
+  if (!stageDir || !uri) return '';
+  const path = new fileUri.FileUri(uri).path;
+  const name = path.slice(stageDir.length + 1);
+  return path.startsWith(stageDir + '/') && /^[a-f0-9]{12}-[^/\\]+$/i.test(name) &&
+    fileUri.getUriFromPath(path) === uri ? path : '';
+}
+
+export function stagedShareFileExists(uri: string): boolean {
+  try {
+    const path = stagedPath(uri);
+    return !!path && fileIo.accessSync(path);
+  } catch {
+    return false;
+  }
+}
+
+function validShare(share: PendingSystemShare): boolean {
+  const p = share.payload;
+  if (!Array.isArray(p.items) || !Array.isArray(p.fileItems)) return false;
+  const listed = p.items.filter((item: IncomingShareItem): boolean => item.kind === 'image' || item.kind === 'file');
+  return listed.length === p.fileItems.length && listed.length === p.imageCount + p.fileCount &&
+    typeof share.owner === 'string' && typeof share.note === 'string' && typeof share.hostId === 'string' &&
+    (share.agentId === undefined || typeof share.agentId === 'string') &&
+    typeof share.projectPath === 'string' && typeof share.newSession === 'boolean' && /^share-[a-z0-9-]+$/i.test(p.id) &&
+    typeof p.combinedText === 'string' && Array.isArray(p.oversizedNames) &&
+    p.fileItems.every((item: IncomingShareItem, i: number): boolean => item.kind === listed[i].kind &&
+      item.uri === listed[i].uri && typeof item.title === 'string' && !!stagedPath(item.uri ?? ''));
+}
+
+function readInbox(): PendingSystemShare[] | undefined {
+  try {
+    const saved = JSON.parse(fileIo.readTextSync(inboxPath)) as PendingSystemShare[];
+    return Array.isArray(saved) && saved.every(validShare) ? saved : undefined;
+  } catch (error) {
+    return (error as BusinessError).code === 13900002 ? [] : undefined;
+  }
+}
+
+function writeInbox(next: PendingSystemShare[]): boolean {
+  if (inbox === undefined) return false;
+  const temp = inboxPath + '.tmp';
+  try {
+    const bytes = utf8Encode(JSON.stringify(next));
+    const file = fileIo.openSync(temp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+    try {
+      if (fileIo.writeSync(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error('Incomplete write');
+      fileIo.fsyncSync(file.fd);
+    } finally {
+      fileIo.closeSync(file);
+    }
+    fileIo.renameSync(temp, inboxPath);
+    inbox = next;
+    return true;
+  } catch {
+    try { fileIo.unlinkSync(temp); } catch { /* No temporary copy. */ }
+    return false;
+  }
+}
+
+export function savePendingShare(share: PendingSystemShare): boolean {
+  if (!share.owner || inbox === undefined) return false;
+  try {
+    if (!validShare(share) || botClaims.has(claimId(share))) return false;
+    const next = inbox.filter((item: PendingSystemShare): boolean =>
+      item.owner !== share.owner || item.payload.id !== share.payload.id);
+    next.push(share);
+    return writeInbox(next);
+  } catch {
+    return false;
+  }
+}
+
+export function removePendingShare(id: string, discard: boolean): boolean {
+  const owner = shareOwner();
+  if (!owner || !inbox) return false;
+  const share = inbox.find((item: PendingSystemShare): boolean => item.owner === owner && item.payload.id === id);
+  if (!share || !writeInbox(inbox.filter((item: PendingSystemShare): boolean => item !== share))) return false;
+  if (botClaims.delete(claimId(share))) pruneStoredClaims();
+  if (discard) {
+    // A crash after a Bot accepted the files may have left both records.
+    const queued = readOfflineShares();
+    if (queued) {
+      const files = share.payload.fileItems.map((item: IncomingShareItem): string => item.uri ?? '');
+      cleanupStagedShareFiles(files.filter((uri: string): boolean =>
+        !queued.some((bot: QueuedBotShare): boolean => bot.fileUris.includes(uri))));
+    }
+  }
+  return true;
+}
 
 export interface StagedShareFileResult {
   stagedUri: string;
@@ -35,13 +186,29 @@ export function initializeOfflineShares(context: common.Context): void {
   } catch {
     sharePrefs = undefined;
   }
+  inboxPath = context.filesDir + '/shared-inbox.json';
+  inbox = readInbox();
+  const retained = readStoredShares(PREFS_KEY_CLAIMS) ?? [];
+  keepInboxClaims(retained.concat(readOfflineShares() ?? []));
+  if (inbox) {
+    // A failed replacement leaves the old inbox in place so the sweep keeps its files.
+    const owned = inbox.filter((item: PendingSystemShare): boolean => !!item.owner && !botClaims.has(claimId(item)));
+    if (owned.length !== inbox.length && writeInbox(owned)) botClaims.clear();
+    if (retained.length) pruneStoredClaims();
+  }
   sweepStagedFiles();
 }
 
 /** Removes copies left by a share that was never handed over. Runs before a new share is staged. */
 function sweepStagedFiles(): void {
   try {
-    const orphans = orphanStagedShareFiles(fileIo.listFileSync(stageDir), readOfflineShares());
+    if (inbox === undefined) return;
+    const kept = new Set<string>();
+    for (const share of inbox) {
+      for (const item of share.payload.fileItems) kept.add(stagedPath(item.uri ?? ''));
+    }
+    const names = fileIo.listFileSync(stageDir).filter((name: string): boolean => !kept.has(stageDir + '/' + name));
+    const orphans = orphanStagedShareFiles(names, readOfflineShares());
     for (let i = 0; i < orphans.length; i++) {
       fileIo.unlink(`${stageDir}/${orphans[i]}`).catch((): void => {});
     }
@@ -144,8 +311,8 @@ export function cleanupStagedShareFiles(uris: ReadonlyArray<string>): void {
     const uri = uris[i];
     if (uri.length === 0) continue;
     try {
-      const resolvedPath = new fileUri.FileUri(uri).path;
-      if (resolvedPath.startsWith(stageDir + '/')) {
+      const resolvedPath = stagedPath(uri);
+      if (resolvedPath) {
         fileIo.unlinkSync(resolvedPath);
       }
     } catch {
@@ -154,15 +321,19 @@ export function cleanupStagedShareFiles(uris: ReadonlyArray<string>): void {
   }
 }
 
-/** The stored queue; undefined when it could not be read, which is not the same as empty. */
-export function readOfflineShares(): QueuedBotShare[] | undefined {
+function readStoredShares(key: string): QueuedBotShare[] | undefined {
   if (sharePrefs === undefined) return undefined;
   try {
-    const raw = sharePrefs.getSync(PREFS_KEY_QUEUE, '');
+    const raw = sharePrefs.getSync(key, '');
     return typeof raw === 'string' ? parseStoredBotShares(raw) : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** The stored queue; undefined when it could not be read, which is not the same as empty. */
+export function readOfflineShares(): QueuedBotShare[] | undefined {
+  return readStoredShares(PREFS_KEY_QUEUE);
 }
 
 /** Resolves once the queue is on disk; rejects when it could not be written. */
@@ -170,12 +341,19 @@ export function writeOfflineShares(items: ReadonlyArray<QueuedBotShare>): Promis
   const encoded = JSON.stringify(items);
   const next = persistTail.then(async (): Promise<void> => {
     if (sharePrefs === undefined) throw new Error('Share storage is unavailable.');
+    // A queue entry is itself a claim. If the inbox still has it when it leaves the queue,
+    // keep the receipt in the same flush, separate from anything eligible for delivery.
+    const queued = new Set<string>(items.map((item: QueuedBotShare): string => item.id));
+    const retained = readOfflineShareClaims().filter((item: QueuedBotShare): boolean => !queued.has(item.id));
+    if (retained.length) sharePrefs.putSync(PREFS_KEY_CLAIMS, JSON.stringify(retained));
+    else sharePrefs.deleteSync(PREFS_KEY_CLAIMS);
     if (items.length === 0) {
       sharePrefs.deleteSync(PREFS_KEY_QUEUE);
     } else {
       sharePrefs.putSync(PREFS_KEY_QUEUE, encoded);
     }
     await sharePrefs.flush();
+    keepInboxClaims(retained.concat(items));
   });
   persistTail = next.catch((): void => {});
   return next;

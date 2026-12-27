@@ -22,8 +22,8 @@ import {
   AccountUnreachableError, HOST_SILENCE_MS, HostClosedError, HostConnection, HostResponseError,
   HostUploadError, parseHostAddresses, RELAY_WAITING_EARLY_COMPARE_MS,
 } from './HostConnection';
-import type { ResponseFailure } from './HostDownloads';
-import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
+import type { ArchiveWriter, ResponseFailure } from './HostDownloads';
+import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions, UploadGate } from './HostConnection';
 import { AWAY_COMPARE_MS, CompareTimer, PathPings, PathTimes, PROBE_TIMEOUT_MS, rankPaths,
   shouldCarry, shouldMove, UNTRIED_MS } from './PathTimes';
 import { RELAY_STABLE_MS } from './RelayRest';
@@ -126,26 +126,39 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
 // Replaying these actions can create another copy or apply an obsolete confirmation.
 // Project files.write and files.delete still use the host's normal resume cursor.
 const NON_REPLAYABLE_METHODS = new Set<string>([
+  'settings.update', 'notifications.set', 'memory.setEnabled', 'memory.setBotEnabled',
   'plugins.install', 'plugins.setChannelKinds',
   'plugins.linkCard', 'market.undoExtensionChange',
   'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup',
   'roles.save', 'roles.delete',
-  'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'sessions.importBatch', 'storage.clean', 'usage.clearRecord', 'diagnostics.clearVerbose', 'sshVault.importServers',
   'sshVault.upsertServer', 'sshVault.upsertCredential',
+  'agents.draftReport', 'host.report', 'host.submitReport',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ]);
 
-function isNonReplayable(message: DesktopEvent): boolean {
-  return typeof message.method === 'string' && NON_REPLAYABLE_METHODS.has(message.method);
+// A guarded request follows the normal resume cursor unless its method also forbids replay.
+export type HostSendMode = 'noReplay' | 'guarded';
+
+function isNonReplayable(message: DesktopEvent, mode?: HostSendMode): boolean {
+  return mode === 'noReplay' || (typeof message.method === 'string' && NON_REPLAYABLE_METHODS.has(message.method));
 }
+
+/** Guarded writes check with writing=false while queued and true at the transport handoff. */
+export type HostSendCheck = (resending?: boolean, writing?: boolean) => boolean;
 
 interface LinkRequest {
   message: Record<string, unknown>;
   upload?: Uint8Array;
   onRawResponse?: (bytes: Uint8Array) => void;
-  canSend?: () => boolean;
+  writeArchive?: ArchiveWriter;
+  canSend?: HostSendCheck;
+  awaitingWrite?: boolean;
+  mode?: HostSendMode;
+  uploadGate?: UploadGate;
   wire: number;
+  unread?: boolean;
   sentOn: HostConnection | null;
   resolve(): void;
   reject(error: Error): void;
@@ -739,7 +752,10 @@ export class HostLink {
     raw: string,
     upload?: Uint8Array,
     onRawResponse?: (bytes: Uint8Array) => void,
-    canSend?: () => boolean,
+    canSend?: HostSendCheck,
+    mode?: HostSendMode,
+    uploadGate?: UploadGate,
+    writeArchive?: ArchiveWriter,
   ): Promise<void> {
     const message = JSON.parse(raw) as Record<string, unknown>;
     if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host request');
@@ -748,10 +764,12 @@ export class HostLink {
     if (message.type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
       this.requests.has(id)) throw new Error('Invalid host request');
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
-    if ((!this.welcomed || this.connection === null || this.moving) && isNonReplayable(message)) throw new Error('offline');
+    const noReplay = isNonReplayable(message, mode);
+    if ((!this.welcomed || this.connection === null || this.moving) && noReplay) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
-      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, wire: 0, sentOn: null, resolve, reject });
+      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, mode, uploadGate, writeArchive,
+        wire: 0, sentOn: null, resolve, reject });
       void this.flush();
     });
   }
@@ -766,6 +784,7 @@ export class HostLink {
     this.requests.delete(id);
     this.inFlight.delete(request.wire);
     request.reject(new Error(reason));
+    if (request.uploadGate) request.sentOn?.cancelUpload(request.wire);
     request.sentOn?.cancelDownload(request.wire);
     this.connection?.setWaiting(this.requests.size > 0);
   }
@@ -1339,12 +1358,11 @@ export class HostLink {
     return link;
   }
 
-  // Once queued the outcome is uncertain, even if the next welcome reports the request as unread.
+  // Once handed to the transport the outcome is uncertain, even if the next welcome reports it as unread.
   private cancelNonReplayableRequests(): void {
     for (const [id, request] of this.requests) {
-      if (!isNonReplayable(request.message)) continue;
-      // Only a request still waiting for its first wire ID is definitely unsent.
-      this.cancelPending(id, request.wire === 0 ? 'offline' : 'Request cancelled');
+      if (!isNonReplayable(request.message, request.mode)) continue;
+      this.cancelPending(id, request.wire === 0 || request.awaitingWrite ? 'offline' : 'Request cancelled');
     }
   }
 
@@ -1395,6 +1413,7 @@ export class HostLink {
             this.bindRawResponse(link, id, request);
           } else {
             previous.clearRawResponse(request.wire);
+            request.unread = true;
             request.sentOn = null;
           }
         }
@@ -2265,6 +2284,9 @@ export class HostLink {
   }
 
   private bindRawResponse(link: HostConnection, id: number, request: LinkRequest): void {
+    if (request.message.method === 'file.archive' && request.writeArchive) {
+      link.expectArchive(request.wire, request.writeArchive);
+    }
     const onRaw = request.onRawResponse;
     if (onRaw === undefined) return;
     const wireId = request.wire;
@@ -2278,6 +2300,15 @@ export class HostLink {
     });
   }
 
+  private maySend(request: LinkRequest, writing?: boolean): boolean {
+    if (request.canSend === undefined) return true;
+    try {
+      return request.canSend(request.unread === true, writing);
+    } catch {
+      return false;
+    }
+  }
+
   private async flush(): Promise<void> {
     const link = this.connection;
     if (!this.welcomed || link === null || this.sending === link || this.moving) return;
@@ -2288,25 +2319,37 @@ export class HostLink {
         if (this.connection !== link || this.moving) break;
         if (request.sentOn === link) continue;
         // An upload ahead of this request can outlive the failure the user acted on.
-        if (request.canSend !== undefined) {
-          let current = false;
-          try { current = request.canSend(); } catch { /* The owner is gone. */ }
-          request.canSend = undefined;
-          if (!current) {
-            this.cancelRequest(id);
-            continue;
-          }
+        const guarded = request.mode !== undefined && request.canSend !== undefined &&
+          (request.upload === undefined || request.uploadGate === undefined);
+        if (!this.maySend(request, guarded ? false : undefined)) {
+          this.cancelPending(id, request.wire === 0 || request.unread ? 'offline' : 'Request cancelled');
+          continue;
         }
         this.inFlight.delete(request.wire);
+        request.unread = false;
         request.wire = this.nextWire++;
         request.sentOn = link;
         this.inFlight.set(request.wire, id);
         this.bindRawResponse(link, id, request);
         const message: Record<string, unknown> = { ...request.message, id: request.wire };
+        // A ping can still be writing. Keep the original request and its confirmation through the first frame.
+        const canSend = guarded ? (writing: boolean): boolean => {
+          // Once the request starts, finish its remaining frames even if the app locks.
+          if (!request.awaitingWrite) return true;
+          if (this.connection !== link || this.requests.get(id) !== request) return false;
+          if (!this.maySend(request, writing)) {
+            this.cancelPending(id, 'offline');
+            return false;
+          }
+          if (writing) request.awaitingWrite = false;
+          return true;
+        } : undefined;
+        if (guarded) request.awaitingWrite = true;
         try {
-          await link.send(JSON.stringify(message), request.upload);
+          await link.send(JSON.stringify(message), request.upload, canSend, request.uploadGate);
         } catch (error) {
           if (this.connection !== link) break;
+          if (guarded && this.requests.get(id) !== request) continue;
           if (!(error instanceof ChannelMessageTooLarge) && !(error instanceof HostUploadError)) throw error;
           link.clearRawResponse(request.wire);
           this.requests.delete(id);

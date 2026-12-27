@@ -46,6 +46,7 @@ import {
   type RequeuedMessage,
   type RewindPoint,
   type RewoundSession,
+  type HistoryOptions,
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
@@ -74,7 +75,12 @@ import {
   statsMessage,
   type ParsedCommand,
 } from './commands'
-import { buildPiBranches, readPiSessionEntries, resolveEffectiveLeaf } from './branches'
+import {
+  buildPiBranches,
+  readPiSessionEntries,
+  replayPiBranch,
+  resolveEffectiveLeaf,
+} from './branches'
 import { dialogOf } from './dialogs'
 import { PiExtensionUi } from './extension-ui'
 import {
@@ -972,6 +978,20 @@ export class PiConnection implements AgentConnection {
     await this.replayEntries(session, history.entries, history.leafId, options.signal)
     await this.readStats(session, proc)
     return this.setup(session)
+  }
+
+  async replayHistory(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+    options: HistoryOptions,
+  ): Promise<void> {
+    this.assertOpen()
+    const file = await this.fileOf(sessionId, cwd)
+    if (!file) return
+    const preferred =
+      options.branchLeafId === undefined ? this.selectedLeaves.get(sessionId) : options.branchLeafId
+    await replayPiBranch(file, cwd, preferred, target, options.promptAlias)
   }
 
   /** The session with a process of its own on its file, started anew with `options`. */

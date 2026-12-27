@@ -2,16 +2,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
-import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { deflateRawSync, gzipSync, gunzipSync, inflateRawSync } from 'node:zlib';
 import { EncryptedChannel } from '../main/ets/protocol/Channel.ts';
 import { HostDownloads } from '../main/ets/protocol/HostDownloads.ts';
 
 const source = readFileSync(new URL('../main/ets/protocol/HarmonyCompression.ets', import.meta.url), 'utf8');
-const makeCodec = new Function('taskpool', 'zlib', 'hilog',
+const makeCodec = new Function('taskpool', 'zlib', 'hilog', 'gzip',
   stripTypeScriptTypes(source.replace(/^import .*$/gm, '').replace(/^@Concurrent$/gm, '')
-    .replace('export class', 'class')) + '\nreturn new HarmonyChannelCompression();');
+    .replace('export class', 'class')) + '\nreturn new HarmonyChannelCompression(gzip);');
 
-function fixture() {
+function fixture(gzip = false) {
   const calls = [];
   let running = false;
   const taskpool = {
@@ -44,18 +44,18 @@ function fixture() {
         return zlib.ReturnStatus.STREAM_END;
       }
       return {
-        deflateInit2(_stream, _level, _method, bits) { assert.equal(bits, -15); },
+        deflateInit2(_stream, _level, _method, bits) { assert.equal(bits, gzip ? 31 : -15); },
         deflateBound(_stream, size) { return size + 1024; },
-        deflate(stream) { return process(stream, deflateRawSync); },
+        deflate(stream) { return process(stream, gzip ? gzipSync : deflateRawSync); },
         deflateEnd() { assert.ok(running); },
-        inflateInit2(_stream, bits) { assert.equal(bits, -15); },
-        inflate(stream) { return process(stream, inflateRawSync); },
+        inflateInit2(_stream, bits) { assert.equal(bits, gzip ? 31 : -15); },
+        inflate(stream) { return process(stream, gzip ? gunzipSync : inflateRawSync); },
         inflateEnd() { assert.ok(running); },
         getZStream() { return result; },
       };
     },
   };
-  return { codec: makeCodec(taskpool, zlib, { warn() {} }), calls };
+  return { codec: makeCodec(taskpool, zlib, { warn() {} }, gzip), calls };
 }
 
 test('large sends schedule raw deflate without detaching the caller buffer', async () => {
@@ -121,4 +121,16 @@ test('streamed snapshots yield and reject broken UTF-8 at a slice boundary', asy
   assert.deepEqual(order.slice(2), ['timer', { id: 6, cause: 'invalid_message' }]);
   assert.equal(downloads.active.size, 0);
   assert.equal(downloads.allocated, 0);
+});
+
+test('voice uses gzip including at the empty end packet and enforces an exact output limit', async () => {
+  const { codec } = fixture(true);
+  for (const data of [new Uint8Array(), new Uint8Array(6400).fill(7)]) {
+    assert.deepEqual(new Uint8Array(gunzipSync(await codec.deflate(data))), data);
+  }
+  const input = new Uint8Array(8200);
+  const packed = new Uint8Array(gzipSync(input));
+  assert.deepEqual(await codec.inflate(packed, 8200), input);
+  assert.equal(await codec.inflate(packed, 8199), null);
+  assert.equal(await codec.inflate(packed.subarray(0, -1), 8200), null);
 });

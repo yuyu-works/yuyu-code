@@ -124,7 +124,7 @@ import { cutText } from '@shared/whole-text'
 import { avatarFileName } from './avatar-files'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
-import { writeFileAtomic, type LogFn } from '../storage'
+import { writeFileAtomic, type CommitWrite, type LogFn } from '../storage'
 import { UnreadableEntries } from '../unreadable'
 import type { UnreadSource } from '../host/idle-archive-pause'
 import { UnreadableRows } from '../unreadable-rows'
@@ -134,7 +134,7 @@ import { BOT_RECORDS_FILE } from './records/db'
 import { readHandoffLedger, type HandoffHistoryEntry, type HandoffLedger } from './handoff-ledger'
 import { RequestStore } from './request-store'
 import { sweepTempFolder, type TempSweep, type TempSweepOptions } from './temp-sweep'
-import { parseResume } from './remote-resume'
+import { parseRemoteRetry, parseResume } from './remote-resume'
 import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
 import { parseChannelWaiting, type ChannelWaitingMessage } from './channel-waiting'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
@@ -1592,6 +1592,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { interruptions: o.interruptions }
       : {}),
     ...parseResume(o.resume),
+    ...parseRemoteRetry(o),
     archivedAt: typeof o.archivedAt === 'number' ? o.archivedAt : null,
     ...(isTime(o.restoredAt) ? { restoredAt: o.restoredAt } : {}),
     ...(typeof o.taskId === 'string' && o.taskId.length > 0 ? { taskId: o.taskId } : {}),
@@ -2711,17 +2712,15 @@ export class BotStorage {
   }
 
   /** 仅原子写入 bot.json 并确保隔离工作区存在，绝不重写或触碰 ROLE.md。 */
-  async saveBotConfig(bot: Bot, recentChats = RECENT_CHATS): Promise<void> {
+  async saveBotConfig(bot: Bot, recentChats = RECENT_CHATS, commit?: CommitWrite): Promise<void> {
     const dir = this.botDir(bot.id)
     const workspace = this.workspaceDir(bot.id)
     await mkdir(dir, { recursive: true })
     if (!(await isLink(workspace))) await mkdir(workspace, { recursive: true })
     // The database first, so a chat is never in neither.
     const unsaved = await this.records.saveList('chat', bot.id, chatEntries(bot))
-    await writeFileAtomic(
-      path.join(dir, 'bot.json'),
-      `${JSON.stringify(storedBot(bot, recentChats, unsaved), null, 2)}\n`,
-    )
+    const contents = `${JSON.stringify(storedBot(bot, recentChats, unsaved), null, 2)}\n`
+    await writeFileAtomic(path.join(dir, 'bot.json'), contents, undefined, commit)
     const index = this.unreadableBotIds.indexOf(bot.id)
     if (index !== -1) this.unreadableBotIds.splice(index, 1)
   }

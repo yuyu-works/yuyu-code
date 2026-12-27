@@ -127,6 +127,7 @@ import {
   withPublicContext,
 } from './model-facts'
 import { ModelFactsFeed } from './model-facts-feed'
+import type { SharedListHistory } from './model-list-pages'
 import { fetchProviderModels, testProviderConnection } from './probe'
 import { refuseTakenModelIds } from './model-additions'
 import { markEdits, syncedModels } from './model-edits'
@@ -189,6 +190,7 @@ export interface StoredProvider {
 interface ModelsRefreshOutcome {
   changed: boolean
   failed?: boolean
+  errorKind?: ProviderErrorKind | null
 }
 
 const UNCHANGED: ModelsRefreshOutcome = { changed: false }
@@ -259,6 +261,7 @@ function slugifyProviderId(raw: string): string {
 const VALID_ERROR_KINDS = new Set<ProviderErrorKind>([
   'auth_invalid',
   'auth_forbidden',
+  'region_blocked',
   'insufficient_balance',
   'rate_limited',
   'invalid_address',
@@ -576,6 +579,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly configGeneration = new Map<string, number>()
   /** When each provider last answered with its models. */
   private readonly modelsCheckedAt = new Map<string, number>()
+  private readonly sharedLists = new Map<string, SharedListHistory>()
   /** Providers whose key or address changed since they last answered. */
   private readonly reconnected = new Set<string>()
   /** When each was last asked for them, whether or not that worked. */
@@ -647,9 +651,17 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   private forgetModelChecks(providerId: string): void {
     this.modelsCheckedAt.delete(providerId)
+    this.sharedLists.delete(providerId)
     this.modelsAskedAt.delete(providerId)
     this.modelsCheckTold.delete(providerId)
     this.inFlightModelRefresh.delete(providerId)
+  }
+
+  private storedList(entry: StoredProvider) {
+    const sharedList: SharedListHistory = this.sharedLists.get(entry.id) ?? {}
+    if (this.reconnected.has(entry.id)) sharedList.aliasIds = new Set<string>()
+    this.sharedLists.set(entry.id, sharedList)
+    return { sharedList, preferredModels: entry.models }
   }
 
   private noteModelsAnswer(providerId: string, at: number): void {
@@ -782,6 +794,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.heldQueries.clear()
     this.configGeneration.clear()
     this.modelsCheckedAt.clear()
+    this.sharedLists.clear()
     this.modelsAskedAt.clear()
     this.inFlightModelRefresh.clear()
     this.balanceAskedAt.clear()
@@ -875,10 +888,11 @@ export class ProviderLibrary implements ProviderLibraryService {
       : defaultStatus()
     const held = parseHeldCredentials(raw.held)
     const balanceSpec = !local ? deserializeBalanceSpec(raw.balanceSpec) : null
-    const fields = { headers, endpoints, balanceSpec, status }
+    const quotaSpec = deserializeQuotaSpec(raw.quotaSpec)
+    const fields = { headers, endpoints, balanceSpec, quotaSpec, status }
     maskProviderSecretsInLogs(fields)
     // Older versions could cache an upstream error that echoed a header or URL.
-    const redact = providerErrorRedactor(null, fields)
+    const redact = providerErrorRedactor(null, fields, true)
     if (status.error) status.error = redact(status.error)
     for (const result of Object.values(protocols ?? {})) {
       if (result.error) result.error = redact(result.error)
@@ -912,7 +926,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       currency: typeof raw.currency === 'string' ? raw.currency : null,
       balanceSpec,
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
-      quotaSpec: deserializeQuotaSpec(raw.quotaSpec),
+      quotaSpec,
       budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
       status,
       ...(raw.removedModels ? { removedModels: textsOf(raw.removedModels) } : {}),
@@ -1355,6 +1369,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       picked: entry.modelsPicked === true,
       newModels: entry.newModels,
       reconnected: this.reconnected.has(entry.id),
+      aliasIds: this.sharedLists.get(entry.id)?.aliasIds,
       now,
     }
   }
@@ -2314,7 +2329,15 @@ export class ProviderLibrary implements ProviderLibraryService {
     const headers = input.headers
       ? resolveHeaders(input.headers, reusable?.headers ?? {})
       : { ...reusable?.headers }
-    maskProviderSecretsInLogs({ headers, endpoints, baseUrl: input.baseUrl, balanceSpec })
+    const effectiveQuotaSpec =
+      input.quotaSpec !== undefined ? input.quotaSpec : (reusable?.quotaSpec ?? null)
+    maskProviderSecretsInLogs({
+      headers,
+      endpoints,
+      baseUrl: input.baseUrl,
+      balanceSpec,
+      quotaSpec: effectiveQuotaSpec,
+    })
     const overridesConnection = Boolean(
       existing &&
       (!reusable ||
@@ -2339,7 +2362,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       headers,
       apiKey,
       modelId: input.modelId,
-      ...(!overridesConnection && reusable ? { preferredModels: reusable.models } : {}),
+      ...(!overridesConnection && reusable ? this.storedList(reusable) : {}),
       probeMode: input.probeMode,
       fetch: markingFetch(this.fetchFn, this.deps.markRequests), // yuyu: ours
     })
@@ -2433,8 +2456,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (shouldAutoDetectBalance && detectionFailed) result.balanceDetectionFailed = true
     }
 
-    const effectiveQuotaSpec =
-      input.quotaSpec !== undefined ? input.quotaSpec : (reusable?.quotaSpec ?? null)
     if (effectiveQuotaSpec && effectiveQuotaSpec.mode !== 'off') {
       const quotaEndpoints: ProviderEndpoints =
         Object.keys(endpoints).length > 0
@@ -2650,6 +2671,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const apiKey = this.getSecretKey(providerId)
     const probe = await fetchProviderModels({
       endpoints: { ...current.endpoints },
+      ...this.storedList(current),
       balanceSpec: current.balanceSpec,
       authKind: current.authKind,
       headers: { ...current.headers },
@@ -2793,12 +2815,16 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const updatedIds: string[] = []
     const failedIds: string[] = []
+    const regionBlockedIds: string[] = []
     results.forEach((result, index) => {
       const id = targetIds[index]!
       if (result.status === 'rejected' || result.value.failed) failedIds.push(id)
+      if (result.status === 'fulfilled' && result.value.errorKind === 'region_blocked') {
+        regionBlockedIds.push(id)
+      }
       if (result.status === 'fulfilled' && result.value.changed) updatedIds.push(id)
     })
-    return { updatedIds, failedIds }
+    return { updatedIds, failedIds, ...(regionBlockedIds.length ? { regionBlockedIds } : {}) }
   }
 
   /**
@@ -2839,11 +2865,11 @@ export class ProviderLibrary implements ProviderLibraryService {
     // A test may ask a model, so none runs on its own while nobody looks.
     const promise =
       timedOutProtocol(entry) && !isLocal && !background && !this.isHeld(entry)
-        ? this.test({ providerId }).then(({ outcome }) => {
+        ? this.test({ providerId }).then(({ outcome, errorKind }) => {
             if (this.getConfigGeneration(providerId) === generation) {
               this.modelsAskedAt.set(providerId, this.now())
             }
-            return { changed: true, ...(outcome === 'ok' ? {} : { failed: true }) }
+            return { changed: true, ...(outcome === 'ok' ? {} : { failed: true, errorKind }) }
           })
         : this.runSingleProviderModelsRefresh(providerId, generation)
     const inFlight = { generation, promise }
@@ -2870,6 +2896,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const probe = await fetchProviderModels({
       endpoints: endpointsSnapshot,
+      ...this.storedList(snapshot),
       balanceSpec: snapshot.balanceSpec,
       authKind,
       headers,
@@ -2959,9 +2986,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
       await this.persist()
       this.notify()
-      return { changed: true, failed: true }
+      return { changed: true, failed: true, errorKind: probe.errorKind }
     }
-    return { changed: false, failed: true }
+    return { changed: false, failed: true, errorKind: probe.errorKind }
   }
 
   /** Asks the providers that were last asked a while ago, whoever has the app open. */

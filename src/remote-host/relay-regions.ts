@@ -64,6 +64,8 @@ import {
 } from '@shared/remote/relay-regions'
 import type { RelayRegionStatus, RelayStatus } from '@shared/remote/relay-host'
 import { DEVICE_ID } from '@shared/remote/device'
+import { parseRelayHistory, type SavedRelayHistory } from '@shared/remote/relay-rest'
+import type { Transport } from '@shared/remote/transport'
 import { RelayStats, parseRelayStats, type RelayStatsState } from '@shared/remote/relay-report'
 import { JsonFile, type LogFn } from '../agent-host/storage'
 import { jsonOf, relayRequest } from './relay-net'
@@ -235,10 +237,12 @@ export class RemoteRegions {
       regions: JsonFile<RegionsFile>
       sponsors: JsonFile<RegionsFile>
       preferences: JsonFile<PreferencesFile>
+      history: JsonFile<SavedRelayHistory>
       stats: JsonFile<StatsFile>
     },
     saved: SavedRegionList | null,
     savedSponsors: SavedRegionList | null,
+    history: SavedRelayHistory,
     stats: RelayStatsState | null,
   ) {
     this.now = options.now ?? Date.now
@@ -306,12 +310,12 @@ export class RemoteRegions {
       now: this.now,
     })
     this.times = new RegionTimes({
-      ping: async (region, url) => {
+      ping: async (region, url, reachabilityOnly) => {
         const response = await relayRequest(url, {
           ...(region.pin ? { pin: region.pin } : {}),
           timeoutMs: PING_TIMEOUT_MS,
         })
-        if (response.status < 200 || response.status >= 300) {
+        if (!reachabilityOnly && (response.status < 200 || response.status >= 300)) {
           throw new Error(`it answered ${response.status}`)
         }
       },
@@ -327,6 +331,9 @@ export class RemoteRegions {
       source: this.source,
       times: this.times,
       pinned: true,
+      history: history.nodes,
+      saveHistory: (next) => files.history.save(next),
+      restChanged: () => this.timesChanged(),
       preference: parseRelayPreference(options.relayPreference),
       sponsorsOn: () => this.sponsorsOn,
       now: this.now,
@@ -364,6 +371,18 @@ export class RemoteRegions {
       empty: () => ({ version: 1, devices: {} }),
       log: options.log,
     })
+    const history = new JsonFile<SavedRelayHistory>({
+      file: path.join(dir, 'relay-rest.json'),
+      version: 1,
+      migrations: {},
+      parse: (data) => ({
+        version: 1,
+        nodes: parseRelayHistory(data, (options.now ?? Date.now)()),
+      }),
+      empty: () => ({ version: 1, nodes: {} }),
+      compact: true,
+      log: options.log,
+    })
     const stats = new JsonFile<StatsFile>({
       file: path.join(dir, 'relay-stats.json'),
       version: 1,
@@ -373,17 +392,20 @@ export class RemoteRegions {
       log: options.log,
       compact: true,
     })
-    const [savedRegions, savedSponsors, savedPreferences, savedStats] = await Promise.all([
-      regions.load(),
-      sponsors.load(),
-      preferences.load(),
-      stats.load(),
-    ])
+    const [savedRegions, savedSponsors, savedPreferences, savedHistory, savedStats] =
+      await Promise.all([
+        regions.load(),
+        sponsors.load(),
+        preferences.load(),
+        history.load(),
+        stats.load(),
+      ])
     const loaded = new RemoteRegions(
       options,
-      { regions, sponsors, preferences, stats },
+      { regions, sponsors, preferences, history, stats },
       savedRegions.saved,
       savedSponsors.saved,
+      savedHistory,
       savedStats.stats,
     )
     await Promise.all([loaded.source.load(), loaded.sponsors?.load()])
@@ -608,6 +630,7 @@ export class RemoteRegions {
     }
     if (active && !this.running) {
       this.running = true
+      if (this.options.device) this.devices.resumeRetries()
       this.tick = setInterval(() => this.onTick(), TICK_MS)
       this.tick.unref?.()
       this.firstReport = setTimeout(() => void this.report(), FIRST_REPORT_MS)
@@ -631,12 +654,14 @@ export class RemoteRegions {
       this.files.regions.flush(),
       this.files.sponsors.flush(),
       this.files.preferences.flush(),
+      this.files.history.flush(),
       this.files.stats.flush(),
     ])
   }
 
   private halt(): void {
     this.running = false
+    this.devices.pauseRetries()
     this.syncRdSession()
     this.source.stop()
     if (this.tick) clearInterval(this.tick)
@@ -1439,10 +1464,22 @@ export class RemoteRegions {
     return this.devices.preferSponsor()
   }
 
+  available<T extends { url: string }>(entries: readonly T[], manual: string | null): T[] {
+    return this.devices.available(entries, (entry) => entry.url, manual)
+  }
+
+  networkChanged(): void {
+    if (this.running && this.options.device) this.devices.resumeRetries(true)
+  }
+
+  track(url: string, transport: Transport): void {
+    if (this.isOfficialUrl(url)) this.devices.track(url, transport)
+  }
+
   /** Records an unexpected drop or dial failure on an official relay and updates preferences if needed. */
-  failed(url: string): void {
+  failed(url: string, kind: 'dropped' | 'unreachable' = 'dropped'): void {
     if (!this.isOfficialUrl(url)) return
-    this.devices.recordFailure(url)
+    this.devices.recordFailure(url, kind)
     const key = this.preferKey(this.preferMessage())
     if (key !== this.sentPrefer && key !== '') {
       this.sentPrefer = key
@@ -1480,8 +1517,9 @@ export class RemoteRegions {
   dialed(url: string, outcome: 'joined' | 'unreachable' | 'answered'): void {
     if (outcome === 'answered') return
     this.stats.connected(this.idOf({ id: '', url }), outcome === 'joined')
+    if (outcome === 'joined' && this.isOfficialUrl(url)) this.devices.recordJoin(url)
     if (outcome === 'unreachable') {
-      this.failed(url)
+      this.failed(url, 'unreachable')
       this.regionFailed()
     }
   }

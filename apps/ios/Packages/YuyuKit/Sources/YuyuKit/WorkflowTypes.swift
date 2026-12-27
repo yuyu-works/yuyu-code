@@ -240,6 +240,26 @@ public enum WorkflowBlock: Hashable, Sendable {
   public var waits: Bool { self == .pending || self == .changed }
 }
 
+/// An unreadable row has no actionable entry, even when part of its header decoded.
+public struct WorkflowListRow: Identifiable, Sendable {
+  public let id: String
+  public let name: String?
+  public let entry: WorkflowEntry?
+
+  public init(_ entry: WorkflowEntry) {
+    id = "entry:\(entry.id)"
+    name = entry.name
+    self.entry = entry
+  }
+
+  init(index: Int, raw: JSONValue) {
+    let decoded: WorkflowEntry? = try? raw.decode()
+    entry = decoded
+    id = decoded.map { "entry:\($0.id)" } ?? "unreadable:\(index)"
+    name = raw["name"]?.stringValue
+  }
+}
+
 public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
   public var id: String
   public var source: WorkflowSource

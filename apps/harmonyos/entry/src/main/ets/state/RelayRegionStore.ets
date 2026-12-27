@@ -25,7 +25,7 @@ import {
   ResolveRelayOptions, trustedRelay, RegionList, RegionListCache, REGION_TIMING, regionListRegionById,
   regionListRegionByOrigin, REGIONS_PATH, PING_PATH, RelayPreference, relayPreferenceRaw, RelayRegionsMessage,
   relayHostId, RELAY_URL, serializeRegionCache, SignedRegionList, verifySignedRegionList,
-  currentCryptoPrimitives, encodeHex, utf8Encode, RdApproval, RdGrant, RdGrantStore, RdNode, RdRead, SponsorNode, verifyRdSponsors,
+  currentCryptoPrimitives, encodeHex, utf8Encode, RdApproval, RdGrant, RdGrantStore, RdNode, RdRead, RdSwitch, SponsorNode, verifyRdSponsors, rankRdNodes,
 } from '@yuyu/kit';
 import { pinnedHttpGet, pinnedPing } from '@yuyu/kit';
 import { accountScopeKey, accountSession } from './AccountState';
@@ -279,6 +279,7 @@ class RelayRegionStore {
       if (this.refreshing) await this.refreshing;
     },
     exchange: () => accountSession.rdRelayToken(),
+    preferredId: (): string | undefined => this.preference.kind === 'official' ? this.preference.id : undefined,
     refresh: (read: RdRead): Promise<boolean> => this.tryRefreshFromOrigin(RELAY_URL, null, read.etag, true, read),
     latency: (origin: string): number | null => this.rttForOrigin(origin),
     persist: async (history: string): Promise<void> => {
@@ -849,6 +850,28 @@ class RelayRegionStore {
     return approval;
   }
 
+  desktopNodes(): RdNode[] {
+    // Settings can show the signed catalog before this account has any video grants.
+    const nodes = this.rd.visible().filter((node: RdNode): boolean => this.rd.switchTarget(node) !== undefined);
+    return rankRdNodes(nodes, (origin: string): number | null => this.rttForOrigin(origin));
+  }
+
+  async refreshDesktopNodes(previous?: RdNode): Promise<void> {
+    if (previous ? this.rd.switchTarget(previous) !== undefined : this.desktopNodes().length > 0) return;
+    await this.rdGrant(undefined, previous);
+  }
+
+  async confirmDesktopSwitch(node: RdNode, allowed: () => boolean,
+    ask: () => Promise<boolean>): Promise<RdSwitch | undefined> {
+    const target = this.rd.switchTarget(node);
+    if (!target || !allowed()) return undefined;
+    const approval = await this.rdApproval(this.rdAccount(), node);
+    const current = (): boolean => allowed() && this.rd.switchTarget(node)?.authorization === target.authorization;
+    if (!current() || !await ask() || !current()) return undefined;
+    approval.remember();
+    return approval.approved() ? target : undefined;
+  }
+
   async rdGrant(previous?: RdGrant, preferred?: RdNode): Promise<RdGrant | null> {
     return this.rd.acquire(previous, false, false, preferred);
   }
@@ -1050,6 +1073,11 @@ class RelayRegionStore {
     if (preference.kind === 'own') return origin === preference.origin && matchesOwn;
     if (preference.kind !== 'official' || matchesOwn) return false;
     if (preference.id === 'main') return origin === RELAY_URL;
+    if (this.isSponsorOrigin(origin) && !this.isOfficialOrigin(origin)) {
+      // Match the verified legs used for the initial dial, including nodes with pinned IPs.
+      return this.sponsorLegs(relay.id).some((leg: HostLegRegion): boolean =>
+        leg.region.origin === origin && leg.region.id === preference.id);
+    }
     const parsed = parseHttpOrigin(origin);
     const mainHostname = parseHttpOrigin(RELAY_URL)?.hostname;
     return this.known.get(origin)?.region.id === preference.id ||

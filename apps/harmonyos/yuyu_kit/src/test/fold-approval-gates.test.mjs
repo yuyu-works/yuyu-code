@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as kit from '../main/ets/index.ts';
+import { mergeComposerCommands } from '../../../entry/src/main/ets/state/ComposerInput.ts';
 import * as overviewNote from '../../../entry/src/main/ets/state/OverviewDecisionNote.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
@@ -190,6 +191,27 @@ function makeTwoFileDiffPerm(requestId = 'req-diff-2') {
     ],
   };
 }
+
+test('the approval card translates the tool alone and sends the original answer', async () => {
+  const request = {
+    requestId: 'r-mcp', sessionId: 's1', actionKind: 'review', toolKind: 'other',
+    title: 'mcp__kettu__terminal_run', rawInput: 'kettu: terminal_read', summary: '',
+    options: [{ optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' }],
+  };
+  const sent = [];
+  const card = open(ApprovalCard, {
+    request, agentName: 'Codex', palette, strings: { language: 'zh-CN' }, online: true,
+    onRespond: async (rid, oid) => { sent.push([rid, oid]); },
+  });
+  assert.match(textOn(card), /终端执行/);
+  card.strings = { language: 'en' };
+  const words = textOn(card);
+  assert.match(words, /Run in terminal/);
+  assert.doesNotMatch(words, /mcp__kettu__|kettu: terminal_run|终端执行/);
+  assert.match(words, /kettu: terminal_read/);
+  await press(card, 'Allow once');
+  assert.deepEqual(sent, [['r-mcp', 'once']]);
+});
 
 test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, OverviewDetailPage, and BotWorkRequestCard until expanded', async () => {
   // 1. ApprovalCard
@@ -1257,6 +1279,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
     const stubComp = () => {};
     const noopFn = () => '';
     const detailParts = new Proxy({
+      mergeComposerCommands,
       ...parts,
       ...swarmProtocol,
       ...load('theme/WorkbenchSwarmStrings.ets', parts),
@@ -1352,6 +1375,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
           agentId: 'claude', agentName: 'Claude', projectPath: '/repo', projectName: 'repo',
           origin, status: 'awaiting_permission',
         },
+        commandsByHost: {},
         activeThread: {
           sessionId: 'mac/s-work', origin, status: 'awaiting_permission', heldOutside: false,
           projectPath: '/repo', entries: [bareEdit.entry],
@@ -1446,6 +1470,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
         pageLoading: false,
         threadError: '',
         sessionIssue: '',
+        appIssues: {},
         sessionSyncPending: false,
         agentOptionsByHost: {},
         agentProvidersByHost: {},

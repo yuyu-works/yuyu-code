@@ -5,6 +5,13 @@ import type { DayRange } from '../state/UsageTypes';
 import type { UsageActivity, UsageBreakdownRow, UsageKind, UsageTrendBar, UsageTrendUnit } from './UsageStats';
 
 const AXIS_LABEL_STEPS: number[] = [1, 2, 3, 7, 14, 28, 56, 91];
+const AXIS_LABEL_GAP: number = 6;
+
+interface AxisLabel {
+  text: string;
+  x: number;
+  width: number;
+}
 
 export interface UsageChartColors {
   series: string[];
@@ -40,6 +47,7 @@ export struct UsageBarChart {
   @Prop @Watch('redraw') palette: ThemePalette;
   @Prop @Watch('redraw') selected: number = -1;
   @Prop @Watch('redraw') kind: UsageKind = 'tokens';
+  @Prop @Watch('redraw') dollar: string = '$';
   @Prop @Watch('redraw') unit: UsageTrendUnit = 'day';
   @Prop @Watch('redraw') language: string = 'en';
   @Prop @Watch('redraw') timeOfDay: boolean = false;
@@ -76,7 +84,7 @@ export struct UsageBarChart {
       ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(width, y); ctx.stroke();
       ctx.fillStyle = this.palette.ink3;
       const value = top * (1 - line / 2);
-      ctx.fillText(value === 0 ? '0' : UsageFormat.axisValue(value, this.kind, this.language), left - 6, y, left - 8);
+      ctx.fillText(value === 0 ? '0' : UsageFormat.axisValue(value, this.kind, this.language, this.dollar), left - 6, y, left - 8);
     }
     const step = plotWidth / Math.max(1, this.bars.length);
     const peak = values.indexOf(most);
@@ -118,17 +126,34 @@ export struct UsageBarChart {
     ctx.textBaseline = 'bottom';
     const labelStep = AXIS_LABEL_STEPS.find((step: number): boolean => this.bars.length <= step * 5) ??
       Math.max(1, Math.floor(this.bars.length / 5));
+    const hours = this.timeOfDay || this.unit === 'hour';
+    // The first label sits inside the plot, leaving room for only half of its neighbor.
+    const compact = hours && !this.language.startsWith('zh') &&
+      step * 6 < 1.5 * ctx.measureText(UsageFormat.hour(0, this.language)).width + AXIS_LABEL_GAP;
+    const labels: AxisLabel[] = [];
     for (let index = 0; index < this.bars.length; index++) {
       const bar = this.bars[index];
       const date = new Date(bar.from);
-      const hours = this.timeOfDay || this.unit === 'hour';
       const hour = this.timeOfDay ? index : date.getHours();
       if (hours ? hour % 6 !== 0 || !this.timeOfDay && date.getMinutes() !== 0 :
         index !== 0 && (index % labelStep !== 0 || index === this.bars.length - 1)) { continue; }
       const label = hours ? UsageFormat.hour(hour, this.language) : this.unit === 'month' ?
         UsageFormat.month(bar.from, this.language) : UsageFormat.day(bar.from, this.language);
-      ctx.textAlign = index === 0 ? 'left' : 'center';
-      ctx.fillText(label, left + (index + 0.5) * step, height, Math.max(40, plotWidth / 4));
+      const text = compact ? label.replace(':00', '') : label;
+      const span = ctx.measureText(text).width;
+      if (span > plotWidth) continue;
+      const center = left + (index + 0.5) * step;
+      labels.push({ text, width: span, x: Math.max(left, Math.min(center - span / 2, left + plotWidth - span)) });
+    }
+    ctx.textAlign = 'left';
+    let next = left;
+    for (let index = 0; index < labels.length; index++) {
+      const tick = labels[index];
+      if (tick.x < next) continue;
+      const end = tick.x + tick.width + AXIS_LABEL_GAP;
+      if (index > 0 && index < labels.length - 1 && end > labels[labels.length - 1].x) continue;
+      ctx.fillText(tick.text, tick.x, height);
+      next = end;
     }
   }
 

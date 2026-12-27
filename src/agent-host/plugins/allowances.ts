@@ -14,9 +14,7 @@ import { grantsOf, plainKey, textAt, type TextGrant } from '../plugin-runtime/ag
 import { foldName } from '../plugin-runtime/git-folder'
 import { SERVICE_NAME } from '../service-name'
 import { OWN_READ_TOOLS } from './own-read-tools'
-import { readPackageFolder, type PackageFile } from './package'
-import { fingerprintOf } from './recall-hold'
-import type { PluginRecord } from './store'
+import type { PackageFile } from './package'
 
 type Items = Pick<PluginContents, 'skills' | 'commands'>
 type Allowed = Pick<PluginAllowance, 'kind' | 'what' | 'high' | 'digest'>
@@ -119,34 +117,15 @@ export function allowancesIn(items: Items, files: readonly PackageFile[]): Plugi
   return [...found.values()]
 }
 
-/**
- * Refresh an older baseline from the installed version only. Keep the previous record if the
- * package cannot be read or no longer matches its recorded fingerprint.
- */
-export async function readAllowances<
-  T extends Pick<PluginRecord, 'contents' | 'allowanceVersion' | 'fingerprint'>,
->(records: readonly T[], root: (record: T) => string): Promise<boolean> {
-  let changed = false
-  for (const record of records) {
-    const { contents } = record
-    if (contents.allows && record.allowanceVersion === 2) continue
-    const { skills, commands } = contents
-    if (!skills.length && !commands.length) continue
-    try {
-      const files = await readPackageFolder(root(record))
-      if (record.fingerprint && fingerprintOf(files) !== record.fingerprint) continue
-      const previous = new Set((contents.allows ?? []).filter(allowsServerCheck).map(allowanceKey))
-      // Only an explicit approval can cover a live server check.
-      contents.allows = allowancesIn(contents, files).filter(
-        (item) => !allowsServerCheck(item) || previous.has(allowanceKey(item)),
-      )
-      record.allowanceVersion = 2
-      changed = true
-    } catch {
-      continue
-    }
-  }
-  return changed
+// An older approval of read-only access cannot cover a live server check.
+export function upgradedAllowances(
+  contents: PluginContents,
+  files: readonly PackageFile[],
+): PluginAllowance[] {
+  const previous = new Set((contents.allows ?? []).filter(allowsServerCheck).map(allowanceKey))
+  return allowancesIn(contents, files).filter(
+    (item) => !allowsServerCheck(item) || previous.has(allowanceKey(item)),
+  )
 }
 
 function allowedBy(grant: TextGrant): Allowed[] {

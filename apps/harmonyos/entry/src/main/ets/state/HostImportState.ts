@@ -1,4 +1,4 @@
-import { HostCallError, isUnsentHostRequest } from './HostSessions';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from './HostSessions';
 import { HostStorageClient } from './HostStorageProtocol';
 import type { FoundSession, ImportReceipt, StorageHost } from './HostStorageProtocol';
 
@@ -267,7 +267,7 @@ export class HostImportState {
       try {
         results = await this.client.importBatch(this.hostId, batch);
       } catch (error) {
-        if (isUnsentHostRequest(error as Error)) {
+        if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error as Error)) {
           if (epoch !== this.epoch) {
             // A reconnect can mark the batch uncertain before the sender refuses it.
             copies.confirm(batch, attempt);

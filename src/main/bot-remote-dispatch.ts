@@ -20,6 +20,7 @@ import {
   botProjectBasename,
   checkBotExtraFolderSafety,
   countHostWorkingSessions,
+  isExternalBotSource,
   isHomeRelativeBotFolderPath,
   isRestrictedBotScope,
   lastTurnError,
@@ -64,6 +65,12 @@ import { isTurnOrigin, type TurnOrigin } from '@shared/turn-origin'
 import { pathKey } from '../agent-host/paths'
 import { sameWorktreeState } from '../agent-host/worktrees/held-work'
 import { messageNeedsUpdate, resumeUnsure, tellsRepeats } from './outdated-host'
+import {
+  hasOutsideOrigin,
+  isRemoteOfflineError,
+  isUnknownRemoteMethod,
+  unsupportedField,
+} from './remote-compatibility'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
 export type BotCheckFolderRemoteCall = Extract<BotRemoteCall, { kind: 'check_folder' }>
@@ -419,13 +426,15 @@ export async function dispatchRemoteBotSession(params: {
     )) as SessionSummary
     return { ok: true, data: remoteDispatchResult(created) }
   } catch (error) {
+    if (!isPortError(error) || error.code !== 'invalid_params') return botRemoteErrorAnswer(error)
+    const field = unsupportedField(error)
     if (
       call.from &&
       // Someone else's text must not start work that no longer says so.
-      !call.from.outside &&
-      isPortError(error) &&
-      error.code === 'invalid_params' &&
-      /from|session origin/i.test(error.message)
+      !hasOutsideOrigin(call.from) &&
+      !isExternalBotSource(call.bot.sourceKind) &&
+      (field === 'from' ||
+        /^from (?:is invalid|must be a valid session origin)\.?$/i.test(error.message.trim()))
     ) {
       try {
         const retryPayload = { ...createPayload }
@@ -440,27 +449,14 @@ export async function dispatchRemoteBotSession(params: {
         return botRemoteErrorAnswer(retryError)
       }
     }
-    if (
-      isPortError(error) &&
-      error.code === 'invalid_params' &&
-      authorizedRoots !== undefined &&
-      /authorizedRoot/i.test(error.message) &&
-      !/traversal|\.\./i.test(error.message)
-    ) {
+    if (field === 'authorizedRoots' && authorizedRoots !== undefined) {
       return {
         ok: false,
         code: 'failed',
         message: `Remote computer "${hostLabel}" rejected Bot authorized root parameters (${error.message}). Upgrade ${PRODUCT_NAME} on "${hostLabel}" to enforce Bot directory containment.`,
       }
     }
-    if (
-      isPortError(error) &&
-      error.code === 'invalid_params' &&
-      isRestrictedBotScope(call.scope) &&
-      !/worktree|repositor|role|base|branch|ref|commit|traversal|\.\.|工作树|仓库|角色|基准|分支|提交/i.test(
-        error.message,
-      )
-    ) {
+    if (field === 'scope' && isRestrictedBotScope(effectiveScope)) {
       return {
         ok: false,
         code: 'failed',
@@ -471,30 +467,6 @@ export async function dispatchRemoteBotSession(params: {
   }
 }
 
-/** Extracts a readable message from an Error, plain PortError object, or structured error value. */
-function remoteErrorMessage(error: unknown): string {
-  return formatPortErrorMessage(error)
-}
-
-/** 判断远端异常是否代表目标主机离线、连接断开或不可达。 */
-function isRemoteOfflineError(error: unknown, message: string): boolean {
-  if (isPortError(error)) {
-    if (error.code === 'host_offline' || error.code === 'host_restarted') return true
-    // Explicit non-transport application errors must not be misclassified as host-offline.
-    if (
-      error.code === 'invalid_params' ||
-      error.code === 'forbidden' ||
-      error.code === 'restricted' ||
-      error.code === 'conflict' ||
-      error.code === 'not_found' ||
-      error.code === 'timeout'
-    ) {
-      return false
-    }
-  }
-  return /offline|closed|disconnect|unavailable|not open/i.test(message)
-}
-
 /** 将远端 RPC 异常统一映射为结构化 BotRemoteAnswer 错误码。 */
 export function botRemoteErrorAnswer(error: unknown): BotRemoteAnswer {
   // It tells a session whose record did not read from one that is gone.
@@ -502,7 +474,7 @@ export function botRemoteErrorAnswer(error: unknown): BotRemoteAnswer {
   if (isPortError(error) && error.code === 'not_found') {
     return { ok: false, code: 'not_found', message: error.message, ...data }
   }
-  const message = remoteErrorMessage(error)
+  const message = formatPortErrorMessage(error)
   if (isPortError(error) && error.code === 'timeout') {
     return { ok: false, code: 'timeout', message, ...data }
   }
@@ -512,20 +484,11 @@ export function botRemoteErrorAnswer(error: unknown): BotRemoteAnswer {
   if (isPortError(error) && error.code === 'forbidden') {
     return { ok: false, code: 'forbidden', message, ...data }
   }
-  return {
-    ok: false,
-    code: isRemoteOfflineError(error, message) ? 'offline' : 'failed',
-    message,
-    ...data,
+  if (isRemoteOfflineError(error, message)) return { ok: false, code: 'offline', message, ...data }
+  if (isPortError(error) && error.code !== 'internal' && error.code !== 'unavailable') {
+    return { ok: false, code: 'failed', remoteCode: error.code, message: error.message, ...data }
   }
-}
-
-function isUnknownRemoteMethod(error: unknown): boolean {
-  if (isPortError(error)) {
-    return error.code === 'unknown_method' || /unknown method/i.test(error.message)
-  }
-  const message = formatPortErrorMessage(error)
-  return /unknown method|not implemented|no handler/i.test(message)
+  return { ok: false, code: 'failed', message, ...data }
 }
 
 function ensureTrailingSeparator(value: string, platform: Platform): string {
@@ -581,7 +544,7 @@ export async function checkRemoteBotFolder(params: {
       return { ok: true, data: remoteResult }
     }
   } catch (error) {
-    if (!isUnknownRemoteMethod(error)) {
+    if (!isUnknownRemoteMethod(error, 'bots.checkFolder')) {
       return botRemoteErrorAnswer(error)
     }
   }
@@ -712,7 +675,9 @@ export async function remoteBotWorkDelivery(params: {
         sessionId: call.sessionId,
       })) as WorktreeInspection & { others?: string[] }
     } catch (error) {
-      if (isUnknownRemoteMethod(error)) return { ok: true, data: { result: 'kept' } }
+      if (isUnknownRemoteMethod(error, 'worktrees.inspect')) {
+        return { ok: true, data: { result: 'kept' } }
+      }
       throw error
     }
     const isGone =
@@ -749,7 +714,9 @@ export async function remoteBotWorkDelivery(params: {
           (wt.path !== '' && wt.state !== 'removed' && wt.state !== 'gone'))
       return { ok: true, data: { result: stillPresent ? 'kept' : 'removed' } }
     } catch (error) {
-      if (isUnknownRemoteMethod(error)) return { ok: true, data: { result: 'kept' } }
+      if (isUnknownRemoteMethod(error, 'worktrees.remove')) {
+        return { ok: true, data: { result: 'kept' } }
+      }
       if (isPortError(error) && error.code === 'restricted') {
         return { ok: true, data: { result: 'kept' } }
       }
@@ -777,13 +744,13 @@ export async function remoteBotWorkDelivery(params: {
  * comes from and its level gets nothing: its plain queue would run the text as the user's own.
  */
 export async function sendRemoteBotSession(params: {
-  call: BotSendRemoteCall
+  call: BotSendRemoteCall | Extract<BotRemoteCall, { kind: 'check_send' }>
   hosts: readonly HostStatus[]
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
   const { call, hosts, callHost } = params
   const { requestId } = call
-  if (call.again && requestId !== undefined) {
+  if (call.kind === 'check_send' || (call.again && requestId !== undefined)) {
     const unsure = (): BotRemoteAnswer => ({
       ok: false,
       code: 'unsure',
@@ -795,9 +762,11 @@ export async function sendRemoteBotSession(params: {
         scope: call.sessionId,
         requestId,
       })) as { sent: boolean }
-      if (sent) return { ok: true, data: { delivered: 'queued', arrived: true } }
+      if (sent === true) return { ok: true, data: { delivered: 'queued', arrived: true } }
+      if (sent !== false) return unsure()
+      if (call.kind === 'check_send') return { ok: true, data: { arrived: false } }
     } catch (error) {
-      if (!isUnknownRemoteMethod(error)) throw error
+      if (!isUnknownRemoteMethod(error, 'sessions.checkSend')) throw error
       return unsure()
     }
   }
@@ -811,7 +780,7 @@ export async function sendRemoteBotSession(params: {
     })
     return { ok: true, data: delivery ?? null }
   } catch (error) {
-    if (!isUnknownRemoteMethod(error)) throw error
+    if (!isUnknownRemoteMethod(error, 'sessions.toolSend')) throw error
     return { ok: false, code: 'outdated', message: messageNeedsUpdate(hosts, call.hostId) }
   }
 }
@@ -829,7 +798,7 @@ export async function archiveRemoteBotSession(params: {
       ...(call.ifUnused ? { ifUnused: true } : {}),
     })
   } catch (error) {
-    if (!isUnknownRemoteMethod(error)) throw error
+    if (!isUnknownRemoteMethod(error, 'sessions.toolArchive')) throw error
     await callHost(call.hostId, 'sessions.archive', {
       sessionId: call.sessionId,
       subSessions: true,
@@ -849,7 +818,7 @@ export async function deleteRemoteBotSession(params: {
       sessionId: call.sessionId,
     })
   } catch (error) {
-    if (!isUnknownRemoteMethod(error)) throw error
+    if (!isUnknownRemoteMethod(error, 'sessions.deleteBotWork')) throw error
     return archiveRemoteBotSession({
       call: { kind: 'archive_session', hostId: call.hostId, sessionId: call.sessionId },
       callHost,
@@ -908,7 +877,7 @@ export async function respondRemoteBotPermission(params: {
     })
     return { ok: true, data: res }
   } catch (error) {
-    if (!isUnknownRemoteMethod(error)) throw error
+    if (!isUnknownRemoteMethod(error, 'sessions.toolRespondPermission')) throw error
     await callHost(call.hostId, 'permissions.respond', payload)
     return { ok: true, data: null }
   }
@@ -944,7 +913,7 @@ export async function stopRemoteBotSession(params: {
       ...(call.routineAccessRevoked ? { routineAccessRevoked: true } : {}),
     })
   } catch (error) {
-    if (!isUnknownRemoteMethod(error)) throw error
+    if (!isUnknownRemoteMethod(error, 'sessions.toolStop')) throw error
     await callHost(call.hostId, 'sessions.cancel', { sessionId: call.sessionId })
   }
   return { ok: true, data: null }
@@ -1039,7 +1008,7 @@ export async function readRemoteBotSessionState(params: {
       if (!res.summary) return { ok: false, code: 'not_found', message: 'Session not found.' }
       return { ok: true, data: remoteSessionState(res.summary) }
     } catch (error) {
-      if (!isUnknownRemoteMethod(error)) throw error
+      if (!isUnknownRemoteMethod(error, 'sessions.summary')) throw error
     }
   }
   const list = (await callHost(call.hostId, 'sessions.list', {})) as SessionSummary[]
@@ -1115,7 +1084,7 @@ export async function findRemoteBotRequestSession(params: {
         }
       }
     } catch (error) {
-      if (!isUnknownRemoteMethod(error)) throw error
+      if (!isUnknownRemoteMethod(error, 'sessions.archivedStats')) throw error
     }
 
     let cursor: string | undefined
@@ -1383,6 +1352,12 @@ export function botRemoteSessionUpdateEvent(
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
     ...(summary.botResumedAt !== undefined ? { resumedAt: summary.botResumedAt } : {}),
     ...receivedOf(summary.botReceived),
+    ...(summary.origin === 'bot_work' &&
+    typeof summary.botGrantCheck === 'string' &&
+    summary.botGrantCheck.length > 0 &&
+    summary.botGrantCheck.length <= 64
+      ? { grantCheck: summary.botGrantCheck }
+      : {}),
     ...(summary.botSeen ? { seen: true as const } : {}),
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
     ...(summary.bot?.role === 'work' && summary.bot.requestId
@@ -1444,7 +1419,8 @@ export async function handleBotRemoteCall(params: {
           data: await callHost(call.hostId, 'bots.workRetry', {
             sessionId: call.sessionId,
             action: call.action,
-            ...(call.attempt ? { attempt: call.attempt } : {}),
+            ...(call.action !== 'check' ? { attempt: call.attempt } : {}),
+            ...('level' in call ? { level: call.level } : {}),
           }),
         }
       case 'dispatch_session': {
@@ -1455,6 +1431,7 @@ export async function handleBotRemoteCall(params: {
         const targetHost = hosts.find((host) => host.id === call.hostId)
         return await checkRemoteBotFolder({ call, host: targetHost, callHost })
       }
+      case 'check_send':
       case 'send_session':
         return await sendRemoteBotSession({ call, hosts, callHost })
       case 'stop_session':
@@ -1484,6 +1461,11 @@ export async function handleBotRemoteCall(params: {
         return await readRemoteBotWorkRequests({ call, callHost })
       case 'respond_permission':
         return await respondRemoteBotPermission({ call, callHost })
+      case 'confirm_full_access': {
+        const { sessionId, id, holds } = call
+        await callHost(call.hostId, 'sessions.botWorkFullAccess', { sessionId, id, holds })
+        return { ok: true, data: null }
+      }
       case 'work_delivery': {
         const targetHost = hosts.find((host) => host.id === call.hostId)
         return await remoteBotWorkDelivery({ call, host: targetHost, callHost })

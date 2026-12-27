@@ -327,6 +327,22 @@ export type SyncStateKind =
   | 'generation_mismatch'
   | 'error'
 
+/** Only a failed download is retried automatically for the same remote item. */
+export const INSTALL_BY_HAND = 'install_by_hand'
+export const PLUGIN_DOWNLOAD_FAILED = 'plugin_download_failed'
+export const PLUGIN_DEFERRALS = [
+  INSTALL_BY_HAND,
+  'plugin_app_too_old',
+  'plugin_review_failed',
+] as const
+export type PluginDeferral = (typeof PLUGIN_DEFERRALS)[number]
+
+export function pluginIssue(
+  reason?: string,
+): reason is PluginDeferral | typeof PLUGIN_DOWNLOAD_FAILED {
+  return reason === PLUGIN_DOWNLOAD_FAILED || PLUGIN_DEFERRALS.some((item) => item === reason)
+}
+
 /** Why one item is not synced while everything else is. */
 export type SyncIssueReason =
   | 'folder_restored'
@@ -342,9 +358,8 @@ export type SyncIssueReason =
   | 'store_full'
   | 'undecryptable'
   | 'blob_missing'
-  /** A plugin whose package is not what the user agreed to on the other computer. */
-  | 'install_by_hand'
-  | 'plugin_download_failed'
+  | PluginDeferral
+  | typeof PLUGIN_DOWNLOAD_FAILED
 
 /** An empty settings group, so earlier clients can read it without applying any fields. */
 export function isConflictNoticeGroup(domain: ConfigSyncDomain, itemId: string): boolean {

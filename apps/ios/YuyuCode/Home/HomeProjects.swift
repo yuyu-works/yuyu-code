@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A row of Home's Projects: a project on a computer, or the computer's sessions started without
 /// one, with its parents the latest first.
@@ -8,11 +8,22 @@ struct HomeProject: Identifiable, Equatable {
   /// Nil for No project.
   let project: Project?
   let nodes: [HomeNode]
+  /// The project total includes sessions that Home lists separately in Pinned.
+  let sessionCount: Int
+  var preview: HomePreview<HomeRow>?
+
+  init(host: HostModel, project: Project?, nodes: [HomeNode], sessionCount: Int? = nil) {
+    self.host = host
+    self.project = project
+    self.nodes = nodes
+    self.sessionCount = sessionCount ?? nodes.count
+  }
 
   var id: String { "\(host.id)/\(project?.path ?? ":none")" }
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes
+      && lhs.sessionCount == rhs.sessionCount && lhs.preview == rhs.preview
   }
 
   /// Builds one host's project rows: `No project` fixed first (when scratch sessions or tasks exist),
@@ -128,11 +139,8 @@ struct HomeProject: Identifiable, Equatable {
     .flatMap(\.rows)
   }
 
-  /// The rows Home shows of it: the first five, and any other that waits for the user or runs.
-  var visibleRows: [HomeRow] {
-    HomeTreeSessionLimiter.limit(rows) { row in
-      row.nodes.contains { $0.needsYou || HomeGroup($0) == .running }
-    }
+  func visibleRows(_ folds: HomeFolds) -> [HomeRow] {
+    preview?.shown(shortened: folds.isShortened(key: foldKey)) ?? []
   }
 
   /// 打开该项目的项目会话页（无项目会话则进入无项目页）。
@@ -143,6 +151,8 @@ struct HomeProject: Identifiable, Equatable {
       app.open(.noProject(hostId: host.id))
     }
   }
+
+  var canStartSession: Bool { host.state.isConnected && project?.missing != true }
 
   /// 预选当前主机与项目进入新建会话页。
   @MainActor func startNewSession(in app: AppModel) {
@@ -324,7 +334,7 @@ struct HomeProjectContextMenu: View {
       } label: {
         Label("New session", image: .newSession)
       }
-      .disabled(!live || item.project?.missing == true)
+      .disabled(!item.canStartSession)
       Button {
         item.markAllRead()
       } label: {

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Navigation payload pushed when tapping any row in the Inbox list (or selected in iPad Column 3).
 enum InboxDetailRoute: Hashable {
@@ -184,6 +184,12 @@ struct RunningNowItem: Identifiable {
         let targetHostId = OverviewRunningNowLogic.botDispatchTargetHostId(request: req, homeHostId: homeHost.id)
         let targetHost = app.host(targetHostId)
         let sessionKey = OverviewRunningNowLogic.botDispatchSessionKey(request: req, homeHostId: homeHost.id)
+        // An escalation is answered in the Bot chat. Do not pick its work session
+        // up again as an unclaimed, Bot-handled permission.
+        if req.isAwaitingApproval, let sessionKey {
+          seenSessions.insert(sessionKey)
+          continue
+        }
         let targetSummary = sessionKey.flatMap { targetHost?.summary($0.sessionId) }
         guard let group = OverviewRunningNowLogic.botDispatchGroup(request: req, targetSession: targetSummary) else {
           continue
@@ -352,7 +358,9 @@ struct RunningNowItem: Identifiable {
         {
           continue
         }
-        let waiting = run.sessionId.flatMap { host.summary($0).map(OverviewRunningNowLogic.sessionWaits) } == true
+        let session = run.sessionId.flatMap { host.summary($0) }
+        let waiting = session.map(OverviewRunningNowLogic.sessionWaits) == true
+        if !waiting, let session, session.work.isBackground, !OverviewRunningNowLogic.sessionWorks(session) { continue }
         let group: InboxOrdering.RunningNowGroup = waiting ? .needsYou : .running
         let subject = routine.projectPath.map { host.projectName($0) } ?? String(localized: "Routine")
         let runRef = RoutineRunRef(host: host, routine: routine, run: run, sessionId: run.sessionId ?? "")

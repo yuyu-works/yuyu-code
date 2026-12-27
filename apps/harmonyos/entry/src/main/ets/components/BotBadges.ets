@@ -33,6 +33,7 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotAvatarView } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
+import { yuyuBotExampleDescription, yuyuBotExampleRoleMarkdown } from '../yuyu/YuyuBotExamples';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 export interface BotToneStyle {
@@ -108,11 +109,11 @@ export function botStarterTemplates(lang: AppLanguage): BotStarterTemplate[] {
       id: 'pr-reviewer',
       name: zh ? 'PR 审查官' : 'PR Reviewer',
       handle: 'reviewer',
-      description: zh ? '只读审查代码变更，关注安全、并发与边界问题' : 'Reviews diffs for security, races & edge cases',
+      description: yuyuBotExampleDescription('pr-reviewer', lang),
       avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
       scope: { level: 'read', web: false },
       limits: standardBotLimits(),
-      roleMarkdown: '# PR Reviewer\n- Inspect pull requests strictly in read-only mode.\n- Prioritize correctness, concurrency hazards, security risks, and missing tests.\n- Return crisp, actionable review notes with exact file paths.',
+      roleMarkdown: yuyuBotExampleRoleMarkdown('pr-reviewer', lang),
     },
     {
       id: 'ci-oncall',

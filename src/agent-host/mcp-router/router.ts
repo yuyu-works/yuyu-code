@@ -1113,9 +1113,12 @@ export class McpRouter {
   }
 
   /** Stops one instance by its id; its links stay and the next request starts it again. */
-  async stopInstance(serverId: string, id: string): Promise<boolean> {
+  async stopInstance(serverId: string, id: string, startedAt?: number): Promise<boolean> {
     for (const [instance, info] of this.ids) {
       if (info.id !== id || instance.options.serverId !== serverId) continue
+      if (startedAt !== undefined && (!instance.running || instance.startedAt !== startedAt)) {
+        return false
+      }
       await instance.stop('idle')
       return true
     }

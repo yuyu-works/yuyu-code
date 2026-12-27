@@ -44,9 +44,12 @@ export const AGENT_INBOX_FILE_VERSION = 1
 export const AGENT_INBOX_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 export const LEGACY_AUTO_REPORT_ARCHIVE_OUTCOME = 'Archived legacy turn summary'
 
+// Reposting moves the item to the top with a new createdAt. Keep its first date locally.
+type StoredItem = AgentInboxItem & { firstPostedAt?: number | null }
+
 export interface AgentInboxFile {
   version: 1
-  items: AgentInboxItem[]
+  items: StoredItem[]
   /** Epoch ms when legacy open auto-generated turn-summary reports were migrated to done. */
   legacyAutoReportsArchivedAt?: number
 }
@@ -98,8 +101,10 @@ function randomId(): string {
   return [...randomBytes(12)].map((byte) => alphabet[byte % 32]).join('')
 }
 
-function cloneItem(item: AgentInboxItem): AgentInboxItem {
-  return structuredClone(item)
+function cloneItem(item: StoredItem): AgentInboxItem {
+  const view = structuredClone(item)
+  delete view.firstPostedAt
+  return view
 }
 
 /**
@@ -160,7 +165,7 @@ export function parseAgentInboxFile(
 ): AgentInboxFile | string {
   if (!Array.isArray(data.items)) return 'items is not an array'
   const seen = new Set<string>()
-  const items: AgentInboxItem[] = []
+  const items: StoredItem[] = []
   for (const raw of data.items) {
     const item = parseAgentInboxItem(raw)
     if (!item || seen.has(item.id)) {
@@ -168,7 +173,18 @@ export function parseAgentInboxFile(
       continue
     }
     seen.add(item.id)
-    items.push(item)
+    const first: unknown = raw.firstPostedAt
+    items.push(
+      first === undefined
+        ? item
+        : {
+            ...item,
+            firstPostedAt:
+              typeof first === 'number' && Number.isFinite(first)
+                ? Math.min(first, item.createdAt)
+                : null,
+          },
+    )
   }
   const legacyAutoReportsArchivedAt =
     typeof data.legacyAutoReportsArchivedAt === 'number' &&
@@ -200,7 +216,8 @@ export function agentInboxFile(
 }
 
 export class AgentInboxStore {
-  private readonly items = new Map<string, AgentInboxItem>()
+  private readonly items = new Map<string, StoredItem>()
+  private readonly restored = new Set<string>()
   private readonly now: () => number
   private readonly random: () => string
   private readonly maxDoneItems: number
@@ -215,7 +232,11 @@ export class AgentInboxStore {
   async load(): Promise<void> {
     const file = await this.options.file.load()
     this.items.clear()
-    for (const item of file.items) this.items.set(item.id, cloneItem(item))
+    this.restored.clear()
+    for (const item of file.items) {
+      this.items.set(item.id, structuredClone(item))
+      this.restored.add(item.id)
+    }
     let migrated = 0
     let stampedMigration = false
     if (file.legacyAutoReportsArchivedAt !== undefined) {
@@ -352,6 +373,17 @@ export class AgentInboxStore {
     return hashes
   }
 
+  /** A repeat still belongs to the original posting, even across a restart. */
+  answerMadeAt(id: string): number | undefined {
+    return this.restored.has(id) ? undefined : this.firstPostedAt(id)
+  }
+
+  firstPostedAt(id: string): number | undefined {
+    const item = this.items.get(id)
+    if (!item || item.firstPostedAt === null) return undefined
+    return item.firstPostedAt ?? item.createdAt
+  }
+
   /** Posts an item, or updates the open one that already says the same. */
   add(input: CreateAgentInboxItemInput): AgentInboxItem {
     const at = this.now()
@@ -360,8 +392,10 @@ export class AgentInboxStore {
     const id = repeated?.id ?? `ibx-${this.random()}`
     // One put off until later stays put off, and says nothing new.
     const laterAt = (repeated?.laterAt ?? 0) > at ? repeated?.laterAt : undefined
-    const item: AgentInboxItem = {
+    const first = repeated && this.firstPostedAt(id)
+    const item: StoredItem = {
       id,
+      ...(repeated ? { firstPostedAt: first == null ? null : Math.min(first, at) } : {}),
       sessionId: input.sessionId,
       ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
       ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
@@ -767,7 +801,7 @@ export class AgentInboxStore {
   private persist(): void {
     this.options.file.save({
       version: 1,
-      items: [...this.items.values()].map(cloneItem),
+      items: structuredClone([...this.items.values()]),
       ...(this.legacyAutoReportsArchivedAt !== undefined
         ? { legacyAutoReportsArchivedAt: this.legacyAutoReportsArchivedAt }
         : {}),

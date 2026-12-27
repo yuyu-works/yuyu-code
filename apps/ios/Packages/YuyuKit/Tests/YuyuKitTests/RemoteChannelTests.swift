@@ -72,6 +72,7 @@ actor TestHost {
   private(set) var uploaded: [UInt32: Data] = [:]
   /// Streams the device gave up, in order.
   private(set) var cancelled: [UInt32] = []
+  private(set) var cancelledUploadSizes: [UInt32: Int] = [:]
   var maxUploads = 8
   /// The files `media.read` reads, by path.
   var media: [String: Data] = [:]
@@ -585,6 +586,7 @@ actor TestHost {
         return try answerWaiting()
       case "stream.cancel":
         cancelled.append(stream)
+        cancelledUploadSizes[stream] = uploads[stream]?.data.count
         uploads[stream] = nil
         return
       default: break
@@ -1042,6 +1044,29 @@ private var shortSessionTiming: RemoteChannel.Timing {
 }
 
 @Suite struct RemoteChannels {
+  @Test(arguments: ["sessions.importBatch", "sessions.discoverImportable"])
+  func expiresUnansweredImportRequestsWithoutDroppingTheConnection(method: String) async throws {
+    let setup = await Setup()
+    let channel = setup.channel(timing: shortSessionTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let completion = Mutex<String?>(nil)
+    let pending = Task {
+      do {
+        _ = try await channel.request(method, [:])
+        completion.withLock { $0 = "unexpected" }
+      } catch {
+        completion.withLock { $0 = (error as? HostRequestError)?.code ?? "other" }
+      }
+    }
+    try await waitFor { completion.withLock { $0 != nil } }
+    #expect(completion.withLock { $0 } == "timeout")
+    #expect(try await channel.request("echo", "live") == "live")
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+    await pending.value
+  }
+
   @Test func expiresAnUnansweredOpenWhileTheConnectionAndResyncStayLive() async throws {
     let setup = await Setup()
     await setup.host.speak(3)
@@ -1613,7 +1638,7 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let regions = RelayRegionService(
       main: Relay.main, file: nil, accessToken: { _ in nil }, exchange: { throw TransportError.closed })
     let dialed = Mutex<[DirectAddress]>([])
-    let asked = Mutex(0)
+    let roundStarted = Mutex(false)
     // Only a round that starts at once connects in time.
     var timing = fastTiming
     timing.backoff = .seconds(60)
@@ -1623,7 +1648,7 @@ private var shortSessionTiming: RemoteChannel.Timing {
       host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { device }, store: setup.store,
       relay: RemoteChannel.RelayAccess(token: { _ in nil }, regions: regions, allowed: { false }),
       account: {
-        asked.withLock { $0 += 1 }
+        roundStarted.withLock { $0 = true }
         return nil
       },
       timing: timing,
@@ -1641,8 +1666,8 @@ private var shortSessionTiming: RemoteChannel.Timing {
     for await _ in busy { break }
 
     let recorder = Recorder(channel.messages())
-    // The loop reads the account, then the hello does, right before the round asks for its route.
-    try await waitFor { asked.withLock { $0 } >= 2 }
+    // The round and hello share one account snapshot. The channel next yields at the blocked route lookup.
+    try await waitFor { roundStarted.withLock { $0 } }
     await channel.networkChanged(cellularOnly: true)
     #expect(dialed.withLock { $0 }.isEmpty)
     changed.signal()

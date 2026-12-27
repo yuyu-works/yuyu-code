@@ -147,10 +147,6 @@ export interface HostSyncInstalledPlugin extends InstalledYuyuPlugin {
   agreedAccess?: string[]
 }
 
-/** Why a synced plugin waits: its package is not what the user agreed to elsewhere. */
-export const INSTALL_BY_HAND = 'install_by_hand'
-export const PLUGIN_DOWNLOAD_FAILED = 'plugin_download_failed'
-
 /** 经 provider 脱敏后的便携插件条目（不含本地开发插件与任何密钥设置）。 */
 export interface HostSyncPluginItem {
   id: string

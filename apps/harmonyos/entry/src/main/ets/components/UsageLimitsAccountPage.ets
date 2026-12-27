@@ -219,7 +219,7 @@ export struct UsageLimitsAccountPage {
                   .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
                   .alignItems(VerticalAlign.Center)
                   .border({ width: { top: index > 0 ? 0.5 : 0 }, color: this.palette.line });
-                }, (balance: UsageLimitsBalance, index: number): string => `${index}:${balance.label}:${balance.amount}:${balance.currency}:${balance.expiresAt ?? ''}:${this.language}`);
+                }, (balance: UsageLimitsBalance, index: number): string => `${index}:${balance.label}:${balance.amount}:${balance.currency}:${balance.qualifiedSymbol ?? ''}:${balance.expiresAt ?? ''}:${this.language}`);
               }.width('100%').backgroundColor(this.palette.card).borderRadius(16).clip(true);
             }
             if (this.card.resets !== null && (this.card.resets.count > 0 || !!this.card.resets.error)) {

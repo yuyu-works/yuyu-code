@@ -5,7 +5,7 @@
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
-import { isShortPairingCode, parsePairingLink } from '@yuyu/kit';
+import { isShortPairingCode, pairingInputText, parsePairingLink } from '@yuyu/kit';
 
 export type ScanQrStatus =
   | 'ok'
@@ -31,7 +31,7 @@ export function canScanQr(): boolean {
 
 /** Validates whether a scanned or pasted string is a Kettu pairing link or 8-char short code. */
 export function isValidPairingInput(raw: string): boolean {
-  const trimmed = raw.trim();
+  const trimmed = pairingInputText(raw);
   if (trimmed.length === 0) {
     return false;
   }

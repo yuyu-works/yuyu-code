@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What one computer keeps in step with the user's others: whether it does, what waits for an
 /// answer there, what always goes and what may, and the key that seals it. The computer itself
@@ -35,11 +35,13 @@ struct HostSyncPage: View {
         if state.standing != .noKey {
           power(state)
           issuesSection(state)
-          waiting(state)
-          always(state)
+        }
+        waiting(state)
+        if state.standing != .noKey {
+          core()
           also(state)
           key(state)
-        } else {
+        } else if state.activeHandoff == nil {
           noKey(state)
         }
       } else {
@@ -161,12 +163,12 @@ struct HostSyncPage: View {
           } label: {
             TwoLineLabel(
               title: Text(verbatim: handoff.request(on: host.displayName)),
-              note: handoff.confirmThere.map { Text(verbatim: $0) } ?? Text("Compare the code on \(host.displayName)"),
+              note: Text(verbatim: handoff.confirmation(on: host.displayName)),
               icon: .key)
           }
         }
       } header: {
-        waitingHeader(Text("Waiting on this computer"), commands.count + (state.activeHandoff == nil ? 0 : 1))
+        waitingHeader(Text("Waiting for you", tableName: "Yuyu"), commands.count + (state.activeHandoff == nil ? 0 : 1))
       }
     }
   }
@@ -177,7 +179,7 @@ struct HostSyncPage: View {
 
   // MARK: What goes
 
-  private func always(_ state: HostConfigSyncState) -> some View {
+  private func core() -> some View {
     Section {
       NavigationLink {
         SyncedKindsPage(host: host)
@@ -189,19 +191,26 @@ struct HostSyncPage: View {
         }
       }
     } header: {
-      Text("Always synced")
+      Text("Synced domains")
     }
   }
 
   private func also(_ state: HostConfigSyncState) -> some View {
     Section {
       ForEach(Self.optional, id: \.key) { item in
-        SettingRow(
-          title: Text(item.title.shown), note: note(item.key), icon: item.icon,
-          on: state.optionalDomains[item.key] == true,
-          editable: host.isMine && state.enabled && !busy
-        ) { on in
-          run { try await admin.setSyncDomain(item.key, enabled: on) }
+        if let on = state.isOn(item.key) {
+          SettingRow(
+            title: Text(item.title.shown), note: note(item.key), icon: item.icon,
+            on: on, editable: host.isMine && state.enabled && !busy
+          ) { enabled in
+            run { try await admin.setSyncDomain(item.key, enabled: enabled) }
+          }
+        } else {
+          LabeledContent {
+            Text("Unknown")
+          } label: {
+            TwoLineLabel(title: Text(item.title.shown), note: note(item.key), icon: item.icon)
+          }
         }
       }
     } header: {
@@ -266,7 +275,7 @@ struct HostSyncPage: View {
           Button {
             run { try await admin.requestSyncKeyHandoff(targetHostId: peer.hostId) }
           } label: {
-            Label("Get it from \(peer.name)", image: .download)
+            Label("Get it from \(peer.shownName)", image: .download)
           }
           .disabled(busy)
         }
@@ -279,8 +288,8 @@ struct HostSyncPage: View {
   private func summary(_ state: HostConfigSyncState) -> String {
     switch state.standing {
     case .synced:
-      guard let last = state.lastSyncAt else { return String(localized: "Up to date") }
-      return [String(localized: "Up to date"), HostModel.seen(Date(timeIntervalSince1970: last / 1000))]
+      guard let last = state.lastSyncAt else { return String(localized: "Not synced", table: "Yuyu") }
+      return [String(localized: "Synced"), HostModel.seen(Date(timeIntervalSince1970: last / 1000))]
         .joined(separator: " · ")
     case .syncing: return String(localized: "Syncing…")
     case .notSynced: return String(localized: "Not synced", table: "Yuyu")
@@ -358,7 +367,7 @@ private enum SyncDomain {
   }
 }
 
-/// Everything that always goes, and whether what can run waits for an answer first.
+/// The core domains and whether what can run waits for an answer first.
 private struct SyncedKindsPage: View {
   let host: HostModel
   @State private var error: String?
@@ -371,7 +380,11 @@ private struct SyncedKindsPage: View {
         Section {
           ForEach(SyncDomain.core, id: \.key) { item in
             LabeledContent {
-              if state.coreDomains[item.key] == false { Text("Off") }
+              if let on = state.isOn(item.key) {
+                Text(on ? "On" : "Off")
+              } else {
+                Text("Unknown")
+              }
             } label: {
               Label {
                 Text(item.title.shown)
@@ -395,7 +408,7 @@ private struct SyncedKindsPage: View {
         Section { LoadingRow(host: host) }
       }
     }
-    .formPage(Text("Always synced"), computer: host)
+    .formPage(Text("Synced domains"), computer: host)
     .failureAlert($error)
   }
 
@@ -403,7 +416,7 @@ private struct SyncedKindsPage: View {
     Section {
       PopButton(items: {
         state.availableBackends.map { backend -> PopItem in
-          .row(backend.name, on: backend.id == state.backendId) {
+          .row(backend.shownName, on: backend.id == state.backendId) {
             Task {
               do { try await admin.setSyncBackend(backend.id) } catch { self.error = error.localizedDescription }
             }
@@ -411,7 +424,8 @@ private struct SyncedKindsPage: View {
         }
       }) {
         LabeledContent("Kept in") {
-          MenuValue(text: Text(verbatim: state.availableBackends.first { $0.id == state.backendId }?.name ?? ""))
+          let current = state.availableBackends.first { $0.id == state.backendId }
+          MenuValue(text: current.map { Text(verbatim: $0.shownName) } ?? Text("Unknown"))
         }
       }
       .disabled(!host.isMine)
@@ -497,7 +511,7 @@ private struct SyncVersionsDrawer: View {
     VStack(alignment: .leading, spacing: 12) {
       DrawerBar(title: Text(verbatim: conflict.shownName))
       version(conflict.localDeviceName, conflict.localUpdatedAt, conflict.localPreview)
-      version(conflict.remoteDeviceName, conflict.remoteUpdatedAt, conflict.remotePreview)
+      version(conflict.shownRemoteDevice, conflict.remoteUpdatedAt, conflict.remotePreview)
       Text("Pick the one to keep in Settings › Cloud sync on \(host.displayName). Both stay until then.")
         .font(Typography.facts).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 20)

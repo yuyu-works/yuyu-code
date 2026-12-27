@@ -163,6 +163,13 @@ describe('kettu sync CLI report formatting', () => {
             title: 'Notes',
             reason: 'plugin_download_failed',
           },
+          { domain: 'plugins', itemId: 'kettu:tags', title: 'Tags', reason: 'plugin_app_too_old' },
+          {
+            domain: 'plugins',
+            itemId: 'kettu:files',
+            title: 'Files',
+            reason: 'plugin_review_failed',
+          },
         ],
       }),
     )
@@ -174,6 +181,8 @@ describe('kettu sync CLI report formatting', () => {
     expect(report).toContain('Plugin Notes: download failed')
     expect(report).toContain('try again later')
     expect(report).not.toContain('plugin_download_failed')
+    expect(report).toContain('Plugin Tags: requires a newer version')
+    expect(report).toContain('Plugin Files: could not verify Marketplace approval')
   })
 
   it.each([

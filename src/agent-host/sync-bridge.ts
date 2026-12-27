@@ -12,8 +12,6 @@ import {
   normalizePortableRepoId,
   portableProjectKeyForLabel,
   HostSyncWriteError,
-  INSTALL_BY_HAND,
-  PLUGIN_DOWNLOAD_FAILED,
   type HostSyncAppliedCustomSkill,
   type HostSyncApplyItemOutcome,
   type HostSyncApplyOutcomes,
@@ -28,6 +26,7 @@ import {
   type SyncUnavailableItem,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
+import { INSTALL_BY_HAND, PLUGIN_DOWNLOAD_FAILED } from '@shared/config-sync'
 import type { MemoryLayer, MemoryScope } from '@shared/memory'
 import { pluginProvider } from '@shared/plugin-additions'
 import { matchPortableProject, matchPortableProjectByName } from '@shared/portable-project-match'
@@ -544,7 +543,7 @@ export class AgentHostSyncBridge {
           } else if (res.downloadFailed) {
             pluginOutcomes.push({ status: 'failed', reason: PLUGIN_DOWNLOAD_FAILED })
           } else if (res.byHand) {
-            pluginOutcomes.push({ status: 'deferred', reason: INSTALL_BY_HAND })
+            pluginOutcomes.push({ status: 'deferred', reason: res.reason ?? INSTALL_BY_HAND })
           } else {
             pluginOutcomes.push({ status: 'failed', reason: res.warning ?? 'skipped' })
           }

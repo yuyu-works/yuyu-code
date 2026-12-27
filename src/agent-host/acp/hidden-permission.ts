@@ -281,10 +281,10 @@ export function isSafeHiddenReadOnlyTool(
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
   const paths = extractPaths(toolCall, input)
-  for (const value of [...paths]) {
+  for (const [index, value] of paths.entries()) {
     if (!/^file:/i.test(value.trim())) continue
     try {
-      paths.push(fileURLToPath(value.trim(), { windows: platform === 'win32' }))
+      paths[index] = fileURLToPath(value.trim(), { windows: platform === 'win32' })
     } catch {
       return false
     }

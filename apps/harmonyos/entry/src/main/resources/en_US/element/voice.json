@@ -1,0 +1,8 @@
+{
+  "string": [
+    {
+      "name": "microphone_permission_reason",
+      "value": "Turns speech into text. System recognition runs on this device. If you enable Volcengine in Settings, your audio is sent to Volcengine for transcription."
+    }
+  ]
+}

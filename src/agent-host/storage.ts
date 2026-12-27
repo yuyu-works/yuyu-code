@@ -103,6 +103,7 @@ import {
   ROUTINE_READ_ROOTS_LIMIT,
   PROMPT_CHARS,
   type Routine,
+  type RoutineHold,
   type RoutineRef,
 } from '@shared/routines'
 import { repairCutText } from '@shared/whole-text'
@@ -208,14 +209,23 @@ export function notifyStorageWrite(file: string, ok: boolean, error?: unknown): 
 
 export { corruptName, renameWithRetry, type DamagedFile }
 
+/** Runs the final replacement after all preparation and file queue waits. */
+export type CommitWrite = (publish: () => Promise<void>) => Promise<void>
+
 /** Replaces `file` through a temporary file of its own, after the writes of it asked for before. */
 export async function writeFileAtomic(
   file: string,
   contents: string,
   mode?: number,
+  commit?: CommitWrite,
 ): Promise<void> {
   try {
-    await replaceFile(file, contents, renameWithRetry, mode)
+    await replaceFile(
+      file,
+      contents,
+      commit ? (from, to) => commit(() => renameWithRetry(from, to)) : renameWithRetry,
+      mode,
+    )
     notifyStorageWrite(file, true)
   } catch (error) {
     notifyStorageWrite(file, false, error)
@@ -774,6 +784,8 @@ export interface SessionRecord {
   unseenError?: true
   parentId: string | null
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
+  /** Present only while the run owns the session. Null means no extra limit on this run. */
+  routineRunHold?: RoutineHold | null
   routine?: RoutineRef // a routine's run, when origin is 'routine'
   task?: SessionTaskRef // a workflow step's session, when origin is 'task'
   /** Persisted session-scoped auto-allow for Kettu-gated Pi workflow step sessions across revivals. */
@@ -814,12 +826,12 @@ export interface SessionRecord {
    */
   workOrigin?: TurnOrigin
   /**
-   * Set while Full access holds for all that reached the session since the user last started a turn
+   * Epoch ms from which Full access held for all that reached the session since a user turn
    * there, or since it began. Without it, no report or message of another session goes on with
    * their work: what came before may have told the agent what to do then. It is read back only with
    * `workOrigin`: a first turn may have begun since a new session was saved.
    */
-  stillOwn?: true
+  ownSince?: number
   /** A Bot's work: the least trusted of all it ever received, absent when unknown. */
   received?: TurnOrigin
   /** Set while all that a Bot work session's last turn was sent may run at the Bot's Full access. */
@@ -856,6 +868,7 @@ export interface SessionRecord {
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
+  resumeWorktreeQueue?: true // keep an unpaused queue waiting for setup across idle release
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession?: QueuedPrompt[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
@@ -923,32 +936,15 @@ export interface SessionRecord {
   agentWorktree?: { path: string; branch: string | null }
   /** Its project was given another folder, and its agent has not taken the session up there yet. */
   folderMoved?: true
-  /**
-   * The agent's own session that got Kettu's guide and memory ahead of a prompt, for an agent that
-   * takes them no other way; cleared when that session's context is compacted, so the next prompt
-   * carries them.
-   */
+  /** Agent session given the guide and memory inline. Clear on compaction to resend both. */
   memorySentTo?: string
-  /**
-   * The agent's own session whose creation carried Kettu's guide and memory in its system prompt,
-   * which that session keeps: nothing of theirs goes ahead of its prompts.
-   */
+  /** Agent session with the guide and memory in its system prompt. Never prepend them again. */
   systemPromptSentTo?: string
-  /**
-   * Compact pointer to an externalized, content-addressed static prompt prefix payload keyed by
-   * `acpSessionId`, keeping prompt caches intact across idle releases and restarts without
-   * bloating `sessions.json`.
-   */
+  /** Prefix hash for `acpSessionId` keeps the prompt cache across idle releases and restarts. */
   promptPrefixRef?: PromptPrefixRef
-  /**
-   * Legacy inline prompt prefix snapshot kept only for backward-compatible migration when loading
-   * older `sessions.json` files; migrated to `promptPrefixRef` or dropped on startup.
-   */
+  /** Legacy inline prefix. On startup, migrate it to `promptPrefixRef` or drop it. */
   promptPrefixSnapshot?: PromptPrefixSnapshot
-  /**
-   * The next-message suggestion route pinned when this session received its prompt instructions
-   * (Antigravity / Codex), so resumed sessions stay aligned with what the agent was told at start.
-   */
+  /** On resume, keep the suggestion route set by the initial Antigravity or Codex prompt. */
   suggestRoute?: 'marker' | 'tool' | 'fork' | 'off'
   /**
    * How its agent's own session last ran outside Kettu, as in a terminal: its first attach here
@@ -1643,13 +1639,14 @@ function unsureFromOf(value: unknown): { unsureFrom?: FromSession } {
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt, onMalformed?: () => void): QueuedPrompt[] {
-  const { from, comments, channel, interSessionKind, source, ...kept } = item as QueuedPrompt & {
-    from?: unknown
-    comments?: unknown
-    channel?: unknown
-    interSessionKind?: unknown
-    source?: unknown
-  }
+  const { from, comments, channel, interSessionKind, source, madeAt, ...kept } =
+    item as QueuedPrompt & {
+      from?: unknown
+      comments?: unknown
+      channel?: unknown
+      interSessionKind?: unknown
+      source?: unknown
+    }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedChannel = parseFromChannel(channel)
   // One kept by an older version may still hold what a command of the owner's expanded to.
@@ -1662,6 +1659,8 @@ function withFrom(item: QueuedPrompt, onMalformed?: () => void): QueuedPrompt[] 
       : withChannel
   const queued = isTurnSource(source) ? queuedSource(source) : undefined
   const rest: QueuedPrompt = queued ? { ...withKind, source: queued } : withKind
+  if (source === 'answer' && typeof madeAt === 'number' && Number.isFinite(madeAt))
+    rest.madeAt = madeAt
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
@@ -2411,6 +2410,9 @@ function sessionLimitsOf(item: Record<string, unknown>) {
     ...(item.startedBy ? { startedBy: item.startedBy } : {}),
     ...(item.startedOutside ? { startedOutside: true as const } : {}),
     ...(item.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
+    ...(refs.routine && (item.routineRunHold === null || isRoutineHold(item.routineRunHold))
+      ? { routineRunHold: item.routineRunHold }
+      : {}),
     ...(item.routineAllowSubsessions !== undefined
       ? { routineAllowSubsessions: item.routineAllowSubsessions }
       : {}),
@@ -2451,6 +2453,7 @@ export function parseSessionsFile(
     // A persisted session carrying workflow task metadata must retain `origin: 'task'` so step
     // tool exposure (`report_step`) and task reconciliation never drift back to `'user'`.
     const origin = item.origin === 'user' && limits.task !== undefined ? 'task' : item.origin
+    const waits = isRecord(item.worktree) && item.worktree.pending === true
     sessions.push({
       id: item.id,
       agentId: item.agentId as AgentId,
@@ -2494,8 +2497,10 @@ export function parseSessionsFile(
       ...(item.workOrigin !== undefined
         ? { workOrigin: isTurnOrigin(item.workOrigin) ? item.workOrigin : ('outside' as const) }
         : {}),
-      ...(item.stillOwn === true && isTurnOrigin(item.workOrigin)
-        ? { stillOwn: true as const }
+      ...(typeof item.ownSince === 'number' &&
+      Number.isFinite(item.ownSince) &&
+      isTurnOrigin(item.workOrigin)
+        ? { ownSince: item.ownSince }
         : {}),
       ...(item.received !== undefined
         ? { received: isTurnOrigin(item.received) ? item.received : ('outside' as const) }
@@ -2521,6 +2526,7 @@ export function parseSessionsFile(
       ...(isTime(item.botResumedAt) ? { botResumedAt: item.botResumedAt } : {}),
       description: item.description,
       branch: item.branch,
+      ...(waits && item.resumeWorktreeQueue === true ? { resumeWorktreeQueue: true as const } : {}),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),

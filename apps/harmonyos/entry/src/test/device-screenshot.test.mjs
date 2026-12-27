@@ -43,7 +43,8 @@ function viewer({ destinations = [album], failure, capture = async () => png } =
     fileIo, photoAccessHelper, fileUri: { getUriFromPath: path => 'file://' + path },
     util: { generateRandomUUID: () => 'random' },
   };
-  Object.assign(parts, load('yuyu/DeviceScreenshot.ets', parts));
+  const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets', parts);
+  Object.assign(parts, { deviceDisconnectLabel }, load('yuyu/DeviceScreenshot.ets', parts));
   const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', parts);
   const page = Object.assign(new DeviceViewerPage.struct(), {
     hostId: 'host', embedded: true, palette: {}, language: 'zh-CN',
@@ -262,4 +263,15 @@ test('landscape simulator movies carry the same clockwise quarter turn as the pr
   const offset = movie.indexOf('tkhd') + 44;
   assert.deepEqual(Array.from({ length: 9 }, (_, i) => movie.readInt32BE(offset + i * 4)),
     [0,65536,0,-65536,0,0,640 * 65536,0,0x40000000]);
+});
+
+test('disconnect explains which devices stay connected, keep running or shut down', () => {
+  const { page } = viewer();
+  const disconnect = (kind, bootedByHost) => {
+    Object.assign(page.device, { kind, bootedByHost, problems: [] });
+    return page.moreMenu().find(item => item.value.startsWith('断开连接')).value;
+  };
+  assert.match(disconnect('physical', false), /保持连接/);
+  assert.match(disconnect('emulator', false), /保持开启/);
+  assert.match(disconnect('simulator', true), /同时关闭/);
 });

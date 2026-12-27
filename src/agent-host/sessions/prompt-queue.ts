@@ -247,13 +247,14 @@ export function interSessionKindOfBatch(batch: readonly QueuedPrompt[]): InterSe
 export function interSessionBatch(
   record: SessionRecord,
   pending: readonly QueuedPrompt[],
+  eligible?: (item: QueuedPrompt) => boolean,
 ): QueuedPrompt[] {
   if (pending.length === 0) return []
   const first = pending[0]!
   if (!first.from?.ended) return [first]
   const batch: QueuedPrompt[] = []
   for (const item of pending) {
-    if (!item.from?.ended || !mayShareTurn(record, first, item)) break
+    if (!item.from?.ended || !mayShareTurn(record, first, item) || eligible?.(item) === false) break
     batch.push(item)
   }
   return batch

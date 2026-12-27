@@ -256,6 +256,7 @@ export struct BotNewWebhookSheet {
         Scroll() {
           Column({ space: 10 }) {
             TextInput({ text: this.name, placeholder: botV2Strings(this.lang).webhookNamePlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -264,6 +265,7 @@ export struct BotNewWebhookSheet {
               .onChange((v: string): void => { this.name = v; });
 
             TextArea({ text: this.instruction, placeholder: botV2Strings(this.lang).webhookInstructionPlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -357,6 +359,7 @@ export struct BotNewWebhookSheet {
                     text: this.authHeader,
                     placeholder: botV2Strings(this.lang).webhookAuthHeaderPlaceholder,
                   })
+                    .placeholderColor(this.palette.faint)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontColor(this.palette.ink)
@@ -401,6 +404,7 @@ export struct BotNewWebhookSheet {
             .alignItems(HorizontalAlign.Start);
 
             TextInput({ text: this.callbackUrl, placeholder: botV2Strings(this.lang).webhookCallbackPlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(this.palette.ink)
@@ -736,6 +740,7 @@ export struct BotWebhookDetailPage {
             ListItem() {
               Column({ space: 10 }) {
                 TextInput({ text: this.nameDraft, placeholder: botV2Strings(this.lang()).webhookNamePlaceholder })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.subtle)
@@ -744,6 +749,7 @@ export struct BotWebhookDetailPage {
                   .onChange((v: string): void => { this.nameDraft = v; });
 
                 TextArea({ text: this.instructionDraft, placeholder: botV2Strings(this.lang()).webhookInstructionPlaceholder })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.subtle)
@@ -830,6 +836,7 @@ export struct BotWebhookDetailPage {
                         text: this.authHeaderDraft,
                         placeholder: botV2Strings(this.lang()).webhookAuthHeaderPlaceholder,
                       })
+                        .placeholderColor(this.palette.faint)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontFamily(MONO_FONT_FAMILY)
                         .fontColor(this.palette.ink)
@@ -874,6 +881,7 @@ export struct BotWebhookDetailPage {
                 .alignItems(HorizontalAlign.Start);
 
                 TextInput({ text: this.callbackDraft, placeholder: botV2Strings(this.lang()).webhookCallbackPlaceholder })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                   .fontFamily(MONO_FONT_FAMILY)
                   .fontColor(this.palette.ink)

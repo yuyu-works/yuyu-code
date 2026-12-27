@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as protocol from '../main/ets/state/McpProtocol.ts';
+import { marketControls } from '../main/ets/yuyu/YuyuMarketText.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const connected = { state: 'connected', startMs: 0, initializeMs: 99.6, toolsMs: 1243, tools: 2 };
+const insight = name => [{ serverId: 'example', tools: [{ name, summary: '' }], agents: [] }];
+const instance = id => [{ id, running: true, folder: 'Work', sharing: 'folder' }];
+
+function inspector(t, overrides = {}) {
+  const timers = new Map(), events = new Set(), connections = new Set();
+  let serial = 0;
+  const listen = set => fn => { set.add(fn); return () => set.delete(fn); };
+  const { McpServerPage } = load('pages/McpServerPage.ets', {
+    ...kit, ...protocol, marketControls, yuyuUiCopy, ...load('theme/McpStrings.ets'),
+    ...load('theme/MarketplaceStrings.ets'), DARK_PALETTE: { app: 'dark' }, scaledFont: n => n,
+    setTimeout: (fn, ms) => { timers.set(++serial, { fn, ms }); return serial; },
+    clearTimeout: id => timers.delete(id),
+  });
+  const server = { id: 'example', name: 'Inspector', on: true, spec: { type: 'stdio', command: 'example' } };
+  const store = {
+    hostById: () => ({ name: 'Computer' }), hostAgentsByHost: {}, hostOnline: () => true,
+    onHostConnectionChange: listen(connections), onHostEvent: listen(events), hostConnectionGeneration: () => 1,
+    requestHost: async () => ({ marketplace: { mcp: [server] } }),
+    fetchMcpChecks: async () => protocol.parseMcpChecksMap({ example: connected }),
+    fetchMcpConnections: async () => ({}), fetchMcpInsights: async () => insight('original'),
+    fetchMcpInstances: async () => instance('first'), fetchMcpToolChanges: async () => [],
+    fetchMcpKeys: async () => ({}), fetchMcpTerminalRows: async () => [], fetchMcpCalls: async () => [],
+    fetchMcpHeldKeys: async () => ({}), ...overrides,
+  };
+  const page = open(McpServerPage, { hostId: 'A', serverId: server.id, store, palette: {}, strings: { language: 'en' } });
+  t.after(() => page.aboutToDisappear());
+  function tick() {
+    assert.equal(timers.size, 1);
+    const [[id, { ms, fn }]] = timers;
+    assert.equal(ms, 5000);
+    timers.delete(id);
+    fn();
+  }
+  return { page, store, timers, events, connections, tick };
+}
+
+test('MCP check steps follow the latest event, including zero, missing and sub-second timings', async t => {
+  const late = Promise.withResolvers();
+  const { page, events } = inspector(t, { fetchMcpChecks: () => late.promise });
+  const change = (check, serverId = 'example') => events.forEach(send =>
+    send('A', { type: 'market.mcpCheckChanged', raw: { serverId, check } }));
+  change(connected);
+  late.resolve({ example: { state: 'checking' } });
+  await settle();
+  assert.match(textOn(page), /Start or connect 0 ms Initialize 100 ms List tools 1.2 s · 2 tools/);
+  change({ state: 'error' }, 'other');
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /启动或连接 0 ms initialize 100 ms 工具列表 1.2 秒 · 2 个工具/);
+  change({ state: 'connected', initializeMs: 105, toolsMs: -1 });
+  assert.match(textOn(page), /initialize 0.1 秒/);
+  assert.doesNotMatch(textOn(page), /启动或连接|工具列表 -?[0-9.]+ (ms|秒)/);
+  change({ state: 'checking' });
+  assert.doesNotMatch(textOn(page), /initialize 0.1 秒/);
+});
+
+test('MCP refreshes tools and processes without overlapping, touching edits or following an old connection', async t => {
+  let online = true, generation = 1;
+  const { page, store, tick, timers, connections, events } = inspector(t, {
+    hostOnline: () => online, hostConnectionGeneration: () => generation,
+  });
+  await settle();
+  assert.match(textOn(page), /first.*original/);
+  page.editCommand = 'unsaved';
+  const late = Promise.withResolvers();
+  const old = Promise.withResolvers();
+  store.fetchMcpInsights = () => late.promise;
+  store.fetchMcpInstances = () => old.promise;
+  tick();
+  assert.equal(timers.size, 0);
+  connections.forEach(changed => changed('B'));
+  assert.equal(timers.size, 0);
+  online = false;
+  connections.forEach(changed => changed('A'));
+  assert.equal(timers.size, 0);
+  generation++;
+  online = true;
+  store.fetchMcpInsights = async () => insight('current');
+  store.fetchMcpInstances = async () => instance('second');
+  connections.forEach(changed => changed('A'));
+  await settle();
+  late.resolve(insight('obsolete'));
+  old.resolve(instance('stale'));
+  await settle();
+  assert.match(textOn(page), /second.*current/);
+  assert.equal(page.editCommand, 'unsaved');
+  store.fetchMcpInstances = async () => { throw new Error('offline'); };
+  store.fetchMcpInsights = async () => [{ ...insight('unrelated')[0], serverId: 'other' }];
+  tick();
+  await settle();
+  assert.doesNotMatch(textOn(page), /unrelated|No running instances/);
+  store.fetchMcpInstances = async () => [];
+  store.fetchMcpInsights = async () => insight('updated');
+  tick();
+  await settle();
+  assert.match(textOn(page), /No running instances.*updated/);
+  const last = Promise.withResolvers();
+  store.fetchMcpInstances = () => last.promise;
+  tick();
+  page.aboutToDisappear();
+  last.resolve(instance('after leaving'));
+  await settle();
+  assert.equal(timers.size + events.size + connections.size, 0);
+  assert.deepEqual(page.instances, []);
+});
+
+test('MCP polling pauses while hidden or locked and resumes after a foreground reconnect', async t => {
+  const { page, tick, timers, store } = inspector(t);
+  await settle();
+  textOn(page);
+  page.foreground = false;
+  textOn(page);
+  assert.equal(timers.size, 0);
+  page.locked = true;
+  page.foreground = true;
+  textOn(page);
+  await settle();
+  assert.equal(timers.size, 0);
+  page.locked = false;
+  textOn(page);
+  await settle();
+  store.fetchMcpInsights = async () => insight('resumed');
+  tick();
+  await settle();
+  assert.match(textOn(page), /resumed/);
+});
+
+test('a slow instance poll cannot restore a stopped process', async t => {
+  const { page, tick, store } = inspector(t);
+  await settle();
+  const late = Promise.withResolvers();
+  store.fetchMcpInstances = () => late.promise;
+  tick();
+  store.hostWriteGuard = () => () => true;
+  store.fetchMcpInstances = async () => [];
+  await page.stopInstance(page.instances[0]);
+  late.resolve(instance('first'));
+  await settle();
+  assert.deepEqual(page.instances, []);
+});
+
+test('a reused inspector does not read an intermediate host and server pair', async t => {
+  const { page, store, timers } = inspector(t);
+  await settle();
+  textOn(page);
+  const reads = [];
+  store.fetchMcpInsights = async (host, server) => { reads.push([host, server]); return []; };
+  store.requestHost = async () => ({ marketplace: { mcp: [{ id: 'next', name: 'New', spec: { type: 'http' } }] } });
+  page.hostId = 'B';
+  textOn(page);
+  page.serverId = 'next';
+  textOn(page);
+  await settle();
+  assert.deepEqual(reads, [['B', 'next']]);
+  assert.equal(timers.size, 1);
+  page.aboutToDisappear();
+  assert.equal(timers.size, 0);
+});
+
+test('an acknowledgement does not finish an MCP check before its final event', async t => {
+  const { page, store, events } = inspector(t);
+  await settle();
+  const change = check => events.forEach(send =>
+    send('A', { type: 'market.mcpCheckChanged', raw: { serverId: 'example', check } }));
+  store.checkMcp = async () => { change({ state: 'checking' }); return null; };
+  await page.runCheck();
+  assert.equal(page.checking, true);
+  assert.doesNotMatch(textOn(page), /Start or connect/);
+  change(connected);
+  assert.equal(page.checking, false);
+  assert.match(textOn(page), /List tools 1.2 s/);
+});

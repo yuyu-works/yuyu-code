@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Help and feedback: the questions asked most, the documentation, what is new in this app, reporting a
 /// problem and starring Kettu.
@@ -95,7 +95,7 @@ struct HelpView: View {
         SetLink(.you(.whatsNew)) {
           SetRow(Text("What's new"), lead: .icon(.sparkles), value: Text(verbatim: AboutView.version))
         }
-        SetLink(.phoneReport(crash: false)) {
+        SetLink(.phoneReport(noticeID: nil)) {
           SetRow(
             Text("Report a problem"), note: Text("Logs, crash reports or a computer's diagnostics"),
             lead: .icon(.bug)

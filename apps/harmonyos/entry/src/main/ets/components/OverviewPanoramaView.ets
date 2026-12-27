@@ -18,6 +18,7 @@ import type { AppStore } from '../state/AppStore';
 import { usageLimitsFullest } from '../state/UsageLimitsModel';
 import type { UsageLimitsFullest } from '../state/UsageLimitsModel';
 import type { ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import { fmtOverviewCount, fmtShortCountdown, overviewStrings } from '../theme/OverviewStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -501,7 +502,7 @@ export struct OverviewPanoramaView {
           .fontColor(this.palette.warning)
           .maxLines(1);
       } else {
-        Text(overviewStrings(this.lang).pulseLoadReading)
+        Text(cluster.total === 0 ? stringsFor(this.lang).homeNoComputers : overviewStrings(this.lang).pulseLoadReading)
           .fontSize(scaledFont(11.5, this.textSizeIndex))
           .fontColor(this.palette.ink3)
           .maxLines(1);

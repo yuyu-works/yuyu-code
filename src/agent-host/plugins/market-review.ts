@@ -62,7 +62,7 @@ export interface ReviewedRelease {
 }
 
 function invalid() {
-  return refusal('Marketplace review or signature is missing or invalid.')
+  return refusal('Marketplace review or signature is missing or invalid.', 'review_failed')
 }
 
 /** Authenticate the candidate set and the bytes before even considering a compatibility fallback. */

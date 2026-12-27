@@ -615,6 +615,7 @@ export const HOST_METHODS_CLOSED = {
     'sessions.toolSwitchAgent',
     'sessions.toolRespondPermission',
     'sessions.copyBotWork',
+    'sessions.botWorkFullAccess',
     'sessions.botWorkDelivery',
     'sessions.dismissRestartHint',
     'sessions.dismissReference',
@@ -735,6 +736,7 @@ export const HOST_METHODS_CLOSED = {
     'migration.apply',
   ],
   trust: [
+    'sessions.rereadHistory',
     'projects.changeFolder',
     'projects.cancelFolderChange',
     'market.answerMcpChange',

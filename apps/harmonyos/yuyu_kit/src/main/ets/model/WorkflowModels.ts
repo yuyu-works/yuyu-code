@@ -83,6 +83,8 @@ export interface WorkflowDefinition {
   description: string;
   locales: Record<string, WorkflowLocale>;
   sendBackLimit: number;
+  maxRounds?: number;
+  maxDurationMinutes?: number;
   steps: WorkflowStep[];
 }
 
@@ -110,6 +112,17 @@ export interface StepPick {
   agentId: string;
   model: string | null;
   effort: string | null;
+}
+
+/** Kept out of the picker and detail routes. A damaged list record only permits a retry. */
+export interface UnreadableWorkflow {
+  hostId: string;
+  index: number;
+  name: string;
+  source: WorkflowSource;
+  id?: string;
+  fileProblems?: WorkflowProblem[];
+  removable?: boolean;
 }
 
 export interface WorkflowEntry {
@@ -558,7 +571,7 @@ export function workflowAwaitsApproval(entry: WorkflowEntry): boolean {
   return entry.approval === 'pending' || entry.approval === 'changed';
 }
 
-export function workflowGroupOf(entry: WorkflowEntry): WorkflowGroupKind {
+export function workflowGroupOf(entry: WorkflowEntry | UnreadableWorkflow): WorkflowGroupKind {
   if (entry.source === 'official') return 'official';
   if (entry.source === 'community') return 'community';
   if (entry.source === 'github' || entry.source === 'file') return 'added';

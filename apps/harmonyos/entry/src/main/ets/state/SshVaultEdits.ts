@@ -3,11 +3,13 @@ import type {
   SshServerUpsertInput,
   SshVaultFullSnapshot,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { HostRequestNotStarted, isUnsentHostRequest } from './HostSessions';
 import { classifyHostLoadFailure } from '../yuyu/YuyuServerCopy';
 
-export type SshSaveProblem = 'none' | 'rejected' | 'unsupported' | 'uncertain' | 'ambiguous' | 'matched';
+export type SshSaveProblem = 'none' | 'notSent' | 'rejected' | 'unsupported' | 'uncertain' | 'ambiguous' | 'matched';
 
 export function sshSaveProblem(error: Error): SshSaveProblem {
+  if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error)) return 'notSent';
   const failure = classifyHostLoadFailure(error);
   if (failure.kind === 'older') return 'unsupported';
   if (failure.code === 'invalid_params' || failure.code === 'forbidden' || failure.code === 'unavailable') {

@@ -7,7 +7,7 @@ import * as kit from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
-import { controls, load, open, textOn } from './ets-page.mjs';
+import { controls, load, open, textNodes, textOn } from './ets-page.mjs';
 
 const url = 'https://Docs.example.org:443/task/42/?q=secret#notes';
 const pattern = 'https://docs.example.org/task/{id}';
@@ -81,28 +81,46 @@ function linkedApp() {
 }
 
 test('link-only refs follow the host, plugin changes and disconnects despite late replies', async () => {
-  const { store, answers } = linkedApp();
+  const { store, calls, answers } = linkedApp();
+  const takeReply = (host, method = 'plugins.refs') => {
+    const index = calls.findIndex(([id, name], i) => id === host && name === method && answers[i]);
+    assert.notEqual(index, -1, 'missing request for ' + host + ' ' + method);
+    const reply = answers[index];
+    answers[index] = undefined;
+    return reply;
+  };
   const first = store.refreshPluginRefs('h1');
   const second = store.refreshPluginRefs('h2');
-  answers[0]({ plugins: [source('one'), { pluginId: 'legacy', mentions: [{ name: 'search' }] }] });
-  answers[1]([source('two')]);
+  takeReply('h1')({ plugins: [source('one'), { pluginId: 'legacy', mentions: [{ name: 'search' }] }] });
+  takeReply('h2')([source('two')]);
   const refs = await first;
   assert.deepEqual(refs[0].links, source('one').links);
   assert.deepEqual(refs[0].mentions, []);
   assert.deepEqual(refs[1].links, []);
   assert.equal(refs[1].mentions[0].name, 'search');
   assert.equal((await second)[0].pluginId, 'two');
+  assert.equal(store.pluginLinkFor('h1/s', 'h1', url)?.pluginId, 'one');
+
   const old = store.refreshPluginRefs('h1');
+  const late = takeReply('h1');
   store.receiveUpdate('h1', { installedPlugins: [], pluginsChanged: true });
+  assert.equal(store.pluginLinkFor('h1/s', 'h1', url), undefined);
   assert.equal(store.pluginRefsByHost.h1, undefined);
-  answers[3]([]);
-  answers[2]([source('late')]);
+  takeReply('h1', 'commands.list')({ commands: [] });
+  await drain();
+  assert.equal(store.pluginRefsByHost.h1, undefined);
+  takeReply('h1')([]);
+  await drain();
+  assert.deepEqual(store.pluginRefsByHost.h1, []);
+  late([source('late')]);
   await old;
   assert.deepEqual(store.pluginRefsByHost.h1, []);
+
   const stale = store.refreshPluginRefs('h2');
   store.hosts[1].signal = 'offline';
   store.notifyHostConnectionChanged('h2');
-  answers[4]([source('late')]);
+  assert.equal(store.pluginRefsByHost.h2, undefined);
+  takeReply('h2')([source('late')]);
   assert.deepEqual(await stale, []);
   assert.equal(store.pluginRefsByHost.h2, undefined);
 });
@@ -129,6 +147,17 @@ function pluginPage(store) {
     palette: {}, language: 'en', threadRefs: { onPluginLink: href => page.openPluginLink(href) } });
   return { confirmations, copies, page, message, parts };
 }
+
+test('plugin links beyond the computer limit stay ordinary links', () => {
+  const { store, calls } = linkedApp();
+  store.pluginRefsByHost = { h1: [source('one')] };
+  const { message, confirmations } = pluginPage(store);
+  const limit = url.padEnd(2048, 'x');
+  assert.equal(protocol.matchPluginLink([source('one')], limit)?.url, limit);
+  message.handleLinkTap({ url: limit + 'x' });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(confirmations, [limit + 'x']);
+});
 
 test('only a tap reads a card on its own computer and only Open asks to leave the app', async () => {
   const { store, calls, answers } = linkedApp();
@@ -158,6 +187,10 @@ test('only a tap reads a card on its own computer and only Open asks to leave th
     badges: [{ text: 'Done' }], fields: [{ label: 'Owner', value: 'Jo' }] } });
   await drain();
   assert.match(textOn(sheet()), /<b>Plain<\/b>.*Done.*Note.*Body.*Owner.*Jo/);
+  const labels = textNodes(sheet());
+  for (const label of ['one', '<b>Plain</b>', 'Note']) {
+    assert.equal(labels.find(node => node.text === label)?.set.maxLines?.[0], 2, label);
+  }
   controls(sheet()).find(c => c.label === 'Open in browser').press();
   assert.deepEqual(confirmations, [url, url]);
   message.handleLinkTap({ url: 'https://other.example.org' });

@@ -171,6 +171,7 @@ export struct WorktreeSettingsPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink2);
               TextInput({ text: this.branchTemplate, placeholder: DEFAULT_WORKTREE_BRANCH_TEMPLATE })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)
@@ -198,6 +199,7 @@ export struct WorktreeSettingsPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink2);
               TextArea({ text: this.copyFilesText, placeholder: projectStrings(this.lang).worktreeCopyPlaceholder })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)
@@ -221,6 +223,7 @@ export struct WorktreeSettingsPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink2);
               TextArea({ text: this.setupCommand, placeholder: projectStrings(this.lang).worktreeSetupPlaceholder })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)

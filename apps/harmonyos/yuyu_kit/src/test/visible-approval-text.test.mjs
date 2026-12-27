@@ -220,6 +220,32 @@ test('9: SshAccessCard, SshExecCard, and SwarmLanesView reveal U+202E and U+200B
   assert.match(swText, EXPECTED_MARKS);
 });
 
+test('Swarm folds and binds a tool approval by its original text even when the displayed name is shorter', () => {
+  const [approval] = swarmProtocol.extractSwarmPendingApprovals([{
+    memberName: 'worker', sessionId: 'h/s', summary: { pendingRequestCount: 1, updatedAt: 100 },
+    requests: [{ entryId: 'e', kind: 'permission', entry: { permission: {
+      title: 'mcp__kettu__terminal_run', toolKind: 'other', requestId: 'r1', rawInput: 'x'.repeat(263),
+      options: [{ optionId: 'once', kind: 'allow_once' }],
+    } } }],
+  }], 'Approval', 'en');
+  const task = { id: 't1', agentId: 'w1', status: 'waiting', title: approval.title, ask: approval.ask, start: 100, approval };
+  const page = open(SwarmLanesView, {
+    lanes: {
+      agents: [{ id: 'w1', name: 'worker', role: 'worker', colorKey: 'blue' }], tasks: [task],
+      workingCount: 0, needsYouCount: 1, startedAt: 0, latestActivityAt: 100, now: 200,
+    },
+    openedTaskId: 't1', palette, language: 'en',
+  });
+  const text = textOn(page);
+  assert.match(text, /Run in terminal/);
+  assert.doesNotMatch(text, /kettu: terminal_run/);
+  assert.equal(page.askShownWhole(task), false);
+  assert.equal(page.askKey(task), `t1\nkettu: terminal_run\n${'x'.repeat(263)}`);
+  page.setAskOpen(task, true);
+  assert.equal(page.askShownWhole(task), true);
+  assert.ok(textOn(page).includes('x'.repeat(263)));
+});
+
 test('Item 15: BotChannelReplyCard reveals U+202E and U+200B in destination, ask, body, sendAs, and file names', () => {
   const replyText = textOn(open(BotChannelReplyCard, {
     store,

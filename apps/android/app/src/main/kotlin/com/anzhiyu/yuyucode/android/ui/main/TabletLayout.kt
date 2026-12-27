@@ -817,6 +817,7 @@ fun TabletAdaptiveShell(
     onOutline: (() -> Unit)? = null,
     onFindInSession: (() -> Unit)? = null,
     onSessionInfo: (() -> Unit)? = null,
+    sidebarBackground: Color = Palette.colors.app,
     sidebarRequestBar: (@Composable () -> Unit)? = null,
     primaryDetailContent: (@Composable () -> Unit)? = null,
     emptyDetailContent: (@Composable () -> Unit)? = null,
@@ -961,6 +962,7 @@ fun TabletAdaptiveShell(
                         Row(modifier = Modifier.fillMaxHeight()) {
                             TabletSidebarColumn(
                                 width = sidebarWidth,
+                                background = sidebarBackground,
                                 sidebarContent = sidebarContent,
                                 sidebarRequestBar = if (showingYouSidebar) null else sidebarRequestBar,
                             )
@@ -1107,6 +1109,7 @@ fun TabletAdaptiveShell(
                     ) {
                         TabletSidebarColumn(
                             width = mediumDrawerWidth,
+                            background = sidebarBackground,
                             sidebarContent = sidebarContent,
                             sidebarRequestBar = if (hasDetailRoute && !showingYouSidebar) sidebarRequestBar else null,
                             modifier = Modifier
@@ -1157,11 +1160,11 @@ private fun TabletDetailHost(
 @Composable
 private fun TabletSidebarColumn(
     width: Dp,
+    background: Color,
     sidebarContent: @Composable () -> Unit,
     sidebarRequestBar: (@Composable () -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val colors = Palette.colors
     // Content hosted inside Column 1 (such as YouScreen) should never show a Column 2 sidebar toggle.
     CompositionLocalProvider(
         LocalTabletSidebarToggle provides null,
@@ -1173,7 +1176,7 @@ private fun TabletSidebarColumn(
             modifier = modifier
                 .width(width)
                 .fillMaxHeight()
-                .background(colors.app),
+                .background(background),
         ) {
             Box(
                 modifier = Modifier

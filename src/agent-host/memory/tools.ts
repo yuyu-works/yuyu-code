@@ -22,6 +22,7 @@ import {
 import { PLUGIN_MEMORY_ENTRY_ID } from '@shared/plugin-memory'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
+import { afterPreflight } from '../sessions/home-grant'
 import type { MemoryListPage } from './driver'
 import { MemoryError } from './errors'
 import type { MemoryService } from './service'
@@ -722,13 +723,16 @@ export class MemoryTools {
     const scope = this.scope(caller, layer)
     // As the call comes in, since the session may be in another turn once the entry is read.
     const proposes = this.mustPropose(caller, scope.layer)
-    const entry = await this.existing(scope, id)
+    const pending = this.existing(scope, id)
+    const direct = !proposes && scope.layer === 'global'
+    const entry = await (direct ? afterPreflight(pending) : pending)
     const draft: MemoryDraft = {
       title: change.title ?? entry.title,
       description: change.description ?? entry.description,
       body: change.body ?? entry.body,
     }
-    if (proposes && (scope.layer === 'global' || scope.layer === 'bot')) {
+    const needsApproval = proposes || (direct && this.mustPropose(caller, scope.layer))
+    if (needsApproval && (scope.layer === 'global' || scope.layer === 'bot')) {
       const checked = await this.deps.service.check(scope, id, draft)
       return this.propose(caller, {
         ...(scope.layer === 'bot' ? { layer: 'bot' } : {}),

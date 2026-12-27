@@ -123,6 +123,7 @@ export interface BotSessionBridge {
   discardPreparedBotSession?(botId: string, portId: string, preparedId?: string): Promise<void>
   /** Drops every un-adopted prepared session belonging to `botId` across all ports. */
   dropPreparedForBot?(botId: string): Promise<void>
+  recheckRoutineTurns?(botId: string): Promise<void>
   /** Lists agent slash commands and skills available in a Bot workspace before its first turn. */
   listCommands?(params: {
     agentId: AgentId
@@ -597,7 +598,10 @@ export interface BotManagerDeps {
   /** Optional scanned project list (ensures local multi-repo discovery before list_targets/dispatch). */
   projectsScanned?(): Promise<readonly Project[]>
   /** Registers an existing local directory as a sidebar project after explicit user confirmation. */
-  addProject?(folderPath: string): Promise<Project>
+  addProject?(
+    folderPath: string,
+    beforeAdd: (project: Pick<Project, 'path' | 'name'>) => Promise<void>,
+  ): Promise<Project>
   /** Unregisters a local sidebar project by primary path without deleting files or session history. */
   removeProject?(projectPath: string): Promise<boolean>
   agents(): readonly AgentStatus[]

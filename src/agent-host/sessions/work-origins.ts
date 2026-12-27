@@ -17,6 +17,10 @@ import type { Live, Turn } from './live'
 /** What a turn begins with that the session's agent starts by itself. */
 export const BY_AGENT: TurnPrompt = { kettu: true, own: false, source: 'agent' }
 
+function agentPrompt(since?: number): TurnPrompt {
+  return since === undefined ? BY_AGENT : { ...BY_AGENT, source: 'own_task', madeAt: since }
+}
+
 /** Sets an origin kept with a session; true when it now counts as less trusted than it did. */
 function setOrigin(
   record: SessionRecord,
@@ -29,7 +33,27 @@ function setOrigin(
   return before !== origin && leastTrusted(before, origin) === origin
 }
 
+/**
+ * Leave session timestamps on the wall clock. After it goes back, the next span must
+ * still start no earlier than any time the host already saw, even once it catches up.
+ */
+export function workClock(read: () => number) {
+  let latest = -Infinity
+  const now = () => {
+    const time = read()
+    latest = Math.max(latest, time)
+    return time
+  }
+  const ownStart = () => {
+    now()
+    return latest
+  }
+  return { now, ownStart }
+}
+
 export interface SessionWorkOriginsHost {
+  readonly now: () => number
+  readonly ownStart: () => number
   readonly deps: SessionManagerDeps
   readonly records: ReadonlyMap<string, SessionRecord>
   readonly live: ReadonlyMap<string, Live>
@@ -156,7 +180,11 @@ export class SessionWorkOrigins {
    * what that has received; `joins` when they reach a turn already running. What gets less trusted
    * is written at once: wait for `live.originSaved` before the agent gets them.
    */
-  noteWorkOrigin(live: Live, prompts: readonly TurnPrompt[], options?: { joins?: boolean }): void {
+  noteWorkOrigin(
+    live: Live,
+    prompts: readonly TurnPrompt[],
+    options?: { joins?: boolean },
+  ): boolean {
     this.noteAskedBy(live, prompts, options)
     // A subagent works for its session's turn.
     const record = this.rootRecordOf(live.record)
@@ -165,16 +193,18 @@ export class SessionWorkOrigins {
     )
     const kept = record.workOrigin
     const added = leastTrusted(
-      ...prompts.map((prompt, index) => workOriginOfPrompt(prompt, origins[index]!, kept)),
+      ...prompts.map((prompt, index) =>
+        workOriginOfPrompt(prompt, origins[index]!, kept, record.ownSince, this.host.now()),
+      ),
     )
     // What an earlier turn left running may send out work in the middle of this one.
     const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
     if (!options?.joins && record === live.record) live.workOriginBefore = kept
-    if (!options?.joins) live.stillOwnBefore = record.stillOwn === true
+    if (!options?.joins) live.ownSinceBefore = record.ownSince
     const holds = fullAccessHolds(added)
     // A resume only goes on with a turn, which the user may have taken out of the thread since.
     const begins = !joins && prompts.every(({ source }) => source !== 'resume')
-    const stillOwn = holds && (record.stillOwn === true || (begins && isOwnOrigin(added)))
+    const stillOwn = holds && (record.ownSince !== undefined || (begins && isOwnOrigin(added)))
     const root = this.host.live.get(record.id) ?? live
     const asked = root === live && !options?.joins ? null : root.workOriginAsked
     root.workOriginAsked = asked && {
@@ -182,10 +212,10 @@ export class SessionWorkOrigins {
       stillOwn: asked.stillOwn && holds,
     }
     let lowered = setOrigin(record, 'workOrigin', joins ? leastTrusted(kept, added) : added)
-    // What clears it lowers the origin as well, so that both are written at once. Before the first
-    // turn there is no origin, and without one the flag in the file counts for nothing.
-    if (stillOwn) record.stillOwn = true
-    else delete record.stillOwn
+    // A message can arrive before there is even a turn to save with it.
+    if (prompts.some(({ source }) => source === 'elsewhere')) lowered = true
+    if (stillOwn) record.ownSince ??= this.host.ownStart()
+    else delete record.ownSince
     let told: Promise<void> | undefined
     if (record.bot?.role === 'work') {
       const received = leastTrusted(
@@ -197,6 +227,7 @@ export class SessionWorkOrigins {
       told = this.host.deps.botWorkReceived?.(record.id, record.bot, received)
     }
     if (lowered || told) this.saveOrigin(live, record, lowered, told)
+    return holds
   }
 
   /**
@@ -212,7 +243,7 @@ export class SessionWorkOrigins {
         const origin = originBrought(live.record, prompt, (from) =>
           this.host.bringsOutsideText(from),
         )
-        return workOriginOfPrompt(prompt, origin, kept)
+        return workOriginOfPrompt(prompt, origin, kept, record.ownSince, this.host.now())
       }),
     )
     const joins = options?.joins || record !== live.record
@@ -232,7 +263,53 @@ export class SessionWorkOrigins {
     if (!live.workOriginAsked || this.otherCallersRun(live)) return
     setOrigin(live.record, 'workOrigin', live.workOriginAsked.origin)
     // Only the user's own word makes up for that. A report or a notice goes on from it.
-    if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy)) live.record.stillOwn = true
+    if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy))
+      live.record.ownSince = this.host.ownStart()
+  }
+
+  /** A message that did not come through the app joins even an idle session. */
+  heardElsewhere(live: Live): void {
+    const record = this.rootRecordOf(live.record)
+    // With neither origin, an idle session would still count as the user's first turn.
+    if (record.workOrigin === undefined && record.turnOrigin === undefined)
+      record.workOrigin = 'unattended'
+    this.noteWorkOrigin(live, [{ own: false, source: 'elsewhere' }], { joins: true })
+  }
+
+  /** A prompt crossing the start of an agent turn and the agent's answer share one turn. */
+  agentTurn(live: Live, phase: 'started' | 'joined', since?: number): void {
+    live.agentTurn = phase === 'started'
+    live.pendingAgentSince = live.agentTurn ? since : undefined
+    const { turn } = live
+    if (turn && !turn.byAgent && !turn.ended) {
+      if (phase === 'joined') turn.joinedWake = true
+      this.joinAgentTurn(live, since, phase === 'joined' || !turn.promptDispatched)
+    }
+  }
+
+  /** A new cause joins the same turn, even when it is still waiting to open. */
+  agentTurnCause(live: Live, since?: number): void {
+    const { turn } = live
+    if (!live.agentTurn && !turn?.joinedWake) return
+    if (live.agentTurn && !turn?.byAgent) {
+      const first = live.pendingAgentSince
+      live.pendingAgentSince =
+        first === undefined || since === undefined ? undefined : Math.min(first, since)
+    }
+    if (turn && !turn.ended) {
+      this.joinAgentTurn(live, since, turn.joinedWake === true || !turn.promptDispatched)
+    }
+  }
+
+  takeAgentPrompt(live: Live): TurnPrompt {
+    const prompt = agentPrompt(live.pendingAgentSince)
+    delete live.pendingAgentSince
+    return prompt
+  }
+
+  private joinAgentTurn(live: Live, since: number | undefined, mayFollowEarlier: boolean): void {
+    const holds = this.noteWorkOrigin(live, [agentPrompt(since)], { joins: true })
+    if (!holds && mayFollowEarlier) this.joinTurnBefore(live)
   }
 
   /**
@@ -245,11 +322,9 @@ export class SessionWorkOrigins {
     const root = this.host.live.get(record.id) ?? live
     const asked = root.workOriginAsked ?? {
       origin: record.workOrigin,
-      stillOwn: record.stillOwn === true,
+      stillOwn: record.ownSince !== undefined,
     }
-    this.noteWorkOrigin(live, [BY_AGENT], { joins: true })
-    // What it goes on with may be left from the turn before, as by one that was stopped.
-    this.joinTurnBefore(live)
+    this.joinAgentTurn(live, undefined, true)
     root.workOriginAsked = asked
   }
 
@@ -299,8 +374,8 @@ export class SessionWorkOrigins {
     const root = this.host.live.get(record.id) ?? live
     if (root.turn) this.routineReports.delete(root.turn)
     if (root.workOriginAsked) root.workOriginAsked.stillOwn = false
-    if (!record.stillOwn) return
-    delete record.stillOwn
+    if (record.ownSince === undefined) return
+    delete record.ownSince
     this.saveOrigin(live, record, true, undefined)
   }
 
@@ -310,7 +385,7 @@ export class SessionWorkOrigins {
     if (this.rootRecordOf(record) !== record) return
     live.askedBy = undefined
     setOrigin(record, 'workOrigin', leastTrusted(live.workOriginBefore, record.workOrigin))
-    if (!live.stillOwnBefore) delete record.stillOwn
+    if (live.ownSinceBefore === undefined) delete record.ownSince
     this.saveOrigin(live, record, true, undefined)
   }
 
@@ -387,7 +462,7 @@ export class SessionWorkOrigins {
   }
 
   /** The running turn goes on with the one before it too, and counts as no more trusted. */
-  joinTurnBefore(live: Live): void {
+  private joinTurnBefore(live: Live): void {
     const { record } = live
     const joined = leastTrusted(record.workOrigin, live.workOriginBefore)
     if (setOrigin(record, 'workOrigin', joined)) this.saveOrigin(live, record, true, undefined)

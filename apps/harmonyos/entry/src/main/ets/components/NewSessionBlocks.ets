@@ -13,8 +13,8 @@
 
 import {
   boundProvidersFor,
-  branchNameProblem,
   isOfficialDisabledFor,
+  isValidBranchName,
   matchesHarnessSearch,
   shortGitOid,
   shouldBlockNewSessionSignIn,
@@ -892,6 +892,7 @@ export struct NewSessionProjectSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @Prop projects: LiveProject[] = [];
   @Prop selectedPath: string | null = null;
+  @Prop allowNoProject: boolean = true;
   @Prop noProject: boolean = false;
   @Prop hostName: string = '';
   @Prop palette: ThemePalette;
@@ -995,7 +996,7 @@ export struct NewSessionProjectSheet {
         Scroll() {
           Column({ space: 6 }) {
             // No project row
-            if (this.query.trim().length === 0) {
+            if (this.allowNoProject && this.query.trim().length === 0) {
               Row({ space: 12 }) {
                 ProjectTile({
                   icon: undefined,
@@ -1218,8 +1219,7 @@ export struct NewSessionWorktreeBlockSheet {
   private branchError(): string {
     const trimmed = this.branchName.trim();
     if (trimmed.length === 0) return '';
-    const prob = branchNameProblem(trimmed);
-    if (prob === null) return '';
+    if (isValidBranchName(trimmed)) return '';
     return this.lang === 'zh-CN' ? '分支名不符合 Git 规范（不能包含空格、.. 或非法字符）。' : 'Not a valid Git branch name.';
   }
 
@@ -1762,7 +1762,7 @@ export struct NewSessionAgentSheet {
               Button(roleText(this.lang).retry).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
                 .onClick((): void => this.onRetryRoles());
             }
-            if (this.roles.length > 0 && this.query.trim().length === 0) {
+            if ((this.roles.length > 0 || this.roleRef.length > 0) && this.query.trim().length === 0) {
               Row() {
                 Text(roleText(this.lang).roles).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3)
                   .layoutWeight(1);

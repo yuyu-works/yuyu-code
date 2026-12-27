@@ -1,10 +1,12 @@
 // Pure TypeScript / ArkTS barrel export for @yuyu/kit core modules.
 
 export * from './yuyu/YuyuBrand';
+export * from './voice/VolcengineAsrProtocol';
 export * from './yuyu/CertificateVerification';
 export * from './yuyu/InstanceModels';
 export * from './yuyu/InstanceProbe';
 export * from './yuyu/InstancePolicy';
+export * from './yuyu/PhoneReport';
 export * from './yuyu/YuyuMonsterData';
 export * from './yuyu/YuyuMonsters';
 export * from './yuyu/BotAvatarMotion';
@@ -66,6 +68,7 @@ export * from './protocol/Discovery';
 export * from './protocol/AccountClient';
 export * from './protocol/SessionRenewal';
 export * from './protocol/AccountDevices';
+export * from './model/NewSessionDraft';
 export * from './model/AccountPresentation';
 export * from './protocol/RelayRegions';
 export * from './protocol/RelayRest';
@@ -122,6 +125,7 @@ export * from './model/CodeHighlighter';
 export * from './model/MarkdownLinks';
 export * from './model/Markdown';
 export * from './model/ThreadRefs';
+export * from './model/ThreadRefRanges';
 export * from './model/SessionSanitizer';
 export * from './model/Conversation';
 export * from './model/TurnSettlement';

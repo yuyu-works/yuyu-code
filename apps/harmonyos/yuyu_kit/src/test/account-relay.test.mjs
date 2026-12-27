@@ -2785,6 +2785,107 @@ test('a delayed relay rechecks authorization and never gets main-only access', a
   assert.deepEqual(calls, [MAIN], 'main-only credential escaped to a region');
 });
 
+test('phone report sends exactly four parts as binary to the signed-in service', async () => {
+  const f = sessionFixture();
+  await f.login();
+  f.requests.length = 0;
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('无法启动\nAuthorization: Bearer debug-value', 'token=log-value',
+    [Uint8Array.of(255, 216, 255, 0, 128, 255, 217)]);
+  f.respond = async () => reply({ id: 'KR-7F3K2Q' });
+  assert.equal(await f.session.submitReport(report, '1.0.2', '', approved), 'KR-7F3K2Q');
+  assert.equal(f.requests.length, 1);
+  const req = f.requests[0];
+  assert.equal(req.method, 'POST');
+  assert.equal(req.path, '/api/v1/reports');
+  assert.match(req.headers.Authorization, /^Bearer access-/);
+  assert.ok(req.body instanceof ArrayBuffer);
+  assert.doesNotMatch(Buffer.from(req.body).toString(), /debug-value|log-value|refresh-|access-|test@example/);
+  const form = await new Response(req.body, { headers: { 'Content-Type': req.headers['Content-Type'] } }).formData();
+  assert.deepEqual([...form.keys()].sort(), ['bundle', 'description', 'platform', 'version']);
+  assert.equal(form.get('description'), report.description);
+  assert.equal(form.get('version'), '1.0.2');
+  assert.equal(form.get('platform'), 'harmonyos');
+  assert.equal(form.get('bundle').name, 'report.zip');
+  assert.equal(form.get('bundle').type, 'application/zip');
+  assert.deepEqual(new Uint8Array(await form.get('bundle').arrayBuffer()), report.bytes);
+});
+
+test('report consent is rechecked before bearer renewal and after it, with no replay on failure', async () => {
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('offline', '', []);
+  for (const revokedAt of ['preview', 'refusal', 'refresh', 'never']) {
+    const f = sessionFixture();
+    await f.login();
+    f.requests.length = 0;
+    let allowed = revokedAt !== 'preview';
+    let uploads = 0;
+    f.respond = async path => {
+      if (path === '/api/v1/reports') {
+        uploads++;
+        if (revokedAt === 'refusal') allowed = false;
+        return uploads === 1 ? reply({ error: 'invalid_token' }, 401) : reply({ id: 'KR-123ABC' });
+      }
+      if (revokedAt === 'refresh') allowed = false;
+      return reply({ access_token: 'renewed', refresh_token: 'next', expires_in: 3600 });
+    };
+    const send = f.session.submitReport(report, '1.0', 'KR-7F3K2Q', () => allowed);
+    if (revokedAt === 'never') {
+      assert.equal(await send, 'KR-123ABC');
+      assert.equal(f.requests.at(-1).headers.Authorization, 'Bearer renewed');
+      assert.match(Buffer.from(f.requests.at(-1).body).toString(), /Computer: KR-7F3K2Q/);
+    } else {
+      await assert.rejects(send, { code: 'policy_blocked' });
+    }
+    assert.equal(f.requests.length, ['preview', 'refusal', 'refresh', 'never'].indexOf(revokedAt));
+  }
+});
+
+test('a phone report timeout or missing receipt is uncertain and never replayed', async () => {
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('test', '', []);
+  const f = sessionFixture();
+  await f.login();
+  const responses = [
+    async () => { throw new Error('request timed out'); },
+    async () => { throw new AccountError('network'); },
+    async () => reply({}, 408),
+    async () => reply({}, 504),
+    async () => reply({}),
+    async () => reply({ id: 'KR-123ABC\nprivate' }),
+    async () => ({ status: 200, body: '{' }),
+  ];
+  for (const respond of responses) {
+    f.requests.length = 0;
+    f.respond = respond;
+    await assert.rejects(f.session.submitReport(report, '1', '', approved), { code: 'report_unconfirmed' });
+    assert.equal(f.requests.length, 1);
+  }
+  f.requests.length = 0;
+  f.respond = async path => {
+    if (path === '/api/v1/reports') return reply({ error: 'invalid_token' }, 401);
+    throw new Error('token refresh timed out');
+  };
+  await assert.rejects(f.session.submitReport(report, '1', '', approved), { code: 'network' });
+  assert.equal(f.requests.filter(request => request.path === '/api/v1/reports').length, 1);
+});
+
+test('phone report validates ids and maps service failures without leaking error text', async () => {
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('test', '', []);
+  const f = sessionFixture();
+  await f.login();
+  f.requests.length = 0;
+  const send = () => f.session.submitReport(report, '1', '', approved);
+  await assert.rejects(f.session.submitReport(report, '1', 'KR-fake-id', approved), { code: 'invalid_request' });
+  assert.equal(f.requests.length, 0);
+  for (const code of ['report_too_large', 'report_quota_exceeded', 'reports_full', 'invalid_request', 'rate_limited']) {
+    f.respond = async () => reply({ error: code, message: 'Authorization: sensitive-text' }, 400);
+    await assert.rejects(send(), err => err.code === code && !JSON.stringify(err).includes('sensitive-text'));
+  }
+  assert.equal(f.requests.length, 5);
+});
+
 test('an early welcome cannot replace a local comparison', async () => {
   const f = await discoveryHostFixture();
   const steps = [];

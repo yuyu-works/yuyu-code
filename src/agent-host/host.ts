@@ -610,6 +610,7 @@ import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import { SessionFiles } from './session-files'
 import { SessionToolSets } from './sessions/session-tool-sets'
 import { SessionManager } from './sessions'
+import { afterPreflight } from './sessions/home-grant'
 import type { SessionMcp } from './sessions/deps'
 import {
   canonicalizeConfigDir,
@@ -902,7 +903,7 @@ export class AgentHost {
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
   private sessionsLoaded = false
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
-  private readonly retryingBotWork = new Set<string>()
+  private readonly retryingBotWork = new Map<string, string>()
   /** Calls to paired computers through the parent, with what it answers after their limit. */
   private readonly bridgeCalls = new BridgeCalls({
     send: (message) => this.options.send(message),
@@ -934,10 +935,8 @@ export class AgentHost {
   private nextTerminalCall = 1
   // Sessions whose running turn used a terminal, told to the terminal host when the turn ends.
   private readonly terminalTurns = new Set<string>()
-  // Terminals the user referenced in a message, by id, with the session it went to; null for New
-  // session's, whose terminals go to the session it creates. Each allows that session's agent.
+  // Each ID shared in a message maps to the receiving session, or null for a New session prompt.
   private readonly sharedTerminals = new Map<string, string | null>()
-  // Browser tabs and devices the user referenced the same way.
   private readonly sharedTabs = new Map<string, string | null>()
   private readonly sharedDevices = new Map<string, string | null>()
   /** Sessions whose running turn acted on a device, which the device host hears the end of. */
@@ -1448,8 +1447,7 @@ export class AgentHost {
         this.pluginPermissionPrompts.cancel(id)
         this.pluginDomains.stopped(id)
       }
-      // Wait for an in-flight script reload pass to finish before broadcasting so windows never
-      // read during the unregister -> register window.
+      // Defer broadcasts so windows never read between script removal and registration.
       if (!this.pluginScripts.syncing) {
         this.memory.invalidateOverviewCache()
         this.externalQuotas?.reconcileSources()
@@ -1854,7 +1852,7 @@ export class AgentHost {
         if (patch) await this.memory.setProviders({ patch })
         this.hub.broadcast({ type: 'plugins.changed' })
       },
-      local: () => this.settingsLocal(),
+      local: () => afterPreflight(this.settingsLocal()),
       workflowSteps: {
         library: () => this.workflowLibrary,
         agents: () => this.workflowStepAgents(),
@@ -2127,18 +2125,20 @@ export class AgentHost {
       project: async (value) => {
         const found = this.projects.find(value)
         if (found) return found.path
-        const canonical = await this.projects.resolveDirectory(value).catch(() => null)
+        const canonical = await afterPreflight(
+          this.projects.resolveDirectory(value).catch(() => null),
+        )
         return canonical === null ? null : (this.projects.find(canonical)?.path ?? null)
       },
       sessionFolder: (sessionId) =>
         this.sessions.sessionFolder(sessionId) ?? this.sessions.sessionProject(sessionId),
       detectSignIn: (url) => this.marketConnections.detect(url, {}),
       catalogServer: async (id) => {
-        const catalog = await this.marketCatalog.catalog(false, true)
+        const catalog = await afterPreflight(this.marketCatalog.catalog(false, true))
         const listed = catalog.sections.flatMap((section) => section.items)
         const found = listed.find((item) => item.id === id)
         if (found) return found
-        const search = await this.marketCatalog.search(id.split('/').pop() ?? id)
+        const search = await afterPreflight(this.marketCatalog.search(id.split('/').pop() ?? id))
         return search.items.find((item) => item.id === id) ?? null
       },
       put: async (servers) => {
@@ -2161,9 +2161,9 @@ export class AgentHost {
         return own !== null && isInside(folder, own, this.options.platform ?? process.platform)
       },
       searchCommunity: (query) => this.marketCommunity.directory(query),
-      getListing: (id) => this.marketCommunity.listing(id),
+      getListing: (id) => afterPreflight(this.marketCommunity.listing(id)),
       skillCatalog: async () => {
-        const res = await this.marketSkills.skills(false, true)
+        const res = await afterPreflight(this.marketSkills.skills(false, true))
         return { catalog: res.catalog, error: res.error }
       },
       searchMcpCatalog: async (query) => {
@@ -2183,8 +2183,8 @@ export class AgentHost {
         return { items, error: catalog.error }
       },
       mcpServers: () => this.settings.marketplace.mcp,
-      listPlugins: () => this.plugins.list(),
-      inspectPlugin: (source) => this.plugins.inspect(source, false, ['access']),
+      listPlugins: () => afterPreflight(this.plugins.list()),
+      inspectPlugin: (source) => afterPreflight(this.plugins.inspect(source, false, ['access'])),
       pluginChanges: (token) => this.plugins.changes(token),
       installPlugin: async (token, shown) => {
         const plugin = await this.plugins.install(token, undefined, [], shown)
@@ -2211,7 +2211,7 @@ export class AgentHost {
       listSkills: () => this.settings.marketplace.skills,
       builtinSkills: () => this.marketSkills.builtinSkills().skills,
       disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills ?? [],
-      previewLocalSkill: (folder) => this.marketSkills.previewLocalSkill(folder),
+      previewLocalSkill: (folder) => afterPreflight(this.marketSkills.previewLocalSkill(folder)),
       releaseLocalSkill: (folder) => this.marketSkills.releaseLocal(folder),
       addSkill: (source) => this.marketSkills.add(source),
       putSkills: async (skills) => {
@@ -2235,7 +2235,7 @@ export class AgentHost {
         })
       },
       listThemes: async () => {
-        const res = await this.themeCall({ kind: 'list' })
+        const res = await afterPreflight(this.themeCall({ kind: 'list' }))
         if (res.kind !== 'list') throw new Error('Unexpected theme list response.')
         return { chosen: res.chosen, themes: res.themes }
       },
@@ -2295,8 +2295,9 @@ export class AgentHost {
       resolveAgentSwitch: (current, changes) => this.bots.resolveAgentSwitch(current, changes),
       delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
-      inspectRegisterProject: (params) => this.bots.inspectRegisterProject(params),
-      inspectUnregisterProjects: (params) => this.bots.inspectUnregisterProjects(params),
+      inspectRegisterProject: (params) => afterPreflight(this.bots.inspectRegisterProject(params)),
+      inspectUnregisterProjects: (params) =>
+        afterPreflight(this.bots.inspectUnregisterProjects(params)),
       applyUnregisterProjects: (params) => this.bots.applyUnregisterProjects(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
@@ -2482,10 +2483,8 @@ export class AgentHost {
       headers: (server) => {
         const env = this.env.agentEnv()
         const headers = serverHeaders(server, this.marketKeys, { env, platform })
-        if (typeof headers === 'string') {
-          throw new Error(this.hasHeldKeys(server.id) ? t('hostError.mcpKeysHeld') : headers)
-        }
-        return headers
+        if (typeof headers !== 'string') return headers
+        throw new Error(this.hasHeldKeys(server.id) ? t('hostError.mcpLoginHeld') : headers)
       },
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>
@@ -3162,6 +3161,7 @@ export class AgentHost {
       })),
       sessionTitle: (sessionId) => this.sessions.title(sessionId),
       pluginTitle: (pluginId) => this.plugins.titleOf(pluginId),
+      withHomeGrant: (id, eligible, run) => this.sessions.withHomeGrant(id, eligible, run),
       runningTurn: (sessionId) => this.sessions.runningTurn(sessionId),
       documentCreated: async (id) => {
         if (!this.settings.documentProjectFiles) return null
@@ -3227,7 +3227,8 @@ export class AgentHost {
       resolveDeliverableArtifact: (sessionId, artifactId) =>
         this.bots?.resolveDeliverableArtifact(sessionId, artifactId) ?? null,
       readRemoteArtifact: (params) => this.bots.proxyRemoteArtifact(params),
-      browserCall: (request, caller) => this.browserCall(request, caller),
+      browserCall: (request, caller) => afterPreflight(this.browserCall(request, caller)),
+      mainBrowser: { pending: this.browserCalls, issue: () => this.shortage.app },
       browserAccess: {
         // A paired browser only knows session grants. Keep its existing policy until it
         // can honor a single call, without widening what the peer saves.
@@ -3282,7 +3283,8 @@ export class AgentHost {
       },
       browserSession: (sessionId) => this.sessions.browserSession(sessionId),
       devices: {
-        call: (call) => this.deviceCall(call),
+        call: (call) =>
+          call.kind === 'list' ? afterPreflight(this.deviceCall(call)) : this.deviceCall(call),
         agentName: (sessionId) =>
           isExternalStarter(sessionId) ? 'External MCP' : this.sessions.agentName(sessionId),
         ask: (sessionId, deviceId, deviceName) =>
@@ -4461,6 +4463,8 @@ export class AgentHost {
           this.agents.runningConfig(agentId)?.chosen ?? null,
         ),
       routine: routineHooks,
+      botRoutineGrant: (botId, project, folder) =>
+        this.bots.routineGrantLevel(botId, project, folder),
       botMainScope: (botId, agentId, sessionId) =>
         this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
@@ -4481,6 +4485,8 @@ export class AgentHost {
       },
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       botWriteRoots: (botId, sessionId) => this.bots?.writeRoots(botId, sessionId) ?? [],
+      botHomeConnected: (deviceId) =>
+        this.hub.interactivePorts().some((port) => this.hub.deviceOf(port)?.id === deviceId),
       botWorkHasFullAccess: (botId, sessionId, requestId) =>
         this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
       botWorkReceived: (sessionId, bot, received) =>
@@ -4524,12 +4530,16 @@ export class AgentHost {
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
-      checkRemoteWorkRetry: async (hostId, sessionId) => {
+      checkRemoteWorkRetry: async (hostId, sessionId, level, start) => {
+        const attempt = this.retryingBotWork.get(sessionId)
+        if (level && !attempt) return false
         const answer = await this.botRemoteCall({
           kind: 'work_retry',
           hostId,
           sessionId,
-          action: 'check',
+          ...(level && attempt
+            ? { action: start ? 'start' : 'confirm', level, attempt }
+            : { action: 'check' }),
         })
         return answer.ok && answer.data === true
       },
@@ -4818,6 +4828,7 @@ export class AgentHost {
       threads: this.threads,
       sessions: {
         ...routineSessions(this.sessions, () => this.env.ready()),
+        recheckContinuations: (botId, id) => this.sessions.recheckRoutineTurns(botId, id),
         cancel: async (sessionId, routineAccessRevoked) => {
           if (!routineAccessRevoked) return this.sessions.cancel(sessionId)
           await this.sessions.stopFromTool(sessionId).catch(() => this.sessions.cancel(sessionId))
@@ -4922,7 +4933,7 @@ export class AgentHost {
       settings: () => this.settings,
       projects: () => this.projects.list(),
       projectsScanned: () => this.projects.listScanned(),
-      addProject: (folderPath) => this.projects.add(folderPath),
+      addProject: (folderPath, beforeAdd) => this.projects.add(folderPath, { beforeAdd }),
       removeProject: async (projectPath) => {
         const record = this.projects.findPrimary(projectPath)
         if (record) await this.dropProject(record)
@@ -4942,6 +4953,7 @@ export class AgentHost {
         discardPreparedBotSession: (botId, portId, preparedId) =>
           this.sessions.discardPreparedBotSession(botId, portId, preparedId),
         dropPreparedForBot: (botId) => this.sessions.dropPreparedForBot(botId),
+        recheckRoutineTurns: (botId) => this.sessions.recheckRoutineTurns(botId),
         listCommands: (params) => this.sessions.listCommandsForFolder(params),
         holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
         releaseOpeningHold: (sessionId) => this.sessions.releaseBotMainOpening(sessionId),
@@ -5977,7 +5989,9 @@ export class AgentHost {
     host.sessionsLoaded = true
     await host.attachments.dropOld(host.sessions.waitingAttachments())
     const { userDataPath, platform } = options
-    await dropAddedWorkspaces(host.projects, host.sessions, userDataPath, platform)
+    if (!host.sessions.listIncomplete) {
+      await dropAddedWorkspaces(host.projects, host.sessions, userDataPath, platform)
+    }
     host.agentProvidersData = loadedAgentProviders
     // Before anything starts a session, so the agents plugins added are there.
     const startedUp = Promise.withResolvers<void>()
@@ -6513,6 +6527,7 @@ export class AgentHost {
       level: notice.level,
       key: notice.key,
       usedPercent: notice.limit.usedPercent,
+      observedAt: notice.limit.observedAt,
       ...(summary ? { sessionId: summary.id } : {}),
       ...text,
     })
@@ -6674,17 +6689,20 @@ export class AgentHost {
     this.options.send({ type: 'host:agent-processes', processes })
   }
 
-  /**
-   * Serves a window's port, or a paired device's when `device` names it; with `events`, the port
-   * takes only those events.
-   */
+  /** Serves a window or paired `device` port. Set `events` to receive only those events. */
   connect(
     channel: PortChannel<FromPort<HostEvent>>,
     device: PortDevice | null = null,
     events: readonly string[] | null = null,
     windowId: number | null = null,
   ): string {
-    return this.hub.add(channel, device, events, windowId)
+    const portId = this.hub.add(channel, device, events, windowId)
+    if (device) this.shortage.deviceConnected(portId)
+    return portId
+  }
+
+  mainAnswered(): void {
+    this.shortage.mainAnswered()
   }
 
   /** 按窗口设置补丁节流间隔，恢复可见（0ms）时立即冲刷积压补丁。 */
@@ -6721,6 +6739,13 @@ export class AgentHost {
       log,
     })
     return new ShortageMonitor({
+      main: {
+        desktop: this.options.isDesktopApp === true,
+        platform,
+        ping: () => this.options.send({ type: 'host:main-ping' }),
+        underPressure: () => this.idleRelease.underPressure(Date.now()),
+        devices: () => this.hub.interactivePorts().filter((id) => this.hub.deviceOf(id)),
+      },
       read: async () => {
         const { reading, ...figures } = await this.system.figures()
         if (reading) this.idleRelease.heard(reading)
@@ -7336,6 +7361,7 @@ export class AgentHost {
   ): Promise<{ item: AgentInboxItem }> {
     const open = this.agentInbox.requireAnswerable(params.id, params.answer)
     const notify = shouldNotifySessionOnInboxAnswer(open, params.answer)
+    const madeAt = this.agentInbox.answerMadeAt(open.id)
     // It would be kept as sent, but a session that did not read does not get it. Not `not_found`,
     // which iOS takes for an item that is done.
     if (notify && this.mayBeDamaged(open.sessionId)) {
@@ -7367,7 +7393,7 @@ export class AgentHost {
         ...(text ? { note: text } : {}),
         ...(item.done ? { answeredAt: item.done.at } : {}),
       }
-      await this.sessions.deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
+      await this.sessions.deliverInboxAnswer(open.sessionId, prompt, event, portId, device, madeAt)
     }
     return { item }
   }
@@ -8487,10 +8513,7 @@ export class AgentHost {
     return server !== undefined && heldKeys(server, this.marketKeys.get(serverId)).length > 0
   }
 
-  /**
-   * Tells every client that a server's keys wait for their user, or how it answers once they do
-   * not any more.
-   */
+  /** Tell clients when keys need confirmation and how the server responds once released. */
   private async recheckKeys(serverId: string): Promise<void> {
     await this.mcpChecking.get(serverId)
     const last = this.mcpCheckStates.get(serverId)
@@ -8742,10 +8765,6 @@ export class AgentHost {
     )
   }
 
-  /**
-   * The Marketplace's servers or keys may have changed from `servers` and `keys`: each agent whose
-   * servers differ now has its prepared sessions replaced.
-   */
   /** The servers the router runs: the library's, then the folders' own the user let start. */
   private routedServers(): MarketServer[] {
     const library = this.settings.marketplace.mcp
@@ -8990,10 +9009,7 @@ export class AgentHost {
     })
   }
 
-  /**
-   * The servers, their inputs or the secrets their plugins may use changed: what the servers get
-   * follows. A server already checked is checked again when its plugin's secret changed.
-   */
+  /** Refresh server inputs. Rerun existing server checks when a plugin secret changes. */
   private marketKeysChanged(servers = this.settings.marketplace.mcp): void {
     const before = this.marketKeys
     const now = this.settings.marketplace.mcp
@@ -9019,6 +9035,7 @@ export class AgentHost {
     }
   }
 
+  /** Compare against the old servers and keys to replace affected agents' prepared sessions. */
   private marketChanged(servers: HostSettings['marketplace']['mcp'], keys: MarketKeys): void {
     // Routed servers compare by where they go, without a session's token.
     const oauth = { access: (server: MarketServer) => this.marketConnections.access(server) }
@@ -9275,10 +9292,8 @@ export class AgentHost {
       this.options.send({ type: 'host:profile-owners', owners: this.plugins.profileOwners() })
   }
 
-  /**
-   * Syncs plugin scripts first, then broadcasts `plugins.changed` and notifies live MCP sessions
-   * when plugin tools changed so clients never hit an unload/register race window.
-   */
+  // Wait for script registration before broadcasting `plugins.changed` so clients see no gap.
+  // Notify live MCP sessions only if the plugin tools changed.
   private syncPluginsChanged(): void {
     this.pushProfileOwners()
     // 若有插件被禁用或卸载，立即通知远端宿主清理其归属的活跃端口隧道
@@ -10681,9 +10696,8 @@ export class AgentHost {
   }
 
   /**
-   * Sends a browser call to the desktop app that sent the session's turn, or to main, and settles
-   * with its answer, or a failure if the host stops. The caller's turn uses the page from now until
-   * it ends; a step the agent asks the user for shows in the page's session's thread meanwhile.
+   * Route to the desktop app that sent the turn or to main. Pending calls fail on host shutdown.
+   * The caller uses the page until its turn ends. Requests for help appear in the page's thread.
    */
   async browserCall(
     request: BrowserCallRequest,
@@ -10902,18 +10916,14 @@ export class AgentHost {
     if (ports.length > 0) this.hub.send(ports, { type: 'browser.tabs', sessionId, tabs })
   }
 
-  /**
-   * `host:browser-waiting`: the call waits on a new origin, so its own time limit grows to that
-   * wait and the call fails `not_allowed` rather than timing out first.
-   */
+  /** `host:browser-waiting` extends the call timeout so origin denial returns `not_allowed`. */
   browserWaiting(callId: number, waiting: boolean): void {
     this.artifactService.browserWaiting(callId, waiting)
   }
 
   /** `host:browser-origin-ask`: main's page waits for a new origin, which the thread shows. */
   browserOriginAsked(requestId: number, sessionId: string, origin: string): void {
-    // External MCP and plugin callers have no thread for an origin confirmation card; refuse
-    // unapproved origins instead of auto-allowing them from install-time consent.
+    // External MCP and plugins have no approval thread. Install consent cannot cover new origins.
     if (pluginOfCaller(sessionId) !== null || isExternalStarter(sessionId)) {
       this.options.send({
         type: 'host:browser-origin-decide',
@@ -11010,12 +11020,9 @@ export class AgentHost {
     this.options.send({ type: 'host:device-leases-reconciled', requestId, endedSessionIds })
   }
 
-  /**
-   * The terminals, browser tabs and devices a user's message references: the session's agent may
-   * use them from now on, as the user shared them. A terminal of a session that exists gets the
-   * allow at once, so its tab says so; the rest is given on the agent's first call, as New
-   * session's terminals reach their session only later.
-   */
+  // Message references grant the agent access to terminals, tabs and devices. For an existing
+  // session, show terminal access in the tab immediately. New sessions get their terminals
+  // later, so grant terminal access on the agent's first call.
   private shareSurfaces(sessionId: string | null, content: readonly UserContent[]): void {
     for (const item of content) {
       if (item.type !== 'ref') continue
@@ -11098,13 +11105,16 @@ export class AgentHost {
     resolve(answer)
   }
 
-  private async rearmRemoteWork(hostId: string, sessionId: string) {
-    const attempt = mcpId()
-    const call = (action: 'begin' | 'rollback') =>
+  private async rearmRemoteWork(hostId: string, sessionId: string, attempt: string) {
+    // Older homes reopen the failed request on begin. Only a home that understands
+    // the staged retry can accept prepare, which leaves the failed request intact.
+    const call = (action: 'prepare' | 'rollback') =>
       this.botRemoteCall({ kind: 'work_retry', hostId, sessionId, action, attempt })
-    const answer = await call('begin')
+    const answer = await call('prepare')
     if (!answer.ok || answer.data !== true) {
-      if (!answer.ok) void call('rollback')
+      if (!answer.ok && (answer.code === 'offline' || answer.code === 'timeout')) {
+        void call('rollback')
+      }
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
     return {
@@ -11771,6 +11781,10 @@ export class AgentHost {
 
   private handlers(): Handlers {
     const { agents, sessions, projects, artifacts, routines, memory } = this
+    const writableId = (id: string): string => {
+      sessions.assertUserWritable(id)
+      return id
+    }
     return {
       'agents.list': () => agents.list(),
       'agents.check': ({ agentId }) => agents.check(agentId),
@@ -11990,8 +12004,8 @@ export class AgentHost {
           throw new HostError('conflict', t('hostError.mcpToolsChangedAgain'))
         }
       },
-      'market.mcpStop': async ({ serverId, instance }) => {
-        if (!(await this.mcpRouter.stopInstance(serverId, instance))) {
+      'market.mcpStop': async ({ serverId, instance, startedAt }) => {
+        if (!(await this.mcpRouter.stopInstance(serverId, instance, startedAt))) {
           throw new HostError('not_found', 'The server has no such instance')
         }
       },
@@ -12596,12 +12610,13 @@ export class AgentHost {
         if (sessions.isBotWork(sessionId)) {
           if (this.retryingBotWork.has(sessionId))
             throw new HostError('busy', t('session.botWork.readOnly'))
-          this.retryingBotWork.add(sessionId)
+          const attempt = mcpId()
+          this.retryingBotWork.set(sessionId, attempt)
           try {
             await sessions.assertUserRetryableBotWork(sessionId, !!switchAgent)
             // yuyu: another agent takes over only once the Bot's own computer agrees.
             const home = switchAgent ? sessions.botRefOf(sessionId)?.homeHostId : null
-            const rearm = home ? await this.rearmRemoteWork(home, sessionId) : null
+            const rearm = home ? await this.rearmRemoteWork(home, sessionId, attempt) : null
             try {
               const started = await this.userSends.run(sessionId, () =>
                 sessions.retryBotWork(sessionId, portId, switchAgent),
@@ -12635,14 +12650,9 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.dismissNotice(sessionId, entryId)
       },
-      'sessions.rewind': ({ sessionId, entryId, draft }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.rewind(sessionId, entryId, draft)
-      },
-      'sessions.putBack': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.putBack(sessionId)
-      },
+      'sessions.rewind': ({ sessionId, entryId, draft }) =>
+        sessions.rewind(writableId(sessionId), entryId, draft),
+      'sessions.putBack': ({ sessionId }) => sessions.putBack(writableId(sessionId)),
       'sessions.previewUndoTurn': ({ sessionId, toolIds }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.previewUndoTurn(sessionId, toolIds)
@@ -12708,11 +12718,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.fork(sessionId, entryId, worktree)
       },
+      'sessions.rereadHistory': ({ sessionId }) => sessions.rereadHistory(writableId(sessionId)),
       'sessions.branches': ({ sessionId }) => sessions.branches(sessionId),
-      'sessions.switchBranch': ({ sessionId, branchId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.switchBranch(sessionId, branchId)
-      },
+      'sessions.switchBranch': ({ sessionId, branchId }) =>
+        sessions.switchBranch(writableId(sessionId), branchId),
       'worktrees.inspect': ({ sessionId }) =>
         this.gitCall(() => sessions.inspectWorktreeToRemove(sessionId)),
       'worktrees.remove': ({ sessionId, branch, expected }) => {
@@ -12918,6 +12927,8 @@ export class AgentHost {
       'sessions.copyBotWork': async ({ sessionId }) => ({
         session: await sessions.copyBotWorkSession(sessionId),
       }),
+      'sessions.botWorkFullAccess': ({ sessionId, id, holds }, { device }) =>
+        sessions.botWorkFullAccess(sessionId, id, holds, device?.id ?? null),
       'sessions.botWorkDelivery': ({ sessionId, ...op }, { device }) =>
         sessions.botWorkDelivery(sessionId, op, device?.id ?? null),
       'sessions.deleteBotWork': async ({ sessionId }) => {
@@ -14335,6 +14346,7 @@ export class AgentHost {
           registerProject,
           unregisterProject,
           shown,
+          grantRevision,
         },
         { device },
       ) =>
@@ -14349,6 +14361,7 @@ export class AgentHost {
           registerProject,
           unregisterProject,
           shown,
+          grantRevision,
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) => {
         sessions.assertUserWritable(sessionId)

@@ -840,6 +840,44 @@ describe('SshTools after the master switch goes off', () => {
   const FULL = { mode: 'full_access', tier: 'full', unattended: false, agentName: 'agy' } as const
   const ASK = { mode: 'ask', tier: 'ask', unattended: false, agentName: 'agy' } as const
 
+  it.each([SSH_REQUEST_ACCESS, SSH_EXEC])(
+    'reports the unreadable host file in the session for %s',
+    async (tool) => {
+      const server = { ...STANDARD_SERVER, signIn: 'ssh_config' } as const
+      const recordAlert = vi.fn()
+      const h = createHarness({
+        deps: {
+          recordAlert,
+          sessionMode: () => FULL,
+          vault: () => ({ ...VAULT, servers: [server] }),
+          systemTransport: {
+            home: process.cwd(),
+            knownHostsFile: process.cwd(),
+            controlDir: 'unused-controls',
+            resolve: async () => ({ stdout: 'hostname example.test\nuserknownhostsfile none' }),
+          },
+        },
+      })
+      const result = await h.tools.call(
+        tool,
+        { servers: [server.alias], reason: 'Check uptime', command: 'uptime' },
+        { sessionId: 's-blocked' } as never,
+      )
+      expect(result.isError).toBe(true)
+      expect(result.structuredContent?.error).toContain(process.cwd())
+      expect(result.structuredContent?.error).toContain('EISDIR')
+      expect(recordAlert).toHaveBeenCalledWith(
+        's-blocked',
+        expect.objectContaining({
+          alias: server.alias,
+          knownHostsError: expect.stringContaining('EISDIR'),
+        }),
+      )
+      expect(h.tools.leases.listActive()).toEqual([])
+      expect(h.execSpy).not.toHaveBeenCalled()
+    },
+  )
+
   it.each([
     ['ssh_request_access in Full access', FULL, SSH_REQUEST_ACCESS],
     ['ssh_request_access in Ask', ASK, SSH_REQUEST_ACCESS],
@@ -1046,6 +1084,36 @@ describe('SshTools production servers below Full access (#8807)', () => {
     h.state.info = FULL
     await read()
     expect(h.reached).toHaveBeenCalledTimes(2)
+    h.tools.disconnectAll()
+  })
+
+  it('checks the current mode after verifying the host', async () => {
+    const h = start(FULL)
+    vi.spyOn(h.tools.pool, 'isServerHostTrusted').mockImplementation(async () => {
+      h.state.info = ASK
+      return true
+    })
+    const result = await h.tools.call(
+      SSH_EXEC,
+      { servers: ['stage-web-01'], command: 'uptime' },
+      caller,
+    )
+    expect(result.isError).toBe(true)
+    expect(h.reached).not.toHaveBeenCalled()
+    expect(h.tools.leases.listActive()).toEqual([])
+    h.tools.disconnectAll()
+  })
+
+  it('requires a confirmed lease for ordinary servers after a downgrade', async () => {
+    const h = start(FULL)
+    const exec = () =>
+      h.tools.call(SSH_EXEC, { servers: ['stage-web-01'], command: 'uptime' }, caller)
+    await exec()
+    expect(h.reached).toHaveBeenCalledTimes(1)
+    h.state.info = ASK
+    await exec()
+    await h.tools.call(SSH_READ_FILE, { server: 'stage-web-01', path: '/etc/hosts' }, caller)
+    expect(h.reached).toHaveBeenCalledTimes(1)
     h.tools.disconnectAll()
   })
 

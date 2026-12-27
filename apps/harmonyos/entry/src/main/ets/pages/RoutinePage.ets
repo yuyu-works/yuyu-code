@@ -20,8 +20,12 @@ import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import {
   buildRoutineRunsParams,
+  canGrantRoutineAccess,
   executeRoutineFullAccessGrant,
   hasRoutineFullAccess,
+  matchesRoutineGrantContext,
+  matchesRoutineGrantTarget,
+  matchesRoutineScopeTarget,
   parseRoutineRunPage,
   shouldShowRoutineFullAccess,
   supportsRoutineFullAccess,
@@ -115,9 +119,13 @@ export struct RoutineRunBanner {
   }
 }
 
+interface RoutineDetailArgs {
+  rt: Routine;
+}
+
 @Component
 export struct RoutinePage {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('routineListChanged') store: AppStore;
   @Prop hostId: string = '';
   @Prop routineId: string = '';
   @Prop topInset: number = 0;
@@ -130,7 +138,13 @@ export struct RoutinePage {
   onDuplicate: (routine: Routine) => void = () => {};
 
   @State editingPrompt: string = '';
-  @State promptFocused: boolean = false;
+  @State private promptError: string = '';
+  @State private grantRevision: number = 0;
+  // Keep the row the user saw while a local edit is waiting for its receipt.
+  private promptBase: Routine | undefined = undefined;
+  private promptEdited: boolean = false;
+  private promptSave: Promise<boolean> | undefined = undefined;
+  private routineRows: Routine[] = [];
   @State renaming: boolean = false;
   @State renameInput: string = '';
   @State showScheduleModal: boolean = false;
@@ -151,9 +165,9 @@ export struct RoutinePage {
   private runsChanged: boolean = false;
 
   aboutToAppear(): void {
+    this.syncPrompt();
     const rt = this.routine();
     if (rt !== undefined) {
-      this.editingPrompt = rt.prompt;
       this.draftSchedule = rt.trigger.schedule;
       if (rt.unseen.failed > 0 || rt.unseen.ended > 0) {
         void this.store.markRoutineSeen(rt.hostId, rt.id);
@@ -168,17 +182,14 @@ export struct RoutinePage {
           void this.loadRuns(true);
         }
       } else if (ev.type === 'routine.changed') {
-        const latest = this.routine();
-        if (latest !== undefined && !this.promptFocused) {
-          this.editingPrompt = latest.prompt;
-        }
+        this.syncPrompt();
       }
     });
     void this.loadRuns(true);
   }
 
   aboutToDisappear(): void {
-    void this.flushPromptIfNeeded();
+    if (this.promptEdited && !this.promptError) void this.flushPromptIfNeeded();
     if (this.unsubEvents !== null) {
       this.unsubEvents();
       this.unsubEvents = null;
@@ -187,6 +198,30 @@ export struct RoutinePage {
 
   private routine(): Routine | undefined {
     return this.store.routineFor(this.hostId, this.routineId);
+  }
+
+  private routineListChanged(): void {
+    if (this.routineRows !== this.store.routines) this.syncPrompt();
+  }
+
+  private setPromptBase(rt: Routine | undefined): void {
+    if (this.promptBase !== rt && (!this.promptBase || !matchesRoutineScopeTarget(this.promptBase, rt))) {
+      this.grantRevision++;
+    }
+    this.promptBase = rt;
+  }
+
+  private syncPrompt(): void {
+    this.routineRows = this.store.routines;
+    const rt = this.routine();
+    if (this.promptEdited) {
+      if (!this.promptSave && rt && rt.prompt !== this.promptBase?.prompt) {
+        this.promptError = yuyuRoutineText(this.lang).promptConflict;
+      }
+      return;
+    }
+    this.setPromptBase(rt);
+    this.editingPrompt = rt?.prompt ?? '';
   }
 
   private hostOnline(): boolean {
@@ -199,10 +234,7 @@ export struct RoutinePage {
     this.errorText = '';
     try {
       await this.store.refreshRoutines(this.hostId);
-      const rt = this.routine();
-      if (rt !== undefined && !this.promptFocused) {
-        this.editingPrompt = rt.prompt;
-      }
+      this.syncPrompt();
       await this.loadRuns(true);
     } catch (e) {
       this.errorText = (e as Error).message;
@@ -274,13 +306,54 @@ export struct RoutinePage {
     return shouldShowRoutineFullAccess(rt, this.hostOnline(), this.store.hostWelcomeFeatures(this.hostId));
   }
 
-  private requestFullAccess(): void {
+  private reviewChanges(): void {
+    this.syncPrompt();
+    const message = this.promptError || yuyuRoutineText(this.lang).routineChangedReconfirm;
+    this.errorText = message;
+    this.store.showToast(message, '', undefined, 'alert');
+  }
+
+  private async requestFullAccess(revision: number): Promise<void> {
+    if (this.unsubEvents === null || this.savingScope) return;
+    if (revision !== this.grantRevision) {
+      this.reviewChanges();
+      return;
+    }
+    const shown = this.promptBase;
+    if (!shown || shown.botFullAccess === true ||
+      shown.scope.level !== 'commands' || !this.supportsFullAccess(shown)) return;
+    const hostId = this.hostId;
+    const generation = this.store.hostConnectionGeneration(hostId);
+    if (this.promptError) {
+      this.store.showToast(this.promptError, '', undefined, 'alert');
+      return;
+    }
+    if (this.promptEdited || this.promptSave) {
+      const prompt = this.editingPrompt;
+      this.savingScope = true;
+      try {
+        if (!await this.flushPromptIfNeeded() || this.unsubEvents === null || this.hostId !== hostId ||
+          this.store.hostConnectionGeneration(hostId) !== generation) return;
+      } finally {
+        this.savingScope = false;
+      }
+      const saved = this.promptBase;
+      if (!saved || saved.prompt !== prompt || !matchesRoutineGrantContext(shown, saved)) {
+        this.reviewChanges();
+        return;
+      }
+    }
     const rt = this.routine();
-    if (rt === undefined || this.savingScope || rt.botFullAccess === true ||
-      !this.supportsFullAccess(rt) || rt.scope.level !== 'commands') return;
+    if (rt === undefined || rt.botFullAccess === true || !this.supportsFullAccess(rt) ||
+      rt.scope.level !== 'commands') return;
+    if (this.promptEdited || !this.promptBase || this.editingPrompt !== rt.prompt ||
+      !matchesRoutineGrantTarget(this.promptBase, rt)) {
+      this.reviewChanges();
+      return;
+    }
     const copy = routineCopy(this.lang);
     const fullCopy = yuyuRoutineText(this.lang);
-    const hostId = this.hostId;
+    const confirmedRevision = this.grantRevision;
     showAppAlert(this.getUIContext(), {
       title: fullCopy.fullAccessQuestion,
       message: fullCopy.fullAccessConfirmMessage,
@@ -288,45 +361,65 @@ export struct RoutinePage {
       secondaryButton: {
         value: fullCopy.allowFullAccess,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.saveScope(rt, rt.scope, true); },
+        action: (): void => { void this.saveScope(rt, rt.scope, true, generation); },
       },
     }, (): boolean => this.unsubEvents !== null && this.hostId === hostId && this.routine()?.id === rt.id,
-      (): void => this.requestFullAccess());
+      (): void => { void this.requestFullAccess(confirmedRevision); });
   }
 
-  private async saveScope(target: Routine, scope: PermissionScope, full?: boolean): Promise<void> {
+  private changeScope(revision: number, scope: PermissionScope, revoke?: boolean): void {
+    if (this.unsubEvents === null || this.savingScope) return;
+    const shown = this.promptBase;
+    if (revision !== this.grantRevision || !shown) {
+      this.reviewChanges();
+      return;
+    }
+    void this.saveScope(shown, scope, revoke ? false : undefined, this.store.hostConnectionGeneration(shown.hostId));
+  }
+
+  private async saveScope(
+    target: Routine, scope: PermissionScope, full: boolean | undefined, generation: number,
+  ): Promise<void> {
     if (this.savingScope || !this.hostOnline() || this.unsubEvents === null) return;
+    const revision = this.grantRevision;
+    const ready = (): boolean => this.unsubEvents !== null && !this.promptEdited && this.hostOnline() &&
+      this.hostId === target.hostId && this.routineId === target.id &&
+      this.store.hostConnectionGeneration(this.hostId) === generation;
+    const scopeCurrent = (): boolean => ready() && revision === this.grantRevision && !this.promptSave &&
+      !this.promptError && this.editingPrompt === target.prompt && matchesRoutineScopeTarget(target, this.routine());
     this.savingScope = true;
     try {
       if (full === true) {
         const fullCopy = yuyuRoutineText(this.lang);
+        const current = (): boolean => ready() && this.editingPrompt === target.prompt &&
+          canGrantRoutineAccess(target, this.routine(), this.store.hostWelcomeFeatures(this.hostId));
         const outcome: RoutineFullAccessGrantOutcome = await executeRoutineFullAccessGrant(target, {
-          isReady: (): boolean => this.unsubEvents !== null && this.hostOnline(),
+          isReady: ready,
           currentRoutine: (): Routine | undefined => this.routine(),
           features: (): string[] => this.store.hostWelcomeFeatures(this.hostId),
           verify: async (): Promise<boolean> => await securityLock.confirmRoutineFullAccess(fullCopy.allowFullAccess),
-          fetchFresh: async (): Promise<Routine | undefined> => {
-            const fresh = await this.store.fetchFreshRoutine(this.hostId, target.id);
-            if (fresh !== undefined && !this.promptFocused) {
-              this.editingPrompt = fresh.prompt;
-            }
-            return fresh;
-          },
+          fetchFresh: (): Promise<Routine | undefined> => this.store.fetchFreshRoutine(target.hostId, target.id, ready),
           submit: async (patch: RoutineUpdatePatch): Promise<void> => {
-            await this.patchRoutine(patch);
+            this.errorText = '';
+            await this.store.updateRoutine(target.hostId, target.id, patch, current);
           },
         });
-        if (outcome === 'target_changed') {
-          this.errorText = fullCopy.routineChangedReconfirm;
-          this.store.showToast(fullCopy.routineChangedReconfirm, '', undefined, 'alert');
-        }
+        if (outcome === 'target_changed') this.reviewChanges();
+        return;
+      }
+      const fresh = scopeCurrent() ? await this.store.fetchFreshRoutine(target.hostId, target.id, scopeCurrent) : undefined;
+      if (this.unsubEvents === null) return;
+      if (!scopeCurrent() || !matchesRoutineScopeTarget(target, fresh)) {
+        this.reviewChanges();
         return;
       }
       const patch: RoutineUpdatePatch = { scope };
       if (full !== undefined && this.supportsFullAccess(target)) patch.botFullAccess = full;
-      await this.patchRoutine(patch);
+      this.errorText = '';
+      await this.store.updateRoutine(target.hostId, target.id, patch, scopeCurrent);
     } catch (e) {
-      this.errorText = (e as Error).message;
+      if (full !== true && this.unsubEvents !== null && !scopeCurrent()) this.reviewChanges();
+      else this.errorText = (e as Error).message;
     } finally {
       this.savingScope = false;
     }
@@ -342,15 +435,55 @@ export struct RoutinePage {
     }
   }
 
-  private async flushPromptIfNeeded(): Promise<void> {
+  private async flushPromptIfNeeded(): Promise<boolean> {
+    if (this.promptSave) return this.promptSave;
+    if (!this.promptEdited) return true;
     const rt = this.routine();
-    if (rt === undefined || !this.hostOnline()) return;
-    if (this.editingPrompt === rt.prompt) return;
-    if (this.editingPrompt.trim().length === 0) {
-      this.editingPrompt = rt.prompt;
-      return;
+    if (!rt || !this.hostOnline()) {
+      this.promptError = routineCopy(this.lang).offlineNote;
+      return false;
     }
-    await this.patchRoutine({ prompt: this.editingPrompt });
+    if (rt.prompt !== this.promptBase?.prompt) {
+      this.promptError = yuyuRoutineText(this.lang).promptConflict;
+      return false;
+    }
+    if (!this.editingPrompt.trim()) {
+      this.promptError = yuyuRoutineText(this.lang).promptRequired;
+      return false;
+    }
+    this.promptError = '';
+    this.promptSave = this.savePrompt(rt, this.editingPrompt);
+    try {
+      return await this.promptSave;
+    } finally {
+      this.promptSave = undefined;
+    }
+  }
+
+  private async savePrompt(base: Routine, prompt: string): Promise<boolean> {
+    const generation = this.store.hostConnectionGeneration(base.hostId);
+    const current = (): boolean => {
+      const rt = this.routine();
+      return this.hostId === base.hostId && this.routineId === base.id && this.hostOnline() &&
+        this.store.hostConnectionGeneration(base.hostId) === generation &&
+        rt?.prompt === base.prompt && rt.updatedAt === base.updatedAt;
+    };
+    try {
+      const saved = await this.store.updateRoutine(base.hostId, base.id, { prompt }, current);
+      const latest = this.routine();
+      if (!latest || saved.hostId !== base.hostId || saved.id !== base.id || saved.prompt !== prompt ||
+        latest.prompt !== prompt || latest.updatedAt !== saved.updatedAt ||
+        this.store.hostConnectionGeneration(base.hostId) !== generation) {
+        this.promptError = yuyuRoutineText(this.lang).promptConflict;
+        return false;
+      }
+      this.setPromptBase(saved);
+      this.promptEdited = this.editingPrompt !== prompt;
+      return !this.promptEdited;
+    } catch (e) {
+      this.promptError = (e as Error).message || yuyuRoutineText(this.lang).promptNotSaved;
+      return false;
+    }
   }
 
   private async submitRename(): Promise<void> {
@@ -483,9 +616,17 @@ export struct RoutinePage {
     return JSON.stringify(this.draftSchedule) !== JSON.stringify(rt.trigger.schedule);
   }
 
-  private goBack(): void {
-    void this.flushPromptIfNeeded();
-    this.onBack();
+  private async goBack(): Promise<void> {
+    if (!this.routine()) {
+      this.onBack();
+      return;
+    }
+    if (this.promptError) {
+      this.store.showToast(this.promptError, '', undefined, 'alert');
+      return;
+    }
+    if (this.promptEdited && !await this.flushPromptIfNeeded()) return;
+    if (this.unsubEvents !== null && !this.promptEdited) this.onBack();
   }
 
   build() {
@@ -494,7 +635,7 @@ export struct RoutinePage {
         // Navigation header with Liquid Glass buttons
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.goBack() });
+            BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => { void this.goBack(); } });
           }
           .width(36)
           .height(36)
@@ -506,7 +647,7 @@ export struct RoutinePage {
           })
           .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
           .clip(true)
-          .onClick((): void => this.goBack());
+          .onClick((): void => { void this.goBack(); });
 
           Text(this.routine()?.name ?? routineCopy(this.lang).routinesTitle)
             .fontSize(17)
@@ -551,7 +692,7 @@ export struct RoutinePage {
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center);
         } else {
-          this.DetailBody(this.routine()!);
+          this.DetailBody({ rt: this.routine()! });
         }
       }
       .width('100%')
@@ -609,7 +750,7 @@ export struct RoutinePage {
   }
 
   @Builder
-  private DetailBody(rt: Routine) {
+  private DetailBody($$: RoutineDetailArgs) {
     Refresh({ refreshing: $$this.refreshing }) {
       Scroll() {
         Column({ space: 16 }) {
@@ -641,8 +782,8 @@ export struct RoutinePage {
           Column({ space: 12 }) {
             Row({ space: 12 }) {
               Stack({ alignContent: Alignment.Center }) {
-                if (agentMarkMedia(rt.agentId, this.isDark) !== undefined) {
-                  Image(agentMarkMedia(rt.agentId, this.isDark) as Resource)
+                if (agentMarkMedia($$.rt.agentId, this.isDark) !== undefined) {
+                  Image(agentMarkMedia($$.rt.agentId, this.isDark) as Resource)
                     .width(21)
                     .height(21)
                     .objectFit(ImageFit.Contain);
@@ -656,28 +797,28 @@ export struct RoutinePage {
               .backgroundColor(this.palette.subtle);
 
               Column({ space: 2 }) {
-                Text(rt.name.length > 0 ? rt.name : rt.id)
+                Text($$.rt.name.length > 0 ? $$.rt.name : $$.rt.id)
                   .fontSize(16.5)
                   .fontWeight(600)
                   .fontColor(this.palette.ink)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis });
-                Text(routineRowStatusLabel(rt, this.lang))
+                Text(routineRowStatusLabel($$.rt, this.lang))
                   .fontSize(13)
-                  .fontColor(routineRowStatus(rt).kind === 'waiting'
+                  .fontColor(routineRowStatus($$.rt).kind === 'waiting'
                     ? this.palette.fox
-                    : (routineRowStatus(rt).kind === 'paused' ? this.palette.warning : this.palette.ink3))
+                    : (routineRowStatus($$.rt).kind === 'paused' ? this.palette.warning : this.palette.ink3))
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis });
               }
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1);
 
-              Toggle({ type: ToggleType.Switch, isOn: rt.enabled })
+              Toggle({ type: ToggleType.Switch, isOn: $$.rt.enabled })
                 .selectedColor(this.palette.switchOn)
                 .enabled(this.hostOnline())
                 .onChange((isOn: boolean): void => {
-                  if (isOn !== rt.enabled) {
+                  if (isOn !== $$.rt.enabled) {
                     void this.patchRoutine({ enabled: isOn });
                   }
                 });
@@ -702,14 +843,14 @@ export struct RoutinePage {
               .height(38)
               .layoutWeight(1)
               .borderRadius(11)
-              .backgroundColor((this.hostOnline() && !(rt.activeRun !== undefined && isRoutineRunActive(rt.activeRun.status)))
+              .backgroundColor((this.hostOnline() && !($$.rt.activeRun !== undefined && isRoutineRunActive($$.rt.activeRun.status)))
                 ? this.palette.control
                 : this.palette.disabled)
-              .enabled(this.hostOnline() && !this.runningNow && !(rt.activeRun !== undefined && isRoutineRunActive(rt.activeRun.status)))
+              .enabled(this.hostOnline() && !this.runningNow && !($$.rt.activeRun !== undefined && isRoutineRunActive($$.rt.activeRun.status)))
               .onClick((): void => { void this.handleRunNow(); });
 
-              if (rt.activeRun !== undefined && isRoutineRunActive(rt.activeRun.status)) {
-                if (rt.activeRun.sessionId !== undefined && rt.activeRun.sessionId.length > 0) {
+              if ($$.rt.activeRun !== undefined && isRoutineRunActive($$.rt.activeRun.status)) {
+                if ($$.rt.activeRun.sessionId !== undefined && $$.rt.activeRun.sessionId.length > 0) {
                   Button({ type: ButtonType.Normal }) {
                     Text(routineCopy(this.lang).openRun)
                       .fontSize(13.5)
@@ -721,7 +862,7 @@ export struct RoutinePage {
                   .borderRadius(11)
                   .backgroundColor(this.palette.attTint)
                   .onClick((): void => {
-                    const sid = rt.activeRun!.sessionId!;
+                    const sid = $$.rt.activeRun!.sessionId!;
                     this.onOpenSession(sid.includes('/') ? sid : `${this.hostId}/${sid}`);
                   });
                 }
@@ -735,8 +876,8 @@ export struct RoutinePage {
                 .backgroundColor(this.palette.dangerTint)
                 .enabled(this.hostOnline() && this.cancellingRunId.length === 0)
                 .onClick((): void => {
-                  if (rt.activeRun !== undefined) {
-                    void this.handleCancelRun(rt.activeRun.id);
+                  if ($$.rt.activeRun !== undefined) {
+                    void this.handleCancelRun($$.rt.activeRun.id);
                   }
                 });
               }
@@ -749,7 +890,7 @@ export struct RoutinePage {
           .backgroundColor(this.palette.card)
           .border({ width: 0.75, color: this.palette.lineSubtle });
 
-          // Prompt section (auto-saves on blur, no bottom bar or explicit Save button)
+          // Auto-save on blur. Keep recovery actions beside an unsaved prompt.
           Column({ space: 6 }) {
             Text(routineCopy(this.lang).sectionPrompt)
               .fontSize(12.5)
@@ -768,14 +909,38 @@ export struct RoutinePage {
               .enabled(this.hostOnline())
               .constraintSize({ minHeight: 96 })
               .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-              .onFocus((): void => { this.promptFocused = true; })
               .onBlur((): void => {
-                this.promptFocused = false;
-                void this.flushPromptIfNeeded();
+                if (!this.promptError) void this.flushPromptIfNeeded();
               })
               .onChange((val: string): void => {
                 this.editingPrompt = val;
+                this.promptEdited = this.promptSave !== undefined || val !== this.promptBase?.prompt;
+                if (this.promptError || !this.promptEdited) {
+                  this.promptError = '';
+                  this.syncPrompt();
+                }
               });
+
+            if (this.promptError.length > 0) {
+              Text(this.promptError)
+                .fontSize(12.5)
+                .fontColor(this.palette.danger);
+              Row({ space: 16 }) {
+                if (this.hostOnline() && this.promptBase?.prompt === this.routine()?.prompt) {
+                  Button(routineCopy(this.lang).save)
+                    .backgroundColor(this.palette.control)
+                    .onClick((): void => { void this.flushPromptIfNeeded(); });
+                }
+                Button(yuyuRoutineText(this.lang).discardPrompt)
+                  .backgroundColor(this.palette.dangerTint)
+                  .fontColor(this.palette.danger)
+                  .onClick((): void => {
+                    this.promptError = '';
+                    this.promptEdited = false;
+                    this.syncPrompt();
+                  });
+              }
+            }
 
             Text(routineCopy(this.lang).promptFootnote)
               .fontSize(11.5)
@@ -795,7 +960,7 @@ export struct RoutinePage {
 
             Row({ space: 10 }) {
               YuyuIcon({ icon: 'calendar', iconSize: 16, tint: this.palette.control });
-              Text(formatRoutineSchedule(rt.trigger.schedule, this.lang))
+              Text(formatRoutineSchedule($$.rt.trigger.schedule, this.lang))
                 .fontSize(14.5)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink)
@@ -809,7 +974,7 @@ export struct RoutinePage {
             .border({ width: 0.75, color: this.palette.lineSubtle })
             .onClick((): void => {
               if (!this.hostOnline()) return;
-              this.draftSchedule = rt.trigger.schedule;
+              this.draftSchedule = $$.rt.trigger.schedule;
               this.showScheduleModal = true;
             });
           }
@@ -826,11 +991,11 @@ export struct RoutinePage {
 
             RoutineWhereRows({
               store: this.store,
-              hostId: rt.hostId,
+              hostId: $$.rt.hostId,
               allowHostChange: false,
-              projectPath: rt.projectPath ?? null,
-              agentId: rt.agentId,
-              options: rt.options,
+              projectPath: $$.rt.projectPath ?? null,
+              agentId: $$.rt.agentId,
+              options: $$.rt.options,
               disabled: !this.hostOnline(),
               palette: this.palette,
               lang: this.lang,
@@ -855,22 +1020,22 @@ export struct RoutinePage {
               .fontColor(this.palette.ink3)
               .padding({ left: 4 });
 
-            RoutineScopeRows({
-              scope: rt.scope,
-              disabled: !this.hostOnline() || this.savingScope,
-              showFullAccess: this.showFullAccess(rt),
-              fullAccess: this.showFullAccess(rt) && hasRoutineFullAccess(rt),
-              onRequestFullAccess: (): void => this.requestFullAccess(),
-              palette: this.palette,
-              lang: this.lang,
-              onChange: (nextScope: PermissionScope, revoke?: boolean): void => {
-                const current = this.routine();
-                if (current !== undefined) {
-                  void this.saveScope(current, nextScope, revoke ? false : undefined);
-                }
-              },
-            });
-            if (this.showFullAccess(rt)) {
+            // A refresh can notify the page before ArkUI replaces the visible button.
+            ForEach([this.grantRevision], (revision: number) => {
+              RoutineScopeRows({
+                scope: $$.rt.scope,
+                disabled: !this.hostOnline() || this.savingScope,
+                showFullAccess: this.showFullAccess($$.rt),
+                fullAccess: this.showFullAccess($$.rt) && hasRoutineFullAccess($$.rt),
+                onRequestFullAccess: (): void => { void this.requestFullAccess(revision); },
+                palette: this.palette,
+                lang: this.lang,
+                onChange: (nextScope: PermissionScope, revoke?: boolean): void => {
+                  this.changeScope(revision, nextScope, revoke);
+                },
+              });
+            }, (revision: number): string => revision.toString());
+            if (this.showFullAccess($$.rt)) {
               Text(yuyuRoutineText(this.lang).fullAccessLimits)
                 .fontSize(12)
                 .fontColor(this.palette.ink3)
@@ -889,7 +1054,7 @@ export struct RoutinePage {
               .padding({ left: 4 });
 
             RoutineTimeLimitRow({
-              minutes: rt.timeLimitMinutes,
+              minutes: $$.rt.timeLimitMinutes,
               disabled: !this.hostOnline(),
               palette: this.palette,
               lang: this.lang,
@@ -917,14 +1082,14 @@ export struct RoutinePage {
             .padding({ left: 4, right: 4 });
 
             Column({ space: 0 }) {
-              if (rt.enabled && rt.nextRunAt !== undefined && rt.nextRunAt > 0) {
+              if ($$.rt.enabled && $$.rt.nextRunAt !== undefined && $$.rt.nextRunAt > 0) {
                 Row({ space: 10 }) {
                   Stack({ alignContent: Alignment.Center }) {
                     YuyuIcon({ icon: 'clock', iconSize: 17, tint: this.palette.ink2 });
                   }.width(22).height(22);
 
                   Column({ space: 2 }) {
-                    Text(formatRoutineDateTime(rt.nextRunAt, this.lang))
+                    Text(formatRoutineDateTime($$.rt.nextRunAt, this.lang))
                       .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
                     Text(routineCopy(this.lang).runNextScheduled)
                       .fontSize(12.5).fontColor(this.palette.ink3);
@@ -937,7 +1102,7 @@ export struct RoutinePage {
                 .alignItems(VerticalAlign.Center)
                 .onClick((): void => {
                   if (!this.hostOnline()) return;
-                  this.draftSchedule = rt.trigger.schedule;
+                  this.draftSchedule = $$.rt.trigger.schedule;
                   this.showScheduleModal = true;
                 });
 
