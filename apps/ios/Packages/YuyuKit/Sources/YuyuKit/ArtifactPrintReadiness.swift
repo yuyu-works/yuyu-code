@@ -6,6 +6,7 @@ extension ArtifactPrintPlan {
   @MainActor public static func printActivity(legacy: Bool) -> WKUserScript {
     let source = #"""
       (() => {
+        const legacy = \#(legacy)
         let activeBoard
         const owner = () => document.currentScript?.closest('[data-page]') || activeBoard
         const applies = (board, root) => !board || root === document.body || root === board
@@ -21,7 +22,7 @@ extension ArtifactPrintPlan {
         // Native scheme tasks have no board identity. In a shared document, follow detached
         // images until load and requests through consumption of their bodies.
         const pending = new Map()
-        if (\#(legacy)) {
+        if (legacy) {
           const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')
           Object.defineProperty(HTMLImageElement.prototype, 'src', {
             ...src,
@@ -43,7 +44,19 @@ extension ArtifactPrintPlan {
           })
           const watch = (promise, board) => {
             pending.set(promise, board)
-            return promise.finally(() => pending.delete(promise))
+            if (!board) return promise.finally(() => pending.delete(promise))
+            // Settling a native promise queues its current await/then reactions. Bracket just
+            // those jobs, never the network wait or other boards' already queued callbacks.
+            // Later subscriptions and unrelated promises do not inherit this attribution.
+            return new Promise((resolve, reject) => {
+              const settle = finish => value => {
+                pending.delete(promise)
+                queueMicrotask(() => { activeBoard = board })
+                finish(value)
+                queueMicrotask(() => { activeBoard = undefined })
+              }
+              promise.then(settle(resolve), settle(reject))
+            })
           }
           const responses = new WeakMap()
           const fetch = window.fetch
@@ -72,11 +85,33 @@ extension ArtifactPrintPlan {
 
         const schedule = window.setTimeout
         const timers = new Map()
+        const initial = new WeakMap()
+        const bodyText = root => {
+          const text = root.innerText.trim()
+          const title = root.querySelector('h1,h2,h3,h4,h5,h6')?.innerText.trim()
+          return title && text.startsWith(title) ? text.slice(title.length).trim() : text
+        }
+        const media = root => [...root.querySelectorAll('img,svg,canvas,video')]
+          .filter(el => el.getClientRects().length)
+        const remember = root => {
+          if (!root || initial.has(root)) return
+          initial.set(root, {text:bodyText(root), media:new WeakSet(media(root))})
+        }
+        // Record the parsed page before a fast fetch or load handler paints, even if the
+        // isolated probe starts later. Only the selected legacy board has layout.
+        window.addEventListener('DOMContentLoaded', () => {
+          if (!timers.size) return
+          if (!legacy) return remember(document.body)
+          for (const board of document.querySelectorAll('[data-page]')) {
+            if (board.getClientRects().length) remember(board)
+          }
+        }, true)
         window.setTimeout = function(callback, delay, ...args) {
           if (typeof callback !== 'function') return schedule(callback, delay, ...args)
           const board = owner()
           const id = schedule(function(...values) {
             timers.delete(id)
+            remember(legacy ? board : document.body)
             const previous = activeBoard
             activeBoard = board
             try { return Reflect.apply(callback, this, values) } finally { activeBoard = previous }
@@ -94,6 +129,7 @@ extension ArtifactPrintPlan {
         }
         window.addEventListener('yuyu-print-pending', event => {
           const root = event.target
+          if (timers.size) remember(root)
           for (const [resource, board] of pending) {
             // Once inserted, the isolated probe checks the image in its actual DOM position.
             if (resource.isConnected) continue
@@ -105,13 +141,13 @@ extension ArtifactPrintPlan {
             if (!(delay > 5000)) return event.preventDefault()
             deferred = true
           }
-          // Ignore distant fallbacks and cleanup only after content beyond a heading appeared.
+          // Initial text can itself be a placeholder. Only discount distant cleanup after
+          // this root shows new body text or media. Short one-shot work still settles first.
           if (!deferred) return
-          const text = root.innerText.trim()
-          const heading = root.querySelector('h1,h2,h3,h4,h5,h6')
-          if (text && text !== heading?.innerText.trim()) return
-          if (![...root.querySelectorAll('img,svg,canvas,video')].some(el => el.getClientRects().length))
-            event.preventDefault()
+          const before = initial.get(root)
+          const text = bodyText(root)
+          if (text && text !== before.text) return
+          if (!media(root).some(el => !before.media.has(el))) event.preventDefault()
         }, true)
       })()
       """#

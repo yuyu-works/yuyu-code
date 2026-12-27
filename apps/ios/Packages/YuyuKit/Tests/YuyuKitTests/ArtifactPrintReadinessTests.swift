@@ -91,7 +91,7 @@
       }
     }
 
-    func run(_ html: String, serve: Bool) async throws -> [Double] {
+    func run(_ html: String, serve: Bool, expectedText: String?) async throws -> [Double] {
       let source = index == 0 ? html : Artifacts.withStyle(html, css: Artifacts.pageStyle(group: group, index: index))
       let fixture = PrintFixture(source)
       let config = WKWebViewConfiguration()
@@ -117,14 +117,17 @@
       }
       var iterator = events.stream.makeAsyncIterator()
       guard let rect = try await iterator.next() else { throw CancellationError() }
-      if requireLateImage { try checkLateContent(await view.pdf()) }
+      if requireLateImage || expectedText != nil {
+        let data = try await view.pdf()
+        let pdf = try #require(PDFDocument(data: data))
+        #expect(pdf.string?.contains(expectedText ?? "LATE") == true)
+        if requireLateImage { try checkLateImage(data) }
+      }
       return rect
     }
 
     // A decoded image in the DOM may still be absent from the captured PDF.
-    private func checkLateContent(_ data: Data) throws {
-      let pdf = try #require(PDFDocument(data: data))
-      #expect(pdf.string?.contains("LATE") == true)
+    private func checkLateImage(_ data: Data) throws {
       let page = try #require(ArtifactPDFDocument.open(data).page(at: 1))
       let context = try #require(
         CGContext(
@@ -143,10 +146,42 @@
 
   @Suite @MainActor struct ArtifactPrintReadinessTests {
     private func probe(
-      _ html: String, group: Int = 0, index: Int = 0, noFrames: Bool = true, late: Bool = false, serve: Bool = false
+      _ html: String, group: Int = 0, index: Int = 0, noFrames: Bool = true, late: Bool = false, serve: Bool = false,
+      expectedText: String? = nil
     ) async throws -> [Double] {
       try await PrintProbe(group: group, index: index, noFrames: noFrames, requireLateImage: late).run(
-        html, serve: serve)
+        html, serve: serve, expectedText: expectedText)
+    }
+
+    @Test(arguments: [0, 1])
+    func waitsForReplacementOfInitialBodyText(_ index: Int) async throws {
+      let content = """
+        <h1>Report</h1><p id="result">Preparing the figures…</p>
+        <script>
+          setTimeout(() => document.getElementById('result').textContent = 'FINAL', 5001)
+        </script>
+        """
+      let html =
+        index == 0
+        ? "<body>\(content)</body>"
+        : "<body><section data-page data-page-size='640x480'>\(content)</section><section data-page>B</section></body>"
+      #expect(try await probe(html, index: index, expectedText: "FINAL") == [])
+    }
+
+    @Test func ignoresHiddenBoardFetchAfterAwait() async throws {
+      let html = """
+        <body><section data-page data-page-size="640x480" aria-busy="true">Selected</section>
+        <section data-page><script>
+          setTimeout(async () => {
+            await fetch('body.txt?fast')
+            document.querySelector('[aria-busy]').removeAttribute('aria-busy')
+            await fetch('hidden.txt')
+          }, 50)
+        </script></section></body>
+        """
+      let started = ContinuousClock.now
+      #expect(try await probe(html, index: 1, serve: true, expectedText: "Selected") == [])
+      #expect(ContinuousClock.now - started < .seconds(8))
     }
 
     @Test(arguments: [true, false])
@@ -155,14 +190,20 @@
         <body><div data-page-group>
         <section data-page data-page-size="640x480">Selected<script>
           const board = document.currentScript.parentElement
-          setTimeout(() => {
+          setTimeout(async () => {
+            await fetch('body.txt?fast')
             const image = new Image()
             image.onload = () => board.append(image)
             image.src = 'late.svg\(imageLast ? "" : "?fast")'
             fetch('body.txt\(imageLast ? "?fast" : "")').then(r => r.text()).then(text => board.append(text))
           }, 50)
         </script></section>
-        <section data-page><script>setTimeout(() => fetch('hidden.txt'), 50)</script>
+        <section data-page><script>
+          setTimeout(async () => {
+            await fetch('body.txt?fast')
+            await fetch('hidden.txt')
+          }, 50)
+        </script>
         <script src="hidden.js"></script></section>
         </div></body>
         """
