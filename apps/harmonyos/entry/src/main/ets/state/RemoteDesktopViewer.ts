@@ -174,6 +174,11 @@ function display(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 15;
 }
 
+function displayId(row?: DesktopEvent): number | undefined {
+  const id = row?.id;
+  return typeof id === 'number' && Number.isSafeInteger(id) && id >= 0 ? id : undefined;
+}
+
 // Computers give the width in pixels, of which a Mac can have two for each point. What no screen can be is unknown.
 function pointsWide(row: DesktopEvent | undefined): number {
   const pixels = row?.width;
@@ -244,8 +249,9 @@ export class RemoteDesktopViewer {
   private selectedId?: number;
   private needsDisplayReport = false;
   private reportedScreen = 0;
-  private readonly displayIds = new Map<number, number>();
-  private readonly widths = new Map<number, number>();
+  private reportedId?: number;
+  private rollingBack = false;
+  private readonly displays = new Map<number, DesktopEvent>();
   private presentation?: () => void;
   private sleep?: DisplaySleep;
   private captureOffsetUs?: number;
@@ -270,7 +276,7 @@ export class RemoteDesktopViewer {
   }
 
   private publish(): void {
-    this.state.screenWidth = this.widths.get(this.state.screen) ?? 0;
+    this.state.screenWidth = pointsWide(this.displays.get(this.state.screen));
     this.output.update({ ...this.state });
   }
 
@@ -515,29 +521,7 @@ export class RemoteDesktopViewer {
         const issue = desktopSetup(status);
         const controller = record(status.activeController);
         if (issue) { this.close(issue); return; }
-        if (this.selectedId !== undefined && Array.isArray(status.displays)) {
-          const target = this.selecting ?? this.state.screen;
-          let moved: number | undefined;
-          let replaced = false;
-          for (const item of status.displays) {
-            const row = record(item);
-            const id = row?.id;
-            const index = row?.index;
-            if (!display(index) || typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) continue;
-            if (index === target && id !== this.selectedId) replaced = true;
-            if (id === this.selectedId) moved = index;
-          }
-          if (replaced || (moved !== undefined && moved !== target)) this.waitForReport(moved ?? target);
-        }
-        if (this.ready && this.selecting === undefined && Array.isArray(status.displays)) {
-          this.binary?.displayStatus(status.displays);
-          if (this.display.replaced(status.displays)) {
-            this.displayRevision++;
-            this.release();
-            this.changeDisplay(this.state.screen);
-            this.publish();
-          }
-        }
+        if (this.ready && Array.isArray(status.displays)) this.displayStatus(status.displays);
         // Without a controller, the owner shown here has left.
         if (this.ready && (controller ? controller.viewerId !== this.id : this.state.owner)) {
           this.mode('view', status);
@@ -603,25 +587,13 @@ export class RemoteDesktopViewer {
     if (type === 'session.closed') { this.goodbye(e.reason); return; }
     if (type === 'session.ready' || type === 'displays.changed') {
       if (!display(e.activeDisplayIndex)) { this.close('disconnected'); return; }
-      const screens: number[] = [];
-      if (Array.isArray(e.displays)) {
-        this.widths.clear();
-        this.displayIds.clear();
-        for (const item of e.displays) {
-          const row = record(item);
-          const index = row?.index;
-          if (!display(index) || screens.includes(index)) continue;
-          screens.push(index);
-          const id = row?.id;
-          if (typeof id === 'number' && Number.isSafeInteger(id) && id >= 0) this.displayIds.set(index, id);
-          this.widths.set(index, pointsWide(row));
-        }
-      }
+      const screens = Array.isArray(e.displays) ? this.listDisplays(e.displays) : [];
       const restored = this.state.notice === 'no_active_display' && screens.includes(e.activeDisplayIndex);
       if (restored) this.state.notice = '';
       this.reportedScreen = e.activeDisplayIndex;
-      const byId = this.selectedId !== undefined && screens.length > 0 && this.displayIds.size > 0;
-      const requested = byId ? screens.find(screen => this.displayIds.get(screen) === this.selectedId) : this.selecting;
+      this.reportedId = displayId(this.displays.get(this.reportedScreen));
+      const requested = this.rollingBack ? undefined : this.locateDisplay(screens, this.selecting, this.selectedId);
+      this.rollingBack = false;
       const pending = requested !== undefined && requested !== e.activeDisplayIndex &&
         (!screens.length || screens.includes(requested));
       if (!screens.includes(e.activeDisplayIndex)) screens.push(e.activeDisplayIndex);
@@ -1089,11 +1061,86 @@ export class RemoteDesktopViewer {
     else if (this.legacy) this.send(this.client!.setQuality(this.id, quality));
   }
 
+  // An empty or malformed list cannot establish that a monitor was unplugged.
+  private listDisplays(rows: DesktopEvent[]): number[] {
+    const screens: number[] = [];
+    for (const item of rows) {
+      const row = record(item);
+      if (!row || !display(row.index) || screens.includes(row.index)) continue;
+      if (!screens.length) this.displays.clear();
+      screens.push(row.index);
+      this.displays.set(row.index, row);
+    }
+    return screens;
+  }
+
+  private locateDisplay(screens: number[], index?: number, id?: number): number | undefined {
+    if (id !== undefined && screens.some(screen => displayId(this.displays.get(screen)) !== undefined)) {
+      return screens.find(screen => displayId(this.displays.get(screen)) === id);
+    }
+    return index;
+  }
+
+  private displayStatus(rows: DesktopEvent[]): void {
+    const screens = this.listDisplays(rows);
+    if (!screens.length) return;
+    if (this.rollingBack) {
+      this.restoreDisplay();
+      this.publish();
+      return;
+    }
+    const target = this.selecting ?? this.state.screen;
+    const moved = this.locateDisplay(screens, target, this.selectedId);
+    if (!screens.includes(target) || (this.selectedId !== undefined && moved !== target)) {
+      this.waitForReport(moved ?? target);
+      this.publish();
+      return;
+    }
+    if (this.selecting !== undefined) return;
+    this.binary?.displayStatus(rows);
+    if (this.display.replaced(rows)) {
+      this.displayRevision++;
+      this.release();
+      this.changeDisplay(this.state.screen);
+      this.publish();
+    }
+  }
+
+  // A failed legacy write can race a list update in either order. Restore the
+  // reported monitor by ID, or the only remaining screen if it was unplugged.
+  private restoreDisplay(): void {
+    const screens = Array.from(this.displays.keys());
+    const previous = this.locateDisplay(screens, this.reportedScreen, this.reportedId);
+    const index = previous !== undefined && (!screens.length || screens.includes(previous)) ?
+      previous : screens.length === 1 ? screens[0] : undefined;
+    if (screens.length) this.state.screens = screens;
+    if (index === undefined) {
+      this.waitForReport(this.reportedScreen);
+      return;
+    }
+    const changed = this.display.report(index, Array.from(this.displays.values()));
+    if (this.selecting === undefined && !changed) return;
+    if (this.streaming()) {
+      this.displayRevision++;
+      this.release();
+    }
+    this.changeDisplay(index);
+    this.updateNotice('display_ready');
+  }
+
   // A receipt is provisional. A reordered list can retire its decoder before the first draw.
   private waitForReport(index: number): void {
+    const live = this.streaming();
+    if (live) {
+      this.displayRevision++;
+      this.release();
+      this.cancelPaste();
+      this.state.phase = 'opening';
+      this.deadline(15000);
+    }
     this.needsDisplayReport = true;
     this.selecting = index;
-    if (this.presentation) {
+    if (live || this.presentation) {
       this.clearStartupRecovery();
       this.awaitPicture();
     }
@@ -1133,6 +1180,7 @@ export class RemoteDesktopViewer {
       this.clearDecodeRetry();
       this.presentation = undefined;
       if (this.streaming()) { this.publish(); return; }
+      this.reportedId = this.selectedId ?? displayId(this.displays.get(this.state.screen));
       this.selectedId = undefined;
       this.reportedScreen = this.state.screen;
       this.updateNotice('display_ready');
@@ -1148,7 +1196,8 @@ export class RemoteDesktopViewer {
     this.cancelPaste();
     if (this.binary) this.releaseButtons();
     this.selecting = index;
-    this.selectedId = this.displayIds.get(index);
+    this.rollingBack = false;
+    this.selectedId = displayId(this.displays.get(index));
     this.needsDisplayReport = false;
     this.state.phase = 'opening';
     this.clearStartupRecovery();
@@ -1170,9 +1219,9 @@ export class RemoteDesktopViewer {
           const receiptId = typeof id === 'number' && Number.isSafeInteger(id) && id >= 0 ? id : undefined;
           this.changeDisplay(index, this.selectedId ?? receiptId);
         } else {
-          this.display.report(this.reportedScreen, []);
-          this.changeDisplay(this.reportedScreen);
-          this.updateNotice('display_ready');
+          this.rollingBack = true;
+          this.selectedId = undefined;
+          this.restoreDisplay();
         }
         this.publish();
       });
@@ -1204,6 +1253,7 @@ export class RemoteDesktopViewer {
     this.earlyVideo = [];
     this.acks.reset();
     this.state.phase = 'stopped';
+    this.updateNotice('display_ready');
     this.state.previousNode = this.change?.previous;
     this.change = undefined;
     this.state.control = false;

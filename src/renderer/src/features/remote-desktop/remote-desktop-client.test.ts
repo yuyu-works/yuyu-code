@@ -2153,6 +2153,40 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     return { first, back, replies, request, report, frame, snapshot, inputs, status, drawFrame }
   }
 
+  it.each(['receipt', 'report'])(
+    'retires a display removed during decoding after a %s',
+    async (source) => {
+      const { first, frame, report, inputs, status, snapshot, drawFrame } =
+        await rpcDisplaySession()
+      const select = selectRemoteDesktopDisplay('rpc', 1)
+      if (source === 'report') report(1)
+      first.resolve({ activeDisplayIndex: 1, display: screen(1) })
+      await select
+      drawFrame.mockClear()
+      const old = { width: 800, height: 600, close: vi.fn() }
+      const decoding = createDeferred<typeof old>()
+      const decode = vi.fn().mockReturnValueOnce(decoding.promise).mockResolvedValue(old)
+      vi.stubGlobal('createImageBitmap', decode)
+      frame(1)
+      expect(decode).toHaveBeenCalledOnce()
+      status([screen(0)])
+      decoding.resolve(old)
+      await flushMicrotasks()
+      frame(1)
+      await flushMicrotasks()
+      sendRemoteDesktopInput('rpc', enter)
+      expect.soft(drawFrame).not.toHaveBeenCalled()
+      expect.soft(snapshot().hasFirstFrame).toBe(false)
+      expect(inputs()).toEqual([])
+      report(0, [screen(0)])
+      frame(0)
+      await flushMicrotasks()
+      sendRemoteDesktopInput('rpc', enter)
+      expect(inputs()).toHaveLength(1)
+      expect(snapshot()).toMatchObject({ activeDisplayIndex: 0, hasFirstFrame: true })
+    },
+  )
+
   it.each(['queued return', 'status during return', 'index-only receipt', 'unchanged display'])(
     'checks the identity of a decoding rollback frame before enabling input (%s)',
     async (scenario) => {

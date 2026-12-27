@@ -705,6 +705,113 @@ test('a status list replacing the same index retires the pending picture without
   assert.equal(f.state.phase, 'live');
 });
 
+for (const source of ['receipt', 'report', 'binary report']) {
+  test('a display removed during decoding cannot restore input after a ' + source, async t => {
+    const a = { index: 0, id: 10 };
+    const b = { index: 1, id: 11 };
+    const lane = source === 'binary report';
+    const f = lane ? await binary(t) : fixture(t);
+    const openedHere = { ...opened, viewerId: f.id ?? viewerId, displays: [a, b] };
+    if (lane) f.control('session.ready', openedHere);
+    else {
+      f.answers.open = () => openedHere;
+      await f.start();
+    }
+    const picture = lane ? f.video : f.frame;
+    const report = activeDisplayIndex => {
+      const data = { activeDisplayIndex, displays: activeDisplayIndex ? [a, b] : [a] };
+      if (lane) f.control('displays.changed', data);
+      else f.emit('displays', data);
+    };
+    picture(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    if (source !== 'receipt') report(1);
+    await setImmediate();
+    picture(2, 1);
+    const stale = f.presented;
+    f.emit('status', { status: { ...ready, displays: [] } });
+    assert.equal(f.presented, stale);
+    f.emit('status', { status: { ...ready, displays: [a] } });
+    stale();
+    picture(3, 1);
+    f.viewer.input(move);
+    await setImmediate();
+    const inputs = () => lane ? f.messages.filter(m => m.type === 'input') : f.sent('input');
+    assert.equal(inputs().length, 0);
+    assert.equal(f.state.phase, 'opening');
+    assert.notEqual(f.presented, stale);
+    report(0);
+    picture(4);
+    stale();
+    assert.equal(f.state.phase, 'opening');
+    f.presented();
+    f.viewer.input(move);
+    await setImmediate();
+    assert.deepEqual(f.packets.map(p => p.seq), [1, 2, 4]);
+    assert.equal(inputs().length, 1);
+  });
+}
+
+for (const when of ['before failure', 'during decode', 'moved', 'ambiguous', 'empty list']) {
+  test('legacy rollback follows the last available display: ' + when, async t => {
+    const f = fixture(t);
+    const a = { index: 0, id: 10 };
+    const b = { index: 1, id: 11 };
+    const c = { index: 1, id: 12 };
+    const moved = { ...b, index: 2 };
+    f.answers.open = () => ({ ...opened, displays: [a, b] });
+    await f.start();
+    f.frame(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    await setImmediate();
+    f.frame(2, 1);
+    f.presented();
+    const reply = Promise.withResolvers();
+    f.answers.selectDisplay = () => reply.promise;
+    f.viewer.selectDisplay(0);
+    const next = when === 'moved' ? [a, c, moved] : when === 'ambiguous' ? [a, c] : when === 'empty list' ? [] : [a];
+    const update = () => f.emit('status', { status: { ...ready, displays: next } });
+    if (when !== 'during decode') update();
+    reply.reject(new Error('Selection failed'));
+    await setImmediate();
+    const active = when === 'moved' ? 2 : when === 'empty list' ? 1 : 0;
+    if (when === 'during decode') {
+      f.frame(3, 1);
+      const old = f.presented;
+      update();
+      old();
+    }
+    if (when === 'ambiguous') {
+      f.frame(4, 0);
+      f.frame(5, 1);
+      assert.equal(f.packets.length, 2);
+      f.emit('displays', { activeDisplayIndex: 0, displays: next });
+    }
+    f.viewer.input(move);
+    assert.equal(f.sent('input').length, 0);
+    assert.equal(f.state.screen, active);
+    f.frame(6, active === 1 ? 0 : 1);
+    f.frame(7, active);
+    assert.deepEqual(f.packets.map(p => p.seq), when === 'during decode' ? [1, 2, 3, 7] : [1, 2, 7]);
+    f.presented();
+    f.viewer.input(move);
+    assert.equal(f.sent('input').length, 1);
+    assert.equal(f.choices.screen, active);
+  });
+}
+
+test('a display wait ends when the connection drops before presentation', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.emit('notice', { code: 'display_waiting' });
+  assert.equal(f.state.notice, 'display_waiting');
+  f.viewer.disconnected('cut');
+  assert.equal(f.state.phase, 'stopped');
+  assert.equal(f.state.notice, '');
+});
+
 test('a failed selection restores the confirmed display and ignores a late failure', async t => {
   for (const confirmed of [false, true]) {
     const f = fixture(t);

@@ -147,11 +147,17 @@ export class RemoteDesktopPictureTarget {
     if (!displays.length) return
     this.displays = displays
     if (this.rejected) return this.rollback(this.rejected)?.index
-    const target = this.pending ?? this.receipt
-    if (target?.id === undefined) return
-    const moved = displays.find((d) => displayId(d) === target.id)
+    const selection = this.pending ?? this.receipt
+    const target = selection ?? this.confirmed
+    if (!target) return
+    const current = displays.find((d) => d.index === target.index)
+    const moved =
+      target.id === undefined ? undefined : displays.find((d) => displayId(d) === target.id)
+    // An unnumbered entry is inconclusive. A missing index in a populated list retires
+    // even a confirmed decoder, before its next output can re-enable input.
+    if (current && (!selection || target.id === undefined)) return
     if (moved?.index === target.index) return
-    if (!moved && displayId(displays.find((d) => d.index === target.index)) === undefined) return
+    if (!moved && current && displayId(current) === undefined) return
     // Moving a successful selection does not undo its receipt.
     this.pending = { ...target, index: moved?.index ?? target.index }
     this.needsReport = !this.queued || !moved
