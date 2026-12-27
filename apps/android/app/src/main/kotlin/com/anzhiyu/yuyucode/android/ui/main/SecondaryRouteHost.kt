@@ -538,7 +538,10 @@ fun SecondaryRouteHost(
         is AppRoute.AgentDetail -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                AgentDetailScreen(app = app, host = host, agentId = route.agentId, onBack = onBack)
+                androidx.compose.runtime.key(host, route.agentId) {
+                    AgentDetailScreen(app = app, host = host, agentId = route.agentId,
+                        onBack = onBack, onNavigate = onNavigate)
+                }
             } else {
                 HostMissingFallback(onBack = onBack)
             }
@@ -604,7 +607,9 @@ fun SecondaryRouteHost(
         is AppRoute.HostNotifications -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                HostNotificationsScreen(app = app, host = host, onBack = onBack)
+                androidx.compose.runtime.key(host) {
+                    HostNotificationsScreen(app = app, host = host, onBack = onBack)
+                }
             } else {
                 HostMissingFallback(onBack = onBack)
             }
@@ -714,6 +719,8 @@ fun SecondaryRouteHost(
 
         is AppRoute.Usage -> UsageTabScreen(
             app = app,
+            accountAgentId = route.agentId,
+            accountPlanKey = route.planKey,
             hostIdFilter = route.hostId,
             onBack = onBack,
             onNavigate = onNavigate,
@@ -722,13 +729,15 @@ fun SecondaryRouteHost(
         is AppRoute.PlanLimits -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                PlanLimitsDetailScreen(
-                    app = app,
-                    host = host,
-                    cardKey = route.cardKey,
-                    onBack = onBack,
-                    onNavigate = onNavigate,
-                )
+                androidx.compose.runtime.key(host, route.cardKey) {
+                    PlanLimitsDetailScreen(
+                        app = app,
+                        host = host,
+                        cardKey = route.cardKey,
+                        onBack = onBack,
+                        onNavigate = onNavigate,
+                    )
+                }
             } else {
                 HostMissingFallback(onBack = onBack)
             }

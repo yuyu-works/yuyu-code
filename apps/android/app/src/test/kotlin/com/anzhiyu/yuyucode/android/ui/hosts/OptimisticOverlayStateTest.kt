@@ -10,6 +10,22 @@ import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 class OptimisticOverlayStateTest {
 
     @Test
+    fun `a failed subscription toggle rolls back only on its computer`() {
+        val first = OptimisticOverlayState(NotificationChoices(planLimits = true, subscriptionExpiry = false))
+        val second = OptimisticOverlayState(NotificationChoices(planLimits = false, subscriptionExpiry = true))
+        val (pending, token) = first.begin("subscriptionExpiry") { it.copy(subscriptionExpiry = true) }
+        val (another, otherToken) = second.begin("subscriptionExpiry") { it.copy(subscriptionExpiry = false) }
+        assertEquals(true, pending.effective.subscriptionExpiry)
+        val reverted = pending.rollback("subscriptionExpiry", token)
+        assertEquals(first.effective, reverted.effective)
+        assertEquals(false, another.effective.subscriptionExpiry)
+        assertEquals(false, another.effective.planLimits)
+        val (retry, retryToken) = reverted.begin("subscriptionExpiry") { it.copy(subscriptionExpiry = true) }
+        assertEquals(true, retry.commit("subscriptionExpiry", retryToken, retry.effective).effective.subscriptionExpiry)
+        assertEquals(second.effective, another.rollback("subscriptionExpiry", otherToken).effective)
+    }
+
+    @Test
     fun `toggling one setting updates effective state immediately without marking sibling keys pending`() {
         val initial = HostSettings(
             general = HostSettings.General(
