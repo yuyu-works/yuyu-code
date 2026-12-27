@@ -342,7 +342,8 @@ export struct NewSessionPage {
     this.roleRequest++;
     this.roleEvents?.();
     this.roleEvents = null;
-    this.keepOptions();
+    if (this.optionsReady) this.keepOptions();
+    else this.keepUploadProject();
     this.optionsReady = false;
     const trial = this.roleDraft?.trial;
     if (trial) {
@@ -363,6 +364,25 @@ export struct NewSessionPage {
 
   private currentRoleDraft(): SessionRoleDraft | undefined {
     return this.roleDraft !== undefined && this.roleDraft.owner === this.store.workflowOwner() ? this.roleDraft : undefined;
+  }
+
+  // An upload can outlive the page before agents load. Only the route's explicit project
+  // is known then. Keep the agent's choices, but not another project's worktree or workflow.
+  private keepUploadProject(): void {
+    const id = this.ownerDraftId;
+    if (!id || !this.shareCurrent() || this.currentRoleDraft()?.options || this.hostId !== this.initialHostId ||
+      (!this.initialProjectPath && !this.initialNoProject) || this.tiles().length === 0) return;
+    const options: DraftOptions = {
+      hostId: this.hostId, projectPath: this.projectPath ?? undefined, noProject: this.noProject,
+    };
+    const saved = this.store.draftOptions(id);
+    if (saved && saved.hostId === this.hostId) {
+      if (saved.projectPath === options.projectPath && !!saved.noProject === this.noProject) return;
+      options.agentId = saved.agentId;
+      options.picks = saved.picks;
+      options.provider = saved.provider;
+    }
+    this.store.setDraftOptions(id, options);
   }
 
   keepOptions(): void {
@@ -697,6 +717,9 @@ export struct NewSessionPage {
       return;
     }
     const previousHost = this.hostId;
+    // Snapshot the editor before switching drafts or reloading this computer. Recovery may
+    // already have replaced the draft with another computer's files and options.
+    if (this.ownerDraftId && previousHost && (userInitiated || previousHost === id)) this.keepOptions();
     const restored = !!this.ownerDraftId && this.store.selectNewDraftHost(id, userInitiated, !previousHost);
     if (restored === undefined) return;
     if (restored) this.prompt = this.store.draftText(this.draftId());

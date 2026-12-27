@@ -595,7 +595,7 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
       initialWorkflowId: route.workflowId ?? '',
       getUIContext: () => ({ getHostContext: () => ({}) }),
       loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {}, defaultAgentIdFor: () => 'pi',
-      effectiveConfig: () => [], hasNoModelSources: () => false, providerArgForStart: () => undefined,
+      hasNoModelSources: () => false, providerArgForStart: () => undefined,
       onCreated: leave, onCreatedTask: leave, onBack: leave,
     });
     page.aboutToAppear();
@@ -738,6 +738,101 @@ for (const entry of ['switching computers', 'opening another computer', 'selecti
     assert.equal(page.prompt, text);
     assert.deepEqual(page.tiles().map(tile => tile.record), [photo]);
     page.aboutToDisappear();
+  });
+}
+
+async function pendingUpload(page) {
+  const client = page.store.clients.get(page.hostId);
+  const call = client.call.bind(client);
+  const reply = Promise.withResolvers();
+  const attachment = { id: 'file-A', name: 'trial.txt', type: 'text/plain' };
+  client.call = async request => {
+    if (request.method === 'attachments.add') return reply.promise;
+    if (request.method === 'attachments.held') return { heldAttachments: [attachment.id] };
+    return call(request);
+  };
+  const upload = page.pickAttachment('files');
+  await tick();
+  assert.equal(page.tiles().length, 1);
+  assert.equal(page.tiles()[0].record, undefined);
+  return async () => {
+    reply.resolve({ attachment });
+    await upload;
+    return attachment;
+  };
+}
+
+function offerPermissionModes(store) {
+  const choices = ['read-only', 'agent-full-access'].map(value => ({ value, name: value }));
+  store.agentOptionsByHost.h1 = [{ agentId: 'codex', config: [
+    { id: 'mode', category: 'mode', value: 'agent-full-access', choices },
+  ] }];
+}
+
+test('switching back after upload shows and sends the latest project and permission', async () => {
+  const { store, show, disk, key, calls } = twoComputers();
+  offerPermissionModes(store);
+  store.availableAgents = async () => [{ id: 'codex' }];
+  disk.set(key, { text: 'Review this', held: [], attachmentHost: 'h1',
+    options: { hostId: 'h1', projectPath: '/a', agentId: 'codex', picks: { mode: 'agent-full-access' } } });
+  const page = await show();
+  const shown = () => [page.project()?.path, page.effectiveConfig()[0].value];
+  assert.deepEqual(shown(), ['/a', 'agent-full-access']);
+  await page.pick('mode', 'read-only');
+  await page.chooseProject('/b');
+  const finish = await pendingUpload(page);
+  await page.chooseHost('h2', true);
+  assert.equal(page.hostId, 'h1');
+  assert.deepEqual(shown(), ['/b', 'read-only']);
+  const file = await finish();
+  await page.chooseHost('h2', true);
+  assert.equal(page.hostId, 'h2');
+  assert.equal(page.prompt, '');
+  const saved = disk.get(key).otherDrafts[0].options;
+  await page.chooseHost('h1', true);
+  await tick();
+  assert.equal(page.prompt, 'Review this');
+  assert.deepEqual(page.tiles().map(tile => tile.record), [file]);
+  const display = shown();
+  await page.start();
+  const created = calls.find(call => call.method === 'sessions.create')?.params;
+  assert.ok(created);
+  const expected = ['/b', 'read-only'];
+  assert.deepEqual({ saved: [saved.projectPath, saved.picks.mode], display,
+    sent: [created.projectPath, created.options.mode] }, { saved: expected, display: expected, sent: expected });
+  assert.deepEqual(created.prompt[1].ref.attachment, file);
+  page.aboutToDisappear();
+});
+
+for (const existing of [false, true]) {
+  test('an upload started before agents arrive keeps the chosen project ' +
+    (existing ? 'over the old project' : 'over the default project'), async () => {
+    const { store, show, openFromHome, projects, calls, disk, key } = twoComputers();
+    projects.reverse();
+    offerPermissionModes(store);
+    if (existing) {
+      disk.set(key, { text: 'Review this', held: [], attachmentHost: 'h1',
+        options: { hostId: 'h1', projectPath: '/b', agentId: 'codex', picks: { mode: 'read-only' } } });
+    }
+    const agents = Promise.withResolvers();
+    store.availableAgents = () => agents.promise;
+    const first = await show();
+    assert.equal(first.optionsReady, false);
+    const finish = await pendingUpload(first);
+    first.onBack();
+    first.aboutToDisappear();
+    agents.resolve([{ id: 'codex' }]);
+    const back = await openFromHome('h2');
+    assert.equal(back.hostId, 'h1');
+    const file = await finish();
+    assert.deepEqual(back.tiles().map(tile => tile.record), [file]);
+    assert.equal(back.project()?.path, '/a');
+    if (existing) assert.equal(back.effectiveConfig()[0].value, 'read-only');
+    await back.start();
+    const created = calls.find(call => call.method === 'sessions.create')?.params;
+    assert.equal(created?.projectPath, '/a');
+    if (existing) assert.equal(created.options.mode, 'read-only');
+    back.aboutToDisappear();
   });
 }
 

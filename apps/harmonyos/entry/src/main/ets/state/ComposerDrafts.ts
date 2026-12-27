@@ -109,7 +109,11 @@ export function withRefs(current: ContentRefItem[], added: ContentRefItem[]): Co
 
 /** Options alone are not a draft: nothing was written that could be lost. */
 export function draftHasContent(draft: SessionDraft): boolean {
-  return !!draft.otherDrafts?.length || draft.sharedFileIds !== undefined || !boxIsEmpty(draft) ||
+  return !!draft.otherDrafts?.length || activeDraftHasContent(draft);
+}
+
+function activeDraftHasContent(draft: SessionDraft): boolean {
+  return draft.sharedFileIds !== undefined || !boxIsEmpty(draft) ||
     draft.held.length > 0 || (draft.outgoing?.length ?? 0) > 0 || draft.switchTo !== undefined;
 }
 
@@ -587,7 +591,7 @@ export class ComposerDrafts {
   /** The options to show again with a draft. Those of a message sent or emptied since are dropped. */
   restoreOptions(id: string): DraftOptions | undefined {
     const draft = this.load(id);
-    if (draftHasContent(draft)) return draft.options;
+    if (activeDraftHasContent(draft)) return draft.options;
     if (draft.options !== undefined) this.drafts.set(id, withSessionChanges(draft, { options: undefined }));
     return undefined;
   }
