@@ -592,3 +592,24 @@ test('the whole group contributes to the visual and spoken destructive warning',
   assert.doesNotMatch(textOn(page), /Destructive/);
   assert.equal(warning(), false);
 });
+
+test('the plus button follows create support even if another computer failed to load', t => {
+  const { page, store } = fixture(t);
+  const opened = [];
+  page.onNewRoutine = host => opened.push(host);
+  store.routines = [];
+  store.routinesLoadedByHost.a = false;
+  store.routinesErrorByHost.a = 'unavailable';
+  page.update();
+  const buttons = () => all(page, 'GlassGroupIcon');
+  assert.equal(buttons().length, 2);
+  store.hosts.push({ id: 'b', name: 'Laptop' });
+  store.routinesLoadedByHost.b = true;
+  page.support = [{ hostId: 'a', missing: ['routines.create'] }];
+  page.update();
+  buttons()[1].onClick[0]();
+  assert.deepEqual(opened, ['']);
+  store.isHostConnected = () => false;
+  page.update();
+  assert.equal(buttons().length, 1);
+});

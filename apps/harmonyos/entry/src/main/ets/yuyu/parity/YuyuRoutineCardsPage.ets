@@ -679,10 +679,6 @@ export struct RoutineChecklist {
     this.back = backSteps.open((): void => this.search());
   }
 
-  private canCreate(): boolean {
-    return this.view.canCreate && (this.view.rows.length > 0 || !this.view.notes.some(note => note.state === 'failed'));
-  }
-
   private hostName(): string {
     return this.store.hosts.find(h => h.id === this.scope())?.name ?? stringsFor(this.language).allComputers;
   }
@@ -731,12 +727,12 @@ export struct RoutineChecklist {
           GlassGroup({ palette: this.palette, isDark: this.isDark }) {
             GlassGroupIcon({ icon: 'search', label: stringsFor(this.language).navSearch, palette: this.palette })
               .onClick((): void => this.search());
-            if (this.canCreate()) {
+            if (this.view.canCreate) {
               GlassGroupIcon({ icon: 'plus', label: routineCopy(this.language).newRoutine, palette: this.palette })
                 .onClick((): void => this.onNewRoutine(this.scope()));
             }
           }
-        } else if (this.canCreate()) {
+        } else if (this.view.canCreate) {
           GlassButton({ icon: 'plus', label: routineCopy(this.language).newRoutine, buttonSize: 44,
             palette: this.palette, isDark: this.isDark, onTap: (): void => this.onNewRoutine(this.scope()) });
         }
@@ -832,7 +828,7 @@ export struct RoutineChecklist {
         Button(projectStrings(this.language).addComputer).width('100%').constraintSize({ minHeight: 44 })
           .backgroundColor(this.palette.control).fontColor(this.palette.onFill).onClick(this.onAddComputer);
       }.padding(24).margin({ top: 24 }).borderRadius(24).backgroundColor(this.palette.card).width('100%');
-    } else if (this.view.empty && this.canCreate()) {
+    } else if (this.view.empty && this.view.canCreate) {
       this.Section(routinesWords(this.language).start);
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
         ForEach(routineExamples(this.language === 'zh-CN'), (example: RoutineExample, index: number) => {
