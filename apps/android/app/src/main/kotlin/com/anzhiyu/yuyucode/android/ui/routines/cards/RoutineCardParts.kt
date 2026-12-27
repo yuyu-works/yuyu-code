@@ -204,12 +204,13 @@ internal fun RoutineCardActions(
     }
 }
 
-// Only a complete terminal output block may accompany a command. A fence followed
-// by a note (even another fenced note) must not hide that note from the user.
+// Only an exact command echo or a complete terminal output block may accompany a command.
+// A fence followed by a note (even another fenced note) must not hide that note.
 private fun ToolContent.isRoutineOutput(command: String): Boolean {
     if (this !is ToolContent.Markdown || permissionLines != null) return false
     val text = markdown.trim()
-    if (text.isEmpty() || text == command || text == "$ $command") return true
+    val echo = text.removeSurrounding("`").removePrefix("$ ")
+    if (text.isEmpty() || text == command || echo == command) return true
     val fence = text.takeWhile { it == '`' }
     if (fence.length < 3) return false
     val block = if (text.startsWith("${fence}console\n")) "$fence\n" + text.substringAfter('\n') else text

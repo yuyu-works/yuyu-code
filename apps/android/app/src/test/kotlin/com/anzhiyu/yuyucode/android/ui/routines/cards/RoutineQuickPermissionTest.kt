@@ -48,14 +48,25 @@ class RoutineQuickPermissionTest {
             assertEquals(input, quick(command.copy(rawInput = input))?.tool?.rawInput)
         }
         assertEquals(fetch.rawInput, quick(fetch)?.tool?.rawInput)
-        for (input in listOf("{}", " [] ", """{"cmd":"build"}""", "[1,2]", "echo A & echo B", "server &",
-            "one&&two", "one\ntwo", "echo \u202Ehidden", " ", "a".repeat(61))) {
+        for (input in listOf(
+            "{}", " [] ", """{"cmd":"build"}""", "[1,2]", "echo A & echo B", "server &",
+            "one&&two", "one\ntwo", "echo \u202Ehidden", " ", "a".repeat(61),
+        )) {
             assertNull(quick(command.copy(rawInput = input)), input)
         }
         assertNull(quick(command.copy(title = "mcp__example__run")))
         assertNull(quick(fetch.copy(title = "kettu: browser_navigate")))
         assertNull(quick(fetch.copy(rawInput = "https://example.org/ more")))
         assertNull(quick(command, permission.copy(risk = PermissionRisk.DESTRUCTIVE)))
+    }
+
+    @Test
+    fun terminalEchoMustRepeatExactlyTheVisibleCommand() {
+        val echo = ToolContent.Markdown("`$ pnpm test`")
+        val output = ToolContent.Markdown(fenceToolOutput("running"))
+        assertEquals(command.rawInput, quick(command.copy(content = listOf(echo, output)))?.tool?.rawInput)
+        assertNull(quick(command.copy(content = listOf(echo.copy(markdown = "`$ pnpm test`\nAccess another folder")))))
+        assertNull(quick(command.copy(content = listOf(echo.copy(markdown = "`$ pnpm build`")))))
     }
 
     @Test
