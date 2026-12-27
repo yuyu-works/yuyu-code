@@ -8778,9 +8778,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
     const verify = verifyFull || (!verified && this.requiresApprovalVerification());
     const permission = this.permissionForAnswer(sessionId, requestId);
-    const command = permission?.commandInput !== undefined || permission?.toolKind === 'execute';
+    // A read or search can gain commandInput while its answer is waiting for the first write.
+    const mayRunCommand = permission?.commandInput !== undefined || permission?.toolKind === 'execute' ||
+      permission?.toolKind === 'read' || permission?.toolKind === 'search';
     let commandGuard: PermissionGuard | undefined = undefined;
-    if (verify || (!verified && command)) {
+    if (verify || (!verified && mayRunCommand)) {
       const kind = permission?.options.find((option) => option.optionId === optionId)?.kind;
       const refusal = kind === 'reject_once' || kind === 'reject_always' || kind === 'deny' ||
         kind === 'reject' || kind === 'cancelled';
