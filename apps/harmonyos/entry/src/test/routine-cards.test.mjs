@@ -513,6 +513,38 @@ for (const result of ['same', 'failed', 'changed', 'left', 'locked', 'suggestion
   });
 }
 
+test('a stalled request read releases the checklist and cannot send a late answer', async t => {
+  const { page, pending, store, sent, alerts } = fixture(t);
+  const { store: live } = openApp();
+  const read = Promise.withResolvers();
+  live.pendingAsksBySession = store.pendingAsksBySession;
+  live.pendingAskReads.set('a/s', read.promise);
+  store.waitForPendingAsks = id => live.waitForPendingAsks(id);
+  const tap = controls(page).find(c => c.label.includes('Allow once'));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  pending.loading = true;
+  tap.press();
+  assert.ok(page.answering);
+  t.mock.timers.tick(15000);
+  await tick();
+  assert.equal(page.answering, '');
+  assert.match(alerts.at(-1), /timed out.*try again/i);
+  const retry = Promise.withResolvers();
+  live.refreshPendingAsks = (ids, force) => {
+    assert.deepEqual(ids, ['a/s']);
+    assert.equal(force, true);
+    live.pendingAskReads.set('a/s', retry.promise);
+  };
+  tap.press();
+  read.resolve();
+  await tick();
+  assert.deepEqual(sent, []);
+  pending.loading = false;
+  retry.resolve();
+  await tick();
+  assert.deepEqual(sent, [['a/s', 'permission', 'yes']]);
+});
+
 test('a second pending read supersedes the first without completing the wait early', async () => {
   const { store } = openApp();
   const first = Promise.withResolvers();

@@ -1270,6 +1270,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private extensionUndos: Record<string, ExtensionUndoState> = {};
   private pendingAskInFlight: Map<string, number> = new Map();
   private pendingAskReads: Map<string, Promise<void>> = new Map();
+  private stalledAskReads: WeakSet<Promise<void>> = new WeakSet();
   private pendingAskRound: number = 0;
   private staleAskThreads: WeakSet<SessionThread> = new WeakSet();
   private pendingAskNeedsDrain: boolean = false;
@@ -3033,12 +3034,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.scheduleNotificationSync();
   }
 
-  // A forced refresh can replace a read before it finishes. Never let the older one clear its successor.
-  async waitForPendingAsks(sessionId: string): Promise<void> {
-    while (this.pendingAsksBySession[sessionId]?.loading) {
-      const reading = this.pendingAskReads.get(sessionId);
-      if (!reading) return;
-      await reading;
+  // Bound only the answer's wait. Other views share the read, and a retry can request a fresh one.
+  async waitForPendingAsks(sessionId: string): Promise<string | undefined> {
+    if (!this.pendingAsksBySession[sessionId]?.loading) return undefined;
+    let reading = this.pendingAskReads.get(sessionId);
+    if (reading && this.stalledAskReads.has(reading)) this.refreshPendingAsks([sessionId], true);
+    let timer = -1;
+    const deadline = new Promise<void>((_, reject) => {
+      timer = setTimeout((): void => reject(new Error('Request timed out')), 15000);
+    });
+    try {
+      // A forced refresh may replace the read. Keep the same deadline across replacements.
+      while (this.pendingAsksBySession[sessionId]?.loading) {
+        reading = this.pendingAskReads.get(sessionId);
+        if (!reading) throw new Error('Host request failed');
+        await Promise.race([reading, deadline]);
+      }
+      return undefined;
+    } catch (error) {
+      if (reading && reading === this.pendingAskReads.get(sessionId)) this.stalledAskReads.add(reading);
+      return rpcFailureWords(error, this.effectiveAppLanguage());
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -8737,7 +8754,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         if (!verified(false) || await securityLock.verifySensitiveAction(prompt) !== 'success') {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
-        if (batchCurrent) await this.waitForPendingAsks(sessionId);
+        if (batchCurrent) {
+          const error = await this.waitForPendingAsks(sessionId);
+          if (error) return { status: 'failed', error };
+        }
         if (!verified(false)) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }

@@ -1109,3 +1109,40 @@ test('the result card verifies a single permission before waiting for a concurre
   assert.deepEqual(sent, [['permissions.respond', 'yes']]);
   assert.equal(attempts, 1);
 });
+
+for (const afterVerification of [false, true]) {
+  test('a stalled request read releases the result card ' + (afterVerification ? 'after verification' : 'before denial'), async t => {
+    const read = Promise.withResolvers();
+    let attempts = 0;
+    const { page, pending, store, alerts } = await waiting(t, {
+      securityLock: { lockCount: 0, isLocked: false, verifySensitiveAction: async () => { attempts++; return 'success'; } },
+      notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    });
+    const sent = [];
+    store.clients.get('h1').call = async req => { sent.push([req.method, req.params.optionId]); return {}; };
+    store.botWorkApprovalRouteFor = () => undefined;
+    const list = mountedComponent(page, scope.YuyuRoutineResults);
+    const run = list.rt.activeRun;
+    const shown = list.ask(run);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    store.pendingAskReads.set('h1/s', read.promise);
+    if (!afterVerification) pending.loading = true;
+    const answer = list.answer(run, shown, afterVerification);
+    pending.loading = true;
+    await tick();
+    assert.equal(attempts, afterVerification ? 1 : 0);
+    assert.equal(list.answering, true);
+    t.mock.timers.tick(15000);
+    await tick();
+    assert.equal(list.answering, false);
+    assert.match(alerts.at(-1), /timed out.*try again/i);
+    pending.loading = false;
+    read.resolve();
+    await answer;
+    await tick();
+    assert.deepEqual(sent, []);
+    await list.answer(run, list.ask(run), afterVerification);
+    assert.equal(attempts, afterVerification ? 2 : 0);
+    assert.deepEqual(sent, [['permissions.respond', afterVerification ? 'yes' : 'no']]);
+  });
+}

@@ -236,7 +236,13 @@ export struct RoutineChecklist {
     this.answering = source.card.key;
     try {
       const sid = source.card.sessionId;
-      if (this.store.pendingAsksBySession[sid]?.loading) await this.store.waitForPendingAsks(sid);
+      if (this.store.pendingAsksBySession[sid]?.loading) {
+        const error = await this.store.waitForPendingAsks(sid);
+        if (error) {
+          if (active()) this.store.showToast(error, '', undefined, 'alert');
+          return;
+        }
+      }
       if (!active()) return;
       const picks = choosePermissions(this.store, source.needs, allow, this.language, guard);
       if (picks.length !== 1) {

@@ -340,7 +340,13 @@ export struct YuyuRoutineResults {
     this.answering = true;
     try {
       const sid = runSession(this.rt.hostId, run);
-      if (this.store.pendingAsksBySession[sid]?.loading) await this.store.waitForPendingAsks(sid);
+      if (this.store.pendingAsksBySession[sid]?.loading) {
+        const error = await this.store.waitForPendingAsks(sid);
+        if (error) {
+          if (active()) this.store.showToast(error, '', undefined, 'alert');
+          return;
+        }
+      }
       if (!active()) return;
       const choices = choosePermissions(this.store, shown.items, allow, this.lang, guard);
       if (choices.length !== 1) {
