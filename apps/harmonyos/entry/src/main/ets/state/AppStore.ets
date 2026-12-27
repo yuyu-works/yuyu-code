@@ -9989,10 +9989,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return true;
   }
 
-  async checkSend(hostId: string, scope: string, requestId: string): Promise<boolean> {
+  async checkSend(hostId: string, scope: string, requestId: string, current?: () => boolean): Promise<boolean> {
     const client = this.clientFor(hostId);
     if (!this.hostOnline(hostId)) throw new Error('offline');
-    const update = await client.call(client.wire.checkSend(scope, requestId));
+    const update = await client.call(client.wire.checkSend(scope, requestId), undefined, current, current ? 'noReplay' : undefined);
     const answer = update.result as Record<string, Object> | null | undefined;
     if (typeof answer?.['sent'] !== 'boolean') {
       throw new HostCallError('unknown_method', 'Unknown method');
