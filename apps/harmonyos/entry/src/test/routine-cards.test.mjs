@@ -196,3 +196,38 @@ test('the clock follows device hours in both languages', () => {
   assert.equal(model.routineClock(now, 'zh-CN', false), '下午2:33');
   assert.equal(model.routineClock(now, 'en', false), '2:33 PM');
 });
+
+const { YuyuBotRoutinesPage } = load('yuyu/parity/YuyuBotRoutinesPage.ets', {
+  ...scope, accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'one',
+});
+
+test('the Bot page uses only ended, scopes by host and Bot, and keeps the switch separate', async t => {
+  const { store, routine, alerts } = fixture(t);
+  routine.botId = 'helper';
+  routine.nextRunAt = Date.now() + 120000;
+  store.routines.push({ ...routine, hostId: 'b', name: 'Another host' }, { ...routine, id: 'r2', botId: 'other', name: 'Another Bot' });
+  store.workflowOwner = () => 'account';
+  store.hostConnectionGeneration = () => 1;
+  store.botById = () => ({ name: 'Helper' });
+  store.fetchFreshRoutine = async () => routine;
+  store.updateRoutine = async () => { throw new Error('Update failed'); };
+  const calls = [];
+  const page = open(YuyuBotRoutinesPage, {
+    store, palette: LIGHT_PALETTE, hostId: 'a', botId: 'helper',
+    onOpenRoutine: (...args) => calls.push(args), onAllRoutines: () => calls.push('all'),
+  });
+  t.after(() => page.aboutToDisappear());
+  assert.match(textOn(page), /4 new/);
+  assert.doesNotMatch(textOn(page), /Another|6 new/);
+  assert.equal(all(page, 'TurnDots').length, 1);
+  all(page, 'Toggle')[0].onChange[0](false);
+  await tick();
+  assert.deepEqual(alerts, ['Update failed']);
+  assert.equal(page.busy.length, 0);
+  assert.deepEqual(calls, []);
+  controls(page).find(c => c.label.includes('Morning')).press();
+  controls(page).find(c => c.label.includes('All routines')).press();
+  assert.deepEqual(calls, [['a', 'r'], 'all']);
+  store.isHostConnected = () => false;
+  assert.equal(all(page, 'Toggle')[0].enabled[0], false);
+});
