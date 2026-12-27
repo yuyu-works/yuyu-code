@@ -548,18 +548,28 @@ describe('manual history reload', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
-  it.each([true, false])(
-    'saves a concurrent report after a history commit (success %s)',
-    async (success) => {
-      const saved = makeTurnEntries(1, 'First', 'One')
+  it.each([
+    { gap: 'prompt', success: true },
+    { gap: 'prompt', success: false },
+    { gap: 'last reply', success: true },
+    { gap: 'last reply', success: false },
+  ])(
+    'saves a concurrent report after a missing $gap (success $success)',
+    async ({ gap, success }) => {
+      const question = prompt('local', 'turn-1', 'First')
+      const answer = makeTurnEntries(1, 'First', 'One')[1]!
+      const saved = gap === 'prompt' ? [question, answer] : [question]
       const check = original(saved)
+      const missing = (nextId: string) =>
+        gap === 'prompt' ? prompt(nextId, 'turn-x', 'Second') : answer
       const { sessions, threads, id } = await cached('codex', saved, async (target) => {
-        const missing = prompt(target.context().nextId(), 'turn-x', 'Second')
-        await replay([saved[0]!, missing, saved[1]!])(target)
+        const native = prompt('m:q', 'turn-1', 'First')
+        await replay([native, missing(target.context().nextId()), ...saved.slice(1)])(target)
       })
       const host = internals(sessions)
       const live = await host.revive(id)
-      const missing = prompt('e:' + (live.counter + 1), 'turn-x', 'Second')
+      const expected = () => [question, missing('e:' + (live.counter + 1)), ...saved.slice(1)]
+      const first = expected()
       const gate = deferred<void>()
       const started = deferred<void>()
       const save = threads.store.write.bind(threads.store)
@@ -592,16 +602,46 @@ describe('manual history reload', () => {
         from,
         content: [{ type: 'text', text: 'Done' }],
       })
-      expect(entries.slice(0, -1)).toEqual(success ? [saved[0], missing, saved[1]] : saved)
+      expect(entries.slice(0, -1)).toEqual(success ? first : saved)
       expect(threads.stored.get(id)!.entries).toEqual(entries.map((entry, pos) => ({ entry, pos })))
       expect(write).toHaveBeenCalledTimes(2)
       if (!success) {
         const keep = original(entries)
+        const retry = [...expected(), entries.at(-1)!]
         expect(await sessions.rereadHistory(id)).toBe(true)
-        const retried = threads.stored.get(id)!.entries.map(({ entry }) => entry)
+        const retried = (await sessions.open(id)).entries
         keep(retried)
-        expect(retried.map((entry) => entry.kind)).toEqual(['user', 'user', 'agent', 'user'])
+        expect(retried).toEqual(retry)
+        expect(threads.stored.get(id)!.entries).toEqual(retry.map((entry, pos) => ({ entry, pos })))
       }
+      write.mockClear()
+      expect(await sessions.rereadHistory(id)).toBe(false)
+      expect(write).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([true, false])(
+    'only finishes the matched turn before local reports (ambiguous %s)',
+    async (ambiguous) => {
+      const question = prompt('q', 'turn-1', 'First')
+      const card: ThreadEntry = { kind: 'session_started', id: 'c', sessionId: 'bot', after: 'q' }
+      const reports = ['r1', 'r2'].map((id): ThreadEntry => ({
+        kind: 'user',
+        id,
+        shown: true,
+        content: [{ type: 'text', text: id }],
+      }))
+      const saved = [question, card, ...(ambiguous ? [prompt('x', 'other')] : []), ...reports]
+      const check = original(saved)
+      const answer = makeTurnEntries(1, 'First', 'One')[1]!
+      const next = makeTurnEntries(2, 'Next', 'Two')
+      const native = [question, answer, ...next]
+      const { sessions, threads, id } = await cached('codex', saved, replay(native))
+      const write = vi.spyOn(threads.store, 'write')
+      expect(await sessions.rereadHistory(id)).toBe(!ambiguous)
+      const rows = threads.stored.get(id)!.entries.map(({ entry }) => entry)
+      check(rows)
+      expect(rows).toEqual(ambiguous ? saved : [question, card, answer, ...reports, ...next])
       write.mockClear()
       expect(await sessions.rereadHistory(id)).toBe(false)
       expect(write).not.toHaveBeenCalled()

@@ -3,6 +3,7 @@ import type { ThreadEntry } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { withoutAhead } from '../session-updates'
+import { opensTurn } from '../threads/model'
 import { originText, restoredOrigins, type StoredOrigin } from '../threads/origins'
 import { withoutCommands } from './prompt-sender'
 import { sanitizeEntries } from './stored-entries'
@@ -179,7 +180,19 @@ function textGaps(
   return result
 }
 
-/** Only insert before a known match, after any local cards belonging to the preceding entry. */
+/** A display-only report opens a local turn but cannot have a native reply. On retry
+ * the report may already be saved, so finish the matched turn before the first report. */
+function tailPosition(local: ThreadEntry[], start: number): number | null {
+  const report = local.findIndex((entry) => entry.kind === 'user' && entry.shown)
+  if (report < 0) return start + local.length
+  // An unmatched prompt, reply or turn end makes the continuation ambiguous.
+  const uncertain = local.some((entry) =>
+    entry.kind === 'user' ? !entry.shown : entry.kind === 'agent' || entry.kind === 'turn_end',
+  )
+  return uncertain ? null : start + report
+}
+
+/** Insert after local cards belonging to the preceding entry. */
 export function fillHistory(
   saved: ThreadEntry[],
   native: ThreadEntry[],
@@ -195,11 +208,18 @@ export function fillHistory(
   for (let i = 1; i < pairs.length; i++) {
     const gaps = textGaps(saved, replay, pairs[i - 1]!, pairs[i]!, aliases)
     for (const [left, right] of gaps) {
-      while (cursor < right.local) entries.push(saved[cursor++]!)
+      const local = saved.slice(left.local + 1, right.local)
+      let position =
+        right.local === saved.length ? tailPosition(local, left.local + 1) : right.local
       // A mapper may allocate a fresh local id for a plan or notice on every replay.
-      const kinds = new Set(saved.slice(left.local + 1, right.local).map((entry) => entry.kind))
+      const kinds = new Set(local.map((entry) => entry.kind))
       for (let j = left.remote + 1; j < right.remote; j++) {
         const entry = replay[j]!
+        if (position !== right.local && opensTurn(entry, replay[j - 1] ?? null))
+          position = right.local
+        // A later insertion would turn an ambiguous tail into a bounded gap on the next read.
+        if (position === null) break
+        while (cursor < position) entries.push(saved[cursor++]!)
         if (!messageKey(entry) && !ref(entry) && /^e:\d+$/.test(entry.id) && kinds.has(entry.kind))
           continue
         if (ids.has(entry.id)) throw mismatch()
