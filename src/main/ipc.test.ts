@@ -187,6 +187,20 @@ it('validates report offers and forwards only the choice made for each submissio
   ])
 })
 
+it('keeps download-only IPC separate from the zero-argument update command', async () => {
+  const contents = new FakeContents()
+  watch(contents)
+  const updater = { download: vi.fn(), downloadOnly: vi.fn() }
+  registerIpcHandlers({ updater } as unknown as Parameters<typeof registerIpcHandlers>[0])
+  const event = eventFrom(contents)
+  await ipcHandlers.get('update:download-only')!(event)
+  expect(updater.downloadOnly).toHaveBeenCalledExactlyOnceWith()
+  expect(updater.download).not.toHaveBeenCalled()
+  await expect(ipcHandlers.get('update:download')!(event, 'downloadOnly')).rejects.toThrow()
+  await ipcHandlers.get('update:download')!(event)
+  expect(updater.download).toHaveBeenCalledExactlyOnceWith()
+})
+
 it('checks local focus before and after waiting to save a protected profile', async () => {
   const contents = new FakeContents()
   watch(contents)

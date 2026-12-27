@@ -9,6 +9,8 @@ public struct HostClient: Sendable {
   public let pictures: PictureCache
   /// How far this device's clock is from the host's, read from each snapshot as it comes.
   public let clock: HostClock
+  /// All artifact viewers of this computer use this client across reconnects.
+  public let shareWrites = ShareWrites()
 
   public init(
     channel: any HostChannel, artifactCache: ArtifactCache = ArtifactCache(), clock: HostClock = HostClock(),

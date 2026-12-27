@@ -13,6 +13,7 @@ import {
   grantsFromAuthorizedHosts,
 } from '@shared/bot-grants'
 import {
+  botChatOfSession,
   botChats,
   isBotDefaultChat,
   type BotChat,
@@ -89,14 +90,20 @@ import {
   learnBotRequestHost,
   relinkBotWork,
 } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
 import { loadBotGroups } from './bot-groups'
 import { forgetBotChatLists } from './bot-chat-list'
 import { botChatsBefore, keepShownBotChat, shownBotChatAfter } from './bot-chat-views'
 import {
+  botStashAccountId,
+  cancelBotStashRestore,
   migratePromptStashScope,
+  prepareBotStashRestore,
+  reconcileBotStashRestore,
   removeStashedPromptsByScope,
   removeStashedPromptsForBot,
+  setBotStashSessionLookup,
 } from './prompt-stash'
 import { useSessionsStore } from './sessions'
 
@@ -330,20 +337,74 @@ function botPromptStashSnapshot(bot: BotView): BotPromptStashSnapshot {
   return {
     id: bot.id,
     mainSessionId: bot.mainSessionId,
+    defaultChatId: bot.defaultChatId,
     chats: botChats(bot),
   }
 }
 
-function reconcileBotPromptStash(previous: BotView, next: BotView): void {
+/** Archived sessions can refer to chats outside the Bot's initial archive page. */
+export async function withBotStashRestore<T>(
+  botId: string,
+  name: { chatId: string } | { sessionId: string },
+  restore: () => Promise<T>,
+  owner = botStashAccountId(),
+): Promise<T> {
+  if (owner !== botStashAccountId()) throw new Error(i18n.t('composer:stash.updateStorageFailed'))
+  const { byId, homes } = useBotsStore.getState()
+  const home = homes[botId] ?? botHost(botId)
+  const before = byId[botId] ?? (await hostAt(home, 'bots.get', { botId }))
+  if (owner !== botStashAccountId()) throw new Error(i18n.t('composer:stash.updateStorageFailed'))
+  const chats = botChats(before)
+  if (
+    before.mainSessionId ||
+    !chats.some((c) => c.kind === 'main' && !c.archived && !c.sessionId)
+  ) {
+    return restore()
+  }
+  const matches = (c: BotChat) =>
+    'chatId' in name ? c.id === name.chatId : c.sessionId === name.sessionId
+  let target = chats.find(matches)
+  if (!target && botHasMoreChats(before, 'archived')) {
+    const page = await hostAt(home, 'bots.chats', { botId, ...name })
+    target = page.chats.find(matches)
+    if (!target || owner !== botStashAccountId()) {
+      throw new Error(i18n.t('composer:stash.updateStorageFailed'))
+    }
+  }
+  if (!target?.archived || target.kind !== 'user' || !target.sessionId) return restore()
+  if (!prepareBotStashRestore(botId, target.id, target.sessionId)) {
+    throw new Error(i18n.t('composer:stash.updateStorageFailedHint'))
+  }
+  try {
+    return await restore()
+  } catch (error) {
+    cancelBotStashRestore(botId, target.id, owner)
+    throw error
+  }
+}
+
+function reconcileBotPromptStash(
+  previous: BotView | undefined,
+  next: BotView,
+  push?: BotView,
+): void {
+  const mainScope = botEmptyPromptStashScopeKey(next.id)
+  const keepMain = reconcileBotStashRestore(next, push)
+  if (!previous) return
   const plan = planBotPromptStashReconciliation(
     { ...botPromptStashSnapshot(previous), chats: botChatsBefore(previous, next) ?? [] },
     botPromptStashSnapshot(next),
   )
   for (const { fromScope, toScope } of plan.migrations) {
-    const { evicted } = migratePromptStashScope(fromScope, toScope)
+    if (keepMain && fromScope === mainScope) continue
+    const { evicted } = migratePromptStashScope(fromScope, toScope, {
+      // A restored personal chat may have been outside the previous archive page.
+      allowEviction: fromScope !== mainScope || botChatOfSession(next, toScope)?.kind !== 'user',
+    })
     if (evicted.length > 0) releaseStashedAttachments(evicted)
   }
   for (const scope of plan.removeScopes) {
+    if (keepMain && scope === mainScope) continue
     const { removed } = removeStashedPromptsByScope(scope)
     if (removed.length > 0) releaseStashedAttachments(removed)
   }
@@ -1336,7 +1397,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       cleanupDeletedBotPromptStash(id, prevById[id])
     }
     for (const bot of bots) {
-      if (prevById[bot.id]) reconcileBotPromptStash(prevById[bot.id]!, bot)
+      reconcileBotPromptStash(prevById[bot.id], bot)
     }
     forgetBotChatLists((id) => hostOfBotKey(id) === hostId && !ids.has(id))
     const channels = Array.isArray(list?.channels) ? list.channels : []
@@ -1629,10 +1690,14 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async restoreChat(botId, chatId) {
     const home = get().homes[botId] ?? botHost(botId)
-    const bot = scopeBotView(home, await hostAt(home, 'bots.restoreChat', { botId, chatId }))
-    get().receiveBot(bot, home)
-    get().showChat(botId, chatId)
-    return bot
+    const owner = botStashAccountId()
+    return withBotStashRestore(botId, { chatId }, async () => {
+      const bot = scopeBotView(home, await hostAt(home, 'bots.restoreChat', { botId, chatId }))
+      if (owner !== botStashAccountId()) return bot
+      get().receiveBot(bot, home)
+      get().showChat(botId, chatId)
+      return bot
+    })
   },
 
   async deleteChat(botId, chatId) {
@@ -2209,7 +2274,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           : {}),
       }
     })
-    if (previous) reconcileBotPromptStash(previous, bot)
+    reconcileBotPromptStash(previous, bot, pushed ? received : undefined)
   },
 
   receiveRemoved(botId, hostId = null) {
@@ -2364,6 +2429,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     })
   },
 }))
+
+setBotStashSessionLookup((id) => {
+  const origin = useSessionsStore.getState().byId[id]?.origin
+  if (!origin) return undefined
+  return origin === 'bot_main' || origin === 'bot_work'
+})
 
 /** Returns Bots sorted by priority: needs_you > running > idle > paused, then recency. */
 export function sortedBots(byId: Record<string, BotView>): BotView[] {

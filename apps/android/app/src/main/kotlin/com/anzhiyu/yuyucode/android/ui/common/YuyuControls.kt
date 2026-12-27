@@ -45,9 +45,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,6 +59,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +81,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -87,19 +92,24 @@ import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -870,7 +880,43 @@ fun YuyuButton(
     }
 }
 
+data class YuyuSegmentIcon(val icon: YuyuIcon, val description: String, val wrappedLabel: String? = null)
+
 private val SegmentedStretchEasing = CubicBezierEasing(0.25f, 0.9f, 0.3f, 1.0f)
+
+private suspend fun AwaitPointerEventScope.releasedSegment(count: Int, onDragStart: () -> Unit): Int? {
+    fun cell(point: Offset): Int? =
+        if (point.x >= 0f && point.x < size.width && point.y >= 0f && point.y < size.height) {
+            (point.x * count / size.width).toInt()
+        } else null
+
+    val down = awaitFirstDown(requireUnconsumed = false)
+    var axis: Orientation? = null
+    while (true) {
+        // Up can carry a new position. Let the child's clickable handle only same-cell taps.
+        val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: return null
+        if (change.id != down.id || change.isConsumed) return null
+        if (!change.pressed) {
+            val hit = cell(change.position)
+            if (axis == null && hit != null && hit == cell(down.position)) return null
+            change.consume()
+            return hit.takeIf { axis == Orientation.Horizontal }
+        }
+
+        if (axis == null) {
+            val delta = change.position - down.position
+            if (maxOf(abs(delta.x), abs(delta.y)) >= viewConfiguration.touchSlop) {
+                axis = if (abs(delta.x) > abs(delta.y)) Orientation.Horizontal else Orientation.Vertical
+                if (axis == Orientation.Horizontal) onDragStart()
+            }
+        }
+        if (axis == Orientation.Horizontal) {
+            change.consume()
+        } else if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }) {
+            return null
+        }
+    }
+}
 
 /**
  * 柔和中性分段滑块控件：
@@ -883,6 +929,10 @@ fun <T> YuyuSegmentedControl(
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    icons: Map<T, YuyuSegmentIcon>? = null,
+    spinner: T? = null,
+    enabled: Boolean = true,
+    gestureKey: Any? = null,
 ) {
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
@@ -891,7 +941,11 @@ fun <T> YuyuSegmentedControl(
     val animationsEnabled = remember(context) { isSystemAnimationEnabled(context) }
     val count = options.size.coerceAtLeast(1)
     val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
-    val itemHorizontalPadding = if (options.size >= 5) 4.dp else 8.dp
+    val itemHorizontalPadding = if (icons != null || options.size >= 5) 4.dp else 8.dp
+    val labelSize = if (icons != null) 15.sp else YuyuType.buttonSmall.fontSize
+    val labelHeight = with(density) { (labelSize * 1.3f).toDp() }
+    val trackHeight = if (icons == null) 32.dp else maxOf(44.dp, labelHeight * 2 + 4.dp)
+    val measurer = if (icons != null) rememberTextMeasurer() else null
     val thumbShape = RoundedCornerShape(9.dp)
 
     val latestOptions by rememberUpdatedState(options)
@@ -919,9 +973,25 @@ fun <T> YuyuSegmentedControl(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(32.dp)
-                .pointerInput(count) {
-                    if (count <= 1) return@pointerInput
+                .height(trackHeight)
+                .pointerInput(count, enabled, if (icons == null) null else selected, gestureKey) {
+                    if (!enabled || count <= 1) return@pointerInput
+                    // An icon picker may change a live page. Crossing a cell is never a commit.
+                    if (icons != null || gestureKey != null) {
+                        awaitEachGesture {
+                            val hit = try {
+                                releasedSegment(count) { dragging = true }
+                            } finally {
+                                dragging = false
+                            } ?: return@awaitEachGesture
+                            val next = latestOptions.getOrNull(hit)?.first
+                            if (next != null && next != latestSelected) {
+                                haptics.segmentTick()
+                                latestOnSelect(next)
+                            }
+                        }
+                        return@pointerInput
+                    }
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             dragging = true
@@ -953,6 +1023,20 @@ fun <T> YuyuSegmentedControl(
         ) {
             val trackWidthPx = with(density) { maxWidth.toPx() }
             val segmentWidthPx = if (count > 0) trackWidthPx / count else 0f
+            val labelStyle = YuyuType.buttonSmall.copy(fontSize = labelSize, fontWeight = FontWeight.SemiBold)
+            val cell = maxWidth / count - itemHorizontalPadding * 2
+            val cellWidthPx = segmentWidthPx.roundToInt() - with(density) { itemHorizontalPadding.roundToPx() * 2 }
+            val widest = remember(measurer, options, labelStyle, density) {
+                options.maxOfOrNull { measurer?.measure(it.second, style = labelStyle)?.size?.width ?: 0 } ?: 0
+            }
+            val showIcons = icons != null && with(density) { widest.toDp() } + 23.dp <= cell
+            val wordWidth = remember(measurer, options, labelStyle, density) {
+                if (measurer == null) 0 else options.flatMap { it.second.split(' ') }.maxOfOrNull {
+                    val word = if (it.all { c -> c.code > 255 }) it.take(2) else it
+                    measurer.measure(word, style = labelStyle).size.width
+                } ?: 0
+            }
+            val fit = if (wordWidth == 0) 1f else (with(density) { cell.toPx() } / wordWidth).coerceIn(0.5f, 1f)
             val targetLeftPx = segmentWidthPx * selectedIndex
             val targetRightPx = segmentWidthPx * (selectedIndex + 1)
 
@@ -1018,59 +1102,102 @@ fun <T> YuyuSegmentedControl(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                options.forEach { (value, label) ->
-                    val isSelected = value == selected
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val itemPressed by interactionSource.collectIsPressedAsState()
-                    DisposableEffect(itemPressed) {
-                        if (itemPressed) {
-                            pressedCount += 1
-                        }
-                        onDispose {
+            // Replace pressed click targets along with the drag detector, keeping the animated thumb.
+            key(gestureKey) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    options.forEach { (value, label) ->
+                        val isSelected = value == selected
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val itemPressed by interactionSource.collectIsPressedAsState()
+                        DisposableEffect(itemPressed) {
                             if (itemPressed) {
-                                pressedCount = (pressedCount - 1).coerceAtLeast(0)
+                                pressedCount += 1
+                            }
+                            onDispose {
+                                if (itemPressed) {
+                                    pressedCount = (pressedCount - 1).coerceAtLeast(0)
+                                }
                             }
                         }
-                    }
-                    val textColor by animateColorAsState(
-                        targetValue = if (isSelected) colors.ink else colors.ink2,
-                        animationSpec = tween(durationMillis = if (animationsEnabled) 140 else 0),
-                        label = "segmentedItemText",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(thumbShape)
-                            .semantics {
-                                role = Role.Tab
-                                this.selected = isSelected
-                            }
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                            ) {
-                                if (value != selected) {
-                                    haptics.segmentTick()
-                                }
-                                onSelect(value)
-                            }
-                            .padding(horizontal = itemHorizontalPadding),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            style = YuyuType.buttonSmall.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = textColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        val textColor by animateColorAsState(
+                            targetValue = if (isSelected) colors.ink else colors.ink2,
+                            animationSpec = tween(durationMillis = if (animationsEnabled) 140 else 0),
+                            label = "segmentedItemText",
                         )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(thumbShape)
+                                .semantics {
+                                    role = Role.Tab
+                                    this.selected = isSelected
+                                    icons?.get(value)?.let {
+                                        stateDescription = if (spinner == value) YuyuStrings.t("Loading") else it.description
+                                    }
+                                }
+                                .clickable(
+                                    enabled = enabled,
+                                    interactionSource = interactionSource,
+                                    indication = null,
+                                ) {
+                                    if (value != selected) {
+                                        haptics.segmentTick()
+                                    }
+                                    onSelect(value)
+                                }
+                                .padding(horizontal = itemHorizontalPadding),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val style = labelStyle.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                            if (icons == null) {
+                                Text(label, style = style, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            } else {
+                                val ink = textColor.copy(alpha = if (enabled || spinner != null) 1f else 0.5f)
+                                val loading = spinner == value
+                                val icon = icons[value]?.icon
+                                val line = with(density) {
+                                    val room = if (loading && !showIcons) (trackHeight - 13.dp) / 2 else labelHeight
+                                    minOf(labelHeight, room).toSp()
+                                }
+                                val wrapped = icons[value]?.wrappedLabel?.takeIf {
+                                    !showIcons && measurer != null &&
+                                        measurer.measure(label, style, softWrap = false).size.width > cellWidthPx
+                                }
+                                val text: @Composable () -> Unit = {
+                                    if (wrapped != null) BasicText(
+                                        wrapped,
+                                        modifier = Modifier.clearAndSetSemantics { this.text = AnnotatedString(label) },
+                                        // A fixed line height can still overflow after the text fits, especially under the dots.
+                                        style = style.copy(color = ink, textAlign = TextAlign.Center, lineHeight = 1.2.em),
+                                        softWrap = false, maxLines = 2,
+                                        autoSize = TextAutoSize.StepBased(
+                                            minFontSize = labelSize * 0.5f, maxFontSize = labelSize,
+                                        ),
+                                    ) else Text(
+                                        label, style = style.copy(fontSize = labelSize * fit, lineHeight = line), color = ink,
+                                        textAlign = TextAlign.Center, maxLines = 2,
+                                    )
+                                }
+                                if (showIcons && icon != null) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (loading) DotMatrix(size = 17.dp, color = ink)
+                                        else YuyuIconView(icon = icon, size = 17.dp, tint = ink)
+                                        text()
+                                    }
+                                } else {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        if (loading) DotMatrix(size = 13.dp, color = ink)
+                                        text()
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

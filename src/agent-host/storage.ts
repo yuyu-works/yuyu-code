@@ -963,6 +963,8 @@ export interface SessionRecord {
   instructionsAhead?: true
   /** How its last turn ended; cleared when a turn starts. */
   lastTurn?: LastTurn
+  /** Host-only fingerprint of the account, session and turn that produced a quota pause. */
+  limitActivityOwner?: string
   /** 用户主动点击「不自动继续」取消自动续跑的限额窗口签名；仅在用户主动发起新回合/重试或限额窗口变更时清除。 */
   cancelledLimit?: CancelledLimitWindow
   /** An edit from a message set the turns from it aside; its agent's session is cut at the next send. */
@@ -1113,13 +1115,10 @@ export interface SessionsFile {
 export interface AgentsFile {
   version: 1
   /**
-   * `apiKey`: Kettu handed the agent's harness an API key, which only it keeps. `signIn`: the
-   * sign-in method the agent's last answer showed, for one that names it only that way.
-   * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
-   * `limitsOwner`: hashes of the account the limits are for.
-   * `usageRefusedAt`: when the harness's own usage command last refused the account for its
-   * region, which leaves `limits` to its sessions. `subscription`: when the account's ends, and
-   * whether it has stopped.
+   * Only the harness keeps the API key. `signIn` names the method it last reported.
+   * `acceptedEmail` identifies a shared sign-in the user confirmed. `limitsOwner` holds hashes.
+   * After a regional refusal (`usageRefusedAt`), only sessions supply limits.
+   * `subscription` holds dates and refusals. Delivery receipts belong to each recipient.
    */
   agents: Partial<
     Record<
@@ -2587,6 +2586,9 @@ export function parseSessionsFile(
         : {}),
       ...(item.instructionsAhead === true ? { instructionsAhead: true as const } : {}),
       ...lastTurnOf(item.lastTurn),
+      ...(isString(item.limitActivityOwner) && /^[a-f0-9]{64}$/.test(item.limitActivityOwner)
+        ? { limitActivityOwner: item.limitActivityOwner }
+        : {}),
       ...cancelledLimitOf(item.cancelledLimit),
       ...rewoundOf(item.rewound),
       ...carriedOf(item.carried),

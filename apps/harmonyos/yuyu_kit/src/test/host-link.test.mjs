@@ -19,6 +19,8 @@ import { mayHaveArrived } from '../../../entry/src/main/ets/state/PendingSend.ts
 import { shareFailureText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { GitHubReferences, GitHubReferenceWatch } from '../../../entry/src/main/ets/state/GitHubReferences.ts';
+import { SharePage } from '../../../entry/src/main/ets/yuyu/share/SharePage.ts';
+import { ShareSession, countVisitors } from '../../../entry/src/main/ets/yuyu/share/ShareSession.ts';
 
 async function until(predicate) {
   for (let i = 0; i < 1000; i++) {
@@ -562,8 +564,10 @@ test('reconnecting never sends a storage cleanup or an import batch again', asyn
   assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
 });
 
-async function linkedApp(t, overrides = {}, account) {
-  const { link, rounds, connections } = await fixture(t, () => ({ features: ['bytes'], account }));
+async function linkedApp(t, overrides = {}, account, resume = false) {
+  const { link, rounds, connections } = await fixture(t, n => ({
+    features: ['bytes'], account, ...(resume && n > 1 ? { resumed: { request: 0 } } : {})
+  }));
   const securityLock = { isLocked: false, lockCount: 0 };
   const { store } = openApp(new Map(), { securityLock, ...overrides });
   const connection = {
@@ -580,8 +584,189 @@ async function linkedApp(t, overrides = {}, account) {
   t.after(() => client.close());
   link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
   await until(() => rounds[0].began);
-  return { store, securityLock, link, client, peer: rounds[0], connection };
+  return { store, securityLock, link, client, peer: rounds[0], connection, rounds, connections };
 }
+
+// Only the peer is simulated. Let HostLink decide whether a dropped write was ever sent.
+async function sharingLink(t, resume) {
+  const { store, link, connection, rounds, connections } = await linkedApp(t, {}, undefined, resume);
+  const { ArtifactShareSheet } = load('yuyu/share/ShareSheet.ets', {
+    SharePage, ShareSession, countVisitors, emptyInstanceSnapshot: () => ({ policy: { allowPublicSharing: true } }),
+    setTimeout: () => 0, clearTimeout() {}
+  });
+  const host = {
+    status: { kettu: { offered: true, account: { email: 'a@example.com' } }, cloudflare: { accountId: 'cf' }, published: [] },
+    writes: [], failures: [],
+    async open(version) {
+      const sheet = open(ArtifactShareSheet, { store, art: { hostId: 'h1', id: 'a' }, headVersion: version });
+      t.after(() => sheet.aboutToDisappear());
+      await until(() => sheet.snapshot.availability !== 'loading');
+      const session = sheet.session;
+      return {
+        view: () => sheet.snapshot,
+        select: value => session.select(sheet.snapshot.serial, value),
+        act: (action = 'publish', confirmed = false) => session.perform(sheet.snapshot.serial, action, confirmed),
+        item: kind => session.item(sheet.snapshot.serial, kind, 'Code'),
+        refresh: () => session.open(),
+        close: () => sheet.aboutToDisappear()
+      };
+    },
+    async reconnect() {
+      rounds[0].drop();
+      store.hostOnline = () => false;
+      store.notifyHostAvailabilityChanged('h1');
+      await until(() => connections.length === 2);
+      assert.equal(connections[1].resumed, resume);
+      connection.connectionGeneration++;
+      listen(rounds[1]);
+      store.hostOnline = () => true;
+      store.notifyHostAvailabilityChanged('h1');
+    }
+  };
+  const send = connection.send;
+  connection.send = async (...args) => {
+    try {
+      await send(...args);
+    } catch (error) {
+      host.failures.push([args[4], error.message]);
+      throw error;
+    }
+  };
+  function listen(peer) {
+    peer.onMessage = async ({ value }) => {
+      if (value?.type !== 'request') return;
+      const { method, params, id } = value;
+      let result;
+      if (method === 'host.info') result = { sharing: true };
+      else if (method === 'sharing.refresh') result = host.status;
+      else if (method === 'sharing.visitors') result = 0;
+      else {
+        host.writes.push({ method, ...params });
+        if (peer === rounds[0]) return;
+        result = { failed: 'storage_full' };
+      }
+      await peer.send({ type: 'response', id, result });
+    };
+  }
+  listen(rounds[0]);
+  return { host, link, peer: rounds[0] };
+}
+
+for (const resume of [true, false]) {
+  for (const target of ['cloudflare', 'kettu']) {
+    test('sharing keeps a dispatched ' + target + ' publish across a lost reply, resume=' + resume, async t => {
+      const { host, peer } = await sharingLink(t, resume);
+      const cloud = target === 'cloudflare';
+      const access = cloud ? 'public' : 'private';
+      const empty = host.status;
+      const page = { id: 'a', version: 11, target, access, url: 'https://page.example/' };
+      const old = { ...empty, unanswered: [{ id: 'a', access, otherAccount: false, unmatched: true }] };
+      if (resume && !cloud) host.status = old;
+      const first = await host.open(11);
+      first.select(target);
+      const write = first.act();
+      await until(() => peer.requests.some(r => r.method === 'sharing.publish'));
+      first.close();
+      await host.reconnect();
+      await write;
+      assert.deepEqual(host.failures, [['noReplay', 'Request cancelled']]);
+      const original = [{ method: 'sharing.publish', id: 'a', version: 11, target, access }];
+      const other = { ...empty, published: [page], cloudflare: { accountId: 'other' },
+        kettu: { offered: true, account: { email: 'other@example.com' } } };
+      for (host.status of [host.status, old, other, { ...empty, published: [{ ...page, otherAccount: true }] },
+        { ...empty, published: [{ ...page, version: 10 }] },
+        { ...empty, published: [{ ...page, target: cloud ? 'kettu' : 'cloudflare', access: 'public' }] },
+        { ...empty, published: [{ ...page, access: 'code' }] }, empty]) {
+        const next = await host.open(12);
+        next.select(cloud ? 'private' : 'public');
+        await next.act();
+        await next.act('update');
+        await next.act('access:public');
+        assert.deepEqual(host.writes, original);
+        next.close();
+      }
+      const last = await host.open(12);
+      assert.equal(last.view().availability, 'pending');
+      host.status = { ...empty, published: [page] };
+      await last.refresh();
+      assert.equal(last.view().plan.link, true);
+      await last.act('access:public');
+      assert.deepEqual(host.writes, original);
+      if (!cloud) {
+        await last.act('access:public', true);
+        assert.deepEqual(host.writes[1], { method: 'sharing.setAccess', id: 'a', access: 'public' });
+      }
+    });
+  }
+}
+
+test('sharing releases a local publish cancelled before the transport write', async t => {
+  const { host, link, peer } = await sharingLink(t, false);
+  const first = await host.open(11);
+  const held = Promise.withResolvers();
+  t.after(held.resolve);
+  peer.blockWrites = held.promise;
+  const connection = link.connection;
+  connection.sendPing();
+  const result = first.act();
+  await until(() => connection.channel.normalQueue.length === 1);
+  first.close();
+  await host.reconnect();
+  held.resolve();
+  await result;
+  assert.deepEqual(host.failures, [['noReplay', 'offline']]);
+  assert.deepEqual(host.writes, []);
+  const next = await host.open(12);
+  await next.act();
+  assert.deepEqual(host.writes, [{ method: 'sharing.publish', id: 'a', version: 12, target: 'kettu', access: 'private' }]);
+});
+
+test('sharing keeps the open viewer read-only until a new receipt settles on the resumed link', async t => {
+  const { host } = await sharingLink(t, true);
+  const sheet = await host.open(11);
+  const write = sheet.act();
+  await until(() => host.writes.length === 1);
+  await host.reconnect();
+  await write;
+  await until(() => sheet.view().availability !== 'loading');
+  assert.equal(sheet.view().availability, 'pending');
+  const receipt = { id: 'a', access: 'private', otherAccount: false };
+  host.status.unanswered = [receipt];
+  await sheet.refresh();
+  await sheet.act();
+  assert.equal(host.writes.length, 1);
+  host.status.unanswered = [{ ...receipt, unmatched: true }];
+  await sheet.refresh();
+  assert.equal(sheet.view().plan.notice, 'unmatched');
+  assert.equal(host.writes.length, 1);
+  await sheet.act();
+  assert.equal(host.writes.length, 2);
+});
+
+test('sharing protects a code when a timed-out write is still queued during a successful refresh', async t => {
+  const { host, peer } = await sharingLink(t, false);
+  const page = { id: 'a', url: 'https://page.example/', version: 11, target: 'kettu', access: 'code', code: 'test' };
+  host.status.published = [page];
+  const first = await host.open(11);
+  const result = first.act('newCode');
+  await until(() => host.writes.length === 1);
+  // The remote host reports an admin timeout without cancelling work in the main process.
+  const { id } = peer.requests.find(request => request.method === 'sharing.newCode');
+  await peer.send({ type: 'error', id, error: { code: 'internal', message: 'Request timed out' } });
+  await result;
+  first.close();
+  const second = await host.open(11);
+  await second.refresh();
+  assert.equal(second.item('code'), undefined);
+  assert.equal(second.item('send'), undefined);
+  assert.deepEqual(second.item('copy'), { text: page.url, sensitive: false });
+  assert.ok(peer.requests.filter(r => r.method === 'sharing.refresh').length >= 3);
+  second.close();
+  host.status.published = [{ ...page, code: 'next' }];
+  const last = await host.open(11);
+  assert.equal(last.item('code')?.text, 'NEXT');
+  assert.deepEqual(host.writes, [{ method: 'sharing.newCode', id: 'a' }]);
+});
 
 test('a queued task change waits for a new tap after locking, while a sent retry keeps its reply', async t => {
   const { store, securityLock, link, peer, client } = await linkedApp(t);

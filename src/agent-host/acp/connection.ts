@@ -387,6 +387,7 @@ import {
 } from './hidden-sessions'
 import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './yuyu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
+import { OpenClawModels } from './openclaw-models'
 import { OwnBridge } from './own-bridge'
 import { ownTitles } from './own-titles'
 import { applyOpenedProviderModel } from './provider-model'
@@ -1120,6 +1121,7 @@ export class AcpConnection implements AgentConnection {
   private readonly legacyModelSessions = new Set<string>()
   /** Latest known config snapshot for Hermes and legacy-model sessions, used after `session/set_model`. */
   private readonly sessionModelConfigs = new Map<string, ConfigOption[]>()
+  private readonly openclawModels?: OpenClawModels
   /**
    * What each session Doubao CLI has open is set to. It closes none before its process ends and
    * refuses to load one again, so a session Kettu let go goes on with these.
@@ -1272,6 +1274,17 @@ export class AcpConnection implements AgentConnection {
     private readonly transport: AcpTransport,
     private readonly hooks: AcpHooks,
   ) {
+    if (
+      hooks.agentId &&
+      harnessOf(hooks.agentId) === 'openclaw' &&
+      hooks.spec?.args.at(-1) === 'acp'
+    ) {
+      this.openclawModels = new OpenClawModels(
+        hooks.spec,
+        hooks.env ?? process.env,
+        hooks.platform ?? (process.platform as Platform),
+      )
+    }
     this.agyAskPolicies = new AgyAskPolicies({
       home: hooks.home,
       adminFile: hooks.agyAdminSettings,
@@ -2342,6 +2355,7 @@ export class AcpConnection implements AgentConnection {
           this.devin ||
           this.agy ||
           this.hermes ||
+          this.openclawModels?.has(sessionId) ||
           this.legacyModelSessions.has(sessionId)) &&
         update.sessionUpdate === 'config_option_update'
       ) {
@@ -2352,6 +2366,7 @@ export class AcpConnection implements AgentConnection {
         const mergedBase = mergeConfig(ctx.thread.session.config, mapped)
         const clampedBase = this.agy ? clampConfigThoughtLevel(mergedBase).config : mergedBase
         let next = this.hermes ? this.withHermesConfig(clampedBase) : clampedBase
+        if (this.openclawModels) next = this.openclawModels.reconcile(sessionId, next)
         if (this.agy) {
           const access = this.agyAccess.get(sessionId)
           if (access) {
@@ -3157,6 +3172,7 @@ export class AcpConnection implements AgentConnection {
     this.cursorBooleanSelects.clear()
     this.legacyModelSessions.clear()
     this.sessionModelConfigs.clear()
+    this.openclawModels?.close()
     this.doubaoOpen.clear()
     this.codebuddyUnsyncedModels.clear()
     this.codebuddySyncedModels.clear()
@@ -3898,7 +3914,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(response.sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedProviderModel(
       response.sessionId,
-      await this.openedHermes(
+      await this.openedModelConfig(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -4009,7 +4025,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig)
     const config = await this.openedProviderModel(
       sessionId,
-      await this.openedHermes(
+      await this.openedModelConfig(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -4056,7 +4072,7 @@ export class AcpConnection implements AgentConnection {
     }
     const hasNativeModelOption = this.hasNativeModelOption(response.configOptions)
     return {
-      config: await this.openedHermes(
+      config: await this.openedModelConfig(
         sessionId,
         this.config(response.configOptions, response.modes, response._meta),
         hasNativeModelOption,
@@ -4189,7 +4205,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedProviderModel(
       sessionId,
-      await this.openedHermes(
+      await this.openedModelConfig(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -4517,7 +4533,7 @@ export class AcpConnection implements AgentConnection {
         : baseConfig
     const config = await this.openedProviderModel(
       response.sessionId,
-      await this.openedHermes(
+      await this.openedModelConfig(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -4613,6 +4629,7 @@ export class AcpConnection implements AgentConnection {
     this.ompAccess.delete(sessionId)
     this.legacyModelSessions.delete(sessionId)
     this.sessionModelConfigs.delete(sessionId)
+    this.openclawModels?.forget(sessionId)
     this.agyPlans.delete(sessionId)
     this.clearAgyPlanTimer(sessionId)
     this.agyBuildModes.delete(sessionId)
@@ -6559,6 +6576,9 @@ export class AcpConnection implements AgentConnection {
         t('antigravity.model.invalid', { model: String(value) }),
       )
     }
+    if (optionId === 'model' && this.openclawModels?.has(sessionId)) {
+      return this.openclawModels.select(sessionId, value)
+    }
     const wireValue = this.cursor
       ? encodeCursorConfigValue(optionId, value, this.cursorBooleanSelects, {
           fallbackString: true,
@@ -6622,6 +6642,9 @@ export class AcpConnection implements AgentConnection {
       this.markCodebuddyModelSynced(sessionId)
     }
     let mapped = this.config(response.configOptions, null)
+    if (this.openclawModels?.has(sessionId)) {
+      return this.openclawModels.reconcile(sessionId, mapped)
+    }
     if (this.hermes) {
       const reconciled = this.withHermesConfig(mapped)
       this.sessionModelConfigs.set(sessionId, reconciled)
@@ -6876,11 +6899,10 @@ export class AcpConnection implements AgentConnection {
   }
 
   /**
-   * Reconciles live ACP session options with Hermes's `config.yaml` model catalog and records
-   * sessions whose model option originated from legacy `SessionModelState` (`models`) so
-   * in-session switches route cleanly to `session/set_model`.
+   * Register legacy models before adding the OpenClaw Gateway option. Only the former
+   * (including Hermes's config fallback) use ACP session/set_model.
    */
-  private async openedHermes(
+  private async openedModelConfig(
     sessionId: string,
     config: ConfigOption[],
     hasNativeModelOption: boolean,
@@ -6912,6 +6934,7 @@ export class AcpConnection implements AgentConnection {
     if (this.hermes || this.legacyModelSessions.has(sessionId)) {
       this.sessionModelConfigs.set(sessionId, next)
     }
+    if (this.openclawModels) return this.openclawModels.open(sessionId, next)
     return next
   }
 

@@ -135,7 +135,9 @@ fun SecondaryTabPlaceholder(
     when (section) {
         AppSection.Sessions -> HomeScreen(app = app, onNavigate = onNavigate)
         AppSection.Artifacts -> ArtifactsTabScreen(app = app, onNavigate = onNavigate)
-        AppSection.Routines -> RoutinesTabScreen(app = app, onNavigate = onNavigate)
+        AppSection.Routines -> if (com.anzhiyu.yuyucode.android.ui.routines.cards.routineCardsEnabled()) {
+            com.anzhiyu.yuyucode.android.ui.routines.RoutineCardList(app = app, onNavigate = onNavigate)
+        } else RoutinesTabScreen(app = app, onNavigate = onNavigate)
         AppSection.Usage -> UsageTabScreen(app = app, onNavigate = onNavigate)
     }
 }
@@ -678,7 +680,11 @@ fun SecondaryRouteHost(
             }
         }
 
-        is AppRoute.Routines -> RoutinesTabScreen(
+        is AppRoute.Routines -> if (com.anzhiyu.yuyucode.android.ui.routines.cards.routineCardsEnabled()) {
+            com.anzhiyu.yuyucode.android.ui.routines.RoutineCardList(
+                app = app, hostIdFilter = route.hostId, onBack = onBack, onNavigate = onNavigate,
+            )
+        } else RoutinesTabScreen(
             app = app,
             hostIdFilter = route.hostId,
             onBack = onBack,
@@ -688,7 +694,11 @@ fun SecondaryRouteHost(
         is AppRoute.RoutineDetail -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                RoutineDetailScreen(
+                if (com.anzhiyu.yuyucode.android.ui.routines.cards.routineCardsEnabled()) {
+                    com.anzhiyu.yuyucode.android.ui.routines.RoutineCardPage(
+                        app = app, host = host, routineId = route.routineId, onBack = onBack, onNavigate = onNavigate,
+                    )
+                } else RoutineDetailScreen(
                     app = app,
                     host = host,
                     routineId = route.routineId,

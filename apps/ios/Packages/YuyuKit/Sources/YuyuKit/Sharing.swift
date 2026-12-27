@@ -68,6 +68,8 @@ public struct PublishedArtifact: Codable, Hashable, Sendable, Identifiable {
   public var accountEmail: String?
   /// As the service last said.
   public var access: ShareAccess
+  /// The widest possible audience until the service confirms a change or removal.
+  public var unconfirmed: ShareAccess?
   /// While the level is `code`.
   public var code: String?
   /// The service takes no access code for the page for now, after too many wrong ones.
@@ -85,13 +87,15 @@ public struct PublishedArtifact: Codable, Hashable, Sendable, Identifiable {
     otherAccount = try c.decodeIfPresent(Bool.self, forKey: .otherAccount) ?? false
     accountEmail = try c.decodeIfPresent(String.self, forKey: .accountEmail)
     access = try c.decodeIfPresent(ShareAccess.self, forKey: .access) ?? .public
-    code = try c.decodeIfPresent(String.self, forKey: .code)
+    unconfirmed = try c.decodeIfPresent(ShareAccess.self, forKey: .unconfirmed)
+    // Neither the drawer nor the settings menu should copy a possibly obsolete code.
+    code = unconfirmed == nil ? try c.decodeIfPresent(String.self, forKey: .code) : nil
     codeLocked = try c.decodeIfPresent(Bool.self, forKey: .codeLocked) ?? false
     takenDown = try c.decodeIfPresent(Bool.self, forKey: .takenDown) ?? false
   }
 
-  /// Who can open it now; nil for a page that was taken down.
-  public var openTo: ShareAccess? { takenDown ? nil : access }
+  /// Only advertise an audience the service has confirmed.
+  public var openTo: ShareAccess? { takenDown || unconfirmed != nil ? nil : access }
 
   /// The address as the share sheet shows it: without the scheme and the last slash.
   public var shortURL: String {
@@ -120,9 +124,12 @@ public struct SharingStatus: Codable, Hashable, Sendable {
     public var storage: Storage?
     /// Whether the sharing service takes the account's pages; nil until it said, and from older hosts.
     public var offered: Bool?
+    public var unreached: Bool?
 
     /// Whether publishing to it is offered at all: signed in, with a service that is open.
     public var canShare: Bool { account != nil && offered == true }
+
+    public var serviceUnavailable: Bool { account != nil && unreached == true }
   }
 
   public struct Cloudflare: Codable, Hashable, Sendable {
@@ -158,6 +165,16 @@ public struct SharingStatus: Codable, Hashable, Sendable {
     }
   }
 
+  /// Older computers omit this list, as do current ones when it is empty.
+  public struct Unanswered: Codable, Hashable, Sendable {
+    public var id: String
+    public var access: ShareAccess?
+    public var otherAccount: Bool?
+    /// The computer checked the account but could not identify the page.
+    public var unmatched: Bool?
+  }
+
+  public var unanswered: [Unanswered]?
   public var kettu: Yuyu
   public var cloudflare: Cloudflare?
   public var published: [PublishedArtifact]
@@ -165,6 +182,7 @@ public struct SharingStatus: Codable, Hashable, Sendable {
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    unanswered = try c.decodeIfPresent([Unanswered].self, forKey: .unanswered)
     kettu = try c.decode(Yuyu.self, forKey: .kettu)
     cloudflare = try c.decodeIfPresent(Cloudflare.self, forKey: .cloudflare)
     // A page this app cannot read is left out rather than losing the list.
@@ -190,6 +208,8 @@ public struct SharingStatus: Codable, Hashable, Sendable {
 public struct SharingFailure: Error, Hashable, Sendable {
   public var reason: String
   public var message: String?
+  /// The computer established that the failed change left the page as it was.
+  var unchanged: Bool?
 
   public init(reason: String, message: String?) {
     self.reason = reason
@@ -321,6 +341,9 @@ extension HostClient {
   }
 
   static func sharingFailure(_ result: JSONValue) -> SharingFailure {
-    SharingFailure(reason: result["failed"]?.stringValue ?? "failed", message: result["message"]?.stringValue)
+    var failure = SharingFailure(
+      reason: result["failed"]?.stringValue ?? "failed", message: result["message"]?.stringValue)
+    failure.unchanged = result["unchanged"]?.boolValue
+    return failure
   }
 }

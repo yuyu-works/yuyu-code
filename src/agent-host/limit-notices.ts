@@ -59,6 +59,27 @@ export class LimitNotices {
   /** Each agent's last status, to tell when one email has several workspaces. */
   private readonly agents = new Map<AgentId, AgentStatus>()
 
+  private accountLabel(status: AgentStatus): string {
+    const label = status.account?.label || status.name
+    return [...this.agents.values()].some((other) => sharesEmailAcrossWorkspaces(status, other))
+      ? `${label} · ${status.name}`
+      : label
+  }
+
+  /** A vendor account or its window can change during the delay for a failed turn. */
+  stillReached(notice: LimitNotice, status: AgentStatus, now: number): boolean {
+    return (
+      !status.officialDisabled &&
+      notice.key === `${accountKey(status)}:${notice.limit.window}` &&
+      notice.account === this.accountLabel(status) &&
+      this.seen.get(notice.key)?.level === 'reached' &&
+      isLimitExhausted(notice.limit, now) &&
+      status.limits.some(
+        (limit) => limit.window === notice.limit.window && isLimitExhausted(limit, now),
+      )
+    )
+  }
+
   /**
    * What changed in an agent's windows since its last status. A window seen for the first time
    * says nothing, so starting Kettu with a window already full stays quiet.
@@ -67,12 +88,7 @@ export class LimitNotices {
     if (status.officialDisabled === true) return []
     const notices: LimitNotice[] = []
     this.agents.set(status.id, status)
-    const label = status.account?.label || status.name
-    const account = [...this.agents.values()].some((other) =>
-      sharesEmailAcrossWorkspaces(status, other),
-    )
-      ? `${label} · ${status.name}`
-      : label
+    const account = this.accountLabel(status)
     for (const limit of status.limits) {
       const key = `${accountKey(status)}:${limit.window}`
       if (limit.extraUsage) {
