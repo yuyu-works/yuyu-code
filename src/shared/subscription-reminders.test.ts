@@ -208,6 +208,33 @@ describe('subscriptionReminders', () => {
     expect(JSON.stringify(saved)).not.toMatch(/team-one|studio|example.org/)
   })
 
+  it.each(['5x', '10x', '20x'])(
+    'keeps only exact stops hidden after a failed link for %s',
+    (tier) => {
+      const local = here(claude(tier))
+      const saved = subscriptionDismissals(subscriptionReminders([local], today), 120)
+      const next = away(claude(tier, 115))
+      for (const report of [
+        claude(tier, 110),
+        claude(undefined, 110),
+        { ...claude(), subscription: { renews: true } },
+      ]) {
+        const linked: string[] = []
+        const cutoffs = new Set<string>()
+        expect(subscriptionReminders([away(report)], today, saved, [], linked, cutoffs)).toEqual([])
+        const failed = reload(saved.map((key) => (cutoffs.has(key) ? `!${key}` : key)))
+        expect(subscriptionReminders([local], today, failed)).toEqual([])
+        for (const history of [failed, reload([...saved, ...linked])]) {
+          for (const hosts of [[next], [local, next]]) {
+            expect(subscriptionReminders(hosts, today, history)).toMatchObject([
+              { kind: 'stopped', hostId: 'other' },
+            ])
+          }
+        }
+      }
+    },
+  )
+
   it('keeps a dismissed stop hidden while the other computer loads its tier after restart', () => {
     const local = here(claude('5x'))
     const saved = reload(subscriptionDismissals(subscriptionReminders([local], today), 120))

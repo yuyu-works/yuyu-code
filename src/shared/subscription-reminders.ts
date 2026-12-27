@@ -59,7 +59,10 @@ function profileEvent(
 }
 
 export function isSubscriptionDismissal(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-f0-9]{64}(?:\.[a-f0-9]{64}|:\d{1,15})?$/.test(value)
+  return (
+    typeof value === 'string' &&
+    /^(?:[a-f0-9]{64}(?:\.[a-f0-9]{64})?|!?[a-f0-9]{64}:\d{1,15})$/.test(value)
+  )
 }
 
 // Seeing a profile during a previous stop says nothing about whether it has loaded
@@ -72,10 +75,13 @@ function dismissalHistory(keys: readonly string[]) {
   const hidden = new Set<string>()
   const known = new Set<string>()
   const dismissedThrough = new Map<string, number>()
+  const exactOnly = new Set<string>()
   for (const key of keys) {
     const separator = key.indexOf(':')
     if (separator !== -1) {
-      const account = key.slice(0, separator)
+      const restricted = key.startsWith('!')
+      if (restricted) exactOnly.add(key.slice(1))
+      const account = key.slice(restricted ? 1 : 0, separator)
       const at = Number(key.slice(separator + 1))
       dismissedThrough.set(account, Math.max(dismissedThrough.get(account) ?? 0, at))
       continue
@@ -84,7 +90,7 @@ function dismissalHistory(keys: readonly string[]) {
     known.add(profile!)
     hidden.add(event ?? key)
   }
-  return { hidden, known, dismissedThrough }
+  return { hidden, known, dismissedThrough, exactOnly }
 }
 
 /** Only a user dismissal can extend the cutoff, never a late report linked to it. */
@@ -189,6 +195,7 @@ export function subscriptionReminders(
   dismissed: readonly string[] = [],
   visibleHosts?: readonly (string | null)[],
   linked?: string[],
+  linkCutoffs?: Set<string>,
 ): SubscriptionReminder[] {
   const allAgents = hosts.flatMap((host) => host.agents)
   const accounts = planAccountKeys(allAgents)
@@ -205,7 +212,7 @@ export function subscriptionReminders(
 
   const stopped: SubscriptionReminder[] = []
   const soon: SubscriptionReminder[] = []
-  const { hidden, known, dismissedThrough } = dismissalHistory(dismissed)
+  const { hidden, known, dismissedThrough, exactOnly } = dismissalHistory(dismissed)
   const shown = visibleHosts && new Set(visibleHosts)
   const visible = (item: Reading) => !shown || shown.has(item.hostId)
   for (const [account, readings] of groups) {
@@ -218,11 +225,26 @@ export function subscriptionReminders(
     // Exact stops stay dismissed under either key. A recovery only counts for the latest
     // dismissal, so read and link seen profiles under the key that owns that cutoff.
     const direct = dismissedThrough.get(accountKey)
-    const other = alias ? dismissedThrough.get(opaqueKey('stopped', alias)) : undefined
+    const aliasKey = alias && opaqueKey('stopped', alias)
+    const other = aliasKey ? dismissedThrough.get(aliasKey) : undefined
     const useAlias = other !== undefined && (direct === undefined || other > direct)
     const through = useAlias ? other : direct
     const owner = useAlias ? alias : undefined
     if (through !== undefined || readings.some((item) => item.subscription.stopped)) {
+      // A failed write leaves the exact events and tier identity intact, but we cannot
+      // infer that a previously unseen profile is still reporting the same stop.
+      const cutoffs: string[] = []
+      if (through !== undefined) {
+        if (direct === through) cutoffs.push(`${accountKey}:${through}`)
+        if (other === through) cutoffs.push(`${aliasKey}:${through}`)
+      }
+      const restricted = cutoffs.some((key) => exactOnly.has(key))
+      const link = (key: string) => {
+        linked?.push(key)
+        if (linkCutoffs && !dismissed.includes(key)) {
+          for (const cutoff of cutoffs) linkCutoffs.add(cutoff)
+        }
+      }
       const healthy: Reading[] = []
       const stops = readings.flatMap((item) => {
         const stop = item.subscription.stopped
@@ -235,10 +257,11 @@ export function subscriptionReminders(
         const aliasEvent = alias && profileEvent(item, alias)
         // A tierless dismissal must stop matching other tiers once this exact refusal
         // identifies its tier. Keep the original cutoff, even if this report came much later.
-        if (linked && owner && item.agent.account?.tier?.trim()) {
+        if (linked && !restricted && owner && item.agent.account?.tier?.trim()) {
           const seen = seenProfile(stopProfile(item, owner), through)
           if (dismissed.includes(`${seen}.${aliasEvent}`)) {
-            linked.push(`${accountKey}:${through}`, `${seenProfile(profile, through)}.${event}`)
+            link(`${accountKey}:${through}`)
+            link(`${seenProfile(profile, through)}.${event}`)
           }
         }
         // Keep recognizing both earlier event-only formats.
@@ -250,15 +273,15 @@ export function subscriptionReminders(
       })
       const continuing = stops.some((stop) => stop.dismissed)
       // Remember healthy profiles too: their next refusal cannot be a late first reading.
-      if (continuing || through !== undefined) {
-        linked?.push(...healthy.map((item) => seenProfile(stopProfile(item, owner), through)))
+      if (linked && !restricted && (continuing || through !== undefined)) {
+        for (const item of healthy) link(seenProfile(stopProfile(item, owner), through))
       }
       const active = stops.filter(({ item, dismissed, profile, event, at }) => {
         // Replaying an older dismissed event must not mark this profile seen for a later stop.
         if (dismissed && through !== undefined) return false
         // A previously unseen computer may load first after a restart. Older histories
         // without a cutoff can only link it while a dismissed stop is still present.
-        const late = through === undefined ? continuing : at <= through
+        const late = through === undefined ? continuing : !restricted && at <= through
         const seen = seenProfile(owner ? stopProfile(item, owner) : profile, through)
         // Before the tier was confirmed a recovery could only be recorded under the other key.
         const seenBeforeTier =
@@ -267,7 +290,7 @@ export function subscriptionReminders(
           direct === other &&
           known.has(seenProfile(stopProfile(item, alias), through))
         if (!dismissed && (!late || known.has(seen) || seenBeforeTier)) return true
-        linked?.push(`${seen}.${owner ? profileEvent(item, owner) : event}`)
+        if (linked) link(`${seen}.${owner ? profileEvent(item, owner) : event}`)
         return false
       })
       const first = active.find(({ item }) => visible(item))
