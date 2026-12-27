@@ -491,8 +491,6 @@ private fun PageBar(page: RoutinePageState, scrolled: Boolean, editable: Boolean
     }
 }
 
-// The existing creation screen consumes this package-local transfer, also used by the list.
-@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
 private fun duplicate(hostId: String, routine: Routine, navigate: (AppRoute) -> Unit) {
     RoutineDraftTransfer.stage(
         RoutineDraft(tf("%@ (copy)", routine.name), routine.prompt, routine.agentId, routine.projectPath,

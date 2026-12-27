@@ -374,6 +374,8 @@ internal fun LazyListScope.routineResults(
                                 if (open == null) stop else t("Open this run"), open ?: { onStop(run) },
                                 if (open != null) stop else null, { onStop(run) },
                                 enabled = online && results.stopping == null, buttonHeight = 44.dp,
+                                firstStyle = if (open == null) RoutineActionStyle.DANGER else RoutineActionStyle.SECONDARY,
+                                secondStyle = RoutineActionStyle.DANGER,
                             )
                         } else if (!long) {
                             val body = remember(run, clock.zh) { run.bodyText() }
@@ -541,8 +543,11 @@ internal fun AttentionResult(
                 )))
             }
         }
-        RoutineCardActions(if (open == null) fix else t("Open this run"), open ?: repair,
-            if (open != null) fix else null, repair, enabled = online, buttonHeight = 44.dp)
+        RoutineCardActions(
+            if (open == null) fix else t("Open this run"), open ?: repair,
+            if (open != null) fix else null, repair, enabled = online, buttonHeight = 44.dp,
+            firstStyle = if (open == null) RoutineActionStyle.PRIMARY else RoutineActionStyle.SECONDARY,
+        )
         return
     }
 
@@ -616,7 +621,10 @@ internal fun AttentionResult(
     if (quick != null && sid != null) {
         key(sid, quick) { RoutineAnswerButtons(app, host, sid, quick, enabled = online, buttonHeight = 44.dp) }
     } else {
-        RoutineCardActions(t("Review (routine)"), open ?: {}, enabled = online && open != null, buttonHeight = 44.dp)
+        RoutineCardActions(
+            t("Review (routine)"), open ?: {}, enabled = online && open != null, buttonHeight = 44.dp,
+            firstStyle = RoutineActionStyle.PRIMARY,
+        )
     }
     var menu by remember { mutableStateOf(false) }
     Box {
