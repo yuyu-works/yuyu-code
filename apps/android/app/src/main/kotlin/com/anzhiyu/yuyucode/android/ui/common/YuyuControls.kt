@@ -57,6 +57,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -890,6 +891,7 @@ fun <T> YuyuSegmentedControl(
     icons: Map<T, YuyuSegmentIcon>? = null,
     spinner: T? = null,
     enabled: Boolean = true,
+    gestureKey: Any? = null,
 ) {
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
@@ -931,10 +933,10 @@ fun <T> YuyuSegmentedControl(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(trackHeight)
-                .pointerInput(count, enabled, if (icons == null) null else selected) {
+                .pointerInput(count, enabled, if (icons == null) null else selected, gestureKey) {
                     if (!enabled || count <= 1) return@pointerInput
                     // An icon picker may change a live page. Crossing a cell is never a commit.
-                    if (icons != null) {
+                    if (icons != null || gestureKey != null) {
                         var hit = -1
                         fun track(x: Float, y: Float) {
                             hit = if (x >= 0f && x < size.width && y >= 0f && y < size.height) {
@@ -1070,83 +1072,86 @@ fun <T> YuyuSegmentedControl(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                options.forEach { (value, label) ->
-                    val isSelected = value == selected
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val itemPressed by interactionSource.collectIsPressedAsState()
-                    DisposableEffect(itemPressed) {
-                        if (itemPressed) {
-                            pressedCount += 1
-                        }
-                        onDispose {
+            // Replace pressed click targets along with the drag detector, keeping the animated thumb.
+            key(gestureKey) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    options.forEach { (value, label) ->
+                        val isSelected = value == selected
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val itemPressed by interactionSource.collectIsPressedAsState()
+                        DisposableEffect(itemPressed) {
                             if (itemPressed) {
-                                pressedCount = (pressedCount - 1).coerceAtLeast(0)
+                                pressedCount += 1
+                            }
+                            onDispose {
+                                if (itemPressed) {
+                                    pressedCount = (pressedCount - 1).coerceAtLeast(0)
+                                }
                             }
                         }
-                    }
-                    val textColor by animateColorAsState(
-                        targetValue = if (isSelected) colors.ink else colors.ink2,
-                        animationSpec = tween(durationMillis = if (animationsEnabled) 140 else 0),
-                        label = "segmentedItemText",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(thumbShape)
-                            .semantics {
-                                role = Role.Tab
-                                this.selected = isSelected
-                                icons?.get(value)?.let {
-                                    stateDescription = if (spinner == value) YuyuStrings.t("Loading") else it.description
-                                }
-                            }
-                            .clickable(
-                                enabled = enabled,
-                                interactionSource = interactionSource,
-                                indication = null,
-                            ) {
-                                if (value != selected) {
-                                    haptics.segmentTick()
-                                }
-                                onSelect(value)
-                            }
-                            .padding(horizontal = itemHorizontalPadding),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val style = labelStyle.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        val textColor by animateColorAsState(
+                            targetValue = if (isSelected) colors.ink else colors.ink2,
+                            animationSpec = tween(durationMillis = if (animationsEnabled) 140 else 0),
+                            label = "segmentedItemText",
                         )
-                        if (icons == null) {
-                            Text(label, style = style, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        } else {
-                            val ink = textColor.copy(alpha = if (enabled || spinner != null) 1f else 0.5f)
-                            val loading = spinner == value
-                            val icon = icons[value]?.icon
-                            val line = with(density) {
-                                val room = if (loading && !showIcons) (trackHeight - 13.dp) / 2 else labelHeight
-                                minOf(labelHeight, room).toSp()
-                            }
-                            val text: @Composable () -> Unit = {
-                                Text(
-                                    label, style = style.copy(fontSize = labelSize * fit, lineHeight = line), color = ink,
-                                    textAlign = TextAlign.Center, maxLines = 2,
-                                )
-                            }
-                            if (showIcons && icon != null) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (loading) DotMatrix(size = 17.dp, color = ink)
-                                    else YuyuIconView(icon = icon, size = 17.dp, tint = ink)
-                                    text()
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(thumbShape)
+                                .semantics {
+                                    role = Role.Tab
+                                    this.selected = isSelected
+                                    icons?.get(value)?.let {
+                                        stateDescription = if (spinner == value) YuyuStrings.t("Loading") else it.description
+                                    }
                                 }
+                                .clickable(
+                                    enabled = enabled,
+                                    interactionSource = interactionSource,
+                                    indication = null,
+                                ) {
+                                    if (value != selected) {
+                                        haptics.segmentTick()
+                                    }
+                                    onSelect(value)
+                                }
+                                .padding(horizontal = itemHorizontalPadding),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val style = labelStyle.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                            if (icons == null) {
+                                Text(label, style = style, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             } else {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    if (loading) DotMatrix(size = 13.dp, color = ink)
-                                    text()
+                                val ink = textColor.copy(alpha = if (enabled || spinner != null) 1f else 0.5f)
+                                val loading = spinner == value
+                                val icon = icons[value]?.icon
+                                val line = with(density) {
+                                    val room = if (loading && !showIcons) (trackHeight - 13.dp) / 2 else labelHeight
+                                    minOf(labelHeight, room).toSp()
+                                }
+                                val text: @Composable () -> Unit = {
+                                    Text(
+                                        label, style = style.copy(fontSize = labelSize * fit, lineHeight = line), color = ink,
+                                        textAlign = TextAlign.Center, maxLines = 2,
+                                    )
+                                }
+                                if (showIcons && icon != null) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (loading) DotMatrix(size = 17.dp, color = ink)
+                                        else YuyuIconView(icon = icon, size = 17.dp, tint = ink)
+                                        text()
+                                    }
+                                } else {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        if (loading) DotMatrix(size = 13.dp, color = ink)
+                                        text()
+                                    }
                                 }
                             }
                         }

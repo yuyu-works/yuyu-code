@@ -1694,12 +1694,15 @@ typealias ArtifactShare = PublishedArtifact
 data class SharingStatus(
     val kettu: Yuyu,
     val cloudflare: Cloudflare? = null,
-    val published: List<PublishedArtifact> = emptyList(),
+    @kotlinx.serialization.Required val published: List<PublishedArtifact> = emptyList(),
     val auto: Auto? = null,
     val unanswered: List<Unanswered>? = null,
 ) {
+    /** Local channel position, never part of the wire format or status equality. */
+    @kotlinx.serialization.Transient internal var place: Long? = null
+
     @Serializable
-    data class Unanswered(val id: String, val unmatched: Boolean? = null)
+    data class Unanswered(val id: String, val unmatched: Boolean? = null, val otherAccount: Boolean = false)
 
     @Serializable
     data class Yuyu(

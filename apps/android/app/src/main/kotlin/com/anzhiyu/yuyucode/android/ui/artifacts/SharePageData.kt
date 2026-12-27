@@ -135,7 +135,9 @@ internal data class SharePageData(
             Notice.CodeLocked -> t("Locked after too many wrong codes") to t("A new code lets people in again")
             Notice.NearlyFull -> tf("Cloud storage is almost full, %@ left", remaining) to
                 t("Unpublish a few pages in Settings › Sharing")
-            Notice.OtherAccount -> (page?.accountEmail?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            Notice.OtherAccount -> if (page?.target == SharingTarget.CLOUDFLARE) {
+                t("Published with another Cloudflare account. Connect that account to change it.") to null
+            } else (page?.accountEmail?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 tf("Published with %@", it)
             } ?: t("Published with another Yuyu Code account")) to t("Sign in with that account to change it")
             Notice.CloudOff -> tf("Cloud is off on %@", computer) to t("You can’t change this page here")

@@ -1,6 +1,9 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.PublishedArtifact
 import com.anzhiyu.yuyucode.kit.model.ShareAccess
 import com.anzhiyu.yuyucode.kit.model.SharePage
@@ -10,10 +13,13 @@ import com.anzhiyu.yuyucode.kit.model.SharingFailureException
 import com.anzhiyu.yuyucode.kit.model.SharingStatus
 import com.anzhiyu.yuyucode.kit.model.SharingTarget
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 
 /** Confined to the viewer's UI thread. Events and replies share one revision, even with the sheet closed. */
 class ShareSession(private val id: String, private val client: HostClient) {
@@ -29,16 +35,20 @@ class ShareSession(private val id: String, private val client: HostClient) {
         val version: Int?, val cloudEnabled: Boolean, val auto: Boolean, val closed: Boolean, val companyOff: Boolean,
     )
 
-    data class ButtonId(val selection: Selection, val connection: Long?, val serial: Long)
+    data class ButtonId(
+        val selection: Selection, val connection: Long?, val serial: Long,
+        private val owner: Any? = null, private val write: Any? = null,
+    )
     data class Snapshot(
         val id: ButtonId, val plan: SharePage, val failed: SharePage.Failure?, val availability: Availability,
     )
 
     private data class Attempt(val selection: Selection, val failure: SharePage.Failure, val connection: Long?)
-    private val changes = MutableStateFlow(0L)
-    val revision = changes.asStateFlow()
+    private val shared = client.sharing
+    private val owner = Any()
+    val revision = shared.revision.asStateFlow()
     private var serial = 0L
-    private var event = 0L
+    private val event get() = shared.event
     private var request = 0L
     private var read = Availability.Loading
     private var connection: Long? = null
@@ -48,18 +58,22 @@ class ShareSession(private val id: String, private val client: HostClient) {
     private var target: SharingTarget? = null
     private var choice = ShareAccess.PRIVATE
 
-    var status: SharingStatus? = null
-        private set
-    var doing: Action? = null
-        private set
+    val status get() = shared.status
+    private val write get() = shared[id]
+    private var active: Action? = null
+    val doing get() = active ?: write?.takeIf { it.sending && it.action != Action.Publish }?.action
     val page get() = status?.page(id)
     private val unanswered get() = status?.unanswered?.firstOrNull { it.id == id && page == null }
     val unmatched get() = unanswered?.unmatched == true
-    val pending get() = unanswered != null && !unmatched
+    val pending get() = when {
+        unanswered != null && !unmatched -> true
+        write?.action == Action.Publish -> active != Action.Publish && attempt?.failure?.error?.reason != "unconfirmed"
+        else -> write != null && page == null
+    }
     val destinationChanged get() = changed
     private val needsCheck get() = checkFailed || pending || attempt?.failure?.error?.reason == "unconfirmed"
 
-    private fun redraw() { changes.value++ }
+    private fun redraw() { shared.revision.value++ }
 
     private fun clearFailure() {
         attempt = null
@@ -85,14 +99,24 @@ class ShareSession(private val id: String, private val client: HostClient) {
         )
     }
 
+    fun receive(event: HostEvent) {
+        if ((event.payload.str("type") ?: event.name) != "sharing.changed") return
+        val raw = (event.payload as? JsonObject)?.get("status") ?: return
+        val value = runCatching { YuyuJson.decodeFromJsonElement(SharingStatus.serializer(), raw) }.getOrNull() ?: return
+        applyStatus(value, pushed = event.order)
+    }
+
     fun receive(next: SharingStatus) {
-        event++
+        applyStatus(next, pushed = 0L)
+    }
+
+    private fun applyStatus(next: SharingStatus, pushed: Long? = null, checked: Boolean = false): Boolean {
         val wasPending = pending
         val wasUnmatched = unmatched
         val wasUnreachable = status?.kettu?.serviceUnavailable == true
         val previous = page
         val oldAccount = account(page?.target ?: target ?: SharingTarget.KETTU)
-        status = next
+        if (!shared.accept(next, pushed, id.takeIf { checked })) return false
         val last = attempt?.selection
         val unreachable = next.kettu.serviceUnavailable
         if (last != null && (last.page != page || last.account != account(last.target) ||
@@ -112,6 +136,7 @@ class ShareSession(private val id: String, private val client: HostClient) {
         }
         if (page != null) changed = false
         redraw()
+        return true
     }
 
     fun discardStaleFailure(input: Input) {
@@ -124,7 +149,7 @@ class ShareSession(private val id: String, private val client: HostClient) {
 
     fun snapshot(input: Input, visitors: Int? = null): Snapshot {
         val current = selection(input)
-        val button = ButtonId(current, input.connection, serial)
+        val button = ButtonId(current, input.connection, serial, owner, write)
         val failed = attempt?.takeIf { it.selection == current && it.connection == input.connection }?.failure
         val service = status?.kettu
         val availability = when {
@@ -133,7 +158,7 @@ class ShareSession(private val id: String, private val client: HostClient) {
             input.connection != connection -> Availability.Loading
             read == Availability.CheckFailed && failed == null -> Availability.Failed
             read != Availability.Ready -> read
-            pending -> Availability.Pending
+            pending && !(input.companyOff && page == null) -> Availability.Pending
             page == null && !input.companyOff && failed == null && input.cloudEnabled &&
                 service?.account != null && !service.canShare && status?.cloudflare == null &&
                 (service.offered == null || service.serviceUnavailable) -> Availability.Unreached
@@ -147,21 +172,24 @@ class ShareSession(private val id: String, private val client: HostClient) {
     }
 
     suspend fun prefetch() {
-        if (request != 0L || status != null) return
+        if (request != 0L) return
         val before = event
+        val prior = write
         val answer = client.sharingStatus()
-        if (request == 0L && before == event) receive(answer)
+        if (request == 0L && before == event && prior === write) applyStatus(answer)
     }
 
     /** An event may be the answer itself. A conflicting response cannot authorize a write. */
     private suspend fun load(turn: Long): Boolean {
         val before = event
+        val prior = write
+        val checking = prior?.sending == false
         val result = client.refreshSharing()
         currentCoroutineContext().ensureActive()
         if (turn != request) return false
-        if (event != before) return result == status
-        receive(result)
-        return true
+        if (write !== prior) return false
+        if (event != before && result.place == null && result != status) return false
+        return applyStatus(result, checked = checking && client.cloudSharing)
     }
 
     suspend fun open(input: Input) {
@@ -206,6 +234,7 @@ class ShareSession(private val id: String, private val client: HostClient) {
 
     fun close() {
         request++
+        active = null
         read = Availability.Loading
         choice = ShareAccess.PRIVATE
         target = null
@@ -252,6 +281,10 @@ class ShareSession(private val id: String, private val client: HostClient) {
         }
     }
 
+    /** Reserve the action before returning from the click. The host keeps waiting after dismissal. */
+    fun submit(scope: CoroutineScope, action: Action, from: Snapshot, confirmed: Boolean, current: () -> Input) =
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { perform(action, from, confirmed, current) }
+
     suspend fun perform(action: Action, from: Snapshot, confirmed: Boolean = false, current: () -> Input) {
         if (doing != null || !permits(action, from, current())) return
         if (!confirmed && (action == Action.Unpublish || action == Action.Access(ShareAccess.PUBLIC))) return
@@ -259,9 +292,10 @@ class ShareSession(private val id: String, private val client: HostClient) {
         val selected = from.id.selection
         if (retry && attempt?.selection != selected) return
         val turn = ++request
-        doing = action
+        active = action
         changed = false
         redraw()
+        var submitted = false
         try {
             if (retry && (action == Action.Publish || action == Action.Update)) {
                 val verified = try {
@@ -288,7 +322,11 @@ class ShareSession(private val id: String, private val client: HostClient) {
             }
             currentCoroutineContext().ensureActive()
             if (turn != request || !permits(action, from, current())) return
+            if (write != null) return
             attempt = null
+            shared.begin(id, action, selected, unmatched)
+            submitted = true
+            redraw()
             val before = event
             val result = when (action) {
                 Action.Publish -> client.publish(id, selected.version!!, selected.access, selected.target!!)
@@ -297,39 +335,48 @@ class ShareSession(private val id: String, private val client: HostClient) {
                 Action.NewCode -> client.newShareCode(id)
                 Action.Unpublish -> client.unpublish(id, selected.target!!)
             }
-            if (turn == request && before == event) receive(result)
+            val accepted = (before == event || result.place != null) && applyStatus(result)
+            val uncertain = when (action) {
+                Action.Publish -> page == null
+                Action.Update -> false
+                else -> selected.target == SharingTarget.KETTU && (!accepted || page?.unconfirmed != null)
+            }
+            shared.finish(id, uncertain)
+            submitted = false
             if (action == Action.Unpublish && turn == request) {
                 choice = ShareAccess.PRIVATE
                 target = null
             }
         } catch (e: CancellationException) {
+            if (submitted) shared.finish(id, uncertain = action != Action.Update)
             throw e
         } catch (e: Exception) {
-            if (turn != request || !permits(action, from, current())) return
-            if (e is HostRpcException && e.code == "forbidden") {
-                read = Availability.Forbidden
-                return
-            }
+            val forbidden = e is HostRpcException && e.code == "forbidden"
             val error = e as? SharingFailureException ?: SharingFailureException(
                 if (action == Action.Publish) "unconfirmed" else "unavailable",
             )
-            val prior = selected.page
-            if (prior != null && prior.target == SharingTarget.KETTU && action != Action.Update &&
-                error.unchanged != true && error.reason in setOf("network", "unavailable", "failed", "unconfirmed")
-            ) {
-                // The reply can be lost before sharing.changed reaches this phone.
-                val next = (action as? Action.Access)?.level
-                val widest = if (next == ShareAccess.PUBLIC || prior.access == ShareAccess.PRIVATE) next else null
-                status?.let { value ->
-                    receive(value.copy(published = value.published.map {
-                        if (it.id == id) it.copy(unconfirmed = widest ?: prior.access) else it
-                    }))
-                }
-            } else {
-                attempt = Attempt(selected, SharePage.Failure(action, error), from.id.connection)
+            val uncertain = !forbidden && error.unchanged != true && when (action) {
+                Action.Publish -> error.reason == "unconfirmed"
+                Action.Update -> false
+                else -> selected.target == SharingTarget.KETTU &&
+                    error.reason in setOf("network", "unavailable", "failed", "unconfirmed")
             }
+            if (submitted) shared.finish(id, uncertain)
+            if (turn != request) return
+            if (uncertain && action == Action.Publish) {
+                if (selected == selection(current())) {
+                    attempt = Attempt(selected, SharePage.Failure(action, error), from.id.connection)
+                }
+                return
+            }
+            if (!permits(action, from, current())) return
+            if (forbidden) {
+                read = Availability.Forbidden
+                return
+            }
+            attempt = Attempt(selected, SharePage.Failure(action, error), from.id.connection)
         } finally {
-            doing = null
+            if (active == action) active = null
             serial++
             redraw()
         }

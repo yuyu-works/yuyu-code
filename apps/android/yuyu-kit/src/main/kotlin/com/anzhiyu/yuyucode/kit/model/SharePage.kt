@@ -98,14 +98,15 @@ data class SharePage(
             companyOff: Boolean = false,
         ): SharePage {
             if (status == null) return SharePage()
+            if (companyOff && page == null) return SharePage(Scene.None, Head.Nowhere, note = Note.CompanyOff)
             val problem = when {
-                cloudEnabled && status.kettu.serviceUnavailable && (page == null || page.target == SharingTarget.KETTU) ->
+                cloudEnabled && status.kettu.serviceUnavailable && (page?.target ?: target) != SharingTarget.CLOUDFLARE ->
                     Notice.Unreached
                 checkFailed -> Notice.CheckFailed
                 else -> null
             }
             val result = if (page == null) {
-                draft(status, cloudEnabled, doing, failed, target, choice, unmatched, destinationChanged, companyOff)
+                draft(status, cloudEnabled, doing, failed, target, choice, unmatched, destinationChanged)
             } else {
                 published(page, status, head, cloudEnabled, visitors, doing, failed, companyOff)
             }
@@ -119,7 +120,7 @@ data class SharePage(
 
         private fun draft(
             status: SharingStatus, cloudEnabled: Boolean, doing: Action?, failed: Failure?,
-            target: SharingTarget?, choice: ShareAccess, unmatched: Boolean, changed: Boolean, companyOff: Boolean,
+            target: SharingTarget?, choice: ShareAccess, unmatched: Boolean, changed: Boolean,
         ): SharePage {
             val destination = destination(target, status, cloudEnabled)
             val warning = when {
@@ -128,16 +129,15 @@ data class SharePage(
                 changed -> Notice.DestinationChanged
                 else -> null
             }
-            if (companyOff || destination == null) {
+            if (destination == null) {
                 return SharePage(
                     Scene.None, Head.Nowhere, notice = warning,
                     note = when {
-                        companyOff -> Note.CompanyOff
                         status.kettu.offered == false -> Note.ClosedOrCloudflare
                         !cloudEnabled -> Note.CloudOffOrCloudflare
                         else -> Note.SignInOrCloudflare
                     },
-                    buttons = if (companyOff) emptyList() else listOf(Button.OpenSharingSettings),
+                    buttons = listOf(Button.OpenSharingSettings),
                 )
             }
             val hosted = destination == SharingTarget.KETTU

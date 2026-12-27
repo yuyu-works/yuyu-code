@@ -60,7 +60,7 @@ internal fun SharePageView(
     val pixels = LocalDensity.current.density
     val density = remember(pixels, scale) { Density(pixels, scale) }
     val motion = isSystemAnimationEnabled(LocalContext.current)
-    var confirmation by remember { mutableStateOf<Confirmation?>(null) }
+    var confirmation by remember(data.buttonKey) { mutableStateOf<Confirmation?>(null) }
 
     fun act(action: Action) {
         if (action == Action.Unpublish || data.plan.link && action == Action.Access(ShareAccess.PUBLIC)) {
@@ -139,7 +139,12 @@ internal fun SharePageView(
 
         confirmation?.let { pending ->
             val dismiss = { confirmation = null }
-            val accept = { confirmation = null; pending.accept() }
+            val accept = {
+                if (confirmation === pending) {
+                    pending.accept()
+                    confirmation = null
+                }
+            }
             if (pending.action == Action.Unpublish) {
                 AlertDialog(
                     onDismissRequest = dismiss, containerColor = colors.card,
@@ -220,6 +225,7 @@ private fun ShareControls(
         val targets: @Composable () -> Unit = {
             YuyuSegmentedControl(
                 choices, data.destination, actions.target, Modifier.width(if (stacked) width else targetWidth),
+                gestureKey = data.buttonKey,
                 icons = if (stacked) emptyMap() else null,
                 enabled = idle && !(data.failed?.what == Action.Publish &&
                     (plan.refreshProblem != null || data.failed.error.reason == "unconfirmed")),
@@ -236,22 +242,7 @@ private fun ShareControls(
         plan.selected?.let { selected ->
             Text(t("Who can open it"), Modifier.padding(top = 22.dp, bottom = 9.dp),
                 style = YuyuType.body.copy(fontSize = 14.sp), color = colors.ink2)
-            YuyuSegmentedControl(
-                options = listOf(ShareAccess.PRIVATE to t("Private"), ShareAccess.CODE to t("Access code"),
-                    ShareAccess.PUBLIC to t("Public")),
-                selected = selected,
-                onSelect = { plan.accessChange(it, ended = true)?.let(act) },
-                icons = ShareAccess.entries.associateWith { level ->
-                    val hint = when (level) {
-                        ShareAccess.PRIVATE -> t("Only you can open it, signed in to your Kettu account.")
-                        ShareAccess.CODE -> t("Anyone with the link and its access code can open it.")
-                        ShareAccess.PUBLIC -> t("Anyone with the link can open it.")
-                    }
-                    YuyuSegmentIcon(level.shareIcon(), hint)
-                },
-                spinner = plan.spinner,
-                enabled = plan.levels == Control.On,
-            )
+            ShareAccessControl(data, selected, act)
         }
     }
     Column(section) {
@@ -302,13 +293,35 @@ private fun ShareControls(
         Text(data.explanation(Note.Cdn), Modifier.fillMaxWidth().padding(top = 12.dp), textAlign = TextAlign.Center,
             style = YuyuType.body.copy(fontSize = 13.sp, lineHeight = 18.sp), color = colors.ink3)
     }
-    if (plan.unpublish != Control.None) {
+    if (plan.unpublish != Control.None) key(data.buttonKey) {
         val enabled = plan.unpublish == Control.On
         Text(t("Unpublish"), Modifier.fillMaxWidth().padding(top = 4.dp)
             .clickable(enabled = enabled, role = Role.Button) { act(Action.Unpublish) }.padding(vertical = 12.dp),
             textAlign = TextAlign.Center, style = YuyuType.body.copy(fontSize = 15.sp),
             color = if (enabled) colors.dangerStrong else colors.dangerStrong.copy(alpha = 0.4f))
     }
+}
+
+@Composable
+internal fun ShareAccessControl(data: SharePageData, selected: ShareAccess, act: (Action) -> Unit) {
+    val plan = data.plan
+    YuyuSegmentedControl(
+        options = listOf(ShareAccess.PRIVATE to t("Private"), ShareAccess.CODE to t("Access code"),
+            ShareAccess.PUBLIC to t("Public")),
+        selected = selected,
+        gestureKey = data.buttonKey,
+        onSelect = { plan.accessChange(it, ended = true)?.let(act) },
+        icons = ShareAccess.entries.associateWith { level ->
+            val hint = when (level) {
+                ShareAccess.PRIVATE -> t("Only you can open it, signed in to your Kettu account.")
+                ShareAccess.CODE -> t("Anyone with the link and its access code can open it.")
+                ShareAccess.PUBLIC -> t("Anyone with the link can open it.")
+            }
+            YuyuSegmentIcon(level.shareIcon(), hint)
+        },
+        spinner = plan.spinner,
+        enabled = plan.levels == Control.On,
+    )
 }
 
 @Composable

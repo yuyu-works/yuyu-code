@@ -29,6 +29,7 @@ import com.anzhiyu.yuyucode.kit.model.SharePage
 import com.anzhiyu.yuyucode.kit.model.SharePage.Action
 import com.anzhiyu.yuyucode.kit.model.SharingTarget
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -53,6 +54,7 @@ internal fun ShareSheet(
     val now = input().copy(companyOff = companyOff)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val writes = remember(host) { CoroutineScope(host.dispatcher + requireNotNull(host.scopeJob)) }
     val haptics = rememberYuyuHaptics()
     var refresh by remember { mutableIntStateOf(0) }
     var visitors by remember { mutableStateOf<Int?>(null) }
@@ -137,9 +139,12 @@ internal fun ShareSheet(
                 if (valid()) {
                     if (action is Action.Access && page == null && snapshot.plan.levels == SharePage.Control.On) {
                         session.select(action.level)
-                    } else scope.launch {
-                        session.perform(action, snapshot, confirmed) { current() }
-                        if (session.snapshot(current()).failed != null) haptics.reject()
+                    } else {
+                        val job = session.submit(writes, action, snapshot, confirmed) { current() }
+                        scope.launch {
+                            job.join()
+                            if (session.snapshot(current()).failed != null) haptics.reject()
+                        }
                     }
                 }
             },

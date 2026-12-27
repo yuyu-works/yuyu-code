@@ -192,7 +192,6 @@ import com.anzhiyu.yuyucode.kit.model.LocalFileLink
 import com.anzhiyu.yuyucode.kit.model.PublishedArtifact
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SharingFailureException
-import com.anzhiyu.yuyucode.kit.model.SharingStatus
 import com.anzhiyu.yuyucode.kit.model.SharingTarget
 import com.anzhiyu.yuyucode.kit.model.Slide
 import com.anzhiyu.yuyucode.kit.model.SlideDeck
@@ -569,6 +568,11 @@ fun ArtifactViewerScreen(
         }
     }
 
+    // Do not queue access changes behind a download, comment reload or viewer refresh.
+    LaunchedEffect(shareSession, isReadOnlyProxy) {
+        if (!isReadOnlyProxy) host.channel.events.collect { shareSession.receive(it) }
+    }
+
     // 启动监听、拉取数据与订阅主机实时事件
     LaunchedEffect(host.id, artifactId, proxyHostId, proxySessionId, reloadNonce) {
         if (!isReadOnlyProxy) {
@@ -580,13 +584,7 @@ fun ArtifactViewerScreen(
         // 监听主机推送的 Artifact 更新、评论与权限询问事件
         host.channel.events.collect { raw ->
             val type = raw.payload.str("type") ?: raw.name
-            if (type == "sharing.changed") {
-                val statusEl = (raw.payload as? JsonObject)?.get("status")
-                statusEl?.let {
-                    runCatching { YuyuJson.decodeFromJsonElement(SharingStatus.serializer(), it) }.getOrNull()
-                }?.let(shareSession::receive)
-                return@collect
-            }
+            if (type == "sharing.changed") return@collect
             val ask = ArtifactConsentAsk.fromEvent(raw.payload)
             if (ask != null && ask.artifactId == artifactId) {
                 if (hostConsentQueue.none { it.requestId == ask.requestId }) {
