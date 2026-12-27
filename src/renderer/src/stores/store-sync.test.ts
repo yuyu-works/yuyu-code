@@ -23930,6 +23930,208 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(request).not.toHaveBeenCalled()
     })
 
+    it('sends only the dedicated request to capable remotes in a mixed download-only batch', async () => {
+      const available = makeUpdateStatus({
+        phase: 'available',
+        state: { kind: 'available', version: '0.1.86', mode: 'install' },
+      })
+      const ready = makeUpdateStatus({
+        phase: 'ready',
+        state: { kind: 'ready', version: '0.1.86' },
+      })
+      const background = makeUpdateStatus({
+        phase: 'downloading',
+        state: { kind: 'downloading', version: '0.1.86', manual: false, percent: 51 },
+      })
+      const request = vi.fn(async () => ready)
+      installKettuBridge(request)
+      window.kettu.updates.downloadOnly = vi.fn(async () => {})
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { computeFleetSummary, startFleetUpdateAll, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      const legacy = { ...makeHostInfo('PC', '0.1.85'), remoteUpdateFlow: true }
+      const capable = { ...legacy, remoteDownloadOnly: true }
+      const remoteStatuses = {
+        available,
+        background,
+        ready,
+        legacy: available,
+        unknown: available,
+        disabled: available,
+        ssh: available,
+        owned: {
+          ...ready,
+          initiator: { kind: 'remote' as const, deviceId: 'other', deviceName: 'PC' },
+        },
+        manual: {
+          ...background,
+          state: { kind: 'downloading' as const, version: '0.1.86', manual: true, percent: 51 },
+        },
+        readOnly: { ...available, readOnly: true },
+        link: { ...available, mode: 'link' as const },
+      }
+      useHostsStore.setState({
+        status: {
+          self: { deviceId: 'local', name: 'Mac', platform: 'darwin', version: '0.1.85' },
+          hosts: Object.keys(remoteStatuses).map((id) =>
+            makeRemoteHost(id, id, '0.1.85', id === 'ssh' ? { ssh: { target: 'test' } } : {}),
+          ),
+        } as never,
+      })
+      useUpdatesStore.setState({ status: available })
+      useFleetUpdatesStore.setState({
+        strategy: 'downloadOnly',
+        hostInfos: {
+          available: capable,
+          ready: capable,
+          background: capable,
+          owned: capable,
+          manual: capable,
+          readOnly: capable,
+          link: capable,
+          disabled: { ...capable, remoteDownloadOnly: false },
+          ssh: { ...capable, updates: false },
+          legacy,
+        },
+        remoteStatuses,
+      })
+      expect(computeFleetSummary(NOW).counts.triggerable).toBe(4)
+      await startFleetUpdateAll()
+      for (const id of [
+        'legacy',
+        'disabled',
+        'ssh',
+        'unknown',
+        'owned',
+        'manual',
+        'readOnly',
+        'link',
+      ]) {
+        await updateFleetNode(id, { joinBatch: true })
+      }
+      expect(window.kettu.updates.downloadOnly).toHaveBeenCalledOnce()
+      expect(window.kettu.hosts.updateSsh).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(3)
+      for (const id of ['available', 'background', 'ready']) {
+        expect(request).toHaveBeenCalledWith(id, 'updates.downloadOnly', undefined)
+        expect(useFleetUpdatesStore.getState().remoteStatuses[id]).toEqual(ready)
+      }
+      expect(useFleetUpdatesStore.getState().batchMembers).toEqual({
+        __self__: true,
+        available: true,
+        background: true,
+        ready: true,
+      })
+      // The manual transfer on a different computer does not belong to this batch.
+      const { cancelFleetBatch } = await import('./fleet-updates')
+      await cancelFleetBatch()
+      expect(request).toHaveBeenCalledTimes(3)
+      await updateFleetNode('ready')
+      expect(request).toHaveBeenLastCalledWith('ready', 'updates.restart', undefined)
+    })
+
+    it('keeps remote download-only progress ahead of the reply and renegotiates on reconnect', async () => {
+      const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+      const request = vi.fn(() => pending.promise)
+      installKettuBridge(request)
+      const { useHostsStore } = await import('./hosts')
+      const { updateFleetNode, fleetHostEvent, fleetHostClosed, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      useHostsStore.setState({
+        status: {
+          self: { deviceId: 'local', name: 'Mac', platform: 'darwin', version: '0.1.85' },
+          hosts: [makeRemoteHost('pc', 'PC', '0.1.85')],
+        } as never,
+      })
+      const available = makeUpdateStatus({
+        phase: 'available',
+        state: { kind: 'available', mode: 'install', version: '0.1.86' },
+      })
+      useFleetUpdatesStore.setState({
+        strategy: 'downloadOnly',
+        hostInfos: { pc: { ...makeHostInfo('PC', '0.1.85'), remoteDownloadOnly: true } },
+        remoteStatuses: { pc: available },
+        autoSyncMembers: { pc: true },
+      })
+      const start = updateFleetNode('pc', { joinBatch: true })
+      expect(useFleetUpdatesStore.getState().autoSyncMembers).toEqual({})
+      useFleetUpdatesStore.setState({ strategy: 'now' })
+      const owner = {
+        requestId: 'remote-1',
+        initiator: { kind: 'remote' as const, deviceId: 'local', deviceName: 'Mac' },
+      }
+      const ready = makeUpdateStatus({
+        ...owner,
+        phase: 'ready',
+        state: { kind: 'ready', version: '0.1.86' },
+      })
+      fleetHostEvent('pc', { type: 'updates.changed', status: ready })
+      pending.resolve(
+        makeUpdateStatus({
+          ...owner,
+          phase: 'downloading',
+          state: { kind: 'downloading', manual: true, percent: 0, version: '0.1.86' },
+        }),
+      )
+      await start
+      expect(useFleetUpdatesStore.getState().remoteStatuses.pc).toEqual(ready)
+      fleetHostClosed('pc')
+      useFleetUpdatesStore.setState({ strategy: 'downloadOnly', remoteStatuses: { pc: available } })
+      await updateFleetNode('pc', { joinBatch: true })
+      expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
+    })
+
+    it('keeps remote download-only retries separate from standalone installs', async () => {
+      const available = makeUpdateStatus({
+        phase: 'available',
+        state: { kind: 'available', version: '0.1.86', mode: 'install' },
+      })
+      const request = vi.fn().mockRejectedValue(new Error('Unknown method'))
+      installKettuBridge(request)
+      const { useHostsStore } = await import('./hosts')
+      const { retryFleetNode, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      const capable = { ...makeHostInfo('PC', '0.1.85'), remoteDownloadOnly: true }
+      useHostsStore.setState({
+        status: { hosts: [makeRemoteHost('pc', 'PC', '0.1.85')] } as never,
+      })
+      useFleetUpdatesStore.setState({
+        strategy: 'downloadOnly',
+        hostInfos: { pc: capable },
+        remoteStatuses: { pc: available },
+      })
+      await updateFleetNode('pc', { joinBatch: true })
+      expect(useFleetUpdatesStore.getState().localErrors.pc).toBe('Unknown method')
+      useFleetUpdatesStore.setState({ strategy: 'now', hostInfos: {} })
+      await retryFleetNode('pc')
+      expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
+      const failed = makeUpdateStatus({
+        phase: 'failed',
+        state: { kind: 'error', manual: true, message: 'Server unreachable' },
+        outcome: { kind: 'failed', code: 'download_failed', at: NOW },
+      })
+      useFleetUpdatesStore.setState({ hostInfos: { pc: capable }, remoteStatuses: { pc: failed } })
+      request.mockResolvedValueOnce(
+        makeUpdateStatus({
+          phase: 'ready',
+          state: { kind: 'ready', version: '0.1.86' },
+        }),
+      )
+      await retryFleetNode('pc')
+      expect(request.mock.calls).toEqual([
+        ['pc', 'updates.downloadOnly', undefined],
+        ['pc', 'updates.downloadOnly', undefined],
+      ])
+      useFleetUpdatesStore.setState({ strategy: 'downloadOnly', remoteStatuses: { pc: available } })
+      await updateFleetNode('pc')
+      await retryFleetNode('pc')
+      expect(request.mock.calls.slice(2)).toEqual([
+        ['pc', 'updates.download', undefined],
+        ['pc', 'updates.download', undefined],
+      ])
+    })
+
     it('claims a cached ready update for a download-only batch', async () => {
       installKettuBridge(vi.fn())
       window.kettu.updates.downloadOnly = vi.fn(async () => {})

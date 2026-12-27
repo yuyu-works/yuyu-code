@@ -401,7 +401,7 @@ function createHarness(options: HarnessOptions = {}) {
       closePairing: vi.fn(),
     } as never,
     remoteStatus: () => remote,
-    info: async () => ({}) as never,
+    info: async () => ({ updates: updater.getStatus().state.kind !== 'off' }) as never,
     restart: vi.fn(),
     sharing: null,
     updates: updater,
@@ -470,6 +470,120 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     mockState.currentWindow = null
     mockState.allWindows = []
     mockState.appWindows = []
+  })
+
+  describe('remote download-only updates', () => {
+    const release = { version: '0.1.29', files: [] }
+    const owner = { kind: 'remote', deviceId: DEVICE_A, deviceName: 'iPhone A' }
+
+    it('never dispatches a stage request to an install-only updater', async () => {
+      const h = createHarness()
+      Object.assign(h.updater, { startRemoteDownloadOnly: undefined })
+      const legacy = vi.spyOn(h.updater, 'startRemoteDownload')
+      const download = vi.spyOn(h.updater, 'download')
+      expect(await h.admin.answer(DEVICE_A, 'host.info', undefined)).not.toMatchObject({
+        result: { remoteDownloadOnly: true },
+      })
+      expect(await h.admin.answer(DEVICE_A, 'updates.downloadOnly', undefined)).toMatchObject({
+        error: { code: 'unavailable' },
+      })
+      expect(legacy).not.toHaveBeenCalled()
+      expect(download).not.toHaveBeenCalled()
+    })
+
+    it('advertises staging only to permitted devices and checks again on dispatch', async () => {
+      let allowed = true
+      const h = createHarness({ canUpdateDevice: (id) => allowed && id === DEVICE_A })
+      await h.updater.check()
+      mockState.autoUpdater!.emit('update-available', release)
+      expect(await h.admin.answer(DEVICE_A, 'host.info', undefined)).toMatchObject({
+        result: { updates: true, remoteDownloadOnly: true },
+      })
+      expect(await h.admin.answer(DEVICE_B, 'host.info', undefined)).not.toMatchObject({
+        result: { remoteDownloadOnly: true },
+      })
+      allowed = false
+      for (const id of [DEVICE_A, DEVICE_B]) {
+        expect(await h.admin.answer(id, 'updates.downloadOnly', undefined)).toMatchObject({
+          error: { code: 'forbidden' },
+        })
+      }
+      expect(mockState.autoUpdater!.downloadUpdate).not.toHaveBeenCalled()
+      expect(h.updater.getStatus().phase).toBe('available')
+    })
+
+    it.each(['available', 'background', 'ready'])(
+      'stages a remote %s update until explicit restart',
+      async (source) => {
+        const h = createHarness({ automatic: source === 'background' ? 'download' : 'notify' })
+        const auto = mockState.autoUpdater!
+        const pending = Promise.withResolvers<string[]>()
+        auto.downloadUpdate.mockReturnValueOnce(pending.promise)
+        await h.updater.check()
+        if (source === 'available') auto.emit('update-available', release)
+        if (source === 'ready') auto.emit('update-downloaded', release)
+        await flushMicrotasks()
+        const answer = await h.admin.answer(DEVICE_A, 'updates.downloadOnly', undefined)
+        const { requestId } = h.updater.getStatus()
+        expect(requestId).toBeTruthy()
+        expect(answer).toMatchObject({
+          result: {
+            phase: source === 'ready' ? 'ready' : 'downloading',
+            requestId,
+            initiator: owner,
+          },
+        })
+        if (source !== 'ready') {
+          expect(h.updater.getStatus().state).toMatchObject({ manual: true })
+          expect(auto.autoInstallOnAppQuit).toBe(false)
+          expect(await h.admin.answer(DEVICE_B, 'updates.downloadOnly', undefined)).toMatchObject({
+            error: { code: 'conflict' },
+          })
+          await h.admin.answer(DEVICE_B, 'updates.download', undefined)
+          auto.emit('download-progress', { percent: 45 })
+          expect(h.updater.getStatus().progress).toBe(45)
+          auto.emit('update-downloaded', release)
+        }
+        pending.resolve([])
+        await flushMicrotasks()
+        expect(await h.admin.answer(DEVICE_B, 'updates.downloadOnly', undefined)).toMatchObject({
+          error: { code: 'conflict' },
+        })
+        expect(h.updateEvents().at(-1)).toMatchObject({
+          phase: 'ready',
+          requestId,
+          initiator: owner,
+          confirmation: null,
+          restartWhenIdle: null,
+        })
+        expect(auto.downloadUpdate).toHaveBeenCalledTimes(source === 'ready' ? 0 : 1)
+        expect(auto.autoInstallOnAppQuit).toBe(false)
+        expect(h.shutDown).not.toHaveBeenCalled()
+        expect(auto.quitAndInstall).not.toHaveBeenCalled()
+        await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+        await vi.waitFor(() => expect(auto.quitAndInstall).toHaveBeenCalledTimes(1))
+        expect(h.shutDown).toHaveBeenCalledTimes(1)
+      },
+    )
+
+    it('refuses a remote claim after macOS took the package', async () => {
+      const h = createHarness({ platform: 'darwin', automatic: 'download' })
+      const auto = mockState.autoUpdater!
+      auto.downloadUpdate.mockImplementationOnce(async () => {
+        auto.emit('update-downloaded', release)
+        mockState.squirrel!.emit('update-downloaded')
+        return []
+      })
+      await h.updater.check()
+      await flushMicrotasks()
+      const ready = h.updater.getStatus()
+      expect(await h.admin.answer(DEVICE_A, 'updates.downloadOnly', undefined)).toMatchObject({
+        error: { message: expect.stringMatching(/install.*quit/i) },
+      })
+      expect(h.updater.getStatus()).toEqual(ready)
+      expect(auto.autoInstallOnAppQuit).toBe(true)
+      expect(h.shutDown).not.toHaveBeenCalled()
+    })
   })
 
   describe('local download-only updates', () => {
@@ -2117,12 +2231,14 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       })
     })
 
-    it.each(['updates.download', 'updates.restart', 'updates.cancel'] as const)(
-      'refuses paired %s',
-      async (method) => {
-        expect(await harness.admin.answer(DEVICE_A, method, undefined)).toMatchObject(denied)
-      },
-    )
+    it.each([
+      'updates.download',
+      'updates.downloadOnly',
+      'updates.restart',
+      'updates.cancel',
+    ] as const)('refuses paired %s', async (method) => {
+      expect(await harness.admin.answer(DEVICE_A, method, undefined)).toMatchObject(denied)
+    })
 
     it('refuses a stale paired confirmation', async () => {
       expect(
