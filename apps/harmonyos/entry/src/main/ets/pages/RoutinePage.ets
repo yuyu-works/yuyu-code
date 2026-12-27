@@ -25,6 +25,7 @@ import {
   hasRoutineFullAccess,
   matchesRoutineGrantContext,
   matchesRoutineGrantTarget,
+  matchesRoutineScopeTarget,
   parseRoutineRunPage,
   shouldShowRoutineFullAccess,
   supportsRoutineFullAccess,
@@ -204,7 +205,7 @@ export struct RoutinePage {
   }
 
   private setPromptBase(rt: Routine | undefined): void {
-    if (this.promptBase !== rt && (!this.promptBase || !matchesRoutineGrantTarget(this.promptBase, rt))) {
+    if (this.promptBase !== rt && (!this.promptBase || !matchesRoutineScopeTarget(this.promptBase, rt))) {
       this.grantRevision++;
     }
     this.promptBase = rt;
@@ -366,15 +367,30 @@ export struct RoutinePage {
       (): void => { void this.requestFullAccess(confirmedRevision); });
   }
 
-  private async saveScope(target: Routine, scope: PermissionScope, full?: boolean, generation?: number): Promise<void> {
+  private changeScope(revision: number, scope: PermissionScope, revoke?: boolean): void {
+    if (this.unsubEvents === null || this.savingScope) return;
+    const shown = this.promptBase;
+    if (revision !== this.grantRevision || !shown) {
+      this.reviewChanges();
+      return;
+    }
+    void this.saveScope(shown, scope, revoke ? false : undefined, this.store.hostConnectionGeneration(shown.hostId));
+  }
+
+  private async saveScope(
+    target: Routine, scope: PermissionScope, full: boolean | undefined, generation: number,
+  ): Promise<void> {
     if (this.savingScope || !this.hostOnline() || this.unsubEvents === null) return;
+    const revision = this.grantRevision;
+    const ready = (): boolean => this.unsubEvents !== null && !this.promptEdited && this.hostOnline() &&
+      this.hostId === target.hostId && this.routineId === target.id &&
+      this.store.hostConnectionGeneration(this.hostId) === generation;
+    const scopeCurrent = (): boolean => ready() && revision === this.grantRevision && !this.promptSave &&
+      !this.promptError && this.editingPrompt === target.prompt && matchesRoutineScopeTarget(target, this.routine());
     this.savingScope = true;
     try {
       if (full === true) {
         const fullCopy = yuyuRoutineText(this.lang);
-        const ready = (): boolean => this.unsubEvents !== null && !this.promptEdited && this.hostOnline() &&
-          this.hostId === target.hostId && this.routineId === target.id &&
-          this.store.hostConnectionGeneration(this.hostId) === generation;
         const current = (): boolean => ready() && this.editingPrompt === target.prompt &&
           canGrantRoutineAccess(target, this.routine(), this.store.hostWelcomeFeatures(this.hostId));
         const outcome: RoutineFullAccessGrantOutcome = await executeRoutineFullAccessGrant(target, {
@@ -391,11 +407,19 @@ export struct RoutinePage {
         if (outcome === 'target_changed') this.reviewChanges();
         return;
       }
+      const fresh = scopeCurrent() ? await this.store.fetchFreshRoutine(target.hostId, target.id, scopeCurrent) : undefined;
+      if (this.unsubEvents === null) return;
+      if (!scopeCurrent() || !matchesRoutineScopeTarget(target, fresh)) {
+        this.reviewChanges();
+        return;
+      }
       const patch: RoutineUpdatePatch = { scope };
       if (full !== undefined && this.supportsFullAccess(target)) patch.botFullAccess = full;
-      await this.patchRoutine(patch);
+      this.errorText = '';
+      await this.store.updateRoutine(target.hostId, target.id, patch, scopeCurrent);
     } catch (e) {
-      this.errorText = (e as Error).message;
+      if (full !== true && this.unsubEvents !== null && !scopeCurrent()) this.reviewChanges();
+      else this.errorText = (e as Error).message;
     } finally {
       this.savingScope = false;
     }
@@ -1007,10 +1031,7 @@ export struct RoutinePage {
                 palette: this.palette,
                 lang: this.lang,
                 onChange: (nextScope: PermissionScope, revoke?: boolean): void => {
-                  const current = this.routine();
-                  if (current !== undefined) {
-                    void this.saveScope(current, nextScope, revoke ? false : undefined);
-                  }
+                  this.changeScope(revision, nextScope, revoke);
                 },
               });
             }, (revision: number): string => revision.toString());

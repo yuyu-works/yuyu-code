@@ -303,13 +303,7 @@ export function shouldShowRoutineFullAccess(
   return hasRoutineFullAccess(rt);
 }
 
-export function matchesRoutineGrantTarget(target: Routine, current: Routine | undefined): boolean {
-  return current !== undefined && current.updatedAt === target.updatedAt && current.prompt === target.prompt &&
-    matchesRoutineGrantContext(target, current);
-}
-
-// A prompt save can change the prompt and revision before the question is shown.
-export function matchesRoutineGrantContext(target: Routine, current: Routine): boolean {
+function matchesRoutineScopeContext(target: Routine, current: Routine): boolean {
   return current.id === target.id &&
     current.hostId === target.hostId &&
     current.botId === target.botId &&
@@ -317,8 +311,23 @@ export function matchesRoutineGrantContext(target: Routine, current: Routine): b
     current.agentId === target.agentId &&
     current.scope.level === target.scope.level &&
     current.scope.web === target.scope.web &&
-    current.scope.level === 'commands' &&
-    current.botFullAccess !== true;
+    (current.botFullAccess === true) === (target.botFullAccess === true);
+}
+
+export function matchesRoutineScopeTarget(target: Routine, current: Routine | undefined): boolean {
+  return current !== undefined && current.updatedAt === target.updatedAt && current.prompt === target.prompt &&
+    matchesRoutineScopeContext(target, current);
+}
+
+export function matchesRoutineGrantTarget(target: Routine, current: Routine | undefined): boolean {
+  return target.scope.level === 'commands' && target.botFullAccess !== true &&
+    matchesRoutineScopeTarget(target, current);
+}
+
+// A prompt save can change the prompt and revision before the question is shown.
+export function matchesRoutineGrantContext(target: Routine, current: Routine): boolean {
+  return target.scope.level === 'commands' && target.botFullAccess !== true &&
+    matchesRoutineScopeContext(target, current);
 }
 
 export function canGrantRoutineAccess(
