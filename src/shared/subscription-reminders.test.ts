@@ -22,6 +22,16 @@ function agent(subscription?: AgentSubscription, id = 'team-one'): ReminderAgent
   }
 }
 
+function claude(tier?: string, at = 100): ReminderAgent {
+  return {
+    id: 'claude-code',
+    name: 'Studio',
+    harnessId: 'claude-code',
+    account: { kind: 'account', email: 'studio@example.org', label: 'Claude Max', tier },
+    subscription: { renews: true, stopped: { at } },
+  }
+}
+
 const here = (...agents: ReminderAgent[]) => ({ hostId: null, agents })
 const away = (...agents: ReminderAgent[]) => ({ hostId: 'other', agents })
 
@@ -196,6 +206,75 @@ describe('subscriptionReminders', () => {
       ])
     }
     expect(JSON.stringify(saved)).not.toMatch(/team-one|studio|example.org/)
+  })
+
+  it('keeps a dismissed stop hidden while the other computer loads its tier after restart', () => {
+    const local = here(claude('5x'))
+    const saved = reload(subscriptionDismissals(subscriptionReminders([local], today), 120))
+    const remote = away(claude(undefined, 110))
+    const ready = away(claude('5x', 110))
+    for (const visible of [undefined, ['other']]) {
+      const linked: string[] = []
+      expect(subscriptionReminders([remote], today, saved, visible, linked)).toEqual([])
+      const reloaded = reload([...saved, ...linked])
+      for (const hosts of [[remote], [local, remote], [ready], [ready, local]]) {
+        expect(subscriptionReminders(hosts, today, reloaded, visible)).toEqual([])
+      }
+      for (const tier of [undefined, '5x']) {
+        const next = away(claude(tier, 115))
+        expect(subscriptionReminders([next], today, reloaded, visible)).toMatchObject([
+          { kind: 'stopped', hostId: 'other' },
+        ])
+      }
+    }
+  })
+
+  it('does not transfer a tier dismissal to another account or a new refusal', () => {
+    const local = here(claude('5x'))
+    const saved = reload(subscriptionDismissals(subscriptionReminders([local], today), 120))
+    const next = away(claude(undefined, 121))
+    const fresh = subscriptionReminders([next], today, saved)
+    expect(fresh).toHaveLength(1)
+    expect(fresh).toEqual(subscriptionReminders([next], today))
+    const pending = claude(undefined, 110)
+    const linked: string[] = []
+    subscriptionReminders([away(pending)], today, saved, undefined, linked)
+    const history = reload([...saved, ...linked])
+    const account = pending.account!
+    for (const other of [
+      claude('20x', 110),
+      { ...pending, account: { ...account, label: 'Claude Pro' } },
+      { ...pending, account: { ...account, email: 'other@example.org' } },
+      { ...pending, account: { ...account, id: 'workspace' } },
+      { ...pending, account: { ...account, email: null } },
+      { ...pending, harnessId: 'codex' as const },
+    ]) {
+      const host = away(other)
+      const notices = subscriptionReminders([host], today, history)
+      expect(notices).toEqual(subscriptionReminders([host], today))
+      expect(notices).toHaveLength(1)
+    }
+  })
+
+  it('requires one unambiguous tier across saved dismissals and the full snapshot', () => {
+    const max = here(claude('5x'))
+    const ultra = here(claude('10x'))
+    const remote = away(claude())
+    const saved = subscriptionDismissals(subscriptionReminders([max], today), 120)
+    const both = [...saved, ...subscriptionDismissals(subscriptionReminders([ultra], today), 130)]
+    expect(subscriptionReminders([remote], today, reload(both))).toHaveLength(1)
+    expect(subscriptionReminders([ultra, remote], today, saved, ['other'])).toHaveLength(1)
+  })
+
+  it('recognizes a recovery before the tier loads even outside the current view', () => {
+    const local = here(claude('5x'))
+    const saved = subscriptionDismissals(subscriptionReminders([local], today), 120)
+    const healthy = away({ ...claude(), subscription: { renews: true } })
+    const linked: string[] = []
+    subscriptionReminders([healthy], today, saved, [], linked)
+    const history = reload([...saved, ...linked])
+    expect(subscriptionReminders([away(claude())], today, history)).toHaveLength(1)
+    expect(subscriptionReminders([away(claude('5x'))], today, history)).toHaveLength(1)
   })
 
   it('remembers a healthy profile seen alone before its first refusal', () => {

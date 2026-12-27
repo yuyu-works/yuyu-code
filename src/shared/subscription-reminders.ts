@@ -50,9 +50,12 @@ function opaqueKey(...parts: (string | number | null)[]): string {
 
 // The host keeps stopped.at unchanged until a successful read or turn clears it. Scope that
 // evidence to the profile that reported it, even when two computers have identical clocks.
-function profileEvent({ hostId, agent, subscription }: Reading): string {
+function profileEvent(
+  { hostId, agent, subscription }: Reading,
+  account = planAccountKey(agent),
+): string {
   const event = subscription.stopped?.at ?? subscription.date?.day ?? null
-  return opaqueKey(planAccountKey(agent), hostId, agent.id, event)
+  return opaqueKey(account, hostId, agent.id, event)
 }
 
 export function isSubscriptionDismissal(value: unknown): value is string {
@@ -102,8 +105,44 @@ export function subscriptionDismissals(
 
 // A profile reporting a different stop has recovered in between. A profile that only
 // just loaded can still be reporting the same stop as another computer.
-function stopProfile({ hostId, agent }: Reading): string {
-  return opaqueKey('profile', planAccountKey(agent), hostId, agent.id)
+function stopProfile({ hostId, agent }: Reading, account = planAccountKey(agent)): string {
+  return opaqueKey('profile', account, hostId, agent.id)
+}
+
+// Claude Code emits status before reading the tier. Try the Max tiers recognized by
+// the desktop's plan-tier.ts against existing cutoffs without changing account grouping.
+function pendingTierAccount(
+  key: string,
+  agent: ReminderAgent,
+  agents: readonly ReminderAgent[],
+  dismissedThrough: ReadonlyMap<string, number>,
+): string | undefined {
+  const { harnessId, account } = agent
+  if (
+    harnessId !== 'claude-code' ||
+    account?.id ||
+    account?.tier?.trim() ||
+    !account?.label.trim() ||
+    planAccountKey(agent) !== key
+  ) {
+    return
+  }
+  let match: string | undefined
+  for (const tier of ['5x', '10x', '20x']) {
+    const candidate = planAccountKey({ harnessId, account: { ...account, tier } })
+    if (!candidate || !dismissedThrough.has(opaqueKey('stopped', candidate))) continue
+    if (match) return
+    match = candidate
+  }
+  if (!match) return
+  // Another tier or workspace in the full snapshot makes the partial identity ambiguous.
+  for (const other of agents) {
+    if (other.harnessId !== harnessId || !other.account) continue
+    const partial = { ...other.account, id: undefined, tier: undefined }
+    if (planAccountKey({ harnessId, account: partial }) !== key) continue
+    if (other.account.id || (other.account.tier?.trim() && planAccountKey(other) !== match)) return
+  }
+  return match
 }
 
 function target(reading: Reading, targetKey = profileEvent(reading)) {
@@ -149,7 +188,8 @@ export function subscriptionReminders(
   visibleHosts?: readonly (string | null)[],
   linked?: string[],
 ): SubscriptionReminder[] {
-  const accounts = planAccountKeys(hosts.flatMap((host) => host.agents))
+  const allAgents = hosts.flatMap((host) => host.agents)
+  const accounts = planAccountKeys(allAgents)
   const groups = new Map<string, Reading[]>()
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
@@ -169,27 +209,32 @@ export function subscriptionReminders(
   for (const [account, readings] of groups) {
     const group = readings.filter(visible)
     const accountKey = opaqueKey('stopped', account)
-    const through = dismissedThrough.get(accountKey)
+    const pending =
+      dismissedThrough.size > 0 && !dismissedThrough.has(accountKey)
+        ? pendingTierAccount(account, readings[0]!.agent, allAgents, dismissedThrough)
+        : undefined
+    const through = dismissedThrough.get(pending ? opaqueKey('stopped', pending) : accountKey)
     if (through !== undefined || readings.some((item) => item.subscription.stopped)) {
-      const healthy: string[] = []
+      const healthy: Reading[] = []
       const stops = readings.flatMap((item) => {
-        const profile = stopProfile(item)
         const stop = item.subscription.stopped
         if (!stop) {
-          healthy.push(profile)
+          healthy.push(item)
           return []
         }
-        const event = profileEvent(item)
-        const key = `${profile}.${event}`
+        const profile = stopProfile(item, pending)
+        const event = profileEvent(item, pending)
         // Keep recognizing both earlier event-only formats.
         const dismissed =
-          hidden.has(event) || (hidden.size > 0 && hidden.has(opaqueKey(account, stop.at)))
-        return [{ item, profile, event, key, dismissed, at: stop.at }]
+          hidden.has(event) ||
+          (pending !== undefined && hidden.has(profileEvent(item))) ||
+          (hidden.size > 0 && hidden.has(opaqueKey(account, stop.at)))
+        return [{ item, profile, event, dismissed, at: stop.at }]
       })
       const continuing = stops.some((stop) => stop.dismissed)
       // Remember healthy profiles too: their next refusal cannot be a late first reading.
       if (continuing || through !== undefined) {
-        linked?.push(...healthy.map((profile) => seenProfile(profile, through)))
+        linked?.push(...healthy.map((item) => seenProfile(stopProfile(item, pending), through)))
       }
       const active = stops.filter(({ dismissed, profile, event, at }) => {
         // Replaying an older dismissed event must not mark this profile seen for a later stop.
@@ -204,11 +249,15 @@ export function subscriptionReminders(
       })
       const first = active.find(({ item }) => visible(item))
       if (first) {
+        // A new refusal belongs to the reported account, never to an inferred tier.
+        const keys = active.map(({ item, profile, event }) =>
+          pending ? `${stopProfile(item)}.${profileEvent(item)}` : `${profile}.${event}`,
+        )
         stopped.push({
-          ...target(first.item, first.event),
+          ...target(first.item, pending ? undefined : first.event),
           kind: 'stopped',
           accountKey,
-          keys: [...active.map((stop) => stop.key), ...healthy],
+          keys: [...keys, ...healthy.map((item) => stopProfile(item))],
           routines: total(group, 'routines'),
           bots: total(group, 'bots'),
         })
