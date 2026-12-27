@@ -4,10 +4,12 @@ import { openApp } from './app-store.mjs';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as protocol from '../main/ets/state/RoutineProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuRoutinesText.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
+import { yuyuRoutineText } from '../main/ets/yuyu/YuyuRoutineText.ts';
 
 const scope = {
   ...kit, ...protocol, ...model, ...words, partsWords, scaledFont: n => n,
@@ -44,6 +46,7 @@ function mount(t, data = {}, props = {}) {
     workflowOwner: () => 'first', hostConnectionGeneration: id => generation[id],
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online), hostOnline: id => store.isHostConnected(id),
     onHostEvent: watch(events), onHostConnectionChange: watch(connections), globalNeedItems: () => [],
+    refreshRoutines: async host => { calls.push([host, 'routines.list']); store.routinesErrorByHost[host] = 'timeout'; },
     requestHost: async (host, method) => { calls.push([host, method]); throw new Error('timeout'); },
     ...data,
   };
@@ -74,13 +77,15 @@ test('retry reloads the failed list only, without changing the global selection 
   const { page, child, store, calls } = mount(t, {}, { onOpenRoutine: (...args) => actions.push(args) });
   await tick();
   textOn(page);
-  store.requestHost = async (id, method, params) => {
-    calls.push([id, method]);
-    if (method === 'routines.runs') return { runs: [run('Evening run', params.routineId)] };
-    // LiveSessions installs the decoded list before resolving requestHost.
+  store.refreshRoutines = async id => {
+    calls.push([id, 'routines.list']);
     store.routines = store.routines.concat(routine(id, 'Sunset'));
     store.routinesLoadedByHost = { a: true, b: true };
-    return { routines: [routine(id, 'Sunset')] };
+    delete store.routinesErrorByHost[id];
+  };
+  store.requestHost = async (id, method, params) => {
+    calls.push([id, method]);
+    return { runs: [run('Evening run', params.routineId)] };
   };
   refresh(page);
   await tick();
@@ -94,14 +99,91 @@ test('retry reloads the failed list only, without changing the global selection 
   assert.equal(child.view.rows.length, 2);
 });
 
+function openRoutineList(t, ids = ['h1']) {
+  const { store } = openApp();
+  store.globalNeedItems = () => [];
+  store.refreshPendingAsks = () => {};
+  store.hosts = ids.map(id => ({ id, name: id, connection: 'direct', signal: 'connected' }));
+  const requests = new Map();
+  for (const id of ids) {
+    store.routinesLoadedByHost[id] = true;
+    store.routineRunsByKey[id + '/daily'] = [];
+    const client = new HostSessions(id, id, async raw => { requests.set(id, JSON.parse(raw)); },
+      update => store.receiveUpdate(id, update));
+    store.clients.set(id, client);
+    t.after(() => client.close());
+  }
+  const page = open(YuyuRoutinesRoute, { store, palette: LIGHT_PALETTE });
+  t.after(() => page.aboutToDisappear());
+  const reply = (id, name) => {
+    const request = requests.get(id);
+    requests.delete(id);
+    assert.equal(request.method, 'routines.list');
+    store.clients.get(id).receive(name
+      ? { type: 'response', id: request.id, result: {
+        problem: null, routines: [{ id: 'daily', name, prompt: 'Check', enabled: true }],
+      } }
+      : { type: 'error', id: request.id, error: { code: 'timeout', message: 'Timeout' } });
+  };
+  return { page, store, reply };
+}
+
+for (const action of ['refresh', 'retry']) {
+  test(`routine list ${action} displays the decoded reply from an empty list`, async t => {
+    const { page, store, reply } = openRoutineList(t);
+    if (action === 'retry') {
+      refresh(page);
+      reply('h1');
+      await tick();
+      assert.match(textOn(page), /Couldn’t read routines/);
+    }
+    refresh(page);
+    reply('h1', 'Sunrise');
+    await tick();
+    assert.equal(store.routineFor('h1', 'daily')?.name, 'Sunrise');
+    assert.equal(store.routinesLoadedByHost.h1, true);
+    assert.equal(store.routinesErrorByHost.h1, undefined);
+    assert.match(textOn(page), /Sunrise/);
+    assert.doesNotMatch(textOn(page), /Couldn’t read routines/);
+  });
+}
+
+test('routine list refresh discards a reply when the owner changes before installation', async t => {
+  const { page, store, reply } = openRoutineList(t);
+  refresh(page);
+  reply('h1', 'Earlier');
+  store.workflowOwner = () => 'next';
+  store.routines = [routine('h1', 'Current')];
+  await tick();
+  assert.equal(store.routineFor('h1', 'daily').name, 'Current');
+});
+
+test('routine list refresh keeps a late reply on its own computer after switching', async t => {
+  const { page, store, reply } = openRoutineList(t, ['h1', 'h2']);
+  store.routines = [routine('h1', 'First'), routine('h2', 'Second')];
+  const child = mountedComponent(page, YuyuRoutinesPage);
+  for (const id of ['h1', 'h2']) {
+    child.select(id);
+    child.onRefresh(child.view.selected);
+  }
+  reply('h2', 'Current');
+  await tick();
+  reply('h1', 'Earlier');
+  await tick();
+  assert.match(textOn(page), /Current/);
+  assert.doesNotMatch(textOn(page), /Earlier/);
+  assert.equal(child.view.selected, 'h2');
+  assert.equal(store.routineFor('h2', 'daily').name, 'Current');
+});
+
 test('refresh retries only failed history on the selected computer until it arrives', async t => {
   const history = [];
   const rows = [routine('a', 'Sunrise'), routine('a', 'Noon', 'noon'), routine('b', 'Sunset')];
   let attempts = 0;
   const { page, child } = mount(t, {
     routines: rows, routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    refreshRoutines: async () => {},
     requestHost: async (host, method, params) => {
-      if (method === 'routines.list') return { routines: rows.filter(r => r.hostId === host) };
       history.push([host, params.routineId]);
       if (host !== 'a' || params.routineId !== 'daily') return { runs: [] };
       if (++attempts < 3) throw new Error('timeout');
@@ -131,8 +213,8 @@ test('history refresh skips removed routines and unsupported computers', async t
   const { page, store } = mount(t, {
     routines: [routine('a', 'Sunrise'), routine('a', 'Noon', 'noon'), routine('b', 'Sunset')],
     routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    refreshRoutines: async () => {},
     requestHost: async (host, method, params) => {
-      if (method === 'routines.list') return { routines: store.routines.filter(r => r.hostId === host) };
       history.push([host, params.routineId]);
       if (host === 'b') throw new Error('method_not_found');
       throw new Error('timeout');
@@ -150,12 +232,21 @@ test('history refresh skips removed routines and unsupported computers', async t
 
 test('a late list from a previous connection or owner cannot hide current routines', async t => {
   const pending = [];
-  const { page, reconnect, store } = mount(t, { requestHost: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) });
+  const { page, reconnect, store } = mount(t, {
+    refreshRoutines: (id, onStart, current) => new Promise((resolve, reject) => {
+      const call = { resolve, reject, current };
+      onStart(() => { call.cancelled = true; });
+      pending.push(call);
+    }),
+  });
   reconnect('b');
   store.workflowOwner = () => 'second';
   textOn(page);
   assert.equal(pending.length, 3);
-  pending[2].resolve({ routines: [] });
+  assert.ok(pending[0].cancelled && pending[1].cancelled);
+  assert.deepEqual(pending.map(p => p.current()), [false, false, true]);
+  store.routinesLoadedByHost.b = true;
+  pending[2].resolve();
   await tick();
   pending[1].reject(new Error('unknown_method'));
   pending[0].reject(new Error('timeout'));
@@ -216,6 +307,358 @@ test('a cached unsupported computer is distinct from a successful empty routine 
   }
 });
 
+test('routine consent stays bound to the displayed connection and target until dispatch', async () => {
+  let confirm;
+  let generation = 1;
+  let row = { ...routine('a', 'Daily'), botId: 'bot', prompt: 'Check', scope: { level: 'commands', web: false } };
+  const checks = [];
+  const { RoutinePage } = load('pages/RoutinePage.ets', {
+    ...scope, yuyuRoutineText: () => ({}), securityLock: { confirmRoutineFullAccess: async () => true },
+    showAppAlert: (_, options) => { confirm = options.secondaryButton.action; },
+  });
+  const page = open(RoutinePage, {
+    hostId: 'a', routineId: row.id, palette: LIGHT_PALETTE, loadRuns: async () => {}, getUIContext: () => ({}),
+    store: {
+      routineFor: () => row, isHostConnected: () => true, onHostEvent: () => () => {},
+      hostWelcomeFeatures: () => ['bot-routine-full-access'], hostConnectionGeneration: () => generation,
+      fetchFreshRoutine: async () => row, updateRoutine: async (_, id, patch, current) => checks.push(current),
+    },
+  });
+  page.requestFullAccess(page.grantRevision);
+  generation++;
+  confirm();
+  await tick();
+  assert.equal(checks.length, 0);
+  page.requestFullAccess(page.grantRevision);
+  confirm();
+  await tick();
+  assert.equal(checks.length, 1);
+  assert.equal(checks[0](), true);
+  row = { ...row, prompt: 'New' };
+  assert.equal(checks[0](), false);
+});
+
+async function openDetail(t, save = async () => {}, verify = async () => true, parts = {}) {
+  const { store } = openApp();
+  store.refreshPendingAsks = () => {};
+  store.connections.get('h1').welcomeFeatures = ['bot-routine-full-access'];
+  let row = { ...routine('h1', 'Daily'), botId: 'bot', prompt: 'First', scope: { level: 'commands', web: false } };
+  const writes = [];
+  const dialogs = [];
+  const displayed = {};
+  store.clients.get('h1').call = async ({ method, params }) => {
+    if (method === 'routines.list') return { fullRoutines: [row] };
+    assert.equal(method, 'routines.update');
+    assert.equal(params.routineId, row.id);
+    writes.push(params.changes);
+    const concurrent = params.changes.prompt === undefined ? undefined : await save();
+    row = { ...row, ...params.changes, ...concurrent, updatedAt: row.updatedAt + 1 };
+    return { routineChanged: row };
+  };
+  await store.refreshRoutines('h1');
+  const { RoutinePage } = load('pages/RoutinePage.ets', {
+    ...scope, yuyuRoutineText, agentMarkMedia: () => undefined,
+    RoutineWhereRows: props => { displayed.project = props.projectPath; },
+    RoutineScopeRows: props => { displayed.ask = props.onRequestFullAccess; },
+    securityLock: { confirmRoutineFullAccess: verify },
+    showAppAlert: (_, options) => dialogs.push({ shown: page.editingPrompt, confirm: options.secondaryButton.action }),
+    ...parts,
+  });
+  const page = open(RoutinePage, {
+    store, hostId: 'h1', routineId: row.id, palette: LIGHT_PALETTE,
+    loadRuns: async () => {}, getUIContext: () => ({}),
+  });
+  t.after(() => page.aboutToDisappear());
+  const field = () => all(page, 'TextArea')[0];
+  field();
+  const refresh = async (changes = { prompt: 'Second' }, reload = () => store.refreshRoutines('h1')) => {
+    row = { ...row, ...changes, updatedAt: row.updatedAt + 1 };
+    await reload();
+  };
+  return { page, field, refresh, writes, dialogs, displayed };
+}
+
+for (const source of ['automatic', 'pull']) {
+  test(`routine consent rejects the old button after ${source} refresh before redraw`, async t => {
+    let drawn;
+    const input = new Proxy({}, { get: () => () => input });
+    const verify = t.mock.fn(async () => true);
+    const { page, refresh, writes, dialogs, displayed } = await openDetail(t, undefined, verify, {
+      TextArea: ({ text }) => { drawn = text; return input; },
+      RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, yuyuRoutineText }).RoutineScopeRows,
+    });
+    const button = () => controls(page).find(c => c.label.startsWith('Full access ')).press;
+    const pull = all(page, 'Refresh')[0].onRefreshing[0];
+    const old = button();
+    await refresh({ prompt: 'Second', projectPath: '/next' }, source === 'pull' ? pull : undefined);
+    // ArkUI notifies the watcher on assignment. The test renderer normally waits until the next draw.
+    if (source === 'automatic') page.routineListChanged();
+    await tick();
+    assert.equal(page.editingPrompt, 'Second');
+    assert.deepEqual([drawn, displayed.project], ['First', null]);
+    old();
+    const next = button();
+    dialogs[0]?.confirm();
+    await tick();
+    assert.deepEqual([dialogs.length, verify.mock.callCount(), writes.length], [0, 0, 0]);
+    assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+    assert.deepEqual([drawn, displayed.project], ['Second', '/next']);
+    next();
+    dialogs[0].confirm();
+    await tick();
+    assert.deepEqual([dialogs.length, verify.mock.callCount(), writes.length], [1, 1, 1]);
+    assert.equal(writes[0].botFullAccess, true);
+  });
+}
+
+async function openScopeDetail(t, save) {
+  const detail = await openDetail(t, save, undefined, {
+    RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, yuyuRoutineText }).RoutineScopeRows,
+  });
+  const level = name => controls(detail.page).find(c => c.label.startsWith(name + ' ')).press;
+  const web = () => all(detail.page, 'Toggle').at(-1).onChange[0];
+  return { ...detail, level, web };
+}
+
+test('routine scope keeps the stricter settings until a prompt conflict is resolved', async t => {
+  const { page, field, refresh, writes, level } = await openScopeDetail(t);
+  field().onChange[0]('Editing');
+  await refresh({ prompt: 'Second', scope: { level: 'read', web: false } });
+  level('Run commands')();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(page.editingPrompt, 'Editing');
+  assert.match(textOn(page), /prompt changed on the computer/);
+  controls(page).find(c => c.label === 'Discard prompt edits').press();
+  assert.equal(page.editingPrompt, 'Second');
+  level('Edit files')();
+  await tick();
+  assert.deepEqual(writes, [{ scope: { level: 'edit', web: false } }]);
+});
+
+test('routine scope rejects the old web switch before redraw and uses the reviewed level', async t => {
+  const { page, refresh, writes, web } = await openScopeDetail(t);
+  const old = web();
+  await refresh({ prompt: 'Second', scope: { level: 'read', web: false } });
+  page.routineListChanged();
+  old(true);
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+  assert.equal(page.editingPrompt, 'Second');
+  web()(true);
+  await tick();
+  assert.deepEqual(writes, [{ scope: { level: 'read', web: true } }]);
+});
+
+test('routine scope rejects a changed revision even before the list watcher runs', async t => {
+  const { page, refresh, writes, level } = await openScopeDetail(t);
+  const edit = level('Edit files');
+  await refresh({});
+  edit();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+});
+
+test('routine scope cancels a queued change if the target changes before dispatch', async t => {
+  const { page, refresh, web, writes } = await openScopeDetail(t);
+  const queued = Promise.withResolvers();
+  const client = page.store.clients.get('h1');
+  const send = client.call;
+  client.call = async (request, upload, current) => {
+    if (request.method === 'routines.update') {
+      assert.ok(!current || current());
+      await queued.promise;
+      if (current && !current()) throw new Error('Routine changed');
+    }
+    return send(request);
+  };
+  web()(true);
+  await tick();
+  assert.equal(page.savingScope, true);
+  await refresh({ prompt: 'Second', scope: { level: 'read', web: false } });
+  queued.resolve();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+});
+
+test('routine scope checks the computer again before writing and can still revoke full access', async t => {
+  const { page, refresh, writes, level } = await openScopeDetail(t);
+  const edit = level('Edit files');
+  await refresh({ prompt: 'Second', botFullAccess: true }, () => {});
+  edit();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(page.editingPrompt, 'Second');
+  assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+  level('Read only')();
+  await tick();
+  assert.deepEqual(writes, [{ scope: { level: 'read', web: false }, botFullAccess: false }]);
+});
+
+test('routine scope does not apply an edit made before or during a prompt save', async t => {
+  const gate = Promise.withResolvers();
+  const { field, writes, web } = await openScopeDetail(t, () => gate.promise);
+  field().onChange[0]('Editing');
+  web()(true);
+  await tick();
+  assert.deepEqual(writes, []);
+  field().onBlur[0]();
+  web()(true);
+  await tick();
+  gate.resolve();
+  await tick();
+  assert.deepEqual(writes, [{ prompt: 'Editing' }]);
+});
+
+test('routine consent shows the refreshed prompt before asking on the same page', async t => {
+  const { field, refresh, writes, dialogs, displayed } = await openDetail(t);
+  await refresh({ prompt: 'Second', projectPath: '/other' });
+  field();
+  displayed.ask();
+  dialogs[0]?.confirm();
+  await tick();
+  assert.deepEqual(dialogs.map(d => d.shown), ['Second']);
+  assert.equal(displayed.project, '/other');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].botFullAccess, true);
+});
+
+test('routine consent interrupted by a list refresh never writes the old prompt on exit', async t => {
+  const { page, refresh, writes, dialogs, displayed } = await openDetail(t);
+  displayed.ask();
+  await refresh();
+  dialogs[0].confirm();
+  await tick();
+  assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+  await page.goBack();
+  page.aboutToDisappear();
+  assert.deepEqual(writes, []);
+  assert.equal(page.editingPrompt, 'Second');
+});
+
+test('routine consent keeps the input and error after an unsuccessful prompt save', async t => {
+  let fail = true;
+  const { page, field, writes, dialogs, displayed } = await openDetail(t, async () => {
+    if (fail) throw new Error('Save failed');
+  });
+  field().onChange[0]('Editing');
+  field().onBlur[0]();
+  await tick();
+  assert.match(textOn(page), /Save failed/);
+  displayed.ask();
+  dialogs[0]?.confirm();
+  await tick();
+  assert.equal(page.editingPrompt, 'Editing');
+  assert.match(textOn(page), /Save failed/);
+  assert.equal(dialogs.length, 0);
+  assert.deepEqual(writes, [{ prompt: 'Editing' }]);
+  await page.reloadAll();
+  assert.match(textOn(page), /Save failed/);
+  fail = false;
+  controls(page).find(c => c.label === 'Save').press();
+  await tick();
+  assert.doesNotMatch(textOn(page), /Save failed/);
+  displayed.ask();
+  assert.equal(dialogs[0].shown, 'Editing');
+  dialogs[0].confirm();
+  await tick();
+  assert.equal(writes[2].botFullAccess, true);
+});
+
+test('routine consent asks for review if the list changed before the page could redraw', async t => {
+  for (const change of [{ prompt: 'Second' }, { projectPath: '/other' }, {}]) {
+    const { page, refresh, dialogs, writes, displayed } = await openDetail(t);
+    await refresh(change);
+    displayed.ask();
+    assert.equal(dialogs.length, 0);
+    assert.equal(page.editingPrompt, change.prompt ?? 'First');
+    assert.match(textOn(page), /Review it and confirm again/);
+    assert.deepEqual(writes, []);
+    displayed.ask();
+    assert.equal(dialogs[0].shown, page.editingPrompt);
+  }
+});
+
+test('routine consent waits for the pending prompt receipt and respects later typing', async t => {
+  for (const result of ['saved', 'failed', 'edited', 'retargeted']) {
+    const gate = Promise.withResolvers();
+    const { page, field, dialogs, writes } = await openDetail(t, () => gate.promise);
+    field().onChange[0]('Editing');
+    field().onBlur[0]();
+    const asking = page.requestFullAccess(page.grantRevision);
+    await tick();
+    assert.equal(dialogs.length, 0);
+    if (result === 'edited') field().onChange[0]('Later');
+    if (result === 'failed') gate.reject(new Error('Save failed'));
+    else gate.resolve(result === 'retargeted' ? { botId: 'other' } : undefined);
+    await asking;
+    assert.deepEqual(writes, [{ prompt: 'Editing' }]);
+    assert.deepEqual(dialogs.map(d => d.shown), result === 'saved' ? ['Editing'] : []);
+    assert.equal(page.editingPrompt, result === 'edited' ? 'Later' : 'Editing');
+    if (result === 'failed') assert.match(textOn(page), /Save failed/);
+    if (result === 'retargeted') assert.match(textOn(page), /Review it and confirm again/);
+  }
+});
+
+test('returning during a prompt save waits for one receipt and stays on failure', async t => {
+  for (const success of [true, false]) {
+    const gate = Promise.withResolvers();
+    const { page, field, writes } = await openDetail(t, () => gate.promise);
+    let exits = 0;
+    page.onBack = () => exits++;
+    field().onChange[0]('Editing');
+    field().onBlur[0]();
+    const leaving = page.goBack();
+    assert.equal(exits, 0);
+    if (success) gate.resolve();
+    else gate.reject(new Error('Save failed'));
+    await leaving;
+    assert.equal(exits, success ? 1 : 0);
+    assert.equal(page.editingPrompt, 'Editing');
+    if (!success) assert.match(textOn(page), /Save failed/);
+    assert.deepEqual(writes, [{ prompt: 'Editing' }]);
+  }
+});
+
+test('routine consent leaves a conflicting edit for explicit discard without overwriting the computer', async t => {
+  const { page, field, dialogs, writes, refresh, displayed } = await openDetail(t);
+  let exits = 0;
+  page.onBack = () => exits++;
+  field().onChange[0]('Editing');
+  await refresh();
+  assert.match(textOn(page), /prompt changed on the computer/);
+  field().onBlur[0]();
+  displayed.ask();
+  await page.goBack();
+  assert.equal(exits, 0);
+  assert.equal(dialogs.length, 0);
+  assert.equal(page.editingPrompt, 'Editing');
+  controls(page).find(c => c.label === 'Discard prompt edits').press();
+  assert.equal(page.editingPrompt, 'Second');
+  await page.goBack();
+  assert.equal(exits, 1);
+  assert.deepEqual(writes, []);
+});
+
+test('routine consent stops on cancellation or a connection change during verification', async t => {
+  for (const result of ['cancel', 'offline', 'refreshed']) {
+    const gate = Promise.withResolvers();
+    const { page, dialogs, writes, refresh, displayed } = await openDetail(t, undefined, () => gate.promise);
+    displayed.ask();
+    dialogs[0].confirm();
+    if (result === 'offline') page.store.hosts = [];
+    if (result === 'refreshed') await refresh();
+    gate.resolve(result !== 'cancel');
+    await tick();
+    assert.equal(page.savingScope, false);
+    if (result === 'refreshed') assert.equal(page.editingPrompt, 'Second');
+    assert.deepEqual(writes, []);
+  }
+});
+
 test('an old connection cannot mark an upgraded computer unsupported', async () => {
   const { store } = openApp();
   store.refreshPendingAsks = () => {};
@@ -234,6 +677,7 @@ test('an old connection cannot mark an upgraded computer unsupported', async () 
 
 test('a missing list hides its actions and a missing history method leaves the routine usable', async t => {
   const { page, child } = mount(t, { routineRunsByKey: {},
+    async refreshRoutines(id) { this.routinesUnsupportedByHost = { [id]: true }; },
     requestHost: async () => { throw new Error('method_not_found'); } });
   await tick();
   assert.match(textOn(page), /Mac b · This computer does not support routines/);
@@ -398,10 +842,103 @@ test('adding a computer opens pairing once only while the empty page is active',
   assert.equal(count, 1);
 });
 
+function copyFixture() {
+  const { store } = openApp();
+  const row = { ...routine('h1', 'Daily'), options: [], scope: { level: 'read', web: false },
+    prompt: 'Review', timeLimitMinutes: 60 };
+  store.routines = [row];
+  store.hostOnline = () => true;
+  const client = store.clients.get('h1');
+  const copy = { ...row, name: 'Daily copy', id: 'copy' };
+  const off = { ...copy, state: 'off', enabled: false };
+  return { store, client, row, copy, off };
+}
+
+test('duplicate requests an off copy and only disables it separately on older hosts', async () => {
+  for (const legacy of [false, true]) {
+    const { store, client, row, copy, off } = copyFixture();
+    const writes = [];
+    client.call = async (request, upload, guard, mode) => {
+      writes.push([request.method, request.params, mode]);
+      return { routineChanged: legacy && writes.length === 1 ? copy : off };
+    };
+    const result = await store.duplicateRoutine('h1', row, 'copy', () => true);
+    assert.equal(writes[0][1].enabled, false);
+    assert.deepEqual(writes[0][1].scope, row.scope);
+    assert.equal(writes[0][0], 'routines.create');
+    assert.equal(writes[0][2], 'noReplay');
+    assert.deepEqual(writes.slice(1), legacy
+      ? [['routines.update', { routineId: 'copy', changes: { enabled: false } }, 'noReplay']] : []);
+    assert.deepEqual(result, off);
+    assert.deepEqual(store.routines, [row, off]);
+    assert.equal(row.enabled, true);
+    assert.equal('enabled' in client.wire.createRoutine({ ...row, schedule: row.trigger.schedule,
+      enabled: undefined }).params, false);
+  }
+});
+
+test('a failed or unconfirmed disable keeps the enabled copy visible without recreating it', async () => {
+  for (const failure of ['timeout', 'still on', 'wrong id']) {
+    const { store, client, row, copy, off } = copyFixture();
+    store.effectiveAppLanguage = () => failure === 'timeout' ? 'zh-CN' : 'en';
+    const writes = [];
+    client.call = async request => {
+      writes.push(request.method);
+      if (request.method === 'routines.create') return { routineChanged: copy };
+      if (failure === 'timeout') throw new Error('timeout');
+      return { routineChanged: failure === 'wrong id' ? { ...off, id: row.id } : copy };
+    };
+    await assert.rejects(store.duplicateRoutine('h1', row, 'copy'),
+      failure === 'timeout' ? /副本.*可能.*开启/ : /copy may still be on/i);
+    assert.deepEqual(writes, ['routines.create', 'routines.update']);
+    assert.deepEqual(store.routines, [row, copy]);
+  }
+});
+
+test('a copy receipt cannot publish the original or assume a missing switch is off', async () => {
+  for (const failure of ['original', 'missing', 'stale', 'wrong update']) {
+    const { store, client, row, copy, off } = copyFixture();
+    let current = true;
+    const methods = [];
+    client.call = async request => {
+      methods.push(request.method);
+      const update = request.method === 'routines.update';
+      const result = failure === 'original' || update ? { ...off, id: row.id } : { ...copy };
+      if (failure === 'missing') delete result.enabled;
+      if (failure === 'stale') current = false;
+      const reply = client.wire.receive({ type: 'response', id: request.id, result });
+      // HostSessions also publishes the reply before the caller resumes.
+      if (reply.routineChanged) store.upsertRoutineLocal(reply.routineChanged);
+      return reply;
+    };
+    await assert.rejects(store.duplicateRoutine('h1', row, 'copy', () => current), /copy may still be on/i);
+    assert.equal(store.routines[0], row);
+    assert.equal(store.routines.length, failure === 'wrong update' ? 2 : 1);
+    assert.equal(methods.length, failure === 'wrong update' ? 2 : 1);
+  }
+});
+
+test('duplicate warns on disconnect while disabling and ignores the late reply', async () => {
+  const { store, client, row, copy, off } = copyFixture();
+  let connected = true;
+  const notices = [];
+  store.showToast = message => notices.push(message);
+  client.call = async request => {
+    if (request.method === 'routines.create') return { routineChanged: copy };
+    connected = false;
+    return { routineChanged: off };
+  };
+  await assert.rejects(store.duplicateRoutine('h1', row, 'copy', () => connected));
+  assert.match(notices[0], /copy may still be on/i);
+  assert.deepEqual(store.routines, [row, copy]);
+});
+
 test('duplicate never changes a new connection after the first write', async () => {
   const { store } = openApp();
   const methods = [];
   const gate = Promise.withResolvers();
+  const notices = [];
+  store.showToast = message => notices.push(message);
   store.hostOnline = () => true;
   store.clients.get('h1').call = (request, upload, guard, mode) => {
     methods.push([request.method, guard(), mode]);
@@ -415,6 +952,7 @@ test('duplicate never changes a new connection after the first write', async () 
   await assert.rejects(pending);
   assert.deepEqual(methods, [['routines.create', true, 'noReplay']]);
   assert.deepEqual(store.routines, []);
+  assert.match(notices[0], /copy may still be on/i);
 });
 
 test('an unreadable computer list or a newly paired host invalidates the empty-state action', t => {

@@ -223,6 +223,7 @@ function approvals(t, send = async () => ({ status: 'answered' })) {
   const data = mount(t, {
     globalNeedItems: () => rows, agentInboxState: { byKey: {}, loadedHosts: { a: true, b: true } },
     pendingAsksBySession: Object.fromEntries(rows.map(row => [row.sessionId, { readKey: 'first', requests: [row.request] }])),
+    requiresApprovalVerification: () => false,
     resolveBatchPermission: async (sid, id, option, valid) => {
       assert.ok(valid());
       sent.push([sid, id, option]);
@@ -829,6 +830,101 @@ test('single permission answers still report a host failure and do not use the b
 });
 
 const { OverviewPage } = load('pages/OverviewPage.ets', scope);
+
+function verifiedBatch(t, verify) {
+  const prompts = [], sent = [], marked = [];
+  const { store } = openApp(new Map(), {
+    securityLock: { lockCount: 0, verifySensitiveAction: async prompt => {
+      prompts.push(prompt);
+      return verify(prompts.length);
+    } },
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+  });
+  const rows = ['one', 'two'].map(sid => {
+    const row = request('h1', 'safe', 'same');
+    row.id = row.sessionId = 'h1/' + sid;
+    row.request.entry.permission.sessionId = sid;
+    store.pendingAsksBySession[row.sessionId] = { requests: [row.request], readKey: sid };
+    return row;
+  });
+  const client = new HostSessions('h1', 'Mac', async (raw, _upload, _receive, current, mode) => {
+    const call = JSON.parse(raw);
+    sent.push([call.params.sessionId, call.params.optionId, mode, current(false), current(true)]);
+    client.receive({ type: 'response', id: call.id, result: null });
+  }, () => {});
+  t.after(() => client.close());
+  store.clients.set('h1', client);
+  store.installApprovalCheck('h1', client);
+  store.globalNeedItems = () => rows;
+  store.botWorkApprovalRouteFor = () => undefined;
+  store.refreshPendingAsks = () => {};
+  store.markRequestAnsweredOptimistically = sid => marked.push(sid);
+  store.workflowOwner = () => 'owner';
+  const run = (allow, stop) => {
+    const picks = scope.choosePermissions(store, rows, allow, 'en', id => store.overviewBatchGuard(id));
+    assert.equal(picks.length, 2);
+    return scope.answerChoices(store, picks, allow, 'en', () => true, stop);
+  };
+  return { store, rows, sent, marked, prompts, run };
+}
+
+for (const stop of [false, true]) {
+  test('one verification covers both selected sessions, stop on change ' + stop, async t => {
+    const { prompts, sent, marked, run } = verifiedBatch(t, () => 'success');
+    await run(true, stop);
+    assert.deepEqual(sent, ['one', 'two'].map(sid => [sid, 'yes', 'noReplay', true, false]));
+    assert.deepEqual(marked, ['h1/one', 'h1/two']);
+    assert.equal(prompts.length, 1);
+  });
+
+  test('cancelling the first prompt keeps the whole batch pending, stop on change ' + stop, async t => {
+    const { prompts, sent, marked, run, store } = verifiedBatch(t, n => n === 1 ? 'canceled' : 'success');
+    await run(true, stop);
+    assert.deepEqual([prompts.length, sent, marked, store.overviewResolvedRecords], [1, [], [], []]);
+  });
+}
+
+test('a batch refusal never asks for verification', async t => {
+  const { prompts, sent, run } = verifiedBatch(t, () => 'canceled');
+  await run(false, false);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(sent, ['one', 'two'].map(sid => [sid, 'no', 'noReplay', true, false]));
+});
+
+test('one verification cannot cover changed options or a new connection', async t => {
+  for (const change of ['option', 'connection']) {
+    const { store, rows, sent, run } = verifiedBatch(t, () => {
+      if (change === 'option') rows[1].request.entry.permission.options[0].kind = 'allow_always';
+      else store.clients.get('h1').setConnected(false);
+      return 'success';
+    });
+    await run(true, false);
+    assert.deepEqual(sent.map(call => call[0]), change === 'option' ? ['one'] : []);
+  }
+});
+
+test('verified choices are single-use and bound to the original computer, session, request and option', async t => {
+  const { store, rows, sent, prompts } = verifiedBatch(t, () => 'success');
+  const [pick] = scope.choosePermissions(store, rows, true, 'en', id => store.overviewBatchGuard(id));
+  const send = await store.verifyPermissionBatch([pick.target]);
+  const answer = change => send({ ...pick.target, ...change }, () => true, () => true);
+  for (const change of [{ sessionId: 'h2/one' }, { sessionId: 'h1/two' }, { requestId: 'other' },
+    { optionId: 'no' }, { optionId: kit.KETTU_ALLOW_SESSION_OPTION_ID }]) {
+    await assert.rejects(answer(change), kit.AnswerNotShown);
+  }
+  assert.equal((await answer({})).status, 'answered');
+  await assert.rejects(answer({}), kit.AnswerNotShown);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(sent, [['one', 'yes', 'noReplay', true, false]]);
+});
+
+test('a batch stops if verification becomes required between receipts', async t => {
+  const { store, sent, prompts, run } = verifiedBatch(t, () => 'success');
+  store.requiresApprovalVerification = () => sent.length > 0;
+  await run(true, false);
+  assert.deepEqual(sent, [['one', 'yes', 'noReplay', true, false]]);
+  assert.deepEqual(prompts, []);
+});
 
 function overviewBatch(t, size = 3) {
   const lock = { lockCount: 0, snapshot: () => ({ locked: false }) };

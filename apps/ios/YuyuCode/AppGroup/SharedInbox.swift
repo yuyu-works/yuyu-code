@@ -33,6 +33,15 @@ struct SharedBotShare: Identifiable {
 typealias SharedFile = SessionDraft.SharedFile
 
 extension AppModel {
+  var shareGate: ShareRequestGate {
+    lock.bindShareRequests(to: account.pairingAccount)
+    return lock.shareRequests
+  }
+
+  func ownsShareRequest(_ gate: ShareRequestGate) -> Bool {
+    gate === lock.shareRequests && gate.owner === account.pairingAccount && gate.matches(account.signedInId.value)
+  }
+
   /// Puts what was shared to Kettu in place, at launch and on each return to the foreground: a
   /// session's share into its draft, the first available share for New session into `shared`, Bot shares
   /// either handed off right away, queued locally while offline, or loaded into the Bot's draft.
@@ -156,6 +165,7 @@ extension AppModel {
         if !isOpeningNewSession { shared = .session(SessionRef(hostId: hostId, sessionId: sessionId)) }
       case .newSession(let hostId, let projectPath, let agentId):
         // A waiting share must neither take over a composer nor stop other destinations.
+        guard share.files.isEmpty || share.accountId == activeAccountId else { continue }
         guard !isOpeningNewSession, share.files.count <= AttachmentLimits.count,
           !paths.values.contains(where: { routes in
             routes.contains { if case .newSession = $0 { true } else { false } }
@@ -261,6 +271,7 @@ extension AppModel {
   }
 
   private func takeDraftFiles(_ share: PendingShare, from store: PendingShareStore, room: Int) -> [SharedFile]? {
+    guard share.files.isEmpty || share.accountId == account.signedInId.value else { return nil }
     guard share.files.count <= room, store.contains(share.id), placedDraftIds.insert(share.id).inserted else {
       return nil
     }
@@ -284,6 +295,10 @@ extension AppModel {
 
   /// Prunes pending shares and staged Bot drafts on sign-out or account switch.
   func prunePendingSharesForAccountChange(activeAccountId: String?) {
+    // Direct connections can outlive the account, including calls already waiting for unlock.
+    lock.bindShareRequests(to: account.pairingAccount)
+    if let botShareToastId, toast?.id == botShareToastId { toast = nil }
+    botShareToastId = nil
     if let store = PendingShareStore.appGroup {
       let removed = store.pruneForAccountChange(activeAccountId: activeAccountId)
       for item in removed { cancelledBotShareIds.insert(item.id) }
@@ -358,9 +373,11 @@ extension AppModel {
     guard !cancelledBotShareIds.contains(share.id) else { return }
     guard scheduledBotShareIds.insert(share.id).inserted else { return }
     let batch = botShareBatch
-    botShareSerialQueue.enqueue(hostId: host.id) { [weak self] in
-      await self?.performBotShareSend(
-        share, batch: batch, host: host, botId: botId, botName: botName, openChat: openChat)
+    botShareSerialQueue.enqueue(hostId: host.id) { [weak self, gate = shareGate] in
+      await ShareRequestGate.$current.withValue(gate) {
+        await self?.performBotShareSend(
+          share, batch: batch, host: host, botId: botId, botName: botName, openChat: openChat)
+      }
     }
   }
 
@@ -383,6 +400,7 @@ extension AppModel {
       scheduledBotShareIds.remove(share.id)
       inFlightBotShareIds.remove(share.id)
     }
+    guard let gate = ShareRequestGate.current, ownsShareRequest(gate) else { return }
     guard lock.canProcessShares else { return pauseBotShares() }
     guard let store = PendingShareStore.appGroup else { return }
     guard !cancelledBotShareIds.contains(share.id), store.contains(share.id) else {
@@ -408,6 +426,10 @@ extension AppModel {
       return
     }
     guard inFlightBotShareIds.insert(share.id).inserted else { return }
+
+    func stillOwned() -> Bool {
+      ownsShareRequest(gate) && !host.wasRemoved && !cancelledBotShareIds.contains(share.id)
+    }
 
     let fileURLs = store.fileURLs(for: share)
     let fileMeta = share.files
@@ -448,6 +470,7 @@ extension AppModel {
         }
         for (url, meta) in zip(fileURLs, fileMeta) {
           let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+          guard stillOwned() else { return }
           guard lock.canProcessShares else {
             pauseBotShares()
             return requeue()
@@ -457,6 +480,7 @@ extension AppModel {
           let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? fallbackMime
           let record = try await host.client.addAttachment(
             bytes: data, mimeType: mime, name: meta.name, thumb: nil)
+          guard stillOwned() else { return }
           guard lock.canProcessShares else {
             pauseBotShares()
             return requeue()
@@ -478,9 +502,11 @@ extension AppModel {
       } else {
         result = try await host.sendBotMain(botId: botId, text: sendText, content: contentArg)
       }
+      // Settle the original send even if the direct connection has outlived its account.
       store.remove(share)
       pendingOfflineBotShares.removeAll { $0.id == share.id }
       unannouncedBotShareIds.remove(share.id)
+      guard stillOwned() else { return }
       let resolvedChatId = result.bot.chat(forSessionId: result.sessionId)?.id ?? defaultChat?.id ?? "main"
       let resolvedName =
         result.bot.name.isEmpty ? (botName ?? String(localized: "Bot")) : result.bot.name
@@ -495,13 +521,16 @@ extension AppModel {
           message: String(localized: "Sent queued item to \(resolvedName)", table: "Yuyu"),
           action: String(localized: "Open")
         ) { [weak self] in
-          self?.open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: resolvedChatId)))
+          guard let self, self.ownsShareRequest(gate) else { return }
+          self.open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: resolvedChatId)))
         }
       }
+      botShareToastId = toast?.id
     } catch {
+      guard stillOwned() else { return }
       Logger.appGroup.error("Could not hand off shared Bot item: \(error.localizedDescription)")
       // Never resurrect a share that was already cancelled or pruned while this attempt ran.
-      guard !cancelledBotShareIds.contains(share.id), store.contains(share.id) else {
+      guard store.contains(share.id) else {
         pendingOfflineBotShares.removeAll { $0.id == share.id }
         return
       }
@@ -522,6 +551,7 @@ extension AppModel {
           pendingOfflineBotShares.removeAll { $0.id == share.id }
         }
         toast = Toast(message: detail, action: String(localized: "OK")) {}
+        botShareToastId = toast?.id
       case .retryWhenOnline:
         if !lock.canProcessShares { pauseBotShares() }
         requeue()

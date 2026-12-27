@@ -1670,7 +1670,7 @@ class AppModel(val context: Context) {
             else -> null
         }
         if (previous != lastCellularOnly) scope.launch {
-            val cellular = lastCellularOnly ?: return@launch
+            val cellular = lastCellularOnly
             pairingOwners.values.forEach { it.setCellularOnly(cellular) }
             if (decision.transition == NetworkTransitionFilter.Transition.NONE) {
                 hostModels.values.forEach { it.remote?.setCellularOnly(cellular) }

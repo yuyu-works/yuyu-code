@@ -517,6 +517,47 @@ test('waiting takes precedence over running for individual sessions, chats, desc
   assert.deepEqual([updated.waiting, updated.running], [2, 0]);
 });
 
+test('collapsed Home and project batches count a child approval once per dispatched session', () => {
+  const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
+  const key = kit.homeProjectFoldKey('a', '/work');
+  for (const child of [{ parentId: 'Busy' }, { parentId: 'a/Busy', origin: 'subagent' }]) {
+    const data = snapshot([], [
+      work('Pending', { pendingRequestCount: 2 }), work('Busy', { phase: 'running' }),
+    ], {
+      shownBotIds: ['a/bot'],
+      subSessions: [session('Approval', { ...child, phase: 'needs_you', pendingRequestCount: 3 })],
+    });
+    const view = project.projectListView(projectInput({ home: data }), '', now);
+    const group = view.groups.find(g => g.kind === 'waiting');
+    assert.deepEqual([view.total, group.count, group.rows[0].running], [2, 2, 0]);
+
+    const page = open(YuyuHomePage, {
+      input: data, palette: LIGHT_PALETTE, nowMs: now, onReadMode: id => id === key ? 'closed' : undefined,
+    });
+    const { rows } = page.lanes.find(lane => lane.section.host?.id === 'a');
+    const row = Array.from({ length: rows.totalCount() }, (_, i) => rows.getData(i))
+      .find(row => row.block.key === key && row.heading);
+    const batch = row.block.lines.find(line => line.batch);
+    assert.deepEqual([batch.waiting, batch.running], [group.count, 0]);
+    assert.equal(row.heading.collapsed, true);
+    assert.deepEqual([row.heading.total, row.heading.waiting, row.heading.running],
+      [String(view.total), group.count, 0]);
+  }
+});
+
+test('hidden, archived and other-host children do not change a project batch', () => {
+  const approval = { parentId: 'Busy', phase: 'needs_you' };
+  const data = snapshot([], [work('Pending', { pendingRequestCount: 2 }), work('Busy', { phase: 'running' })], {
+    shownBotIds: ['a/bot'], dustHiddenSessionIds: ['a/Hidden'],
+    subSessions: [
+      session('Hidden', approval), session('Archived', { ...approval, archivedAt: now }),
+      session('Remote', { ...approval, hostId: 'b', id: 'b/Remote' }),
+    ],
+  });
+  const block = home.homeView(data).sections.find(s => s.host?.id === 'a').blocks.find(b => b.kind === 'project');
+  assert.deepEqual([block.total, block.waiting, block.running], [2, 1, 1]);
+});
+
 test('dispatched work uses the project name on the work computer for rows, headings and search', () => {
   const old = { projectName: 'web', updatedAt: now - 10 * day };
   const input = chatInput({ home: snapshot([], [

@@ -1,13 +1,14 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 
-import { legacyNewSessionDraftKey } from '@yuyu/kit';
+import { legacyNewSessionDraftKey, NEW_SESSION_DRAFT_PREFIX } from '@yuyu/kit';
 import type { AccountViewState, AttachmentRecord, ContentRefItem } from '@yuyu/kit';
 import type { HeldMessage, SessionDraft, SessionSwitchPick } from './DraftTypes';
 import { isDraftEmpty, serializeDraftForStorage } from './DraftTypes';
 import type { SentMark } from './OptimisticSend';
 
 import type { DraftOptions, DraftStorage } from './ComposerDrafts';
+import { decodeDraft, recoverDraft } from './ComposerDrafts';
 
 export type { HeldMessage, SessionDraft, SessionSwitchPick };
 
@@ -16,16 +17,33 @@ let writes: Promise<void> = Promise.resolve();
 
 const LEGACY_DRAFT = 'new-session';
 const LEGACY_OWNER = 'new-session.owner';
-let legacyKey: string = '';
+let legacyKey: string | undefined;
+let startupScope = '';
+let startupAccount = '';
 
 interface LegacyDraft {
   options?: DraftOptions;
 }
 
-// Bind the existing record once, before a sign-in callback can change the restored account.
-// Keeping it in place also keeps its attachments and any fields this version cannot decode.
+function bindLegacyDraft(prefs: preferences.Preferences): string {
+  if (!prefs.hasSync(LEGACY_DRAFT)) return '';
+  const owner = prefs.getSync(LEGACY_OWNER, '');
+  if (typeof owner !== 'string') throw new Error('Invalid draft owner');
+  if (owner.length > 0) return owner;
+  const raw = prefs.getSync(LEGACY_DRAFT, '');
+  if (typeof raw !== 'string' || !raw) throw new Error('Invalid session draft');
+  const draft = JSON.parse(raw) as LegacyDraft;
+  const key = legacyNewSessionDraftKey(startupScope, startupAccount, draft?.options?.workflowOwner);
+  prefs.putSync(LEGACY_OWNER, key);
+  writes = prefs.flush().catch((): void => {});
+  return key;
+}
+
+// A retry after sign-in must still bind the original record to the account restored at startup.
 export function initializeDrafts(context: common.Context, scope: string, state: AccountViewState): void {
-  legacyKey = '';
+  legacyKey = undefined;
+  startupScope = scope;
+  startupAccount = state.status === 'signedIn' && state.error !== 'storage' ? state.reading?.account.id ?? '' : '';
   try {
     storage = preferences.getPreferencesSync(context, { name: 'kettu-session-drafts' });
   } catch {
@@ -33,24 +51,9 @@ export function initializeDrafts(context: common.Context, scope: string, state: 
     return;
   }
   try {
-    if (!storage.hasSync(LEGACY_DRAFT)) return;
-    const owner = storage.getSync(LEGACY_OWNER, '');
-    if (typeof owner !== 'string') return;
-    if (owner.length > 0) {
-      legacyKey = owner;
-      return;
-    }
-    const raw = storage.getSync(LEGACY_DRAFT, '');
-    if (typeof raw !== 'string' || !raw) return;
-    const draft = JSON.parse(raw) as LegacyDraft;
-    const account = state.status === 'signedIn' && state.error !== 'storage' ? state.reading?.account.id ?? '' : '';
-    const key = legacyNewSessionDraftKey(scope, account, draft?.options?.workflowOwner);
-    if (storage.hasSync(key)) return;
-    storage.putSync(LEGACY_OWNER, key);
-    legacyKey = key;
-    writes = storage.flush().catch((): void => {});
+    legacyKey = bindLegacyDraft(storage);
   } catch {
-    // Leave unreadable records in place. Never guess an owner on a later sign-in.
+    // An ordinary draft read will retry. Until then its storage key is unknown.
   }
 }
 
@@ -110,12 +113,23 @@ export function writeDraft(id: string, draft: SessionDraft): Promise<void> {
 }
 
 export class PreferencesDraftStorage implements DraftStorage {
-  read(id: string): string {
+  private record(key: string): string {
     if (storage === undefined) throw new Error('Session draft storage is unavailable');
-    const key = legacyKey && id === legacyKey ? LEGACY_DRAFT : id;
     const encoded = storage.getSync(key, '');
     if (typeof encoded !== 'string' || (!encoded && storage.hasSync(key))) throw new Error('Invalid session draft');
     return encoded;
+  }
+
+  read(id: string): string {
+    if (storage === undefined) throw new Error('Session draft storage is unavailable');
+    if (!id.startsWith(NEW_SESSION_DRAFT_PREFIX)) return this.record(id);
+    if (legacyKey === undefined) legacyKey = bindLegacyDraft(storage);
+    if (id !== legacyKey) return this.record(id);
+    const original = this.record(LEGACY_DRAFT);
+    // A previous version could write a second record after a failed ownership lookup.
+    const scoped = this.record(id);
+    if (!original || !scoped) return original || scoped;
+    return JSON.stringify(recoverDraft(decodeDraft(original), decodeDraft(scoped)));
   }
 
   removePrefix(prefix: string): Promise<void> {
@@ -131,11 +145,15 @@ export class PreferencesDraftStorage implements DraftStorage {
   }
 
   write(id: string, encoded: string | null): Promise<void> {
-    const key = legacyKey && id === legacyKey ? LEGACY_DRAFT : id;
+    if (id.startsWith(NEW_SESSION_DRAFT_PREFIX) && legacyKey === undefined) {
+      return Promise.reject(new Error('Session draft owner is unavailable'));
+    }
+    const key = id === legacyKey ? LEGACY_DRAFT : id;
     const write = writes.then(async (): Promise<void> => {
       if (storage === undefined) throw new Error('Session draft storage is unavailable');
       if (encoded === null) storage.deleteSync(key);
       else storage.putSync(key, encoded);
+      if (id === legacyKey && storage.hasSync(id)) storage.deleteSync(id);
       await storage.flush();
     });
     writes = write.catch((): void => {});

@@ -7,6 +7,32 @@ extension HostClient {
     try await call("routines.create", try draft.json)
   }
 
+  public enum RoutineCopyStatus: Sendable {
+    case disabled
+    case mayBeEnabled
+  }
+
+  /// Older hosts ignore the initial switch. Keep their receipt visible even if the second write fails.
+  public func duplicateRoutine(
+    _ source: Routine, name: String, isolation: isolated (any Actor)? = #isolation,
+    isCurrent: () -> Bool, apply: (Routine) -> Void
+  ) async throws -> RoutineCopyStatus {
+    let draft = RoutineDraft(
+      name: name, prompt: source.prompt, agentId: source.agentId, projectPath: source.projectPath,
+      options: source.options, schedule: source.schedule, scope: source.scope,
+      timeLimitMinutes: source.timeLimitMinutes, enabled: false)
+    let copy = try await createRoutine(draft)
+    guard !copy.id.isEmpty, copy.id != source.id else { return .mayBeEnabled }
+    guard isCurrent() else { return copy.enabled ? .mayBeEnabled : .disabled }
+    apply(copy)
+    guard copy.enabled else { return .disabled }
+    guard let updated = try? await updateRoutine(copy.id, [.enabled(false)]),
+      updated.id == copy.id, isCurrent()
+    else { return .mayBeEnabled }
+    apply(updated)
+    return updated.enabled ? .mayBeEnabled : .disabled
+  }
+
   /// Changes are merged into one update, as the host applies them together.
   public func updateRoutine(_ routineId: String, _ changes: [RoutineChange]) async throws -> Routine {
     var merged: JSONObject = [:]

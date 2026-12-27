@@ -35,6 +35,9 @@ export struct PairingSheet {
   @State scanError: string = '';
   @Prop @Watch('consumeScanRequest') scanRequested: boolean = false;
   private scanning: boolean = false;
+  // Order edits, scans and pastes by when they start, even if a scan is cancelled.
+  private inputRevision: number = 0;
+  private inputLookupId?: number;
   @State private expandedReview: number = -1;
   private shownReview: number = -1;
   private shownAt: number = 0;
@@ -65,18 +68,38 @@ export struct PairingSheet {
     return scaledFont(base, this.store.textSizeIndex);
   }
 
+  private changeInput(value: string): void {
+    this.inputLookupId = undefined;
+    this.linkInput = value;
+    this.scanError = '';
+  }
+
+  private submitInput(): Promise<boolean> {
+    const result = this.store.submitPairingLink(this.linkInput);
+    // A short code opens its review synchronously. Keep its ID, never a copy of the code.
+    this.inputLookupId = this.store.pairing.preview?.id;
+    return result;
+  }
+
   private async launchQrScanner(): Promise<void> {
     const sheet = this.store.pairing;
-    if (this.scanning || securityLock.isLocked || !sheet.active || sheet.step !== 'input') return;
+    if (this.scanning || securityLock.isLocked || !sheet.active) return;
+    const linkError = sheet.kind === 'link' && sheet.step === 'error' && sheet.failure === '';
+    if (sheet.step !== 'input' && !linkError) return;
     const session = accountSession.sessionGeneration;
+    const revision = ++this.inputRevision;
     this.scanning = true;
     this.scanError = '';
     try {
       const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
-      if (this.store.pairing !== sheet || accountSession.sessionGeneration !== session || securityLock.isLocked) return;
+      if (this.store.pairing !== sheet || accountSession.sessionGeneration !== session ||
+        securityLock.isLocked || this.inputRevision !== revision) return;
       if (outcome.status === 'ok') {
-        this.linkInput = outcome.rawValue;
-        await this.store.submitPairingLink(outcome.rawValue);
+        this.changeInput(outcome.rawValue);
+        await this.submitInput();
+      } else if (outcome.status === 'cancelled' && sheet.expiredLookupId !== undefined &&
+        sheet.expiredLookupId === this.inputLookupId) {
+        this.changeInput('');
       } else if (outcome.status === 'permission_denied') {
         this.scanError = this.st().pairScanCameraDenied;
       } else if (outcome.status === 'invalid_payload') {
@@ -88,12 +111,13 @@ export struct PairingSheet {
   }
 
   private async pasteFromClipboard(): Promise<void> {
+    const revision = ++this.inputRevision;
     try {
       const data = await pasteboard.getSystemPasteboard().getData();
+      if (this.inputRevision !== revision) return;
       const text = data.getPrimaryText();
       if (text !== undefined && text !== null && text.trim().length > 0) {
-        this.linkInput = text.trim();
-        this.scanError = '';
+        this.changeInput(text.trim());
       }
     } catch {
       // Clipboard empty or unavailable.
@@ -768,7 +792,7 @@ export struct PairingSheet {
               textSizeIndex: this.store.textSizeIndex,
               onTap: (): void => {
                 if (this.store.pairing.kind === 'link') {
-                  this.linkInput = '';
+                  this.changeInput('');
                   this.store.openPairingSheet();
                 } else if (this.store.pairing.retryAttempt !== undefined) {
                   void this.store.retryPairingMember(this.store.pairing.retryAttempt);
@@ -912,8 +936,8 @@ export struct PairingSheet {
               .borderRadius(12)
               .padding({ left: 12, right: 12 })
               .onChange((val: string) => {
-                this.linkInput = val;
-                this.scanError = '';
+                this.inputRevision++;
+                this.changeInput(val);
               });
 
             if (this.store.pairing.step === 'error') {
@@ -952,7 +976,7 @@ export struct PairingSheet {
               palette: this.palette,
               textSizeIndex: this.store.textSizeIndex,
               onTap: (): void => {
-                void this.store.submitPairingLink(this.linkInput);
+                void this.submitInput();
               },
             });
 

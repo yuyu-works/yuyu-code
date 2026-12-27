@@ -457,6 +457,7 @@ test('RoutineChangeEntry decodes readRoots and hold.outside and gates folded pro
   }
   const { RoutineChangeCard, RoutineChangeDock } = parts;
   const store = {
+    requiresApprovalVerification: () => false,
     textSizeIndex: 2,
     reduceMotion: false,
     agentDisplayName: (_h, a) => a,
@@ -539,4 +540,12 @@ test('RoutineChangeEntry decodes readRoots and hold.outside and gates folded pro
   await pressBtn(dock, '创建定时任务');
   assert.equal(authPrompts.length, 4);
   assert.deepEqual(dockDecisions, ['decline', 'confirm']);
+
+  // Both controls defer to the same request-level verification when it is on.
+  store.requiresApprovalVerification = () => true;
+  await pressBtn(card, '创建定时任务');
+  await pressBtn(dock, '创建定时任务');
+  assert.equal(authPrompts.length, 4);
+  assert.equal(answers.length, 2);
+  assert.deepEqual(dockDecisions, ['decline', 'confirm', 'confirm']);
 });

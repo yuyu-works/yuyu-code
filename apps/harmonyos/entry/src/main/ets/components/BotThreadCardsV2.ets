@@ -89,6 +89,7 @@ import type {
   BotNoticeDisplay,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { RequestPlanEdit } from '../state/RequestStore';
 import { backSteps } from '../state/BackSteps';
 import { discardQuestion } from '../state/WorktreeQuestions';
 import { resolveProtectedPalette } from '../theme/Palette';
@@ -1833,6 +1834,7 @@ export struct BotWorkRequestCard {
   @Prop lang: AppLanguage = 'en';
   /** Stands in the Bot's chat, and not in Overview or the Needs you panel. */
   @Prop inThread: boolean = false;
+  planEdit?: RequestPlanEdit;
   onOpenArtifactLink?: (url: string, hostId: string) => void;
   @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
@@ -2235,6 +2237,7 @@ export struct BotWorkRequestCard {
       } else if (this.planOrForm()?.plan !== undefined) {
         PlanApprovalCard({
           request: this.planOrForm()!,
+          planEdit: this.planEdit,
           onOpenArtifactLink: this.onOpenArtifactLink !== undefined && this.workHostId().length > 0
             ? (url: string): void => this.onOpenArtifactLink?.(url, this.workHostId()) : undefined,
           palette: this.cardPalette(),
