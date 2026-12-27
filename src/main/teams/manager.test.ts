@@ -47,7 +47,13 @@ import {
   type TeamManagerOptions,
   type TeamTransportContext,
 } from './manager'
-import { readTeamSecrets, teamDirPath, writeTeamSecrets, type StoredTeamDeviceKey } from './storage'
+import {
+  readTeamSecrets,
+  readTeamState,
+  teamDirPath,
+  writeTeamSecrets,
+  type StoredTeamDeviceKey,
+} from './storage'
 
 // Every step here signs, checks and encrypts for real, which a busy machine takes its time for.
 vi.setConfig({ testTimeout: 30_000 })
@@ -5299,24 +5305,88 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       },
     )
 
+    async function setupTwoProjects() {
+      const { owner, member, input, project } = await setup()
+      const { teamId, projectId } = input
+      const made = await owner.createProject({
+        teamId,
+        name: 'Other',
+        enableProjectRecovery: false,
+      })
+      if (!made.ok) throw new Error('create failed')
+      const other = made.data.projectId
+      const grant = { teamId, projectId: other, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(grant)).ok).toBe(true)
+      await member.syncAllTeams()
+      const before = (await secretsOf(memberDir, memberId, teamId))!
+      expect(before.projectKeys[other]).toBeDefined()
+      expect(before.projectKeys[projectId]).toBeDefined()
+      return { member, input, project, other, before }
+    }
+
+    it('keeps a missing project pending if sync goes offline after a lost leave receipt', async () => {
+      const { member, input, project, other, before } = await setupTwoProjects()
+      const { teamId, projectId } = input
+      const grant = project.members.get(memberId)!
+      const pending = async () =>
+        (await readTeamState(memberDir, STORAGE_KEY, memberId, teamId)).pendingLeave
+      drop = { path: /\/leave$/, how: 'lost' }
+      between = async (path, forward) => {
+        const response = await forward()
+        if (path.endsWith('/projects') && !project.members.has(memberId)) {
+          drop = { path: /.*/, how: 'network' }
+        }
+        return response
+      }
+      expect(await member.leave(input)).toMatchObject({ ok: false, code: 'network' })
+      expect(project.members.has(memberId)).toBe(false)
+      expect(drop.how).toBe('network')
+      expect(await pending()).toBe(projectId)
+      expect(member.snapshot().byTeamId[teamId]?.projects.map((p) => p.projectId)).toEqual([other])
+      member.stop()
+      between = null
+
+      for (let start = 0; start < 2; start++) {
+        const offline = makeManager(memberDir, memberId)
+        const detail = (await offline.syncAllTeams()).byTeamId[teamId]
+        expect(detail?.projects.map((p) => p.projectId)).toEqual([other])
+        expect(await offline.openProject(teamId, projectId)).toBeNull()
+        expect((await offline.openProject(teamId, other))?.keys).toEqual(before.projectKeys[other])
+        expect(await pending()).toBe(projectId)
+        offline.stop()
+      }
+
+      drop = null
+      const blocked = fakeCipher()
+      blocked.encrypt = async () => {
+        throw new Error('Could not save')
+      }
+      const interrupted = makeManager(memberDir, memberId, { cipher: blocked })
+      await interrupted.syncAllTeams()
+      expect(await pending()).toBe(projectId)
+      expect(await interrupted.openProject(teamId, projectId)).toBeNull()
+      interrupted.stop()
+
+      const online = makeManager(memberDir, memberId)
+      await online.syncAllTeams()
+      expect(await pending()).toBeUndefined()
+      expect(online.snapshot().byTeamId[teamId]?.projects.map((p) => p.projectId)).toEqual([other])
+      expect(await online.openProject(teamId, projectId)).toBeNull()
+      expect((await online.openProject(teamId, other))?.keys).toEqual(before.projectKeys[other])
+      expect(sent.filter((line) => line.endsWith('/leave'))).toHaveLength(1)
+
+      project.members.set(memberId, grant)
+      await online.syncAllTeams()
+      expect((await online.openProject(teamId, projectId))?.keys).toEqual(
+        before.projectKeys[projectId],
+      )
+    })
+
     it.each(['team', 'project'])(
       'quarantines a %s across two offline starts if the first write after success fails',
       async (scope) => {
-        const { owner, member, input } = await setup()
+        const { member, input, other, before } = await setupTwoProjects()
         const { teamId, projectId } = input
-        const made = await owner.createProject({
-          teamId,
-          name: 'Other',
-          enableProjectRecovery: false,
-        })
-        if (!made.ok) throw new Error('create failed')
-        const other = made.data.projectId
-        const grant = { teamId, projectId: other, accountId: memberId, role: 'member' as const }
-        expect((await owner.setProjectMemberRole(grant)).ok).toBe(true)
-        await member.syncAllTeams()
-        const before = (await secretsOf(memberDir, memberId, teamId))!
-        expect(before.projectKeys[other]).toBeDefined()
-        expect(before.projectKeys[projectId]).toBeDefined()
         const whole = scope === 'team'
         const request = whole ? { ...input, projectId: null } : input
         const write = vi.spyOn(jsonFile, 'writeFileAtomic')

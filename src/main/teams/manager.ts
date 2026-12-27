@@ -2310,8 +2310,10 @@ export class TeamManager {
     if (local?.keysUnread) return { ok: false, code: 'keyring_unavailable' }
     const left = await this.departures.request(ctx, http, input)
     if (!left.ok) {
+      const pending = (await this.departures.readState(ctx, teamId)).pendingLeave
+      if (pending) this.show(withoutProject(detail, pending))
       // A frozen team can also answer 404. Use the usual restore and membership checks.
-      if (left.code === 'not_found' || left.code === 'network')
+      if (pending !== undefined || left.code === 'not_found' || left.code === 'network')
         await this.syncTeam(instanceId, teamId)
       return left
     }
@@ -2661,6 +2663,8 @@ export class TeamManager {
       const { userDataPath, leftProject } = this.options
       const dir = teamDirPath(userDataPath, ctx.storageKey, ctx.accountId, teamId)
       const listed = new Set(projectsRes.data.projects.map(({ id }) => id))
+      const held = localState.unconfirmedProjectLeaves
+      if (held) localState.unconfirmedProjectLeaves = held.filter((id) => !listed.has(id))
       for (const projectId of Object.keys(localState.projectChains)) {
         if (listed.has(projectId)) continue
         leftProject?.(teamId, projectId, dir)
@@ -7493,6 +7497,7 @@ export class TeamManager {
     if (!account) return null
     const { secrets, keysUnread, localState } = await this.readLocal(account, teamId, 'saved')
     if (localState.pendingLeave === null || localState.pendingLeave === projectId) return null
+    if (localState.unconfirmedProjectLeaves?.includes(projectId)) return null
     if (localState.pendingLeave) pull = false
     const resolved = await this.resolveTeamContext(teamId)
     const open = resolved?.ctx.accountId === account.accountId ? resolved : null

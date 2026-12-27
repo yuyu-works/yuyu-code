@@ -528,7 +528,7 @@ describe('clean-worktree resource validation', () => {
     expect(await changed()).toEqual(['lib/run.sh', ...added])
   })
 
-  it('checks the preview against file and index contents at cleanup, even after a restart', async () => {
+  async function preservedWorktree() {
     const { root, params } = await attemptWorktree()
     const host = new TeamIsolationExecutor({ isolationRoot: root, platform: 'linux' })
     const runId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
@@ -544,8 +544,42 @@ describe('clean-worktree resource validation', () => {
         gitConfigSha256: params.expectedConfigSha256,
       }),
     )
+    return { host, runId, workspace, inspect: () => host.inspectWorktree(runId) }
+  }
+
+  it('keeps ignored files added or rewritten after the departure preview', async () => {
+    const { host, runId, workspace, inspect } = await preservedWorktree()
+    await writeFile(path.join(workspace, '.gitignore'), '*.local\ndrafts/\n')
+    await mkdir(path.join(workspace, 'drafts'))
+    const notes = path.join(workspace, 'notes.local')
+    const draft = path.join(workspace, 'drafts', 'copy.txt')
+    await writeFile(notes, 'one')
+    await writeFile(draft, 'one')
+    for (const file of [notes, draft, path.join(workspace, 'new.local')]) {
+      const preview = await inspect()
+      expect(preview.dirtyFiles).toEqual(['.gitignore'])
+      expect(preview.contentDigest).toMatch(/^[a-f0-9]{64}$/)
+      await writeFile(file, 'two')
+      expect(await host.cleanupWorktree(runId, true, preview.contentDigest)).toEqual({
+        removed: false,
+      })
+      expect(await readFile(file, 'utf8')).toBe('two')
+    }
+
+    // A replacement character could stand for bytes lost when decoding Git's output.
+    const preview = await inspect()
+    expect(preview.contentDigest).toBeDefined()
+    await writeFile(path.join(workspace, '\uFFFD.local'), 'unknown')
+    expect((await inspect()).contentDigest).toBeUndefined()
+    expect(await host.cleanupWorktree(runId, true, preview.contentDigest)).toEqual({
+      removed: false,
+    })
+    expect(await readFile(notes, 'utf8')).toBe('two')
+  })
+
+  it('checks the preview against file and index contents at cleanup, even after a restart', async () => {
+    const { host, runId, workspace, inspect } = await preservedWorktree()
     const code = path.join(workspace, 'code.ts')
-    const inspect = () => host.inspectWorktree(runId)
     await writeFile(code, 'one')
     const preview = await inspect()
     expect(preview.contentDigest).toMatch(/^[a-f0-9]{64}$/)

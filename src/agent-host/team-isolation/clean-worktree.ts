@@ -923,6 +923,9 @@ export async function inspectIsolatedWorktree(input: {
     // Without it, a name with a space or letters outside ASCII comes in quotes and escapes.
     '-z',
     '-uall',
+    // Cleanup removes ignored files too. With -uall, list their individual paths even
+    // inside ignored directories so the digest covers edits as well as additions.
+    '--ignored=traditional',
     // Only the worktree itself is looked at. As a setting this would give way to `.gitmodules`.
     '--ignore-submodules=all',
   ])
@@ -958,7 +961,7 @@ export async function inspectIsolatedWorktree(input: {
     branch: input.branch,
     baseCommit: input.baseCommit,
     exists: true,
-    dirtyFiles: files.map(({ name }) => name),
+    dirtyFiles: files.filter(({ state }) => state !== '!!').map(({ name }) => name),
     aheadCommits,
     headCommit: headRes.stdout.trim(),
   }

@@ -197,6 +197,8 @@ export interface StoredTeamState {
   leftVoluntarily?: true
   /** Written before sending a leave. Null scopes it to the team. No receipt is implied. */
   pendingLeave?: string | null
+  /** Missing after a lost reply. A lead's retained keys cannot grant access on their own. */
+  unconfirmedProjectLeaves?: string[]
   /** The server confirmed this departure before the local keys could be rewritten. */
   clearingProject?: string
   postRemovalChecklists: TeamPostRemovalChecklist[]

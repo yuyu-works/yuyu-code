@@ -172,11 +172,18 @@ export class DepartureCleanup {
     )
       return checked
 
-    // A refusal needs no recovery. With a lost reply, let the usual sync handle a known
-    // membership change, without treating it as permission to discard anything.
+    // Absence is not a receipt. Keep the pending marker until the saved view is safe,
+    // and leave disposal of a former lead's keys to the normal membership checks.
     const refused = !left.ok && left.fromServer && left.status < 500
-    if (refused || (await membership(http, teamId, projectId)) !== 'unknown') {
+    const status = refused ? 'present' : await membership(http, teamId, projectId)
+    if (status === 'present') {
       await writeTeamState(...path, state)
+    } else if (status === 'absent' && projectId !== null) {
+      await writeTeamState(...path, {
+        ...state,
+        pendingLeave: projectId,
+        unconfirmedProjectLeaves: [...(state.unconfirmedProjectLeaves ?? []), projectId],
+      })
     }
     return left.ok ? { ok: false, code: 'service' } : mapHttpError(left)
   }
@@ -259,13 +266,24 @@ export class DepartureCleanup {
     const status = await membership(http, teamId, projectId)
     if (status === 'unknown') return state
     const path = [this.options.userDataPath, storageKey, accountId, teamId] as const
-    if (status === 'present') {
-      delete state.pendingLeave
-      await writeTeamState(...path, state)
-      return state
+    const held = state.unconfirmedProjectLeaves
+    if (status === 'absent') {
+      if (!projectId || !held?.includes(projectId)) {
+        this.pending.set(teamDirPath(...path), { teamId, projectId })
+        return this.readState(account, teamId)
+      }
+      const { cipher } = this.options
+      const secrets = await readTeamSecrets(...path, cipher)
+      if (secrets?.offlineCache) {
+        hideCachedProject(secrets, projectId)
+        await writeTeamSecrets(...path, cipher, secrets)
+      }
+    } else if (held) {
+      state.unconfirmedProjectLeaves = held.filter((id) => id !== projectId)
     }
-    this.pending.set(teamDirPath(...path), { teamId, projectId })
-    return this.readState(account, teamId)
+    delete state.pendingLeave
+    await writeTeamState(...path, state)
+    return state
   }
 
   // Task reads can run outside the team queue. They must wait for the same cleanup before
@@ -334,18 +352,21 @@ function dropProjectAccess(secrets: StoredTeamSecrets, projectId: string): void 
   for (const [id, invite] of Object.entries(secrets.inviteSecrets)) {
     if (invite.projectId === projectId) delete secrets.inviteSecrets[id]
   }
+  hideCachedProject(secrets, projectId)
   const cache = secrets.offlineCache
   if (!cache) return
-  // Old caches stored projects and resources at the top level, without a usable snapshot.
-  if (!cache.detail) {
-    delete secrets.offlineCache
-    return
-  }
   cache.activations ??= {}
   cache.withdrawals ??= {}
   delete cache.activations[projectId]
   delete cache.withdrawals[projectId]
-  cache.detail = withoutProject(cache.detail, projectId)
+}
+
+function hideCachedProject(secrets: StoredTeamSecrets, projectId: string): void {
+  const cache = secrets.offlineCache
+  if (!cache) return
+  // Old caches stored projects and resources at the top level, without a usable snapshot.
+  if (cache.detail) cache.detail = withoutProject(cache.detail, projectId)
+  else delete secrets.offlineCache
 }
 
 /** Drop the local view immediately, even if the next sync cannot reach the server. */
