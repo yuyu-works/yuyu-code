@@ -711,6 +711,8 @@
     "initializeFailed": "{{agent}} failed to initialize: {{reason}}",
     "openclawGatewayUnavailable": "{{agent}} could not reach the OpenClaw Gateway. Start the Gateway or check its configured URL, then retry.",
     "openclawGatewayAuth": "{{agent}} could not authenticate with the OpenClaw Gateway. Check the Gateway token or password, then retry.",
+    "openclawModel": "Model",
+    "openclawModelSwitchFailed": "OpenClaw could not confirm the model change. Check the available models and try again.",
     "openclawCapabilities": "OpenClaw's ACP bridge forwards this session to an OpenClaw Gateway. It does not accept per-session MCP servers, client file read/write methods, or client terminal methods. Kettu's browser, artifact, session delegation, and terminal tools are therefore unavailable in this session. Use tools exposed by OpenClaw itself and avoid requesting those unsupported client methods.",
     "hostStopping": "{{agent}} was not started: the host is stopping.",
     "noNpm": "npm was not found on PATH.",
