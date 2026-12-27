@@ -14,8 +14,9 @@ import { TurnDots } from '../../components/TurnDots';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { DEMO_LINUX_HOST_ID, DEMO_MAC_HOST_ID } from '../../state/DemoHostResponder';
 import { securityLock } from '../../state/SecurityLockStore';
-import type { AppStore } from '../../state/AppStore';
-import { buildRoutineRunsParams, parseRoutineRunPage } from '../../state/RoutineProtocol';
+import type { AppStore, HostEventUnsubscribe } from '../../state/AppStore';
+import type { HostWireEvent } from '../../state/LiveSessions';
+import { buildRoutineRunsParams, parseRoutineRun, parseRoutineRunPage } from '../../state/RoutineProtocol';
 import { withAlpha } from '../../theme/PullColors';
 import type { ThemePalette } from '../../theme/Palette';
 import { routineCopy, routineRunDurationText, routineRunStatusLabel, routineSkippedRunSummary } from '../../theme/RoutineStrings';
@@ -107,14 +108,28 @@ export struct YuyuRoutineResults {
   private blue: string[] = [];
   private visit: number = 0;
   private historyRead: number = 0;
+  private offRun: HostEventUnsubscribe | undefined = undefined;
+  onRunChanged: () => void = () => {};
 
   aboutToAppear(): void {
     this.history = this.store.routineRunsFor(this.rt.hostId, this.rt.id).slice();
     if (!this.history.length && this.rt.lastRun && !this.online()) this.history.push(this.rt.lastRun);
+    this.offRun = this.store.onHostEvent((host: string, event: HostWireEvent): void => {
+      if (host !== this.rt.hostId || event.type !== 'routine.run') return;
+      const run = parseRoutineRun((event.raw as Record<string, Object>)['run']);
+      if (!run || run.routineId !== this.rt.id) return;
+      // The first page cannot refresh the cached tail. Apply the event before taking a new snapshot.
+      this.historyRead++;
+      const index = this.history.findIndex(row => row.id === run.id);
+      if (index >= 0) this.history[index] = run;
+      this.onRunChanged();
+    });
     this.refresh();
   }
 
   aboutToDisappear(): void {
+    this.offRun?.();
+    this.offRun = undefined;
     this.visit++;
     this.historyRead++;
   }

@@ -13,7 +13,7 @@ import type { AppStore, HostEventUnsubscribe } from '../../state/AppStore';
 import type { HostWireEvent } from '../../state/LiveSessions';
 import {
   canGrantRoutineAccess, executeRoutineFullAccessGrant, hasRoutineFullAccess, matchesRoutineGrantContext,
-  matchesRoutineGrantTarget, matchesRoutineScopeTarget, parseRoutineRun, shouldShowRoutineFullAccess, supportsRoutineFullAccess,
+  matchesRoutineGrantTarget, matchesRoutineScopeTarget, shouldShowRoutineFullAccess, supportsRoutineFullAccess,
 } from '../../state/RoutineProtocol';
 import type { RoutineFullAccessGrantOutcome } from '../../state/RoutineProtocol';
 import { securityLock } from '../../state/SecurityLockStore';
@@ -124,10 +124,6 @@ export struct YuyuRoutineCardPage {
     this.unsubEvents = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
       if (id !== this.hostId) return;
       if (event.type === 'routine.changed') this.syncPrompt();
-      if (event.type === 'routine.run') {
-        const run = parseRoutineRun((event.raw as Record<string, Object>)['run']);
-        if (run?.routineId === this.routineId) this.historyRevision++;
-      }
     });
     this.offConnection = this.store.onHostConnectionChange((id: string): void => {
       if (id !== this.hostId) return;
@@ -968,6 +964,7 @@ export struct YuyuRoutineCardPage {
           YuyuRoutineResults({ store: this.store, rt: this.routine()!, palette: this.palette, lang: this.lang,
             hour24: this.hour24, now: this.now, firstRun: this.firstRun(), revision: this.historyRevision,
             onOpenSession: this.onOpenSession, onOpenArtifact: this.onOpenArtifact,
+            onRunChanged: (): void => { this.historyRevision++; },
             stopping: this.stopping, onStop: (run: RoutineRun): void => { void this.stop(run); },
             onRun: (): void => { if (this.routine()) void this.act('run', this.routine()!); },
             onFix: (run: RoutineRun): void => this.fix(run) })

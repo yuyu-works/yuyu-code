@@ -988,3 +988,31 @@ test('a failed write leaves no pending prompt on the replacement page', async t 
   next.syncPrompt();
   assert.equal(next.promptError, words.yuyuRoutineText('en').promptConflict);
 });
+
+test('run events replace only loaded rows in the matching history before reading the first page', async t => {
+  const current = { id: '2', routineId: 'daily', status: 'succeeded', seen: true, startedAt: 2 };
+  const old = { ...current, id: '1', status: 'failed', startedAt: 1, sessionId: 'gone' };
+  const { page, store } = await detail(t, { read: async (_, __, p) =>
+    p.before ? { runs: [old] } : { runs: [current], older: 2 } });
+  const list = mountedComponent(page, scope.YuyuRoutineResults);
+  await tick();
+  await list.read(list.older);
+  list.expansion.set('1', true);
+  list.displayRuns();
+  assert.match(textOn(page), /Open this run/);
+  const emit = (host, change) => store.hostEventListeners.forEach(fn => fn(host,
+    { type: 'routine.run', raw: { run: { ...old, sessionId: undefined, ...change } } }));
+  const before = page.historyRevision;
+  emit('other', {});
+  emit('h1', { routineId: 'other' });
+  assert.equal(page.historyRevision, before);
+  emit('h1', { id: 'unloaded' });
+  assert.deepEqual(list.history.map(row => row.id), ['2', '1']);
+  assert.equal(list.history[1].sessionId, 'gone');
+  emit('h1', {});
+  assert.equal(list.history[1].sessionId, undefined);
+  textOn(page);
+  await tick();
+  assert.doesNotMatch(textOn(page), /Open this run/);
+  assert.deepEqual(list.history.map(row => row.id), ['2', '1']);
+});
