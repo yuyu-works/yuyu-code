@@ -5,11 +5,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../main/ets/index.ts';
-import { load, open } from './ets-page.mjs';
+import { load, open, textOn } from './ets-page.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
-import { attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
+import { ATTACHMENT_COUNT, attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 
 const { isForeignShareUri, sharedDraftState, ShareIntake } = kit;
 
@@ -148,11 +149,13 @@ test('saved shares survive closing, replacement and late copies, even during a h
 const parts = { ...kit, personalAgentCopy, attachmentsReady, NEW_SESSION_DRAFT: 'new-session',
   ...load('theme/HomeNewSessionStrings.ets') };
 const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
-const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
+const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+  ...parts, ATTACHMENT_COUNT, HostCallError, rpcFailureWords, scaledFont: size => size,
+});
 const tick = () => new Promise(setImmediate);
 const photo = { uri: 'file:///staged/a.jpg', title: 'a.jpg' };
 
-function computers(records = [photo], disk = new Map()) {
+function computers(records = [photo], disk = new Map(), previousUploads = 0) {
   const lock = { isLocked: false, lockCount: 0 };
   const payload = kit.normalizeIncomingShareRecords('share-one', 1, records);
   const record = { owner: 'first', payload, note: '', newSession: true, hostId: '', projectPath: '' };
@@ -163,6 +166,7 @@ function computers(records = [photo], disk = new Map()) {
     pendingShares: () => !state.removed && state.owner === record.owner ? [state.record] : [],
     removePendingShare: (id) => { state.removed = id; return true; },
   });
+  app.uploads = previousUploads;
   const { store } = app;
   store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
   store.connections.set('h2', { carriesBytes: true });
@@ -172,6 +176,7 @@ function computers(records = [photo], disk = new Map()) {
       wire: first.wire,
       async call(req, bytes, guard, mode) {
         if (req.method === 'projects.list') return { projects: state.projects };
+        if (req.method === 'agents.list') return { agents: await store.availableAgents(id) };
         if (req.method === 'attachments.held') return { heldAttachments: state.expired ? [] : req.params.ids };
         if (guard && !guard()) throw new Error('stale');
         state.writes.push([id, req.method, req.params, mode]);
@@ -191,13 +196,15 @@ function computers(records = [photo], disk = new Map()) {
     save: (next) => { state.record = next; return true; },
     onNewSession: (...args) => state.routes.push(args),
   });
-  const editor = () => open(NewSessionPage, {
-    store, hosts: store.hosts, strings: { language: 'en' },
+  const editor = (route = {}) => open(NewSessionPage, {
+    store, hosts: store.hosts, palette: {}, strings: { language: 'en' },
+    agentDisplayRows: () => [], availableSlashCommands: () => [],
     shareId: record.payload.id, initialHostId: state.record.hostId, initialProjectPath: state.record.projectPath,
     loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {},
     onResumeShare: (...args) => { state.reselect = args; },
     hasNoModelSources: () => false, effectiveConfig: () => [], providerArgForStart() {},
     defaultAgentIdFor: () => 'pi', onCreated: (id) => { state.created = id; },
+    ...route,
   });
   return Object.assign(state, { store, sheet, disk, editor });
 }
@@ -207,6 +214,75 @@ async function choose(app, hostId = 'h2') {
   app.sheet.pickProject('/p');
   await app.sheet.submitSaveDraft();
 }
+
+for (const target of ['session', 'bot']) {
+  test(`unread draft: sharing to a ${target} waits for a readable destination before uploading`, async () => {
+    const { store, sheet, disk, writes } = computers([photo, { content: 'shared' }]);
+    const bot = target === 'bot';
+    const key = bot ? store.botFirstDraftId('h1', 'bot') : 'h1/s1';
+    const original = { text: 'kept', held: [] };
+    disk.set(key, original);
+    const read = store.draftStorage.read.bind(store.draftStorage);
+    store.draftStorage.read = id => {
+      if (id === key) {
+        store.draftStorage.read = read;
+        throw new Error('unavailable');
+      }
+      return read(id);
+    };
+    // The initial preview and the explicit import can both encounter an unavailable record.
+    store.draftText(key);
+    store.draftStorage.read = id => {
+      if (id === key) throw new Error('unavailable');
+      return read(id);
+    };
+    const closed = [];
+    Object.assign(sheet, {
+      newSession: false, loading: false, hasPersonalAgentMode: () => bot,
+      selectedBot: () => ({ hostId: 'h1', id: 'bot', name: 'Helper' }),
+      selectedSession: () => ({ hostId: 'h1', id: key, title: 'Session' }),
+      onClose: reason => closed.push(reason), onOpenSession() {}, onOpenBot() {},
+    });
+    store.showToast = () => {};
+    await sheet.submitSaveDraft();
+    assert.deepEqual(writes, []);
+    assert.deepEqual(closed, []);
+    assert.deepEqual(disk.get(key), original);
+    assert.match(sheet.submitError, /read.*draft/i);
+    store.draftStorage.read = read;
+    await sheet.submitSaveDraft();
+    assert.deepEqual(closed, ['drafted']);
+    assert.equal(disk.get(key).text, 'kept\n\nshared');
+    assert.equal(disk.get(key).attachments.length, 1);
+  });
+}
+
+test('unread draft: discarding a share without a note still asks for confirmation', async () => {
+  const { store, sheet, disk } = computers([{ content: 'shared' }]);
+  const key = store.newDraftKey('share-one');
+  const original = { text: 'edited', held: [], sharedFileIds: [] };
+  disk.set(key, original);
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  store.draftStorage.read = id => {
+    if (id !== key) return read(id);
+    store.draftStorage.read = read;
+    throw new Error('unavailable');
+  };
+  const dialogs = [];
+  const closed = [];
+  sheet.getUIContext = () => ({ getPromptAction: () => ({
+    showDialog: async dialog => { dialogs.push(dialog); return { index: dialogs.length - 1 }; },
+  }) });
+  sheet.onClose = (reason, id) => { closed.push(reason); store.discardSharedDraft(id); };
+  await sheet.discardShare();
+  assert.equal(dialogs.length, 1);
+  assert.deepEqual(closed, []);
+  assert.deepEqual(disk.get(key), original);
+  await sheet.discardShare();
+  await tick();
+  assert.deepEqual(closed, ['discarded']);
+  assert.equal(disk.has(key), false);
+});
 
 test('a late project list cannot redirect a photo, and only Send creates a session', async () => {
   const disk = new Map([['new-session', { text: 'keep me', held: [], options: { workflowId: 'old' } }]]);
@@ -246,6 +322,72 @@ test('a late project list cannot redirect a photo, and only Send creates a sessi
   assert.equal(again.writes[0][2].prompt.length, 2);
   assert.equal(disk.get('new-session').text, 'keep me');
   assert.deepEqual(store.offlineBotShares, []);
+});
+
+test('a project share restores its agent, keeps later edits and opens the created session once', async () => {
+  const app = computers([{ content: 'review this' }]);
+  const agents = [{ id: 'pi', name: 'Pi' }, { id: 'codex', name: 'Codex' }];
+  app.store.hostAgentsByHost = { h2: agents };
+  app.store.availableAgents = async () => agents;
+  await choose(app);
+  const original = app.editor();
+  await tick();
+  original.picks = new Map([['old', true]]);
+  original.aboutToDisappear();
+  assert.equal(app.store.draftOptions(original.draftId()).agentId, 'pi');
+
+  app.sheet.agentMenu().find(item => item.value === 'Codex').action();
+  assert.equal(app.record.agentId, 'codex');
+  await app.sheet.submitSaveDraft();
+  const opened = [];
+  let props;
+  const { Index } = load('pages/Index.ets', {
+    ...kit, securityLock: app.lock, shareOwner: () => app.owner,
+    pendingShares: () => app.removed ? [] : [app.record],
+    savePendingShare: record => { app.record = record; return true; },
+    emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: false }),
+    backSteps: { tick: () => 3 }, NewSessionPage: args => { props = args; },
+  });
+  const home = Object.assign(new Index.struct(), {
+    store: app.store, inboxOwner: app.owner, isGated: () => false,
+    palette: () => ({}), strings: () => ({ language: 'en' }), isDark: () => false,
+    openSessionInStack: id => opened.push(id),
+  });
+  home.openNewSession('h2', '/p', undefined, undefined, app.record.payload.id);
+  home.ActiveNavRoute(home.topRoute());
+  const page = app.editor(props);
+  await tick();
+  assert.equal(page.agentId, 'codex');
+  assert.equal(page.picks.size, 0);
+  app.lock.isLocked = true;
+  assert.equal(page.chooseAgent('pi'), false);
+  assert.equal(app.record.agentId, 'codex');
+  app.lock.isLocked = false;
+  assert.equal(page.chooseAgent('pi'), true);
+  assert.equal(app.record.agentId, 'pi');
+  assert.equal(page.chooseAgent('codex'), true);
+  assert.equal(app.record.agentId, 'codex');
+  assert.deepEqual(app.writes, []);
+  await page.start();
+  assert.equal(app.writes[0][2].agentId, 'codex');
+  assert.equal(app.writes[0][3], 'noReplay');
+  assert.deepEqual(opened, ['h2/created']);
+  assert.deepEqual(home.navStack, []);
+});
+
+test('an agent removed after sharing is named before the draft can be sent with the available agent', async () => {
+  const app = computers([{ content: 'hello' }]);
+  app.store.hostAgentsByHost = { h2: [{ id: 'pi', name: 'Pi' }, { id: 'codex', name: 'Codex' }] };
+  await app.sheet.loadProjects('h2');
+  app.sheet.pickProject('/p');
+  app.sheet.agentMenu()[1].action();
+  await app.sheet.submitSaveDraft();
+  app.store.availableAgents = async () => [{ id: 'pi', name: 'Pi' }];
+  const page = app.editor();
+  await tick();
+  assert.equal(page.agentId, 'pi');
+  assert.match(page.agentSwitchNote, /codex.*Pi/);
+  assert.deepEqual(app.writes, []);
 });
 
 test('a shared draft stays in session mode when a remembered workflow loads', async () => {
@@ -298,7 +440,7 @@ test('a shared session waits for storage and blocks a second page until the repl
   await tick();
   assert.equal(app.writes.length, 1);
   assert.ok(app.writes[0][2].requestId);
-  assert.equal(app.disk.get(page.draftId()).shareSend.requestId, app.writes[0][2].requestId);
+  assert.equal(app.disk.get(page.draftId()).shareSends[0].requestId, app.writes[0][2].requestId);
   await second.start();
   assert.equal(app.writes.length, 1);
   reply.resolve({ summary: { id: 'created' } });
@@ -314,8 +456,250 @@ test('a failed pending write cannot start a shared session', async () => {
   await page.start();
   assert.deepEqual(app.writes, []);
   assert.equal(app.removed, undefined);
-  assert.equal(page.shareWriteFailed, true);
+  assert.ok(textOn(page).includes(personalAgentCopy('en').shareDraftNotSent));
   assert.equal(app.store.sharedSendUnconfirmed(page.shareId), false);
+});
+
+test('reuploading the original expired file keeps the unanswered create request across restarts', async () => {
+  const { app, page, sent, reply } = await sendingShare();
+  const first = app.writes.at(-1)[2].requestId;
+  assert.ok(first);
+  reply.reject(new Error('host_restarted'));
+  await sent;
+  page.aboutToDisappear();
+  await tick();
+
+  const records = [photo, { content: 'first' }];
+  for (const action of ['reupload', 'edit during upload', 'remove']) {
+    const again = computers(records, structuredClone(app.disk), 1);
+    again.expired = true;
+    await choose(again);
+    const draft = again.editor();
+    await tick();
+    const tile = draft.tiles()[0];
+    assert.equal(tile.error, 'attachment_expired');
+    assert.equal(draft.shareUnconfirmed, true);
+    if (action === 'remove') {
+      again.store.removeAttachment(draft.draftId(), tile.key);
+    } else {
+      if (action === 'edit during upload') again.upload = () => draft.editPrompt('changed');
+      await draft.reuploadSharedFile(tile.key);
+      assert.notEqual(draft.tiles()[0].record.id, tile.expired.id);
+    }
+    const unchanged = action === 'reupload';
+    const warned = again.store.sharedSendUnconfirmed(draft.shareId);
+    draft.aboutToDisappear();
+    await tick();
+    const retry = computers(records, again.disk);
+    await choose(retry);
+    const reopened = retry.editor();
+    await tick();
+    const warnedOnRestart = reopened.shareUnconfirmed;
+    await reopened.start();
+    const [, method, params] = retry.writes.at(-1);
+    assert.equal(method, 'sessions.create');
+    assert.ok(params.requestId);
+    if (unchanged) assert.equal(params.requestId, first);
+    else assert.notEqual(params.requestId, first);
+    assert.equal(warned, true);
+    assert.equal(warnedOnRestart, true);
+  }
+});
+
+for (const restore of [true, false]) {
+  test(`editing before reupload and ${restore ? 'restoring' : 'keeping'} the text identifies the right share request`, async () => {
+    const { app, page, sent, reply } = await sendingShare();
+    const original = app.writes.at(-1)[2].requestId;
+    assert.ok(original);
+    reply.reject(new Error('host_restarted'));
+    await sent;
+    page.aboutToDisappear();
+    await tick();
+
+    const again = computers([photo, { content: 'first' }], app.disk, 1);
+    again.expired = true;
+    await choose(again);
+    const draft = again.editor();
+    await tick();
+    const [tile] = draft.tiles();
+    draft.editPrompt('edited');
+    await draft.reuploadSharedFile(tile.key);
+    assert.notEqual(draft.tiles()[0].record.id, tile.expired.id);
+    if (restore) draft.editPrompt('first');
+    await draft.start();
+    const [, method, params] = again.writes.at(-1);
+    assert.equal(method, 'sessions.create');
+    assert.equal(params.prompt.find(part => part.type === 'text').text, restore ? 'first' : 'edited');
+    assert.ok(params.requestId);
+    if (restore) {
+      assert.equal(params.requestId, original);
+      assert.equal(again.removed, draft.shareId);
+    } else {
+      assert.notEqual(params.requestId, original);
+      assert.equal(again.removed, undefined);
+      assert.deepEqual(again.disk.get(draft.draftId()).shareSends.map(send => send.requestId), [original]);
+    }
+  });
+}
+
+async function atDestination(disk, host, path = '/p', withFile = false, previousUploads = 0) {
+  const app = computers(withFile ? [photo, { content: 'first' }] : [{ content: 'first' }], disk, previousUploads);
+  app.projects = [{ name: 'Project', path }];
+  await app.sheet.loadProjects(host);
+  app.sheet.pickProject(path);
+  await app.sheet.submitSaveDraft();
+  const page = app.editor();
+  await tick();
+  assert.equal(page.projectPath, path);
+  const send = async (answer = false) => {
+    app.create = answer ? undefined : () => { throw new Error('host_restarted'); };
+    await page.start();
+    const [id, method, params] = app.writes.at(-1);
+    assert.equal(id, host);
+    assert.equal(method, 'sessions.create');
+    assert.equal(params.projectPath, path);
+    assert.ok(params.requestId);
+    return params.requestId;
+  };
+  const leave = async () => { page.aboutToDisappear(); await tick(); };
+  return { app, page, send, leave };
+}
+
+test('returning to the original computer or project restores its warning and request', async () => {
+  for (const [host, path, withFile] of [['h2', '/p', false], ['h1', '/q', false], ['h2', '/p', true]]) {
+    const disk = new Map();
+    const first = await atDestination(disk, 'h1', '/p', withFile);
+    const original = await first.send();
+    await first.leave();
+    const other = await atDestination(disk, host, path, withFile, 1);
+    assert.equal(other.page.shareUnconfirmed, false);
+    await other.leave();
+    const back = await atDestination(disk, 'h1', '/p', withFile, 2);
+    assert.equal(back.page.shareUnconfirmed, true);
+    if (withFile) assert.equal(back.page.tiles()[0].record.id, 'up-3');
+    assert.equal(await back.send(true), original);
+    assert.equal(back.app.removed, 'share-one');
+  }
+});
+
+test('success at another destination leaves the earlier unanswered share available', async () => {
+  const disk = new Map();
+  const first = await atDestination(disk, 'h1');
+  const original = await first.send();
+  await first.leave();
+  const other = await atDestination(disk, 'h2');
+  const second = await other.send();
+  assert.notEqual(second, original);
+  assert.equal(await other.send(true), second);
+  assert.equal(other.app.created, 'h2/created');
+  assert.equal(other.app.removed, undefined);
+  assert.equal(other.app.store.sharedSendUnconfirmed('share-one'), false);
+  await other.leave();
+  const back = await atDestination(disk, 'h1');
+  assert.equal(back.page.shareUnconfirmed, true);
+  assert.equal(await back.send(true), original);
+  assert.equal(back.app.removed, 'share-one');
+});
+
+test('a receipt for edited text leaves both original requests available until each is confirmed', async () => {
+  const disk = new Map();
+  const first = await atDestination(disk, 'h1');
+  const original = await first.send();
+  await first.leave();
+  const other = await atDestination(disk, 'h2');
+  const second = await other.send();
+  await other.leave();
+
+  const edited = await atDestination(disk, 'h1');
+  edited.page.editPrompt('edited');
+  assert.notEqual(await edited.send(true), original);
+  assert.equal(edited.app.created, 'h1/created');
+  assert.equal(edited.app.removed, undefined);
+  await edited.leave();
+
+  const back = await atDestination(disk, 'h1');
+  back.page.editPrompt('first');
+  assert.equal(back.page.shareUnconfirmed, true);
+  assert.equal(await back.send(true), original);
+  assert.equal(back.app.removed, undefined);
+  assert.equal(back.app.store.sharedSendUnconfirmed('share-one'), false);
+  await back.leave();
+  const last = await atDestination(disk, 'h2');
+  assert.equal(await last.send(true), second);
+  assert.equal(last.app.removed, 'share-one');
+});
+
+test('an unsent edit shows its reason alongside the earlier unanswered share', async () => {
+  for (const failure of ['storage', 'offline', 'refused']) {
+    const { app, page, send } = await atDestination(new Map(), 'h1');
+    page.strings.language = failure === 'storage' ? 'zh-CN' : 'en';
+    const copy = personalAgentCopy(page.strings.language);
+    const original = await send();
+    page.editPrompt('edited');
+    if (failure === 'storage') {
+      app.store.draftStorage.write = async () => { throw new Error('Disk full'); };
+    } else if (failure === 'offline') {
+      app.store.clients.delete('h1');
+    } else {
+      app.create = () => { throw new HostCallError('forbidden', 'Project is read-only.'); };
+    }
+    await page.start();
+    assert.equal(app.writes.length, failure === 'refused' ? 2 : 1);
+    assert.equal(app.created, undefined);
+    assert.equal(app.removed, undefined);
+    assert.equal(page.failed, true, failure);
+    const expected = failure === 'storage' ? copy.shareDraftNotSent :
+      copy.shareNotSent.replace('{reason}', failure === 'offline' ? copy.shareHostOffline : 'Project is read-only.');
+    const shown = textOn(page);
+    assert.ok(shown.includes(expected), shown);
+    assert.ok(shown.includes(copy.shareSendUnconfirmed), shown);
+    assert.deepEqual(app.store.loadDraft(page.draftId()).shareSends.map(send => send.requestId), [original]);
+    if (failure === 'offline') {
+      page.hosts = page.hosts.map(host => host.id === 'h1' ? { ...host, connection: 'offline' } : host);
+      assert.ok(textOn(page).includes(expected));
+    }
+    page.editPrompt('first');
+    const editing = textOn(page);
+    assert.ok(editing.includes(copy.shareSendUnconfirmed));
+    assert.ok(!editing.includes(expected));
+    assert.equal(page.failed, false);
+  }
+});
+
+test('editing keeps the warning but only matching content can reuse a request', async () => {
+  const disk = new Map();
+  const first = await atDestination(disk, 'h1');
+  const original = await first.send();
+  first.page.editPrompt('edited');
+  assert.equal(first.page.shareUnconfirmed, true);
+  const edited = await first.send();
+  assert.notEqual(edited, original);
+  await first.leave();
+  const back = await atDestination(disk, 'h1');
+  assert.equal(await back.send(), edited);
+  back.page.editPrompt('first');
+  assert.equal(await back.send(), original);
+  back.app.store.discardSharedDraft('share-one');
+  await tick();
+  assert.equal(back.app.store.sharedSendUnconfirmed('share-one'), false);
+  assert.equal(disk.has(back.page.draftId()), false);
+});
+
+test('a saved single request or an older warning survives a move', async () => {
+  for (const withId of [true, false]) {
+    const disk = new Map();
+    const first = await atDestination(disk, 'h1');
+    await first.leave();
+    const saved = disk.get(first.page.draftId());
+    saved.shareUnconfirmed = true;
+    if (withId) saved.shareSend = { scope: 'h1', options: '/p', message: JSON.stringify(['first', [], []]), requestId: 'legacy' };
+    const other = await atDestination(disk, 'h2');
+    assert.equal(other.page.shareUnconfirmed, false);
+    await other.leave();
+    const back = await atDestination(disk, 'h1');
+    assert.equal(back.page.shareUnconfirmed, true);
+    if (withId) assert.equal(await back.send(true), 'legacy');
+  }
 });
 
 test('a shared session retry after a restart reuses the id until its content changes', async () => {
@@ -336,7 +720,9 @@ test('a shared session retry after a restart reuses the id until its content cha
   await reopened.start();
   assert.ok(again.writes.at(-1)[2].requestId);
   assert.notEqual(again.writes.at(-1)[2].requestId, id);
-  assert.equal(again.removed, page.shareId);
+  assert.equal(again.removed, undefined);
+  assert.equal(again.store.sharedSendUnconfirmed(page.shareId), true);
+  assert.deepEqual(again.disk.get(page.draftId()).shareSends.map(send => send.requestId), [id]);
   reply.resolve({ summary: { id: 'created' } });
   await sent;
 });
@@ -725,4 +1111,55 @@ test('a late attachment picker cannot upload into a share from a different accou
   await app.store.pickFiles(key, 'h2', 'photos', {}, 'en');
   assert.equal(active, false);
   assert.equal(app.writes.length, 1);
+});
+
+for (const stage of ['moving', 'moved', 'reopened']) {
+  test('draft recovery: discarding an invalid share asks while ' + stage, async () => {
+    const records = [{ content: 'shared' }];
+    const first = computers(records);
+    const key = first.store.newDraftKey('share-one');
+    const raw = JSON.stringify({ text: 'edited', held: [], attachments: [{ id: 'broken' }] });
+    first.disk.set(key, raw);
+    if (stage !== 'moving') {
+      first.store.sharedDraftForDiscard('share-one');
+      await tick();
+    }
+    const { sheet, store, disk } = stage === 'reopened' ? computers(records, first.disk) : first;
+    let prompts = 0;
+    const closed = [];
+    sheet.getUIContext = () => ({ getPromptAction: () => ({
+      showDialog: async () => ({ index: prompts++ }),
+    }) });
+    sheet.onClose = (reason, id) => { closed.push(reason); store.discardSharedDraft(id); };
+    await sheet.discardShare();
+    await tick();
+    assert.equal(prompts, 1);
+    assert.deepEqual(closed, []);
+    assert.equal(disk.get(key + '.unreadable'), raw);
+    await sheet.discardShare();
+    await tick();
+    assert.deepEqual(closed, ['discarded']);
+    assert.equal(disk.has(key + '.unreadable'), false);
+  });
+}
+
+test('a late shared session error retains its request until the outcome is known', async () => {
+  for (const code of ['internal', 'timeout', 'host_restarted', 'forbidden']) {
+    const { app, page, sent, reply } = await sendingShare();
+    const id = app.writes.at(-1)[2].requestId;
+    app.lock.isLocked = true;
+    app.lock.lockCount++;
+    reply.reject(new HostCallError(code, code));
+    await sent;
+    assert.equal(app.removed, undefined);
+    const stored = app.disk.get(page.draftId());
+    assert.deepEqual(stored.shareSends?.map(send => send.requestId) ?? [], code === 'forbidden' ? [] : [id]);
+    page.aboutToDisappear();
+    const next = computers([photo, { content: 'first' }], app.disk);
+    await choose(next);
+    const reopened = next.editor();
+    await tick();
+    assert.equal(reopened.shareUnconfirmed, code !== 'forbidden');
+    assert.deepEqual(next.writes, []);
+  }
 });

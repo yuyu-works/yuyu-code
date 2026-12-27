@@ -87,8 +87,9 @@ export function parseRoutineSchedule(value: unknown): RoutineSchedule {
   const raw = asObj(value);
   if (raw === undefined) return { kind: 'unknown', rawKind: '' };
   const kind = str(raw.kind);
+  const timeZone = optStr(raw.timeZone);
   if (kind === 'once') {
-    return { kind: 'once', at: str(raw.at) };
+    return timeZone ? { kind: 'once', at: str(raw.at), timeZone } : { kind: 'once', at: str(raw.at) };
   }
   if (kind === 'every') {
     return {
@@ -104,6 +105,7 @@ export function parseRoutineSchedule(value: unknown): RoutineSchedule {
         days.push(Math.round(item));
       }
     }
+    if (timeZone) return { kind: 'weekly', days, time: str(raw.time, '09:00'), timeZone };
     return {
       kind: 'weekly',
       days,
@@ -111,6 +113,7 @@ export function parseRoutineSchedule(value: unknown): RoutineSchedule {
     };
   }
   if (kind === 'cron') {
+    if (timeZone) return { kind: 'cron', expression: str(raw.expression), timeZone };
     return { kind: 'cron', expression: str(raw.expression) };
   }
   return { kind: 'unknown', rawKind: kind };
@@ -118,15 +121,18 @@ export function parseRoutineSchedule(value: unknown): RoutineSchedule {
 
 export function encodeRoutineSchedule(schedule: RoutineSchedule): WireObj {
   if (schedule.kind === 'once') {
+    if (schedule.timeZone) return { kind: 'once', at: schedule.at, timeZone: schedule.timeZone };
     return { kind: 'once', at: schedule.at };
   }
   if (schedule.kind === 'every') {
     return { kind: 'every', minutes: schedule.minutes, from: schedule.from };
   }
   if (schedule.kind === 'weekly') {
+    if (schedule.timeZone) return { kind: 'weekly', days: schedule.days.slice(), time: schedule.time, timeZone: schedule.timeZone };
     return { kind: 'weekly', days: schedule.days.slice(), time: schedule.time };
   }
   if (schedule.kind === 'cron') {
+    if (schedule.timeZone) return { kind: 'cron', expression: schedule.expression, timeZone: schedule.timeZone };
     return { kind: 'cron', expression: schedule.expression };
   }
   return { kind: schedule.rawKind };
@@ -303,19 +309,31 @@ export function shouldShowRoutineFullAccess(
   return hasRoutineFullAccess(rt);
 }
 
-export function matchesRoutineGrantTarget(target: Routine, current: Routine | undefined): boolean {
-  if (current === undefined) return false;
+export function matchesRoutineScopeContext(target: Routine, current: Routine): boolean {
   return current.id === target.id &&
     current.hostId === target.hostId &&
     current.botId === target.botId &&
-    current.updatedAt === target.updatedAt &&
-    current.prompt === target.prompt &&
     current.projectPath === target.projectPath &&
     current.agentId === target.agentId &&
     current.scope.level === target.scope.level &&
     current.scope.web === target.scope.web &&
-    current.scope.level === 'commands' &&
-    current.botFullAccess !== true;
+    (current.botFullAccess === true) === (target.botFullAccess === true);
+}
+
+export function matchesRoutineScopeTarget(target: Routine, current: Routine | undefined): boolean {
+  return current !== undefined && current.updatedAt === target.updatedAt && current.prompt === target.prompt &&
+    matchesRoutineScopeContext(target, current);
+}
+
+export function matchesRoutineGrantTarget(target: Routine, current: Routine | undefined): boolean {
+  return target.scope.level === 'commands' && target.botFullAccess !== true &&
+    matchesRoutineScopeTarget(target, current);
+}
+
+// A prompt save can change the prompt and revision before the question is shown.
+export function matchesRoutineGrantContext(target: Routine, current: Routine): boolean {
+  return target.scope.level === 'commands' && target.botFullAccess !== true &&
+    matchesRoutineScopeContext(target, current);
 }
 
 export function canGrantRoutineAccess(
@@ -369,7 +387,9 @@ export async function executeRoutineFullAccessGrant(
   } catch {
     return 'aborted';
   }
-  if (!deps.isReady() || fresh === undefined) return 'aborted';
+  if (!deps.isReady()) return 'aborted';
+  if (!matchesRoutineGrantTarget(target, deps.currentRoutine())) return 'target_changed';
+  if (fresh === undefined) return 'aborted';
   if (!supportsRoutineFullAccess(fresh, deps.features()) || fresh.botFullAccess === true) {
     return 'aborted';
   }
@@ -402,6 +422,8 @@ export function parseRoutine(value: unknown, hostId: string): Routine | undefine
     unseen: parseRoutineUnseen(raw.unseen),
     sessions: Math.max(0, Math.round(num(raw.sessions, 0))),
   };
+  const level = optStr(asObj(raw.scope)?.level);
+  if (level && level !== 'read' && level !== 'edit' && level !== 'commands') routine.unknownScope = true;
   const projectPath = optStr(raw.projectPath);
   const botId = optStr(raw.botId);
   const nextRunAt = optNum(raw.nextRunAt);
@@ -426,7 +448,11 @@ export function parseRoutineList(value: unknown, hostId: string): RoutineListRes
   const routines: Routine[] = [];
   for (const item of asArr(raw.routines)) {
     const parsed = parseRoutine(item, hostId);
-    if (parsed !== undefined) routines.push(parsed);
+    if (parsed !== undefined) {
+      const zone = optStr(raw.timeZone);
+      if (zone) parsed.hostTimeZone = zone;
+      routines.push(parsed);
+    }
   }
   let problem: RoutineListProblem | undefined = undefined;
   const rawProb = asObj(raw.problem);
@@ -460,7 +486,7 @@ export function buildRoutineRunsParams(routineId: string, before?: number): Obje
 }
 
 export function encodeRoutineDraft(draft: RoutineDraft): WireObj {
-  return {
+  const params: WireObj = {
     name: draft.name,
     prompt: draft.prompt,
     agentId: draft.agentId,
@@ -476,6 +502,8 @@ export function encodeRoutineDraft(draft: RoutineDraft): WireObj {
     },
     timeLimitMinutes: draft.timeLimitMinutes,
   };
+  if (draft.enabled !== undefined) params.enabled = draft.enabled;
+  return params;
 }
 
 export function encodeRoutineUpdateChanges(patch: RoutineUpdatePatch): WireObj {

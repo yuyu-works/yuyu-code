@@ -1199,7 +1199,7 @@ export struct ProjectPage {
                   }
                   .width('100%')
                   .id(`proj-node-${node.id}`)
-                  .bindContextMenu((): void => { this.NodeContextMenu(node); }, ResponseType.LongPress);
+                  .bindContextMenu(this.NodeContextMenu(node), ResponseType.LongPress);
                 }
                 .swipeAction({
                   end: { builder: (): void => this.NodeSwipeEnd(node) },

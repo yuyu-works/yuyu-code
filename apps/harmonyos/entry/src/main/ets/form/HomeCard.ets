@@ -63,7 +63,10 @@ struct HomeCard {
               .borderRadius(6)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .margin({ left: this.small ? 0 : 6 })
-              .flexShrink(1)
+              .flexShrink(0)
+              .maxLines(1)
+              .minFontSize(10)
+              .maxFontSize(14)
             if (row.detail) {
               Text(row.detail)
                 .margin({ left: this.small ? 0 : 6 })

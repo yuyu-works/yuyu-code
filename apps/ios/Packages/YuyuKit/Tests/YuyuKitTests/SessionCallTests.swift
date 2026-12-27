@@ -431,6 +431,8 @@ private let session: JSONObject = [
     var view = session
     view["status"] = status
     view["origin"] = "bot_work"
+    view["updatedAt"] = summary["updatedAt"]
+    if status != "running" { view["turnStartedAt"] = nil }
     return try ThreadState(snapshot: SessionSnapshot(session: view, entries: entries, seq: 1))
   }
 

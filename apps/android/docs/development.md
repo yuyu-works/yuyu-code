@@ -24,6 +24,29 @@ Launch with the built-in offline demo host (Debug builds only):
 adb shell am start -n com.anzhiyu.yuyucode.android/com.anzhiyu.yuyucode.android.launcher.DefaultIcon --ez kettu_demo true
 ```
 
+### Offline sharing drawer
+
+On a fresh offline emulator, launch a Debug or benchmark build with any of the 34
+`id` values from [the sharing cases](../yuyu-kit/src/test/resources/share-page-cases.json).
+The drawer uses synthetic data. Copy, Send, Open and Settings never touch the
+clipboard, other apps or a computer. Tap the background after dismissing to reopen it.
+
+```sh
+adb shell am start -S -n com.anzhiyu.yuyucode.android/.launcher.DefaultIcon --es yuyu_share_case code-watch
+adb shell am start -S -n com.anzhiyu.yuyucode.android/.launcher.DefaultIcon --es yuyu_share_case private-auto --es yuyu_share_tap c
+```
+
+The optional tap runs once after a second. Use `p` for Private, `c` for Access code,
+or `g` for Public. Live examples simulate a 400 ms reply. From `public-auto-watch`,
+drag across Access code to Private and hold, then release. Drag back and cancel
+the confirmation. Check `code-watch` in dark mode and `new-two` and `changing`
+in both languages with large text, landscape and a tablet. Scroll to the last action
+and use Back to dismiss. Release builds ignore both extras.
+
+```sh
+./gradlew :yuyu-kit:test --tests '*SharePageTest*' --tests '*ShareRequestTest*'
+```
+
 ### Pairing lifecycle tests
 
 Use a fresh, disposable Android emulator with outbound networking blocked and loopback

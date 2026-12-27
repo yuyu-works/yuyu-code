@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.client.PendingPublishes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -318,6 +319,12 @@ class PairingsNotOpenedException(file: File) : IOException("${file.name} has not
  */
 class KnownHostStore(val file: File) {
     private val lock = Any()
+    private val publishes = mutableMapOf<Pair<String, String?>, PendingPublishes>()
+
+    // Sign-out hides a pairing but leaves it here. Nothing from this map goes into its file.
+    internal fun pendingPublishes(host: KnownHost): PendingPublishes = synchronized(lock) {
+        publishes.getOrPut(host.id to host.accountId) { PendingPublishes() }
+    }
 
     /** The file's list; null as long as the file was not read. */
     private var entries: List<JsonElement>? = null
@@ -429,6 +436,9 @@ class KnownHostStore(val file: File) {
 
     private fun show(list: List<JsonElement>) {
         val readable = list.mapNotNull(::hostOf)
+        if (publishes.isNotEmpty()) {
+            publishes.keys.retainAll(readable.filterNot { it.wasRemoved }.map { it.id to it.accountId }.toSet())
+        }
         entries = list
         _hostsFlow.value = readable
         _readout.value = PairingsReadout(opened = true, damaged = list.size - readable.size)

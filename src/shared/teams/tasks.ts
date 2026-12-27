@@ -10,7 +10,12 @@ import type {
   TeamToolConfirmationDecision,
   TeamWorktreeInspection,
 } from '../team-isolation'
-import type { LocalRepoBindingRecord, TeamConnection, TeamResourceKind } from './types'
+import type {
+  LocalRepoBindingRecord,
+  MembershipScope,
+  TeamConnection,
+  TeamResourceKind,
+} from './types'
 
 // ---------------------------------------------------------------------------------------------
 // Values the server and the protocol define
@@ -801,6 +806,8 @@ export interface TeamTasksApi {
   startRun(input: StartTeamTaskRunInput): Promise<TeamTaskResult<TeamTaskRun>>
   /** The runs of this computer, newest first. */
   runs(): Promise<TeamTaskResult<TeamTaskRun[]>>
+  /** Only this membership, including runs from earlier app sessions. */
+  runsForLeave(input: MembershipScope): Promise<TeamTaskResult<TeamTaskRun[]>>
   answerConfirmation(input: AnswerTeamTaskConfirmationInput): Promise<TeamTaskResult<void>>
   /** Always works for a run on this computer, with or without the server. */
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult<void>>
@@ -808,7 +815,10 @@ export interface TeamTasksApi {
   /** Shows a run's worktree in the file manager. */
   openWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
   /** Deletes the worktree of a run that is over, with the changes in it that were not pushed. */
-  removeWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
+  removeWorktree(input: {
+    runId: string
+    expectedDigest?: string
+  }): Promise<TeamTaskResult<void | { recordPending: true }>>
 
   onChanged(listener: (change: TeamTasksChange) => void): () => void
   onRunChanged(listener: (run: TeamTaskRun) => void): () => void
@@ -835,6 +845,7 @@ export const TEAM_TASK_CHANNELS = {
   previewRun: 'team-tasks:preview-run',
   startRun: 'team-tasks:start-run',
   runs: 'team-tasks:runs',
+  runsForLeave: 'team-tasks:runs-for-leave',
   answerConfirmation: 'team-tasks:answer-confirmation',
   stop: 'team-tasks:stop',
   inspectWorktree: 'team-tasks:inspect-worktree',

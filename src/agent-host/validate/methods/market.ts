@@ -2,6 +2,7 @@ import {
   none,
   fields,
   string,
+  time,
   ID_CHARS,
   optionalFlag,
   optionalShown,
@@ -264,7 +265,11 @@ export function marketValidators(
       const o = fields(params)
       const instance = string(o, 'instance', 32)
       if (!/^i\d+$/.test(instance)) throw invalidParams('instance is not an instance id')
-      return { serverId: libraryServerId(o), instance }
+      return {
+        serverId: libraryServerId(o),
+        instance,
+        ...(o.startedAt === undefined ? {} : { startedAt: time(o, 'startedAt') }),
+      }
     },
     'market.ownPlugins': (params) => {
       const refresh = optionalFlag(

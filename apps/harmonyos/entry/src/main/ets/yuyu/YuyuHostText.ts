@@ -7,3 +7,9 @@ export function hostRenamedText(tookIt: 'computer' | 'this_device', language: st
   if (tookIt === 'computer') return zh ? '已改名' : 'Renamed';
   return zh ? '只改了这台手机上的名字' : 'Changed the name on this phone only';
 }
+
+export function agentPasswordConsentText(language: string): string {
+  return language.toLowerCase().startsWith('zh')
+    ? '开启后，智能体输入这些内容前不会再次询问你。'
+    : 'When enabled, agents can enter these without asking again.';
+}

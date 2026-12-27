@@ -1,0 +1,291 @@
+package com.anzhiyu.yuyucode.android.ui.home.cards
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
+import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.home.HomeChild
+import com.anzhiyu.yuyucode.android.ui.home.HomeNode
+import com.anzhiyu.yuyucode.android.ui.home.displayTitle
+import com.anzhiyu.yuyucode.android.ui.home.formatElapsedSince
+import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
+import com.anzhiyu.yuyucode.android.ui.home.isWorking
+import com.anzhiyu.yuyucode.android.ui.swarm.SwarmMemberMark
+import com.anzhiyu.yuyucode.android.ui.swarm.SwarmUiCoordinator
+import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
+import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
+
+@Composable
+internal fun CardHomeSession(
+    row: CardHomeRow,
+    state: CardHomeState,
+    pinned: Boolean,
+    modifier: Modifier,
+) {
+    val node = row.node
+    val subtitle = listOfNotNull(
+        row.subtitle(state.nowMs), (row.project?.displayName ?: row.bot?.bot?.name)?.takeIf { pinned },
+        node.hostState.name.takeIf { pinned && !state.grouped },
+    ).joinToString(" · ")
+    CardHomeControls(row, state, modifier) { onOpen, onLongClick ->
+        CardSessionTree(
+            node, row.title, subtitle, row.agent, row.waiting, row.running > 0, row.fresh,
+            onOpen = onOpen, onLongClick = onLongClick,
+            onSession = { state.actions.navigate(AppRoute.Session(SessionRef(node.host.id, it))) },
+            channel = row.channel, channelIcon = row.channelIcon, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },
+            batch = row.batch.isNotEmpty(), nowMs = state.nowMs,
+        )
+    }
+}
+
+@Composable
+internal fun CardSessionTree(
+    node: HomeNode,
+    title: String,
+    subtitle: String,
+    agent: String,
+    waiting: Int,
+    running: Boolean,
+    unread: Boolean,
+    onOpen: () -> Unit,
+    onSession: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    channel: String? = null,
+    dispatchedBy: BotView? = null,
+    batch: Boolean = false,
+    nowMs: Long = System.currentTimeMillis(),
+    channelIcon: String? = null,
+) {
+    val session = node.session
+    val snapshot = session?.let { SwarmUiCoordinator.cachedSnapshot(node.host.id, it.id) }
+    val members = remember(session, snapshot, node.subagents) {
+        deriveSwarmSidebarMembers(
+            hasSwarm = session?.swarm != null || snapshot != null,
+            snapshot = snapshot,
+            subagents = node.subagents,
+        )
+    }
+    val steps = node.task?.steps.orEmpty()
+    val agents = node.subagents.filterNot { sub -> members.any { it.sessionId == sub.id } }
+    val tagTitle = when {
+        batch -> null
+        steps.isNotEmpty() -> {
+            val current = steps.indexOfFirst { it.state in listOf(StepState.NEEDS_YOU, StepState.RUNNING, StepState.ERROR) }
+                .takeIf { it >= 0 } ?: node.task?.at?.takeIf { it in steps.indices && node.task.status == TaskStatus.RUNNING }
+            if (current == null) YuyuStrings.tf("%lld steps", steps.size)
+            else YuyuStrings.tf("Step %lld of %lld", current + 1, steps.size)
+        }
+        members.isNotEmpty() -> YuyuStrings.tf("^[%lld member](inflect: true) (Home)", members.size)
+        node.children.isNotEmpty() -> YuyuStrings.tf("^[%lld sub-session](inflect: true)", node.children.size)
+        else -> null
+    }
+    val colors = Palette.colors
+    val ring = steps.map {
+        when (it.state) {
+            StepState.DONE -> colors.success
+            StepState.RUNNING -> colors.fox
+            StepState.NEEDS_YOU -> colors.warning
+            StepState.ERROR -> colors.danger
+            else -> colors.lineStrong
+        }
+    }
+    var expanded by rememberSaveable(node.stableListKey) { mutableStateOf(false) }
+    val open = expanded && tagTitle != null
+    val hasAgents = !batch && agents.isNotEmpty()
+    HomeSessionCard(
+        title = title, subtitle = subtitle, agentId = agent, modifier = modifier,
+        onClick = onOpen, onLongClick = onLongClick, waiting = waiting, running = running,
+        unread = if (open) node.ownUnread else unread, stacked = batch,
+        failed = !batch && node.stoppedReason != null && !running,
+        mark = {
+            if (batch && dispatchedBy != null) {
+                BotAvatarView(dispatchedBy.avatar, dispatchedBy.name, 40.dp)
+            } else {
+                HomeMarkTile(agent, channel, dispatchedBy?.avatar, dispatchedBy?.name.orEmpty(), steps = ring, channelIcon = channelIcon)
+            }
+        },
+        tag = if (tagTitle == null && !hasAgents) null else ({
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (tagTitle != null) HomeCardTag(tagTitle, open) { expanded = !expanded }
+                if (hasAgents) AgentListTag(agents, onSession)
+            }
+        }),
+        children = if (!open) null else ({
+            fun child(item: HomeChild, step: TaskStepSummary? = item.step): String =
+                step?.name ?: if (item.startedHere) YuyuStrings.t("Started here") else item.session?.displayTitle.orEmpty()
+
+            @Composable
+            fun render(item: HomeChild, last: Boolean) {
+                val step = item.step
+                val sid = item.sessionId
+                val summary = item.session
+                val status = when {
+                    item.waits || step?.state == StepState.NEEDS_YOU -> StepState.NEEDS_YOU
+                    item.running -> StepState.RUNNING
+                    else -> step?.state
+                }
+                ChildLine(
+                    title = child(item), level = item.level, last = last,
+                    onClick = sid?.takeIf { it.isNotBlank() }?.let { { onSession(it) } },
+                    detail = if (step != null && step.rounds > 1) YuyuStrings.tf("Round %lld", step.rounds)
+                        else summary?.currentWorkText(),
+                    status = status, unread = item.isUnread,
+                    time = summary?.updatedAt?.let { formatCardTime(it, nowMs) },
+                ) {
+                    val mark = item.agentId
+                    when {
+                        item.startedHere -> YuyuIconView(YuyuIcon.Chat, size = 16.dp, tint = colors.ink3)
+                        !mark.isNullOrBlank() -> AgentMark(mark, size = 17.dp)
+                        step != null && status != StepState.NEEDS_YOU &&
+                            status != StepState.DONE && status != StepState.ERROR ->
+                            Spacer(Modifier.size(14.dp).border(1.5.dp, colors.lineStrong, CircleShape))
+                        else -> YuyuIconView(YuyuIcon.User, size = 16.dp, tint = colors.ink3)
+                    }
+                }
+            }
+            val children = if (steps.isEmpty()) node.children else buildList {
+                // The existing tree contains only started steps. Fill in human and upcoming steps in workflow order.
+                val started = node.children.filter { it.step != null }.associateBy { it.step?.id }
+                val nested = mutableMapOf<String?, MutableList<HomeChild>>()
+                var after: String? = null
+                for (child in node.children) {
+                    if (child.step != null) after = child.step.id
+                    else nested.getOrPut(after) { mutableListOf() }.add(child)
+                }
+                addAll(nested[null].orEmpty())
+                for (step in steps) {
+                    add(started[step.id] ?: HomeChild(step = step))
+                    addAll(nested[step.id].orEmpty())
+                }
+            }
+            children.forEachIndexed { index, item ->
+                render(item, last = members.isEmpty() && index == children.lastIndex)
+            }
+            members.forEachIndexed { index, member ->
+                ChildLine(
+                    title = member.name, last = index == members.lastIndex,
+                    status = when {
+                        member.needsYou -> StepState.NEEDS_YOU
+                        member.working -> StepState.RUNNING
+                        else -> StepState.DONE
+                    },
+                    onClick = {
+                        val sid = member.sessionId
+                        if (sid != null) onSession(sid)
+                        else if (session != null) {
+                            SwarmUiCoordinator.setFocus(snapshot?.id ?: session.id, member.name)
+                            onSession(session.id)
+                        }
+                    },
+                ) { SwarmMemberMark(member.name, member.colorKey, size = 20.dp) }
+            }
+        }),
+    )
+}
+
+@Composable
+private fun ChildLine(
+    title: String,
+    last: Boolean,
+    status: StepState?,
+    onClick: (() -> Unit)?,
+    level: Int = 1,
+    detail: String? = null,
+    unread: Boolean = false,
+    time: String? = null,
+    mark: @Composable () -> Unit,
+) {
+    val colors = Palette.colors
+    val rail = colors.lineStrong
+    val inset = if (level > 1) 28.dp else 0.dp
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 42.dp)
+            .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
+            .drawBehind {
+                val x = 33.dp.toPx()
+                val width = 1.5.dp.toPx()
+                drawLine(rail, Offset(x, 0f), Offset(x, if (last) center.y else size.height), width)
+                if (level > 1) drawLine(rail, Offset(x, center.y), Offset(x + inset.toPx(), center.y), width)
+            }
+            .padding(start = 20.dp + inset, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(26.dp).background(colors.card, CircleShape), contentAlignment = Alignment.Center) { mark() }
+        Spacer(Modifier.width(19.dp))
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title, Modifier.weight(1f, false), color = if (onClick != null) colors.ink else colors.ink3,
+                fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (!detail.isNullOrBlank()) {
+                Text(
+                    detail, Modifier.padding(start = 7.dp).widthIn(max = 112.dp), fontSize = 13.sp,
+                    color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        when (status) {
+            StepState.DONE -> YuyuIconView(YuyuIcon.Check, size = 16.dp, tint = colors.success, contentDescription = YuyuStrings.t("Done"))
+            StepState.RUNNING -> HomeCardStatus(0, true, false)
+            StepState.NEEDS_YOU -> HomeCardStatus(1, false, false)
+            StepState.ERROR -> Text(YuyuStrings.t("Failed"), fontSize = 13.sp, color = colors.danger)
+            null -> if (unread) HomeCardStatus(0, false, true) else Text(time.orEmpty(), fontSize = 13.sp, color = colors.ink3)
+            else -> Text(YuyuStrings.t("Not started"), color = colors.ink3, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun AgentListTag(agents: List<SessionSummary>, onSession: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    var finished by rememberSaveable { mutableStateOf(false) }
+    val visible = agents.filter { it.isWorking || it.isWaitingUser || finished }
+    Box {
+        HomeCardTag(YuyuStrings.tf("%d sub-agents", agents.size), expanded) { expanded = !expanded }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            for (agent in visible.ifEmpty { agents }) {
+                DropdownMenuItem(
+                    text = { Text(agent.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { HomeCardStatus(if (agent.isWaitingUser) 1 else 0, agent.isWorking, agent.isUnread) },
+                    trailingIcon = { agent.turnStartedAt?.let { Text(formatElapsedSince(it)) } },
+                    onClick = { expanded = false; onSession(agent.id) },
+                )
+            }
+            if (agents.any { !it.isWorking && !it.isWaitingUser } && agents.any { it.isWorking || it.isWaitingUser }) {
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.t("Show finished")) },
+                    trailingIcon = { if (finished) YuyuIconView(YuyuIcon.Check) },
+                    onClick = { finished = !finished },
+                )
+            }
+        }
+    }
+}

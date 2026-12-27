@@ -28,6 +28,8 @@ export interface LibraryWords {
   review: string;
   day: string;
   taskActions: string;
+  updateResult: string;
+  checkUpdates: string;
 }
 
 const ZH: LibraryWords = {
@@ -43,6 +45,8 @@ const ZH: LibraryWords = {
   gone: '{step} 的会话不在了', mergeFailed: '{step} 的分支没能合并', limit: '{agent} 在第 {at} 步用完了限额',
   step: '第 {at} 步，共 {count} 步', review: '等你看一眼', day: '%d 天',
   taskActions: '长按查看需求操作',
+  updateResult: '已更新 {ok} 项，未确认更新 {rest} 项。',
+  checkUpdates: '请先在电脑上核对更新结果，再决定是否重试。',
 };
 
 const EN: LibraryWords = {
@@ -58,6 +62,8 @@ const EN: LibraryWords = {
   gone: "{step}'s session is gone", mergeFailed: "{step}'s branches didn't merge", limit: '{agent} hit its limit in step {at}',
   step: 'step {at} of {count}', review: 'your look', day: '%d d',
   taskActions: 'Long press for task actions',
+  updateResult: '{ok} updated, {rest} not confirmed.',
+  checkUpdates: 'Check the installations on the computer before retrying.',
 };
 
 export function libraryWords(language: string): LibraryWords {

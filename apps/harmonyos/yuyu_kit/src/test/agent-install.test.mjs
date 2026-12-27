@@ -329,6 +329,22 @@ test('Overview asks to sign in a signed-out agent on a computer that reports nei
   assert.match(signInAlert({}), /Out needs you to sign in again/);
 });
 
+test('a program path refill does not count as an edit until the user changes it', async () => {
+  const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };
+  const store = paired(status);
+  const page = show(HostAgentDetailPage, store);
+  const change = all(page, 'TextInput').at(-1).onChange[0];
+  change(page.binaryDraft);
+  assert.equal(page.binaryTouched, false);
+  store.report({ ...status, binaryOverride: '/fresh/tool' });
+  await new Promise(setImmediate);
+  assert.equal(page.binaryDraft, '/fresh/tool');
+  change('/edited/tool');
+  assert.equal(page.binaryTouched, true);
+  page.syncFromAgent(false);
+  assert.equal(page.binaryDraft, '/edited/tool');
+});
+
 test('the agent program path keeps edits across the opening refresh, including an empty draft', async () => {
   for (const edit of [undefined, '/new/tool', '']) {
     const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };
@@ -670,7 +686,12 @@ test('only a regular new session offers No project', async () => {
   const page = open(NewSessionPage, { store, palette: {}, strings: { language: 'en' } });
   const resume = [];
   store.newDraftKey = id => id;
+  const payload = kit.normalizeIncomingShareRecords('incoming', 1, [{ content: 'hello' }]);
+  const share = { owner: 'first', payload, note: '', newSession: true, hostId: 'mac', projectPath: '/x' };
+  store.shareTarget = (id, hostId, path) =>
+    id === payload.id && hostId === share.hostId && path === share.projectPath ? share : undefined;
   Object.assign(page, {
+    initialHostId: share.hostId, initialProjectPath: share.projectPath,
     hosts: [{ id: 'mac' }], hostId: 'mac', projects: [{ path: '/x', name: 'x' }], projectPath: '/x',
     showProjectSheet: true, onResumeShare: (...args) => resume.push(args),
   });

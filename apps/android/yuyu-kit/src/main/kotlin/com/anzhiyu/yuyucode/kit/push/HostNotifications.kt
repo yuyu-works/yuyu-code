@@ -111,6 +111,7 @@ data class NotificationChoices(
     val planLimits: Boolean? = null,
     /** 工作流需求/任务等待或结束通知（旧主机不返回时为 null）。 */
     val tasks: Boolean? = null,
+    val subscriptionExpiry: Boolean? = null,
 ) {
     companion object {
         const val MAX_MUTED: Int = 500
@@ -121,7 +122,7 @@ data class NotificationChoices(
             val out = LinkedHashMap<String, Any>()
             val switches = listOf(
                 "permission", "turnEnded", "errors", "routines", "onlyAway", "details",
-                "updates", "planLimits", "tasks",
+                "updates", "planLimits", "subscriptionExpiry", "tasks",
             )
             for (key in switches) {
                 val elem = obj[key] ?: continue
@@ -159,6 +160,7 @@ data class NotificationsUpdate(
     val updates: Boolean? = null,
     val planLimits: Boolean? = null,
     val tasks: Boolean? = null,
+    val subscriptionExpiry: Boolean? = null,
 ) {
     sealed class Target {
         /** 保持原推送目标不变。 */
@@ -188,6 +190,7 @@ data class NotificationsUpdate(
             "details" to details,
             "updates" to updates,
             "planLimits" to planLimits,
+            "subscriptionExpiry" to subscriptionExpiry,
             "tasks" to tasks,
         )
         for ((key, value) in switches) {
@@ -239,6 +242,9 @@ data class NotificationsState(
         fun fromJson(json: JsonElement?): NotificationsState? {
             val obj = json as? JsonObject ?: return null
             val choicesElem = obj["choices"] as? JsonObject ?: return null
+            if ("subscriptionExpiry" in choicesElem &&
+                NotificationChoices.parsePartial(jsonObj("subscriptionExpiry" to choicesElem["subscriptionExpiry"])) == null
+            ) return null
             val choices = try {
                 YuyuJson.decodeFromJsonElement(NotificationChoices.serializer(), choicesElem)
             } catch (_: Exception) {

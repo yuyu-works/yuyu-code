@@ -165,6 +165,15 @@ function parseConfigSource(raw: unknown): McpConfigSource | null {
   };
 }
 
+// Only an absent scope means all projects. Never label a partial list as complete.
+export function mcpScopeReadable(server: McpLibraryServer): boolean {
+  const raw = obj(server.raw)?.projects;
+  if (raw === undefined) return true;
+  const paths = obj(raw)?.paths;
+  return server.projects !== undefined && Array.isArray(paths) &&
+    paths.length === server.projects.paths.length && server.projects.paths.every(path => path.length > 0);
+}
+
 export function parseMcpLibraryServer(raw: unknown): McpLibraryServer | null {
   const o = obj(raw);
   if (o === undefined) return null;
@@ -219,16 +228,25 @@ export interface McpInstallChange {
   id: string;
   previous: Object | null;
   written: Object;
+  verified: boolean;
+  restorePending: boolean;
+  restoring?: Promise<void>;
+  onRestored?: () => void;
+  checkKeys?: boolean;
 }
 
-/** The host carries key targets forward independently of the submitted server. */
-export function matchesMcpInstall(written: Object, submitted: Object): boolean {
-  const saved = written as Record<string, Object>;
+function serverFields(server: Object): Record<string, Object> {
+  const saved = server as Record<string, Object>;
   const fields: Record<string, Object> = {};
   for (const key of Object.keys(saved)) {
     if (key !== 'keyTargets') fields[key] = saved[key];
   }
-  return orderedContents(fields) === orderedContents(submitted);
+  return fields;
+}
+
+/** The host derives key targets independently of the submitted server, including on restore. */
+export function matchesMcpInstall(written: Object, submitted: Object): boolean {
+  return orderedContents(serverFields(written)) === orderedContents(serverFields(submitted));
 }
 
 /** An incomplete list cannot prove absence or be sent back as a legacy full patch. */
@@ -296,6 +314,12 @@ export function encodeMcpLibraryServerForPut(server: McpLibraryServer): Object {
 
   const defaultStart = server.spec.type === 'http' || server.spec.type === 'sse' ? 60 : 30;
   const trimmedRun: WireObject = {};
+  const oldRun = obj(base.run);
+  if (oldRun) {
+    for (const key of Object.keys(oldRun)) {
+      if (key !== 'mode' && key !== 'idleMinutes' && key !== 'startSeconds') trimmedRun[key] = oldRun[key];
+    }
+  }
   if (server.run.mode !== 'session') trimmedRun.mode = server.run.mode;
   if (server.run.idleMinutes !== 10) trimmedRun.idleMinutes = server.run.idleMinutes;
   if (server.run.startSeconds !== defaultStart) trimmedRun.startSeconds = server.run.startSeconds;
@@ -305,13 +329,37 @@ export function encodeMcpLibraryServerForPut(server: McpLibraryServer): Object {
   if (server.toolsOff.length > 0) base.toolsOff = server.toolsOff;
   else delete base.toolsOff;
 
-  if (server.projects !== undefined) base.projects = { mode: server.projects.mode, paths: server.projects.paths };
-  else delete base.projects;
+  if (server.projects !== undefined) {
+    const projects: WireObject = {};
+    const previous = obj(base.projects);
+    if (previous) {
+      for (const key of Object.keys(previous)) projects[key] = previous[key];
+    }
+    projects.mode = server.projects.mode;
+    projects.paths = server.projects.paths;
+    base.projects = projects;
+  }
 
   if (typeof server.terminal === 'boolean') base.terminal = server.terminal;
   else delete base.terminal;
 
   return base as Object;
+}
+
+/** Keep the original representation of every field this edit left alone, including omitted defaults. */
+export function legacyMcpEntry(server: McpLibraryServer): Object {
+  const original = parseMcpLibraryServer(server.raw);
+  if (!original) throw new Error('Invalid MCP entry');
+  const before = encodeMcpLibraryServerForPut(original) as WireObject;
+  const after = encodeMcpLibraryServerForPut(server) as WireObject;
+  const result: WireObject = { ...obj(server.raw) };
+  for (const key of Object.keys(before)) {
+    if (!(key in after)) delete result[key];
+  }
+  for (const key of Object.keys(after)) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) result[key] = after[key];
+  }
+  return result;
 }
 
 export function buildMcpEditPutParams(servers: McpLibraryServer[]): Object {
@@ -379,8 +427,9 @@ export function buildMcpPreviewParams(text: string): Object {
   return { text };
 }
 
-export function buildMcpStopInstanceParams(instanceId: string, serverId: string): Object {
-  return { serverId, instance: instanceId };
+export function buildMcpStopInstanceParams(instanceId: string, serverId: string, startedAt?: number): Object {
+  if (startedAt === undefined) return { serverId, instance: instanceId };
+  return { serverId, instance: instanceId, startedAt };
 }
 
 export function parseMcpCheck(raw: unknown): McpCheck | null {

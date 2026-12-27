@@ -4,6 +4,8 @@
 // - Multi-select mode with group selection, Liquid Glass bottom bar, published-link-aware batch delete confirmation & Undo toast
 // - Bottom Recently deleted row launching RecentlyDeletedArtifactsPage.
 
+import BuildProfile from 'BuildProfile';
+import { ShareGallery } from '../yuyu/share/ShareGallery';
 import { common } from '@kit.AbilityKit';
 import { ARTIFACT_TITLE_MAX_CHARS } from '@yuyu/kit';
 import type { ArtifactExportFormat, ArtifactSummary, HostSummary } from '@yuyu/kit';
@@ -28,7 +30,7 @@ import {
   openPublishedArtifactInBrowser,
 } from '../components/ArtifactExportHelper';
 import { ArtifactPreview } from '../components/ArtifactPreview';
-import { ArtifactViewerPage } from './ArtifactViewerPage';
+import { EmbeddedArtifactViewer } from '../components/ArtifactLinkHosts';
 import { RecentlyDeletedArtifactsPage } from './RecentlyDeletedArtifactsPage';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { ProjectIconMark } from '../components/ProjectIconMark';
@@ -250,12 +252,13 @@ export struct ArtifactsTabView {
     if (!this.store.isHostCloudEnabled(a.hostId) || !this.online(a)) return '';
     const pub = cachedPublishedArtifact(this.store, a.hostId, a.id);
     if (pub !== undefined) {
-      if (pub.access === 'code') return 'lock';
+      if (pub.access === 'code') return 'key';
+      if (pub.access === 'private') return 'lock';
       if (pub.access === 'public') return 'globe';
       return '';
     }
     const mark = this.store.publishedArtifacts.get(a.hostId)?.find((m: PublishedArtifactMark): boolean => m.id === a.id);
-    return mark !== undefined ? (mark.access === 'code' ? 'lock' : 'globe') : '';
+    return mark !== undefined ? (mark.access === 'code' ? 'key' : 'globe') : '';
   }
 
   private time(a: ArtifactSummary): string {
@@ -407,7 +410,7 @@ export struct ArtifactsTabView {
           void copyPublishedArtifactLink(this.store, a, this.strings.language);
         });
       }
-      if (this.store.isHostCloudEnabled(a.hostId)) {
+      if (this.store.isHostCloudEnabled(a.hostId) || this.online(a)) {
         MenuItem({ content: this.copy().shareEllipsis }).onClick((): void => {
           this.open(a, 'share');
         });
@@ -465,6 +468,19 @@ export struct ArtifactsTabView {
 
   @Builder
   private Card(a: ArtifactSummary) {
+    if (!this.selecting && !this.deletingBatch && this.online(a)) {
+      Stack() {
+        this.CardContent(a);
+      }
+      .width('100%')
+      .bindContextMenu(this.Actions(a), ResponseType.LongPress);
+    } else {
+      this.CardContent(a);
+    }
+  }
+
+  @Builder
+  private CardContent(a: ArtifactSummary) {
     Stack({ alignContent: Alignment.TopEnd }) {
       Column() {
         Text(a.title).fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
@@ -533,12 +549,7 @@ export struct ArtifactsTabView {
       } else {
         this.open(a);
       }
-    })
-    .bindContextMenu((): void => {
-      if (!this.selecting && this.online(a)) {
-        this.Actions(a);
-      }
-    }, ResponseType.LongPress);
+    });
   }
 
   @Builder
@@ -585,7 +596,7 @@ export struct ArtifactsTabView {
   @Builder
   private Detail() {
     if (this.selected !== undefined) {
-      ArtifactViewerPage({
+      EmbeddedArtifactViewer({
         store: this.store,
         art: this.selected,
         inTrash: false,
@@ -757,6 +768,7 @@ export struct ArtifactsTabView {
           this.Tools();
 
           TextInput({ text: this.titleQuery, placeholder: this.copy().searchByTitle })
+            .placeholderColor(this.palette.faint)
             .fontSize(13.5).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
             .borderRadius(12).padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .margin({ bottom: 12 })
@@ -859,6 +871,10 @@ export struct ArtifactsTabView {
 
       if (this.confirmingBatchDelete) {
         this.BatchDeleteConfirmModal();
+      }
+      if (BuildProfile.DEBUG) {
+        ShareGallery({ palette: this.palette, dark: this.dark, zh: this.strings.language === 'zh-CN',
+          step: this.store.textSizeIndex, still: this.store.reduceMotion });
       }
       Column().width(0).height(0).bindSheet($$this.viewing, this.Detail, { height: SheetSize.LARGE, showClose: false });
       Column().width(0).height(0).bindSheet($$this.recentlyDeletedOpen, this.RecentlyDeletedSheet, { height: SheetSize.LARGE, showClose: false });

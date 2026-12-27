@@ -42,6 +42,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var status: SessionStatus
   public var attention: SessionAttention
   public var permissionCount: Int
+  /// Requests answered in the work session itself, excluding those handled or relayed by its Bot.
+  public var directPermissionCount: Int?
   public var createdAt: Double
   public var updatedAt: Double
   public var parentId: String?
@@ -52,6 +54,10 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var bot: BotSessionRef?
   /// Only the computer executing this work can advertise an atomic retry with a new agent.
   public var canRetryBotWorkWithAgent: Bool?
+  /// Work can continue between turns, or a result can already have been delivered.
+  public var workPending: Bool? = nil
+  public var botDeliveryAt: Double? = nil
+  public var botResumedAt: Double? = nil
   /// A same-model account chosen from this computer's current plan limits.
   public var botWorkBackup: BotWorkBackup?
   public var description: String?

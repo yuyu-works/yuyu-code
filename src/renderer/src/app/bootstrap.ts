@@ -182,6 +182,7 @@ import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { refreshStashVisibility } from '@renderer/stores/prompt-stash'
 import {
   explainStoppedHost,
   receiveFolderChange,
@@ -1188,6 +1189,7 @@ export function bootstrap(): Promise<unknown> {
   })
   useViewStore.subscribe(() => showFront())
   useSessionsStore.subscribe((state, prev) => {
+    if (state.byId !== prev.byId) refreshStashVisibility()
     if (windowHidden) return
     const visibleIds = visibleFrontSessionIds()
     if (visibleIds.some((id) => unreadByItself(state.byId[id]) && !unreadByItself(prev.byId[id]))) {

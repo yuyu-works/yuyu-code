@@ -3,6 +3,8 @@ export interface ComputersWords {
   failed: string;
   looking: string;
   sessionsFailed: string;
+  unsupported: string;
+  detailsFailed: string;
   across: string;
   limits: string;
   routes: string;
@@ -35,6 +37,7 @@ export interface ComputersWords {
 }
 
 const zh: ComputersWords = {
+  unsupported: '这台电脑不支持会话列表', detailsFailed: '部分电脑信息没读到',
   empty: '鱼鱼 Code 在你的电脑上运行。添加一台后会显示在这里。',
   failed: '没能读到你的电脑。', looking: '正在查找同账号下的电脑…', sessionsFailed: '没能读到会话。',
   across: '所有电脑', limits: '所有账号及其限额', routes: '谁连着谁，速度如何',
@@ -50,6 +53,7 @@ const zh: ComputersWords = {
 };
 
 const en: ComputersWords = {
+  unsupported: 'Session lists unavailable on this computer', detailsFailed: 'Couldn’t read some computer details',
   empty: 'Yuyu Code runs on your computer. Add one to see it here.',
   failed: "Couldn't load your computers.", looking: 'Looking for your computers…', sessionsFailed: "Couldn't load sessions.",
   across: 'Across all of them', limits: 'Every account and its limits', routes: 'Who reaches what, and how fast',

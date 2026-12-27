@@ -8,15 +8,17 @@ import { desktopSetup } from '../../state/RemoteDesktopViewer';
 import type { TeamPickerRow } from '../YuyuTeamViewText';
 import { teamPickerRows } from '../YuyuTeamViewText';
 
-export type ComputerState = 'reading' | 'failed' | 'offline' | 'empty' | 'ready';
-export type ComputerAction =
+export type ComputerState = 'reading' | 'failed' | 'offline' | 'unsupported' | 'empty' | 'ready';
+export type ComputerDestination =
   | 'sessions' | 'saved' | 'network' | 'load' | 'terminal' | 'files' | 'devices' | 'remoteDesktop' | 'screenSetup'
   | 'agents' | 'providers' | 'roles' | 'harnesses' | 'general' | 'memory' | 'ssh' | 'commands' | 'workflows'
   | 'permissions' | 'developerTools' | 'remoteAccess' | 'storage' | 'importSessions' | 'sync' | 'updates'
   | 'diagnostics' | 'notifications' | 'artifactsPermissions' | 'mobileDevices' | 'archived' | 'sharing' | 'plugins'
-  | 'computerUse' | 'details' | 'newSession' | 'rename' | 'retry' | 'remove';
-export type ComputersLink = 'add' | 'back' | 'refresh' | 'damaged' | 'updates' | 'usage' | 'network'
-  | 'otherAccounts' | 'scan' | 'code' | 'ownRelay' | 'overSsh' | 'download' | 'servers' | 'invite';
+  | 'computerUse' | 'details' | 'newSession';
+export type ComputerAction = ComputerDestination | 'rename' | 'retry' | 'remove';
+export type ComputersDestination = 'add' | 'back' | 'damaged' | 'updates' | 'usage' | 'network'
+  | 'otherAccounts' | 'ownRelay' | 'overSsh' | 'download' | 'servers' | 'invite';
+export type ComputersLink = ComputersDestination | 'refresh' | 'scan' | 'code';
 
 /** Results of probes owned by the route. Never carry capabilities across a reconnect. */
 export interface ComputerFacts {
@@ -25,6 +27,9 @@ export interface ComputerFacts {
   mine: boolean;
   features: ComputerAction[];
   sessionsRead: boolean;
+  recovered?: boolean;
+  sessionsIssue?: 'failed' | 'unsupported';
+  detailsFailed?: boolean;
   desktop?: DesktopEvent;
 }
 
@@ -58,6 +63,7 @@ export interface ComputerRow {
   id: string;
   host: HostSummary;
   state: ComputerState;
+  detailsFailed?: boolean;
   online: boolean;
   removed: boolean;
   generation: number;
@@ -99,17 +105,20 @@ function computerRow(source: ComputersSource, host: HostSummary, counts: Counts 
   const current = facts?.generation === generation ? facts : undefined;
   const mine = current?.mine === true;
   const has = (action: ComputerAction): boolean => mine && current?.features.includes(action) === true;
-  const failed = source.failedListHosts.includes(id);
+  const failed = (source.failedListHosts.includes(id) && !current?.recovered) || current?.sessionsIssue === 'failed';
   const row: ComputerRow = {
     id, host, online, removed, generation, status: [], quick: [], sections: [], menu: ['remove'],
+    detailsFailed: current?.detailsFailed,
     state: removed || signal === 'offline' || signal === 'unreachable' ? 'offline' :
-      !online ? 'reading' : failed ? 'failed' : !current?.sessionsRead ? 'reading' : counts ? 'ready' : 'empty',
+      !online ? 'reading' : failed ? 'failed' : current?.sessionsIssue === 'unsupported' ? 'unsupported' :
+        !current?.sessionsRead ? 'reading' : counts ? 'ready' : 'empty',
   };
   if (removed) return row;
-  if (!failed && (counts || current?.sessionsRead)) row.counts = counts ?? { total: 0, running: 0, waiting: 0 };
+  if (!failed && row.state !== 'unsupported' && (counts || current?.sessionsRead)) row.counts = counts ?? { total: 0, running: 0, waiting: 0 };
   if (!online) {
     if (row.state === 'offline') row.menu.unshift('retry');
     row.sections.push({ group: 'sessions', actions: ['saved'] });
+    if (mine) row.sections.push({ group: 'computer', actions: ['details'] });
     const later: ComputerAction[] = ['agents', 'ssh', 'remoteAccess'];
     const disabled = later.filter(has);
     if (disabled.length > 0) row.sections.push({ group: 'later', actions: disabled });
@@ -118,7 +127,9 @@ function computerRow(source: ComputersSource, host: HostSummary, counts: Counts 
 
   row.status.push('network');
   if (source.isHostLoadSupported(id)) row.status.push('load');
-  row.sections.push({ group: 'sessions', actions: has('archived') ? ['sessions', 'archived'] : ['sessions'] });
+  if (row.state !== 'unsupported') {
+    row.sections.push({ group: 'sessions', actions: has('archived') ? ['sessions', 'archived'] : ['sessions'] });
+  }
   if (current?.features.includes('newSession')) row.menu.unshift('newSession');
   if (!mine) return row;
   if (host.terminalAllowed === true) row.quick.push('terminal');

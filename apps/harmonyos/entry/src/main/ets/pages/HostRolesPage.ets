@@ -273,12 +273,15 @@ export struct HostRolesPage {
           .onClick((): void => this.open(this.source ?? undefined, true));
       } else {
         TextInput({ text: this.draft.title, placeholder: this.words().title })
+          .placeholderColor(this.palette.ink2)
           .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
           .onChange((v: string): void => { this.draft.title = v; this.keep(); });
         TextInput({ text: this.draft.description, placeholder: this.words().description })
+          .placeholderColor(this.palette.ink2)
           .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
           .onChange((v: string): void => { this.draft.description = v; this.keep(); });
         TextArea({ text: this.draft.body, placeholder: this.words().instructions })
+          .placeholderColor(this.palette.ink2)
           .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).height(196)
           .onChange((v: string): void => { this.draft.body = v; this.keep(); });
         if (roleTooLarge(this.draft.body)) {

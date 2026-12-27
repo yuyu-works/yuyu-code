@@ -151,8 +151,87 @@ export function parseUnifiedPatch(path: string, rawPatch: string): DiffFile | nu
   return result;
 }
 
-/** Builds a compact unified diff from full old/new text payloads. */
-export function buildFullDiffFile(path: string, oldText?: string, newText?: string): DiffFile {
+interface MatchingRun {
+  oldStart: number;
+  newStart: number;
+  length: number;
+  previous?: MatchingRun;
+}
+
+// Dense edits fall back to a linear pass over four-line anchors. Keep the
+// positions in reverse order so repeated passages can be consumed in order.
+function anchoredRuns(oldLines: string[], newLines: string[], start: number, suffix: number): MatchingRun[] {
+  const oldEnd = oldLines.length - suffix;
+  const newEnd = newLines.length - suffix;
+  const anchors = new Map<string, number[]>();
+  for (let j = newEnd - 4; j >= start; j--) {
+    const key = newLines.slice(j, j + 4).join('\n');
+    const positions = anchors.get(key);
+    if (positions) positions.push(j);
+    else anchors.set(key, [j]);
+  }
+  const runs: MatchingRun[] = [];
+  let newFloor = start;
+  let i = start;
+  while (i + 4 <= oldEnd && newFloor + 4 <= newEnd) {
+    const positions = anchors.get(oldLines.slice(i, i + 4).join('\n'));
+    let j = positions?.pop();
+    while (j !== undefined && j < newFloor) j = positions?.pop();
+    if (j === undefined) {
+      i++;
+      continue;
+    }
+    let length = 4;
+    while (i + length < oldEnd && j + length < newEnd && oldLines[i + length] === newLines[j + length]) length++;
+    runs.push({ oldStart: i, newStart: j, length });
+    newFloor = j + length;
+    i += length;
+  }
+  return runs;
+}
+
+// Follow the furthest point on each Myers diagonal. Keep only the matching runs,
+// and cap both edit distance and comparisons for unrelated or repetitive files.
+function matchingRuns(oldLines: string[], newLines: string[], start: number, suffix: number): MatchingRun[] {
+  const oldEnd = oldLines.length - suffix;
+  const newEnd = newLines.length - suffix;
+  if (start === oldEnd || start === newEnd) return [];
+  const limit = 128;
+  const frontier = new Int32Array(2 * limit + 3);
+  const paths: (MatchingRun | undefined)[] = [];
+  frontier[limit + 2] = start;
+  let budget = 1000000;
+  for (let distance = 0; distance <= limit; distance++) {
+    for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
+      const at = limit + 1 + diagonal;
+      const insert = diagonal === -distance || (diagonal !== distance && frontier[at - 1] < frontier[at + 1]);
+      const parent = insert ? at + 1 : at - 1;
+      const x = frontier[parent] + (insert ? 0 : 1);
+      const y = x - diagonal;
+      let length = 0;
+      while (x + length < oldEnd && y + length < newEnd && oldLines[x + length] === newLines[y + length]) {
+        if (--budget < 0) return anchoredRuns(oldLines, newLines, start, suffix);
+        length++;
+      }
+      frontier[at] = x + length;
+      let path = paths[parent];
+      if (length > 0) path = { oldStart: x, newStart: y, length, previous: path };
+      paths[at] = path;
+      if (x + length === oldEnd && y + length === newEnd) {
+        const runs: MatchingRun[] = [];
+        while (path !== undefined) {
+          runs.push(path);
+          path = path.previous;
+        }
+        return runs.reverse();
+      }
+    }
+  }
+  return anchoredRuns(oldLines, newLines, start, suffix);
+}
+
+/** Inline cards need a compact preview. The Changes list also needs the lines it can reveal. */
+export function buildFullDiffFile(path: string, oldText?: string, newText?: string, keepContext: boolean = false): DiffFile {
   const oldLines = oldText !== undefined ? splitPatchLines(oldText) : [];
   const newLines = newText !== undefined ? splitPatchLines(newText) : [];
   let prefix = 0;
@@ -167,39 +246,46 @@ export function buildFullDiffFile(path: string, oldText?: string, newText?: stri
   ) {
     suffix++;
   }
-  const removed = oldLines.length - prefix - suffix;
-  const added = newLines.length - prefix - suffix;
   const lines: DiffLine[] = [];
-  for (let i = Math.max(0, prefix - 3); i < prefix; i++) {
-    const ctxBefore: DiffLine = { kind: 'context', oldLine: i + 1, newLine: i + 1, text: oldLines[i] };
-    lines.push(ctxBefore);
+  const runs = keepContext ? matchingRuns(oldLines, newLines, prefix, suffix) : [];
+  runs.push({
+    oldStart: oldLines.length - suffix,
+    newStart: newLines.length - suffix,
+    length: keepContext ? suffix : Math.min(suffix, 3),
+  });
+  let removed = 0;
+  let added = 0;
+  for (let i = keepContext ? 0 : Math.max(0, prefix - 3); i < prefix; i++) {
+    lines.push({ kind: 'context', oldLine: i + 1, newLine: i + 1, text: oldLines[i] });
   }
-  for (let i = prefix; i < prefix + removed; i++) {
-    const del: DiffLine = { kind: 'remove', oldLine: i + 1, text: oldLines[i] };
-    lines.push(del);
+  let old = prefix;
+  let next = prefix;
+  for (let r = 0; r < runs.length; r++) {
+    const run = runs[r];
+    while (old < run.oldStart) {
+      lines.push({ kind: 'remove', oldLine: old + 1, text: oldLines[old] });
+      old++;
+      removed++;
+    }
+    while (next < run.newStart) {
+      lines.push({ kind: 'add', newLine: next + 1, text: newLines[next] });
+      next++;
+      added++;
+    }
+    for (let j = 0; j < run.length; j++) {
+      lines.push({ kind: 'context', oldLine: old + 1, newLine: next + 1, text: oldLines[old] });
+      old++;
+      next++;
+    }
   }
-  for (let i = prefix; i < prefix + added; i++) {
-    const add: DiffLine = { kind: 'add', newLine: i + 1, text: newLines[i] };
-    lines.push(add);
-  }
-  for (let i = 0; i < Math.min(suffix, 3); i++) {
-    const ctxAfter: DiffLine = {
-      kind: 'context',
-      oldLine: prefix + removed + 1 + i,
-      newLine: prefix + added + 1 + i,
-      text: newLines[prefix + added + i],
-    };
-    lines.push(ctxAfter);
-  }
-  const result: DiffFile = { path, added, removed, lines };
-  return result;
+  return { path, added, removed, lines };
 }
 
 /**
  * Classifies a `git.fileDiff` payload for display, preferring a bounded unified patch when the
  * host marks a file as `tooLarge` and preserving specific `tooLargeReason` / legacy fallbacks.
  */
-export function resolveGitFileDiffView(diff: GitFileDiffPayload): GitFileDiffView {
+export function resolveGitFileDiffView(diff: GitFileDiffPayload, keepContext: boolean = false): GitFileDiffView {
   if (diff.binary) {
     const view: GitFileDiffBinaryView = { kind: 'binary' };
     return view;
@@ -225,7 +311,7 @@ export function resolveGitFileDiffView(diff: GitFileDiffPayload): GitFileDiffVie
   }
   const view: GitFileDiffFullView = {
     kind: 'full',
-    diff: buildFullDiffFile(diff.path, diff.oldText, diff.newText),
+    diff: buildFullDiffFile(diff.path, diff.oldText, diff.newText, keepContext),
   };
   return view;
 }

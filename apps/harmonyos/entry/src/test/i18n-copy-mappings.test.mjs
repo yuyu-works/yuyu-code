@@ -13,6 +13,7 @@ import {
 import * as kit from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { parseInstalledPlugin } from '../main/ets/state/HostAdminProtocol.ts';
+import { batchPlugin, marketBatchUpdates } from '../main/ets/state/MarketplaceProtocol.ts';
 import { marketUpdateResult, yuyuPluginUpdateOnComputer } from '../main/ets/yuyu/YuyuMarketText.ts';
 import { parseBotRoutines } from '../main/ets/state/BotProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
@@ -133,7 +134,7 @@ test('H-01: buildBeforeYouInstallFacts localizes theme pre-install facts in zh-C
 
 test('installed search keeps nested plugin names and shows the same review requirement as details', () => {
   const { SearchMarketplace } = load('pages/SearchMarketplace.ets', {
-    ...kit, yuyuPluginUpdateOnComputer, yuyuUiCopy: () => ({ attentionUpdateNeedsApproval: 'Review' }),
+    ...kit, marketBatchUpdates, yuyuPluginUpdateOnComputer, yuyuUiCopy: () => ({ attentionUpdateNeedsApproval: 'Review' }),
     marketplaceStrings: () => ({ installedStatusUpdateAvailable: 'Update' }),
   });
   const plugins = [
@@ -167,7 +168,9 @@ test('installed search keeps nested plugin names and shows the same review requi
 });
 
 test('Update All rechecks each available plugin before sending it', async () => {
-  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', { ...kit, marketUpdateResult, marketplaceStrings: () => ({}) });
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', {
+    ...kit, batchPlugin, marketBatchUpdates, marketUpdateResult, marketplaceStrings: () => ({}),
+  });
   const plugins = ['first', 'second', 'third'].map((id) => ({
     id, name: id, availableUpdate: { revision: 'r2', version: null },
   }));
@@ -178,6 +181,7 @@ test('Update All rechecks each available plugin before sending it', async () => 
     loadInstalled: async () => {}, strings: { language: 'en' },
     store: {
       hostPlugins: () => cache,
+      verifyPluginBatch: async () => undefined,
       applyHostPluginUpdate: async (host, plugin) => {
         applied.push([host, plugin.id]);
         cache = cache.map((p) => p.id === plugin.id ? { ...p, revision: 'r2', availableUpdate: undefined } : p.id === 'second'
@@ -317,7 +321,7 @@ test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded E
   const artSheets = readEts('components/ArtifactSheets.ets');
   assert.ok(!artSheets.includes('`Version ${v.version}`'));
   assert.match(artSheets, /yuyuUiCopy\(this\.language\)\.versionNumber/);
-  assert.match(artSheets, /sharingErrorWords\(/);
+  assert.match(readEts('yuyu/share/SharePageText.ts'), /sharingErrorWords\(/);
 
   const sharingPage = readEts('pages/HostSharingSettingsPage.ets');
   assert.ok(!sharingPage.includes('err instanceof Error ? err.message'));
@@ -574,7 +578,7 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
   const enOwn = yuyuUiCopy('en');
   const zhOwn = yuyuUiCopy('zh-CN');
   assert.deepEqual(Object.keys(enOwn).sort(), Object.keys(zhOwn).sort());
-  assert.equal(Object.keys(enOwn).length, 88);
+  assert.equal(Object.keys(enOwn).length, 111);
   for (const key of Object.keys(enOwn)) {
     const enVal = enOwn[key];
     const zhVal = zhOwn[key];

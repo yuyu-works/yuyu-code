@@ -12,7 +12,7 @@ export type PrimaryAuthKind = 'face' | 'fingerprint' | 'faceAndFingerprint' | 'p
 
 export type AuthAttemptOutcome =
   'success' | 'canceled' | 'failed' | 'timeout' | 'lockedOut' | 'notEnrolled' | 'unsupported' | 'busy' | 'pinExpired' |
-  'saveFailed' | 'error';
+  'saveFailed' | 'privacyFailed' | 'error';
 
 export type ApprovalAuthDecision = 'authenticate' | 'fallback_unavailable' | 'not_enrolled';
 
@@ -66,6 +66,8 @@ export interface SecurityLockSnapshot {
   timeoutMs: number;
   allowPinFallback: boolean;
   hideInRecents: boolean;
+  windowPrivacyApplied: boolean;
+  windowPrivacyFailed: boolean;
   capability: BiometricCapability;
   lastErrorCode: number;
   /** Increments on every published change so ArkUI toggles resync after cancelled prompts. */
@@ -101,6 +103,8 @@ export function emptySecuritySnapshot(): SecurityLockSnapshot {
     timeoutMs: prefs.timeoutMs,
     allowPinFallback: prefs.allowPinFallback,
     hideInRecents: prefs.hideInRecents,
+    windowPrivacyApplied: false,
+    windowPrivacyFailed: false,
     capability: emptyCapability(),
     lastErrorCode: 0,
     rev: 0,

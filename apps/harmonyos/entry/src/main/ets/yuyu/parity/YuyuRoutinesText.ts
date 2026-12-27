@@ -17,7 +17,7 @@ export interface RoutinesWords {
 const zh: RoutinesWords = {
   connect: '定时任务在电脑上运行：按时把一段提示词发给智能体。',
   example: '定时任务会按时把一段提示词发给智能体，电脑上的鱼鱼 Code 需要开着。',
-  start: '从例子开始', write: '自己写一个', failed: '没读到定时任务', unsupported: '这台电脑暂不支持定时任务',
+  start: '从例子开始', write: '自己写一个', failed: '没读到定时任务', unsupported: '这台电脑的版本还不支持定时任务',
   hostsFailed: '没读到电脑列表', legend: '绿色是成功，红色是失败，灰色是跳过，橙色在等你。空的那格是下一次。',
   footnote: '定时任务在开着鱼鱼 Code 的电脑上运行。智能体的套餐额度用到 {limit} 时，定时任务会先停着，恢复后接着跑。',
   or: ' 或 ', never: '还没运行过', past: '最近的运行', unread: '有新结果',

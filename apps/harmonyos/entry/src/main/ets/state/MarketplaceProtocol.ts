@@ -4,9 +4,11 @@
 import type {
   MarketplaceItemKind,
   MarketplaceInstalledItem,
+  MarketplaceInstalledSummary,
   MarketplaceVisibility,
 } from '../../../../../yuyu_kit/src/main/ets/model/MarketplaceModels';
-import type { KeptMarketSkill } from '../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
+import type { KeptMarketSkill, ParsedSkillUpdateInfo } from '../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
+import type { InstalledYuyuPlugin } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type {
   PluginSetting,
   PluginSettingOption,
@@ -102,6 +104,30 @@ export function skillUpdateParams(item: MarketplaceInstalledItem): Object | null
   return buildAddGitHubSkillParams(url);
 }
 
+export function batchPlugin(item: MarketplaceInstalledItem, plugins: InstalledYuyuPlugin[]): InstalledYuyuPlugin | undefined {
+  if (!item.availableUpdateRevision) return undefined;
+  return plugins.find((p: InstalledYuyuPlugin): boolean => p.id === item.id &&
+    !p.updateError && p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
+}
+
+export function marketBatchUpdates(
+  installed: MarketplaceInstalledSummary, plugins: InstalledYuyuPlugin[], skills: Record<string, ParsedSkillUpdateInfo>,
+  ready: (kind: MarketplaceItemKind) => boolean = (): boolean => true,
+): MarketplaceInstalledItem[] {
+  return installed.items.filter((item: MarketplaceInstalledItem): boolean => {
+    if (item.builtIn || item.external || !ready(item.kind)) return false;
+    const unread = installed.unread;
+    if (item.kind === 'plugin') return !unread?.plugins && batchPlugin(item, plugins) !== undefined;
+    if (item.kind !== 'skill' || skillUpdateParams(item) === null) return false;
+    const listing = item.listingId;
+    const community = item.hasUpdate === true && unread?.community !== null &&
+      (!listing || !unread?.community.includes(listing));
+    const check = skills[item.id];
+    return community || (check?.hasUpdate === true && !check.error && unread?.skills !== null &&
+      !unread?.skills.includes(item.id));
+  });
+}
+
 export function buildAddLocalSkillParams(path: string): Object {
   const out: WireObject = { source: { kind: 'local', path } };
   return out as Object;
@@ -186,10 +212,14 @@ export function buildLegacySkillsFullPatchParams(skills: KeptMarketSkill[]): Obj
   for (let i = 0; i < skills.length; i++) {
     encoded.push(encodeKeptSkillForPut(skills[i]));
   }
+  return buildRawLegacySkillsFullPatchParams(encoded);
+}
+
+export function buildRawLegacySkillsFullPatchParams(entries: Object[]): Object {
   return {
     patch: {
       marketplace: {
-        skills: encoded,
+        skills: entries,
       },
     },
   };

@@ -75,7 +75,7 @@ function phoneStore() {
     ...kit, ...drafts, ...sends, normalizeLoadedDraft, HostCallError, SessionSendCoordinator, withSessionChanges, withThread,
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     currentHostStorageScope: () => 'official',
-    LiveHost: { updatePairedHost: async (host) => store.keep(structuredClone(host)) },
+    LiveHost: { pairingKey: id => id, updatePairedHost: async (host) => store.keep(structuredClone(host)) },
     accountSession: { state: { status: 'signedOut' } },
     relayRegions: { signedList: () => undefined, registerOwnRelays() {} },
   };

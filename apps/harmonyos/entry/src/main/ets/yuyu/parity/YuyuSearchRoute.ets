@@ -1,4 +1,8 @@
+import { image } from '@kit.ImageKit';
 import { AccountViewState, initialAccountState } from '@yuyu/kit';
+import type { ArtifactSummary } from '@yuyu/kit';
+import { cachedArtifactPreview } from '../../components/ArtifactPreview';
+import { GlassButton } from '../../components/GlassParts';
 import type { HostManageDestination } from '../../pages/HostViewPage';
 import type { YouSubPage } from '../../pages/SettingsPage';
 import { ACCOUNT_STATE_KEY } from '../../state/AccountState';
@@ -6,11 +10,20 @@ import type { AppStore } from '../../state/AppStore';
 import { parseBotList } from '../../state/BotProtocol';
 import { storageDestination } from '../../state/HostStorageProtocol';
 import type { SearchHit } from '../../state/LiveSessions';
+import { hostAdminStrings } from '../../theme/HostAdminStrings';
+import { BarSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import type { YuyuStrings } from '../../theme/Strings';
+import { scaledFont } from '../../theme/Typography';
 import { CatalogHost } from './YuyuCatalogHost';
-import type { SearchNotice, SearchRead, SearchScope } from './YuyuSearchModel';
+import { SearchArtifactAction } from './YuyuSearchActions';
+import type { SearchNotice, SearchRead, SearchRow, SearchScope } from './YuyuSearchModel';
 import { YuyuSearchPage } from './YuyuSearchPage';
+
+interface LocalPreview {
+  art: ArtifactSummary;
+  picture: image.PixelMap;
+}
 
 @Component
 export struct YuyuSearchRoute {
@@ -32,11 +45,14 @@ export struct YuyuSearchRoute {
   onOpenBot: (hostId: string, id: string) => void = () => {};
   onOpenBotChat: (hostId: string, botId: string, chatId: string, hit: SearchHit) => void = () => {};
   onOpenProject: (hostId: string, path: string) => void = () => {};
-  onOpenArtifact: (hostId: string, id: string) => void = () => {};
+  onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
   onOpenRoutine: (hostId: string, id: string) => void = () => {};
 
   @State private reads: SearchRead[] = [];
+  @State private preview?: LocalPreview;
+  @State private showingPreview: boolean = false;
   private hosts: Map<string, CatalogHost> = new Map();
+  private artifactAction: SearchArtifactAction = new SearchArtifactAction();
   private revision: number = 0;
   private stopEvents?: () => void;
   private stopConnections?: () => void;
@@ -47,14 +63,6 @@ export struct YuyuSearchRoute {
       const host = this.hosts.get(id);
       if (!host || !host.current() || !this.store.hostOnline(id)) return;
       if (event.type === 'artifacts.changed') this.read(host, 'artifacts', true);
-      if (event.type === 'routine.changed' || event.type === 'routine.removed') {
-        if (!this.store.routinesLoadedByHost[id]) return;
-        host.cancel('routines');
-        this.update(id, row => {
-          row.routineRows = undefined;
-          row.routines = 'ready';
-        });
-      }
     });
     this.sync();
   }
@@ -67,11 +75,17 @@ export struct YuyuSearchRoute {
     this.hosts.forEach(host => host.close());
     this.hosts.clear();
     this.reads = [];
+    this.showingPreview = false;
+    this.preview = undefined;
   }
 
   private sync(): void {
     if (!this.stopConnections) return;
     const store = this.store;
+    const art = this.preview?.art;
+    if (art && (!this.hosts.get(art.hostId)?.current() || !store.hosts.some(h => h.id === art.hostId) ||
+      !store.artifacts.some(a => a.hostId === art.hostId && a.id === art.id && a.version === art.version &&
+        a.deletedAt === undefined))) this.showingPreview = false;
     const reconnected = new Set<string>();
     for (const id of Array.from(this.hosts.keys())) {
       if (store.hosts.some(h => h.id === id) && this.hosts.get(id)?.current()) continue;
@@ -82,9 +96,19 @@ export struct YuyuSearchRoute {
     }
     for (const h of store.hosts) {
       const id = h.id;
-      if (this.hosts.has(id)) {
+      const current = this.hosts.get(id);
+      if (current) {
         const read = this.reads.find(r => r.hostId === id);
-        if (read) this.settings(read, read.destinations?.includes('files') === true);
+        if (!read) continue;
+        this.settings(read, read.destinations?.includes('files') === true);
+        // A complete list also owns subsequent removals, even when the last row disappears.
+        if (this.hasRoutines(id) && (read.routineRows || read.routines !== 'ready')) {
+          current.cancel('routines');
+          this.update(id, row => {
+            row.routineRows = undefined;
+            row.routines = 'ready';
+          });
+        }
         continue;
       }
       const host = new CatalogHost(store, id);
@@ -102,6 +126,10 @@ export struct YuyuSearchRoute {
       this.read(host, 'artifacts', reconnected.has(id));
       this.read(host, 'routines');
     }
+  }
+
+  private hasRoutines(id: string): boolean {
+    return !!this.store.routinesLoadedByHost[id] && !this.store.routinesErrorByHost[id];
   }
 
   private settings(row: SearchRead, files: boolean): void {
@@ -139,8 +167,9 @@ export struct YuyuSearchRoute {
       } else {
         this.update(id, row => { row.routines = 'loading'; });
         void host.read(scope, () => store.searchRoutines(id), (state, rows) => this.update(id, row => {
-          row.routines = state;
-          row.routineRows = rows;
+          const loaded = this.hasRoutines(id);
+          row.routines = loaded ? 'ready' : state;
+          row.routineRows = loaded ? undefined : rows;
         }));
       }
     } else if (scope === 'projects') {
@@ -190,6 +219,31 @@ export struct YuyuSearchRoute {
     if (host?.current() && this.store.hostOnline(host.id)) this.read(host, note.scope, true);
   }
 
+  private showLocalPreview(art: ArtifactSummary): boolean {
+    const picture = cachedArtifactPreview(art, this.isDark);
+    if (!picture) return false;
+    this.preview = { art, picture };
+    this.showingPreview = true;
+    return true;
+  }
+
+  @Builder
+  private Preview() {
+    Column({ space: 12 }) {
+      if (this.preview) {
+        Row({ space: BarSize.gap }) {
+          Text(this.preview.art.title).fontColor(this.palette.ink).fontWeight(FontWeight.Medium)
+            .fontSize(scaledFont(TypeSize.title, this.store.textSizeIndex)).maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+          GlassButton({ icon: 'close', label: hostAdminStrings(this.strings.language).close, palette: this.palette,
+            isDark: this.isDark, buttonSize: BarSize.button, onTap: (): void => { this.showingPreview = false; } });
+        }.width('100%');
+        Image(this.preview.picture).objectFit(ImageFit.Contain).width('100%').layoutWeight(1)
+          .accessibilityText(this.preview.art.title);
+      }
+    }.padding(18).width('100%').height('100%').backgroundColor(this.palette.app);
+  }
+
   build() {
     YuyuSearchPage({
       store: this.store, palette: this.palette, strings: this.strings, isDark: this.isDark,
@@ -198,7 +252,11 @@ export struct YuyuSearchRoute {
       onCancel: this.onCancel, onCreate: this.onCreate, onMarket: this.onMarket, onSettings: this.onSettings,
       onOpenComputers: this.onOpenComputers, onOpenRoutines: this.onOpenRoutines, onHostSettings: this.onHostSettings,
       onOpenSession: this.onOpenSession, onOpenBot: this.onOpenBot, onOpenBotChat: this.onOpenBotChat,
-      onOpenProject: this.onOpenProject, onOpenArtifact: this.onOpenArtifact, onOpenRoutine: this.onOpenRoutine,
-    });
+      onOpenProject: this.onOpenProject, onOpenRoutine: this.onOpenRoutine,
+      onOpenArtifact: (row: SearchRow): boolean => this.artifactAction.open(this.store, this.hosts.get(row.hostId),
+        this.reads.find(read => read.hostId === row.hostId), row, this.strings.language, this.onOpenArtifact,
+        (art: ArtifactSummary): boolean => this.showLocalPreview(art)),
+    }).bindSheet($$this.showingPreview, this.Preview, { height: SheetSize.LARGE, showClose: false,
+      onDisappear: (): void => { if (!this.showingPreview) this.preview = undefined; } });
   }
 }

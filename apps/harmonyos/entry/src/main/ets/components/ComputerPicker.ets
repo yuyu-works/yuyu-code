@@ -6,6 +6,7 @@ import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
+import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { ConnectionMark } from './ConnectionMark';
@@ -185,7 +186,7 @@ export struct ComputerScopeCapsule {
     const needs = this.needsCountFor(host.id);
     const parts: string[] = [reach];
     if (running > 0) parts.push(projectStrings(this.lang).runningCount.replace('{n}', String(running)));
-    if (needs > 0) parts.push(projectStrings(this.lang).needsYouCount.replace('{n}', String(needs)));
+    if (needs > 0) parts.push(projectWaitingCount(this.lang, needs));
     return parts.join(' · ');
   }
 
@@ -517,7 +518,7 @@ export struct ComputerPickerSheet {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .flexShrink(1);
             if (this.needsCountFor(host.id) > 0) {
-              Text(projectStrings(this.lang).needsYouCount.replace('{n}', String(this.needsCountFor(host.id))))
+              Text(projectWaitingCount(this.lang, this.needsCountFor(host.id)))
                 .fontSize(scaledFont(12, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.att);
@@ -782,7 +783,7 @@ export struct ComputerPickerSheet {
                       .fontSize(scaledFont(12.5, this.textSizeIndex))
                       .fontColor(this.palette.ink3);
                     if (this.needsCountFor(null) > 0) {
-                      Text(projectStrings(this.lang).needsYouCount.replace('{n}', String(this.needsCountFor(null))))
+                      Text(projectWaitingCount(this.lang, this.needsCountFor(null)))
                         .fontSize(scaledFont(12, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.att);

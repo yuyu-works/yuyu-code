@@ -20,6 +20,7 @@ function* components(source, kind) {
   const code = blankComments(source);
   for (const found of code.matchAll(new RegExp(`(?<![.\\w])${kind}\\(`, 'g'))) {
     let at = closing(code, found.index + found[0].length - 1) + 1;
+    const args = code.slice(found.index + found[0].length, at - 1);
     const content = at + /^\s*/.exec(code.slice(at))[0].length;
     if (code[content] === '{') at = closing(code, content) + 1;
     const set = [];
@@ -28,9 +29,25 @@ function* components(source, kind) {
       at = closing(code, open) + 1;
       set.push([next[1], code.slice(open + 1, at - 1)]);
     }
-    yield { line: code.slice(0, found.index).split('\n').length, inside: code.slice(content, at), set };
+    yield { line: code.slice(0, found.index).split('\n').length, args, inside: code.slice(content, at), set };
   }
 }
+
+test('fields with a placeholder set its color for the app theme', () => {
+  // These settings forms are being updated separately. Keep checking new fields in other pages.
+  const pending = new Set(['pages/HostGeneralSettingsPage.ets', 'pages/HostReportPage.ets']);
+  const missing = [];
+  for (const name of files) {
+    if (pending.has(name)) continue;
+    const source = readFileSync(new URL(name, ets), 'utf8');
+    for (const { line, args, set } of components(source, '(?:TextInput|TextArea|Search)\\s*')) {
+      if (/\bplaceholder\s*:/.test(args) && !set.some(([key]) => key === 'placeholderColor')) {
+        missing.push(`${name}:${line}`);
+      }
+    }
+  }
+  assert.equal(missing.length, 0, 'Missing placeholderColor\n' + missing.join('\n'));
+});
 
 /** The lines of the Buttons whose corners are square: a Button's `border` resets the radius set before it. */
 const squared = (source) => [...components(source, 'Button')].filter(({ set }) => {

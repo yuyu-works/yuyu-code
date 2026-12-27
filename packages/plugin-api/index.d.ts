@@ -518,6 +518,8 @@ export interface SyncBackendListResult {
 export interface SyncBackendGetRequest {
   domain: string
   itemId: string
+  /** Only callers with this flag accept 'blob_pending' for content not yet visible. */
+  supportsBlobPending?: true
 }
 
 /** One item with its content, from `sync.getItem`; null when there is none. */
@@ -3222,7 +3224,7 @@ export interface KettuHookResults {
   'botChannel.test': BotChannelTestResult | void
   'sync.getStatus': SyncBackendStatus
   'sync.listItems': SyncBackendListResult
-  'sync.getItem': SyncBackendItem | null
+  'sync.getItem': SyncBackendItem | 'blob_pending' | null
   'sync.putItem': SyncBackendPutResult
   'sync.deleteItem': SyncBackendDeleteResult
   'sync.resetVault': SyncBackendResetResult

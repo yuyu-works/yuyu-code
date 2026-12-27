@@ -1,3 +1,4 @@
+import type { BusinessError } from '@kit.BasicServicesKit';
 import { formBindingData } from '@kit.FormKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { i18n } from '@kit.LocalizationKit';
@@ -17,11 +18,18 @@ function choicePath(filesDir: string, formId: string): string {
   return filesDir + '/card-choice-' + formId + '.json';
 }
 
-export function selection(filesDir: string, formId: string): CardChoice | null {
+// Null selects the automatic view. Undefined means the target is unknown.
+export function selection(filesDir: string, formId: string, snapshot: HomeSnapshot | null = null): CardChoice | null | undefined {
   if (!/^[0-9]{1,20}$/.test(formId)) return null;
   try {
-    return readChoice(fileIo.readTextSync(choicePath(filesDir, formId)));
-  } catch { return null; }
+    const choice = readChoice(fileIo.readTextSync(choicePath(filesDir, formId)));
+    if (choice) return choice;
+  } catch (error) {
+    if ((error as BusinessError).code === 13900002) return null;
+  }
+  const pick = snapshot?.picks.find(item => item.formIds?.includes(formId));
+  if (snapshot && pick) return { id: pick.id, ownerId: snapshot.ownerId };
+  return undefined;
 }
 
 export function removeSelection(filesDir: string, formId: string): boolean {
@@ -59,12 +67,19 @@ function homeForm(name: string): boolean {
     name === 'Bot' || name === 'Bots' || name === 'Project' || name === 'Projects';
 }
 
-export function formData(name: string, value: Object | null, dimension: number = 3,
-  scale: number = 1, choice: CardChoice | null = null): formBindingData.FormBindingData | null {
+function homeBinding(name: string, snapshot: HomeSnapshot | null, dimension: number, scale: number,
+  choice: CardChoice | null | undefined): formBindingData.FormBindingData {
+  const display = homeData(name, choice === undefined ? null : snapshot, cardUsesChinese(), Date.now(),
+    dimension, scale, choice ?? null);
+  if (choice === undefined) display.link = 'app';
+  return formBindingData.createFormBindingData(display);
+}
+
+export function formData(name: string, value: Object | null, dimension: number,
+  scale: number, choice: CardChoice | null | undefined): formBindingData.FormBindingData | null {
   if (name === 'Sessions') return cardData(value as SessionSnapshot | null);
   if (!homeForm(name)) return null;
-  return formBindingData.createFormBindingData(homeData(name, value as HomeSnapshot | null, cardUsesChinese(),
-    Date.now(), dimension, scale, choice));
+  return homeBinding(name, value as HomeSnapshot | null, dimension, scale, choice);
 }
 
 function storedText(filesDir: string, name: string): string {
@@ -84,8 +99,9 @@ export function storedSessionCard(filesDir: string, name: string = 'Sessions', d
   scale: number = 1, formId: string = ''): formBindingData.FormBindingData {
   if (name !== 'Sessions' && !homeForm(name)) return formBindingData.createFormBindingData({});
   if (name === 'Sessions') return cardData(storedSessions(filesDir));
-  return formBindingData.createFormBindingData(homeData(name, storedHome(filesDir, name), cardUsesChinese(), Date.now(),
-    dimension, scale, selection(filesDir, formId)));
+  const snapshot = storedHome(filesDir, name);
+  const choice = name === 'Bot' || name === 'Project' || name === 'Overview' ? selection(filesDir, formId, snapshot) : null;
+  return homeBinding(name, snapshot, dimension, scale, choice);
 }
 
 interface DisplayRow {

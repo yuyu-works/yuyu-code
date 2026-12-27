@@ -56,6 +56,7 @@ import type {
   ReportRange,
   ShareAccess,
   SharingAutoBlocked,
+  UnansweredArtifact,
   SharingStatus,
   SharingTarget,
   SubmittedReport,
@@ -211,6 +212,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
   const direct = obj(rem.direct) ?? {};
   const idle = obj(o.idleSessions);
   const wf = obj(o.workflow);
+  const steps = optNum(wf?.maxWorkingSteps);
   const cloud = obj(o.cloud);
   const cua = obj(o.computerUse);
   const diag = obj(o.diagnostics);
@@ -326,7 +328,10 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       minutes: Math.round(num(idle.minutes, 30)),
       maxLive: optNum(idle.maxLive),
     } : undefined,
-    workflow: wf !== undefined ? { enabled: bool(wf.enabled, true) } : undefined,
+    workflow: wf !== undefined ? {
+      enabled: bool(wf.enabled, true),
+      maxWorkingSteps: steps !== undefined && Number.isInteger(steps) && steps >= 1 && steps <= 12 ? steps : undefined,
+    } : undefined,
     cloud: cloud !== undefined ? { enabled: bool(cloud.enabled, true) } : undefined,
     computerUse: cua !== undefined ? {
       enabled: bool(cua.enabled, false),
@@ -440,6 +445,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
   if (patch.workflow !== undefined) {
     const wf: WireObject = {};
     if (patch.workflow.enabled !== undefined) wf.enabled = patch.workflow.enabled;
+    if (patch.workflow.maxWorkingSteps !== undefined) wf.maxWorkingSteps = patch.workflow.maxWorkingSteps;
     out.workflow = wf;
   }
   if (patch.cloud !== undefined) {
@@ -792,16 +798,20 @@ export function parseHostLoad(raw: unknown): HostLoad | undefined {
 // sharing.* & sharing.changed
 // ---------------------------------------------------------------------------
 
+function shareAccess(value: unknown): ShareAccess {
+  if (value === 'private' || value === 'code' || value === 'public') return value;
+  throw new Error('Invalid sharing access');
+}
+
 function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
   const id = optStr(o.id);
   const url = optStr(o.url);
-  if (id === undefined || url === undefined) return undefined;
+  if (!id?.trim() || !url?.trim()) return undefined;
   const rawTarget = str(o.target);
   const target: SharingTarget = rawTarget === 'cloudflare' ? 'cloudflare' : rawTarget === 'kettu' || rawTarget.length === 0 ? 'kettu' : 'other';
-  const rawAccess = str(o.access);
-  const access: ShareAccess = rawAccess === 'private' ? 'private' : rawAccess === 'code' ? 'code' : 'public';
+  const uncertain = optStr(o.unconfirmed);
   return {
     id,
     url,
@@ -810,25 +820,43 @@ function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
     target,
     otherAccount: bool(o.otherAccount, false),
     accountEmail: optStr(o.accountEmail),
-    access,
-    code: optStr(o.code),
+    access: shareAccess(o.access),
+    takenDown: optBool(o.takenDown),
+    unconfirmed: uncertain === 'private' || uncertain === 'code' || uncertain === 'public' ? uncertain : undefined,
+    code: uncertain === undefined && o.takenDown !== true ? optStr(o.code) : undefined,
     codeLocked: bool(o.codeLocked, false),
   };
 }
 
 export function parseSharingStatus(raw: unknown): SharingStatus {
-  const o = obj(raw) ?? {};
-  const kObj = obj(o.kettu) ?? {};
+  const o = obj(raw);
+  const kObj = obj(o?.kettu);
+  if (!o || !kObj || !Array.isArray(o.published)) throw new Error('Missing sharing status');
   const accObj = obj(kObj.account);
   const storObj = obj(kObj.storage);
   const cfObj = obj(o.cloudflare);
   const autoObj = obj(o.auto);
 
   const published: PublishedArtifact[] = [];
-  if (Array.isArray(o.published)) {
-    for (let i = 0; i < o.published.length; i++) {
-      const item = parsePublishedArtifact(o.published[i]);
-      if (item !== undefined) published.push(item);
+  for (let i = 0; i < o.published.length; i++) {
+    const item = parsePublishedArtifact(o.published[i]);
+    if (!item) throw new Error('Missing published page');
+    published.push(item);
+  }
+
+  const unanswered: UnansweredArtifact[] = [];
+  if (o.unanswered !== undefined) {
+    if (!Array.isArray(o.unanswered)) throw new Error('Invalid unanswered list');
+    for (let i = 0; i < o.unanswered.length; i++) {
+      const entry = obj(o.unanswered[i]);
+      const id = optStr(entry?.id);
+      if (!entry || !id?.trim()) throw new Error('Missing unanswered page');
+      unanswered.push({
+        id,
+        access: entry.access === undefined ? undefined : shareAccess(entry.access),
+        otherAccount: optBool(entry.otherAccount),
+        unmatched: optBool(entry.unmatched),
+      });
     }
   }
 
@@ -844,7 +872,10 @@ export function parseSharingStatus(raw: unknown): SharingStatus {
   }
 
   return {
+    unanswered: unanswered.length > 0 ? unanswered : undefined,
     kettu: {
+      offered: optBool(kObj.offered),
+      unreached: optBool(kObj.unreached),
       accountEmail: optStr(accObj?.email),
       storage: storObj !== undefined ? { used: num(storObj.used, 0), limit: num(storObj.limit, 0) } : undefined,
     },

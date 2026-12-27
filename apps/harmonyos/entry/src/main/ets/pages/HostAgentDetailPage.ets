@@ -693,10 +693,12 @@ export struct HostAgentDetailPage {
                     .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                   Row({ space: 8 }) {
                     TextInput({ text: this.binaryDraft, placeholder: yuyuAgentText(this.strings.language).binaryHint })
+                      .placeholderColor(this.palette.faint)
                       .height(40).borderRadius(10).backgroundColor(this.palette.subtle).layoutWeight(1)
                       .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink)
                       .enabled(this.online() && !this.busy)
                       .onChange((v: string): void => {
+                        if (v === this.binaryDraft) return;
                         this.binaryTouched = true;
                         this.binaryDraft = v;
                       });

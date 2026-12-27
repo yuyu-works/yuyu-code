@@ -96,6 +96,19 @@ test('files.write limits, wire payload, result parsing, and conflict/trash error
   assert.equal(isTrashUnavailableError(null), false);
 });
 
+test('editor whole words respect Unicode, punctuation, and replacement ranges', () => {
+  const options = { matchCase: false, wholeWord: true, useRegex: false };
+  const text = '中文，中文词 𠮷中文 中文_ 中文';
+  assert.equal(replaceAllEditorMatches(text, '中文', 'X', options), 'X，中文词 𠮷中文 中文_ X');
+  assert.deepEqual(findEditorMatches('𠮷 𠮷野', '𠮷', options), [{ start: 0, length: 2 }]);
+  assert.deepEqual(findEditorMatches('cafe\u0301', 'cafe', options), []);
+  assert.deepEqual(findEditorMatches('cafe\u0301', 'cafe\u0301', options), [{ start: 0, length: 5 }]);
+  assert.deepEqual(findEditorMatches('foo(bar)', '(bar)', options), [{ start: 3, length: 5 }]);
+  const regex = { ...options, useRegex: true };
+  assert.deepEqual(findEditorMatches('CAFÉ caféine', 'caf|café', regex), [{ start: 0, length: 4 }]);
+  assert.deepEqual(findEditorMatches('𠮷 café', '(?=.)|$', regex), []);
+});
+
 test('editor find, replace, indent/outdent, and git diff gutter line changes', () => {
   const sample = 'Foo foo foobar\nFOO bar';
   const insensitive = findEditorMatches(sample, 'foo', { matchCase: false, wholeWord: false, useRegex: false });

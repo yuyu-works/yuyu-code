@@ -185,3 +185,43 @@ test('strip announcements name every outcome and the next slot in chronological 
   assert.match(page.stripLabel(page.view.rows[0]), /Done · Failed · Skipped · Waiting for you · Next/);
   assert.ok(!find(page, 'Computer a'));
 });
+
+test('only a change in the rendered routine or its actions remounts the card', () => {
+  const waiting = routine('ask', { activeRun: run('waiting') });
+  const { page, store } = fixture({}, { routines: [waiting, routine('other')] });
+  // ArkUI fires onAppear again when ForEach replaces a row. Observe that before
+  // the normal history cache can hide an unnecessary remount.
+  const mounted = [];
+  page.readHistory = row => mounted.push(row.routine.id);
+  textOn(page);
+  assert.deepEqual(mounted.splice(0), ['ask', 'other']);
+  store.unrelated = 1;
+  store.routines = store.routines.map(r => ({ ...r, prompt: 'not shown on the card' }));
+  textOn(page);
+  assert.deepEqual(mounted.splice(0), []);
+
+  const key = () => page.cardKey(page.view.rows.find(row => row.routine.id === 'ask'));
+  const changed = (mutate) => {
+    const before = key();
+    mutate();
+    textOn(page);
+    assert.notEqual(key(), before);
+    assert.deepEqual(mounted.splice(0), ['ask']);
+  };
+  const patch = updates => { store.routines = [{ ...store.routines[0], ...updates }, store.routines[1]]; };
+  changed(() => patch({ nextRunAt: 11000 }));
+  changed(() => {
+    const need = store.globalNeedItems()[0];
+    need.request.entry.question.prompt = 'Which folder?';
+    store.globalNeedItems = () => [need];
+  });
+  assert.match(textOn(page), /Which folder\?/);
+  changed(() => patch({ activeRun: run('running') }));
+  changed(() => patch({ name: 'Renamed' }));
+  changed(() => { store.routineRunsFor = (_, id) => id === 'ask' ? [run('failed')] : []; });
+  const current = key();
+  store.selectedHostId = 'b';
+  textOn(page);
+  assert.equal(key(), current);
+  assert.deepEqual(mounted, []);
+});

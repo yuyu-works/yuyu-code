@@ -1,9 +1,21 @@
 export interface ProjectFilesText {
+  openInTerminal: string;
+  downloadZip: string;
+  empty: string;
+  noNames: string;
+  hidden: string;
+  ignored: string;
+  changesFailed: string;
   showIgnored: string;
   partialList: string;
   searchHint: string;
   searchFailed: string;
-  offline: string;
+  filterLoaded: string;
+  changedOnHost: string;
+  offlinePreview: string;
+  offlineCache: string;
+  offlineSearch: string;
+  offlineEmpty: string;
   noMatches: string;
   partialSearch: string;
   retry: string;
@@ -11,19 +23,43 @@ export interface ProjectFilesText {
 
 export function projectFilesText(language: string): ProjectFilesText {
   return language === 'zh-CN' ? {
+    openInTerminal: '在终端里打开',
+    downloadZip: '打包下载 ZIP…',
+    empty: '这个项目里没有文件。',
+    noNames: '没有匹配的文件。',
+    hidden: '显示隐藏文件',
+    ignored: '显示忽略的文件',
+    changesFailed: '未能载入改动。',
     showIgnored: '显示忽略的',
-    searchHint: '请在问号后输入至少两个字符。',
+    searchHint: '在问号后输入要搜索的文件内容。',
     searchFailed: '搜索文件失败。',
-    offline: '电脑已离线。',
+    filterLoaded: '筛选已载入的文件',
+    changedOnHost: '电脑上的文件变了',
+    offlinePreview: '电脑已离线，重新连接后可预览文件。',
+    offlineCache: '电脑已离线。只显示之前载入的文件，列表可能已过期。',
+    offlineSearch: '电脑已离线。搜索文件内容需要连接电脑。',
+    offlineEmpty: '电脑已离线。这台设备还没载入过此项目的文件，电脑上线后会显示。',
     noMatches: '没有匹配的内容。',
     partialSearch: '只显示了前面一部分搜索结果。',
     partialList: '只列出了前面一部分。',
     retry: '重试',
   } : {
+    openInTerminal: 'Open in terminal',
+    downloadZip: 'Download as ZIP…',
+    empty: 'No files in this project.',
+    noNames: 'No matching files.',
+    hidden: 'Show hidden files',
+    ignored: 'Show ignored files',
+    changesFailed: 'Could not load changes.',
     showIgnored: 'Show ignored',
-    searchHint: 'Enter at least two characters after the question mark.',
+    searchHint: 'Type after ? to search inside the files.',
     searchFailed: 'Could not search files.',
-    offline: 'Computer offline.',
+    filterLoaded: 'Filter loaded files',
+    changedOnHost: 'Files changed on the computer.',
+    offlinePreview: 'Computer offline. Reconnect to preview the file.',
+    offlineCache: 'Computer offline. Only previously loaded files are shown. This list may be out of date.',
+    offlineSearch: 'Computer offline. Searching contents needs the computer.',
+    offlineEmpty: 'Computer offline. This device hasn’t loaded this project’s files yet. They’ll appear when the computer is online.',
     noMatches: 'No matches.',
     partialSearch: 'Only the first matches are shown.',
     partialList: 'Only the first entries are shown.',
@@ -33,6 +69,10 @@ export function projectFilesText(language: string): ProjectFilesText {
 
 export interface TerminalPageText {
   terminal: string;
+  newOutput: string;
+  openLink: string;
+  open: string;
+  linkOpenFailed: string;
   fontSize: string;
   authCanceled: string;
   authFailed: string;
@@ -50,6 +90,10 @@ export interface TerminalPageText {
 
 const EN: TerminalPageText = {
   terminal: 'Terminal',
+  newOutput: 'New output',
+  openLink: 'Open this link?',
+  open: 'Open',
+  linkOpenFailed: 'Could not open the link in the browser.',
   fontSize: 'Font size',
   authCanceled: 'Verification canceled. Unlock to try again.',
   authFailed: 'Could not verify your identity. Try again.',
@@ -67,6 +111,10 @@ const EN: TerminalPageText = {
 
 const ZH: TerminalPageText = {
   terminal: '终端',
+  newOutput: '有新输出',
+  openLink: '打开这个链接？',
+  open: '打开',
+  linkOpenFailed: '无法在浏览器中打开这个链接。',
   fontSize: '字号',
   authCanceled: '已取消验证，点“解锁”可重试。',
   authFailed: '未能验证身份，请重试。',

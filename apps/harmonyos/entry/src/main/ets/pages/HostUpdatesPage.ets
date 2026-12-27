@@ -3,8 +3,10 @@
 //   restart, cancel, dismiss, release notes, auto-download toggle, and channel selector.
 
 import {
+  DEFAULT_RESTART_TIMEOUT_MS,
   effectiveUpdatePhase,
   trackerIsRestarting,
+  trackerIsRestartTimedOut,
   updateCanCancel,
   updateDownloadPercent,
   updateTargetVersion,
@@ -13,6 +15,7 @@ import type {
   HostSettings,
   HostUpdateStatus,
   HostUpdateTrackerState,
+  UpdateConfirmationAction,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -27,21 +30,68 @@ import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { updateCheckComputerText, updateProcessingText } from '../yuyu/YuyuUpdateBatch';
 
 @Component
 export struct HostUpdatesPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
-  @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @ObjectLink @Watch('syncRestart') store: AppStore;
+  @Prop @Watch('syncRestart') hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
 
   @State checking: boolean = false;
+  @State private restartTimedOut: boolean = false;
+  private watchingRestart: boolean = false;
+  private restartTimer: number = -1;
+  private restartDeadline: number = 0;
 
   aboutToAppear(): void {
+    this.watchingRestart = true;
+    this.syncRestart();
     void this.store.loadHostAdminCore(this.hostId);
+  }
+
+  aboutToDisappear(): void {
+    this.watchingRestart = false;
+    clearTimeout(this.restartTimer);
+    this.restartTimer = -1;
+    this.restartDeadline = 0;
+  }
+
+  private syncRestart(): void {
+    if (!this.watchingRestart) return;
+    const tracker = this.tracker();
+    const now = Date.now();
+    this.restartTimedOut = trackerIsRestartTimedOut(tracker, now);
+    const deadline = tracker.restartSession && !this.restartTimedOut
+      ? tracker.restartSession.startedAt + DEFAULT_RESTART_TIMEOUT_MS : 0;
+    if (deadline === this.restartDeadline) return;
+    clearTimeout(this.restartTimer);
+    this.restartDeadline = deadline;
+    this.restartTimer = -1;
+    if (deadline === 0) return;
+    this.restartTimer = setTimeout((): void => {
+      if (this.restartDeadline !== deadline) return;
+      this.restartDeadline = 0;
+      this.restartTimer = -1;
+      this.syncRestart();
+    }, deadline - now);
+  }
+
+  private retryRestartConnection(): () => void {
+    const id = this.hostId;
+    const pairing = this.store.hostPairingKey(id);
+    const connection = this.store.hostConnectionGeneration(id);
+    const started = this.tracker().restartSession?.startedAt;
+    return (): void => {
+      if (id !== this.hostId || pairing !== this.store.hostPairingKey(id) || this.store.hostOnline(id) ||
+        connection !== this.store.hostConnectionGeneration(id) || started !== this.tracker().restartSession?.startedAt ||
+        !this.watchingRestart || !this.restartTimedOut) return;
+      toastFailure(this.store.reconnect(id), this.strings.language);
+    };
   }
 
   private tracker(): HostUpdateTrackerState {
@@ -71,6 +121,14 @@ export struct HostUpdatesPage {
     if (notes === undefined) return [];
     const langKey = this.strings.language === 'zh-CN' ? 'zh-CN' : 'en';
     return notes[langKey] ?? notes['zh'] ?? notes['en'] ?? [];
+  }
+
+  private update(action: 'download' | 'restart' | UpdateConfirmationAction): () => void {
+    const hostId = this.hostId;
+    const send = this.store.updateAction(hostId, action);
+    return (): void => {
+      if (hostId === this.hostId) toastFailure(send(), this.strings.language);
+    };
   }
 
   private async runCheck(): Promise<void> {
@@ -122,8 +180,9 @@ export struct HostUpdatesPage {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1);
 
-                if (trackerIsRestarting(this.tracker()) || this.checking || this.status()?.stateKind === 'checking' ||
-                  this.status()?.stateKind === 'downloading') {
+                if (!this.restartTimedOut && (this.store.hostUpdateAccepted(this.hostId) ||
+                  trackerIsRestarting(this.tracker()) || this.checking ||
+                  this.status()?.stateKind === 'checking' || this.status()?.stateKind === 'downloading')) {
                   TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
                 }
               }
@@ -136,13 +195,26 @@ export struct HostUpdatesPage {
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.success).layoutWeight(1);
                   Text(hostAdminStrings(this.strings.language).updateDismiss)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.control)
+                    .enabled(!this.store.hostUpdateBusy(this.hostId))
                     .onClick((): void => toastFailure(this.store.dismissHostUpdate(this.hostId), this.strings.language));
                 }
                 .padding(10).borderRadius(10).backgroundColor(this.palette.successTint).width('100%');
               }
 
               if (this.status() !== undefined) {
-                if (effectiveUpdatePhase(this.status()!) === 'restarting' || trackerIsRestarting(this.tracker())) {
+                if (this.restartTimedOut) {
+                  Text(updateCheckComputerText(this.strings.language))
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                  if (!this.store.hostOnline(this.hostId)) {
+                    Button(this.strings.hostsReconnect)
+                      .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14, this.store.textSizeIndex))
+                      .fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+                      .onClick(this.retryRestartConnection());
+                  }
+                } else if (this.store.hostUpdateAccepted(this.hostId)) {
+                  Text(updateProcessingText(this.strings.language))
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                } else if (effectiveUpdatePhase(this.status()!) === 'restarting' || trackerIsRestarting(this.tracker())) {
                   Text(hostAdminStrings(this.strings.language).updateRestarting)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
                 } else if (this.status()!.stateKind === 'off') {
@@ -172,17 +244,15 @@ export struct HostUpdatesPage {
                         Button(hostAdminStrings(this.strings.language).updateRestartWhenIdle)
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
                           .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                          .onClick((): void => toastFailure(
-                            this.store.confirmHostUpdate(this.hostId, this.status()!.confirmation!.requestId, 'whenIdle'),
-                            this.strings.language));
+                          .enabled(!this.store.hostUpdateBusy(this.hostId))
+                          .onClick(this.update('whenIdle'));
                       }
                       if (this.status()!.confirmation!.choices.includes('now')) {
                         Button(hostAdminStrings(this.strings.language).updateRestartNow)
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
                           .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-                          .onClick((): void => toastFailure(
-                            this.store.confirmHostUpdate(this.hostId, this.status()!.confirmation!.requestId, 'now'),
-                            this.strings.language));
+                          .enabled(!this.store.hostUpdateBusy(this.hostId))
+                          .onClick(this.update('now'));
                       }
                     }.width('100%');
                   }.alignItems(HorizontalAlign.Start).width('100%');
@@ -202,10 +272,12 @@ export struct HostUpdatesPage {
                       Button(hostAdminStrings(this.strings.language).updateRestartToInstall)
                         .height(42).borderRadius(12).layoutWeight(1).fontSize(scaledFont(14, this.store.textSizeIndex))
                         .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                        .onClick((): void => toastFailure(this.store.restartHostUpdate(this.hostId), this.strings.language));
+                        .enabled(!this.store.hostUpdateBusy(this.hostId))
+                        .onClick(this.update('restart'));
                       Button(hostAdminStrings(this.strings.language).updateDismiss)
                         .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
+                        .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick((): void => toastFailure(this.store.dismissHostUpdate(this.hostId), this.strings.language));
                     }.width('100%');
                   }.alignItems(HorizontalAlign.Start).width('100%');
@@ -217,7 +289,8 @@ export struct HostUpdatesPage {
                       Button(hostAdminStrings(this.strings.language).updateDownloadNow)
                         .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14.5, this.store.textSizeIndex))
                         .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                        .onClick((): void => toastFailure(this.store.downloadHostUpdate(this.hostId), this.strings.language));
+                        .enabled(!this.store.hostUpdateBusy(this.hostId))
+                        .onClick(this.update('download'));
                     } else {
                       Text(hostAdminStrings(this.strings.language).updateLinkOnly)
                         .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
@@ -231,11 +304,14 @@ export struct HostUpdatesPage {
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 }
 
-                if (updateCanCancel(this.status()!, this.store.deviceIdForHost(this.hostId))) {
+                if (!this.store.hostUpdateAccepted(this.hostId) &&
+                  updateCanCancel(this.status()!, this.store.deviceIdForHost(this.hostId)) &&
+                  (this.status()!.confirmation === undefined || this.status()!.confirmation!.choices.includes('cancel'))) {
                   Button(hostAdminStrings(this.strings.language).updateCancel)
                     .width('100%').height(38).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
-                    .onClick((): void => toastFailure(this.store.cancelHostUpdate(this.hostId), this.strings.language));
+                    .enabled(!this.store.hostUpdateBusy(this.hostId))
+                    .onClick(this.update('cancel'));
                 }
               }
 
@@ -243,7 +319,8 @@ export struct HostUpdatesPage {
                 .width('100%').height(42).borderRadius(12)
                 .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-                .enabled(!this.checking)
+                .enabled(!this.checking && !this.store.hostUpdateBusy(this.hostId) &&
+                  (!this.restartTimedOut || this.store.hostOnline(this.hostId)))
                 .onClick((): void => { void this.runCheck(); });
             }
             .alignItems(HorizontalAlign.Start)
