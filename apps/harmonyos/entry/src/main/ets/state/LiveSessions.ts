@@ -2101,6 +2101,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           reason: text(permission?.reason) || undefined,
           texts: raw.permissionResult == null ? parseRequestTexts(raw.content) : undefined,
           command: permissionCommandOf(category, text(raw.title), input || text(raw.command), mcpTool ?? displayMcpTool),
+          commandInput: text(raw.commandInput) || undefined,
           filePath: locationPaths[0],
           locationPaths: locationPaths.length > 0 ? locationPaths : undefined,
           mcpTool,

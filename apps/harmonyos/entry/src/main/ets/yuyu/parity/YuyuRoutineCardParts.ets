@@ -149,9 +149,9 @@ export struct RoutineCardButtons {
         .fontColor(primary ? this.palette.onFill : this.palette.ink).textAlign(TextAlign.Center);
     }
     .layoutWeight(paired ? 1 : 0).width(paired ? '50%' : '100%').constraintSize({ minHeight: 38 })
-    .padding({ left: 8, right: 8, top: 6, bottom: 6 }).borderRadius(24)
+    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
     .backgroundColor(primary ? this.palette.control : this.palette.card)
-    .border({ width: primary ? 0 : 0.5, color: this.palette.line })
+    .border({ width: primary ? 0 : 0.5, color: this.palette.line }).borderRadius(24)
     .responseRegion({ x: 0, y: -3, width: '100%', height: '116%' })
     .enabled(!this.busy && (primary || this.kind !== 'failed' || this.canRun))
     .onClick((): void => this.press(primary));

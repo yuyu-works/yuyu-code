@@ -1,8 +1,8 @@
 import {
-  isBatchSafePermission, isRunActive, isRunFailed, markdownPlainText, permissionFitsLine, permissionNotice,
+  isBatchSafePermission, isRunActive, isRunFailed, markdownPlainText, mcpToolOfTitle, permissionFitsLine, permissionNotice,
   permissionTarget, routineActivity, routineRunTime, waitingOpenRequests,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
-import type { HostSummary, Routine, RoutineRun, ThreadEntry } from '../../../../../../yuyu_kit/src/main/ets/index';
+import type { HostSummary, PermissionRequest, Routine, RoutineRun, ThreadEntry } from '../../../../../../yuyu_kit/src/main/ets/index';
 import { routineDay, routineListPlan } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineListPlan';
 import type {
   RoutineAsk, RoutineListItem, RoutineListRow,
@@ -34,10 +34,26 @@ export interface RoutineCardList {
   entries: RoutineCardEntry[];
 }
 
+function structuredInput(input: string): boolean {
+  const raw = input.trim();
+  if (!raw.startsWith('{') && !raw.startsWith('[')) return false;
+  try {
+    JSON.parse(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// An ampersand can start another job, except as part of a redirection.
+function singleCommand(command: string): boolean {
+  return !/[\r\n]|(^|[^<>])&(?!>)/.test(command);
+}
+
 // permissionNotice includes noticeAllowsOnce and also checks that the preview was not cut.
 // Its current policy rules out URLs. Do not substitute a different option when Allow once is absent.
 export function routineQuickTarget(items: NeedItem[], pending: PendingSessionAskState | undefined): string {
-  if (items.length !== 1 || !pending || pending.failure || pending.loading || pending.answeredHere ||
+  if (items.length !== 1 || !pending || pending.failure !== undefined || pending.loading || pending.answeredHere ||
     pending.requests.length !== 1) return '';
   const item = items[0];
   const request = item.request;
@@ -47,7 +63,13 @@ export function routineQuickTarget(items: NeedItem[], pending: PendingSessionAsk
   if (!permission || permission.resolvedOptionId !== undefined || !permissionFitsLine(permission)) return '';
   const target = permissionTarget(permission);
   if (target.kind !== 'command' && target.kind !== 'url') return '';
-  return permissionNotice(permission, '', false).allowOnce ? target.text : '';
+  if (permission.commandInput || permission.texts?.length || permission.diff || permission.diffs?.length ||
+    permission.title.split(',').every(name => mcpToolOfTitle(name) !== undefined)) return '';
+  if (target.kind === 'url') return permissionNotice(permission, '', false).allowOnce ? target.text : '';
+  const command = target.text.trim();
+  if (!singleCommand(command) || structuredInput(permission.rawInput ?? command)) return '';
+  const trimmed: PermissionRequest = { ...permission, command };
+  return permissionNotice(trimmed, '', false).allowOnce ? command : '';
 }
 
 export function routineUnread(routine: Routine): number {
