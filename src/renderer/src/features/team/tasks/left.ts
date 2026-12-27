@@ -78,8 +78,9 @@ interface DeletionReport {
 function matchesCopy(before: Left, after: Left, acceptsLoss: boolean): boolean {
   const seen = before.look?.found
   const current = after.look?.found
-  if (!seen?.exists || !current?.exists) return false
+  if (!seen?.exists || !current?.exists || !seen.contentDigest) return false
   return (
+    current.contentDigest === seen.contentDigest &&
     seen.runId === before.run.runId &&
     current.runId === after.run.runId &&
     current.runId === seen.runId &&
@@ -120,12 +121,18 @@ export async function leaveWithCopies(
   const report: DeletionReport = { deleted: 0, kept: 0, unknown: 0, records: 0 }
   for (const copy of now) {
     const { runId } = copy.run
-    if (!runId || !matchesCopy(copy, { run: copy.run, look: await lookInto(runId) }, acceptsLoss)) {
+    const expectedDigest = copy.look?.found?.contentDigest
+    if (
+      !runId ||
+      !expectedDigest ||
+      !matchesCopy(copy, { run: copy.run, look: await lookInto(runId) }, acceptsLoss)
+    ) {
       report.kept++
       continue
     }
-    const result = await ask((client) => client.removeWorktree({ runId }))
-    if (!result.ok) report.unknown++
+    const result = await ask((client) => client.removeWorktree({ runId, expectedDigest }))
+    if (!result.ok && result.code === 'preview_outdated') report.kept++
+    else if (!result.ok) report.unknown++
     else {
       report.deleted++
       if (result.data?.recordPending) report.records++

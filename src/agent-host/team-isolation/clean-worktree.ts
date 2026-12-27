@@ -13,10 +13,12 @@
 
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { constants } from 'node:fs'
 import {
   chmod,
   lstat,
   mkdir,
+  open,
   readdir,
   readFile,
   readlink,
@@ -807,17 +809,83 @@ export async function verifyIsolatedWorktreeGitIntegrity(
   }
 }
 
-/** The files that `git status --porcelain=v1 -z` lists, without the two letters of their state. */
-function changedFiles(status: string): string[] {
-  const files: string[] = []
+/** The files that `git status --porcelain=v1 -z` lists, with their index and worktree states. */
+function changedFiles(status: string) {
+  const files: { name: string; state: string }[] = []
   const entries = status.split('\0').values()
   for (const entry of entries) {
     if (!entry) continue
-    files.push(entry.slice(3))
+    files.push({ name: entry.slice(3), state: entry.slice(0, 2) })
     // One that was renamed or copied is followed by the name it comes from.
     if (/^.?[RC]/.test(entry)) entries.next()
   }
   return files
+}
+
+// File names and HEAD alone do not identify what the member agreed to discard. Include staged
+// blobs as well: a second "git add" can change the index while leaving the working bytes intact.
+async function contentDigest(
+  workspace: string,
+  status: GitExecResult,
+  files: ReturnType<typeof changedFiles>,
+  inspection: TeamWorktreeInspection,
+): Promise<string | undefined> {
+  if (status.stderr || status.stdout.includes('\uFFFD')) return
+  const digest = createHash('sha256').update(JSON.stringify([inspection, status.stdout]))
+  if (files.some(({ state }) => /^[A-Z]/.test(state))) {
+    const index = await runGit([
+      '-c',
+      `safe.directory=${workspace}`,
+      '-C',
+      workspace,
+      'diff',
+      '--cached',
+      '--raw',
+      '-z',
+      '--no-abbrev',
+      '--no-renames',
+      '--ignore-submodules=all',
+      'HEAD',
+    ])
+    if (index.code || index.stderr || index.stdout.includes('\uFFFD')) return
+    digest.update(JSON.stringify(index.stdout))
+  }
+  for (const { name, state } of files) {
+    if (state.includes('U') || state === 'AA' || state === 'DD') return
+    const file = path.resolve(workspace, name)
+    if (path.relative(workspace, file) !== name || name.startsWith('../')) return
+    const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' && state.includes('D')) return null
+      throw error
+    })
+    if (!info) {
+      digest.update('deleted')
+      continue
+    }
+    // Never read through a link in the checkout. A link's own contents are its target name.
+    if ((await realpath(path.dirname(file))) !== path.dirname(file)) return
+    if (info.isSymbolicLink()) {
+      digest.update('link').update(sha256Hex(await readlink(file, { encoding: 'buffer' })))
+      continue
+    }
+    if (!info.isFile()) return
+    const handle = await open(
+      file,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    )
+    try {
+      const hash = createHash('sha256')
+      for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk)
+      const after = await handle.stat()
+      if (after.ino !== info.ino || after.ctimeMs !== info.ctimeMs || after.size !== info.size)
+        return
+      // Locking a departed member's copy takes away write permission, not the executable bit.
+      digest.update(String(info.mode & 0o111)).update(hash.digest())
+    } finally {
+      await handle.close()
+    }
+  }
+  return digest.digest('hex')
 }
 
 /** Inspects a preserved isolated worktree for uncommitted files and unpushed commits. */
@@ -861,7 +929,7 @@ export async function inspectIsolatedWorktree(input: {
   if (statusRes.code !== 0) {
     throw new Error(`Failed to inspect isolated worktree status: ${statusRes.stderr.trim()}`)
   }
-  const dirtyFiles = changedFiles(statusRes.stdout)
+  const files = changedFiles(statusRes.stdout)
   const aheadRes = await runGit([
     ...safeDirArgs,
     '-C',
@@ -885,13 +953,20 @@ export async function inspectIsolatedWorktree(input: {
   if (headRes.code !== 0) {
     throw new Error(`Failed to inspect isolated worktree HEAD: ${headRes.stderr.trim()}`)
   }
-  return {
+  const inspection: TeamWorktreeInspection = {
     runId: input.runId,
     branch: input.branch,
     baseCommit: input.baseCommit,
     exists: true,
-    dirtyFiles,
+    dirtyFiles: files.map(({ name }) => name),
     aheadCommits,
     headCommit: headRes.stdout.trim(),
   }
+  inspection.contentDigest = await contentDigest(
+    canonicalWorkspace,
+    statusRes,
+    files,
+    inspection,
+  ).catch(() => undefined)
+  return inspection
 }

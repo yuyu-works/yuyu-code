@@ -399,6 +399,8 @@ export interface TeamWorktreeInspection {
   exists: boolean
   /** The paths in it of what is not committed. */
   dirtyFiles: string[]
+  /** Binds a departure preview to this revision, index and working files. Absent if unreadable. */
+  contentDigest?: string
   aheadCommits: number
   /** The last commit in it, `baseCommit` before any; null when the worktree is gone. */
   headCommit: string | null

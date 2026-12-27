@@ -815,7 +815,10 @@ export interface TeamTasksApi {
   /** Shows a run's worktree in the file manager. */
   openWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
   /** Deletes the worktree of a run that is over, with the changes in it that were not pushed. */
-  removeWorktree(input: { runId: string }): Promise<TeamTaskResult<void | { recordPending: true }>>
+  removeWorktree(input: {
+    runId: string
+    expectedDigest?: string
+  }): Promise<TeamTaskResult<void | { recordPending: true }>>
 
   onChanged(listener: (change: TeamTasksChange) => void): () => void
   onRunChanged(listener: (run: TeamTaskRun) => void): () => void

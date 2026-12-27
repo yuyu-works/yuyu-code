@@ -191,7 +191,7 @@ import {
   whyLeft,
   type TeamFailure,
 } from './failures'
-import { DepartureCleanup, matchesMembership, requestLeave, withoutProject } from './leave'
+import { DepartureCleanup, isRestoring, matchesMembership, withoutProject } from './leave'
 import { inspectLocalFolderForRepo } from './repo-binding'
 import {
   deleteTeamLocalDirectory,
@@ -574,7 +574,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** A team's files as read, with what a sync has changed in them since. */
-interface LocalTeam {
+export interface LocalTeam {
   secrets: StoredTeamSecrets | null
   /** The secrets are there and the keyring would not open them. */
   keysUnread: boolean
@@ -2063,7 +2063,7 @@ export class TeamManager {
     }
     const showSaved = (teamId: string, connection: TeamConnection) =>
       each(teamId, async () => {
-        const local = await this.readLocal(account, teamId)
+        const local = await this.readLocal(account, teamId, 'saved')
         if (local.localState.leftVoluntarily) return this.forgetTeam(teamId)
         this.teamInstances.set(teamId, instanceId)
         this.show(this.savedDetail(account, teamId, local, connection))
@@ -2135,7 +2135,7 @@ export class TeamManager {
     listed: readonly WireTeamSummary[] | null | undefined,
     recheck: Recheck | undefined,
   ): Promise<SyncOutcome> {
-    const local = await this.readLocal(account, teamId)
+    const local = await this.readLocal(account, teamId, 'sync')
     const { localState } = local
     const asSaved = (connection: TeamConnection, failure?: TeamFailure): SyncOutcome => ({
       detail: localState.leftVoluntarily
@@ -2143,6 +2143,11 @@ export class TeamManager {
         : this.savedDetail(account, teamId, local, connection),
       failure,
     })
+    if (localState.pendingLeave !== undefined) {
+      if (account.access === 'open') this.teamLists.set(account.instanceId, 'failed')
+      this.retryLater()
+      return asSaved('offline', { ok: false, code: 'network' })
+    }
 
     const ctx = await this.options.resolveTransport(account.instanceId)
     if (!ctx || ctx.accountId !== account.accountId) {
@@ -2188,7 +2193,7 @@ export class TeamManager {
         const mayBeRemoved = Boolean(known?.owner && known.owner !== me)
         // A server that went back to a backup knows nobody who came after it, so its word counts
         // for no removal until that is over. Without an answer to that it does not either.
-        const restoring = await this.isRestoring(http, teams)
+        const restoring = await isRestoring(http, teams)
         if (restoring === null) return asSaved('offline', { ok: false, code: 'network' })
         if (restoring) {
           localState.missingInRestoreAt = this.now()
@@ -2269,22 +2274,6 @@ export class TeamManager {
   }
 
   /**
-   * Whether the server is being restored from a backup. It says so with a team of this account, or
-   * when it is asked to make one: without a name nothing comes of that either way. Null when its
-   * answer settles nothing.
-   */
-  private async isRestoring(
-    http: TeamHttpClient,
-    teams: readonly WireTeamSummary[] | null,
-  ): Promise<boolean | null> {
-    if (teams?.some((team) => team.restoreReplayMode)) return true
-    const res = await http.tryToWrite()
-    if (res.ok || !res.fromServer) return null
-    if (res.errorCode === 'restore_replay_mode') return true
-    return res.status === 400 ? false : null
-  }
-
-  /**
    * Whether this account's last place in a project was that of a plain member, by the checked
    * record. The keys that a lead holds may be the only ones left, and so may those of a project
    * whose record says nothing.
@@ -2319,7 +2308,7 @@ export class TeamManager {
     const { ctx, http } = resolved
     const local = projectId === null ? null : await this.readLocal(ctx, teamId)
     if (local?.keysUnread) return { ok: false, code: 'keyring_unavailable' }
-    const left = await requestLeave(http, input)
+    const left = await this.departures.request(ctx, http, input)
     if (!left.ok) {
       // A frozen team can also answer 404. Use the usual restore and membership checks.
       if (left.code === 'not_found' || left.code === 'network')
@@ -2783,18 +2772,14 @@ export class TeamManager {
     return { detail: applyLocks(detail, localState), behind: pass.behind }
   }
 
-  private async readLocal(account: TeamAccountContext, teamId: string): Promise<LocalTeam> {
-    const { userDataPath, cipher } = this.options
-    const { storageKey, accountId } = account
-    const localState = await this.departures.readState(account, teamId)
-    try {
-      const secrets = await readTeamSecrets(userDataPath, storageKey, accountId, teamId, cipher)
-      return { secrets, keysUnread: false, localState }
-    } catch (err) {
-      if (!(err instanceof KeyringUnavailableError)) throw err
-      await this.refreshKeyringStatus()
-      return { secrets: null, keysUnread: true, localState }
-    }
+  private async readLocal(
+    account: TeamAccountContext,
+    teamId: string,
+    mode: 'use' | 'saved' | 'sync' = 'use',
+  ): Promise<LocalTeam> {
+    const local = await this.departures.readLocal(account, teamId, mode)
+    if (local.keysUnread) await this.refreshKeyringStatus()
+    return local
   }
 
   /** Saves the team's keys. `unread`: the ones saved before would not open, and are kept aside. */
@@ -2956,8 +2941,10 @@ export class TeamManager {
   ): TeamDetailSnapshot {
     const { secrets, localState } = local
     if (localState.removedInfo) return this.removedDetail(account, teamId, localState)
-    const last =
-      this.lastDetail(account, teamId, secrets) ?? this.emptyDetail(account, teamId, localState)
+    const cached = localState.pendingLeave
+      ? secrets?.offlineCache?.detail
+      : this.lastDetail(account, teamId, secrets)
+    const last = cached ?? this.emptyDetail(account, teamId, localState)
     const pending = secrets?.pendingEnrollment
     return applyLocks(
       {
@@ -7504,11 +7491,14 @@ export class TeamManager {
   ): Promise<TeamProjectScope | null> {
     const account = this.accountOf(teamId)
     if (!account) return null
-    const { secrets, keysUnread, localState } = await this.readLocal(account, teamId)
+    const { secrets, keysUnread, localState } = await this.readLocal(account, teamId, 'saved')
+    if (localState.pendingLeave === null || localState.pendingLeave === projectId) return null
+    if (localState.pendingLeave) pull = false
     const resolved = await this.resolveTeamContext(teamId)
     const open = resolved?.ctx.accountId === account.accountId ? resolved : null
     const device = secrets?.device ?? null
-    const detail = this.details.get(teamId) ?? null
+    const detail =
+      (localState.pendingLeave ? secrets?.offlineCache?.detail : this.details.get(teamId)) ?? null
     const scope: TeamProjectScope = {
       account,
       ctx: open?.ctx ?? null,

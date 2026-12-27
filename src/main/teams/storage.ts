@@ -195,6 +195,8 @@ export interface StoredTeamState {
   removedInfo: { byName: string | null; at: number | null; keysCleared: boolean } | null
   /** A voluntary departure keeps the task run directory but has no removal notice. */
   leftVoluntarily?: true
+  /** Written before sending a leave. Null scopes it to the team. No receipt is implied. */
+  pendingLeave?: string | null
   /** The server confirmed this departure before the local keys could be rewritten. */
   clearingProject?: string
   postRemovalChecklists: TeamPostRemovalChecklist[]

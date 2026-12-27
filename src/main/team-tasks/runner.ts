@@ -193,8 +193,10 @@ export class TeamTaskRunner {
 
   removeWorktree({
     runId,
+    expectedDigest,
   }: {
     runId: string
+    expectedDigest?: string
   }): Promise<TeamTaskResult<void | { recordPending: true }>> {
     return this.guarded<void | { recordPending: true }>(async () => {
       const run = await this.find(runId)
@@ -203,8 +205,9 @@ export class TeamTaskRunner {
       const result = await this.host.request('teamIsolation.cleanupWorktree', {
         runId,
         confirmed: true,
+        expectedDigest,
       })
-      if (!result.removed) return fail('service')
+      if (!result.removed) return fail(expectedDigest ? 'preview_outdated' : 'service')
       this.known.delete(runId)
       await run.saving?.catch(() => {})
       try {

@@ -601,6 +601,7 @@ describe('permission to delete worktrees on leaving', () => {
       headCommit: 'base',
       exists: true,
       dirtyFiles: [] as string[],
+      contentDigest: 'a'.repeat(64) as string | undefined,
       aheadCommits: 0,
     }
     tasks.api.runsForLeave = async (input) => {
@@ -611,7 +612,8 @@ describe('permission to delete worktrees on leaving', () => {
       ok: true,
       data: { ...found, runId, dirtyFiles: [...found.dirtyFiles] },
     })
-    tasks.api.removeWorktree = async ({ runId }) => {
+    tasks.api.removeWorktree = async ({ runId, expectedDigest }) => {
+      expect(expectedDigest).toBe(found.contentDigest)
       calls.push('delete ' + runId)
       return { ok: true, data: undefined }
     }
@@ -661,6 +663,35 @@ describe('permission to delete worktrees on leaving', () => {
       else expect(result).toMatchObject({ deleted: 1, kept: 1 })
     },
   )
+
+  it('rejects a same-path edit during stop, even with permission to discard changes', async () => {
+    const { run, calls, found, leave } = setup()
+    run.endedAt = null
+    found.dirtyFiles = ['code.ts']
+    const shown = await findLeft([ids.teamId], scope)
+    const stop = tasks.api.stop
+    tasks.api.stop = async (input) => {
+      found.contentDigest = 'b'.repeat(64)
+      return stop(input)
+    }
+    expect(await leaveWithCopies(scope, shown, true, true, leave)).toBe('changed')
+    expect(calls).toEqual(['stop'])
+  })
+
+  it('keeps a copy if its contents change or cannot be read after leaving', async () => {
+    const { calls, found, leave } = setup()
+    found.dirtyFiles = ['code.ts']
+    const shown = await findLeft([ids.teamId], scope)
+    for (const digest of ['b'.repeat(64), undefined]) {
+      found.contentDigest = 'a'.repeat(64)
+      const result = await leaveWithCopies(scope, shown, true, true, async () => {
+        found.contentDigest = digest
+        return leave()
+      })
+      expect(result).toMatchObject({ kept: 1 })
+    }
+    expect(calls).toEqual(['leave', 'leave'])
+  })
 
   it('does not leave when the runs could not be read', async () => {
     const { calls, leave } = setup()

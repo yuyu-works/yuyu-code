@@ -472,10 +472,16 @@ export function validateTeamRevoke(params: unknown): {
 export function validateTeamCleanupWorktree(params: unknown): {
   runId: string
   confirmed: boolean
+  expectedDigest?: string
 } {
   const o = asObject(params, 'params')
+  const expectedDigest = optString(o, 'expectedDigest', 64)
+  if (expectedDigest !== undefined && !/^[0-9a-f]{64}$/.test(expectedDigest)) {
+    throw invalidParams('Invalid worktree digest')
+  }
   return {
     runId: reqString(o, 'runId', MAX_ID),
     confirmed: reqBool(o, 'confirmed'),
+    ...(expectedDigest !== undefined ? { expectedDigest } : {}),
   }
 }

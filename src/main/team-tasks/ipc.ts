@@ -184,7 +184,7 @@ export const TEAM_TASK_INPUTS: {
   stop: record({ ...ref, attemptId: newId }),
   inspectWorktree: record(run),
   openWorktree: record(run),
-  removeWorktree: record(run),
+  removeWorktree: record({ ...run, expectedDigest: optional(matching(/^[0-9a-f]{64}$/)) }),
 }
 
 /** The two halves of team tasks as the one API that a window has. */

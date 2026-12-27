@@ -886,7 +886,11 @@ describe('after a run', () => {
     expect(inspected).toMatchObject({ baseCommit, dirtyFiles: ['README.md'] })
     done(await ann.runner.openWorktree({ runId: attemptId }))
     expect(ann.host.did('openWorktree')).toEqual([{ runId: attemptId }])
-    done(await ann.runner.removeWorktree({ runId: attemptId }))
+    const expectedDigest = 'a'.repeat(64)
+    done(await ann.runner.removeWorktree({ runId: attemptId, expectedDigest }))
+    expect(ann.host.did('cleanupWorktree')).toEqual([
+      { runId: attemptId, confirmed: true, expectedDigest },
+    ])
     expect(failed(await ann.runner.openWorktree({ runId: attemptId })).code).toBe('not_found')
     expect([done(await ann.runner.runs()), journal(ann)]).toEqual([[], []])
     await begun(ann, await given())

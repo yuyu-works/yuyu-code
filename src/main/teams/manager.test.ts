@@ -39,6 +39,7 @@ import {
   type SigningDevice,
   type TeamRolledBackItem,
 } from '@shared/teams'
+import * as jsonFile from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
 import {
   TeamManager,
@@ -5276,6 +5277,118 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(wiped).toHaveBeenCalledWith(teamId, teamDir(memberDir, memberId, teamId))
       expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
       expect(member.snapshot().byTeamId[teamId]).toBeUndefined()
+    })
+
+    it.each(['team', 'project'])(
+      'does not send a %s departure if the intent cannot be saved',
+      async (scope) => {
+        const { member, input } = await setup()
+        const request = scope === 'team' ? { ...input, projectId: null } : input
+        const write = vi
+          .spyOn(jsonFile, 'writeFileAtomic')
+          .mockRejectedValueOnce(new Error('disk full'))
+        try {
+          expect((await member.act(input.teamId, () => member.leave(request))).ok).toBe(false)
+          expect(write).toHaveBeenCalled()
+          expect(sent.some((line) => line.endsWith('/leave'))).toBe(false)
+        } finally {
+          write.mockRestore()
+        }
+        const scopeAfter = await member.openProject(input.teamId, input.projectId)
+        expect(Object.keys(scopeAfter?.keys ?? {})).not.toHaveLength(0)
+      },
+    )
+
+    it.each(['team', 'project'])(
+      'quarantines a %s across two offline starts if the first write after success fails',
+      async (scope) => {
+        const { owner, member, input } = await setup()
+        const { teamId, projectId } = input
+        const made = await owner.createProject({
+          teamId,
+          name: 'Other',
+          enableProjectRecovery: false,
+        })
+        if (!made.ok) throw new Error('create failed')
+        const other = made.data.projectId
+        const grant = { teamId, projectId: other, accountId: memberId, role: 'member' as const }
+        expect((await owner.setProjectMemberRole(grant)).ok).toBe(true)
+        await member.syncAllTeams()
+        const before = (await secretsOf(memberDir, memberId, teamId))!
+        expect(before.projectKeys[other]).toBeDefined()
+        expect(before.projectKeys[projectId]).toBeDefined()
+        const whole = scope === 'team'
+        const request = whole ? { ...input, projectId: null } : input
+        const write = vi.spyOn(jsonFile, 'writeFileAtomic')
+        between = async (path, forward) => {
+          const response = await forward()
+          if (path.endsWith('/leave')) write.mockRejectedValueOnce(new Error('disk full'))
+          return response
+        }
+        try {
+          expect(await member.act(teamId, () => member.leave(request))).toMatchObject({
+            ok: true,
+            cleanupPending: true,
+          })
+        } finally {
+          member.stop()
+          between = null
+          write.mockRestore()
+        }
+
+        drop = { path: /.*/, how: 'network' }
+        for (let start = 0; start < 2; start++) {
+          const offline = makeManager(memberDir, memberId)
+          const detail = (await offline.syncAllTeams()).byTeamId[teamId]
+          if (whole) expect(detail).toBeUndefined()
+          else {
+            expect(detail?.projects.map((p) => p.projectId)).toEqual([other])
+            expect((await offline.openProject(teamId, other))?.keys).toEqual(
+              before.projectKeys[other],
+            )
+          }
+          expect((await offline.openProject(teamId, projectId))?.keys ?? {}).toEqual({})
+          offline.stop()
+        }
+        const online = makeManager(memberDir, memberId)
+        drop = null
+        await online.syncAllTeams()
+        const after = await secretsOf(memberDir, memberId, teamId)
+        if (whole) {
+          expect(summaryOf(online, teamId)).toBeUndefined()
+          expect(after).toBeNull()
+        } else {
+          expect(after?.projectKeys[projectId]).toBeUndefined()
+          expect(after?.projectKeys[other]).toEqual(before.projectKeys[other])
+          expect(after?.teamKeys).toEqual(before.teamKeys)
+        }
+        expect(sent.filter((line) => line.endsWith('/leave'))).toHaveLength(1)
+      },
+    )
+
+    it('restores access after checking a pending request that never reached the server', async () => {
+      const { member, input } = await setup()
+      const { teamId, projectId } = input
+      const before = (await secretsOf(memberDir, memberId, teamId))!
+      between = async (path, forward) => {
+        if (!path.endsWith('/leave')) return forward()
+        cpSync(memberDir, secondDevDir, { recursive: true })
+        throw new TypeError('offline')
+      }
+      expect((await member.leave(input)).ok).toBe(false)
+      member.stop()
+      between = null
+      const restarted = makeManager(secondDevDir, memberId)
+      drop = { path: /\/projects$/, how: 'network' }
+      await restarted.syncAllTeams()
+      expect(restarted.snapshot().byTeamId[teamId]?.projects).toEqual([])
+      expect((await restarted.openProject(teamId, projectId))?.keys ?? {}).toEqual({})
+      drop = null
+      await restarted.syncAllTeams()
+      expect((await restarted.openProject(teamId, projectId))?.keys).toEqual(
+        before.projectKeys[projectId],
+      )
+      expect(sent.filter((line) => line.endsWith('/leave'))).toHaveLength(1)
     })
 
     it('remembers a confirmed project departure across a failed write and an offline restart', async () => {

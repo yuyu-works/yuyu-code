@@ -5636,7 +5636,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   /** Shows a worktree in this computer's file manager. */
   'teamIsolation.openWorktree': { params: { runId: string }; result: void }
   'teamIsolation.cleanupWorktree': {
-    params: { runId: string; confirmed: boolean }
+    params: { runId: string; confirmed: boolean; expectedDigest?: string }
     result: { removed: boolean }
   }
   /** Makes a worktree read-only, once its member may no longer work on the task. */

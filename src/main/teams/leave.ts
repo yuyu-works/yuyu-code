@@ -7,12 +7,13 @@ import type {
   TeamActionResult,
   TeamDetailSnapshot,
 } from '@shared/teams'
-import { mapHttpError } from './failures'
-import type { TeamHttpClient } from './http'
+import { isServerRefusal, mapHttpError } from './failures'
+import { TeamHttpClient, type WireTeamSummary } from './http'
 import { parseUuidField } from './ipc-validate'
-import type { TeamAccountContext, TeamManagerOptions } from './manager'
+import type { LocalTeam, TeamAccountContext, TeamManagerOptions } from './manager'
 import {
   emptyTeamState,
+  KeyringUnavailableError,
   readTeamSecrets,
   readTeamState,
   teamDirPath,
@@ -35,11 +36,11 @@ export function matchesMembership(
   )
 }
 
-export async function requestLeave(
+async function checkLeave(
   http: TeamHttpClient,
   input: LeaveMembershipInput,
 ): Promise<TeamActionResult<EmptyProjects>> {
-  const { teamId, myAccountId, projectId, confirmedEmptyProjects } = input
+  const { teamId, projectId, confirmedEmptyProjects } = input
   const teams = await http.listTeams()
   if (!teams.ok) return mapHttpError(teams)
   const team = teams.data.teams.find((item) => item.id === teamId)
@@ -56,14 +57,6 @@ export async function requestLeave(
     if (!latest.ok) return latest
   }
 
-  const left = await http.leave(teamId, projectId)
-  if (!left.ok) return mapHttpError(left)
-  if (
-    left.data.accountId !== myAccountId ||
-    (projectId === null && left.data.status !== 'removed')
-  ) {
-    return { ok: false, code: 'service' }
-  }
   return checked
 }
 
@@ -105,18 +98,88 @@ async function checkProjects(
   return { ok: true, data: empty }
 }
 
+/** With no team left to report restore mode, an empty create request probes it without creating. */
+export async function isRestoring(
+  http: TeamHttpClient,
+  teams: readonly WireTeamSummary[] | null,
+): Promise<boolean | null> {
+  if (teams?.some((team) => team.restoreReplayMode)) return true
+  const res = await http.tryToWrite()
+  if (res.ok || !res.fromServer) return null
+  if (res.errorCode === 'restore_replay_mode') return true
+  return res.status === 400 ? false : null
+}
+
+// A list started before the leave could still include this account. Read it again in the team's
+// turn. A refusal alone (including a frozen team's 404) or a restore cannot settle the request.
+async function membership(
+  http: TeamHttpClient,
+  teamId: string,
+  projectId: string | null,
+): Promise<'present' | 'absent' | 'unknown'> {
+  const result = await http.listTeams()
+  if (!result.ok) return 'unknown'
+  const { teams } = result.data
+  const team = teams.find((t) => t.id === teamId)
+  if (teams.some((t) => t.restoreReplayMode)) return 'unknown'
+  if (!team) {
+    if (projectId !== null) return 'unknown'
+    const chain = await http.getTeamChain(teamId, 0)
+    if (chain.ok || !isServerRefusal(chain) || (await isRestoring(http, teams)) !== false)
+      return 'unknown'
+    return 'absent'
+  }
+  if (projectId === null) return 'present'
+  const projects = await http.listProjects(teamId)
+  if (!projects.ok) return 'unknown'
+  return projects.data.projects.some((p) => p.id === projectId) ? 'present' : 'absent'
+}
+
 interface PendingCleanup {
   teamId: string
   projectId: string | null
   writing?: Promise<StoredTeamState>
 }
 
-// The server has already accepted the leave. Only local work can be retried, never the
-// request or a choice to delete worktrees. Keep the scope in memory even if the first write fails.
+// Only local cleanup can be retried, never a leave or a choice to delete worktrees.
 export class DepartureCleanup {
   private readonly pending = new Map<string, PendingCleanup>()
 
   constructor(private readonly options: TeamManagerOptions) {}
+
+  async request(
+    account: TeamAccountContext,
+    http: TeamHttpClient,
+    input: LeaveMembershipInput,
+  ): Promise<TeamActionResult<EmptyProjects>> {
+    const checked = await checkLeave(http, input)
+    if (!checked.ok || input.confirmedEmptyProjects === null) return checked
+    const { teamId, projectId, myAccountId } = input
+    const path = [this.options.userDataPath, account.storageKey, account.accountId, teamId] as const
+    const state = await this.readState(account, teamId)
+    if (state.pendingLeave !== undefined) return { ok: false, code: 'service' }
+    try {
+      await writeTeamState(...path, { ...state, pendingLeave: projectId })
+    } catch {
+      return { ok: false, code: 'service' }
+    }
+
+    const left = await http.leave(teamId, projectId)
+    if (
+      left.ok &&
+      left.data.accountId === myAccountId &&
+      (projectId !== null || left.data.status === 'removed')
+    )
+      return checked
+
+    // A refusal needs no recovery. With a lost reply, let the usual sync handle a known
+    // membership change, without treating it as permission to discard anything.
+    const refused = !left.ok && left.fromServer && left.status < 500
+    if (refused || (await membership(http, teamId, projectId)) !== 'unknown') {
+      await writeTeamState(...path, state)
+    }
+    return left.ok ? { ok: false, code: 'service' } : mapHttpError(left)
+  }
 
   pendingFor(account: TeamAccountContext): string[] {
     const { userDataPath } = this.options
@@ -144,6 +207,67 @@ export class DepartureCleanup {
     }
   }
 
+  // Never save a filtered copy over the original. Only a sync in the team queue may resolve
+  // an outstanding request. A task or the startup view can still read unrelated projects.
+  async readLocal(
+    account: TeamAccountContext,
+    teamId: string,
+    mode: 'use' | 'saved' | 'sync' = 'use',
+  ): Promise<LocalTeam> {
+    const { userDataPath, cipher } = this.options
+    const { storageKey, accountId } = account
+    let localState = await this.readState(account, teamId)
+    if (localState.pendingLeave !== undefined && mode === 'sync') {
+      localState = await this.reconcile(account, teamId, localState)
+    }
+    const { pendingLeave } = localState
+    if (pendingLeave !== undefined && mode === 'use') throw new Error('Membership not verified')
+    if (pendingLeave === null) {
+      return {
+        secrets: null,
+        keysUnread: false,
+        localState: { ...localState, leftVoluntarily: true },
+      }
+    }
+    try {
+      const secrets = await readTeamSecrets(userDataPath, storageKey, accountId, teamId, cipher)
+      if (secrets && pendingLeave) dropProjectAccess(secrets, pendingLeave)
+      return { secrets, keysUnread: false, localState }
+    } catch (err) {
+      if (!(err instanceof KeyringUnavailableError)) throw err
+      return { secrets: null, keysUnread: true, localState }
+    }
+  }
+
+  private async reconcile(
+    account: TeamAccountContext,
+    teamId: string,
+    state: StoredTeamState,
+  ): Promise<StoredTeamState> {
+    const { storageKey, accountId, instanceId } = account
+    const ctx = await this.options.resolveTransport(instanceId)
+    if (
+      !ctx ||
+      ctx.accountId !== accountId ||
+      ctx.storageKey !== storageKey ||
+      ctx.instanceId !== instanceId
+    )
+      return state
+    const projectId = state.pendingLeave
+    if (projectId === undefined) return state
+    const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
+    const status = await membership(http, teamId, projectId)
+    if (status === 'unknown') return state
+    const path = [this.options.userDataPath, storageKey, accountId, teamId] as const
+    if (status === 'present') {
+      delete state.pendingLeave
+      await writeTeamState(...path, state)
+      return state
+    }
+    this.pending.set(teamDirPath(...path), { teamId, projectId })
+    return this.readState(account, teamId)
+  }
+
   // Task reads can run outside the team queue. They must wait for the same cleanup before
   // opening any keys or showing a cached project, including on an offline restart.
   async readState(account: TeamAccountContext, teamId: string): Promise<StoredTeamState> {
@@ -154,7 +278,11 @@ export class DepartureCleanup {
       const state = await readTeamState(...path)
       pending = this.pending.get(dir)
       if (!pending) {
-        if (state.clearingProject === undefined) return state
+        if (state.clearingProject === undefined) {
+          if (state.pendingLeave != null)
+            state.pendingLeave = parseUuidField(state.pendingLeave, 'projectId')
+          return state
+        }
         pending = { teamId, projectId: parseUuidField(state.clearingProject, 'projectId') }
         this.pending.set(dir, pending)
       }
@@ -182,6 +310,7 @@ export class DepartureCleanup {
         return cleared
       }
       const state = await readTeamState(...path)
+      delete state.pendingLeave
       if (!state.clearingProject)
         await writeTeamState(...path, { ...state, clearingProject: projectId })
       const secrets = await readTeamSecrets(...path, cipher)
