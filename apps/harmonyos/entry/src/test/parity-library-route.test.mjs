@@ -358,6 +358,7 @@ const catalogSkill = { id: 'docs:notes', name: 'Notes', version: '1', source: 'c
 function marketPage(t, plugins, skills = {}) {
   const writes = [];
   const { store, ...screen } = show(t, {
+    verifyPluginBatch: async () => undefined,
     hostPlugins: id => plugins[id] ?? [],
     async applyHostPluginUpdate(id, plugin, current) {
       writes.push([id, plugin.id]);
@@ -381,6 +382,8 @@ function marketPage(t, plugins, skills = {}) {
 test('Update all confirms the exact list per computer once and counts only verified updates', async t => {
   const plugins = { a: [offer('same', 'North')], b: [offer('same', 'South'), offer('held', 'Other')] };
   const { page, store, dialogs, messages, writes } = marketPage(t, plugins);
+  const prompts = [];
+  store.verifyPluginBatch = async hosts => { prompts.push(hosts); return id => hosts.includes(id); };
   await tick();
   const update = button(page, 'Update all');
   update();
@@ -407,6 +410,7 @@ test('Update all confirms the exact list per computer once and counts only verif
   update();
   assert.equal(dialogs.length, 2);
   assert.deepEqual(writes.sort(), [['a', 'same'], ['b', 'same']]);
+  assert.deepEqual(prompts, [['a', 'b']]);
   reject(new Error('Unavailable'));
   await tick();
   assert.equal(messages.length, 1);

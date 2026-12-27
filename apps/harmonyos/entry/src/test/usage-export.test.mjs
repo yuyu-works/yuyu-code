@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { UsageCalendar } from '../main/ets/state/UsageCalendar.ts';
-import { mergeUsageSummaries, offlineCachedPage } from '../main/ets/state/UsageFeed.ts';
+import { UsageFeed, mergeUsageSummaries, offlineCachedPage } from '../main/ets/state/UsageFeed.ts';
 import { parseUsageSummary } from '../main/ets/state/UsageProtocol.ts';
 import { usageDayTotals, usageFigures } from '../main/ets/components/UsageStats.ts';
 
@@ -174,15 +174,20 @@ test('share closes unique files first, survives short writes, cancellation and r
   assert.equal(shared.length, 4);
 });
 
-test('offline dashboards and exports count the same days and agents without stale detail', async () => {
+async function dashboardFor(page, agentId) {
   const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
   const stats = await import('../main/ets/components/UsageStats.ts');
   const { UsageDashboard } = load('components/UsageDashboard.ets', {
     ...stats, ...await import('../main/ets/state/UsageTypes.ts'), ...await import('../main/ets/components/UsageFormat.ts'),
   });
-  const cached = offlineCachedPage(page(), { kind: 'custom', from, to: from });
-  const dashboard = Object.assign(new UsageDashboard.struct(), { page: cached, agentId });
+  const dashboard = Object.assign(new UsageDashboard.struct(), { page, agentId });
   dashboard.refresh();
+  return dashboard;
+}
+
+test('offline dashboards and exports count the same days and agents without stale detail', async () => {
+  const cached = offlineCachedPage(page(), { kind: 'custom', from, to: from });
+  const dashboard = await dashboardFor(cached, agentId);
   const data = JSON.parse((await exported(cached))('json').text);
   assert.equal(dashboard.facts.total, data.totals.tokens);
   assert.equal(dashboard.grouping, 'agent');
@@ -191,6 +196,265 @@ test('offline dashboards and exports count the same days and agents without stal
   dashboard.page = page();
   dashboard.refresh();
   assert.ok(dashboard.clockValues.some(n => n > 0));
+});
+
+async function acrossMidnight(t, range = { kind: 'days', days: 7 }, history = {}, afterMidnight = 'read') {
+  const a = { id: 'a', name: 'One', online: true };
+  const b = { id: 'b', name: 'Two', online: true };
+  const offline = { ...b, online: false };
+  const sunday = calendar.add(1, from);
+  const monday = calendar.add(2, from);
+  let now = monday - 60000;
+  let state;
+  const feed = new UsageFeed(async (id, method, params) => {
+    const result = id === 'a' && now >= monday ? afterMidnight : 'read';
+    if (method === 'usage.status' && afterMidnight !== 'read') {
+      if (result === 'failed status') throw Error('Status failed');
+      return { fromComputer: false, unavailable: result === 'unavailable database', logs: [] };
+    }
+    if (method !== 'usage.summary') throw Error('unavailable');
+    if (result === 'failed summary') throw Error('Request failed');
+    if (result !== 'read') {
+      return { days: [], models: [], projects: [], clock: [], sources: {}, agents: [], pricesAsOf: '', first: null };
+    }
+    const entries = params.scope === 'kettu' ? [[from, 8]] : history[id] ??
+      [[from, id === 'a' ? 30 : 60], [sunday, 9], [monday, 11]];
+    const days = entries.filter(([at]) => at >= params.dayStarts[0] && at < params.dayStarts.at(-1))
+      .map(([at, input]) => ({ day: params.dayStarts.indexOf(at), agentId, input }));
+    const models = entries.filter(([at]) => at >= params.from && at < params.to)
+      .map(([, input]) => ({ model: 'M', agentId, input }));
+    return { days, models, projects: [], clock: [], sources: {}, agents: [agentId], pricesAsOf: '', first: entries[0][0] };
+  }, value => { state = value; }, () => calendar, () => now);
+  t.after(() => feed.close());
+  feed.setRange(range);
+  feed.open([a, b]);
+  await new Promise(setImmediate);
+  feed.updateHosts([offline, a]);
+  const oldIndex = state.page.starts.indexOf(from);
+  now = monday + 60000;
+  feed.tick();
+  await new Promise(setImmediate);
+  if (afterMidnight === 'read') assert.notEqual(state.page.starts.indexOf(from), oldIndex);
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { UsageTabView } = load('pages/UsageTabView.ets', {
+    ...await import('../main/ets/components/UsageStats.ts'), ...await import('../main/ets/components/UsageFormat.ts'),
+    loadUsageFilterSelection: () => ({ metric: 'tokens' }),
+  });
+  const tab = Object.assign(new UsageTabView.struct(), { strings: { language: 'en' } });
+  return { feed, a, offline, monday, tab, state: () => state };
+}
+
+test('across midnight the dashboard, CSV and JSON add the same historical day on both computers', async t => {
+  const { feed, a, offline, tab, state } = await acrossMidnight(t);
+  feed.setRange({ kind: 'custom', from, to: from });
+  await new Promise(setImmediate);
+  const p = state().page;
+  const dashboard = await dashboardFor(p, null);
+  const run = await exported(p, 'tokens', null);
+  const data = JSON.parse(run('json').text);
+  const rows = csv(run('csv').text);
+  assert.deepEqual([dashboard.facts.tokens, data.totals.tokens, Number(rows[0].total_tokens)], [90, 90, 90]);
+  assert.deepEqual(data.series.points.map(point => [point.timestamp, point.tokens]), [[from, 90]]);
+  assert.deepEqual(rows.filter(row => row.section === 'daily').map(row => row.total_tokens), ['90']);
+  assert.deepEqual(p.hostIds, ['b', 'a']);
+  assert.equal(data.filters.host, 'Two, One');
+  assert.equal(data.filters.cached, true);
+  assert.equal(data.filters.dailyOnly, true);
+  assert.deepEqual(data.breakdowns.models, []);
+  assert.deepEqual(dashboard.rows.map(row => row.value), [90]);
+  assert.equal(tab.allAgentsValue(p), '90');
+  feed.updateHosts([offline]);
+  assert.equal((await dashboardFor(state().page, null)).facts.tokens, 60);
+  feed.updateHosts([a]);
+  assert.equal((await dashboardFor(state().page, null)).facts.tokens, 30);
+});
+
+test('offline All time keeps the earlier start from the older computer across midnight', async t => {
+  const friday = calendar.add(-1, from);
+  const { feed, a, offline, monday, tab, state } = await acrossMidnight(t, { kind: 'days', days: 7 }, {
+    a: [[from, 30]], b: [[friday, 5], [from, 60]],
+  });
+  feed.updateHosts([offline, { ...a, online: false }]);
+  feed.setRange({ kind: 'all' });
+  const p = state().page;
+  const dashboard = await dashboardFor(p, null);
+  const run = await exported(p, 'tokens', null);
+  const data = JSON.parse(run('json').text);
+  const rows = csv(run('csv').text);
+  assert.deepEqual([dashboard.facts.tokens, data.totals.tokens, Number(rows[0].total_tokens)], [95, 95, 95]);
+  assert.equal(tab.allAgentsValue(p), '95');
+  assert.deepEqual(p.range, { from: friday, to: calendar.add(1, monday) });
+  assert.deepEqual(data.series.points.map(point => point.tokens), [5, 90, 0, 0]);
+  assert.deepEqual(rows.filter(row => row.section === 'daily').map(row => row.total_tokens), ['5', '90', '0', '0']);
+  assert.equal(data.filters.host, 'Two (2026-05-01..2026-05-03), One (2026-05-02..2026-05-04)');
+  assert.ok(rows[0].name.includes(data.filters.host));
+  assert.match(tab.hostNotice(state().hosts[0]), /Two.*May 1.*May 3/);
+  assert.equal(data.filters.dailyOnly, true);
+  feed.setScope('kettu');
+  assert.equal(state().page, null);
+  assert.deepEqual(state().hosts.map(host => host.cacheMiss), ['kettu', 'kettu']);
+  feed.setScope('computer');
+  feed.setRange({ kind: 'custom', from, to: from });
+  assert.equal((await dashboardFor(state().page, null)).facts.tokens, 90);
+});
+
+test('offline All time and custom ranges align days before the newest heatmap starts', async t => {
+  const shared = calendar.heatmapRange(calendar.add(2, from)).from;
+  const earlier = calendar.add(-1, shared);
+  const { feed, a, offline, state } = await acrossMidnight(t, { kind: 'days', days: 7 }, {
+    a: [[shared, 30]], b: [[earlier, 5], [shared, 60]],
+  });
+  feed.updateHosts([{ ...a, online: false }, offline]);
+  feed.setRange({ kind: 'all' });
+  const data = JSON.parse((await exported(state().page))('json').text);
+  assert.equal(data.totals.tokens, 95);
+  assert.deepEqual(data.series.points.slice(0, 2).map(p => [p.timestamp, p.tokens]), [[earlier, 5], [shared, 90]]);
+  for (const [start, expected] of [[earlier, 95], [shared, 90]]) {
+    feed.setRange({ kind: 'custom', from: start, to: shared });
+    const p = state().page;
+    const dashboard = await dashboardFor(p, null);
+    const run = await exported(p, 'tokens', null);
+    assert.equal(dashboard.facts.tokens, expected);
+    assert.equal(JSON.parse(run('json').text).totals.tokens, expected);
+    assert.equal(Number(csv(run('csv').text)[0].total_tokens), expected);
+    assert.deepEqual(p.range, { from: start, to: calendar.add(1, shared) });
+  }
+});
+
+async function checkOfflineDays(p, tab, expected) {
+  const dashboard = await dashboardFor(p, null);
+  const run = await exported(p, 'tokens', null);
+  const data = JSON.parse(run('json').text);
+  const rows = csv(run('csv').text);
+  const total = expected.reduce((sum, value) => sum + value, 0);
+  assert.deepEqual([dashboard.facts.tokens, data.totals.tokens, Number(rows[0].total_tokens)], [total, total, total]);
+  assert.equal(tab.allAgentsValue(p), String(total));
+  assert.deepEqual(dashboard.trend.bars.map(bar => bar.total), expected);
+  assert.deepEqual(data.series.points.map(point => point.tokens), expected);
+  assert.deepEqual(rows.filter(row => row.section === 'daily').map(row => Number(row.total_tokens)), expected);
+  assert.deepEqual(p.hostIds, ['b', 'a']);
+  assert.equal(data.filters.host, 'Two, One');
+}
+
+for (const [boundary, last, zeroDays] of [
+  ['recent days', calendar.add(1, from), [0, 60]],
+  ['the week boundary', calendar.heatmapRange(calendar.add(2, from)).from, [5, 60]],
+]) {
+  for (const result of ['unavailable database', 'failed summary', 'failed status', 'confirmed zero']) {
+    test(`offline days after midnight for ${boundary} with one computer reporting ${result}`, async t => {
+      const first = calendar.add(-1, last);
+      const { feed, a, offline, state, tab } = await acrossMidnight(t, { kind: 'days', days: 7 }, {
+        a: [[first, 5], [last, 30]], b: [[last, 60]],
+      }, result);
+      await feed.refresh();
+      assert.equal(state().hosts.find(host => host.id === a.id).status.unavailable, result === 'unavailable database');
+      assert.equal(state().status.unavailable, false);
+      feed.updateHosts([offline, { ...a, online: false }]);
+      feed.setRange({ kind: 'custom', from: first, to: last });
+      await checkOfflineDays(state().page, tab, result === 'confirmed zero' ? zeroDays : [5, 90]);
+    });
+  }
+}
+
+test('offline ranges keep days only the refreshed computer read before the week changed', async t => {
+  const shared = calendar.heatmapRange(calendar.add(2, from)).from;
+  const earlier = calendar.add(-1, shared);
+  const { feed, a, offline, state, tab } = await acrossMidnight(t, { kind: 'days', days: 7 }, {
+    a: [[earlier, 5], [shared, 30]], b: [[shared, 60]],
+  });
+  const refreshed = { ...a, online: false };
+  feed.updateHosts([offline, refreshed]);
+  for (const [start, end, expected] of [[earlier, earlier, [5]], [shared, shared, [90]], [earlier, shared, [5, 90]]]) {
+    feed.setRange({ kind: 'custom', from: start, to: end });
+    await checkOfflineDays(state().page, tab, expected);
+  }
+  feed.updateHosts([refreshed]);
+  assert.equal((await dashboardFor(state().page, null)).facts.tokens, 35);
+  feed.setRange({ kind: 'all' });
+  assert.equal((await dashboardFor(state().page, null)).facts.tokens, 35);
+});
+
+test('offline days prefer a newer zero to an older exact range and ignore another time zone', async t => {
+  const today = calendar.add(2, from);
+  const shared = calendar.heatmapRange(today).from;
+  const earlier = calendar.add(-1, shared);
+  const range = { kind: 'custom', from: earlier, to: shared };
+  const host = { id: 'a', name: 'One', online: true };
+  let local = calendar;
+  let state;
+  const feed = new UsageFeed(async (_, method, params) => {
+    if (method !== 'usage.summary') throw Error('unavailable');
+    const days = params.from === earlier ? [
+      { day: params.dayStarts.indexOf(earlier), agentId, input: 3 },
+      { day: params.dayStarts.indexOf(earlier), agentId: 'other', input: 2 },
+      { day: params.dayStarts.indexOf(shared), agentId, input: local === calendar ? 30 : 100 },
+    ] : [{ day: params.dayStarts.indexOf(today), agentId, input: 7 }];
+    const models = days.map(row => ({ ...row, model: 'M' }));
+    return { days, models, projects: [], sources: {}, agents: [agentId, 'other'], pricesAsOf: '', first: earlier };
+  }, value => { state = value; }, () => local, () => today);
+  t.after(() => feed.close());
+  feed.setRange(range);
+  feed.open([host]);
+  await new Promise(setImmediate);
+  feed.setRange({ kind: 'days', days: 7 });
+  await new Promise(setImmediate);
+  local = new UsageCalendar(1, 'Other');
+  feed.setRange(range);
+  await new Promise(setImmediate);
+  feed.updateHosts([{ ...host, online: false }]);
+  local = calendar;
+  feed.setRange(range);
+  const p = state.page;
+  const run = await exported(p, 'tokens', null);
+  const data = JSON.parse(run('json').text);
+  const dashboard = await dashboardFor(p, null);
+  assert.equal(dashboard.facts.tokens, 5);
+  assert.equal(dashboard.activity.days.at(-1).parts.input, 7);
+  assert.deepEqual(data.breakdowns.agents.map(row => row.tokens), [3, 2]);
+  assert.deepEqual(data.series.points.map(point => point.tokens), [5, 0]);
+  assert.deepEqual(csv(run('csv').text).filter(row => row.section === 'daily').map(row => row.total_tokens), ['5', '0']);
+  assert.equal(data.filters.dailyOnly, true);
+  assert.deepEqual(data.breakdowns.models, []);
+  assert.equal(p.hours, null);
+});
+
+test('across midnight a previously selected day keeps matching hourly readings from both computers', async t => {
+  const { state } = await acrossMidnight(t, { kind: 'custom', from, to: from });
+  const data = JSON.parse((await exported(state().page))('json').text);
+  assert.equal(data.filters.dailyOnly, false);
+  assert.equal(data.series.unit, 'hour');
+  assert.equal(data.series.points[0].tokens, 90);
+  assert.equal(data.breakdowns.models[0].tokens, 90);
+});
+
+test('across midnight a partial cache contributes only its covered days and identifies them', async t => {
+  const { tab, state } = await acrossMidnight(t);
+  const p = state().page;
+  const run = await exported(p);
+  const data = JSON.parse(run('json').text);
+  const rows = csv(run('csv').text);
+  assert.deepEqual(data.series.points.slice(-3).map(point => point.tokens), [90, 18, 11]);
+  assert.equal((await dashboardFor(p, agentId)).facts.tokens, 119);
+  assert.equal(rows[0].total_tokens, '119');
+  assert.equal(data.filters.host, 'Two (2026-04-28..2026-05-03), One');
+  assert.ok(rows[0].name.includes(data.filters.host));
+  assert.match(tab.hostNotice(state().hosts[0]), /Two.*Apr 28.*May 3/);
+});
+
+test('across midnight missing days and other sources never supply a cached zero or an extra host', async t => {
+  const { feed, monday, state } = await acrossMidnight(t);
+  feed.setRange({ kind: 'custom', from: monday, to: monday });
+  await new Promise(setImmediate);
+  assert.deepEqual(state().hosts[0].cacheMiss, { from: monday, to: calendar.add(1, monday) });
+  assert.equal(state().hosts[0].readAt, null);
+  assert.deepEqual(state().page.hostIds, ['a']);
+  assert.equal((await dashboardFor(state().page, null)).facts.tokens, 11);
+  feed.setScope('kettu');
+  feed.setRange({ kind: 'custom', from, to: from });
+  await new Promise(setImmediate);
+  const data = JSON.parse((await exported(state().page))('json').text);
+  assert.equal(state().hosts[0].cacheMiss, 'kettu');
+  assert.deepEqual([data.filters.host, data.filters.scope, data.totals.tokens], ['One', 'kettu', 8]);
 });
 
 test('the range selector and title reflect the seven-day offline fallback and clipped dates', async t => {

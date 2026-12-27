@@ -768,6 +768,8 @@
   },
   "merge": {
     "action": "Merge",
+    "originalTarget": "Original merge target",
+    "retryTarget": "Retry merge target",
     "way": "Merge method: {{method}}",
     "choose": "Merge method",
     "method": {

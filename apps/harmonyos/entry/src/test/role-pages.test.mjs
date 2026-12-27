@@ -313,7 +313,7 @@ test('computer role entry distinguishes missing methods from connection failures
 function newSession() {
   const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
   const app = Object.assign(store(), {
-    newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [],
+    newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [], restoreAttachments() {},
     isOfficialDisabled: () => false, defaultProviderView: () => null,
     prepareSession: async () => null, discardSession: async () => {}, setPreparedConfig: async () => {},
     hostSettingsByHost: {}, async createSession(...params) { this.created = params; return 's'; },

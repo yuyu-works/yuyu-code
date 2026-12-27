@@ -311,6 +311,8 @@ export interface ThreadWrite {
   entries: PositionedEntry[]
   /** Drops everything stored for the session first, as after a replay from the agent. */
   replace?: boolean
+  /** The whole proposed order. Move existing rows without changing their stored contents. */
+  insertOnly?: boolean
   /** An edit from a message: the entries from this position on leave the thread first. */
   cut?: number
   /**

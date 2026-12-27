@@ -729,6 +729,8 @@
   },
   "merge": {
     "action": "合并",
+    "originalTarget": "原步骤的合并目标",
+    "retryTarget": "重试时的合并目标",
     "way": "合并方式：{{method}}",
     "choose": "合并方式",
     "method": {

@@ -71,6 +71,7 @@ export interface UsageHours { starts: number[]; summary: UsageSummary; }
 export interface UsagePage {
   hostNames?: string[];
   hostIds?: string[];
+  hostRanges?: Array<DayRange | undefined>;
   cached?: boolean;
   dailyOnly?: boolean;
   calendar: UsageCalendar;
