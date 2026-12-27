@@ -30,6 +30,21 @@ import YuyuKit
     #expect(local.preview(daily, now: now).first?.at == nine + 16 * 3_600_000)
   }
 
+  @Test func previewUsesWeekdaysThroughDaySixInTheScheduleZone() throws {
+    let trigger = RoutineTrigger(schedule: .standard, timeZone: "Asia/Shanghai")
+    let clock = RoutineScheduleClock(trigger, host: "UTC")
+    let locale = Locale(identifier: "zh-Hans-CN")
+    let now = Date(timeIntervalSince1970: try ms("2026-12-26T16:30:00Z") / 1000)
+    func label(_ once: String) -> String {
+      let date = clock.date(once: once)
+      let day = clock.previewDay(date, daysFromToday: clock.dayDelta(date, now: now), locale: locale)
+      return "\(day) \(clock.clock(date))"
+    }
+    #expect(label("2026-12-29T09:00") == "周二 09:00")
+    #expect(label("2027-01-02T00:15") == "周六 00:15")
+    #expect(label("2027-01-03T09:00") == "1月3日 09:00")
+  }
+
   @Test func editingOneMinutePreservesTheTasksZone() throws {
     let wire: JSONValue = [
       "kind": "schedule",

@@ -58,6 +58,12 @@ public struct RoutineScheduleClock: Equatable, Sendable {
     calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
   }
 
+  /// The day part of a preview after today and tomorrow, in the schedule's zone.
+  public func previewDay(_ date: Date, daysFromToday: Int, locale: Locale = ShownLanguage.locale) -> String {
+    let style = Date.FormatStyle.dateTime.locale(locale)
+    return format(date, daysFromToday < 7 ? style.weekday(.abbreviated) : style.month(.abbreviated).day())
+  }
+
   public func format(_ date: Date, _ style: Date.FormatStyle) -> String {
     var local = style
     local.timeZone = zone

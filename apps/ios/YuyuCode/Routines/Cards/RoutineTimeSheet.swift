@@ -374,11 +374,12 @@ extension RoutineScheduleClock {
 
   func when(_ at: Double, now: Date) -> String {
     let date = RoutineFormat.date(at)
-    let time = format(date, .dateTime.hour().minute())
-    switch dayDelta(date, now: now) {
+    let time = clock(date)
+    let days = dayDelta(date, now: now)
+    switch days {
     case 0: return String(localized: "Today \(time)")
     case 1: return String(localized: "Tomorrow \(time)")
-    default: return "\(day(date, now: now)) \(time)"
+    default: return "\(previewDay(date, daysFromToday: days)) \(time)"
     }
   }
 }
