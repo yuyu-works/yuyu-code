@@ -41605,6 +41605,8 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     let nextError = 'temporary upstream 503'
     let emitBeforeFail = false
     const batches: PatchBatch[] = []
+    const attempts: unknown[] = []
+    const returnedCleared = vi.fn()
 
     const connection = {
       isClosed: false,
@@ -41615,7 +41617,8 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       reopen: () => {},
       newSession: async () => ({ sessionId: 'acp-5152', config: [] }),
       resumeSession: async () => ({ config: [] }),
-      prompt: async () => {
+      prompt: async (_id: string, blocks: unknown) => {
+        attempts.push(blocks)
         if (emitBeforeFail && registeredTarget) {
           const id = registeredTarget.context().nextId()
           registeredTarget.apply({
@@ -41644,7 +41647,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
         capabilities: {
           resumeSession: true,
           loadSession: false,
-          prompt: { image: false, audio: false, embeddedContext: false },
+          prompt: { image: true, audio: false, embeddedContext: false },
         },
       },
       connection,
@@ -41653,7 +41656,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     const { sessions } = manager(
       {},
       {
-        events: { patches: (batch) => batches.push(batch) },
+        events: { returnedCleared, patches: (batch) => batches.push(batch) },
         agents: {
           name: () => 'Claude Code',
           has: () => true,
@@ -41674,7 +41677,10 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     const created = await sessions.create({
       agentId: 'claude-code',
       projectPath: repo,
-      prompt: [{ type: 'text', text: 'do the task' }],
+      prompt: [
+        { type: 'text', text: 'do the task' },
+        { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'AAAA' } },
+      ],
     })
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
@@ -41692,11 +41698,24 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       description: 'temporary upstream 503',
     })
 
-    // 1. Manual retry failing with the same error and no output reuses the exact notice without stacking.
-    await sessions.retry(created.id)
+    // A late plan can arrive while idle. Two clicks must start only one new attempt.
+    returnedCleared.mockClear()
+    expect(
+      sessions.planSet(created.id, [
+        { content: 'Check result', priority: 'medium', status: 'completed' },
+      ]),
+    ).toBe(true)
+    expect((await sessions.snapshot(created.id)).entries.at(-1)?.kind).toBe('plan')
+    await Promise.all([sessions.retry(created.id), sessions.retry(created.id)])
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).status).toBe('ready')
     })
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual([
+      { type: 'text', text: 'do the task' },
+      { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+    ])
+    expect.soft(returnedCleared).toHaveBeenCalledTimes(1)
     const afterSameRetry = (await sessions.snapshot(created.id)).entries.filter(
       (e) => e.kind === 'notice',
     )
@@ -41773,6 +41792,41 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       cause: 'turn_failed',
       description: 'stream interrupted mid-reply',
     })
+
+    // The host may receive output while Retry is recovering launch options.
+    returnedCleared.mockClear()
+    const retry = sessions.retry(created.id)
+    registeredTarget!.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            id: registeredTarget!.context().nextId(),
+            kind: 'agent',
+            markdown: 'Late reply',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [],
+    })
+    await retry
+    expect(returnedCleared).not.toHaveBeenCalled()
+    expect(sessions.summary(created.id).status).toBe('ready')
+
+    // A card answer goes to the agent once, even if that turn also fails.
+    emitBeforeFail = false
+    await sessions.sendCardAnswer(created.id, 'Approved on the card')
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(attempts.at(-1)).toEqual([{ type: 'text', text: 'Approved on the card' }])
+    expect((await sessions.snapshot(created.id)).entries.at(-2)).toMatchObject({
+      kind: 'user',
+      approval: true,
+    })
+    await sessions.retry(created.id)
+    expect(sessions.summary(created.id).status).toBe('ready')
+    expect(attempts).toHaveLength(5)
   })
 })
 

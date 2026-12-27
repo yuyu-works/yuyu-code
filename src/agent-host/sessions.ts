@@ -22745,35 +22745,43 @@ export class SessionManager {
     }
     const status = live.thread.session.status
     const failed = canSend(status) ? retryableTurn(live.thread) : null
-    const hasTrailing = !failed && canSend(status) && trailingRetryableNotice(live.thread) !== null
-    const hadLimitLastTurn = live.record.lastTurn?.reason === 'limit'
+    const trailing = !failed && canSend(status) ? trailingRetryableNotice(live.thread) : null
+    const lastTurn = live.record.lastTurn
+    const hadLimitLastTurn = lastTurn?.reason === 'limit'
     if (
       failed ||
-      hasTrailing ||
+      trailing ||
       hadLimitLastTurn ||
       status === 'failed' ||
       status === 'auth_required'
     ) {
       this.deps.agents.assertEnabled(live.record.agentId)
     }
-    if (failed) {
+    if (failed || trailing) {
       await this.recoverMissingStartOptionsForRetry(live)
       if (
         !this.isLiveCurrent(sessionId, live) ||
         live.opening ||
+        live.turn ||
+        !canSend(live.thread.session.status) ||
+        this.blockingWaitingCount(live) > 0 ||
+        live.record.lastTurn !== lastTurn ||
         this.hasActiveTransition(live) ||
         this.isTeardownPending(sessionId)
       ) {
         return false
       }
+      // Another retry or a late reply may have taken this failure while options loaded.
+      if (failed) {
+        const current = retryableTurn(live.thread)
+        if (current?.notice !== failed.notice || current.prompt !== failed.prompt) return false
+      } else if (trailingRetryableNotice(live.thread) !== trailing) return false
       this.resumeBackgroundQueue(live)
       live.used = true
       // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
       delete live.record.cancelledLimit
-      if (failedAfterTurnEnd(live.thread, failed)) {
-        // The opening user prompt already settled before a background wakeup failed; resume in
-        // place instead of resending a stale prompt from an earlier turn segment. Because the
-        // original prompt is not resent here, preserve any returned composer draft and attachments.
+      if (!failed || failedAfterTurnEnd(live.thread, failed)) {
+        // A paged-out or already settled prompt is not resent. Keep its draft and attachments.
         this.sendPrompt(
           live,
           'resume',
@@ -22802,36 +22810,6 @@ export class SessionManager {
         interSessionKindOfEntry(live.thread, failed.prompt),
         options?.recoverGoneWorktree,
         failed.notice.cause === 'turn_failed' ? failed.notice.id : null,
-      )
-      return true
-    }
-    if (canSend(status) && trailingRetryableNotice(live.thread)) {
-      await this.recoverMissingStartOptionsForRetry(live)
-      if (
-        !this.isLiveCurrent(sessionId, live) ||
-        live.opening ||
-        this.hasActiveTransition(live) ||
-        this.isTeardownPending(sessionId)
-      ) {
-        return false
-      }
-      this.resumeBackgroundQueue(live)
-      live.used = true
-      // 用户主动重试截断页末尾的失败回合时，同样清除已取消的限额窗口标记。
-      delete live.record.cancelledLimit
-      this.sendPrompt(
-        live,
-        'resume',
-        [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
-        retryContinueFrom(),
-        portId,
-        undefined,
-        undefined,
-        true,
-        undefined,
-        undefined,
-        undefined,
-        options?.recoverGoneWorktree,
       )
       return true
     }

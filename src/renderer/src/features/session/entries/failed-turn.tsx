@@ -48,11 +48,15 @@ function useFailedTurnRetry(sessionId: string, entryId: string) {
   const [failed, setFailed] = useState<string | null>(null)
   const retry = (switchAgent?: RetrySwitchAgentParams) => {
     if (pageIsKept(sessionId) || !content || inFlight.current) return
+    const summary = useSessionsStore.getState().byId[sessionId]
+    const replica = useThreadsStore.getState().replicas[sessionId]
+    const current = failedTurnRetryContent(replica, entryId, summary?.worktree)
+    if (!current || isLeftBotChat(summary)) return
     inFlight.current = true
     setRetrying(true)
     setFailed(null)
     // Hold after success until the turn starts and the replica removes these actions.
-    retrySession(sessionId, { content, switchAgent }).catch((e: unknown) => {
+    retrySession(sessionId, { content: current, switchAgent }).catch((e: unknown) => {
       inFlight.current = false
       setFailed(errorMessage(e))
       setRetrying(false)
