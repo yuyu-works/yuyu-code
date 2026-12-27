@@ -218,6 +218,10 @@ export struct DeviceViewerPage {
     return this.store.hostById(this.hostId)?.name ?? this.copy().computerTitle;
   }
 
+  private previewReady(): boolean {
+    return this.watching || this.fallbackReason.length > 0;
+  }
+
   private handleStopTurn(): Promise<void> {
     return this.controlDevice('stop');
   }
@@ -240,7 +244,7 @@ export struct DeviceViewerPage {
     const allowed = this.store.deviceActionGuard(host);
     const current = (): boolean => {
       if (token !== this.generation || !this.isOnScreen || !this.foreground || this.inactive ||
-        this.security.locked || this.blocked || !allowed() || this.hostId !== host ||
+        this.security.locked || this.blocked || !this.previewReady() || !allowed() || this.hostId !== host ||
         this.sessionId !== session || (this.fullSessionId && this.fullSessionId !== fullId) ||
         this.device.id !== id || this.initialDevice.id !== id || this.device.sessionId !== session ||
         this.device.state === 'unavailable' || this.device.state === 'shutdown') return false;
@@ -960,7 +964,7 @@ export struct DeviceViewerPage {
           });
 
           // Tap-guard popover when touching live phone while agent operates
-          if (this.tapGuardOpen && this.agentOperating()) {
+          if (this.previewReady() && this.tapGuardOpen && this.agentOperating()) {
             Column() {
               SurfaceTapGuardBubble({
                 title: formatLiveCopy(
@@ -985,7 +989,7 @@ export struct DeviceViewerPage {
           }
 
           Column({ space: 8 }) {
-            if (this.agentOperating() || this.userTookOver()) {
+            if (this.previewReady() && (this.agentOperating() || this.userTookOver())) {
               SurfaceOperatorCard({
                 mode: this.agentOperating() ? 'agent' : 'you',
                 title: this.agentOperating() ? this.copy().agentUsingDevice : this.copy().youTookOverDevice,

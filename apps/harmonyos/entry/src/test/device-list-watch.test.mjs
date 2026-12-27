@@ -441,7 +441,7 @@ function preview() {
   const device = { ...used, operator: { sessionId: 's', user: false } };
   const page = Object.assign(new DeviceViewerPage.struct(), {
     store, hostId: mine.hostId, sessionId: 's', fullSessionId: mine.id,
-    device, initialDevice: device, isOnScreen: true,
+    device, initialDevice: device, isOnScreen: true, watching: true,
   });
   return { page, store, writes, lock, toasts };
 }
@@ -489,6 +489,7 @@ test('a stale device stop cannot affect the next device or clear its busy flag',
   const first = page.handleStopTurn();
   page.initialDevice = { ...page.device, id: 'second' };
   page.onDevicePropChanged();
+  page.watching = true;
   const second = page.handleStopTurn();
   assert.equal(writes.length, 2);
   assert.equal(writes[0].allowed(), false);
@@ -499,6 +500,20 @@ test('a stale device stop cannot affect the next device or clear its busy flag',
   writes[1].reply.resolve({});
   await second;
   assert.equal(page.controlBusy, false);
+});
+
+test('a reconnect retires the old operator until a watch or snapshot fallback is ready', async () => {
+  const { page, writes } = preview();
+  page.stopStream();
+  const stale = page.handleStopTurn();
+  assert.equal(writes.length, 0);
+  await stale;
+  page.fallbackReason = 'Snapshots';
+  const fresh = page.handleStopTurn();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].allowed(), true);
+  writes[0].reply.resolve({});
+  await fresh;
 });
 
 test('preview controls reject locked, inactive or mismatched targets before sending', async () => {
