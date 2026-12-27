@@ -509,6 +509,10 @@ class TeamDirectory internal constructor(
     /** Checks the current grants without changing them. Only the resulting confirmation can be submitted. */
     suspend fun checkLeave(team: String, project: String? = null): TeamLeave = leaving(team, project, null)
 
+    /** Signing back in to the same account reuses this directory. */
+    fun isLeaveLoginCurrent(confirmation: TeamLeave.Confirmation): Boolean =
+        confirmation.project != null || confirmation.scope?.let { api.isCurrent(it.login) } == true
+
     suspend fun confirmLeave(confirmation: TeamLeave.Confirmation): TeamLeave = try {
         leaving(confirmation.team, confirmation.project, confirmation)
     } finally {
@@ -536,16 +540,25 @@ class TeamDirectory internal constructor(
                     answer = checked
                     return@act null
                 }
-            } else if (confirmation == null) {
-                val checked = api.previewLeave(team)
-                teamPreview = checked
-                session.leaveConfirmation = checked
-                answer = checked
+            }
+            try {
+                if (confirmation == null) {
+                    val checked = api.previewLeave(team)
+                    teamPreview = checked
+                    session.leaveConfirmation = checked
+                    answer = checked
+                    return@act null
+                }
+
+                currentCoroutineContext().ensureActive()
+                session.sendLeave(api, store, account, confirmation)
+            } catch (e: TeamCallException.Refused) {
+                if (e.code != "last_lead" || e.projectIds.isEmpty()) throw e
+                val names = view.projects.associate { it.id to it.name }
+                val projects = e.projectIds.map { id -> names[id].orEmpty().ifBlank { id } }
+                answer = TeamLeave.Blocked(TeamTrouble.LAST_LEAD, projects)
                 return@act null
             }
-
-            currentCoroutineContext().ensureActive()
-            session.sendLeave(api, store, account, confirmation)
             val done = guarded(session) {
                 if (project == null) clear(session, TeamEnding.LEFT)
                 else session.clearProject(store, account, project)

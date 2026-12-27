@@ -40,8 +40,12 @@ sealed class TeamCallException(message: String, cause: Throwable? = null) : Exce
     class SignInNeeded : TeamCallException("The team service wants a new sign-in")
 
     /** The team service itself said no, for the reason [code] names. */
-    class Refused(val status: Int, val code: String, val retryAfterMs: Long? = null) :
-        TeamCallException("The team service refused: $code (HTTP $status)") {
+    class Refused(
+        val status: Int,
+        val code: String,
+        val retryAfterMs: Long? = null,
+        internal val projectIds: List<String> = emptyList(),
+    ) : TeamCallException("The team service refused: $code (HTTP $status)") {
         /** What the request was about is not there, or not for this account. */
         val isNotThere: Boolean
             get() = (status == 403 || status == 404) && code != DEVICE_NOT_ALLOWED && code != REAUTH_REQUIRED
@@ -405,9 +409,11 @@ internal class TeamApi(
         }
     }
 
+    fun isCurrent(login: YuyuAccount.Session): Boolean = login.isCurrent && login === signIn.session
+
     private fun checkLogin(login: YuyuAccount.Session) {
         if (!signIn.isSignedIn) throw TeamCallException.SignInNeeded()
-        if (!login.isCurrent || login !== signIn.session) throw TeamTroubleException(TeamTrouble.CHANGED)
+        if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
     }
 
     private suspend fun <T> leaveCall(
@@ -426,9 +432,19 @@ internal class TeamApi(
         val answer = response.answer()
         // Do not include arbitrary response text (including an echoed scope token) in exceptions or logs.
         val code = answer?.textOrNull("error")
+        if (response.statusCode == 409 && code == "last_lead") {
+            val ids = (answer["projectIds"] as? JsonArray).orEmpty().mapNotNull { value ->
+                (value as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(TeamIds::isCanonical)
+            }.distinct()
+            throw TeamCallException.Refused(409, code, projectIds = ids)
+        }
         when (response.statusCode) {
             200 -> return readAnswer(response, answer, read)
-            401 -> throw TeamCallException.SignInNeeded()
+            401 -> {
+                // An old refusal must not mark the new login as needing a sign-in.
+                if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
+                throw TeamCallException.SignInNeeded()
+            }
             403 -> throw TeamTroubleException(
                 if (code == TeamCallException.REAUTH_REQUIRED) TeamTrouble.SIGN_IN_AGAIN else TeamTrouble.NOT_ALLOWED,
             )
@@ -437,7 +453,6 @@ internal class TeamApi(
                     "leave_scope_changed" -> TeamTrouble.CHANGED
                     "leave_scope_unavailable" -> TeamTrouble.STOPPED
                     "team_owner" -> TeamTrouble.TEAM_OWNER
-                    "last_lead" -> TeamTrouble.LAST_LEAD
                     TeamCallException.RESTORING -> TeamTrouble.RESTORING
                     else -> TeamTrouble.FAILED
                 },

@@ -238,7 +238,9 @@ internal class AppTeams(
             val project = confirmation.project
             val view = checked.state.value.teams.firstOrNull { it.id == team }
             val target = LeaveTarget(serverKey, checked.account, team, project)
-            val result = leaves.submit(target, request, isCurrent = { directory === checked }) {
+            val result = leaves.submit(target, request, isCurrent = {
+                directory === checked && checked.isLeaveLoginCurrent(confirmation)
+            }) {
                 checked.confirmLeave(confirmation)
             } ?: run {
                 confirmation.discard()

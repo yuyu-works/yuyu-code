@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -219,6 +220,35 @@ class TeamLeaveTest {
         assertNotNull(phone.keys(team))
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = [200, 401])
+    fun `a late team receipt settles the old leave without signing out a new login`(status: Int) = runTest {
+        join()
+        app.refresh()
+        world.asked.clear()
+        val question = preview()
+        assertTrue(app.isLeaveLoginCurrent(question))
+        world.waits = { _, path ->
+            if (path == confirmPath) {
+                phone.signIn.session.ended.complete(Unit)
+                phone.signIn.session = YuyuAccount.Session(1)
+            }
+        }
+        if (status == 401) world.instead = { TeamWorld.refusal(401, "invalid_token") }
+        val result = app.confirmLeave(question)
+        assertFalse(app.isLeaveLoginCurrent(question))
+        assertEquals(listOf(previewPath, confirmPath), world.asked)
+        if (status == 401) {
+            assertEquals(changed, result)
+            assertEquals(TeamReach.ANSWERED, app.state.value.reach)
+            assertEquals(TeamStanding.APPROVED, view.standing)
+            assertNotNull(phone.keys(team))
+        } else {
+            assertEquals(TeamLeave.Left(false), result)
+            assertNull(phone.keys(team))
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `cancelling a preview never records a leave`() = runTest {
@@ -419,7 +449,7 @@ class TeamLeaveTest {
         val another = Person("Another")
         project.people[another.account] = another
         val blocked = TeamLeave.Blocked(TeamTrouble.LAST_LEAD, listOf("Garden"))
-        assertEquals(TeamLeave.Blocked(TeamTrouble.LAST_LEAD), app.checkLeave(team.id))
+        assertEquals(blocked, app.checkLeave(team.id))
         assertEquals(blocked, app.checkLeave(team.id, project.id))
         project.people.remove(another.account)
         assertEquals(TeamLeave.Blocked(TeamTrouble.LAST_MEMBER), app.checkLeave(team.id, project.id))
@@ -428,6 +458,32 @@ class TeamLeaveTest {
         project.people[owner.account] = owner
         assertEquals(changed, app.confirmLeave(question))
         assertEquals(listOf(confirmPath), posts)
+    }
+
+    @Test
+    fun `a last lead refusal on confirmation identifies only the affected projects`() = runTest {
+        val garden = join()
+        team.project("Orchard").place(me)
+        app.refresh()
+        world.asked.clear()
+        val question = preview()
+        val unknown = UUID.randomUUID().toString()
+        world.instead = { path ->
+            if (path != confirmPath) null else TeamWorld.answer(409) {
+                put("error", "last_lead")
+                putJsonArray("projectIds") {
+                    add(garden.id)
+                    add("invalid")
+                    add(unknown)
+                    add(garden.id)
+                }
+            }
+        }
+        val blocked = TeamLeave.Blocked(TeamTrouble.LAST_LEAD, listOf("Garden", unknown))
+        assertEquals(blocked, app.confirmLeave(question))
+        assertEquals(changed, app.confirmLeave(question))
+        assertEquals(listOf(previewPath, confirmPath), world.asked)
+        assertEquals(TeamStanding.APPROVED, view.standing)
     }
 
     @Test

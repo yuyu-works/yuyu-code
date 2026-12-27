@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -169,11 +170,14 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                 val projects = team.projects.values.filter { person.account in it.people }
                 fun leads(project: WorldProject, member: Person) =
                     project.records.states.lastOrNull()?.members?.get(member.hex)?.role == 1
-                val lastLead = projects.any { project ->
+                val lastLead = projects.filter { project ->
                     project.people.size > 1 && leads(project, person) &&
                         project.people.values.none { it != person && leads(project, it) }
                 }
-                if (lastLead) return refusal(409, "last_lead")
+                if (lastLead.isNotEmpty()) return answer(409) {
+                    put("error", "last_lead")
+                    putJsonArray("projectIds") { lastLead.forEach { add(JsonPrimitive(it.id)) } }
+                }
                 val token = " scope/${UUID.randomUUID()}+== "
                 previews[token] = projects.associate { it.id to it.people.keys.toSet() }
                 answer {
@@ -822,7 +826,7 @@ internal class WorldProject(world: TeamWorld, val id: String, private val team: 
 /** A sign-in that the world knows. */
 internal class WorldSignIn(private val world: TeamWorld, private val person: Person) : TeamSignIn {
     override var isSignedIn = true
-    override val session = YuyuAccount.Session(0)
+    override var session = YuyuAccount.Session(0)
     private var token = issue()
 
     private fun issue() = "token-${UUID.randomUUID()}".also { world.tokens[it] = person }
