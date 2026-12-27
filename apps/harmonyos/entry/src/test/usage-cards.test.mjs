@@ -308,7 +308,7 @@ test('a known offline or connecting computer can open cached usage but not its B
 
 test('changing the page preference republishes both forms and survives a cold redraw without a new request', async () => {
   const { openApp } = await import('./app-store.mjs');
-  const { store } = openApp(new Map(), { writeAppearancePref() {}, APPEARANCE_KEY_PLAN_LIMIT_DISPLAY: 'mode' });
+  const { store } = openApp(new Map(), { saveAppearancePref: async () => true, APPEARANCE_KEY_PLAN_LIMIT_DISPLAY: 'mode' });
   const { widget, data, shown, installed, files } = usageLauncher();
   installed.push('PlanLimits', 'Overview');
   const id = 'h1';

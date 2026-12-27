@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { popLayout } from '../main/ets/theme/PopPlace.ts';
@@ -89,6 +90,49 @@ test('reduced motion keeps the final geometry and rows still and changes the plu
   assert.deepEqual([first.angle, closing.angle], [45, 0]);
   assert.deepEqual([first.opacity, last.opacity, popFrame(last, false, 120, true).opacity], [0, 1, 0]);
   assert.ok(closing.opacity > 0 && closing.opacity < 1);
+});
+
+test('a mounted menu follows appearance changes and remeasures the current submenu', () => {
+  const metrics = load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } });
+  const { scaledFont } = load('theme/Typography.ets');
+  const { PopMenu, PopEntry } = load('components/PopMenu.ets', {
+    ...metrics, ...motion, ...place, backSteps: new BackSteps(), scaledFont,
+    glassOptions: (_, dark) => ({ dark }), withAlpha: color => color,
+  });
+  const ui = {
+    getFocusController: () => ({ requestFocus() {} }),
+    getMeasureUtils: () => ({ measureTextSize: ({ fontSize }) => ({ width: parseFloat(fontSize) * 11 }) }),
+    px2vp: n => n, createAnimator: () => ({ cancel() {}, play() { this.onFinish(); } }),
+  };
+  const further = PopEntry.further('Options', '', '', [PopEntry.row('Choose a computer', '', () => {})]);
+  const light = { palette: { raised: 'white', ink: 'black' }, isDark: false, textSizeIndex: 2 };
+  const dark = { palette: { raised: 'black', ink: 'white' }, isDark: true, textSizeIndex: 6 };
+  const menu = open(PopMenu, { ...light, anchor: button, open: true, getUIContext: () => ui, entries: () => [further] });
+  // Only @Prop fields are refreshed by the parent after the first render.
+  const source = readFileSync(new URL('../main/ets/components/PopMenu.ets', import.meta.url), 'utf8');
+  const props = new Set([...source.matchAll(/@Prop\s+(?:@Watch\('[^']+'\)\s+)?(\w+)/g)].map(match => match[1]));
+  const update = values => {
+    for (const [key, value] of Object.entries(values)) if (props.has(key)) menu[key] = value;
+  };
+  menu.pick(further, 0);
+  const check = ({ palette, isDark, textSizeIndex }) => {
+    const glass = all(menu, 'Stack').find(stack => stack.backgroundBlurStyle);
+    assert.equal(glass.backgroundColor[0], palette.raised);
+    assert.equal(glass.backgroundBlurStyle[1].dark, isDark);
+    const item = all(menu, 'Text').at(-1);
+    assert.equal(item.fontColor[0], palette.ink);
+    assert.equal(item.fontSize[0], scaledFont(metrics.TypeSize.row, textSizeIndex));
+    assert.equal(menu.title, 'Options');
+  };
+  check(light);
+  const width = menu.layout.card.width;
+  update(dark);
+  check(dark);
+  assert.ok(menu.layout.card.width > width);
+  update(light);
+  check(light);
+  assert.equal(menu.layout.card.width, width);
+  menu.aboutToDisappear();
 });
 
 test('an interrupted exit leaves the new menu up and only live rows take taps', () => {

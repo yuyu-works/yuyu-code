@@ -1947,6 +1947,10 @@
     "retryWithBackup": "用 {{agent}} 重试",
     "switchAgent": "换智能体",
     "viewUsage": "查看用量",
+    "unconfirmed": "执行任务的电脑尚未确认能否换智能体。",
+    "loadingAgents": "正在加载会话所在电脑的智能体…",
+    "offline": "请重新连接会话所在的电脑，再换智能体。",
+    "unavailable": "此会话暂时无法换智能体。",
     "noOtherAgent": "暂无其他可切换的智能体",
     "heldOutside": "请先在终端结束接管后再切换智能体"
   },

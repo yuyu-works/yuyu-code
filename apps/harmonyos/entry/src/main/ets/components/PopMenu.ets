@@ -173,9 +173,9 @@ export class MenuInk implements AttributeModifier<MenuAttribute> {
 export struct PopMenu {
   /** Read again after a tap that leaves the menu open. */
   entries: () => PopEntry[] = (): PopEntry[] => [];
-  palette: ThemePalette | undefined = undefined;
-  isDark: boolean = false;
-  textSizeIndex: number = 2;
+  @Prop palette: ThemePalette | undefined = undefined;
+  @Prop isDark: boolean = false;
+  @Prop @Watch('onTextSizeChanged') textSizeIndex: number = 2;
   /** The height there is where it opens; 0 leaves that to the system. */
   room: number = 0;
   /** In a page overlay, pass the button bounds relative to the safe area. Omit them for a system menu. */
@@ -283,6 +283,12 @@ export struct PopMenu {
 
   onAnchorChanged(): void {
     if (this.open && this.anchor && this.mounted) this.sizePage();
+  }
+
+  onTextSizeChanged(): void {
+    if (this.anchor && !this.mounted) return;
+    if (this.path.length > 0) this.firstWidth = this.widest(this.entries());
+    this.sizePage();
   }
 
   private sizePage(): void {
@@ -556,13 +562,13 @@ export struct PopMenu {
   }
 
   /** Wide enough for the longest row, so every row's end lines up. */
-  private widest(): number {
+  private widest(entries: PopEntry[] = this.shown): number {
     let widest = MenuSize.minWidth;
     const measure = this.getUIContext().getMeasureUtils();
     const row = scaledFont(TypeSize.row, this.textSizeIndex);
     const detail = scaledFont(TypeSize.detail, this.textSizeIndex);
-    for (let i = 0; i < this.shown.length; i++) {
-      const entry = this.shown[i];
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
       if (entry.kind !== 'row') continue;
       const name = this.getUIContext().px2vp(measure.measureTextSize({
         textContent: entry.name, fontSize: `${row}fp`, fontWeight: FontWeight.Medium, maxLines: 1,

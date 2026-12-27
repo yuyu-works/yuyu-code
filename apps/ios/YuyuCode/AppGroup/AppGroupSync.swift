@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import WidgetKit
+import YuyuKit
 import os
 
 private nonisolated struct NextChangeGate: Sendable {
@@ -17,11 +17,13 @@ extension AppModel {
       // The system gallery writes its own snapshots for the widgets.
       if SystemGallery.isOn { return }
     #endif
-    async let usage: Void = keepUsage(AppGroupFile.usage(in: container))
+    // One writer keeps the account readings, spend and today's token count in the same snapshot.
+    let pending = ObservedValue<WidgetUsage>()
+    async let usage: Void = keepUsage(AppGroupFile.usage(in: container), pending: pending)
     async let choices: Void = keepShareChoices(AppGroupFile.shareChoices(in: container))
     async let sessions: Void = keepSessions(AppGroupFile.sessions(in: container))
     async let faces: Void = keepFaces(in: container)
-    async let spend: Void = keepSpend(AppGroupFile.usage(in: container))
+    async let spend: Void = keepSpend(pending)
     _ = await (usage, choices, sessions, faces, spend)
   }
 
@@ -33,24 +35,35 @@ extension AppModel {
     try await Task.detached(priority: .utility) { try file.write(value) }.value
   }
 
-  private func keepUsage(_ file: AppGroupFile<UsageSnapshot>) async {
+  private func keepUsage(_ file: AppGroupFile<UsageSnapshot>, pending: ObservedValue<WidgetUsage>) async {
     var written = await Self.readFile(file)
     while !Task.isCancelled {
       var snapshot = UsageSnapshot(hosts: usageReadings, previous: written)
-      snapshot.spend = await Self.readFile(file)?.spend
       snapshot.hostNames = Dictionary(hosts.map { ($0.id, $0.displayName) }, uniquingKeysWith: { a, _ in a })
       snapshot.hostSystems = Dictionary(
         hosts.compactMap { host in host.info.system.map { (host.id, $0) } }, uniquingKeysWith: { a, _ in a })
+      let accountsChanged = snapshot != written
+      if let usage = pending.value {
+        pending.value = nil
+        usage.apply(to: &snapshot, harness: AgentMark.harness, name: LiveNames.agent, other: String(localized: "Other"))
+      }
       if snapshot != written {
         do {
           try await Self.writeFile(snapshot, to: file)
           written = snapshot
-          WidgetCenter.shared.reloadAllTimelines()
+          if accountsChanged {
+            WidgetCenter.shared.reloadAllTimelines()
+          } else {
+            WidgetCenter.shared.reloadTimelines(ofKind: "usage")
+          }
         } catch {
           Logger.appGroup.error("Could not write the widgets' snapshot: \(error.localizedDescription)")
         }
       }
+      // A reading may have arrived while the file was being written.
+      if pending.value != nil { continue }
       await nextChange {
+        _ = pending.value
         _ = languageRevision
         _ = usageReadings
         _ = hosts.map(\.displayName)

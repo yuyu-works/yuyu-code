@@ -25,6 +25,7 @@ import {
   parseAgentOwnPlugins,
   parseExternalSkillsFromMarketSkills,
   parseKeptMarketSkill,
+  checkedMarketSkills,
   parseKeptMarketSkillsFromSettings,
   parseMarketplaceCommunityDirectory,
   parseMarketplaceMcpCatalog,
@@ -107,6 +108,7 @@ import { batchPlugin, buildCommunityQueryParams, marketBatchUpdates, skillUpdate
 import {
   parseMarketWireEvent,
   parseMcpDiscoveryResult,
+  mcpInstallServers,
   parseMcpLibraryServersFromSettings,
 } from '../state/McpProtocol';
 import {
@@ -202,6 +204,9 @@ export struct SearchMarketplace {
   @State private installedCategory: MarketplaceCategory = 'all';
   @State private query: string = '';
   @State private installedQuery: string = '';
+  @State private refreshingDiscover: boolean = false;
+  @State private refreshingInstalled: boolean = false;
+  private refreshingSpace: string = '';
 
   // Sub-pages layered cleanly over the primary view
   @State private selectedDiscoverItem: MarketplaceDiscoverItem | null = null;
@@ -228,6 +233,7 @@ export struct SearchMarketplace {
 
   // Installed state
   @State private installedLoading: boolean = true;
+  private installedRead?: Promise<void>;
   @State private installedFailures: MarketplaceCategory[] = [];
   @State private installedSummary: MarketplaceInstalledSummary = emptyInstalledSummary();
   @State private mcpLibraryServers: McpLibraryServer[] = [];
@@ -270,7 +276,7 @@ export struct SearchMarketplace {
 
   private readonly categoryItems: MarketplaceCategory[] = MARKETPLACE_CATEGORIES.slice();
   private readonly primarySpaceItems: MarketplacePrimarySpace[] = MARKETPLACE_PRIMARY_SPACES.slice();
-  private readonly installedKindOrder: MarketplaceItemKind[] = ['plugin', 'skill', 'mcp', 'workflow'];
+  private readonly installedKindOrder: MarketplaceItemKind[] = ['plugin', 'mcp', 'skill', 'workflow'];
   private discoverScroller: Scroller = new Scroller();
   private installedScroller: Scroller = new Scroller();
   private hostGeneration: number = 0;
@@ -284,7 +290,8 @@ export struct SearchMarketplace {
     themeStore.initialize();
     this.pendingAddress = this.initialAddress;
     this.activeHostId = this.pendingAddress.length > 0 ? this.hostId : resolveMarketplaceHostId(this.store.hosts, this.hostId);
-    if (this.initialSpace === 'installed') {
+    if (this.initialSpace === 'installed' ||
+      (this.pendingAddress.length === 0 && !this.instanceState.policy.allowPublicMarketplace)) {
       this.primarySpace = 'installed';
       this.installedCategory = this.initialCategory;
     } else if (this.initialSpace === 'published') {
@@ -323,7 +330,8 @@ export struct SearchMarketplace {
       }
     });
     void this.reloadAllSpaces();
-    if (this.primarySpace === 'discover' && this.query.trim().length > 0) {
+    if (this.primarySpace === 'discover' && this.instanceState.policy.allowPublicMarketplace &&
+      this.query.trim().length > 0) {
       this.scheduleRemoteSearch(this.query);
     }
   }
@@ -588,7 +596,8 @@ export struct SearchMarketplace {
     this.remoteSearchItems = [];
     this.clearSearchTimer();
     void this.reloadAllSpaces();
-    if (this.primarySpace === 'discover' && this.query.trim().length > 0) {
+    if (this.primarySpace === 'discover' && this.instanceState.policy.allowPublicMarketplace &&
+      this.query.trim().length > 0) {
       this.scheduleRemoteSearch(this.query);
     }
   }
@@ -783,8 +792,18 @@ export struct SearchMarketplace {
   }
 
   private async loadInstalled(expectedHostGen: number = this.hostGeneration): Promise<void> {
-    const targetHostId = this.effectiveHostId();
     if (expectedHostGen !== this.hostGeneration) return;
+    const read = this.readInstalled(expectedHostGen);
+    this.installedRead = read;
+    try {
+      await read;
+    } finally {
+      if (this.installedRead === read) this.installedRead = undefined;
+    }
+  }
+
+  private async readInstalled(expectedHostGen: number): Promise<void> {
+    const targetHostId = this.effectiveHostId();
     const generation = ++this.installedGeneration;
     const current = (): boolean => generation === this.installedGeneration &&
       this.currentLoad(targetHostId, expectedHostGen);
@@ -853,17 +872,29 @@ export struct SearchMarketplace {
     this.recomputeDiscoverItems();
   }
 
-  private installedState(category: MarketplaceCategory = this.installedCategory): string {
+  private installedState(category: MarketplaceCategory = this.installedCategory, listsOnly: boolean = false): string {
     if (!this.isCurrentHostOnline()) return 'offline';
     if (this.installedLoading) return 'loading';
     const failed = category === 'all' ? this.installedFailures.length > 0 : this.installedFailures.includes(category);
-    return failed ? 'failed' : 'ready';
+    return failed || (!listsOnly && this.installedNotice(category).length > 0) ? 'failed' : 'ready';
   }
 
-  private installedNotice(): string {
-    const categories = this.installedCategory === 'all' ? this.installedFailures : [this.installedCategory];
-    const labels = categories.map((cat: MarketplaceCategory): string => marketplaceCategoryLabel(cat, this.ms()));
-    return marketInstalledNotice(this.strings.language, !this.isCurrentHostOnline(), labels);
+  private installedNotice(category: MarketplaceCategory = this.installedCategory): string {
+    const offline = !this.isCurrentHostOnline();
+    const labels = this.installedFailures.filter(cat => category === 'all' || cat === category)
+      .map((cat: MarketplaceCategory): string => marketplaceCategoryLabel(cat, this.ms()));
+    const unread = this.installedSummary.unread;
+    if (unread?.ownPlugins && (category === 'all' || category === 'plugin')) labels.push(this.ms().harnessPluginsSection);
+    if (offline) return marketInstalledNotice(this.strings.language, true, labels);
+    const notices: string[] = [];
+    if (labels.length) notices.push(marketInstalledNotice(this.strings.language, false, labels));
+    if (unread && (category === 'all' || category === 'skill') && (unread.skills === null || unread.skills.length)) {
+      notices.push(this.ms().catSkills + ' · ' + this.ms().installedUpdateCheckFailedToast);
+    }
+    if (unread && category !== 'plugin' && (unread.community === null || unread.community.length)) {
+      notices.push(this.ms().secCommunityTitle + ' · ' + this.ms().installedUpdateCheckFailedToast);
+    }
+    return notices.join('\n');
   }
 
   private async retryInstalled(): Promise<void> {
@@ -880,6 +911,12 @@ export struct SearchMarketplace {
   }
 
   private linkContextChanged(): void {
+    if (!this.instanceState.policy.allowPublicMarketplace && this.pendingAddress.length === 0) {
+      this.clearSearchTimer();
+      this.searchGeneration++;
+      this.remoteSearching = false;
+      this.selectPrimarySpace('installed');
+    }
     if (this.pendingAddress.length > 0) {
       if (this.locked) this.hostSheetOpen = false;
       void this.reloadAllSpaces();
@@ -1015,6 +1052,12 @@ export struct SearchMarketplace {
       return;
     }
     const mode = classifyMarketplaceInstallMode(item, null);
+    if ((mode === 'one_tap_skill' || mode === 'one_tap_theme') && this.store.hosts.length > 1 &&
+      (mode !== 'one_tap_theme' || !this.matchingInstalledThemeForDiscover(item))) {
+      this.quickInstallItem = item;
+      this.quickInstallOpen = true;
+      return;
+    }
     const hostId = this.effectiveHostId();
     if (hostId.length === 0) return;
     const title = resolveMarketplaceLocalizedText(
@@ -1077,7 +1120,7 @@ export struct SearchMarketplace {
       this.oneTapInstallingId = item.id;
       try {
         const srcKind: 'catalog' | 'kettu' = item.source === 'community' ? 'kettu' : 'catalog';
-        await this.store.installMarketSkill(hostId, srcKind, item.id, 'all');
+        await this.store.installMarketSkill(hostId, srcKind, item.id, 'all', this.store.hostWriteGuard(hostId));
         await this.loadInstalled(this.hostGeneration);
         this.store.showToast(
           this.ms().itemToastSkillInstalled
@@ -1141,49 +1184,33 @@ export struct SearchMarketplace {
 
   private async toggleInstalledItem(item: MarketplaceInstalledItem, isOn: boolean): Promise<void> {
     const hId = this.effectiveHostId();
+    const generation = this.hostGeneration;
     try {
-      if (item.kind === 'mcp') {
-        const existing = this.libraryServerById(item.id);
-        if (existing === undefined) return;
-        const updated: McpLibraryServer = {
-          id: existing.id,
-          name: existing.name,
-          title: existing.title,
-          source: existing.source,
-          version: existing.version,
-          site: existing.site,
-          spec: existing.spec,
-          agents: existing.agents,
-          on: isOn,
-          run: existing.run,
-          toolsOff: existing.toolsOff,
-          projects: existing.projects,
-          importedFrom: existing.importedFrom,
-          terminal: existing.terminal,
-          raw: existing.raw,
-        };
-        await this.store.putMcpLibraryServers(hId, [updated]);
+      if (item.kind === 'mcp' || item.kind === 'skill') {
+        const settings = await this.safeRequestHost(hId, 'settings.get', null);
+        if (!this.currentLoad(hId, generation)) return;
+        const servers = item.kind === 'mcp' ? mcpInstallServers(settings) : null;
+        const skills = item.kind === 'skill' ? checkedMarketSkills(settings) : null;
+        const server = servers?.find(row => row.id === item.id);
+        const skill = skills?.find(row => row.id === item.id);
+        if (server) {
+          server.on = isOn;
+          await this.store.putMcpLibraryServers(hId, [server]);
+        } else if (skill) {
+          skill.on = isOn;
+          await this.store.putKeptMarketSkills(hId, [skill]);
+        } else {
+          this.store.showToast(marketLinkNotice(servers || skills ? 'gone' : 'failed', this.strings.language),
+            '', undefined, 'alert');
+        }
       } else if (item.kind === 'plugin') {
         await this.store.setHostPluginEnabled(hId, item.id, isOn);
-      } else if (item.kind === 'skill') {
-        const existing = this.keptSkillById(item.id);
-        if (existing === undefined) return;
-        await this.store.putKeptMarketSkills(hId, [{
-          id: existing.id,
-          name: existing.name,
-          description: existing.description,
-          source: existing.source,
-          origin: existing.origin,
-          version: existing.version,
-          agents: existing.agents,
-          on: isOn,
-          raw: existing.raw,
-        }]);
       } else if (item.kind === 'workflow') {
         await this.store.setWorkflowEnabled(hId, item.id, isOn);
       }
-      await this.loadInstalled(this.hostGeneration);
+      if (this.currentLoad(hId, generation)) await this.loadInstalled(generation);
     } catch (err) {
+      if (!this.currentLoad(hId, generation)) return;
       this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
     }
   }
@@ -1247,7 +1274,7 @@ export struct SearchMarketplace {
 
   private updatableItems(): MarketplaceInstalledItem[] {
     return marketBatchUpdates(this.installedSummary, this.store.hostPlugins(this.effectiveHostId()), this.skillUpdates,
-      (kind: MarketplaceItemKind): boolean => this.installedState(kind) === 'ready');
+      (kind: MarketplaceItemKind): boolean => this.installedState(kind, true) === 'ready');
   }
 
   private async runUpdateAll(): Promise<void> {
@@ -1256,16 +1283,32 @@ export struct SearchMarketplace {
     this.updatingAll = true;
     const host = this.effectiveHostId();
     const generation = this.hostGeneration;
-    const current = (): boolean => generation === this.hostGeneration && host === this.effectiveHostId();
+    let verified: ((hostId: string) => boolean) | undefined = undefined;
+    const current = (): boolean => generation === this.hostGeneration && host === this.effectiveHostId() &&
+      (!verified || verified(host));
+    const eligible = (item: MarketplaceInstalledItem): boolean => this.updatableItems().some(row =>
+      row.id === item.id && row.kind === item.kind && row.version === item.version &&
+      row.availableUpdateRevision === item.availableUpdateRevision);
     let updated = 0;
     try {
+      if (list.some(item => item.kind === 'plugin')) {
+        try {
+          verified = await this.store.verifyPluginBatch([host]);
+        } catch (error) {
+          if (current()) this.store.showToast((error as Error).message, '', undefined, 'alert');
+          return;
+        }
+      }
       for (const item of list) {
+        // An update can trigger a list refresh before its receipt arrives.
+        while (current() && this.installedRead) await this.installedRead;
         if (!current()) return;
         try {
+          if (!eligible(item)) continue;
           if (item.kind === 'plugin') {
             const plugin = batchPlugin(item, this.store.hostPlugins(host));
             if (!plugin) continue;
-            await this.store.applyHostPluginUpdate(host, plugin);
+            await this.store.applyHostPluginUpdate(host, plugin, (): boolean => current() && eligible(item), verified);
             const after = this.store.hostPlugins(host).find((p: InstalledYuyuPlugin): boolean => p.id === item.id);
             if (after && !after.updateError && after.revision === item.availableUpdateRevision) updated++;
           } else if (item.kind === 'skill') {
@@ -1274,7 +1317,9 @@ export struct SearchMarketplace {
             if (item.sourceLabel === 'catalog') {
               const repo: SkillRepositoryRefresh = { id: item.id.split(':')[0], refresh: true };
               await this.store.requestHost(host, 'market.skillRepository', repo);
+              while (current() && this.installedRead) await this.installedRead;
               if (!current()) return;
+              if (!eligible(item)) continue;
             }
             // The computer keeps the existing agents and switch when adding a newer copy.
             const skill = parseKeptMarketSkill(await this.store.requestHost(host, 'market.addSkill', params));
@@ -1388,6 +1433,18 @@ export struct SearchMarketplace {
     return this.installedQuery.trim().length > 0;
   }
 
+  private showBuiltInTools(category: MarketplaceCategory): boolean {
+    return (category === 'all' || category === 'mcp') &&
+      this.ms().installedBuiltInTitle.toLowerCase().includes(this.installedQuery.trim().toLowerCase());
+  }
+
+  private matchingAgentPlugins(): ParsedAgentOwnPlugin[] {
+    const q = this.installedQuery.trim().toLowerCase();
+    if (!q) return this.agentOwnPlugins;
+    return this.agentOwnPlugins.filter((p: ParsedAgentOwnPlugin): boolean =>
+      `${p.id} ${p.harness} ${p.scope}`.toLowerCase().includes(q));
+  }
+
   private installedCountForCategory(cat: MarketplaceCategory): number {
     if (cat === 'theme') {
       if (this.themeRev < 0) return 1;
@@ -1406,8 +1463,9 @@ export struct SearchMarketplace {
       return count;
     }
     const all = this.filteredUserInstalledItems();
-    if (cat === 'all') return all.length;
-    let n = 0;
+    let n = this.showBuiltInTools(cat) ? 1 : 0;
+    if (cat === 'all' || cat === 'plugin') n += this.matchingAgentPlugins().length;
+    if (cat === 'all') return all.length + n;
     for (let i = 0; i < all.length; i++) {
       if (all[i].kind === cat) n++;
     }
@@ -1427,8 +1485,16 @@ export struct SearchMarketplace {
     return 0;
   }
 
+  private problemOrder(item: MarketplaceInstalledItem): number {
+    if (item.kind === 'mcp') return item.status === 'needs_sign_in' ? 0 : 1;
+    if (item.kind === 'plugin') return 2;
+    if (item.kind === 'workflow') return 3;
+    return 4;
+  }
+
   private problemItems(): MarketplaceInstalledItem[] {
-    return this.installedSummary.items.filter((it: MarketplaceInstalledItem): boolean => it.isProblem === true);
+    return this.installedSummary.items.filter((it: MarketplaceInstalledItem): boolean => it.isProblem === true)
+      .sort((a: MarketplaceInstalledItem, b: MarketplaceInstalledItem): number => this.problemOrder(a) - this.problemOrder(b));
   }
 
   private visibleSections(): DiscoverSectionGroup[] {
@@ -1464,6 +1530,7 @@ export struct SearchMarketplace {
 
   private installedStatusLabel(item: MarketplaceInstalledItem): string {
     const ms = this.ms();
+    if (item.kind === 'skill' && this.skillUpdates[item.id]?.hasUpdate) return ms.installedStatusUpdateAvailable;
     if (item.status === 'ready') return ms.installedStatusReady;
     if (item.status === 'running') return ms.installedStatusRunning;
     if (item.attentionKind === 'keys_held') return yuyuUiCopy(this.strings.language).mcpKeysHeld;
@@ -1508,29 +1575,45 @@ export struct SearchMarketplace {
   // MARK: - Top Bar & Menus
 
   @Builder
+  private ManualAddItems() {
+    MenuItem({ content: this.ms().installedAddMcp })
+      .onClick((): void => {
+        this.addMcpOpen = true;
+      });
+    MenuItem({ content: this.ms().installedAddGitHub })
+      .onClick((): void => {
+        this.addGitHubOpen = true;
+      });
+    MenuItem({ content: this.ms().installedAddFolder.replace('{host}', this.currentHostName()) })
+      .onClick((): void => {
+        this.addFolderOpen = true;
+      });
+  }
+
+  @Builder
+  private ManualAddMenu() {
+    Menu() {
+      this.ManualAddItems();
+    }
+  }
+
+  @Builder
   private InstalledAddMenu() {
     Menu() {
-      MenuItem({ content: this.ms().installedAddMcp })
-        .onClick((): void => {
-          this.addMcpOpen = true;
-        });
-      MenuItem({ content: this.ms().installedAddGitHub })
-        .onClick((): void => {
-          this.addGitHubOpen = true;
-        });
-      MenuItem({ content: this.ms().installedAddFolder.replace('{host}', this.currentHostName()) })
-        .onClick((): void => {
-          this.addFolderOpen = true;
-        });
-      MenuItem({ content: this.ms().installedAddImport })
-        .onClick((): void => {
-          this.importAllOpen = true;
-        });
-      MenuItem({ content: this.ms().themeImportAction })
-        .onClick((): void => {
-          this.installedCategory = 'theme';
-          this.selectPrimarySpace('installed');
-        });
+      if (this.isCurrentHostOnline()) {
+        this.ManualAddItems();
+        MenuItem({ content: this.ms().installedAddImport })
+          .onClick((): void => {
+            this.importAllOpen = true;
+          });
+      }
+      if (this.primarySpace === 'installed') {
+        MenuItem({ content: this.ms().themeImportAction })
+          .onClick((): void => {
+            this.installedCategory = 'theme';
+            this.selectPrimarySpace('installed');
+          });
+      }
     }
   }
 
@@ -1573,18 +1656,16 @@ export struct SearchMarketplace {
       .alignItems(HorizontalAlign.Center);
 
       Row({ space: 8 }) {
-        if (this.primarySpace === 'installed') {
+        if (this.primarySpace === 'installed' ||
+          (this.pendingAddress.length === 0 && this.instanceState.policy.allowPublicMarketplace)) {
           Button({ type: ButtonType.Circle }) {
             YuyuIcon({ icon: 'plus', iconSize: 18, tint: this.palette.ink });
           }
           .width(40)
           .height(40)
           .backgroundColor(this.palette.card)
-          .transition(
-            TransitionEffect.OPACITY
-              .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 }))
-              .animation({ duration: this.store.reduceMotion ? 0 : 180, curve: Curve.EaseOut }),
-          )
+          .accessibilityText(this.ms().searchFooterAddManually)
+          .enabled(!this.locked && (this.primarySpace === 'installed' || this.isCurrentHostOnline()))
           .bindMenu(this.InstalledAddMenu);
         }
 
@@ -1957,8 +2038,39 @@ export struct SearchMarketplace {
     .alignItems(HorizontalAlign.Start);
   }
 
+  private async refreshSpace(space: MarketplacePrimarySpace): Promise<void> {
+    const canRefresh = this.refreshingSpace.length === 0 && !this.locked;
+    try {
+      if (!canRefresh) return;
+      this.refreshingSpace = space;
+      if (space === 'installed') {
+        await this.retryInstalled();
+      } else if (this.instanceState.policy.allowPublicMarketplace && this.isCurrentHostOnline()) {
+        if (this.query.trim().length > 0) this.scheduleRemoteSearch(this.query);
+        await this.loadDiscover();
+      }
+    } finally {
+      if (canRefresh) this.refreshingSpace = '';
+      if (space === 'installed') {
+        this.refreshingInstalled = false;
+      } else {
+        this.refreshingDiscover = false;
+      }
+    }
+  }
+
   @Builder
   private DiscoverSpaceBody() {
+    Refresh({ refreshing: $$this.refreshingDiscover }) {
+      this.DiscoverContent();
+    }
+    .width('100%')
+    .height('100%')
+    .onRefreshing((): void => { void this.refreshSpace('discover'); });
+  }
+
+  @Builder
+  private DiscoverContent() {
     Column({ space: 0 }) {
       Search({
         value: this.query,
@@ -2074,9 +2186,8 @@ export struct SearchMarketplace {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.control)
                   .backgroundColor(this.palette.controlTint)
-                  .onClick((): void => {
-                    this.addMcpOpen = true;
-                  });
+                  .enabled(!this.locked && this.isCurrentHostOnline())
+                  .bindMenu(this.ManualAddMenu);
               }
               .width('100%')
               .padding(14)
@@ -2165,7 +2276,7 @@ export struct SearchMarketplace {
       }
     }
     .width('100%')
-    .layoutWeight(1);
+    .height('100%');
   }
 
   // MARK: - Rebuilt Installed Space (matching m-hos-installed.png, m-hos-add.png, i5-empty.png)
@@ -2306,7 +2417,49 @@ export struct SearchMarketplace {
   }
 
   @Builder
+  private BuiltInToolsRow() {
+    Row({ space: 12 }) {
+      MarketItemTile({
+        kind: 'mcp',
+        builtIn: true,
+        title: providersThemesStrings(this.strings.language).themeBuiltinName,
+        tileSize: 40,
+        palette: this.palette,
+      });
+      Column({ space: 2 }) {
+        Text(this.ms().installedBuiltInTitle)
+          .fontSize(scaledFont(15, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        Text(this.ms().installedBuiltInSub)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3);
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+      YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 });
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .backgroundColor(this.palette.card)
+    .alignItems(VerticalAlign.Center)
+    .onClick((): void => {
+      this.builtInSheetOpen = true;
+    });
+  }
+
+  @Builder
   private InstalledSpaceBody() {
+    Refresh({ refreshing: $$this.refreshingInstalled }) {
+      this.InstalledContent();
+    }
+    .width('100%')
+    .height('100%')
+    .onRefreshing((): void => { void this.refreshSpace('installed'); });
+  }
+
+  @Builder
+  private InstalledContent() {
     Column({ space: 0 }) {
       Search({ value: this.installedQuery, placeholder: this.ms().searchInstalledPlaceholder })
         .height(40)
@@ -2600,7 +2753,8 @@ export struct SearchMarketplace {
               .alignItems(HorizontalAlign.Center);
             } else {
               ForEach(this.installedKindOrder, (kind: MarketplaceItemKind) => {
-                if (this.installedItemsOfKind(kind).length > 0) {
+                if (this.installedItemsOfKind(kind).length > 0 ||
+                  (kind === 'mcp' && this.showBuiltInTools(this.installedCategory))) {
                   Column({ space: 6 }) {
                     Text(marketplaceCategoryLabel(kind, this.ms()))
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
@@ -2623,6 +2777,12 @@ export struct SearchMarketplace {
                         },
                         (item: MarketplaceInstalledItem): string => `grp-${this.activeHostId}-${kind}-${item.id}-${item.name}-${item.version}-${item.status}-${this.updateOnComputer(item)}`,
                       );
+                      if (kind === 'mcp' && this.showBuiltInTools(this.installedCategory)) {
+                        if (this.installedItemsOfKind(kind).length > 0) {
+                          Divider().color(this.palette.lineSubtle).margin({ left: 66 });
+                        }
+                        this.BuiltInToolsRow();
+                      }
                     }
                     .width('100%')
                     .borderRadius(20)
@@ -2636,7 +2796,7 @@ export struct SearchMarketplace {
             }
 
             // 4b. Active theme summary entry row in Installed > All
-            if (this.installedCategory === 'all') {
+            if (this.installedCategory === 'all' && !this.isInstalledSearchActive()) {
               Row({ space: 12 }) {
                 ThemeSwatchPreview({
                   light: themeStore.activeTheme() !== null
@@ -2675,41 +2835,8 @@ export struct SearchMarketplace {
               });
             }
 
-            // 5. Built into Kettu entry row
-            if (this.installedCategory === 'all' || this.installedCategory === 'mcp' || this.installedCategory === 'skill') {
-              Row({ space: 12 }) {
-                MarketItemTile({
-                  kind: 'mcp',
-                  builtIn: true,
-                  title: providersThemesStrings(this.strings.language).themeBuiltinName,
-                  tileSize: 40,
-                  palette: this.palette,
-                });
-                Column({ space: 2 }) {
-                  Text(this.ms().installedBuiltInTitle)
-                    .fontSize(scaledFont(15, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink);
-                  Text(this.ms().installedBuiltInSub)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1);
-                YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 });
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-              .borderRadius(20)
-              .backgroundColor(this.palette.card)
-              .alignItems(VerticalAlign.Center)
-              .onClick((): void => {
-                this.builtInSheetOpen = true;
-              });
-            }
-
-            // 6. Read-only harness-native plugins (Claude Code / Codex)
-            if (this.agentOwnPlugins.length > 0 && (this.installedCategory === 'all' || this.installedCategory === 'plugin')) {
+            // 5. Read-only harness-native plugins (Claude Code / Codex)
+            if (this.matchingAgentPlugins().length > 0 && (this.installedCategory === 'all' || this.installedCategory === 'plugin')) {
               Column({ space: 6 }) {
                 Row() {
                   Text(this.ms().harnessPluginsSection)
@@ -2725,7 +2852,7 @@ export struct SearchMarketplace {
                 .padding({ left: 4, right: 4 });
 
                 Column({ space: 0 }) {
-                  ForEach(this.agentOwnPlugins, (own: ParsedAgentOwnPlugin, idx: number) => {
+                  ForEach(this.matchingAgentPlugins(), (own: ParsedAgentOwnPlugin, idx: number) => {
                     if (idx > 0) {
                       Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
                     }
@@ -2768,7 +2895,7 @@ export struct SearchMarketplace {
       }
     }
     .width('100%')
-    .layoutWeight(1);
+    .height('100%');
   }
 
   // MARK: - Section "See all" Sub-view
@@ -2905,8 +3032,8 @@ export struct SearchMarketplace {
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
-        onInstalled: (): void => {
-          void this.loadInstalled(this.hostGeneration);
+        onInstalled: (host: string): void => {
+          if (host === this.effectiveHostId()) void this.loadInstalled(this.hostGeneration);
         },
         onTryInSession: (targetHostId: string, prompt: string): void => {
           this.onStartNewSession(targetHostId, prompt);
@@ -3194,9 +3321,7 @@ export struct SearchMarketplace {
           onBack: (): void => {
             this.youPageOpen = false;
           },
-          onReload: (): void => {
-            void this.loadPublished(this.hostGeneration);
-          },
+          onReload: (): Promise<void> => this.loadPublished(this.hostGeneration),
           onOpenSignIn: (): void => this.onOpenSignIn(),
           onOpenPublicPage: (handle: string, displayName: string, official: boolean): void => {
             this.publisherTarget = { handle, displayName, official };
@@ -3211,6 +3336,9 @@ export struct SearchMarketplace {
           this.TopBar();
 
           if (!this.instanceState.policy.allowPublicMarketplace && this.primarySpace === 'discover') {
+            if (this.pendingAddress.length === 0 && this.store.hosts.length > 0) {
+              this.SpaceSegmentBar();
+            }
             Column({ space: 12 }) {
               Stack({ alignContent: Alignment.Center }) {
                 YuyuIcon({ icon: 'shield', iconSize: 26, tint: this.palette.ink2 });

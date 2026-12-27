@@ -31,6 +31,7 @@ import {
   workflowCopy,
   workflowSourceLabel,
 } from '../theme/WorkflowStrings';
+import { workflowLimitsText, workflowStepReviewText } from '../yuyu/YuyuWorkflowText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { StepPickSheet } from '../components/StepPickSheet';
 import { TurnDots } from '../components/TurnDots';
@@ -238,6 +239,16 @@ export struct WorkflowDetailPage {
     }
   }
 
+  @Builder
+  private RetryFile() {
+    if (this.hostOnline() && !this.loadingFile) {
+      Button(workflowCopy(this.lang).retry)
+        .fontColor(this.palette.control)
+        .backgroundColor(this.palette.controlTint)
+        .onClick((): void => { if (this.hostOnline() && !this.loadingFile) void this.loadFile(); });
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
@@ -283,9 +294,18 @@ export struct WorkflowDetailPage {
         .alignItems(VerticalAlign.Center);
 
         if (this.entry() === undefined) {
-          Column() {
-            TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+          Column({ space: 12 }) {
+            if (this.hostOnline() && this.loadingFile) {
+              TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+            } else {
+              Text(this.hostOnline() ? this.errorText : workflowCopy(this.lang).offline)
+                .fontSize(14)
+                .fontColor(this.palette.ink2)
+                .textAlign(TextAlign.Center);
+              this.RetryFile();
+            }
           }
+          .padding(16)
           .width('100%')
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
@@ -397,6 +417,9 @@ export struct WorkflowDetailPage {
             .width('100%')
             .borderRadius(10)
             .backgroundColor(this.palette.dangerTint);
+          if (this.wfFile === undefined) {
+            this.RetryFile();
+          }
         }
 
         // Head summary card
@@ -425,6 +448,12 @@ export struct WorkflowDetailPage {
               .fontSize(14)
               .lineHeight(20)
               .fontColor(this.palette.prose);
+          }
+
+          if (e.workflow !== undefined && workflowLimitsText(e.workflow, this.lang).length > 0) {
+            Text(workflowLimitsText(e.workflow, this.lang))
+              .fontSize(13)
+              .fontColor(this.palette.ink2);
           }
 
           // Tap-to-toggle relative / exact approval & change timestamps (PR #88)
@@ -629,6 +658,11 @@ export struct WorkflowDetailPage {
                         Text(this.pinLabelFor(step))
                           .fontSize(12)
                           .fontColor(e.pins[step.id] !== undefined ? this.palette.control : this.palette.ink3);
+                        if (workflowStepReviewText(e, step, this.lang).length > 0) {
+                          Text(workflowStepReviewText(e, step, this.lang))
+                            .fontSize(12.5)
+                            .fontColor(this.palette.ink2);
+                        }
                       }
                       .alignItems(HorizontalAlign.Start)
                       .layoutWeight(1);
@@ -648,7 +682,7 @@ export struct WorkflowDetailPage {
                   }
                   .width('100%');
                 },
-                (step: WorkflowStep): string => `${step.id}:${e.pins[step.id]?.agentId ?? ''}:${e.pins[step.id]?.model ?? ''}`,
+                (step: WorkflowStep): string => `${e.hash}:${e.approval}:${step.id}:${e.pins[step.id]?.agentId ?? ''}:${e.pins[step.id]?.model ?? ''}`,
               );
             }
             .width('100%')

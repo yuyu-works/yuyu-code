@@ -165,6 +165,15 @@ function parseConfigSource(raw: unknown): McpConfigSource | null {
   };
 }
 
+// Only an absent scope means all projects. Never label a partial list as complete.
+export function mcpScopeReadable(server: McpLibraryServer): boolean {
+  const raw = obj(server.raw)?.projects;
+  if (raw === undefined) return true;
+  const paths = obj(raw)?.paths;
+  return server.projects !== undefined && Array.isArray(paths) &&
+    paths.length === server.projects.paths.length && server.projects.paths.every(path => path.length > 0);
+}
+
 export function parseMcpLibraryServer(raw: unknown): McpLibraryServer | null {
   const o = obj(raw);
   if (o === undefined) return null;
@@ -337,6 +346,22 @@ export function encodeMcpLibraryServerForPut(server: McpLibraryServer): Object {
   return base as Object;
 }
 
+/** Keep the original representation of every field this edit left alone, including omitted defaults. */
+export function legacyMcpEntry(server: McpLibraryServer): Object {
+  const original = parseMcpLibraryServer(server.raw);
+  if (!original) throw new Error('Invalid MCP entry');
+  const before = encodeMcpLibraryServerForPut(original) as WireObject;
+  const after = encodeMcpLibraryServerForPut(server) as WireObject;
+  const result: WireObject = { ...obj(server.raw) };
+  for (const key of Object.keys(before)) {
+    if (!(key in after)) delete result[key];
+  }
+  for (const key of Object.keys(after)) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) result[key] = after[key];
+  }
+  return result;
+}
+
 export function buildMcpEditPutParams(servers: McpLibraryServer[]): Object {
   return {
     patch: {
@@ -402,8 +427,9 @@ export function buildMcpPreviewParams(text: string): Object {
   return { text };
 }
 
-export function buildMcpStopInstanceParams(instanceId: string, serverId: string): Object {
-  return { serverId, instance: instanceId };
+export function buildMcpStopInstanceParams(instanceId: string, serverId: string, startedAt?: number): Object {
+  if (startedAt === undefined) return { serverId, instance: instanceId };
+  return { serverId, instance: instanceId, startedAt };
 }
 
 export function parseMcpCheck(raw: unknown): McpCheck | null {

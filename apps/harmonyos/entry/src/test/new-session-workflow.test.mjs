@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import { buildGitProjectPathParams } from '../main/ets/state/GitFilesProtocol.ts';
 import { appStoreFallbackError } from '../main/ets/state/LanguagePreferenceSync.ts';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
@@ -13,7 +14,7 @@ const sheetParts = {
 const { WorktreeSheet, resolveNewWorktree } = load('components/WorktreeSheet.ets', sheetParts);
 const { NewSessionWorktreeBlockSheet } = load('components/NewSessionBlocks.ets', sheetParts);
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...kit, attachmentsReady, ATTACHMENT_COUNT: 10, resolveNewWorktree,
+  ...kit, attachmentsReady, ATTACHMENT_COUNT: 10, buildGitProjectPathParams, resolveNewWorktree,
 });
 
 function workflowPage() {
@@ -53,6 +54,27 @@ for (const [name, Sheet] of Object.entries({ WorktreeSheet, NewSessionWorktreeBl
     }
   });
 }
+
+test('new sessions read the branch from git.status head and clear it on a detached project', async () => {
+  const { store, calls, answers } = openApp();
+  const page = Object.assign(new NewSessionPage.struct(), {
+    store, hosts: store.hosts, visible: true, hostId: 'h1', projectPath: '/one',
+    projects: [{ path: '/one', isRepository: true }, { path: '/two', isRepository: true }],
+  });
+  answers['git.status'] = { result: { head: { branch: 'feat/demo', detached: false } } };
+  await page.refreshGitSummary();
+  assert.equal(page.gitBranch, 'feat/demo');
+
+  page.projectPath = '/two';
+  answers['git.status'] = { result: { head: { branch: null, detached: true } } };
+  const refresh = page.refreshGitSummary();
+  assert.equal(page.gitBranch, '');
+  await refresh;
+  assert.equal(page.gitBranch, '');
+  assert.deepEqual(calls.map(c => [c.method, c.params.projectPath]), [
+    ['git.status', '/one'], ['git.status', '/two'],
+  ]);
+});
 
 test('task creation keeps a valid worktree branch and leaves automatic naming to the host', async () => {
   for (const branch of ['demo-review', 'feat/a-b', '']) {
@@ -179,4 +201,19 @@ test('the workflow picker hides old entries until retry succeeds and closes only
   assert.ok(controls(sheet).some(c => c.label.includes('Retry')));
   store.hostOnline = () => false;
   assert.ok(textOn(sheet).includes('offline'));
+});
+
+test('an unreadable row does not erase the saved workflow for this project', () => {
+  const { page, store } = workflowPage();
+  store.workflows = [];
+  store.unreadableWorkflows = [{ hostId: 'h1', id: 'one', name: 'First', index: 0 }];
+  const changes = [];
+  store.projectWorkflow = (host, path, choice) => {
+    if (choice !== undefined) changes.push(choice);
+    return 'one';
+  };
+  page.reconcileWorkflowChoice();
+  assert.deepEqual(changes, []);
+  assert.equal(page.selectedWorkflowId, 'one');
+  assert.equal(page.canStartWorkflow(), false);
 });

@@ -699,6 +699,17 @@ describe('createValidators', () => {
     }
   })
 
+  it('accepts an optional start time when stopping an MCP instance', () => {
+    const stop = posix['market.mcpStop']
+    const params = { serverId: 'manual:echo', instance: 'i1' }
+    expect(stop(params)).toEqual(params)
+    const timed = { ...params, startedAt: 1234 }
+    expect(stop(timed)).toEqual(timed)
+    for (const startedAt of ['1234', -1, 1.5, null]) {
+      rejects(() => stop({ ...params, startedAt }))
+    }
+  })
+
   it('takes a terminal takeover for an agent or a known app alone', () => {
     expect(posix['market.mcpTerminalPlan']({ target: 'codex~work' })).toEqual({
       target: 'codex~work',
@@ -2676,6 +2687,14 @@ describe('routine requests', () => {
     scope: { level: 'read', web: false },
     timeLimitMinutes: 60,
   }
+
+  it('preserves an explicit initial enabled state for routine copies', () => {
+    const create = posix['routines.create']
+    expect(create(draft)).not.toHaveProperty('enabled')
+    expect(create({ ...draft, enabled: false })).toHaveProperty('enabled', false)
+    expect(create({ ...draft, enabled: true })).toHaveProperty('enabled', true)
+    rejects(() => create({ ...draft, enabled: 'false' }))
+  })
 
   it('keeps the sessions of 100 runs unless the draft chooses another of the choices', () => {
     expect(posix['routines.create'](draft)).toMatchObject({ keptRunSessions: 100 })

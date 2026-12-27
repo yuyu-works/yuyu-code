@@ -31,6 +31,7 @@ import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { routineChangeActionHeading, routineCopy } from '../theme/RoutineStrings';
 import { sshAccessSubtitle, sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 import { extensionChangeHeadline, extensionChangeInboxKindLabel } from '../yuyu/YuyuExtensionChangeText';
+import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { botAsksText } from '../yuyu/YuyuPersonalAgentText';
 
 export function sessionReasonText(reason: string, lang: AppLanguage): string {
@@ -143,6 +144,7 @@ export function openRequestHeadline(
     case 'bot_target_access': {
       const e = req.entry?.botTargetAccess;
       if (e === undefined) return '';
+      if (e.unregisterProjectOnly === true) return botRemovalTitle(lang);
       if (e.handoff !== undefined) return handoffTitleText(e.handoff, lang);
       const botName = visibleInlineText(e.botName);
       const target = visibleInlineText(e.requestedProjectName ?? e.hostName);

@@ -211,6 +211,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
   const direct = obj(rem.direct) ?? {};
   const idle = obj(o.idleSessions);
   const wf = obj(o.workflow);
+  const steps = optNum(wf?.maxWorkingSteps);
   const cloud = obj(o.cloud);
   const cua = obj(o.computerUse);
   const diag = obj(o.diagnostics);
@@ -326,7 +327,10 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       minutes: Math.round(num(idle.minutes, 30)),
       maxLive: optNum(idle.maxLive),
     } : undefined,
-    workflow: wf !== undefined ? { enabled: bool(wf.enabled, true) } : undefined,
+    workflow: wf !== undefined ? {
+      enabled: bool(wf.enabled, true),
+      maxWorkingSteps: steps !== undefined && Number.isInteger(steps) && steps >= 1 && steps <= 12 ? steps : undefined,
+    } : undefined,
     cloud: cloud !== undefined ? { enabled: bool(cloud.enabled, true) } : undefined,
     computerUse: cua !== undefined ? {
       enabled: bool(cua.enabled, false),
@@ -440,6 +444,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
   if (patch.workflow !== undefined) {
     const wf: WireObject = {};
     if (patch.workflow.enabled !== undefined) wf.enabled = patch.workflow.enabled;
+    if (patch.workflow.maxWorkingSteps !== undefined) wf.maxWorkingSteps = patch.workflow.maxWorkingSteps;
     out.workflow = wf;
   }
   if (patch.cloud !== undefined) {

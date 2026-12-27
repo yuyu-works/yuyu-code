@@ -12,6 +12,8 @@ import type {
 } from '@yuyu/kit';
 import type { AgentStartOptions } from '../state/BotProtocol';
 import type { AppStore } from '../state/AppStore';
+import type { HostWireEvent } from '../state/LiveSessions';
+import { gitFilesCopy } from '../theme/GitFilesStrings';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
@@ -21,12 +23,18 @@ import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { agentPasswordConsentText } from '../yuyu/YuyuHostText';
 import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 type GeneralSwitch = 'strictPermissions' | 'agentPasswords' | 'backgroundFetch';
 type GeneralSetting = GeneralSwitch | 'autoFixMaxFailures';
+
+// Compare the original text first. Trimming applies only to new input.
+function pathDiffers(draft: string, saved: string): boolean {
+  return draft !== saved && draft.trim() !== saved;
+}
 
 @Component
 export struct HostGeneralSettingsPage {
@@ -40,8 +48,8 @@ export struct HostGeneralSettingsPage {
 
   @State shellPathDraft: string = '';
   @State worktreeDirDraft: string = '';
-  @State shellEdited: boolean = false;
-  @State worktreeEdited: boolean = false;
+  @State private shellBase: string = '';
+  @State private worktreeBase: string = '';
   @State idleState: IdleReleaseState | null = null;
   @State lightAgents: LightAgentChoice[] = [];
   @State lightRead: 'loading' | 'ready' | 'failed' = 'loading';
@@ -55,10 +63,14 @@ export struct HostGeneralSettingsPage {
   @State reading: boolean = false;
   private visit: number = 0;
   private stopWatching: () => void = () => {};
+  private stopSettings: () => void = () => {};
 
   aboutToAppear(): void {
     this.stopWatching = this.store.onHostConnectionChange((id: string): void => {
       if (id === '' || id === this.hostId) void this.load(false);
+    });
+    this.stopSettings = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
+      if (id === this.hostId && event.type === 'settings.changed') this.syncPaths();
     });
     void this.load(true);
   }
@@ -67,13 +79,14 @@ export struct HostGeneralSettingsPage {
     this.visit++;
     this.fresh = false;
     this.stopWatching();
+    this.stopSettings();
   }
 
   private switchHost(): void {
     this.shellPathDraft = '';
     this.worktreeDirDraft = '';
-    this.shellEdited = false;
-    this.worktreeEdited = false;
+    this.shellBase = '';
+    this.worktreeBase = '';
     this.lightAgents = [];
     this.pinning = false;
     this.lightAgentId = '';
@@ -222,32 +235,79 @@ export struct HostGeneralSettingsPage {
     toastFailure(request.then((): void => {}), this.strings.language);
   }
 
-  private syncPaths(st: HostSettings): void {
-    if (!this.shellEdited) this.shellPathDraft = st.terminal.shellPath;
-    if (!this.worktreeEdited) this.worktreeDirDraft = st.git.worktreeRoot;
+  private shellEdited(): boolean {
+    return pathDiffers(this.shellPathDraft, this.shellBase);
+  }
+
+  private worktreeEdited(): boolean {
+    return pathDiffers(this.worktreeDirDraft, this.worktreeBase);
+  }
+
+  private syncPaths(st: HostSettings | undefined = this.settings()): void {
+    if (st === undefined) return;
+    if (!this.shellEdited() || !pathDiffers(this.shellPathDraft, st.terminal.shellPath)) {
+      this.shellBase = st.terminal.shellPath;
+      this.shellPathDraft = this.shellBase;
+    }
+    if (!this.worktreeEdited() || !pathDiffers(this.worktreeDirDraft, st.git.worktreeRoot)) {
+      this.worktreeBase = st.git.worktreeRoot;
+      this.worktreeDirDraft = this.worktreeBase;
+    }
+  }
+
+  private currentPath(shell: boolean): string {
+    const st = this.settings();
+    return shell ? st?.terminal.shellPath ?? '' : st?.git.worktreeRoot ?? '';
+  }
+
+  private pathConflict(shell: boolean): boolean {
+    const current = this.currentPath(shell);
+    return shell ? this.shellEdited() && current !== this.shellBase && pathDiffers(this.shellPathDraft, current) :
+      this.worktreeEdited() && current !== this.worktreeBase && pathDiffers(this.worktreeDirDraft, current);
+  }
+
+  private resolvePath(shell: boolean, shown: string, keepMine: boolean): void {
+    if (this.saving || !this.pathConflict(shell) || shown !== this.currentPath(shell)) return;
+    if (shell) {
+      this.shellBase = shown;
+      if (!keepMine) this.shellPathDraft = shown;
+    } else {
+      this.worktreeBase = shown;
+      if (!keepMine) this.worktreeDirDraft = shown;
+    }
   }
 
   private canSavePaths(): boolean {
     const st = this.settings();
     return st !== undefined && this.fresh && !this.saving && this.store.hostOnline(this.hostId) &&
-      ((this.shellEdited && this.shellPathDraft.trim() !== st.terminal.shellPath) ||
-        (this.worktreeEdited && this.worktreeDirDraft.trim() !== st.git.worktreeRoot));
+      !this.pathConflict(true) && !this.pathConflict(false) &&
+      ((this.shellEdited() && pathDiffers(this.shellPathDraft, st.terminal.shellPath)) ||
+        (this.worktreeEdited() && pathDiffers(this.worktreeDirDraft, st.git.worktreeRoot)));
   }
 
   private async saveTextFields(): Promise<void> {
-    const st = this.settings();
-    if (st === undefined || !this.canSavePaths()) return;
+    if (!this.canSavePaths()) return;
     const id = this.hostId;
     const visit = this.visit;
-    const shell = this.shellPathDraft.trim();
-    const folder = this.worktreeDirDraft.trim();
-    const changeShell = this.shellEdited && shell !== st.terminal.shellPath;
-    const changeFolder = this.worktreeEdited && folder !== st.git.worktreeRoot;
     const active = (): boolean => visit === this.visit && id === this.hostId;
     const zh = this.strings.language === 'zh-CN';
     let failure: string = yuyuUiCopy(this.strings.language).saveFailed;
     this.saving = true;
     try {
+      const read = await this.store.refreshHostSettings(id);
+      if (!active()) return;
+      if (!read) {
+        this.fresh = false;
+        showAppToast(failure);
+        return;
+      }
+      this.syncPaths();
+      if (this.pathConflict(true) || this.pathConflict(false)) return;
+      const shell = this.shellPathDraft.trim();
+      const folder = this.worktreeDirDraft.trim();
+      const changeShell = this.shellEdited();
+      const changeFolder = this.worktreeEdited();
+      const beforeShell = this.settings();
       if (changeShell) {
         try {
           if (shell) await this.store.setHostShellPath(id, shell);
@@ -257,7 +317,19 @@ export struct HostGeneralSettingsPage {
         }
       }
       if (!active()) return;
-      if (changeFolder) {
+      // The shell write can succeed even if its readback fails. Never write the
+      // folder against the old snapshot when no reply or push replaced it.
+      if (changeShell && changeFolder && this.settings() === beforeShell) {
+        const refreshed = await this.store.refreshHostSettings(id);
+        if (!active()) return;
+        if (!refreshed) {
+          this.fresh = false;
+          showAppToast(failure);
+          return;
+        }
+      }
+      this.syncPaths();
+      if (changeFolder && this.worktreeEdited() && !this.pathConflict(false)) {
         try {
           await this.store.updateHostSettingsPatch(id, { git: { worktreeRoot: folder || null } });
         } catch (err) {
@@ -272,8 +344,7 @@ export struct HostGeneralSettingsPage {
       if (!active()) return;
       const shellSaved = this.settings()?.terminal.shellPath === shell;
       const folderSaved = this.settings()?.git.worktreeRoot === folder;
-      if (changeShell && shellSaved && this.shellPathDraft.trim() === shell) this.shellEdited = false;
-      if (changeFolder && folderSaved && this.worktreeDirDraft.trim() === folder) this.worktreeEdited = false;
+      this.syncPaths();
       if ((!changeShell || shellSaved) && (!changeFolder || folderSaved)) {
         showAppToast(zh ? '已保存' : 'Saved', '', undefined, 'check-circle');
       } else if (changeShell && changeFolder && shellSaved !== folderSaved) {
@@ -284,6 +355,29 @@ export struct HostGeneralSettingsPage {
       }
     } finally {
       this.saving = false;
+    }
+  }
+
+  @Builder
+  private PathConflict(shell: boolean) {
+    if (this.pathConflict(shell)) {
+      ForEach([this.currentPath(shell)], (latest: string) => {
+        Column({ space: 6 }) {
+          Text(gitFilesCopy(this.strings.language).conflictTitle.replace('{file}',
+            shell ? 'Shell' : hostAdminStrings(this.strings.language).generalWorktreeDir))
+            .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink);
+          Text(latest || providersThemesStrings(this.strings.language).defaultLabel)
+            .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+          Row({ space: 8 }) {
+            Button(gitFilesCopy(this.strings.language).reloadFromHost)
+              .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+              .onClick((): void => this.resolvePath(shell, latest, false));
+            Button(gitFilesCopy(this.strings.language).keepMine)
+              .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+              .onClick((): void => this.resolvePath(shell, latest, true));
+          }.enabled(!this.saving);
+        }.alignItems(HorizontalAlign.Start).width('100%');
+      }, (latest: string): string => latest);
     }
   }
 
@@ -303,6 +397,10 @@ export struct HostGeneralSettingsPage {
           .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
         Text(this.switchNote(field))
           .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+        if (field === 'agentPasswords') {
+          Text(agentPasswordConsentText(this.strings.language))
+            .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+        }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1);
       if (this.checking(field) !== '') {
         this.CheckResult(field);
@@ -668,12 +766,13 @@ export struct HostGeneralSettingsPage {
                 TextInput({ text: this.shellPathDraft, placeholder: '/bin/zsh' })
                   .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                   .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
+                  .fontColor(this.palette.ink).placeholderColor(this.palette.ink2).enabled(!this.saving)
                   .onChange((v: string): void => {
-                    if (v === this.shellPathDraft) return;
-                    this.shellEdited = true;
+                    if (this.saving || v === this.shellPathDraft) return;
                     this.shellPathDraft = v;
+                    if (this.shellBase !== this.currentPath(true)) this.syncPaths();
                   });
+                this.PathConflict(true);
               }.alignItems(HorizontalAlign.Start).width('100%');
 
               Column({ space: 4 }) {
@@ -682,12 +781,13 @@ export struct HostGeneralSettingsPage {
                 TextInput({ text: this.worktreeDirDraft, placeholder: '/Users/me/worktrees' })
                   .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                   .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
+                  .fontColor(this.palette.ink).placeholderColor(this.palette.ink2).enabled(!this.saving)
                   .onChange((v: string): void => {
-                    if (v === this.worktreeDirDraft) return;
-                    this.worktreeEdited = true;
+                    if (this.saving || v === this.worktreeDirDraft) return;
                     this.worktreeDirDraft = v;
+                    if (this.worktreeBase !== this.currentPath(false)) this.syncPaths();
                   });
+                this.PathConflict(false);
               }.alignItems(HorizontalAlign.Start).width('100%');
 
               Button(this.saving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)

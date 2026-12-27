@@ -1,5 +1,5 @@
 import {
-  groupResolvedByDay, permissionOpenKey, resolveBatchPermissionTarget,
+  groupResolvedByDay, overviewAnswerMatches, permissionAnswerKey, permissionToVerify, resolveBatchPermissionTarget,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { OverviewDoneDayGroup } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
@@ -86,8 +86,9 @@ export function needKey(line: NeedLine): string {
 export function batchIdentity(item: NeedItem): string {
   const req = item.request?.asks ?? item.request;
   const permission = req?.entry?.permission;
-  return JSON.stringify([item.hostId, item.id, item.sessionId ?? '', item.request?.id ?? '',
-    permission ? permissionOpenKey(permission) : '']);
+  return JSON.stringify([item.hostId, item.id, item.sessionId, item.kind, item.askedAt, item.botId,
+    item.botHomeHostId, item.request?.id, req?.entryId, permission?.resolvedOptionId, permission?.options,
+    permission ? permissionToVerify(permission, permission.options[0]?.optionId ?? '') : '']);
 }
 
 // A menu item may outlive the requests that were on screen. A changed batch
@@ -99,14 +100,14 @@ export function sameBatch(before: string[], current: NeedItem[]): boolean {
 
 function answered(row: NeedReview, pending: Record<string, PendingSessionAskState>, done: Map<string, number>): boolean {
   const item = row.need;
+  const key = permissionAnswerKey(item?.sessionId, item?.request);
   if (item?.sessionId) {
     const state = pending[item.sessionId];
-    if (item.request && state?.answeredRequestIds?.includes(item.request.id)) return true;
+    if (item.request && state?.answeredRequestIds?.includes(key ?? item.request.id)) return true;
     if (state?.answeredHere) return true;
   }
-  // The existing resolved list prefixes the original review key with "blk:".
-  const at = done.get(needKey(row));
-  return at !== undefined && at >= row.at;
+  return overviewAnswerMatches(item?.sessionId, item?.request, row.key, row.at,
+    (id: string): number | undefined => done.get(scopedKey(row.hostId, id)));
 }
 
 export function needView(input: NeedInput, now: number): NeedView {

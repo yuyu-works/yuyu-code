@@ -5,6 +5,9 @@ export interface YouWords {
   reach: string;
   background: string;
   signIn: string;
+  manageDevices: string;
+  accountOpenFailed: string;
+  linkOpenFailed: string;
   accountFailed: string;
   input: string;
   lock: string;
@@ -16,6 +19,7 @@ export interface YouWords {
 }
 
 const zh: YouWords = {
+  manageDevices: '在 %s 管理设备', accountOpenFailed: '无法打开账号网页', linkOpenFailed: '无法打开 GitHub 网页',
   local: '不登录使用鱼鱼 Code', paired: '可配合你配对的电脑使用',
   discover: '自动找到你的电脑', reach: '在任何地方连上它们', background: '应用关闭时也能收到通知',
   signIn: '登录或注册', accountFailed: '没能读到账号信息。', input: '对话与输入', lock: '应用锁定', unread: '没读到',
@@ -23,6 +27,8 @@ const zh: YouWords = {
 };
 
 const en: YouWords = {
+  manageDevices: 'Manage devices on %s', accountOpenFailed: 'Could not open the account page',
+  linkOpenFailed: 'Could not open GitHub',
   local: 'Yuyu Code without an account', paired: 'Works with the computers you pair',
   discover: 'Find your computers by themselves', reach: 'Reach them from anywhere',
   background: 'Notifications when the app is closed', signIn: 'Sign in or create one',

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
+import { controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { UsageFeed, effectiveUsageRange } from '../main/ets/state/UsageFeed.ts';
 import * as limits from '../main/ets/state/UsageLimitsModel.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
 
@@ -124,10 +124,10 @@ test('custom order keeps hidden positions, uses opaque keys and does not change 
   assert.equal(cards[0].hostId, 'a');
 });
 
-function usagePage() {
+function usagePage(overrides = {}) {
   const parts = {
     ...kit, ...model, ...words, ...limits, ...format, ...subscription, ...subscriptionText,
-    ...types, ...stats, ...numbers, ...filters, usageExport, partsWords,
+    ...types, ...stats, ...numbers, ...filters, effectiveUsageRange, usageExport, partsWords,
     ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
     ...load('theme/Strings.ets'), ...load('theme/ProjectStrings.ets'), ...load('theme/UsageFilterStrings.ets'),
     scaledFont: (n, index) => n * (1 + index / 10), MONO_FONT_FAMILY: 'mono',
@@ -139,7 +139,7 @@ function usagePage() {
   for (const name of ['UsageSubscriptionRow', 'UsageLimitsSection', 'UsageRangeBar', 'UsageFilters', 'UsageDashboard']) {
     Object.assign(parts, load('components/' + name + '.ets', parts));
   }
-  return load('yuyu/parity/YuyuUsagePage.ets', parts).YuyuUsagePage;
+  return load('yuyu/parity/YuyuUsagePage.ets', { ...parts, ...overrides }).YuyuUsagePage;
 }
 
 function storeFor(hosts, usage) {
@@ -156,6 +156,44 @@ function press(page, label) {
   assert.ok(result, label + ' in ' + textOn(page));
   result.press();
 }
+
+test('large usage text gets full-width notes and legends while figures stay on one line', async () => {
+  const columns = [];
+  const { UsageDashboard } = load('components/UsageDashboard.ets', {
+    ...types, ...stats, ...numbers, ...load('theme/Typography.ets'),
+    usageChartColors: load('components/UsageCharts.ets').usageChartColors,
+    GridRow: options => {
+      columns.push(options.columns);
+      return { $(draw) { draw(); return this; }, width() {} };
+    },
+  });
+  const dashboard = open(UsageDashboard, { page: (await reading([a])).page, palette: {}, textSizeIndex: 2 });
+  dashboard.facts.parts.cacheRead = 228800;
+  dashboard.facts.tokens = 350000;
+  dashboard.clockValues[10] = 100;
+  for (const step of [2, 6, 2]) {
+    dashboard.textSizeIndex = step;
+    const labels = textNodes(dashboard);
+    const style = label => {
+      const node = labels.find(node => node.text === label);
+      assert.ok(node, label);
+      return node.set;
+    };
+    assert.deepEqual(columns.splice(0), step === 6 ? [1, 1] : [2, 2]);
+    for (const text of ['65% read from prompt cache', dashboard.clockNote(), 'Cache read', 'Cache write']) {
+      const item = style(text);
+      if (step === 6) {
+        assert.notEqual(item.maxLines?.[0], 1, text);
+        assert.equal(item.wordBreak?.[0], 'WordBreak.BREAK_WORD');
+      } else assert.equal(item.maxLines[0], 1);
+    }
+    assert.equal(style('Breakdown').layoutWeight?.[0], step === 6 ? undefined : 1);
+    for (const label of ['228.8K', '65%']) {
+      assert.equal(style(label).maxLines[0], 1);
+      assert.equal(style(label).flexShrink[0], 0);
+    }
+  }
+});
 
 test('empty and populated pages build in both languages, including the largest size and live changes', async () => {
   const Page = usagePage();
@@ -238,4 +276,81 @@ test('a new reading replaces the tap target and a pending account never implies 
   store.usageLimitsFailedHosts = ['Studio'];
   assert.match(textOn(page), /Studio · Couldn't read/);
   assert.doesNotMatch(textOn(page), /No plan accounts/);
+});
+
+test('a plan window shows its own total and only the part of today inside it', async () => {
+  const clock = new Date(2026, 11, 24, 1).getTime();
+  const midnight = new Date(2026, 11, 24).getTime();
+  for (const [window, end] of [['seven_day', clock + 3600000], ['five_hour', clock + 3600000],
+    ['five_hour', clock + 4 * 3600000]]) {
+    const focus = { account: 'sub', places: [], window: { window, resetsAt: end } };
+    const calendar = model.usageCalendar((await reading([a])).page.calendar, focus);
+    let usage;
+    const feed = new UsageFeed(async (_, method, params) => {
+      if (method !== 'usage.summary') return null;
+      return { days: [{ day: 0, agentId: 'codex', input: 600 },
+        { day: Math.max(0, params.dayStarts.indexOf(midnight)), agentId: 'codex', input: 7 }],
+        models: [], projects: [], agents: ['codex'], pricesAsOf: '', sources: {}, clock: [] };
+    }, state => { usage = state; }, () => calendar, () => clock);
+    try {
+      feed.open([a]);
+      await new Promise(resolve => setImmediate(resolve));
+      const board = model.usageBoard(input([a], usage), '', '', clock);
+      const today = board.page.range.from >= midnight ? 607 : 7;
+      assert.equal(board.today, today);
+      const page = open(usagePage(), { store: storeFor([a], usage), focus, palette: {}, language: 'zh-CN' });
+      assert.match(textOn(page), /本窗口 · 607/);
+      assert.match(textOn(page), new RegExp('今天 · ' + today + '(?![0-9])'));
+      assert.doesNotMatch(textOn(page), /30 天 · 607/);
+    } finally {
+      feed.close();
+    }
+  }
+});
+
+test('offline filters show the actual fallback range and the cached page still exports', async () => {
+  const usage = await reading([a]);
+  const offline = { ...a, online: false };
+  usage.hosts[0].online = false;
+  usage.page.cached = true;
+  usage.range = { kind: 'days', days: 1 };
+  const day = usage.page.calendar.day(Date.now());
+  usage.page.range = { from: usage.page.calendar.add(-6, day), to: usage.page.calendar.add(1, day) };
+  usage.page.starts = usage.page.calendar.dayStarts(usage.page.range);
+  usage.page.summary.days[0].day = 6;
+  let filters, file;
+  const page = open(usagePage({ UsageFilters: props => { filters = props; } }), {
+    store: storeFor([offline], usage), palette: {}, onExport: value => { file = value; } });
+  page.stats = true;
+  assert.match(textOn(page), /[Oo]ffline/);
+  assert.deepEqual(filters.range, { kind: 'days', days: 7 });
+  page.share('json');
+  assert.equal(JSON.parse(file.text).totals.tokens, 35);
+});
+
+test('filter options compare agents in the visible range and explain estimates only for costs', async () => {
+  const usage = await reading([a]);
+  const summary = usage.page.summary;
+  const row = summary.days[0];
+  row.parts.cost = 2;
+  summary.days.push({ ...row, day: row.day - 1, parts: { ...row.parts, cost: 14 } });
+  summary.agents.push('other');
+  summary.pricesAsOf = '2026-10-30';
+  let filters, opened = 0;
+  const page = open(usagePage({ UsageFilters: props => { filters = props; } }), {
+    store: storeFor([a], usage), palette: {}, onOpenFilters: () => opened++ });
+  page.stats = true;
+  assert.doesNotMatch(textOn(page), /2026-10-30/);
+  assert.deepEqual(filters.agents.map(h => h.value), ['35', '—']);
+  assert.equal(filters.allAgentsValue, '35');
+  filters.onOpenFilters();
+  assert.equal(opened, 1);
+  filters.onMetricChange('cost');
+  assert.match(textOn(page), /API prices of 2026-10-30.*Subscription charges may differ/);
+  assert.equal(filters.agents[0].value, numbers.UsageFormat.value(2, 'cost'));
+  assert.equal(filters.allAgentsValue, filters.agents[0].value);
+  page.language = 'zh-CN';
+  assert.match(textOn(page), /2026-10-30。订阅的实际费用可能不同/);
+  summary.pricesAsOf = '';
+  assert.doesNotMatch(textOn(page), /订阅的实际费用/);
 });

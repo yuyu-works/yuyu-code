@@ -81,6 +81,7 @@ struct ComputerDot: View {
 /// mark, name and state. A tap brings up the drawer with how busy each computer is; a long press
 /// opens a short menu of them.
 struct ComputerScope: View {
+  private enum Face { case full, name, truncated, icon }
   @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var textSize
 
@@ -95,37 +96,12 @@ struct ComputerScope: View {
     let host = app.hostFilter.flatMap(app.host) ?? (app.hosts.count == 1 ? app.hosts.first : nil)
     let server = app.activeInstance.isPrivate ? app.activeInstance.displayTitle : nil
     PopButton(items: menu, primary: { app.pickingComputer = true }) {
-      HStack(spacing: 7) {
-        if let team = app.teams.shown {
-          Image(icon: .users).font(Typography.icon(17)).fixedSize()
-          Text(verbatim: team.title).font(nameFont).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
-          // It gives way before the team's name does.
-          Text(verbatim: app.activeInstance.displayTitle)
-            .font(textSize.isAccessibilitySize ? .system(size: 12) : Typography.scaled(12.5, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .layoutPriority(-2)
-        } else if let host {
-          HostIcon(host.info, size: 16, relativeTo: .subheadline)
-            .opacity(host.signal == .offline ? 0.45 : 1)
-            .fixedSize()
-          Text(verbatim: host.displayName).lineLimit(1).truncationMode(.tail)
-          ComputerDot(host: host, size: 7).fixedSize()
-        } else if let server {
-          Image(icon: .serverStack).font(Typography.icon(17)).fixedSize()
-          Text(verbatim: server).font(nameFont).lineLimit(1).truncationMode(.tail)
-        } else {
-          Image(icon: .layers).font(Typography.icon(18)).fixedSize()
-          Text("All").lineLimit(1).fixedSize()
-        }
-        Image(icon: .unfoldMore).font(Typography.icon(14)).foregroundStyle(Palette.ink3).fixedSize()
+      ViewThatFits(in: .horizontal) {
+        label(.full, host: host, server: server)
+        label(.name, host: host, server: server)
+        label(.truncated, host: host, server: server)
+        label(.icon, host: host, server: server)
       }
-      .font(Typography.scaled(16, .medium, relativeTo: .callout))
-      .foregroundStyle(Palette.ink)
-      .padding(.leading, 13)
-      .padding(.trailing, 11)
-      .frame(height: 44)
       .contentShape(Capsule())
       .yuyuGlass(in: Capsule(), interactive: true)
     }
@@ -133,6 +109,58 @@ struct ComputerScope: View {
     .accessibilityLabel(app.teamInstancesEnabled ? Text("Computers & teams", tableName: "Yuyu") : Text("Computers"))
     .accessibilityValue(
       (app.teams.shown?.title ?? host?.displayName ?? server).map { Text(verbatim: $0) } ?? Text("All computers"))
+  }
+
+  private func name(_ title: String, face: Face) -> some View {
+    // ViewThatFits measures the ideal width. Reserve a readable prefix before falling back to the icon.
+    let minimum: CGFloat? = face == .truncated ? 44 : nil
+    return Text(verbatim: title).font(nameFont).lineLimit(1).truncationMode(.tail)
+      .frame(minWidth: minimum, idealWidth: minimum, alignment: .leading)
+  }
+
+  private func label(_ face: Face, host: HostModel?, server: String?) -> some View {
+    let compact = face == .icon
+    return HStack(spacing: 7) {
+      if compact {
+        if app.teams.shown != nil {
+          Image(icon: .users).font(Typography.icon(18))
+        } else if let host {
+          HostIcon(host.info, size: 18, relativeTo: .subheadline)
+        } else {
+          Image(icon: server == nil ? .layers : .serverStack).font(Typography.icon(18))
+        }
+      } else if let team = app.teams.shown {
+        Image(icon: .users).font(Typography.icon(17)).fixedSize()
+        name(team.title, face: face)
+        if face != .truncated {
+          Text(verbatim: app.activeInstance.displayTitle)
+            .font(textSize.isAccessibilitySize ? .system(size: 12) : Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+      } else if let host {
+        HostIcon(host.info, size: 16, relativeTo: .subheadline)
+          .opacity(host.signal == .offline ? 0.45 : 1)
+          .fixedSize()
+        name(host.displayName, face: face)
+        ComputerDot(host: host, size: 7).fixedSize()
+      } else if let server {
+        Image(icon: .serverStack).font(Typography.icon(17)).fixedSize()
+        name(server, face: face)
+      } else {
+        Image(icon: .layers).font(Typography.icon(18)).fixedSize()
+        Text("All").lineLimit(1).fixedSize()
+      }
+      if face == .full {
+        Image(icon: .unfoldMore).font(Typography.icon(14)).foregroundStyle(Palette.ink3).fixedSize()
+      }
+    }
+    .font(Typography.scaled(16, .medium, relativeTo: .callout))
+    .foregroundStyle(Palette.ink)
+    .padding(.leading, compact ? 0 : 13)
+    .padding(.trailing, compact ? 0 : 11)
+    .frame(width: compact ? 44 : nil, height: 44)
   }
 
   private func menu() -> [PopItem] {
@@ -808,7 +836,7 @@ enum HomeViewMenu {
     let waiting = app.requests.items(in: app).count + app.teams.waiting.count
     items.append(
       .row(
-        String(localized: "Inbox"), icon: .overview,
+        String(localized: "Overview"), icon: .overview,
         value: waiting > 0 ? String(localized: "\(waiting) need you") : nil,
         warm: waiting > 0
       ) {

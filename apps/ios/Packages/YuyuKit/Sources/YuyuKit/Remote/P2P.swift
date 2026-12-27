@@ -882,6 +882,8 @@ public final class PeerOffer: Sendable {
 
   public let id: String
   public let label: P2pChannelLabel
+  /// The account of the connection that carried this offer's signals.
+  let account: String?
   private let sendMessage: @Sendable (P2pMessage) -> Void
   private let log: @Sendable (TraceLine) -> Void
   private let begun = ContinuousClock.now
@@ -893,15 +895,17 @@ public final class PeerOffer: Sendable {
     timeout: Duration = P2PConstants.openTimeout,
     send: @escaping @Sendable (P2pMessage) -> Void
   ) {
-    self.init(system: system, label: label, timeout: timeout, log: { $0.write() }, send: send)
+    self.init(system: system, label: label, timeout: timeout, account: nil, send: send)
   }
 
   init(
-    system: any PeerSystem, label: P2pChannelLabel, timeout: Duration, log: @escaping @Sendable (TraceLine) -> Void,
+    system: any PeerSystem, label: P2pChannelLabel, timeout: Duration = P2PConstants.openTimeout,
+    account: String? = nil, log: @escaping @Sendable (TraceLine) -> Void = { $0.write() },
     send: @escaping @Sendable (P2pMessage) -> Void
   ) {
     self.id = Self.randomAttemptId()
     self.label = label
+    self.account = account
     self.log = log
     self.sendMessage = send
 

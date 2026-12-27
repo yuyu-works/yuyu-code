@@ -36,7 +36,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
   private static let key = "kettu"
 
   public enum Kind: String, Codable, Hashable, Sendable {
-    case permission, turnEnded, error, routineEnded, routinePaused, planLimit, deviceRequest, deviceJoined
+    case permission, turnEnded, error, routineEnded, routinePaused, planLimit, subscriptionExpiry, deviceRequest,
+      deviceJoined
   }
 
   /// The id of the host that sent it, as its notifications name it.
@@ -69,6 +70,9 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public var primaryDeliverable: PushDeliverable?
   /// Optional plan limit level (`"warning"`, `"reached"`, or `"reset"`) carried on `.planLimit` notices.
   public var limitLevel: String?
+  /// Digests of the opaque event keys, shared by different computers reporting the same event.
+  public var subscriptionKeys: [String]?
+  public var subscriptionReplay: Bool?
   /// The Bot whose chat or job it is, as `BotCard.key` names it.
   public var botKey: String?
 
@@ -143,6 +147,12 @@ public struct PushNotice: Codable, Hashable, Sendable {
     case .routinePaused(let agent):
       kind = .routinePaused
       agentId = agent
+    case .subscriptionExpiry(let alert):
+      self.init(
+        host: content.host, hostName: alert.safeHost(content.hostName), tag: content.tag,
+        kind: .subscriptionExpiry, agentId: alert.agentId, limitLevel: alert.level.rawValue)
+      subscriptionKeys = alert.digests
+      return
     case .planLimit(let agent):
       kind = .planLimit
       agentId = agent
@@ -205,7 +215,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
       return sessionId == nil ? nil : botKey == nil ? Self.sessionCategory : Self.botCategory
     case .planLimit:
       return Self.planLimitCategory
-    case .routinePaused, .deviceRequest, .deviceJoined:
+    case .routinePaused, .subscriptionExpiry, .deviceRequest, .deviceJoined:
       return nil
     }
   }
@@ -347,15 +357,17 @@ public struct PushPresentation: Hashable, Sendable {
         rawBody: notice.kind == .permission ? YuyuBrand.permissionBody(rawBody) : rawBody, content: content,
         notice: notice)
     } else {
-      let redacted = Self.redactedCopy(kind: notice.kind, isQuestion: isQuestion, hostName: content.hostName)
+      let redacted = Self.redactedCopy(kind: notice.kind, isQuestion: isQuestion, hostName: notice.hostName)
       self.title = redacted.title
       self.subtitle = redacted.subtitle
       self.body = redacted.body
     }
 
-    self.threadIdentifier = "\(content.host):\(notice.sessionId ?? notice.agentId ?? notice.kind.rawValue)"
+    self.threadIdentifier =
+      notice.kind == .subscriptionExpiry
+      ? "subscription-expiry" : "\(content.host):\(notice.sessionId ?? notice.agentId ?? notice.kind.rawValue)"
     self.category = notice.category ?? ""
-    var level = Self.level(for: notice.kind, limitLevel: content.facts.limitLevel)
+    var level = Self.level(for: notice.kind, limitLevel: notice.limitLevel)
     if let now,
       notice.kind == .turnEnded || notice.kind == .routineEnded,
       now.timeIntervalSince(content.at) > Self.staleTurnAlertAge
@@ -418,6 +430,8 @@ public struct PushPresentation: Hashable, Sendable {
       parts.append(t("Routine"))
     case .routinePaused:
       parts.append(t("Routines paused"))
+    case .subscriptionExpiry:
+      return [ty("Subscription expiry"), notice.hostName].filter { !$0.isEmpty }.joined(separator: " · ")
     case .planLimit:
       if let win = content.facts.window, !win.isEmpty {
         parts.append(t("Plan limit · \(win)"))
@@ -471,6 +485,8 @@ public struct PushPresentation: Hashable, Sendable {
       return (t("Routine finished"), hostName, t("A scheduled run finished"))
     case .routinePaused:
       return (t("Routines paused"), hostName, t("Routines paused near a plan limit"))
+    case .subscriptionExpiry:
+      return (ty("Subscription expiry"), hostName, ty("A subscription needs your attention"))
     case .planLimit:
       return (t("Plan limit"), hostName, t("A subscription limit needs attention"))
     case .deviceRequest:
@@ -484,6 +500,8 @@ public struct PushPresentation: Hashable, Sendable {
     switch kind {
     case .permission, .error, .routinePaused, .deviceRequest:
       return .timeSensitive
+    case .subscriptionExpiry:
+      return limitLevel == "stopped" ? .timeSensitive : .active
     case .planLimit:
       return limitLevel == "reached" ? .timeSensitive : .active
     case .turnEnded, .deviceJoined:

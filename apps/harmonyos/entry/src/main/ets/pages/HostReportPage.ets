@@ -82,6 +82,22 @@ export interface ReportRoute {
   reportReceipt?: ReportReceipt;
 }
 
+export function reportServiceAllowed(store: AppStore, instanceState: InstanceViewSnapshot | undefined): boolean {
+  if (instanceState !== undefined && (!instanceState.initialized || instanceState.gate !== '' ||
+    instanceState.activeId !== OFFICIAL_INSTANCE_ID)) return false;
+  const scope = accountScopeKey();
+  if (instanceStore.activeScopeKey() !== scope || scope !== OFFICIAL_INSTANCE_ID) return false;
+  const policy = instanceStore.activePolicy();
+  if (policy.mode !== 'hosted' || policy.instanceId !== OFFICIAL_INSTANCE_ID ||
+    policy.origin !== ACCOUNT_ORIGIN || policy.isPrivateInstance || policy.policyBlocked || policy.onboardingPending ||
+    !policy.allowCloudSync || !policy.allowPublicSharing || !policy.allowOfficialAccount ||
+    !isOutboundUrlAllowed(policy.origin + REPORT_PATH, 'account_api', policy).allowed) return false;
+  // A summary defaults to enabled. Only an explicit setting can authorize a report,
+  // and switching to phone-only must not bypass another computer's cloud prohibition.
+  return store.hosts.every((h: HostSummary): boolean =>
+    store.cloudEnabledByHost[h.id] === true && h.cloudEnabled !== false);
+}
+
 @Component
 export struct HostReportPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -194,10 +210,15 @@ export struct HostReportPage {
   }
 
   aboutToDisappear(): void {
-    const route = this.reportRoute();
+    const route = !this.closed && sameReportOwner(this.owner, this.currentOwner()) ? this.reportRoute() : undefined;
     const pending = this.pending;
     if (pending) pending.finish = undefined;
-    if (route && !this.closed && this.submitted === null && sameReportOwner(this.owner, this.currentOwner())) {
+    if (route && this.submitted !== null) {
+      route.reportDraft = undefined;
+      route.reportReceipt = {
+        owner: this.owner, hostId: this.hostId, id: this.submitted.id, computerReceipt: this.computerReceipt,
+      };
+    } else if (route) {
       route.reportDraft = {
         owner: this.owner, hostId: this.hostId, selectedHostId: this.selectedHostId,
         description: this.description, rangeKind: this.rangeKind, extras: this.selectedExtras(),
@@ -284,19 +305,8 @@ export struct HostReportPage {
   }
 
   private permitted(): boolean {
-    if (this.instanceState !== undefined && (!this.instanceState.initialized || this.instanceState.gate !== '' ||
-      this.instanceState.activeId !== OFFICIAL_INSTANCE_ID)) return false;
-    if (this.closed || !sameReportOwner(this.owner, this.currentOwner()) ||
-      instanceStore.activeScopeKey() !== this.owner.scope || this.owner.scope !== OFFICIAL_INSTANCE_ID) return false;
-    const policy = instanceStore.activePolicy();
-    if (policy.mode !== 'hosted' || policy.instanceId !== OFFICIAL_INSTANCE_ID ||
-      policy.origin !== ACCOUNT_ORIGIN || policy.isPrivateInstance || policy.policyBlocked || policy.onboardingPending ||
-      !policy.allowCloudSync || !policy.allowPublicSharing || !policy.allowOfficialAccount ||
-      !isOutboundUrlAllowed(policy.origin + REPORT_PATH, 'account_api', policy).allowed) return false;
-    // A summary defaults to enabled. Only an explicit setting can authorize a report,
-    // and switching to phone-only must not bypass another computer's cloud prohibition.
-    return this.store.hosts.every((h: HostSummary): boolean =>
-      this.store.cloudEnabledByHost[h.id] === true && h.cloudEnabled !== false);
+    return !this.closed && sameReportOwner(this.owner, this.currentOwner()) &&
+      reportServiceAllowed(this.store, this.instanceState);
   }
 
   private mayContactHost(): boolean {
@@ -577,6 +587,7 @@ export struct HostReportPage {
       .backgroundColor(this.rangeKind === kind ? this.palette.control : this.palette.subtle)
       .borderRadius(15)
       .onClick((): void => {
+        if (this.rangeKind === kind) return;
         this.rangeKind = kind;
         this.invalidate();
       });
@@ -593,6 +604,7 @@ export struct HostReportPage {
       Toggle({ type: ToggleType.Switch, isOn: value() })
         .selectedColor(this.palette.switchOn)
         .onChange((isOn: boolean): void => {
+          if (isOn === value()) return;
           onChange(isOn);
           if (phoneOnly) this.invalidatePhone();
           else this.invalidate();
@@ -654,8 +666,13 @@ export struct HostReportPage {
       TextArea({ text: this.draftError, placeholder: this.words().error })
         .height(72).backgroundColor(this.palette.card).borderRadius(14).padding(12)
         .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+        .placeholderColor(this.palette.ink2)
         .border({ width: 0.5, color: this.palette.line }).enabled(!this.drafting)
-        .onChange((value: string): void => { this.draftError = value; this.candidate = ''; })
+        .onChange((value: string): void => {
+          if (value === this.draftError) return;
+          this.draftError = value;
+          this.candidate = '';
+        })
       Button(this.drafting ? hostAdminStrings(this.strings.language).loading :
         this.words().draft.replace('{host}', this.hostName()))
         .width('100%').height(42).borderRadius(12).enabled(!this.drafting)
@@ -783,7 +800,7 @@ export struct HostReportPage {
                 .width('100%').height(44).borderRadius(14)
                 .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
                 .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                .onClick((): void => this.onBack());
+                .onClick((): void => { this.discard(); this.onBack(); });
             }
             .padding(20)
             .borderRadius(16)
@@ -867,8 +884,10 @@ export struct HostReportPage {
                   .border({ width: 0.5, color: this.palette.line })
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
+                  .placeholderColor(this.palette.ink2)
                   .padding(12)
                   .onChange((val: string): void => {
+                    if (val === this.description) return;
                     this.description = val;
                     this.invalidate();
                   });

@@ -2,8 +2,8 @@ import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/s
 import type { HeldMessage, RawSessionThreadState, SessionDraft, SessionSwitchPick } from './DraftTypes';
 import { handoverMessageOf } from './DraftTypes';
 import { HostCallError } from './HostSessions';
-import { createSentMark, locateSentDelivery, messageContent } from './OptimisticSend';
-import type { OptimisticReceipt } from './OptimisticSend';
+import { couldBePriorEcho, createSentMark, locateSentDelivery, messageContent, recordQueueBefore } from './OptimisticSend';
+import type { OptimisticReceipt, WireEntry } from './OptimisticSend';
 import { afterFailure, cannotCheck, mayHaveArrived } from './PendingSend';
 import type { PendingSend } from './PendingSend';
 import { withSessionChanges } from './SessionUpdates';
@@ -131,6 +131,8 @@ export class SessionSendCoordinator {
   private readonly flushing: Set<string> = new Set();
   private readonly inFlightIds: Set<string> = new Set();
   private readonly receipts: Map<string, OptimisticReceipt> = new Map();
+  // Bridge the gap between a queue receipt and its patch. Only IDs go into later sent marks.
+  private readonly unseenQueue = new Map<string, Map<string, WireEntry[]>>();
   private readonly lateTimers: Map<string, LateTimerEntry> = new Map();
 
   constructor(adapter: SessionSendAdapter) {
@@ -231,7 +233,7 @@ export class SessionSendCoordinator {
     if (input.explicitSwitch !== undefined && this.isSwitchTaken(sessionId)) return false;
 
     const hasWaitingAhead = initialDraft.held.some((entry: HeldMessage): boolean =>
-      entry.sending !== true && !entry.send?.needsReview);
+      entry.sending !== true && entry.denyRequestId === undefined && !entry.send?.needsReview);
     let deny: (() => Promise<boolean>) | undefined;
     if (action === 'deny') {
       if (hasWaitingAhead) {
@@ -329,9 +331,9 @@ export class SessionSendCoordinator {
     if (nextSwitch !== undefined) clearedDraft.switchTo = nextSwitch;
     else delete clearedDraft.switchTo;
     if (input.compactBeforeSend || deny !== undefined) {
-      // A restart during summary or denial must restore the draft, never replay a permission
-      // response as a prompt. Only the subsequent message gets a receipt and a sent mark.
+      // Only a separate message after a confirmed denial gets a message receipt.
       const waiting: HeldMessage = { ...item, sending: true };
+      if (deny !== undefined) waiting.denyRequestId = input.denyRequestId;
       clearedDraft.held = clearedDraft.held.concat([waiting]);
     }
     this.adapter.updateDraft(sessionId, clearedDraft);
@@ -411,7 +413,7 @@ export class SessionSendCoordinator {
       while ((this.sessionEpoch.get(sessionId) ?? 0) === epoch &&
           this.adapter.isLive(sessionId) && this.adapter.canSend(sessionId)) {
         const next = this.adapter.loadDraft(sessionId).held.find((item: HeldMessage): boolean =>
-          item.sending !== true && !skipped.has(item.id));
+          item.sending !== true && item.denyRequestId === undefined && !skipped.has(item.id));
         if (next === undefined) break;
         const queuedId = next.sendNow ? next.send?.queuedItemId : undefined;
         let status: PendingSendStatus | undefined = queuedId ? 'arrived' : undefined;
@@ -425,8 +427,10 @@ export class SessionSendCoordinator {
           if (!this.adapter.loadDraft(sessionId).held.some((item: HeldMessage): boolean => item.id === next.id)) continue;
           if (next.sendNow && (!this.adapter.isLive(sessionId) || !this.adapter.canSend(sessionId))) break;
         }
-        // checkSend confirms only the body. Send now also needs the fresh queue below.
-        if (status === 'arrived' && (!next.sendNow || !next.sent)) {
+        // Once review starts, the user can queue an identical message. A late receipt
+        // confirms the original body, but only its saved queue ID can authorize Send now.
+        const needsQueueId = next.sendNow === true && next.send?.needsReview === true && !queuedId;
+        if (status === 'arrived' && (!next.sendNow || !next.sent || needsQueueId)) {
           if (next.sendNow) this.adapter.onStillQueued?.();
           this.markArrived(sessionId, [next.id], next.switchTo !== undefined, true);
           await this.adapter.persistDraft(sessionId);
@@ -434,9 +438,9 @@ export class SessionSendCoordinator {
         }
         // Receipts can expire or be evicted. A missing one still needs a fresh snapshot.
         const age = next.sent === undefined ? -1 : this.adapter.now() - next.sent.at;
-        const review = next.send?.needsReview === true || (next.send?.unsure === true &&
+        let review = next.send?.needsReview === true || (next.send?.unsure === true &&
           !(status === 'missing' && age >= 0 && age < AUTO_RETRY_MS));
-        if (next.sent !== undefined) {
+        if (next.sent !== undefined && !needsQueueId) {
           if (this.pendingResync.has(sessionId)) break;
           const raw = this.adapter.rawThread(sessionId);
           if (raw === undefined) break;
@@ -448,11 +452,15 @@ export class SessionSendCoordinator {
               if (!ok) break;
               continue;
             }
-            if (next.sendNow && (delivery.ambiguous || delivery.status !== 'arrived')) this.adapter.onStillQueued?.();
+            if (next.sendNow && !delivery.priorEcho && (delivery.ambiguous || delivery.status !== 'arrived')) {
+              this.adapter.onStillQueued?.();
+            }
             this.markArrived(sessionId, [next.id], next.switchTo !== undefined, true);
             await this.adapter.persistDraft(sessionId);
             continue;
           }
+          // A departed copy can explain the entire snapshot even when the receipt is missing.
+          if (delivery.priorEcho && next.send?.unsure) review = true;
           if (status !== 'missing' && !review && delivery.status === 'unknown') {
             const latest = this.adapter.loadDraft(sessionId);
             this.adapter.updateDraft(sessionId, {
@@ -518,13 +526,22 @@ export class SessionSendCoordinator {
   ): void {
     if (isLiveSnapshot) {
       this.pendingResync.delete(sessionId);
+      this.unseenQueue.delete(sessionId);
+    } else {
+      const unseen = this.unseenQueue.get(sessionId);
+      if (unseen) {
+        for (const item of this.adapter.rawThread(sessionId)?.queue ?? []) {
+          if (typeof item.id === 'string') unseen.delete(item.id);
+        }
+        if (unseen.size === 0) this.unseenQueue.delete(sessionId);
+      }
     }
     const draft = this.adapter.loadDraft(sessionId);
     if (settledBubbleIds.length > 0 && draft.held.length > 0) {
       const settledSet = new Set(settledBubbleIds);
-      const matched = draft.held.filter(
-        (item: HeldMessage): boolean => item.bubbleId !== undefined && settledSet.has(item.bubbleId),
-      );
+      // A live echo can replace the bubble before the queue patch or the request's reply arrives.
+      const matched = draft.held.filter((item: HeldMessage): boolean =>
+        item.bubbleId !== undefined && settledSet.has(item.bubbleId) && !couldBePriorEcho(item.sent));
       if (matched.length > 0) {
         this.markArrived(
           sessionId,
@@ -561,6 +578,7 @@ export class SessionSendCoordinator {
 
   discardSession(sessionId: string): void {
     this.sessionEpoch.set(sessionId, (this.sessionEpoch.get(sessionId) ?? 0) + 1);
+    this.unseenQueue.delete(sessionId);
     this.switchedSessions.delete(sessionId);
     this.pendingResync.delete(sessionId);
     this.lateTimers.forEach((entry: LateTimerEntry, itemId: string): void => {
@@ -573,6 +591,9 @@ export class SessionSendCoordinator {
 
   discardHost(hostId: string): void {
     const prefix = `${hostId}/`;
+    for (const sessionId of this.unseenQueue.keys()) {
+      if (sessionId.startsWith(prefix)) this.discardSession(sessionId);
+    }
     this.switchedSessions.forEach((sessionId: string): void => {
       if (sessionId.startsWith(prefix)) this.discardSession(sessionId);
     });
@@ -588,6 +609,7 @@ export class SessionSendCoordinator {
     for (const entry of this.lateTimers.values()) clearTimeout(entry.timer);
     this.lateTimers.clear();
     this.pendingResync.clear();
+    this.unseenQueue.clear();
   }
 
   private async deliverItem(
@@ -605,9 +627,6 @@ export class SessionSendCoordinator {
     const now = this.adapter.now();
     // Retrying the same request must not renew its retry window or lose its original anchor.
     const mark = (item.send?.unsure || queuedItemId) && item.sent !== undefined ? item.sent : createSentMark(raw?.entries, now);
-    if (item.sendNow && raw && mark !== item.sent) {
-      mark.queueBefore = raw.queue.map(entry => String(entry.id));
-    }
     const hasOtherSending = currentDraft.held.some(
       (entry: HeldMessage): boolean => entry.id !== item.id && entry.sending === true,
     );
@@ -617,6 +636,10 @@ export class SessionSendCoordinator {
     const bubbleId = showBubble ? `optimistic:${item.id}` : undefined;
     const attachments = item.attachments ?? [];
     const refs = item.refs ?? [];
+    if (steered && mark !== item.sent && ((raw?.queue.length ?? 0) > 0 || this.unseenQueue.has(sessionId))) {
+      recordQueueBefore(mark, raw?.queue ?? [], messageContent(item.text, attachments, refs),
+        this.adapter.ownDeviceId(sessionId), this.unseenQueue.get(sessionId));
+    }
 
     if (bubbleId !== undefined) {
       const receipt: OptimisticReceipt = { echoed: false };
@@ -692,6 +715,11 @@ export class SessionSendCoordinator {
           return false;
         }
         if (itemId !== null) {
+          if (!queuedItemId && !this.adapter.rawThread(sessionId)?.queue.some((entry: WireEntry): boolean => entry.id === itemId)) {
+            const unseen = this.unseenQueue.get(sessionId) ?? new Map<string, WireEntry[]>();
+            unseen.set(itemId, messageContent(item.text, attachments, refs));
+            this.unseenQueue.set(sessionId, unseen);
+          }
           if (steered) {
             if (!queuedItemId && pendingSend) {
               // A restart during the second call must never queue the body again.
@@ -732,7 +760,7 @@ export class SessionSendCoordinator {
       const stillHeld = this.adapter.loadDraft(sessionId).held.some(
         (entry: HeldMessage): boolean => entry.id === item.id,
       );
-      if (receipt?.echoed === true || !stillHeld) {
+      if (!stillHeld || (receipt?.echoed === true && !couldBePriorEcho(mark))) {
         onReleaseAttachments?.();
         if (stillHeld) this.markArrived(sessionId, [item.id], item.switchTo !== undefined, false);
         return true;
@@ -776,7 +804,8 @@ export class SessionSendCoordinator {
       // then put them back into the composer in order.
       const latest = this.adapter.loadDraft(sessionId);
       const toPutBack = latest.held.filter(
-        (entry: HeldMessage): boolean => entry.id === item.id || (entry.sending !== true && !entry.send?.needsReview),
+        (entry: HeldMessage): boolean => entry.id === item.id ||
+          (entry.sending !== true && entry.denyRequestId === undefined && !entry.send?.needsReview),
       );
       const putBackIds = new Set(toPutBack.map((entry: HeldMessage): string => entry.id));
       for (const entry of toPutBack) this.clearLateTimer(entry.id);

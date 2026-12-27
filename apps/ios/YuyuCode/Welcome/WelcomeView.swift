@@ -1,6 +1,6 @@
 import AuthenticationServices
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The steps of a first launch.
 enum OnboardingStep: String {
@@ -120,7 +120,16 @@ struct WelcomeView: View {
     }
     .modifier(PairingCover(request: $pairing, onboarding: way ?? .local, close: pairingClosed))
     .modifier(TeamCover(isScanning: pairing != nil, addServer: addCompanyServer))
-    .onOpenURL { if !app.openInvite($0) { app.openPairing($0) } }
+    .alert(
+      "Marketplace",
+      isPresented: Binding(get: { app.marketplaceNotice != nil }, set: { if !$0 { app.marketplaceNotice = nil } }),
+      presenting: app.marketplaceNotice
+    ) { _ in
+      Button("OK", role: .cancel) {}
+    } message: { notice in
+      Text(verbatim: notice)
+    }
+    .onOpenURL { if !app.openMarketplaceLink($0) && !app.openInvite($0) { app.openPairing($0) } }
     .onChange(of: app.lock.locked && app.pairingLinks.hasTarget ? nil : app.openedPairing?.id, initial: true) { _, id in
       // A link opened from another app takes the place of a pairing page already open.
       guard id != nil, let request = app.openedPairing else { return }

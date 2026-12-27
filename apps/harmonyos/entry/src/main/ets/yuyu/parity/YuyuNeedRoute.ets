@@ -1,14 +1,20 @@
 import {
   AccountViewState, applyAgentInboxList, buildAgentInboxListParams, initialAccountState,
-  isUnsupportedAgentInboxRpcError, parseAgentInboxListResult,
+  isUnsupportedAgentInboxRpcError, parseAgentInboxListResult, SECOND_TAP_MS,
 } from '@yuyu/kit';
-import type { AgentInboxStoreState } from '@yuyu/kit';
+import type { AgentInboxStoreState, TeamDeskState } from '@yuyu/kit';
+import { showAppAlert } from '../../state/AppAlert';
 import { ACCOUNT_STATE_KEY, accountScopeKey, accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import { HostCallError } from '../../state/HostSessions';
 import type { NeedItem } from '../../state/RequestStore';
+import { TEAM_STATE_KEY } from '../../state/TeamState';
+import { overviewStrings } from '../../theme/OverviewStrings';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
+import { teamOverviewRows } from '../YuyuTeamViewText';
+import { answerChoices, choosePermissions, needDestination } from './YuyuNeedActions';
+import { needWords } from './YuyuNeedText';
 import type { NeedRead } from './YuyuNeedModel';
 import { LegacyOverview, YuyuNeedPage } from './YuyuNeedPage';
 
@@ -40,6 +46,7 @@ function changedInbox(before: AgentInboxStoreState, after: AgentInboxStoreState,
 export struct YuyuNeedRoute {
   @ObjectLink @Watch('sync') store: AppStore;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('sync') account: AccountViewState = initialAccountState();
+  @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
   @Prop language: AppLanguage = 'en';
   @Prop palette: ThemePalette;
   @Prop isWide: boolean = false;
@@ -52,17 +59,18 @@ export struct YuyuNeedRoute {
 
   onLeave: () => void = () => {};
   onOpenTeam: (teamId: string, requestId: string) => void = () => {};
-  // RequestSheet.initialItemId takes the complete NeedItem id, including the session.
-  onOpenRequest: (hostId: string, requestId: string) => void = () => {};
-  onBatch: (items: NeedItem[], allow: boolean) => void = () => {};
-  onOpenMessage: (hostId: string, messageId: string) => void = () => {};
-  onOpenDelivery: (hostId: string, reviewKey: string) => void = () => {};
-  onOpenJob: (hostId: string, jobId: string) => void = () => {};
-  onOpenDone: (hostId: string, entryKey: string) => void = () => {};
+  onOpenTeamMembers: (teamId: string) => void = () => {};
+  onOpenSession: (sessionId: string) => void = () => {};
+  onOpenTask: (hostId: string, taskId: string) => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
+  onOpenDetail: (reviewKey: string, hostId: string) => void = () => {};
   onOpenLegacy: (target: LegacyOverview) => void = () => {};
-  // Only the caller that performed the write can report that the method is unavailable.
-  onMarkAllRead: (hostIds: string[], unsupported: (hostId: string) => void) => void = () => {};
 
+  @State private actionGeneration: number = 0;
+  private batchBusy: boolean = false;
+  private marking: boolean = false;
+  private lastOpen: string = '';
+  private openedAt: number = 0;
   @State private readings: NeedRead[] = [];
   private sources: Map<string, InboxSource> = new Map();
   private stop?: () => void;
@@ -86,6 +94,7 @@ export struct YuyuNeedRoute {
   }
 
   private drop(source: InboxSource): void {
+    this.actionGeneration++;
     this.sources.delete(source.id);
     source.cancel?.();
   }
@@ -192,15 +201,113 @@ export struct YuyuNeedRoute {
     this.publish();
   }
 
-  private markAll(ids: string[]): void {
-    const sent = ids.map(id => this.sources.get(id));
-    this.onMarkAllRead(ids, (id: string) => {
+  private activeOwner(): () => boolean {
+    const visit = this.stop;
+    const owner = this.store.workflowOwner();
+    const scope = accountScopeKey();
+    const generation = accountSession.sessionGeneration;
+    return (): boolean => !!visit && this.stop === visit && this.store.workflowOwner() === owner &&
+      accountScopeKey() === scope && accountSession.sessionGeneration === generation;
+  }
+
+  private connected(source: InboxSource): boolean {
+    return this.sources.get(source.id) === source && source.connection === this.connection(source.id) &&
+      this.store.isHostConnected(source.id);
+  }
+
+  private confirmBatch(items: NeedItem[], allow: boolean): void {
+    if (!this.stop || this.batchBusy) return;
+    const picked = choosePermissions(this.store, items, allow, this.language, (id: string): () => boolean => {
       const source = this.sources.get(id);
-      if (!source || !sent.includes(source) || source.connection !== this.connection(id) ||
-        source.missing.includes('agentInbox.markAllRead')) return;
-      source.missing.push('agentInbox.markAllRead');
-      this.publish();
+      return (): boolean => !!source && this.connected(source) &&
+        this.readings.some(read => read.hostId === id && read.phase === 'ready' && !read.missing?.includes('sessions.requests'));
     });
+    const words = needWords(this.language);
+    if (picked.length === 0) {
+      this.store.showToast(words.skipped, '', undefined, 'alert');
+      return;
+    }
+    const active = this.activeOwner();
+    const strings = overviewStrings(this.language);
+    this.batchBusy = true;
+    const dismiss = (): void => { this.batchBusy = false; };
+    showAppAlert(this.getUIContext(), {
+      title: (allow ? words.allow : words.deny).replace('{n}', String(picked.length)),
+      message: picked.map(pick => pick.hostName + ' · ' + pick.title).join('\n'),
+      primaryButton: { value: strings.queueCancelBatch, action: dismiss },
+      secondaryButton: {
+        value: allow ? strings.queueBatchAllowAll : strings.queueBatchDenyAll,
+        action: (): void => { void answerChoices(this.store, picked, allow, this.language, active).finally(dismiss); },
+      },
+    }, active, dismiss);
+  }
+
+  private async markAll(ids: string[]): Promise<void> {
+    if (this.marking || !this.stop) return;
+    const active = this.activeOwner();
+    const sent: InboxSource[] = [];
+    for (const id of ids) {
+      const source = this.sources.get(id);
+      if (source && !sent.includes(source) && this.connected(source) && source.phase === 'ready' &&
+        !source.missing.includes('agentInbox.markAllRead')) sent.push(source);
+    }
+    this.marking = true;
+    let completed = 0;
+    let failure = '';
+    const words = needWords(this.language);
+    try {
+      for (const source of sent) {
+        const current = (): boolean => active() && this.connected(source);
+        if (!current()) continue;
+        try {
+          const result = await this.store.markAllAgentInboxRead(source.id, current);
+          if (!current()) continue;
+          if (result === 'unsupported') {
+            source.missing.push('agentInbox.markAllRead');
+            this.publish();
+            failure = words.unsupported;
+          } else if (result === 'read') completed++;
+          else if (result !== 'empty') failure = words.writeFailed;
+        } catch (error) {
+          if (current()) failure = (error as Error).message || words.writeFailed;
+        }
+      }
+      if (!active()) return;
+      if (failure) this.store.showToast(failure, '', undefined, 'alert');
+      else if (completed && completed === sent.length) this.store.showToast(overviewStrings(this.language).toastMarkedAllRead);
+    } finally {
+      this.marking = false;
+    }
+  }
+
+  private open(kind: 'job' | 'done' | 'request' | 'delivery' | 'message' | 'team', hostId: string, key: string): void {
+    if (!this.stop) return;
+    const token = JSON.stringify([kind, hostId, key]);
+    if (this.lastOpen === token && Date.now() - this.openedAt < SECOND_TAP_MS) return;
+    this.lastOpen = token;
+    this.openedAt = Date.now();
+    const gone = (): void => this.store.showToast(needWords(this.language).gone, '', undefined, 'alert');
+    if (kind === 'team') {
+      if (teamOverviewRows(this.teamState, this.language).some(r => r.teamId === hostId && r.requestId === key)) {
+        this.onOpenTeam(hostId, key);
+      } else gone();
+      return;
+    }
+    const source = this.sources.get(hostId);
+    if ((kind !== 'done' || hostId) && (!source || !this.connected(source))) return gone();
+    if (kind === 'request') {
+      const matches = this.store.globalNeedItems().filter(row => row.hostId === hostId && row.id === key);
+      if (matches.length === 1 && matches[0].hostOnline) this.store.openRequestSheet(key, hostId);
+      else gone();
+      return;
+    }
+    const target = needDestination(this.store, hostId, key, kind, this.language, this.teamState);
+    if (!target) return gone();
+    if (target.kind === 'team') this.onOpenTeamMembers(target.id);
+    else if (target.kind === 'session') this.onOpenSession(target.id);
+    else if (target.kind === 'bot') this.onOpenBot(target.hostId, target.id);
+    else if (target.kind === 'task') this.onOpenTask(target.hostId, target.id);
+    else this.onOpenDetail(target.id, target.hostId);
   }
 
   build() {
@@ -209,9 +316,13 @@ export struct YuyuNeedRoute {
       isDark: this.isDark, textSizeIndex: this.textSizeIndex, topInset: this.topInset, bottomInset: this.bottomInset,
       reduceMotion: this.reduceMotion, requestCard: this.requestCard, onLeave: this.onLeave,
       onRefresh: () => this.refresh(), onRetry: (id: string) => this.refresh(id),
-      onOpenTeam: this.onOpenTeam, onOpenRequest: this.onOpenRequest, onBatch: this.onBatch,
-      onMarkAllRead: (ids: string[]) => this.markAll(ids), onOpenMessage: this.onOpenMessage,
-      onOpenDelivery: this.onOpenDelivery, onOpenJob: this.onOpenJob, onOpenDone: this.onOpenDone,
+      actionGeneration: this.actionGeneration,
+      onOpenTeam: (id, key) => this.open('team', id, key), onOpenRequest: (id, key) => this.open('request', id, key),
+      onBatch: (items, allow) => this.confirmBatch(items, allow),
+      onMarkAllRead: (ids: string[]) => { void this.markAll(ids); },
+      onOpenMessage: (id, key) => this.open('message', id, key),
+      onOpenDelivery: (id, key) => this.open('delivery', id, key),
+      onOpenJob: (id, key) => this.open('job', id, key), onOpenDone: (id, key) => this.open('done', id, key),
       onOpenLegacy: this.onOpenLegacy,
     });
   }

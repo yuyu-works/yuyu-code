@@ -1,6 +1,6 @@
 import {
   emptyHarmonyUpdateSnapshot, initialAccountState, IOS_PARITY_UI, KETTU_THEME_BUILTIN_ID,
-  OFFICIAL_INSTANCE_ID, TEAM_INSTANCES, YUYU_REPOSITORY,
+  OFFICIAL_INSTANCE_ID, TEAM_INSTANCES, YUYU_HOST, YUYU_REPOSITORY,
 } from '@yuyu/kit';
 import type { AccountViewState, HarmonyUpdateSnapshot } from '@yuyu/kit';
 import { AccountAvatar } from '../../components/AccountParts';
@@ -31,7 +31,7 @@ import { scaledFont } from '../../theme/Typography';
 import { yuyuInstanceCopy } from '../YuyuInstanceText';
 import { partsWords } from '../YuyuParityText';
 import { voiceText } from '../YuyuVoiceText';
-import { youBenefits, youConnections, youDeviceRows, youHelpRows, youProfile, youStarAllowed } from './YuyuYouModel';
+import { accountMatchesInstance, canManageDevices, youBenefits, youConnections, youDeviceRows, youHelpRows, youProfile, youStarAllowed } from './YuyuYouModel';
 import type { YouBenefit, YouConnections, YouProfile, YouTarget } from './YuyuYouModel';
 import { youLanguageName, youWords, YouWords } from './YuyuYouText';
 
@@ -70,6 +70,8 @@ export struct YuyuYouPage {
   @State private compact: boolean = false;
   private scroller: Scroller = new Scroller();
 
+  @Prop actionKey: string = '';
+  onManageDevices: () => void = () => {};
   onRefresh: () => void = () => {};
   onBack: () => void = () => {};
   onOpen: (target: YouTarget) => void = () => {};
@@ -105,6 +107,32 @@ export struct YuyuYouPage {
 
   private connections(): YouConnections {
     return youConnections(this.store.hosts, this.store.starStateByHost, this.store.selectedHostId);
+  }
+
+  private signingIn(): boolean {
+    return this.account.status === 'signingIn' &&
+      accountMatchesInstance(this.account, this.instance.activeId, this.instance.policy.isPrivateInstance);
+  }
+
+  private manageTap(): () => void {
+    const key = this.actionKey;
+    return (): void => {
+      if (key === this.actionKey && canManageDevices(this.account, this.instance.activeId, this.instance.policy)) {
+        this.onManageDevices();
+      }
+    };
+  }
+
+  private starTap(dismiss: boolean): () => void {
+    const key = this.actionKey;
+    const shown = this.connections();
+    return (): void => {
+      if (key !== this.actionKey || !this.starShown() || this.store.starBusy) return;
+      const live = this.connections();
+      if (live.via !== shown.via || live.account !== shown.account) return;
+      if (dismiss) this.onDismissStar();
+      else this.onStar(shown.via);
+    };
   }
 
   private starShown(): boolean {
@@ -294,7 +322,9 @@ export struct YuyuYouPage {
         Text(this.profile().note).fontColor(this.palette.ink2).textAlign(TextAlign.Center)
           .fontSize(this.fontPoints(TypeSize.detail)).wordBreak(WordBreak.BREAK_WORD);
       }
-      if (this.profile().state === 'reading') {
+      if (this.signingIn()) {
+        Text(this.strings.navAccount).fontColor(this.palette.control).fontSize(this.fontPoints(TypeSize.detail));
+      } else if (this.profile().state === 'reading') {
         Text(sessionStrings(this.strings.language).loading)
           .fontColor(this.palette.ink2).fontSize(this.fontPoints(TypeSize.detail));
       } else if (this.problem()) {
@@ -305,7 +335,7 @@ export struct YuyuYouPage {
     .width('100%').padding({ top: BarSize.gap, bottom: BarSize.gap })
     .scale({ x: this.compact ? 0.8 : 1, y: this.compact ? 0.8 : 1 })
     .animation({ duration: this.store.reduceMotion ? 0 : Motion.bar, curve: Curve.EaseOut })
-    .accessibilityGroup(true).onClick((): void => { if (this.profile().id) this.onOpen('account'); });
+    .accessibilityGroup(true).onClick((): void => { if (this.signingIn() || this.profile().id) this.onOpen('account'); });
 
     if (this.profile().id) {
       this.SettingsCard('account');
@@ -325,6 +355,12 @@ export struct YuyuYouPage {
       .backgroundColor(this.palette.controlTint).borderRadius(HomeSize.selectedRadius)
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.signInLabel())
       .onClick((): void => this.openSignIn());
+    }
+    if (canManageDevices(this.account, this.instance.activeId, this.instance.policy)) {
+      Text(this.words().manageDevices.replace('%s', YUYU_HOST))
+        .fontSize(this.fontPoints(TypeSize.row)).fontColor(this.palette.control).width('100%')
+        .constraintSize({ minHeight: BarSize.button }).padding(12).textAlign(TextAlign.Center)
+        .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(this.manageTap());
     }
   }
 
@@ -369,7 +405,7 @@ export struct YuyuYouPage {
         Text(YUYU_REPOSITORY).fontSize(this.fontPoints(TypeSize.facts)).fontColor(this.palette.ink2)
           .wordBreak(WordBreak.BREAK_WORD).layoutWeight(1);
         GlassButton({ icon: 'close', label: hostAdminStrings(this.strings.language).close,
-          palette: this.palette, isDark: this.isDark, onTap: this.onDismissStar });
+          palette: this.palette, isDark: this.isDark, onTap: this.starTap(true) });
       }.width('100%');
       Text(this.strings.youStarLead + this.strings.youStarAccent)
         .fontSize(this.fontPoints(TypeSize.row)).fontColor(this.palette.ink);
@@ -382,9 +418,7 @@ export struct YuyuYouPage {
       .width('100%').padding(12).constraintSize({ minHeight: BarSize.button })
       .backgroundColor(this.palette.controlTint).borderRadius(HomeSize.selectedRadius)
       .accessibilityGroup(true).accessibilityText(this.strings.youStarButton).accessibilityRole(AccessibilityRoleType.BUTTON)
-      .enabled(!this.store.starBusy).onClick((): void => {
-        if (this.starShown() && !this.store.starBusy) this.onStar(this.connections().via);
-      });
+      .enabled(!this.store.starBusy).onClick(this.starTap(false));
       if (this.via()) {
         Text(this.via()).fontSize(this.fontPoints(TypeSize.facts)).fontColor(this.palette.ink2)
           .wordBreak(WordBreak.BREAK_WORD);

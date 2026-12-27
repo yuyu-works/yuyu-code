@@ -39,6 +39,7 @@ export interface UsageLimitsBalance {
   label: string;
   amount: number;
   currency: string;
+  qualifiedSymbol?: string;
   expiresAt?: number | null;
 }
 

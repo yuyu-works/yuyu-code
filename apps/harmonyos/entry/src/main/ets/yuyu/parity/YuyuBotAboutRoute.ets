@@ -2,15 +2,17 @@ import { initialAccountState } from '@yuyu/kit';
 import type { AccountViewState, BotSettingsTab, BotView } from '@yuyu/kit';
 import { ACCOUNT_STATE_KEY, accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
-import { parseBotSpaceList, parseBotView, parseBotWorkspaceList } from '../../state/BotProtocol';
+import { parseBotMemoryProposals, parseBotSpaceList, parseBotView, parseBotWorkspaceList } from '../../state/BotProtocol';
 import type { HostWireEvent } from '../../state/LiveSessions';
 import { parseRoutineList } from '../../state/RoutineProtocol';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
+import { BotAboutActions } from './YuyuBotAboutActions';
 import type { BotAboutPanel, BotAboutRead, BotAboutRow } from './YuyuBotAboutModel';
 import { YuyuBotAboutPage } from './YuyuBotAboutPage';
 
 interface BotParams { botId: string; }
+interface RemovedBot { botId?: string; }
 interface BotReadError { code?: string; }
 interface BotSpaceReply { notes?: Object[]; inbox?: Object[]; temp?: Object[]; entries?: Object[]; }
 interface RoutineReply { routines?: Object[]; }
@@ -35,18 +37,19 @@ export struct YuyuBotAboutRoute {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   onLeave: () => void = () => {};
-  onRefresh: (hostId: string, botId: string) => void = () => {};
-  onNewChat: (hostId: string, botId: string) => void = () => {};
+  onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onDispatch: (hostId: string, botId: string) => void = () => {};
   onOpenPanel: (hostId: string, botId: string, panel: BotAboutPanel) => void = () => {};
   onOpenSettings: (hostId: string, botId: string, tab: BotSettingsTab, row: BotAboutRow) => void = () => {};
   onOpenHub: (hostId: string, botId: string) => void = () => {};
   onOpenPausedCalls: (hostId: string, botId: string) => void = () => {};
-  onSetPaused: (hostId: string, botId: string, paused: boolean) => void = () => {};
 
   @State private readings: BotAboutRead[] = [];
   private stopConnections?: () => void;
   private stopEvents?: () => void;
+  @State private actionEpoch: number = 0;
+  private actions: BotAboutActions = new BotAboutActions();
+  private selecting: boolean = false;
   private attempt: number = 0;
   private targetKey: string = '';
   private seen?: BotView;
@@ -57,9 +60,12 @@ export struct YuyuBotAboutRoute {
       if (!id || id === this.hostId) this.sync();
     });
     this.stopEvents = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
-      if (id === this.hostId && (event.type === 'bot.changed' || event.type === 'bot.removed')) this.sync();
+      if (id !== this.hostId || this.selecting) return;
+      if (event.type === 'bot.removed' && (event.raw as RemovedBot)?.botId === this.botId) this.removed();
+      else if (event.type === 'bot.changed' || event.type === 'bot.removed') this.sync();
     });
-    this.sync();
+    this.resetActions();
+    this.start(false);
   }
 
   aboutToDisappear(): void {
@@ -68,7 +74,37 @@ export struct YuyuBotAboutRoute {
     this.stopConnections = undefined;
     this.stopEvents = undefined;
     this.targetKey = '';
+    this.selecting = false;
+    this.actions.dispose();
     this.cancel();
+  }
+
+  // ArkUI updates both props in one render but invokes their watchers separately.
+  private selectionChanged(): void {
+    if (!this.stopConnections || this.selecting) return;
+    this.selecting = true;
+    this.cancel();
+    this.readings = [];
+    const attempt = this.attempt;
+    void Promise.resolve().then((): void => {
+      if (!this.stopConnections || attempt !== this.attempt) return;
+      this.selecting = false;
+      this.resetActions();
+      this.start(false);
+    });
+  }
+
+  private resetActions(): void {
+    this.actionEpoch++;
+    this.actions.dispose();
+    this.actions = new BotAboutActions();
+  }
+
+  private removed(): void {
+    this.resetActions();
+    this.cancel();
+    this.seen = undefined;
+    this.readings = [{ hostId: this.hostId, botId: this.botId, phase: 'ready', bot: null }];
   }
 
   private cancel(): void {
@@ -83,9 +119,9 @@ export struct YuyuBotAboutRoute {
   }
 
   private sync(): void {
-    if (!this.stopConnections) return;
+    if (!this.stopConnections || this.selecting) return;
     if (this.targetKey !== this.target()) {
-      this.start(false);
+      this.selectionChanged();
       return;
     }
     // Bot change/removal events are applied to AppStore before the page sees them.
@@ -93,8 +129,7 @@ export struct YuyuBotAboutRoute {
     if (this.seen === bot) return;
     this.seen = bot;
     if (!bot) {
-      this.cancel();
-      this.readings = [{ hostId: this.hostId, botId: this.botId, phase: 'ready', bot: null }];
+      this.removed();
     } else if (this.readings[0]?.bot !== undefined || this.readings[0]?.phase !== 'ready') {
       this.start(false);
     }
@@ -152,10 +187,25 @@ export struct YuyuBotAboutRoute {
       if (valid()) this.readings = [next];
       return;
     }
-    await Promise.all([this.files(next, params, read), this.routines(next, read)]);
+    await Promise.all([this.files(next, params, read), this.routines(next, read), this.reviews(next, params, read)]);
     if (!valid()) return;
     if (next.phase === 'reading') next.phase = 'ready';
     this.readings = [next];
+  }
+
+  private async reviews(next: BotAboutRead, params: BotParams,
+    read: (method: string, params: Object | null) => Promise<Object | null>): Promise<void> {
+    try {
+      const reply = await read('bots.memoryProposals', params);
+      if (!Array.isArray(reply)) throw new Error('Invalid proposals');
+      const proposals = parseBotMemoryProposals(reply);
+      if (proposals.length !== reply.length) throw new Error('Invalid proposal');
+      next.reviews = proposals.length;
+    } catch (error) {
+      next.reviewsFailed = true;
+      if (unavailable(error as Error)) next.missing!.push('bots.memoryProposals');
+      else next.phase = 'failed';
+    }
   }
 
   private async files(next: BotAboutRead, params: Object,
@@ -197,17 +247,46 @@ export struct YuyuBotAboutRoute {
     }
   }
 
+  private actionBot(hostId: string, botId: string): BotView | undefined {
+    if (!this.stopConnections || this.selecting || this.hostId !== hostId || this.botId !== botId ||
+      this.targetKey !== this.target() || !this.store.isHostConnected(hostId) ||
+      !this.store.hosts.some(host => host.id === hostId)) return undefined;
+    const read = this.readings[0];
+    if (!read || read.hostId !== hostId || read.botId !== botId || read.bot === null) return undefined;
+    const live = this.store.botById(hostId, botId);
+    // A fresh bots.get may be the only source, until a change arrives from the computer.
+    return live !== this.seen ? live : read.bot ?? live;
+  }
+
+  private act(hostId: string, botId: string, pause?: boolean): void {
+    const bot = this.actionBot(hostId, botId);
+    if (!bot || (pause === undefined ? bot.paused : pause === bot.paused)) return;
+    const actions = this.actions;
+    const created = bot.createdAt;
+    const paused = bot.paused;
+    const name = bot.name;
+    const current = (): boolean => {
+      const live = this.actionBot(hostId, botId);
+      return this.actions === actions && !!live && live.createdAt === created && live.paused === paused &&
+        (pause !== true || live.name === name);
+    };
+    if (pause === undefined) actions.newChat(this.store, this.language, bot, current, this.onOpenChat);
+    else actions.pause(this.getUIContext(), this.store, this.language, bot, pause, current);
+  }
+
   build() {
     YuyuBotAboutPage({
       store: this.store, hostId: this.hostId, botId: this.botId, readings: this.readings, palette: this.palette,
       language: this.language, textSizeIndex: this.textSizeIndex, isDark: this.isDark, reduceMotion: this.reduceMotion,
-      topInset: this.topInset, bottomInset: this.bottomInset, onLeave: this.onLeave, onNewChat: this.onNewChat,
+      topInset: this.topInset, bottomInset: this.bottomInset, onLeave: this.onLeave, actionEpoch: this.actionEpoch,
+      onNewChat: (host: string, bot: string): void => this.act(host, bot),
       onDispatch: this.onDispatch, onOpenPanel: this.onOpenPanel, onOpenSettings: this.onOpenSettings,
-      onOpenHub: this.onOpenHub, onOpenPausedCalls: this.onOpenPausedCalls, onSetPaused: this.onSetPaused,
+      onOpenHub: this.onOpenHub, onOpenPausedCalls: this.onOpenPausedCalls,
+      onSetPaused: (host: string, bot: string, paused: boolean): void => this.act(host, bot, paused),
       onRefresh: (host: string, bot: string): void => {
-        if (!this.stopConnections || host !== this.hostId || bot !== this.botId) return;
+        if (!this.stopConnections || this.selecting || host !== this.hostId || bot !== this.botId ||
+          this.targetKey !== this.target()) return;
         this.start(true);
-        this.onRefresh(host, bot);
       },
     });
   }

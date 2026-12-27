@@ -173,6 +173,11 @@ export function ProviderErrorAlert({
             console: consoleInText(consoleLabel),
           }),
         }
+      case 'region_blocked':
+        return {
+          title: t('providers.errors.regionBlockedTitle'),
+          detail: t('providers.errors.regionBlockedDetail'),
+        }
       case 'insufficient_balance':
         return {
           title: t('providers.errors.insufficientBalanceTitle'),

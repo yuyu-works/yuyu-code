@@ -1,5 +1,6 @@
 import type { InspectedServerTarget } from '@yuyu/kit';
 import { marketControls } from '../yuyu/YuyuMarketText';
+import { canChooseTarget, canRetryTarget } from '../state/MarketTargets';
 import type { PluginTarget } from '../state/PluginInstallBatch';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -12,6 +13,8 @@ export struct PluginInstallTargets {
   @Prop incompleteServers: boolean = false;
   @Prop targets: PluginTarget[] = [];
   @Prop replaces: string = '';
+  @Prop multiple: boolean = false;
+  onRetry: (id: string) => void = () => {};
   @Prop busy: boolean = false;
   @Prop language: AppLanguage = 'en';
   @Prop palette: ThemePalette = DARK_PALETTE;
@@ -25,7 +28,11 @@ export struct PluginInstallTargets {
   private statusText(status: string): string {
     const ms = this.ms();
     switch (status) {
+      case 'installed':
       case 'done': return ms.actionInstalled;
+      case 'unreadable': return marketControls(this.language).installReadFailed;
+      case 'unavailable': return marketControls(this.language).installUnavailable;
+      case 'stopped': return marketControls(this.language).installStopped;
       case 'unconfirmed': return marketControls(this.language).installUnconfirmed;
       case 'checking': return ms.actionInstalling;
       case 'changed': return marketControls(this.language).installDifferent;
@@ -33,7 +40,8 @@ export struct PluginInstallTargets {
       case 'replaces': return marketControls(this.language).installReplacement;
       case 'offline': return marketControls(this.language).installOffline;
       case 'denied': return marketControls(this.language).installDenied;
-      default: return marketControls(this.language).installFailed;
+      default: return this.multiple ? marketControls(this.language).installItemFailed :
+        marketControls(this.language).installFailed;
     }
   }
 
@@ -76,19 +84,32 @@ export struct PluginInstallTargets {
               Text(this.statusText(target.status))
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontColor(target.status === 'done' ? this.palette.success :
-                  target.status === 'checking' ? this.palette.ink2 : this.palette.danger);
+                  target.status === 'checking' || target.status === 'installed' || target.status === 'stopped' ?
+                    this.palette.ink2 : this.palette.danger);
             }
           }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+          if (this.multiple && canRetryTarget(target)) {
+            Button((target.status === 'unconfirmed' || target.status === 'unreadable' ?
+              marketControls(this.language).checkComputer : marketControls(this.language).retryComputer)
+              .replace('{host}', target.name))
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontColor(this.palette.control).backgroundColor(this.palette.subtle)
+              .constraintSize({ maxWidth: '43%' })
+              .enabled(!this.busy)
+              .onClick((): void => this.onRetry(target.id));
+          }
           Checkbox()
             .select(target.selected)
-            .enabled(!this.busy && target.status !== 'done' && target.status !== 'unconfirmed' && (index > 0 || this.replaces.length > 0))
+            .enabled(!this.busy && (this.multiple ? canChooseTarget(target) :
+              target.status !== 'done' && target.status !== 'offline' && target.status !== 'unconfirmed' &&
+              (index > 0 || this.replaces.length > 0)))
             .selectedColor(this.palette.control)
             .accessibilityText(target.name)
             .onChange((checked: boolean): void => {
               if (checked !== target.selected) this.onToggle(target.id);
             });
         }.width('100%');
-      }, (target: PluginTarget): string => JSON.stringify([target.id, target.selected, target.status, target.name, target.installedVersion]));
+      }, (target: PluginTarget): string => JSON.stringify([target.id, target.selected, target.status, target.name, target.installedVersion, this.busy, this.language]));
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')

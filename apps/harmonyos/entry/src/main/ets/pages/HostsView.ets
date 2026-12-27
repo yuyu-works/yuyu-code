@@ -49,6 +49,7 @@ import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { isUnknownMethodError, rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { accountUnreachableText } from '../yuyu/YuyuRemoteText';
+import { computerWaitingCount } from '../yuyu/YuyuWaitingText';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -499,7 +500,7 @@ struct ComputerRowItem {
               if (this.runningCount > 0) {
                 Span(' · ').fontColor(this.palette.ink3);
               }
-              Span(`${this.needsYouCount}${this.strings.hostsNeedsYouSuffix}`)
+              Span(computerWaitingCount(this.strings.language, this.needsYouCount))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.att);
             }
@@ -1886,6 +1887,7 @@ export struct HostAddedSetupSheet {
         text: this.nameDraft,
         placeholder: providersThemesStrings(this.strings.language).hostAddedNamePlaceholder,
       })
+        .placeholderColor(this.palette.faint)
         .height(44)
         .borderRadius(12)
         .backgroundColor(this.palette.card)

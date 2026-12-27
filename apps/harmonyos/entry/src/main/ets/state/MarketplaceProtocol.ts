@@ -116,9 +116,15 @@ export function marketBatchUpdates(
 ): MarketplaceInstalledItem[] {
   return installed.items.filter((item: MarketplaceInstalledItem): boolean => {
     if (item.builtIn || item.external || !ready(item.kind)) return false;
-    if (item.kind === 'plugin') return batchPlugin(item, plugins) !== undefined;
-    return item.kind === 'skill' && (item.hasUpdate === true || skills[item.id]?.hasUpdate === true) &&
-      skillUpdateParams(item) !== null;
+    const unread = installed.unread;
+    if (item.kind === 'plugin') return !unread?.plugins && batchPlugin(item, plugins) !== undefined;
+    if (item.kind !== 'skill' || skillUpdateParams(item) === null) return false;
+    const listing = item.listingId;
+    const community = item.hasUpdate === true && unread?.community !== null &&
+      (!listing || !unread?.community.includes(listing));
+    const check = skills[item.id];
+    return community || (check?.hasUpdate === true && !check.error && unread?.skills !== null &&
+      !unread?.skills.includes(item.id));
   });
 }
 
@@ -206,10 +212,14 @@ export function buildLegacySkillsFullPatchParams(skills: KeptMarketSkill[]): Obj
   for (let i = 0; i < skills.length; i++) {
     encoded.push(encodeKeptSkillForPut(skills[i]));
   }
+  return buildRawLegacySkillsFullPatchParams(encoded);
+}
+
+export function buildRawLegacySkillsFullPatchParams(entries: Object[]): Object {
   return {
     patch: {
       marketplace: {
-        skills: encoded,
+        skills: entries,
       },
     },
   };

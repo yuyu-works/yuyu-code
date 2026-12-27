@@ -147,6 +147,8 @@ function plain(source) {
     .replace(/@[A-Z]\w*(?:\([^)]*\))?\s+/g, '')
     .replaceAll('$$this', 'this')
     .replace(/\bForEach\(/g, (_, site) => `forEach(${site})(`)
+    // ArkUI invokes a parameterized menu builder only when the menu opens.
+    .replace(/(\.bind(?:Context)?Menu\(\s*)(?=this\.[A-Z]\w*\()/g, '$1() => ')
     // Only a lone object literal is passed by reference.
     .replace(/\bthis\.([A-Z]\w*)\((?=[^){])/g, (_, name, site) => `builder(this, '${name}', ${site})(`);
 }

@@ -1,5 +1,5 @@
 {
-  "asOf": "2026-12-26",
+  "asOf": "2026-12-27",
   "models": {
     "abliterated-model": {
       "input": 0.000001,
@@ -4246,7 +4246,7 @@
     "glm-5-2": {
       "input": 0.0000014,
       "output": 0.0000044,
-      "cacheRead": 0,
+      "cacheRead": 2.6e-7,
       "cacheWrite": 0
     },
     "glm-5-2:variant1": {
@@ -4270,7 +4270,7 @@
     "glm-5-3-flash": {
       "input": 7.5e-8,
       "output": 2.5e-7,
-      "cacheRead": 0,
+      "cacheRead": 6.75e-8,
       "cacheWrite": 0
     },
     "glm-5-4": {
@@ -6380,7 +6380,7 @@
     "kimi-k2-7-code": {
       "input": 9.5e-7,
       "output": 0.000004,
-      "cacheRead": 2.2e-7,
+      "cacheRead": 1.9e-7,
       "cacheWrite": 0
     },
     "kimi-k2-7-code-highspeed": {

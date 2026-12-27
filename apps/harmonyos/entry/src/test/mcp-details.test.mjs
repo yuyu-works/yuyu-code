@@ -17,7 +17,7 @@ function detail(overrides = {}) {
   const server = protocol.parseMcpLibraryServer({ id: 'test', name: 'Example', on: true,
     spec: { type: 'stdio', command: 'example' }, ...overrides });
   const store = {
-    hostById: () => ({ name: 'Computer' }), hostOnline: () => true,
+    hostById: () => ({ name: 'Computer' }), hostOnline: () => true, hostConnectionGeneration: () => 1,
     hostAgentsByHost: { A: [{ id: 'one', name: 'First agent' }] },
     async putMcpLibraryServers(host, [updated]) { writes.push(updated); },
     showToast: text => messages.push(text),
@@ -400,4 +400,277 @@ test('editing a different field during Save still compares with the value the us
   assert.equal(writes.length, 1);
   assert.match(page.errorText, /changed/i);
   assert.equal(page.editCommand, 'typed-during-save');
+});
+
+test('MCP calls can read the last thirty days while keeping the tool and failure filters', async () => {
+  const { page, store } = detail();
+  page.tab = 'calls';
+  page.callsQuery = 'search';
+  page.callsFailedOnly = true;
+  const reads = [];
+  store.fetchMcpCalls = async (...args) => { reads.push(args); return []; };
+  const before = Date.now();
+  controls(page).find(c => c.label === '30d').press();
+  await settle();
+  const span = 30 * 86400000;
+  assert.equal(reads.length, 1);
+  assert.deepEqual(reads[0].slice(0, 3), ['A', 'test', true]);
+  assert.equal(reads[0][4], 'search');
+  assert.ok(reads[0][3] >= before - span && reads[0][3] <= Date.now() - span);
+});
+
+test('MCP call history groups days and counts failures even without error text', async () => {
+  const { page, store } = detail();
+  const now = new Date(2026, 5, 2, 12).getTime();
+  store.fetchMcpCalls = async () => [
+    { at: now - 86400000, tool: 'older', result: 'ok', ms: 1 },
+    { at: now, tool: 'recent', result: 'refused', agentId: 'one', ms: 2 },
+    { at: now - 5000, tool: 'second', result: 'tool-error', app: 'Editor', error: 'Stopped', ms: 3 },
+  ];
+  page.tab = 'calls';
+  await page.loadCalls();
+  const words = textOn(page);
+  assert.match(words, /Failed.*2.*recent.*First agent.*second.*Editor.*Stopped.*older/);
+  assert.equal(words.split(new Date(now).toLocaleDateString()).length, 2);
+  assert.ok(words.includes(new Date(now - 86400000).toLocaleDateString()));
+});
+
+test('only command servers offer a process log', () => {
+  const { page } = detail();
+  const hasLogs = () => controls(page).some(c => c.label === 'Server logs');
+  assert.ok(hasLogs());
+  page.tab = 'logs';
+  page.displayServer(detail({ spec: { type: 'http', url: 'https://example.test' } }).server);
+  assert.ok(!hasLogs());
+  assert.equal(page.tab, 'overview');
+});
+
+test('the sixth tool opens the searchable MCP tools list', () => {
+  const { page } = detail();
+  page.insight = { tools: Array.from({ length: 6 }, (_, n) => ({ name: 'Tool' + n, summary: '' })) };
+  assert.match(textOn(page), /Tool4/);
+  assert.doesNotMatch(textOn(page), /Tool5/);
+  const more = page.mks().installedShowMoreTools.replace('{n}', '1');
+  controls(page).find(c => c.label === more).press();
+  assert.equal(page.tab, 'tools');
+  assert.match(textOn(page), /Tool5/);
+  all(page, 'TextInput')[0].onChange[0]('Tool5');
+  assert.doesNotMatch(textOn(page), /Tool4/);
+});
+
+test('MCP agent costs distinguish full tools, names and the gateway', () => {
+  const { page } = detail();
+  page.insight = { tools: [], agents: [
+    { agentId: 'one', tokens: 320, carry: 'full' },
+    { agentId: 'two', tokens: 26, carry: 'names' },
+    { agentId: 'three', tokens: 999, carry: 'gateway' },
+  ] };
+  const words = textOn(page);
+  assert.match(words, /First agent.*320 tok.*two.*Names only.*26 tok.*three.*Gateway/);
+  assert.doesNotMatch(words, /999/);
+});
+
+test('MCP instances stop only the displayed running process on the original connection', async () => {
+  const { page, store } = detail();
+  const running = { id: 'p1', folder: 'Working', running: true, startedAt: 1000, lastCallAt: 2000, stopsAt: 5000 };
+  const stopped = { id: 'p2', folder: 'Finished', running: false };
+  let generation = 1;
+  store.hostConnectionGeneration = () => generation;
+  let allowed = true;
+  store.hostWriteGuard = host => () => allowed && host === 'A';
+  store.fetchMcpInstances = async () => [running, stopped];
+  await page.loadAll();
+  assert.match(textOn(page), /Working.*Started.*Last call.*Stops/);
+  assert.doesNotMatch(textOn(page), /Finished/);
+  const stale = controls(page).find(c => c.label === 'Stop').press;
+  generation++;
+  stale();
+  await settle();
+  await page.loadAll();
+  const writes = [];
+  const pending = Promise.withResolvers();
+  store.requestHost = (...args) => { writes.push(args); return pending.promise; };
+  store.fetchMcpInstances = async () => writes.length === 0 ? [running, stopped] : [stopped];
+  const stop = controls(page).find(c => c.label === 'Stop').press;
+  allowed = false;
+  stop();
+  assert.equal(writes.length, 0);
+  allowed = true;
+  stop();
+  stop();
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].slice(0, 3), ['A', 'market.mcpStop', { serverId: 'test', instance: 'p1', startedAt: 1000 }]);
+  assert.equal(writes[0][5], 'noReplay');
+  allowed = false;
+  assert.equal(writes[0][4](), false);
+  allowed = true;
+  pending.resolve({});
+  await settle();
+  assert.ok(!controls(page).some(c => c.label === 'Stop'));
+  assert.match(textOn(page), /No running instances/);
+});
+
+test('MCP shortcuts reuse the overview switches, access controls and uninstall confirmation', async () => {
+  const { page, writes } = detail();
+  const menu = () => controls(page).map(c => c.label);
+  const ms = page.mks();
+  const press = label => controls(page).find(c => c.label === label).press();
+  assert.ok(menu().indexOf(ms.mcpCheckConnection) < menu().indexOf(ms.installedCheckUpdates));
+  press('Turn off');
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].on, false);
+  assert.ok(menu().includes('Turn on'));
+  press(ms.installSheetWhoCanUse);
+  assert.equal(page.tab, 'agents');
+  assert.match(textOn(page), /All agents/);
+  press(ms.installedUninstall);
+  assert.equal(page.uninstallConfirmOpen, true);
+  assert.equal(writes.length, 1);
+});
+
+test('MCP project scope shows only the owner’s projects and preserves unlisted paths', () => {
+  const { page, store, writes } = detail();
+  store.projectsForHost = host => {
+    assert.equal(host, 'A');
+    return [{ path: '/work/alpha', name: 'Alpha' }, { path: '/work/beta', name: 'Beta' }];
+  };
+  const expand = () => controls(page).find(c => c.label.includes('Projects')).press();
+  assert.match(textOn(page), /Projects.*All projects/);
+  expand();
+  assert.match(textOn(page), /Alpha.*\/work\/alpha.*Beta.*\/work\/beta/);
+  for (const mode of ['only', 'except']) {
+    page.tab = mode === 'only' ? 'agents' : 'overview';
+    page.displayServer(detail({ projects: { mode, paths: ['/work/beta', '/unlisted'] } }).server);
+    const words = textOn(page);
+    assert.match(words, mode === 'only' ? /Only selected projects/ : /All except selected projects/);
+    assert.match(words, /Beta.*\/work\/beta.*\/unlisted/);
+    assert.doesNotMatch(words, /Alpha/);
+  }
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /适用项目.*除所选项目外全部.*请在电脑上/);
+  assert.deepEqual(writes, []);
+});
+
+test('an empty MCP project selection and unreadable scope are distinct from all projects', () => {
+  const { page, store } = detail({ projects: { mode: 'only', paths: [] } });
+  store.projectsForHost = () => [];
+  controls(page).find(c => c.label.includes('Projects')).press();
+  assert.match(textOn(page), /Only selected projects.*No projects selected/);
+  for (const projects of [{ mode: 'other', paths: [] }, { mode: 'only' }, { mode: 'except', paths: [2] }]) {
+    page.displayServer(detail({ projects }).server);
+    assert.doesNotMatch(textOn(page), /All projects|No projects selected/);
+    assert.match(textOn(page), /Couldn’t read project scope/);
+  }
+  page.alive = false;
+  page.targetChanged();
+  page.displayServer(detail().server);
+  assert.doesNotMatch(textOn(page), /No projects on this computer/);
+});
+
+test('MCP history and running processes open only sessions still known on the owning computer', async () => {
+  const { page, store } = detail();
+  const opened = [];
+  const sessions = new Map(['A/a', 'B/a', 'B/b'].map(id => [id, { id, hostId: id[0], title: 'Review on ' + id }]));
+  store.findSession = id => sessions.get(id);
+  page.onOpenSession = id => opened.push(id);
+  const row = { id: 'p', sessionId: 'a', sharing: 'session', folder: 'Work', running: true };
+  store.fetchMcpInstances = async () => [row, { ...row, id: 'q', sessionId: 'b' }];
+  const call = { serverId: 'test', sessionId: 'a', at: 100, tool: 'run', ms: 2, result: 'error', error: 'Unavailable' };
+  store.fetchMcpCalls = async () => [
+    call, { ...call, sessionId: 'b' }, { ...call, sessionId: 'B/a' },
+    { ...call, sessionId: undefined, app: 'Terminal' }, { ...call, serverId: 'other', tool: 'unrelated' },
+  ];
+  await page.loadAll();
+  const links = () => controls(page).filter(c => c.label.includes('Review on '));
+  assert.equal(links().length, 1);
+  const instance = links()[0].press;
+  instance();
+  assert.deepEqual(opened, ['A/a']);
+  page.tab = 'calls';
+  await page.loadCalls();
+  assert.match(textOn(page), /Review on A\/a.*A session.*Terminal/);
+  assert.doesNotMatch(textOn(page), /Review on B|unrelated/);
+  const source = links().find(c => !c.label.includes('Unavailable')).press;
+  source();
+  controls(page).find(c => c.label.includes('Unavailable')).press();
+  const errorLink = controls(page).find(c => c.label === 'Open in session').press;
+  errorLink();
+  assert.deepEqual(opened, ['A/a', 'A/a', 'A/a']);
+  sessions.delete('A/a');
+  source();
+  assert.equal(links().length, 0);
+  page.hostId = 'B';
+  page.targetChanged();
+  await settle();
+  source();
+  instance();
+  errorLink();
+  assert.equal(opened.length, 3);
+});
+
+test('a conflicting MCP save only acknowledges the fields it submitted', async () => {
+  const { page, store, server, writes } = detail();
+  const read = Promise.withResolvers();
+  library(store, () => read.promise);
+  page.editIdleMinutes = '25';
+  page.saveSettingsForm();
+  page.editCommand = 'draft';
+  const latest = { ...server.raw, spec: { type: 'stdio', command: 'updated' }, run: { idleMinutes: 20 } };
+  read.resolve({ marketplace: { mcp: [latest] } });
+  await settle();
+  assert.equal(writes.length, 0);
+  assert.match(page.errorText, /changed/i);
+  assert.equal(page.editCommand, 'draft');
+  assert.equal(page.editIdleMinutes, '25');
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(writes.length, 0);
+  assert.match(page.errorText, /changed/i);
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].spec.command, 'draft');
+  assert.equal(writes[0].run.idleMinutes, 25);
+});
+
+test('MCP stop refreshes the instance and leaves a new process with the same id running', async () => {
+  const { page, store } = detail();
+  const instance = { id: 'i1', folder: 'Project', running: true, startedAt: 1000 };
+  store.hostWriteGuard = () => () => true;
+  store.fetchMcpInstances = async () => [instance];
+  await page.loadAll();
+  const writes = [];
+  store.requestHost = async (...args) => { writes.push(args); };
+  store.fetchMcpInstances = async () => [{ ...instance, startedAt: 2000 }];
+  await page.stopInstance(page.instances[0]);
+  assert.equal(writes.length, 0);
+  assert.equal(page.instances[0].startedAt, 2000);
+  assert.equal(page.stopping, false);
+});
+
+test('MCP stop rechecks the connection and permission after reading the process', async () => {
+  for (const change of ['connection', 'permission', 'removed', 'failed']) {
+    const { page, store } = detail();
+    const instance = { id: 'i1', folder: 'Project', running: true, startedAt: 1000 };
+    let allowed = true;
+    let generation = 1;
+    store.hostWriteGuard = () => () => allowed;
+    store.hostConnectionGeneration = () => generation;
+    store.fetchMcpInstances = async () => [instance];
+    await page.loadAll();
+    const writes = [];
+    store.requestHost = async (...args) => { writes.push(args); };
+    const read = Promise.withResolvers();
+    store.fetchMcpInstances = () => read.promise;
+    const pending = page.stopInstance(page.instances[0]);
+    if (change === 'connection') generation++;
+    if (change === 'permission') allowed = false;
+    if (change === 'failed') read.reject(new Error('offline'));
+    else read.resolve(change === 'removed' ? [] : [instance]);
+    await pending;
+    assert.equal(writes.length, 0, change);
+    assert.equal(page.stopping, false);
+  }
 });

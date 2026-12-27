@@ -1,5 +1,5 @@
 import { formatTerminalNameList } from '@yuyu/kit';
-import type { ArtifactSummary, MarketplaceInstalledItem, TaskSummary, TaskViewSummary } from '@yuyu/kit';
+import type { ArtifactSummary, MarketplaceInstalledItem, TaskViewSummary } from '@yuyu/kit';
 import { ArtifactPreview } from '../../components/ArtifactPreview';
 import { GlassButton, TitlePill } from '../../components/GlassParts';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
@@ -49,7 +49,7 @@ export struct YuyuLibraryPage {
   onCreate: () => void = () => {};
   onRetry: (hostId?: string, area?: LibraryArea) => void = () => {};
   onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
-  onOpenArtifacts: (destination: ArtifactDestination) => void = () => {};
+  onOpenArtifacts: (destination: ArtifactDestination, hostId?: string, project?: string) => void = () => {};
   onOpenTasks: () => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onTaskActions: (hostId: string, taskId: string) => void = () => {};
@@ -90,14 +90,13 @@ export struct YuyuLibraryPage {
     const store = this.store;
     const projects: LibraryProject[] = [];
     const reads: LibraryRead[] = [];
-    let tasks: TaskSummary[] = store.tasks;
+    const tasks = store.tasks;
     for (const host of store.hosts) {
       const id = host.id;
       const read = this.reads.find(r => r.hostId === id);
       for (const project of store.projectsForHost(id)) {
         projects.push({ hostId: id, path: project.path, name: project.name });
       }
-      if (read?.taskRows && !store.tasks.some(t => t.hostId === id)) tasks = tasks.concat(read.taskRows);
       reads.push({ hostId: id, revision: read?.revision, skills: read?.skills,
         artifacts: read?.artifacts === 'unsupported' ? 'unsupported' :
           store.artifactLoading.includes(id) ? 'loading' :
@@ -149,7 +148,7 @@ export struct YuyuLibraryPage {
       }
     }
     for (const h of this.store.hosts) {
-      const projects = this.page.projects.filter(p => p.hostId === h.id).slice(0, 12);
+      const projects = this.page.projects.filter(p => p.hostId === h.id);
       if (!projects.length) continue;
       items.push(PopEntry.line());
       if (several) items.push(PopEntry.head(h.name));
@@ -399,13 +398,18 @@ export struct YuyuLibraryPage {
     .onClick((): void => this.onOpenArtifact(art));
   }
 
+  private openArtifacts(destination: ArtifactDestination): void {
+    const scope = this.page.scope;
+    this.onOpenArtifacts(destination, scope.hostId, scope.project);
+  }
+
   @Builder
   private Artifacts() {
     Row() {
       Text(this.strings.tabArtifacts + (this.page.artifacts.total ? '  ' + this.page.artifacts.total : ''))
         .fontSize(this.font(TypeSize.title)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
       if (this.page.artifacts.total > 0) {
-        this.Link(marketplaceStrings(this.strings.language).seeAll, (): void => this.onOpenArtifacts('all'));
+        this.Link(marketplaceStrings(this.strings.language).seeAll, (): void => this.openArtifacts('all'));
       }
     }.width('100%').constraintSize({ minHeight: BarSize.button });
     if (this.page.artifacts.rows.length) {
@@ -426,8 +430,8 @@ export struct YuyuLibraryPage {
     }
     this.Notices('artifacts');
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-      this.Link(artifactCopy(this.strings.language).layoutByProject, (): void => this.onOpenArtifacts('byProject'));
-      this.Link(artifactCopy(this.strings.language).recentlyDeleted, (): void => this.onOpenArtifacts('trash'));
+      this.Link(artifactCopy(this.strings.language).layoutByProject, (): void => this.openArtifacts('byProject'));
+      this.Link(artifactCopy(this.strings.language).recentlyDeleted, (): void => this.openArtifacts('trash'));
     }.width('100%');
   }
 

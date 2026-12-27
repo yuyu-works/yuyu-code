@@ -313,7 +313,7 @@ test('computer role entry distinguishes missing methods from connection failures
 function newSession() {
   const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
   const app = Object.assign(store(), {
-    newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [],
+    newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [], restoreAttachments() {},
     isOfficialDisabled: () => false, defaultProviderView: () => null,
     prepareSession: async () => null, discardSession: async () => {}, setPreparedConfig: async () => {},
     hostSettingsByHost: {}, async createSession(...params) { this.created = params; return 's'; },
@@ -351,7 +351,7 @@ function rolePage(draft, owner = 'alice') {
   });
   Object.assign(page.store, {
     workflowOwner: () => owner, projectWorkflow: () => '', draftOptions: () => undefined, setDraftOptions() {},
-    restoreAttachments() {}, flushDraft() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
+    restoreAttachments() {}, closeDraftBox() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
     listProjects: async () => [], refreshWorkflows() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
     refreshHostModelProviders() {}, rows: [{ ...plugin, suggests: { agent: 'codex', model: 'Large' } }],
   });

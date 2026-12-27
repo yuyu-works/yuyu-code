@@ -24,8 +24,7 @@ export function libraryRetry(store: AppStore, read: LibraryRead | undefined, tas
   if (!read?.retryStep || read.tasks !== 'ready' || !store.hostOnline(read.hostId)) return undefined;
   const id = read.hostId;
   const host = store.hosts.find(h => h.id === id);
-  const rows = store.tasks.some(t => t.hostId === id) ? store.tasks : read.taskRows;
-  const task = rows?.find(t => t.hostId === id && t.id === taskId);
+  const task = store.tasks.find(t => t.hostId === id && t.id === taskId);
   const view = store.taskViewFor(id, taskId);
   if (!host || !task || task.archivedAt !== undefined || task.status !== 'running' ||
     view?.summary.updatedAt !== task.updatedAt) return undefined;
@@ -38,6 +37,7 @@ export function libraryRetry(store: AppStore, read: LibraryRead | undefined, tas
 interface UpdateOffer {
   key: string;
   label: string;
+  plugin: boolean;
 }
 
 export interface LibraryBatch {
@@ -69,7 +69,7 @@ export function libraryBatches(items: LibraryItem[]): LibraryBatch[] {
     const key = offerKey(row.item, row.latest);
     if (batch.revision !== row.revision || batch.offers.some(offer => offer.key === key)) continue;
     const version = row.item.updateVersion || row.latest || row.item.availableUpdateRevision;
-    batch.offers.push({ key, label: row.item.name + (version ? ' → ' + version : '') });
+    batch.offers.push({ key, label: row.item.name + (version ? ' → ' + version : ''), plugin: row.item.kind === 'plugin' });
   }
   return batches;
 }
@@ -82,11 +82,11 @@ function currentItem(store: AppStore, read: LibraryRead | undefined, key: string
 }
 
 async function updateItem(store: AppStore, id: string, item: MarketplaceInstalledItem,
-  canSend: () => boolean, ready: () => Promise<void>): Promise<boolean> {
+  canSend: () => boolean, ready: () => Promise<void>, verified?: (hostId: string) => boolean): Promise<boolean> {
   if (item.kind === 'plugin') {
     const plugin = batchPlugin(item, store.hostPlugins(id));
     if (!plugin) return false;
-    await store.applyHostPluginUpdate(id, plugin, canSend);
+    await store.applyHostPluginUpdate(id, plugin, canSend, verified);
     const after = store.hostPlugins(id).find(p => p.id === item.id);
     return after !== undefined && !after.updateError && after.revision === item.availableUpdateRevision;
   }
@@ -104,7 +104,7 @@ async function updateItem(store: AppStore, id: string, item: MarketplaceInstalle
 }
 
 export async function updateLibraryComputer(store: AppStore, batch: LibraryBatch,
-  read: () => LibraryRead | undefined, ready: () => Promise<void>): Promise<number> {
+  read: () => LibraryRead | undefined, ready: () => Promise<void>, verified?: (hostId: string) => boolean): Promise<number> {
   let updated = 0;
   for (const offer of batch.offers) {
     try {
@@ -115,7 +115,7 @@ export async function updateLibraryComputer(store: AppStore, batch: LibraryBatch
       const item = currentItem(store, row, offer.key);
       if (!item) continue;
       const canSend = (): boolean => currentItem(store, read(), offer.key) !== undefined;
-      if (await updateItem(store, batch.hostId, item, canSend, ready) && read()) updated++;
+      if (await updateItem(store, batch.hostId, item, canSend, ready, verified) && read()) updated++;
     } catch {
       // Count only verified writes. Never repeat an unanswered request.
     }

@@ -589,6 +589,7 @@ export struct PublishCard {
                   .fontSize(scaledFont(14, this.textSizeIndex))
                   .fontColor(this.palette.ink3);
                 TextInput({ text: this.handleInput, placeholder: 'handle' })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .backgroundColor(Color.Transparent)
