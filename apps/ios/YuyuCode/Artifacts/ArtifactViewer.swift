@@ -977,11 +977,16 @@ struct ArtifactViewer: View {
         .contentMargins(.bottom, showsPersonalAgentBar ? max(bottomRoom + 12, 76) : 0, for: .scrollContent)
       case .slides(let deck):
         SlidesViewer(
-          deck: deck, version: shown.version, files: model.handler, top: topRoom, initialPlace: model.initialPlace)
+          deck: deck, version: shown.version, files: model.handler, top: topRoom, initialPlace: model.initialPlace
+        )
+        .padding(.bottom, bottomRoom)
       case .sheet(let workbook):
         SheetArtifactView(
           workbook: workbook, top: topRoom, initialPlace: model.initialPlace,
-          rotated: supportsRotationButton && !model.inTrash ? isLandscape : nil)
+          rotated: supportsRotationButton && !model.inTrash ? isLandscape : nil
+        )
+        // The sheets' tabs stay above the bar.
+        .padding(.bottom, bottomRoom)
       case .unknownType:
         ContentUnavailableView {
           Label("This Kettu can't show it yet", image: .alert)
