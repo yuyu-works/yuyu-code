@@ -163,7 +163,7 @@ private class ListClock(val now: Long, val zone: ZoneId, val zh: Boolean, use24:
         }
         is Schedule.CronExpr -> "Cron"
         is Schedule.Every -> if (schedule.minutes == 1) tr(zh, "Every minute", "每分钟") else schedule.describe(locale)
-        is Schedule.Unknown -> schedule.describe(locale)
+        is Schedule.Unknown -> YuyuStrings.t("Unknown")
     }
 }
 
@@ -860,7 +860,7 @@ private fun runResult(run: RoutineRun, zh: Boolean): String = when (run.status) 
     RunStatus.Interrupted -> tr(zh, "Interrupted", "已中断")
     RunStatus.Cancelled -> tr(zh, "Cancelled", "已取消")
     RunStatus.Failed, RunStatus.TimedOut -> failureReason(run, zh)
-    is RunStatus.Other -> run.status.rawValue
+    is RunStatus.Other -> YuyuStrings.t("Unknown")
     else -> {
         val output = run.output
         var firstLine by remember(run.id, output) { mutableStateOf<String?>(null) }
