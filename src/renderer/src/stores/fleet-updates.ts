@@ -57,7 +57,6 @@ import {
 import type { HarnessId } from '@shared/thread'
 import { evaluateSshAutoUpdate, type SshAutoUpdateAttempt } from '@shared/ssh-auto-update'
 import {
-  canStageRemoteUpdate,
   isHostAdminEvent,
   type HostAdminArgs,
   type HostAdminEvent,
@@ -96,6 +95,7 @@ import {
   checkBrowserExtensionUpdates,
   useBrowserExtensionUpdatesStore,
 } from './browser-extension-updates'
+import { canAdoptDownload, canDownloadOnly, RemoteBatchRequest } from './fleet-updates/batch'
 import { checkRunningWork, readRunningWork, WORK_CHECK_ATTEMPTS } from './host-running-work'
 import { syncHostScopeAgents } from './host-scope'
 import {
@@ -287,6 +287,7 @@ const immediateRestartHosts = new Set<string>()
 const interactiveUpdateHosts = new Set<string>()
 // A later strategy change must not turn a pending download or its retry into an install.
 const downloadOnlyHosts = new Set<string>()
+const batchRequests = new Map<string, RemoteBatchRequest>()
 const autoRestartedVersions = new Map<string, string>()
 const stalledRestartSignatures = new Map<string, string>()
 /** Remote hosts whose ready Kettu restart is held while a harness update installs on that host. */
@@ -646,32 +647,31 @@ function isHostInstallingHarness(hostId: string): boolean {
 }
 
 function resumeDeferredRemoteRestarts(): void {
-  if (deferredRemoteRestarts.size === 0) return
-  const store = useFleetUpdatesStore.getState()
-  const autoSyncOn = useSettingsStore.getState().settings.remote.autoUpdateSshDaemons === true
   for (const hostId of [...deferredRemoteRestarts]) {
     if (isHostInstallingHarness(hostId)) continue
     deferredRemoteRestarts.delete(hostId)
-    if (downloadOnlyHosts.has(hostId)) continue
-    const status = store.remoteStatuses[hostId]
-    const inBatch = Boolean(store.batchActive && store.batchMembers[hostId])
-    const inAutoSync = Boolean(autoSyncOn && store.autoSyncMembers[hostId])
-    if (
-      ((inBatch && store.strategy !== 'downloadOnly') || inAutoSync) &&
-      !store.localErrors[hostId] &&
-      status?.state.kind === 'ready' &&
-      (!status.phase || status.phase === 'ready') &&
-      status.restartWhenIdle === null &&
-      !status.confirmation &&
-      !status.hostConfirmation
-    ) {
-      const version = status.state.version
-      if (autoRestartedVersions.get(hostId) !== version) {
-        autoRestartedVersions.set(hostId, version)
-        void triggerRemoteRestart(hostId, status)
-      }
-    }
+    const status = useFleetUpdatesStore.getState().remoteStatuses[hostId]
+    if (status?.state.kind === 'ready') advanceRemoteUpdate(hostId, status)
   }
+}
+
+function beginBatchRequest(hostId: string): RemoteBatchRequest | undefined {
+  const store = useFleetUpdatesStore.getState()
+  if (!store.batchActive || !store.batchMembers[hostId]) return
+  const request = new RemoteBatchRequest(store.hostInfos[hostId])
+  batchRequests.set(hostId, request)
+  return request
+}
+
+function leaveRemoteBatch(hostId: string): void {
+  batchRequests.delete(hostId)
+  deferredRemoteRestarts.delete(hostId)
+  useFleetUpdatesStore.setState((s) => {
+    if (!s.batchMembers[hostId]) return s
+    const batchMembers = { ...s.batchMembers }
+    delete batchMembers[hostId]
+    return { batchMembers }
+  })
 }
 
 function hostKey(hostId: string | null): string {
@@ -945,12 +945,20 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
     }
   })
 
+  if (status.phase === 'cancelled' && batchRequests.get(hostId)?.matches(status)) {
+    leaveRemoteBatch(hostId)
+  }
+  advanceRemoteUpdate(hostId, status)
+}
+
+function advanceRemoteUpdate(hostId: string, status: UpdateStatus): void {
   if (downloadOnlyHosts.has(hostId)) return
   // Auto-answer timing confirmation for hosts participating in a manual batch, SSH auto-sync, or
   // an explicit per-host "Restart now" override.
   // SSH auto-sync strictly uses `whenIdle` unless the user explicitly invoked `restartFleetNodeNow`.
   const store = useFleetUpdatesStore.getState()
-  const inBatch = Boolean(store.batchActive && store.batchMembers[hostId])
+  const inBatch =
+    store.batchActive && store.batchMembers[hostId] && batchRequests.get(hostId)?.matches(status)
   const inAutoSync = Boolean(
     useSettingsStore.getState().settings.remote.autoUpdateSshDaemons &&
     store.autoSyncMembers[hostId],
@@ -1184,6 +1192,7 @@ function applyRemoteHostInfo(hostId: string, info: HostInfo): void {
     clearSshAutoAttempt(hostId)
   }
   if (versionAdvanced) {
+    batchRequests.delete(hostId)
     downloadOnlyHosts.delete(hostId)
     stalledRestartSignatures.delete(hostId)
     autoRestartedVersions.delete(hostId)
@@ -1326,18 +1335,22 @@ export async function syncRemoteHostUpdates(
   return run
 }
 
-/** Explicitly checks Kettu updates on a single online paired remote host. */
-export async function checkFleetNode(hostId: string): Promise<void> {
-  if (isWeb) return
-  const key = hostKey(hostId)
-  setPending(key, 'checking')
-  setLocalError(key, null)
+function clearBatchSkip(key: string): void {
   useFleetUpdatesStore.setState((s) => {
     if (!(key in s.batchSkipped)) return s
     const next = { ...s.batchSkipped }
     delete next[key]
     return { batchSkipped: next }
   })
+}
+
+/** Explicitly checks Kettu updates on a single online paired remote host. */
+export async function checkFleetNode(hostId: string): Promise<void> {
+  if (isWeb) return
+  const key = hostKey(hostId)
+  setPending(key, 'checking')
+  setLocalError(key, null)
+  clearBatchSkip(key)
   try {
     const info = await adminCall(hostId, 'host.info')
     applyRemoteHostInfo(hostId, info)
@@ -1950,6 +1963,7 @@ export async function skipKettuVersion(
 }
 
 export function resetFleetCompleted(): void {
+  batchRequests.clear()
   downloadOnlyHosts.clear()
   autoRestartedVersions.clear()
   autoConfirmedRequests.clear()
@@ -2052,6 +2066,7 @@ async function triggerRemoteRestart(
   knownStatus?: UpdateStatus | null,
 ): Promise<void> {
   const key = hostKey(hostId)
+  const request = beginBatchRequest(hostId)
   setPending(key, 'restarting')
   setLocalError(key, null)
   try {
@@ -2069,9 +2084,11 @@ async function triggerRemoteRestart(
         sawDisconnect: false,
       })
     }
-    const next = await adminCall(hostId, 'updates.restart')
-    if (next) {
+    const reply = await adminCall(hostId, 'updates.restart')
+    if (request && batchRequests.get(hostId) !== request) return
+    if (reply) {
       const current = useFleetUpdatesStore.getState().remoteStatuses[hostId]
+      const next = request?.accept(reply, currentStatus, current) ?? reply
       const staleAccepted =
         next.phase === 'accepted' &&
         Boolean(next.requestId) &&
@@ -2080,6 +2097,8 @@ async function triggerRemoteRestart(
       if (!staleAccepted) applyRemoteUpdateStatus(hostId, next)
     }
   } catch (error) {
+    if (request && batchRequests.get(hostId) !== request) return
+    if (request) leaveRemoteBatch(hostId)
     immediateRestartHosts.delete(hostId)
     // If the host disconnected because it already began restarting, keep tracking cleanly.
     const restart = useFleetUpdatesStore.getState().restartSessions[hostId]
@@ -2087,33 +2106,6 @@ async function triggerRemoteRestart(
   } finally {
     setPending(key, null)
   }
-}
-
-function canDownloadOnly(
-  hostId: string | null,
-  status: UpdateStatus | null,
-  info?: HostInfo | null,
-): boolean {
-  if (hostId !== null) {
-    const host = useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId)
-    return (
-      info?.updates === true &&
-      info.remoteDownloadOnly === true &&
-      host?.connection.state === 'online' &&
-      host.version === info.version &&
-      info.version === status?.current &&
-      canStageRemoteUpdate(status)
-    )
-  }
-  return (
-    status?.mode === 'install' &&
-    !status.readOnly &&
-    typeof window.kettu.updates?.downloadOnly === 'function'
-  )
-}
-
-function canAdoptDownload(status: UpdateStatus | null): boolean {
-  return status?.state.kind === 'downloading' && !status.state.manual && !status.initiator
 }
 
 /** Triggers an update on a single node (local desktop, remote admin host, or SSH daemon). */
@@ -2145,15 +2137,10 @@ export async function updateFleetNode(
         batchSkipped: skipped,
       }
     })
-  } else if (key in store.batchSkipped || (hostId !== null && store.batchMembers[key])) {
+  } else {
     // A standalone update supersedes any earlier batch membership, including on retry.
-    useFleetUpdatesStore.setState((s) => {
-      const skipped = { ...s.batchSkipped }
-      const batchMembers = { ...s.batchMembers }
-      delete skipped[key]
-      if (hostId !== null) delete batchMembers[key]
-      return { batchSkipped: skipped, batchMembers }
-    })
+    if (hostId !== null) leaveRemoteBatch(hostId)
+    clearBatchSkip(key)
   }
   setLocalError(key, null)
   if (hostId !== null) {
@@ -2255,6 +2242,7 @@ export async function updateFleetNode(
     return
   }
 
+  const request = beginBatchRequest(hostId)
   setPending(key, 'downloading')
   try {
     // Its own download already failed, so checking again would only repeat that.
@@ -2274,10 +2262,12 @@ export async function updateFleetNode(
     ) {
       autoCheckAttempts.set(hostId, Date.now())
       const checked = await adminCall(hostId, 'updates.check')
+      if (request && batchRequests.get(hostId) !== request) return
       applyRemoteUpdateStatus(hostId, checked)
       recordCheckedIdleResult(hostId, checked)
       if (downloadOnlyHosts.has(hostId)) return
       if (checked.state.kind === 'ready') {
+        if (request && checked.initiator) return
         await triggerRemoteRestart(hostId, checked)
         return
       }
@@ -2305,15 +2295,15 @@ export async function updateFleetNode(
       }
     }
     if (!options.joinBatch) interactiveUpdateHosts.add(hostId)
-    const next = await adminCall(hostId, stage ? 'updates.downloadOnly' : 'updates.download')
-    // Progress or completion may have arrived via updates.changed ahead of the initial reply.
-    if (stage && next?.requestId && next.phase === 'downloading') {
-      const latest = useFleetUpdatesStore.getState().remoteStatuses[hostId]
-      if (latest?.requestId === next.requestId && latest.phase !== 'accepted') return
-    }
+    const before = useFleetUpdatesStore.getState().remoteStatuses[hostId]
+    const reply = await adminCall(hostId, stage ? 'updates.downloadOnly' : 'updates.download')
+    if (request && batchRequests.get(hostId) !== request) return
+    const latest = useFleetUpdatesStore.getState().remoteStatuses[hostId]
+    const next = request && reply ? request.accept(reply, before, latest) : reply
     if (next) applyRemoteUpdateStatus(hostId, next)
     const outcome = evaluateRemoteUpdateResponse(next)
     if (outcome.kind !== 'started') {
+      if (request) leaveRemoteBatch(hostId)
       interactiveUpdateHosts.delete(hostId)
       if (outcome.kind === 'up_to_date') {
         if (!options.joinBatch) notifyRemoteNoUpdate(hostId, next)
@@ -2324,6 +2314,8 @@ export async function updateFleetNode(
       }
     }
   } catch (error) {
+    if (request && batchRequests.get(hostId) !== request) return
+    if (request) leaveRemoteBatch(hostId)
     interactiveUpdateHosts.delete(hostId)
     setLocalError(key, errorMessage(error))
   } finally {
@@ -2601,6 +2593,8 @@ export async function restartFleetNodeNow(hostId: string): Promise<void> {
 /** Cancels an active download or idle wait on one host. */
 export async function cancelFleetNode(hostId: string | null): Promise<void> {
   if (hostId !== null) {
+    leaveRemoteBatch(hostId)
+    downloadOnlyHosts.delete(hostId)
     immediateRestartHosts.delete(hostId)
     setAutoSyncMember(hostId, false)
     if (
@@ -2658,6 +2652,7 @@ export async function skipFleetNode(hostId: string | null): Promise<boolean> {
       const settled = await confirmFleetNode(hostId, status.confirmation.requestId, 'cancel')
       if (!settled) return false
     }
+    leaveRemoteBatch(hostId)
     immediateRestartHosts.delete(hostId)
     stalledRestartSignatures.delete(hostId)
   }
@@ -2683,18 +2678,24 @@ export async function skipFleetNode(hostId: string | null): Promise<boolean> {
 /** Cancels every non-restarting client node and active harness update in the current batch. */
 export async function cancelFleetBatch(): Promise<void> {
   const summary = computeFleetSummary(Date.now())
-  const stage = useFleetUpdatesStore.getState().strategy === 'downloadOnly'
+  const { legacySshWaiting } = useFleetUpdatesStore.getState()
   const cancellable = summary.primaryNodes.filter(
     (n) =>
-      (!stage || n.inBatch) &&
+      n.inBatch &&
+      (n.id === null || legacySshWaiting[n.id] || batchRequests.get(n.id)?.matches(n.status)) &&
       (n.phase === 'downloading' ||
         n.phase === 'waiting_idle' ||
         n.phase === 'awaiting_confirmation'),
   )
+  batchRequests.clear()
   deferredRemoteRestarts.clear()
+  useFleetUpdatesStore.setState({
+    batchActive: false,
+    batchMembers: {},
+    pendingConfirmHarnesses: {},
+  })
   stopFleetHarnessBatch()
   await Promise.allSettled(cancellable.map((n) => cancelFleetNode(n.id)))
-  useFleetUpdatesStore.setState({ batchActive: false, pendingConfirmHarnesses: {} })
 }
 
 /** Retries one failed host without touching hosts that already succeeded. */

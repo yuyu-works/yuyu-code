@@ -24082,6 +24082,158 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
     })
 
+    describe('remote batch ownership', () => {
+      const info = {
+        ...makeHostInfo('PC', '0.1.85'),
+        remoteUpdateFlow: true,
+        remoteDownloadOnly: true,
+      }
+      const available = makeUpdateStatus({
+        phase: 'available',
+        state: { kind: 'available', version: '0.1.86', mode: 'install' },
+      })
+
+      function transfer(deviceId: string, requestId: string, ready = false) {
+        return makeUpdateStatus({
+          initiator: { kind: 'remote', deviceId, deviceName: deviceId },
+          requestId,
+          phase: ready ? 'ready' : 'downloading',
+          state: ready
+            ? { kind: 'ready', version: '0.1.86' }
+            : { kind: 'downloading', version: '0.1.86', percent: 30, manual: true },
+        })
+      }
+
+      async function setupBatch(strategy: 'whenIdle' | 'downloadOnly' = 'whenIdle') {
+        const request = vi.fn()
+        installKettuBridge(request)
+        const { useHostsStore } = await import('./hosts')
+        const { useUpdatesStore } = await import('./updates')
+        const fleet = await import('./fleet-updates')
+        useHostsStore.setState({
+          status: {
+            self: { deviceId: 'B', name: 'Mac', platform: 'darwin', version: '0.1.85' },
+            hosts: [makeRemoteHost('pc', 'PC', '0.1.85')],
+          } as never,
+        })
+        useUpdatesStore.setState({ status: makeUpdateStatus() })
+        fleet.useFleetUpdatesStore.setState({
+          strategy,
+          hostInfos: { pc: info },
+          remoteStatuses: { pc: available },
+        })
+        const changed = (status: ReturnType<typeof makeUpdateStatus>) =>
+          fleet.fleetHostEvent('pc', { type: 'updates.changed', status })
+        return { fleet, request, changed }
+      }
+
+      it.each(['broadcast', 'reconnect'])(
+        'leaves a package staged by another device ready after single-host cancellation (%s)',
+        async (source) => {
+          const { fleet, request, changed } = await setupBatch()
+          const downloading = transfer('B', 'install')
+          // Cancellation acknowledges the call before the updater stops the transfer.
+          request.mockResolvedValueOnce(downloading).mockResolvedValueOnce(downloading)
+          await fleet.startFleetUpdateAll()
+          expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+          await fleet.cancelFleetNode('pc')
+          expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancel', undefined)
+          expect(fleet.useFleetUpdatesStore.getState().batchMembers).toEqual({})
+          const ready = transfer('A', 'stage', true)
+          if (source === 'broadcast') {
+            changed(ready)
+          } else {
+            fleet.fleetHostClosed('pc')
+            request.mockResolvedValueOnce(info).mockResolvedValueOnce(ready)
+            await fleet.syncRemoteHostUpdates('pc')
+          }
+          expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.pc).toEqual(ready)
+          expect(request).not.toHaveBeenCalledWith('pc', 'updates.restart', undefined)
+          await fleet.restartFleetNodeNow('pc')
+          expect(request).toHaveBeenLastCalledWith('pc', 'updates.restart', undefined)
+        },
+      )
+
+      it('does not cancel a competing transfer after a download-only conflict', async () => {
+        const { fleet, request, changed } = await setupBatch('downloadOnly')
+        request.mockRejectedValueOnce(Object.assign(new Error('conflict'), { code: 'conflict' }))
+        await fleet.startFleetUpdateAll()
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBe('conflict')
+        expect(fleet.useFleetUpdatesStore.getState().batchMembers).toEqual({})
+        changed(transfer('A', 'stage'))
+        await fleet.cancelFleetBatch()
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
+      })
+
+      it('does not claim a competing transfer while the download-only reply is pending', async () => {
+        const { fleet, request, changed } = await setupBatch('downloadOnly')
+        const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        request.mockReturnValueOnce(pending.promise)
+        const start = fleet.startFleetUpdateAll()
+        const other = transfer('A', 'other')
+        changed(other)
+        await fleet.cancelFleetBatch()
+        pending.resolve(transfer('B', 'stage'))
+        await start
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
+        expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.pc).toEqual(other)
+      })
+
+      it('keeps a newer batch member when an earlier request fails late', async () => {
+        const { fleet, request } = await setupBatch('downloadOnly')
+        const first = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        request.mockReturnValueOnce(first.promise).mockResolvedValueOnce(transfer('B', 'second'))
+        const start = fleet.startFleetUpdateAll()
+        await fleet.updateFleetNode('pc', { joinBatch: true })
+        first.reject(new Error('conflict'))
+        await start
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBeUndefined()
+        await fleet.cancelFleetBatch()
+        expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancel', undefined)
+      })
+
+      it.each([
+        ['A', 'install'],
+        ['B', 'other'],
+      ])('requires both device and request before auto-restart (%s, %s)', async (device, id) => {
+        const { fleet, request, changed } = await setupBatch()
+        request.mockResolvedValueOnce(transfer('B', 'install'))
+        await fleet.startFleetUpdateAll()
+        changed(transfer(device, id, true))
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+      })
+
+      it('does not cancel a newer request on the same device', async () => {
+        const { fleet, request, changed } = await setupBatch('downloadOnly')
+        request.mockResolvedValueOnce(transfer('B', 'stage'))
+        await fleet.startFleetUpdateAll()
+        changed(transfer('B', 'other'))
+        await fleet.cancelFleetBatch()
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
+      })
+
+      it('still cancels the accepted download-only request', async () => {
+        const { fleet, request } = await setupBatch('downloadOnly')
+        request.mockResolvedValueOnce(transfer('B', 'stage'))
+        await fleet.startFleetUpdateAll()
+        await fleet.cancelFleetBatch()
+        expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancel', undefined)
+      })
+
+      it('waits for the matching download reply before acting on an early ready event', async () => {
+        const { fleet, request, changed } = await setupBatch()
+        const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        request.mockReturnValueOnce(pending.promise)
+        const start = fleet.startFleetUpdateAll()
+        changed(transfer('B', 'install', true))
+        expect(request).toHaveBeenCalledTimes(1)
+        pending.resolve(transfer('B', 'install'))
+        await start
+        expect(request).toHaveBeenCalledTimes(2)
+        expect(request).toHaveBeenLastCalledWith('pc', 'updates.restart', undefined)
+      })
+    })
+
     it('keeps remote download-only retries separate from standalone installs', async () => {
       const available = makeUpdateStatus({
         phase: 'available',
