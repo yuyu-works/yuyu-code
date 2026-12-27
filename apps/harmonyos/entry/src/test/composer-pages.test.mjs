@@ -804,6 +804,56 @@ test('switching back after upload shows and sends the latest project and permiss
   page.aboutToDisappear();
 });
 
+for (const loading of [false, true]) {
+  test('reopening an upload-only draft on Home keeps ' +
+    (loading ? 'the explicit project before agents load' : 'the chosen project and permission'), async () => {
+    const { store, show, openFromHome, projects, calls, disk, key } = twoComputers();
+    const other = await openFromHome('h2');
+    other.editPrompt('Keep on B');
+    other.onBack();
+    other.aboutToDisappear();
+
+    offerPermissionModes(store);
+    const agents = Promise.withResolvers();
+    store.availableAgents = () => agents.promise;
+    if (loading) projects.reverse();
+    else agents.resolve([{ id: 'codex' }]);
+    const first = await show();
+    assert.equal(first.optionsReady, !loading);
+    if (!loading) {
+      await first.chooseProject('/b');
+      await first.pick('mode', 'read-only');
+    }
+    const finish = await pendingUpload(first);
+    first.onBack();
+    first.aboutToDisappear();
+    const saved = disk.get(key).options;
+    const project = loading ? '/a' : '/b';
+    assert.equal(saved.projectPath, project);
+    if (!loading) assert.equal(saved.picks.mode, 'read-only');
+
+    if (loading) agents.resolve([{ id: 'codex' }]);
+    const back = await openFromHome('h1');
+    assert.equal(back.hostId, 'h1');
+    const file = await finish();
+    await back.chooseHost('h2', true);
+    assert.equal(back.prompt, 'Keep on B');
+    assert.deepEqual(back.tiles(), []);
+    await back.chooseHost('h1', true);
+    await tick();
+    assert.equal(back.prompt, '');
+    assert.deepEqual(back.tiles().map(tile => tile.record), [file]);
+    const shown = [back.project()?.path, back.effectiveConfig()[0].value];
+    await back.start();
+    const created = calls.find(call => call.method === 'sessions.create')?.params;
+    assert.ok(created);
+    assert.deepEqual(created.prompt[0].ref.attachment, file);
+    const expected = [project, loading ? 'agent-full-access' : 'read-only'];
+    assert.deepEqual([shown, [created.projectPath, created.options.mode]], [expected, expected]);
+    back.aboutToDisappear();
+  });
+}
+
 for (const existing of [false, true]) {
   test('an upload started before agents arrive keeps the chosen project ' +
     (existing ? 'over the old project' : 'over the default project'), async () => {

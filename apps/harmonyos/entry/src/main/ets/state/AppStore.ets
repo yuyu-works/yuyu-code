@@ -9657,17 +9657,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.showToast(this.shareCopy().draftOnOtherComputer.replace('{host}', names.join(', ')));
   }
 
+  private draftUploadHost(id: string): string | undefined {
+    const box = this.attachmentDrafts.get(id);
+    if (!box) return undefined;
+    const uploading = box.items.some((tile: DraftTile): boolean =>
+      tile.record === undefined && tile.error === undefined);
+    return uploading ? box.hostId : undefined;
+  }
+
   /** Keep the current target until the upload has a record that can move with its draft. */
   blockingNewDraftUpload(hostId: string): DraftOptions | undefined {
     const key = this.newSessionDraftId;
-    const box = this.attachmentDrafts.get(key);
-    if (!box || box.hostId === hostId) return undefined;
-    const uploading = box.items.some((tile: DraftTile): boolean =>
-      tile.record === undefined && tile.error === undefined);
-    if (!uploading) return undefined;
+    const uploadHost = this.draftUploadHost(key);
+    if (!uploadHost || uploadHost === hostId) return undefined;
     this.showToast(this.shareCopy().draftUploading);
     const options = this.loadDraft(key).options;
-    return options?.hostId === box.hostId ? options : { hostId: box.hostId };
+    return options?.hostId === uploadHost ? options : { hostId: uploadHost };
   }
 
   /** Undefined means the switch was blocked, false means it needed no draft restoration. */
@@ -9712,7 +9717,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** Whether the message in this draft went out and no answer came. */
   draftIsUnsure(id: string): boolean { return this.loadDraft(id).pending?.unsure === true; }
 
-  draftOptions(id: string): DraftOptions | undefined { return this.drafts.restoreOptions(id); }
+  draftOptions(id: string): DraftOptions | undefined {
+    const uploadHost = id === this.newSessionDraftId ? this.draftUploadHost(id) : undefined;
+    return this.drafts.restoreOptions(id, uploadHost);
+  }
 
   draftText(id: string): string { return this.loadDraft(id).text; }
 

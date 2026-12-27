@@ -589,9 +589,13 @@ export class ComposerDrafts {
   }
 
   /** The options to show again with a draft. Those of a message sent or emptied since are dropped. */
-  restoreOptions(id: string): DraftOptions | undefined {
+  restoreOptions(id: string, uploadHost?: string): DraftOptions | undefined {
     const draft = this.load(id);
     if (activeDraftHasContent(draft)) return draft.options;
+    // A live upload has no attachment record yet when the editor reopens.
+    if (uploadHost !== undefined && draft.attachmentHost === uploadHost && draft.options?.hostId === uploadHost) {
+      return draft.options;
+    }
     if (draft.options !== undefined) this.drafts.set(id, withSessionChanges(draft, { options: undefined }));
     return undefined;
   }
