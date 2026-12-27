@@ -126,7 +126,7 @@ export function firstBotDelivery(id: string, draft: SessionDraft): FirstBotDeliv
   if (remainingText.trim() === original) {
     remainingText = '';
   } else if (send.firstFollowUp !== undefined) {
-    // Only a separator inserted on timeout or restart marks a second message.
+    // The joined follow-up can be edited in full. Clearing the text invalidates the join.
     const text = remainingText.trimStart();
     const split = text.indexOf('\n\n', original.length);
     if (split >= 0 && text.slice(0, split).trimEnd() === original) remainingText = text.slice(split + 2);
@@ -649,10 +649,12 @@ export class ComposerDrafts {
   change(id: string, changes: Partial<SessionDraft>): SessionDraft {
     if (this.removing(id)) return this.load(id);
     let next = withSessionChanges(this.load(id), changes);
-    if (next.pending && boxIsEmpty(next)) {
-      // Clearing the editor discards the joined follow-up, never the first request or its options.
-      const pending = isFirstBotSend(id, next.pending) ? withSessionChanges(next.pending, { firstFollowUp: undefined }) : undefined;
+    if (next.pending && next.text.length === 0 && isFirstBotSend(id, next.pending)) {
+      // Keep the request for confirmation, but a file left in the box cannot preserve a text join.
+      const pending = withSessionChanges(next.pending, { firstFollowUp: undefined });
       next = withSessionChanges(next, { pending });
+    } else if (next.pending && boxIsEmpty(next)) {
+      next = withSessionChanges(next, { pending: undefined });
     }
     this.drafts.set(id, next);
     if (this.unread.has(id) && Object.keys(changes).every((key: string): boolean => key === 'options')) return next;

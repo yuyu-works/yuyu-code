@@ -562,6 +562,33 @@ test('first Bot receipt: editing the whole follow-up before a late reply keeps o
   assert.equal(phone.disk.has(key), false);
 });
 
+for (const [clear, withFile] of [[true, true], [true, false], [false, true]]) {
+  const edit = clear ? 'retyped text' : 'the edited follow-up';
+  const files = withFile ? 'with a file' : 'without a file';
+  test(`first Bot receipt: cancelling resend keeps ${edit} ${files}`, async t => {
+    const added = withFile ? { id: 'next', name: 'next.txt', type: 'text/plain' } : undefined;
+    const { phone, key, check, sends } = await timedOutFollowUp(t, 'blank', undefined, added);
+    const alerts = [];
+    phone.page.getUIContext = () => ({ showAlertDialog: options => alerts.push(options) });
+    if (clear) phone.type('');
+    const text = 'One\n\nThree';
+    phone.type(text);
+    await phone.send();
+    assert.equal(alerts.length, 1);
+    alerts[0].primaryButton.action();
+    await settled();
+    assert.equal(sends().length, 1);
+    const reply = { sessionId: 'sess-blank', bot: botAt(6000, [EMPTY_MAIN, SENT]) };
+    const expected = clear ? text : 'Three';
+    await confirmFollowUp(phone, check, 'late reply', reply, expected);
+    const saved = phone.disk.get('h1/sess-blank');
+    assert.equal(saved.text, expected);
+    assert.deepEqual(saved.attachments ?? [], added ? [added] : []);
+    assert.equal(phone.disk.has(key), false);
+    assert.equal(sends().length, 0);
+  });
+}
+
 for (const chatId of ['blank', 'main']) {
   for (const receipt of ['late reply', 'positive check']) {
     test(`first Bot receipt: ${chatId} keeps its follow-up after a ${receipt}`, async t => {
