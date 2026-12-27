@@ -2,7 +2,10 @@
 
 import type { TeamDeviceEntry } from '@yuyu/kit';
 import { teamStepText } from '../yuyu/YuyuTeamStepText';
-import { OpenTeam, TeamDeskState } from '@yuyu/kit';
+import { AccountViewState, initialAccountState, OpenTeam, TEAM_INSTANCES, TeamDeskState, TeamObstacle } from '@yuyu/kit';
+import {
+  teamLeaveAction, teamLeavePending, teamLeaveScope, TeamLeaveStep, TeamLeaveText, teamLeaveText, teamLeaveUnconfirmed,
+} from '../yuyu/YuyuTeamLeave';
 import { copyPlainText } from '../components/BotV2Parts';
 import { PageTitleBar } from '../components/PageTitleBar';
 import {
@@ -11,7 +14,9 @@ import {
 import { TeamPauseNote } from '../components/TeamPauseNote';
 import { YuyuButton } from '../components/YuyuControls';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import { TEAM_STATE_KEY, teamDesk } from '../state/TeamState';
 import { botStrings } from '../theme/BotStrings';
@@ -26,20 +31,24 @@ import {
 import { TeamLine, teamServerLook, teamSpokenDigits, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
 
 const TICK_MS: number = 30 * 1000;
+// Like the other team steps, never count the second tap of a double tap as confirmation.
+const SETTLING_MS: number = 500;
 const ROWS_AT_ONCE: number = 60;
 const PARTS_AT_ONCE: number = 6;
 
 @Component
 export struct TeamPage {
   @StorageLink(TEAM_STATE_KEY) @Watch('leaveWhatIsGone') teamState: TeamDeskState | null = null;
-  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
+  @StorageLink(INSTANCE_STATE_KEY) @Watch('checkLeaveScope') instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
+  @StorageLink(ACCOUNT_STATE_KEY) @Watch('checkLeaveScope') account: AccountViewState = initialAccountState();
+  @StorageLink(SECURITY_LOCK_STATE_KEY) @Watch('checkLeaveScope') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop kind: TeamPageKind = 'members';
+  @Prop @Watch('resetLeave') kind: TeamPageKind = 'members';
   /** The team that it was opened for. */
-  @Prop teamId: string = '';
+  @Prop @Watch('resetLeave') teamId: string = '';
   /** The project, or the skill or prompt, or ''. */
-  @Prop itemId: string = '';
+  @Prop @Watch('resetLeave') itemId: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -56,6 +65,9 @@ export struct TeamPage {
   /** The row with its digits below it. */
   @State private openRow: string = '';
   private clock: number = -1;
+  @State private leaving: TeamLeaveStep | null = null;
+  private attempt: number = 0;
+  private confirmAfter: number = 0;
 
   aboutToAppear(): void {
     this.clock = setInterval((): void => {
@@ -65,6 +77,7 @@ export struct TeamPage {
 
   aboutToDisappear(): void {
     clearInterval(this.clock);
+    this.resetLeave();
   }
 
   private lang(): string {
@@ -96,9 +109,78 @@ export struct TeamPage {
 
   /** A text that was taken away leaves nothing to say here. */
   leaveWhatIsGone(): void {
+    this.checkLeaveScope();
     if (this.kind === 'resource' && this.open() !== null && this.text() === null) {
       this.onBack();
     }
+  }
+
+  checkLeaveScope(): void {
+    if (this.leaving !== null && this.leaving.scope !== this.leaveScope()) {
+      this.resetLeave();
+    }
+  }
+
+  resetLeave(): void {
+    this.attempt++;
+    this.leaving = null;
+  }
+
+  private leaveScope(): string {
+    const open = this.open();
+    if (!TEAM_INSTANCES || open === null || this.security.locked || this.instanceState.certAlert !== null ||
+      this.instanceState.activeId !== open.server.serverId || this.account.status !== 'signedIn' ||
+      this.account.reading?.account.id !== open.server.accountId || (this.kind !== 'members' && this.kind !== 'project') ||
+      (this.kind === 'project' && !this.itemId)) {
+      return '';
+    }
+    return teamLeaveScope(open, this.kind === 'project' ? this.itemId : null);
+  }
+
+  private question(): TeamLeaveText {
+    const open = this.open();
+    if (!open || this.leaving === null || this.leaving.scope !== this.leaveScope()) {
+      return { title: '', message: '', action: '', cancel: '' };
+    }
+    return teamLeaveText(open, this.kind === 'project' ? this.itemId : null, this.leaving, this.lang());
+  }
+
+  private async askToLeave(): Promise<void> {
+    const open = this.open();
+    const desk = teamDesk();
+    const scope = this.leaveScope();
+    if (!scope || !open || !desk || this.leaving !== null || open.team.departure !== undefined) {
+      return;
+    }
+    const attempt = ++this.attempt;
+    this.leaving = { stage: 'checking', scope, preview: null, problem: null };
+    const result = await desk.prepareLeave(open, this.kind === 'project' ? this.itemId : null);
+    if (attempt === this.attempt && scope === this.leaveScope()) {
+      this.confirmAfter = Date.now() + SETTLING_MS;
+      this.leaving = result instanceof TeamObstacle
+        ? { stage: 'blocked', scope, preview: null, problem: result }
+        : { stage: 'confirm', scope, preview: result, problem: null };
+    }
+  }
+
+  private async confirmLeave(): Promise<void> {
+    const step = this.leaving;
+    if (step === null || step.stage !== 'confirm' || step.preview === null ||
+      Date.now() < this.confirmAfter || step.scope !== this.leaveScope()) {
+      return;
+    }
+    const attempt = ++this.attempt;
+    this.leaving = { stage: 'sending', scope: step.scope, preview: null, problem: null };
+    const problem = await step.preview.confirm();
+    if (attempt !== this.attempt || step.scope !== this.leaveScope()) {
+      return;
+    }
+    if (problem !== null) {
+      this.leaving = { stage: 'blocked', scope: step.scope, preview: null, problem };
+    } else if (this.kind === 'project') {
+      this.onOpenHome();
+    }
+    // Leaving the team removes its routes when the desk publishes the change.
   }
 
   private title(): string {
@@ -317,6 +399,44 @@ export struct TeamPage {
   }
 
   @Builder
+  private LeaveQuestion() {
+    Scroll() {
+      Column({ space: 12 }) {
+        TeamSideNote({
+          title: this.question().title,
+          message: this.question().message,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+        });
+        if (this.question().cancel.length > 0) {
+          YuyuButton({
+            text: this.question().cancel,
+            buttonStyle: 'subtle',
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => this.resetLeave(),
+          });
+        }
+        if (this.question().action.length > 0) {
+          YuyuButton({
+            text: this.question().action,
+            buttonStyle: 'danger',
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => { void this.confirmLeave(); },
+          });
+        }
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 640 })
+      .padding({ left: 16, right: 16, top: 6, bottom: this.bottomInset + 24 });
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .align(Alignment.Top);
+  }
+
+  @Builder
   private Reading() {
     if (this.summary().length > 0) {
       TeamGroupTitle({
@@ -376,11 +496,26 @@ export struct TeamPage {
         ground: this.palette.desk,
         onBack: (): void => this.onBack(),
       });
-      if (this.view()?.isGone === true) {
+      if (this.kind === 'project' && this.open()?.team.departure?.projectId === this.itemId) {
+        TeamFullNote({
+          icon: 'lock',
+          title: teamLeaveAction(true, this.lang()),
+          message: teamLeavePending(this.open()?.team.departure?.confirmed === true, this.lang()),
+          action: yuyuInstanceCopy(this.lang()).actionTryAgain,
+          bottomInset: this.bottomInset,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onAction: (): void => { void this.refresh(); },
+        })
+          .layoutWeight(1);
+      } else if (this.leaving !== null && this.leaving.scope === this.leaveScope() && !this.view()?.isGone) {
+        this.LeaveQuestion();
+      } else if (this.view()?.isGone === true) {
         TeamFullNote({
           icon: 'folder',
           title: yuyuTeamCopy(this.lang()).outTitle,
-          message: yuyuTeamCopy(this.lang()).outBody,
+          message: this.open()?.team.heldProjects?.includes(this.itemId) === true ?
+            teamLeaveUnconfirmed(this.lang()) : yuyuTeamCopy(this.lang()).outBody,
           action: formatInstanceTemplate(yuyuTeamCopy(this.lang()).backToTeam, 'team', this.subtitle()),
           bottomInset: this.bottomInset,
           palette: this.palette,
@@ -396,6 +531,15 @@ export struct TeamPage {
                 this.Reading();
               } else {
                 this.Groups();
+                if (this.leaveScope().length > 0 && this.open()?.team.departure === undefined) {
+                  YuyuButton({
+                    text: teamLeaveAction(this.kind === 'project', this.lang()),
+                    buttonStyle: 'danger',
+                    palette: this.palette,
+                    textSizeIndex: this.store.textSizeIndex,
+                    onTap: (): void => { void this.askToLeave(); },
+                  });
+                }
               }
             }
             .width('100%')

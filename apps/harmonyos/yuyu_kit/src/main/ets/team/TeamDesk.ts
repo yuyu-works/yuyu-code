@@ -14,6 +14,14 @@ import type { TeamFiles, TeamLastUse, TeamSafe } from './TeamStore';
 import { TeamSync } from './TeamSync';
 import type { TeamListAnswer, TeamSnapshot } from './TeamSync';
 
+export { LastLead } from './TeamLeave';
+
+/** The projects that would be empty, and one confirmation bound to that account, device and membership. */
+export interface TeamLeavePreview {
+  empty: string[];
+  confirm: () => Promise<TeamObstacle | null>;
+}
+
 export interface TeamServer {
   /** This app's own ID for it. */
   id: string;
@@ -318,6 +326,47 @@ export class TeamDesk {
   /** Takes devices of the user, this phone or others, out of a team for good. */
   revoke(teamId: string, deviceIds: string[]): Promise<TeamObstacle | null> {
     return this.tryTo((sync: TeamSync): Promise<void> => sync.revoke(teamId, deviceIds));
+  }
+
+  /** A missing project ID must never turn a project leave into a team leave. */
+  async prepareLeave(open: OpenTeam, projectId: string | null): Promise<TeamLeavePreview | TeamObstacle> {
+    const { teamId, deviceId } = open.team;
+    const { accountId, serverId } = open.server;
+    const server = this.servers.find((item: TeamServer): boolean => item.id === serverId);
+    if (!open.server.isInUse || server === undefined || (projectId !== null && !isTeamUuid(projectId))) {
+      return new TeamObstacle('changed');
+    }
+    const held = this.held.get(server.scope);
+    const matches = (): boolean => {
+      const seat = this.options.seat();
+      return seat?.scope === server.scope && seat.accountId === accountId && held?.accountId === accountId &&
+        this.shown(server.scope) === held && this.seat?.scope === server.scope;
+    };
+    if (!held || !matches()) {
+      return new TeamObstacle('sign-in');
+    }
+    return this.trying(async (sync: TeamSync): Promise<TeamLeavePreview> => {
+      const checked = await sync.membership(teamId, deviceId, projectId, null);
+      let used = false;
+      return {
+        empty: checked.names,
+        confirm: async (): Promise<TeamObstacle | null> => {
+          if (used || !matches()) {
+            return new TeamObstacle('changed');
+          }
+          used = true;
+          return this.tryTo(async (current: TeamSync): Promise<void> => {
+            if (current !== sync) {
+              throw new TeamObstacle('changed');
+            }
+            await sync.membership(teamId, deviceId, projectId, checked.empty);
+            if (projectId === null && matches() && this.chosen.get(server.scope) === teamId) {
+              await this.choose(serverId, '');
+            }
+          });
+        },
+      };
+    });
   }
 
   /** Has another key made for a team or one of its projects, because the one that came does not open. */

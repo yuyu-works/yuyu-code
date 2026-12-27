@@ -72,6 +72,11 @@ export interface TeamPersonRow {
   isDisabled: boolean;
 }
 
+export interface TeamProjectGrant {
+  accountId: string;
+  role: 'lead' | 'member';
+}
+
 export interface TeamProjectRow {
   id: string;
   code: string;
@@ -562,6 +567,29 @@ export class TeamApi {
     return readList(await this.get(`${teamPath(teamId)}/projects`), 'projects', (row: TeamJson): TeamProjectRow => ({
       id: id(row, 'id'), code: cleanTeamName(optionalText(row, 'code')),
     }));
+  }
+
+  /** Active grants can end before the signed record changes. */
+  async projectMembers(teamId: string, projectId: string): Promise<TeamProjectGrant[]> {
+    const answer = await this.get(`${teamPath(teamId, projectId)}/members`);
+    return readList(answer, 'members', (row: TeamJson): TeamProjectGrant => {
+      const role = text(row, 'role');
+      if (role !== 'lead' && role !== 'member') {
+        throw notTheServer();
+      }
+      return { accountId: id(row, 'accountId'), role };
+    });
+  }
+
+  /** Only the caller can leave. Never put an account, a force flag or a file choice in the request. */
+  async leaveMembership(teamId: string, projectId: string | null, accountId: string): Promise<void> {
+    if (projectId !== null && !isTeamUuid(projectId)) {
+      throw new TeamRequestError('refused', 'validation');
+    }
+    const answer = await this.post(`${teamPath(teamId, projectId ?? '')}/leave`, {});
+    if (id(answer, 'accountId') !== accountId || (projectId === null && answer.status !== 'removed')) {
+      throw notTheServer();
+    }
   }
 
   async devices(teamId: string): Promise<TeamDeviceRow[]> {

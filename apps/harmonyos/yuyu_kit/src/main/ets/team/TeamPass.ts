@@ -676,7 +676,17 @@ export class TeamPass {
       this.ask('', () => api.devices(teamId)), this.ask('', () => api.rekeys(teamId)),
     ]);
     lists.people = people ?? lists.people;
-    lists.projects = projects === null ? lists.projects : projects.concat(await this.projectsNotIn(projects, team));
+    if (projects !== null) {
+      const { rows } = this.work.saved;
+      const held = rows.heldProjects ?? [];
+      if (held.length > 0 && this.options.listing !== null && !this.options.isServerRestoring) {
+        const listed = new Set(projects.map((p: TeamProjectRow): string => p.id));
+        rows.heldProjects = held.filter((id: string): boolean => !listed.has(id));
+        this.work.hasNewRows = this.work.hasNewRows || rows.heldProjects.length !== held.length;
+      }
+      lists.projects = projects.concat(await this.projectsNotIn(projects, team))
+        .filter((p: TeamProjectRow): boolean => !rows.heldProjects?.includes(p.id));
+    }
     lists.devices = devices ?? lists.devices;
     lists.rekeys = rekeys ?? lists.rekeys;
     lists.people.forEach(({ accountId, name }: TeamPersonRow): void => this.meet(accountId, name));
