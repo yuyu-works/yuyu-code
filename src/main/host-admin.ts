@@ -131,7 +131,7 @@ import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
-import { applySettingsChange } from './settings-call'
+import { applySettingsChange as applyPatch } from './settings-call'
 import {
   assertSafeScratchSettingsOnDisk,
   mergeSettings,
@@ -900,9 +900,7 @@ export class HostAdmin {
         await assertSafeScratchSettingsOnDisk(merged, validated, {
           userDataPath: settings.dataPath,
         })
-        await applySettingsChange(settings, record, {}, (edit) =>
-          this.deps.marketKeys.editedBy(deviceId, edit),
-        )
+        await applyPatch(settings, record, {}, (fn) => this.deps.marketKeys.editedBy(deviceId, fn))
         return this.hostPart()
       }
       case 'settings.addAgent': {
