@@ -729,3 +729,11 @@ test('detail checks explicit time zones even if the legacy schedule comparator i
   await page.applyTime({ ...kit.standardRoutineSchedule(), timeZone: 'Asia/Tokyo' });
   assert.equal(writes[0].trigger.schedule.timeZone, 'Asia/Tokyo');
 });
+
+test('settings include time waiting for approval in both time limit notes', async t => {
+  for (const [lang, note] of [['zh-CN', '等你批准的时间也算在内'], ['en', 'including time spent waiting for approval']]) {
+    const { page } = await detail(t, { props: { lang } });
+    page.settings = true;
+    assert.ok(textOn(page).includes(note));
+  }
+});

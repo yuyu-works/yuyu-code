@@ -24,12 +24,12 @@ interface SettingsWords {
 const zhSettings: SettingsWords = {
   where: '由谁运行', permissions: '允许做的事', network: '联网', limit: '时限',
   fixed: '定时任务属于它所在的电脑，所以电脑不能更改。',
-  limits: '除此之外的事，运行时都会先问你。到时限就停止，等你的时间不算在内。',
+  limits: '除此之外的事，运行时都会先问你。到时限就停止，等你批准的时间也算在内。',
 };
 const enSettings: SettingsWords = {
   where: 'Runs with', permissions: 'Allowed actions', network: 'Web access', limit: 'Time limit',
   fixed: 'This routine belongs to its computer and can’t be moved.',
-  limits: 'Anything else needs your approval. The run stops at the time limit. Time waiting for you doesn’t count.',
+  limits: 'Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval.',
 };
 
 export function projectTitle(rt: Routine, store: AppStore): string {
