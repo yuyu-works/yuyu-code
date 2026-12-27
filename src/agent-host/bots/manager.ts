@@ -15845,7 +15845,7 @@ export class BotManager {
         .slice(0, limit)
     const asking = this.workers.catchUpRemote(list())
     if (asking) await asking
-    return list().map((request) => this.exposeRequest(request))
+    return list().map((request) => this.workers.shownRemote(this.exposeRequest(request)))
   }
 
   /**

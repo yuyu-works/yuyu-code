@@ -7285,12 +7285,15 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   )
 
   it.each([
-    { end: 900, stale: false },
-    { end: 400, stale: false },
-    { end: 400, stale: true },
+    { end: 900, stale: false, read: 'prior' },
+    { end: 400, stale: false, read: 'prior' },
+    { end: 400, stale: true, read: 'prior' },
+    { end: 400, stale: false, read: 'running' },
+    { end: 400, stale: true, read: 'running' },
+    { end: 400, stale: false, read: 'late' },
   ])(
-    'settles a returning worker after restart before its first update (end $end, stale $stale)',
-    async ({ end, stale }) => {
+    'settles a returning worker after restart before its first update (end $end, stale $stale, read $read)',
+    async ({ end, stale, read }) => {
       const { manager, hostId, update, failed, old, begin } = await beginRemoteRetry('failed')
       const backup = {
         ...old,
@@ -7318,8 +7321,24 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         'finishRequest',
       )
       expect(await home.remoteWorkRetry(hostId, start)).toBe(false)
-      const prior = { status: 'failed', agentId: backup.agentId, error: backup.error }
-      expect(await current()).toMatchObject(prior)
+      const probe = Promise.withResolvers<BotWorkSessionState>()
+      const running = { ...old, status: 'running', lastTurnEndedAt: null, lastTurnReason: null }
+      if (read === 'running') remoteState = running
+      if (read === 'late') pendingProbe = probe.promise
+      const prior = {
+        status: 'failed',
+        agentId: read === 'running' ? old.agentId : backup.agentId,
+        error: backup.error,
+      }
+      remoteCalls.length = 0
+      const firstRead = current()
+      if (read === 'late') {
+        await vi.waitFor(() =>
+          expect(remoteCalls.some((c) => c.kind === 'session_state')).toBe(true),
+        )
+      } else {
+        expect(await firstRead).toMatchObject(prior)
+      }
       const result = {
         ...update,
         ...old,
@@ -7338,6 +7357,12 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       remoteState = result
       await home.onRemoteEvent(result)
       const expected = { status: 'failed', agentId: old.agentId, error: result.error }
+      if (read === 'late') {
+        pendingProbe = undefined
+        probe.resolve({ ...running, agentId: backup.agentId })
+        expect(await firstRead).toMatchObject(expected)
+      }
+      expect(finish).toHaveBeenCalledTimes(1)
       expect(await current()).toMatchObject(expected)
       await home.onRemoteEvent(result)
       await home.onRemoteEvent({ ...update, ...backup, resumedAt: 600 })
@@ -7350,6 +7375,21 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       expect(await storedRequests(tmpDir)).toMatchObject([
         { ...expected, remoteRetry: { from: backup.agentId, priorEnd: 700, completedAt: end } },
       ])
+      if (read === 'prior') return
+
+      remoteState = backup
+      const again = makeManager()
+      const replay = vi.spyOn(
+        again as unknown as { finishRequest(): Promise<void> },
+        'finishRequest',
+      )
+      await loadAndRecover(again)
+      expect(await again.workOf(failed.botId)).toMatchObject([expected])
+      await again.onRemoteEvent({ ...update, ...backup })
+      await again.onRemoteEvent(result)
+      expect(await again.workOf(failed.botId, failed.id)).toMatchObject([expected])
+      expect(replay).not.toHaveBeenCalled()
+      expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(false)
     },
   )
 
