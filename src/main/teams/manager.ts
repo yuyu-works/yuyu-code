@@ -986,38 +986,41 @@ function keepList<T>(
   key: string,
   read: Published<T[]> | null,
 ): boolean {
-  if (!read) {
-    delete store[key]
-    return true
-  }
-  if (read.value) store[key] = { source: read.source, entries: read.value }
-  return store[key]?.source === read.source
+  if (!read) delete store[key]
+  else if (read.value) store[key] = { source: read.source, entries: read.value }
+  return !read || store[key]?.source === read.source
 }
 
 /** Remember the original digest before a later version displaces the content from the cache. */
 function noteDigests(
-  lists: StoredOfflineTeamCache['withdrawals'],
+  { withdrawals, activations }: SyncPass['lists'],
   before: StoredOfflineTeamCache | undefined,
   resources?: readonly DecryptedResourceVersion[],
 ): void {
-  for (const [from, list] of Object.entries(lists)) {
+  for (const [from, list] of Object.entries(withdrawals)) {
     // keepList replaces a list only after a complete read. Cached stops may predate reused numbers.
     const saved = before?.withdrawals[from]
     const cached = resources !== undefined && list === saved
-    const current = cached ? [] : (resources ?? [])
-    const seen = [...(saved?.entries ?? []), ...(before?.detail.resources ?? []), ...current]
+    const prior = before?.detail.resources ?? []
+    const seen = cached ? prior : [...prior, ...(resources ?? [])]
+    const tables = from === 'team' ? Object.values(activations) : [activations[from]]
     list.entries = list.entries.map((entry) => {
       const key = resourceKey(entry)
-      const known = seen.find((r) => r.digestHex !== undefined && resourceKey(r) === key)
-      return known || cached ? { ...entry, digestHex: known?.digestHex ?? null } : entry
+      const known = saved?.entries.find((e) => resourceKey(e) === key)?.digestHex
+      if (known !== undefined) return { ...entry, digestHex: known }
+      const copy = seen.find((r) => resourceKey(r) === key)
+      if (!copy) return cached ? { ...entry, digestHex: null } : entry
+      if (list === saved) return { ...entry, digestHex: copy.digestHex }
+      // A late stop can arrive with an activation for a different copy under the same number.
+      const reused = tables.some((table) =>
+        table?.entries.some((e) => resourceKey(e) === key && e.digestHex !== copy.digestHex),
+      )
+      return { ...entry, digestHex: reused ? null : copy.digestHex }
     })
   }
 }
 
-/**
- * What a list withdrew of these versions before the user went on without them. Their digest covers
- * the number as well as the content, so it fits no other version, even one with the same text.
- */
+/** Earlier withdrawals by digest, which covers both version number and content. */
 function withdrawnBefore(
   secrets: StoredTeamSecrets | null,
   from: string,
@@ -1046,12 +1049,8 @@ function addWithdrawn(
 /** Whether a record that went back pauses its scope. A skill that is only gone does not. */
 const pausesFor = ({ kind, found }: TeamRolledBackItem) => kind !== 'resource' || found > 0
 
-function resourceRollback(
-  items: readonly TeamRolledBackItem[],
-  id: string,
-  projectId: string | null,
-) {
-  return items.find((i) => i.kind === 'resource' && i.id === id && i.projectId === projectId)
+function resourceRollback(items: readonly TeamRolledBackItem[], id: string, from: string | null) {
+  return items.find((i) => i.kind === 'resource' && i.id === id && i.projectId === from)
 }
 
 /** Notes what the user agreed to go on with, for the checks that follow. */
@@ -1066,7 +1065,7 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
     if (kind === 'activations') delete lists?.activations[id]
   }
   if (!secrets || !lists) return
-  noteDigests(lists.withdrawals, lists)
+  noteDigests(lists, lists)
   const gone = (secrets.withdrawnContent ??= {})
   for (const [from, list] of Object.entries(lists.withdrawals)) {
     list.entries = list.entries.filter((entry) => {
@@ -2775,7 +2774,7 @@ export class TeamManager {
 
     if (secrets) {
       if (!localState.method4Confirmation && !isLocked(localState)) {
-        noteDigests(pass.lists.withdrawals, secrets.offlineCache, resources)
+        noteDigests(pass.lists, secrets.offlineCache, resources)
         secrets.offlineCache = { detail: withoutCodes(detail), ...pass.lists }
       }
       await this.saveSecrets(ctx, teamId, secrets)
