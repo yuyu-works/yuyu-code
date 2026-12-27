@@ -111,6 +111,14 @@
     },
     "count_other": "{{count}} 个组件"
   },
+  "agentListSubscription": {
+    "stopped": "已停",
+    "since": "{{date}}停的",
+    "ends_zero": "今天到期",
+    "ends_other": "{{count}} 天后到期",
+    "estimated_zero": "约在今天到期",
+    "estimated_other": "约 {{count}} 天后到期"
+  },
   "inspect": {
     "start": "检查组件",
     "about": "看看每一块叫什么，主题能怎么画它。",

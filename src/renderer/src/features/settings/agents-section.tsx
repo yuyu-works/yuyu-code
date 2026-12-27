@@ -13,13 +13,17 @@ import {
   type ReactNode,
 } from 'react'
 import { Add01Icon, DragDropVerticalIcon } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, AgentStatus } from '@shared/agent-host'
 import { reorderAgentOrder, sortAgentIds } from '@shared/agents'
 import { sortAgentsForSettingsList } from '@shared/agent-availability'
+import { endsSoon, isCalendarDay } from '@shared/agent-subscription'
 import { paysPerRequest } from '@shared/plan-accounts'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
+import { localDay } from '@shared/remote/relay-report'
+import { eligibleForExpiry, SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import type { AgentId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -30,7 +34,7 @@ import {
   type AgentReadiness,
 } from '@renderer/features/agents/readiness'
 import { usePluginName } from '@renderer/features/marketplace/plugin-hooks'
-import { exhaustedSecondaryText } from '@renderer/lib/format'
+import { daysBefore, exhaustedSecondaryText, monthDay } from '@renderer/lib/format'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -43,6 +47,11 @@ import {
 } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
+import {
+  AgentSubscriptionPill,
+  StoppedSubscriptionInfo,
+  type ListNotice,
+} from './agent-list-subscription'
 import { ListMeter } from './agent-parts'
 import { formatNameList } from './providers/helpers'
 import { currentLimits, useAgentReads, useHasOtherAgents } from './agent-helpers'
@@ -112,6 +121,39 @@ function accountIdentity(
   if (reading && status.capabilities.account)
     return { tone: 'quiet', text: text('agents.readingAccount') }
   return null
+}
+
+function agentListSubscription(
+  status: AgentStatus,
+  now: number,
+  t: TFunction<'settings'>,
+): ListNotice | null {
+  const { subscription } = status
+  if (!SUBSCRIPTION_NOTICES || !subscription || !eligibleForExpiry(status)) return null
+  const { stopped, date } = subscription
+  if (stopped) {
+    const { at } = stopped
+    return {
+      stopped: true,
+      text: t('components:agentListSubscription.stopped'),
+      since:
+        Number.isFinite(at) && Number.isFinite(new Date(at).getTime())
+          ? t('components:agentListSubscription.since', { date: monthDay(at) })
+          : undefined,
+    }
+  }
+  if (status.signIn === 'required' || status.credentialExpired || !date) return null
+  if (!isCalendarDay(date.day) || !endsSoon(subscription, localDay(now))) return null
+
+  // A date without a time parses as UTC, which can put it on the previous local day.
+  const count = daysBefore(now, Date.parse(`${date.day}T12:00`))
+  return {
+    stopped: false,
+    text:
+      date.source === 'estimated'
+        ? t('components:agentListSubscription.estimated', { count })
+        : t('components:agentListSubscription.ends', { count }),
+  }
 }
 
 /** Subscribes to a single agent's status only while the Agents list row is mounted. */
@@ -191,8 +233,17 @@ export function AgentListItem({
       : [status.plugin && t('agents.fromPlugin', { plugin: pluginName }), identity?.text, plan]
           .filter(Boolean)
           .join(' · ')
+  const notice = onlyProviders ? null : agentListSubscription(status, now, t)
+  const signInHint =
+    ready.kind === 'sign-in'
+      ? t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')
+      : null
   const secondaryNote =
-    !off && !officialDisabled && ready.kind !== 'sign-in' && !limitSummary.primaryReached
+    !off &&
+    !officialDisabled &&
+    !notice?.stopped &&
+    ready.kind !== 'sign-in' &&
+    !limitSummary.primaryReached
       ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)
       : null
   const showsUsagePlaceholder =
@@ -203,10 +254,10 @@ export function AgentListItem({
     sources.loaded && usableProviders.length === 0 && !blocked ? (
       <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
     ) : null
-  ) : ready.kind === 'sign-in' ? (
-    <Pill tone="attention">
-      {t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')}
-    </Pill>
+  ) : notice?.stopped ? (
+    <StoppedSubscriptionInfo since={notice.since} signInHint={signInHint} />
+  ) : signInHint ? (
+    <Pill tone="attention">{signInHint}</Pill>
   ) : limitSummary.primary ? (
     <ListMeter limits={limits} harnessId={status.harnessId} now={now} />
   ) : showsUsagePlaceholder ? (
@@ -240,9 +291,18 @@ export function AgentListItem({
   return (
     <ItemRow
       item={status.id}
-      label={status.name}
+      label={
+        notice
+          ? [status.name, notice.text, notice.stopped && notice.since, signInHint]
+              .filter(Boolean)
+              .join(' · ')
+          : status.name
+      }
       lead={lead}
-      className={dragHandleRef !== undefined ? 'k-item--sortable' : undefined}
+      className={cn(
+        dragHandleRef !== undefined && 'k-item--sortable',
+        notice && '[&_.k-row-title]:flex-wrap',
+      )}
       onOpen={() => openAgentSettings(status.id)}
       onKeyDown={onKeyDown}
       tile={
@@ -255,6 +315,7 @@ export function AgentListItem({
           <span className="k-name">{status.name}</span>
           {status.isDefault && hasOthers && <Pill>{t('agents.default')}</Pill>}
           {off && <Pill>{t('agents.turnedOff')}</Pill>}
+          {notice && <AgentSubscriptionPill notice={notice} />}
         </>
       }
       right={off ? null : end}
