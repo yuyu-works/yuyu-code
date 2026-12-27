@@ -506,7 +506,7 @@
     "paletteLabel": "Color palette",
     "uploadTitle": "Upload custom square avatar",
     "uploadButton": "Choose image",
-    "uploadHint": "PNG, JPG or WebP, automatically cropped to square and compressed to ≤64 KB.",
+    "uploadHint": "One PNG, JPG or WebP, cropped square and compressed to ≤64 KB. For an avatar that changes with status, pick a preset or pack in {{tab}}. Get packs from Marketplace.",
     "uploadTooLarge": "Image could not be compressed under 64 KB.",
     "presets": {
       "whale": "Origami Whale",
