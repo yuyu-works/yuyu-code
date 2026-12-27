@@ -1,3 +1,11 @@
+import type { PromptOptions } from '../connection'
+import {
+  clampCodexMode,
+  modeOf,
+  sandboxPolicyWithAdditionalDirs,
+  type ModeId,
+  type Settings,
+} from './config'
 import type { ApprovalsReviewer, SandboxPolicy } from './protocol'
 import type { RpcPeer } from './rpc'
 
@@ -5,6 +13,27 @@ import type { RpcPeer } from './rpc'
 export interface TurnPolicy {
   sandbox: SandboxPolicy | null
   reviewer: ApprovalsReviewer | null
+}
+
+/** Keep the native policy unless the session added directories to its sandbox. */
+export function nativeOverrides(
+  sandbox: SandboxPolicy | undefined,
+  directories: readonly string[],
+) {
+  const extra = sandbox && sandboxPolicyWithAdditionalDirs(sandbox, directories)
+  return extra ? { sandboxPolicy: extra } : {}
+}
+
+/** Called inside the skills queue for both the first input and input-free continuations. */
+export function botModeAtStart(settings: Settings, bot: PromptOptions['botTurn']): ModeId | null {
+  if (!bot) return null
+  const current = settings.collaboration === 'plan' ? 'read-only' : settings.mode
+  const mode =
+    bot.mode === null ? current : clampCodexMode(current, modeOf(bot.mode)?.id ?? 'read-only')
+  bot.mode = mode
+  if (mode === 'read-only') bot.onReadOnly()
+  // Send an explicit read-only sandbox even when the thread follows the local configuration.
+  return mode === 'read-only' || mode !== settings.mode ? mode : null
 }
 
 /** Only confirmed limits count. In particular, a missing exclusion flag is not a restriction. */

@@ -1155,7 +1155,7 @@ import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
-import { levelLeft, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
+import { aboveCodexPlan, levelLeft, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { Sends } from './sends'
 import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
 import { withoutIdleActivity } from './sessions/activity-time'
@@ -1170,10 +1170,12 @@ import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import {
   batchDuringBotRetry,
+  botPromptOptions,
   cancelInterSessionTimer,
   clearBatchTimer,
   droppedNotice,
   holdsForInterSession,
+  keepBotCeiling,
   matchesBotMode,
   mayGoFirst,
   planBotTurn,
@@ -33395,6 +33397,7 @@ export class SessionManager {
                 ...(turn.interSession
                   ? { interSession: true, interSessionKind: turn.interSession }
                   : {}),
+                ...botPromptOptions(live, turn),
                 ...(turn.explainsStop ? { stoppedForMessage: true } : {}),
               })
             : connection.prompt(live.record.acpSessionId, wire, sent)
@@ -34537,6 +34540,7 @@ export class SessionManager {
       ...(!retryBot && { queue: [item, ...live.thread.session.queue] }),
     })
     if (retryBot) {
+      keepBotCeiling(live, item)
       this.enqueueInterSession(live, item, true)
       this.delayBotTurn(live, item)
     }
@@ -46022,13 +46026,7 @@ export class SessionManager {
     }
   }
 
-  /**
-   * A Bot's message to one of the user's own sessions (or its own collaborative `project` work
-   * session). Each turn runs at the lower of the Bot's level and the session's mode, which Kettu
-   * holds by switching the session to an asking mode for that turn and putting the user's mode
-   * back after it. When `options.now` is true (owner-direct non-read Bot), interrupts or steers a
-   * running turn without bypassing lowered-mode clamping.
-   */
+  /** Run a Bot's message at the lower of its own level and the recipient's mode, even if urgent. */
   async sendFromBot(
     sessionId: string,
     text: string,
@@ -46076,11 +46074,11 @@ export class SessionManager {
       source: 'session',
       ...(options?.now ? { now: true } : {}),
     }
+    keepBotCeiling(live, item)
     const matches = matchesBotMode(live, plan, this.changing(live) !== null)
     const now = mayGoFirst(live, item, () => matches)
-    if (now && working) {
-      // Only steer directly when no mode lowering is needed; otherwise interrupt and run a fresh
-      // lowered-mode Bot turn so the Bot never executes inside the user's wider permission mode.
+    // Let the wider Codex turn finish before opening a read-only turn for the Bot.
+    if (now && working && !aboveCodexPlan(live)) {
       if (matches && this.canSteerInterSession(live, true)) {
         this.enqueueInterSession(live, item, true)
         live.deliveringInterSession = true
