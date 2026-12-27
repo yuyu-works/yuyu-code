@@ -236,6 +236,7 @@ describe('Notifier plan limit recipients', () => {
     const { host, notifier, pause, flush } = setup(device)
     pause(Date.now())
     flush()
+    vi.advanceTimersByTime(10 * 60_000)
     host.account = 'two'
     device.account = 'two'
     pause(Date.now(), 2)
@@ -243,6 +244,12 @@ describe('Notifier plan limit recipients', () => {
     expect(job).toMatchObject({ payload: { kind: 'limit' } })
     if (job?.type !== 'activity' || job.payload?.kind !== 'limit') throw new Error('Missing pause')
     expect(job.payload.pausedSessions).toBeUndefined()
+    vi.advanceTimersByTime(21 * 60_000)
+    device.registration = Symbol()
+    notifier.deviceChanged()
+    const [refreshed] = flush()
+    expect(refreshed).toMatchObject({ payload: { kind: 'limit' } })
+    expect(refreshed).not.toHaveProperty('payload.pausedSessions')
     notifier.stop()
   })
 

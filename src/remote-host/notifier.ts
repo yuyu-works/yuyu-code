@@ -22,6 +22,7 @@ import {
   type PushEvent,
   type PushPrimaryDeliverable,
 } from '@shared/remote/push'
+import { LIMIT_ACTIVITY_MS, LimitActivityScope } from '@shared/remote/limit-activity'
 
 /** Multi-state semantic payload sent to mobile Live Activities and Lock Screen banners. */
 export type LiveActivityPayload = NotificationTemplates &
@@ -214,7 +215,6 @@ const MERGE_MS = 1000
 export const RUNNING_UPDATE_MIN_INTERVAL_MS = 20_000
 const ERROR_ACTIVITY_MS = 15 * 60_000
 const ENDED_ACTIVITY_MS = 2 * 60_000
-const LIMIT_ACTIVITY_MS = 30 * 60_000
 /** How often an unchanged background wait is sent again, inside the 30 minutes until it is stale. */
 const BACKGROUND_REFRESH_MS = 20 * 60_000
 /** Maximum age for non-blocking terminal notices (`turn-ended`, `error`, `routine-ended`) when catching up on away transition. */
@@ -444,9 +444,7 @@ export class Notifier {
     { attention: Attention; occurredAt: number; timer: NodeJS.Timeout }
   >()
   private readonly activities = new Map<string, Activity>()
-  private limitActivityOwner: string | null = null
-  private latestPauseAt = -1
-  private previousAccountPauseAt = -1
+  private readonly limitScope = new LimitActivityScope()
   // Keep account and registration data off the wire, including on retries.
   private readonly limitJobs = new WeakMap<PushJob, LimitRecipient>()
   private readonly activityTimers = new Map<string, NodeJS.Timeout>()
@@ -732,16 +730,7 @@ export class Notifier {
 
   /** Syncs device Live Activities when the host's running, error, ended, or limit snapshot changes. */
   setActivity(activity: HostActivitySnapshot): void {
-    // Only the newest pause is reported. Archiving it can reveal an older
-    // pause, even after an empty snapshot or a change of agent.
-    const owner = limitOwner(this.options)
-    if (owner !== this.limitActivityOwner) {
-      this.previousAccountPauseAt = this.latestPauseAt
-      this.limitActivityOwner = owner
-    }
-    const pausedAt = activity.limit?.pausedAt
-    if (pausedAt !== undefined) this.latestPauseAt = Math.max(this.latestPauseAt, pausedAt)
-    this.hostActivity = activity
+    this.hostActivity = this.limitScope.apply(activity, limitOwner(this.options))
     this.scheduleActivityExpiry()
     this.activitiesChanged()
   }
@@ -825,10 +814,9 @@ export class Notifier {
     device: NotifierDevice & { account?: string | null; registration?: symbol },
     kind: 'alert' | 'activity',
   ): LimitRecipient | undefined {
-    if (kind === 'activity' && !this.limitActivityOwner) return
     const account = limitOwner(this.options)
     if (!account || device.account !== account) return
-    if (kind === 'activity' && account !== this.limitActivityOwner) return
+    if (kind === 'activity' && account !== this.limitScope.account) return
     const { target, web } = device.push
     return {
       account,
@@ -958,15 +946,6 @@ export class Notifier {
     return latest
   }
 
-  private limitExpiry(
-    limit: NonNullable<HostActivitySnapshot['limit']>,
-    now: number,
-  ): number | null {
-    const cap = (limit.pausedAt ?? now) + LIMIT_ACTIVITY_MS
-    if (limit.resetsAt === undefined) return cap
-    return Math.min(cap, limit.resetsAt)
-  }
-
   /** Earliest future timestamp at which a timed activity entry expires, or null if none remain. */
   private nextActivityExpiry(now: number): number | null {
     const snap = this.hostActivity
@@ -979,9 +958,13 @@ export class Notifier {
     for (const item of snap.error) consider(item.endedAt + ERROR_ACTIVITY_MS)
     for (const item of snap.ended) consider(item.endedAt + ENDED_ACTIVITY_MS)
     for (const item of snap.background ?? []) consider(item.endedAt + ENDED_ACTIVITY_MS)
-    if (snap.limit && (snap.limit.pausedSessions ?? 0) > 0) {
-      const limitEnd = this.limitExpiry(snap.limit, now)
-      if (limitEnd !== null) consider(limitEnd)
+    const limit = snap.limit
+    if (limit?.pausedAt !== undefined) {
+      const end = Math.min(limit.pausedAt + LIMIT_ACTIVITY_MS, limit.resetsAt ?? Infinity)
+      if (end > now) {
+        consider(end)
+        for (const at of limit.pauseTimes ?? []) consider(at + LIMIT_ACTIVITY_MS)
+      }
     }
     return earliest
   }
@@ -1156,25 +1139,21 @@ export class Notifier {
     if (
       recipient &&
       snap.limit &&
-      (snap.limit.pausedSessions ?? 0) > 0 &&
       choices.planLimits !== false &&
       (snap.limit.resetsAt === undefined || snap.limit.resetsAt > now) &&
       snap.limit.pausedAt !== undefined &&
-      snap.limit.pausedAt > this.previousAccountPauseAt &&
       now - snap.limit.pausedAt < LIMIT_ACTIVITY_MS
     ) {
-      // The count aggregates all sessions, including older accounts until their pauses expire.
-      const mixed =
-        this.previousAccountPauseAt >= 0 &&
-        now - this.previousAccountPauseAt <= LIMIT_ACTIVITY_MS &&
-        (snap.limit.pausedSessions ?? 0) > 1
+      const pausedSessions =
+        snap.limit.pauseTimes?.filter((at) => now - at < LIMIT_ACTIVITY_MS).length ??
+        snap.limit.pausedSessions
       return {
         kind: 'limit',
         agentId: snap.limit.agentId,
         label: snap.limit.label,
         ...(snap.limit.planLabel ? { planLabel: snap.limit.planLabel } : {}),
         ...(snap.limit.resetsAt !== undefined ? { resetsAt: snap.limit.resetsAt } : {}),
-        ...(mixed ? {} : { pausedSessions: snap.limit.pausedSessions }),
+        ...(pausedSessions ? { pausedSessions } : {}),
         pausedAt: snap.limit.pausedAt,
       }
     }

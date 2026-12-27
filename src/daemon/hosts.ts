@@ -18,6 +18,7 @@ import type { PluginRecallList } from '@shared/plugin-recalls'
 // and so are its direct connections.
 
 import type { HostEvent } from '@shared/agent-host'
+import { LimitActivityScope } from '@shared/remote/limit-activity'
 import { isMappedDriveRoot, type MappedDriveRoot } from '@shared/mapped-drive'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import {
@@ -442,6 +443,7 @@ export class Hosts {
   private waiting: Record<string, string[]> = {}
   private liveActivity: Extract<HostToMain, { type: 'host:live-activity' }>['activity'] | null =
     null
+  private readonly limitScope = new LimitActivityScope()
   private readonly askers = new Map<number, (pairing: PairingState) => void>()
   private nextCode = 1
   private readonly reportRequests = new Map<number, (result: ReportBuildResult) => void>()
@@ -800,8 +802,10 @@ export class Hosts {
         relay: this.initRelay(),
         push: options.pushUrl,
         waiting: this.waiting,
-        ...(this.liveActivity ? { liveActivity: this.liveActivity } : {}),
         account: this.sentAccount(),
+        ...(this.liveActivity
+          ? { liveActivity: this.limitScope.apply(this.liveActivity, this.account) }
+          : {}),
         discoverable: this.initDiscoverable(),
         ...(options.daemonInfo ? { daemonInfo: options.daemonInfo } : {}),
       }),
@@ -1335,6 +1339,7 @@ export class Hosts {
   accountChanged(): void {
     const account = this.options.accountId?.() ?? null
     if (account === this.account) return
+    this.limitScope.changeAccount(account)
     this.account = account
     this.agent.post({ type: 'host:account', accountId: account })
     this.pushAgentSettings()
@@ -3143,8 +3148,9 @@ export class Hosts {
         break
       case 'host:live-activity':
         if (typeof message.activity === 'object' && message.activity !== null) {
-          this.liveActivity = message.activity
-          this.remote.post({ type: 'remote-host:live-activity', activity: message.activity })
+          const account = this.options.accountId?.() ?? null
+          this.liveActivity = this.limitScope.apply(message.activity, account)
+          this.remote.post({ type: 'remote-host:live-activity', activity: this.liveActivity })
         }
         break
       case 'host:seen':

@@ -705,6 +705,8 @@ export interface HostActivityLimit {
   planLabel?: string
   resetsAt?: number
   pausedSessions?: number
+  /** Host-only timestamps for expiring individual pauses in a cached multi-session count. */
+  pauseTimes?: number[]
   /** Timestamp (ms) of the latest session paused by this limit, bounding Live Activity TTL. */
   pausedAt?: number
 }

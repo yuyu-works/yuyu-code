@@ -342,6 +342,36 @@ describe('two-way pairing with remote access off', () => {
 })
 
 describe('RemoteHost liveActivity lifecycle', () => {
+  it('keeps a cached quota pause out of a new account after a remote host restart', async () => {
+    let account = 'one'
+    const { host } = createRemoteHost({ account: () => account })
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const activity = {
+      running: [],
+      error: [],
+      ended: [],
+      waitingMeta: { task: { agentId: 'codex', title: 'Task', since: 1 } },
+      limit: {
+        agentId: 'codex',
+        label: 'Window',
+        planLabel: 'First plan',
+        pausedAt: Date.now(),
+        pausedSessions: 1,
+      },
+    }
+    host.setLiveActivity(activity)
+    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: activity })
+    account = 'two'
+    host.accountChanged()
+    const safe = { ...activity, limit: null }
+    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: safe })
+    // An unrelated host update can repeat the same pause after the restart.
+    host.setLiveActivity(activity)
+    expect(child.posted.at(-1)).toEqual({ type: 'remote-host:live-activity', activity: safe })
+    await host.stop()
+  })
+
   it('clears cached liveActivity on setEnabled(false) and drops late updates while disabled', () => {
     const posted: MainToRemoteHost[] = []
     const host = new RemoteHost({

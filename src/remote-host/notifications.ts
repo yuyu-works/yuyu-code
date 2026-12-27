@@ -431,6 +431,16 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
           ? { pausedAt: l.pausedAt }
           : {}),
       }
+      const { pausedAt, pausedSessions } = limit
+      if (
+        pausedAt !== undefined &&
+        Array.isArray(l.pauseTimes) &&
+        l.pauseTimes.length === pausedSessions &&
+        l.pauseTimes.includes(pausedAt) &&
+        l.pauseTimes.every((at) => Number.isFinite(at) && at >= 0 && at <= pausedAt)
+      ) {
+        limit.pauseTimes = l.pauseTimes
+      }
     }
   }
   const waitingMeta: Record<string, HostActivityWaitingMeta> = {}

@@ -40,6 +40,7 @@ import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from '@shared/re
 import { pushedAttention } from '@shared/attention'
 import type { BrowserForward } from '@shared/browser'
 import type { DeviceActivity } from '@shared/remote/activity'
+import { LimitActivityScope } from '@shared/remote/limit-activity'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import {
   isComputerLiveBinding,
@@ -464,6 +465,7 @@ export class RemoteHost {
   private waiting: Record<string, string[]> = {}
   private liveActivity:
     Extract<MainToRemoteHost, { type: 'remote-host:live-activity' }>['activity'] | null = null
+  private readonly limitScope = new LimitActivityScope()
   private present: boolean | null = null
   private clientPaceMs = 0
   /** 已注册接收远端高频事件直连 MessagePort 的桌面窗口，随 remote-host 启动/重启自动补发。 */
@@ -1049,6 +1051,7 @@ export class RemoteHost {
     const login = this.deps.daemonLogin?.() ?? null
     const switched = account !== this.accountOn
     if (!switched && login === this.daemonLoginOn) return
+    this.limitScope.changeAccount(account)
     this.accountOn = account
     this.daemonLoginOn = login
     this.epoch++
@@ -1343,8 +1346,8 @@ export class RemoteHost {
     activity: Extract<MainToRemoteHost, { type: 'remote-host:live-activity' }>['activity'],
   ): void {
     if (!this.enabled) return
-    this.liveActivity = activity
-    this.host?.post({ type: 'remote-host:live-activity', activity })
+    this.liveActivity = this.limitScope.apply(activity, this.account)
+    this.host?.post({ type: 'remote-host:live-activity', activity: this.liveActivity })
   }
 
   /** A session was seen, which withdraws its turn's notifications. */
@@ -1989,6 +1992,7 @@ export class RemoteHost {
   /** What the process starts with, each time it starts. */
   private initMessage(): MainToRemoteHost {
     const identity = this.enabled ? this.identity : null
+    const account = this.initAccount()
     this.serving = identity !== null
     this.awaitingRelayProbe = this.relayNodesState !== undefined
     this.unmeasuredRelayNodes = undefined
@@ -2014,10 +2018,12 @@ export class RemoteHost {
       relay: this.initRelay(identity !== null),
       push: this.deps.pushUrl,
       waiting: this.waiting,
-      ...(this.liveActivity ? { liveActivity: this.liveActivity } : {}),
+      ...(this.liveActivity
+        ? { liveActivity: this.limitScope.apply(this.liveActivity, account) }
+        : {}),
       ...(this.present === null ? {} : { present: this.present }),
       discoverable: this.initDiscoverable(),
-      account: this.initAccount(),
+      account,
       daemonEpoch: this.daemonEpoch,
       twoWay: true,
       directWindowEvents: true,

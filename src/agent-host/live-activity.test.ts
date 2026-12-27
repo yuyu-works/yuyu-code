@@ -250,6 +250,72 @@ describe('Live Activity tool labels', () => {
   })
 })
 
+it.each(['one', 'two'])('recounts cached quota pauses for account %s on refresh', (account) => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(BASE_NOW)
+    const device = {
+      id: 'phone',
+      account: 'one',
+      registration: Symbol(),
+      push: {
+        target: {
+          apns: { token: 'a1'.repeat(32), environment: 'sandbox' },
+          activity: { update: 'c3'.repeat(32), version: LIVE_ACTIVITY_V2 },
+        },
+        choices: { ...DEFAULT_CHOICES, onlyAway: false, planLimits: true },
+      } satisfies DevicePush,
+    }
+    const jobs: PushJob[] = []
+    const options = {
+      account: () => device.account,
+      devices: () => [device],
+      showing: () => false,
+      send: (job: PushJob) => jobs.push(job),
+      mergeMs: 1,
+    }
+    const notifier = new Notifier(options)
+    const sessions: SessionSummary[] = []
+    function pause() {
+      sessions.push(
+        makeSession({
+          id: String(sessions.length),
+          lastTurn: {
+            reason: 'limit',
+            endedAt: Date.now(),
+            limit: { window: 'weekly', label: 'Weekly', account: device.account, resetsAt: null },
+          },
+        }),
+      )
+      const report = buildHostActivitySnapshot({ now: Date.now(), sessions, tasks: [] })
+      notifier.setActivity(parseHostActivity(report)!)
+      vi.advanceTimersByTime(2)
+    }
+    pause()
+    vi.advanceTimersByTime(10 * 60_000)
+    device.account = account
+    pause()
+    const update = jobs.at(-1)!
+    expect(update).toMatchObject({
+      payload: { kind: 'limit', planLabel: account, pausedSessions: account === 'one' ? 2 : 1 },
+    })
+    vi.advanceTimersByTime(21 * 60_000)
+    expect(jobs.at(-1)).toMatchObject({ payload: { pausedSessions: 1 } })
+    expect(notifier.isJobValid(update)).toBe(account === 'two')
+    jobs.length = 0
+    device.registration = Symbol()
+    notifier.deviceChanged()
+    vi.advanceTimersByTime(2)
+    expect(jobs).toMatchObject([
+      { type: 'activity', payload: { kind: 'limit', planLabel: account, pausedSessions: 1 } },
+    ])
+    expect(jobs[0]).not.toHaveProperty('payload.pauseTimes')
+    notifier.stop()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
   it('工作流启动后即使原发起会话已空闲，仍以稳定任务级条目在 running 中保活', () => {
     const originIdle = makeSession({ id: 'origin-chat', status: 'ready', attention: 'none' })
