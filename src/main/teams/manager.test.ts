@@ -5830,13 +5830,15 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     }
 
     it.each([
-      { stop: 'early', partial: true },
-      { stop: 'late', partial: true },
-      { stop: 'early', partial: false },
-      { stop: 'late', partial: false },
+      { stop: 'early', table: 'unread' },
+      { stop: 'late', table: 'unread' },
+      { stop: 'early', table: 'current' },
+      { stop: 'late', table: 'current' },
+      { stop: 'after confirmation', table: 'accepted' },
+      { stop: 'after confirmation', table: 'current' },
     ])(
-      '1 keeps a team stop across two projects reusing v2 (stop $stop, partial $partial)',
-      async ({ stop, partial }) => {
+      '1 keeps a team stop across two projects reusing v2 (stop $stop, table $table)',
+      async ({ stop, table: tableState }) => {
         const owner = makeManager(ownerDir, ownerId)
         const content = await teamWithContent(owner)
         const { teamId, projectId, resourceId } = content
@@ -5867,7 +5869,16 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         expect(await owner.runContent(teamId, other)).toMatchObject({
           resources: [{ resource: { body: 'replacement', version: 2 }, withdrawn: null }],
         })
-        activation!()
+        const accepted = stop === 'after confirmation'
+        if (accepted) {
+          // Accept A's v1 table and the older team list while B already uses the replacement.
+          await syncAndAccept(computer, teamId)
+          const cache = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+          expect(cache.activations[projectId]!.entries[0]!.version).toBe(1)
+          expect(shown()).toMatchObject({ body: 'replacement', version: 2, withdrawn: null })
+        }
+        if (tableState !== 'accepted') activation!()
+        if (accepted && tableState === 'current') await computer.syncAllTeams()
         if (stop === 'late') {
           drop = { path: new RegExp(`/teams/${teamId}/withdrawals$`), how: 503 }
           await computer.syncAllTeams()
@@ -5876,17 +5887,29 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         }
 
         stopList!()
+        const partial = tableState === 'unread'
         if (partial) drop = { path: new RegExp(`/projects/${projectId}/activations$`), how: 503 }
         await computer.syncAllTeams()
         drop = null
         const saved = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
         expect(saved.detail.summary.connection).toBe(partial ? 'partial' : 'online')
+        if (accepted) {
+          expect(saved.activations[projectId]!.entries[0]!.version).toBe(
+            tableState === 'accepted' ? 1 : 2,
+          )
+        }
         expect(shown()).toMatchObject({ body: 'replacement', version: 2, active: false })
         expect(saved.activations[other]!.entries[0]!.digestHex).toBe(shown()!.digestHex)
         const stopped = saved.withdrawals.team!.entries.find((e) => e.resourceId === resourceId)!
         expect.soft(stopped.digestHex).toBeNull()
+        if (tableState === 'accepted') activation!()
         await computer.syncAllTeams()
         await computer.syncAllTeams()
+        if (accepted) {
+          const cache = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+          expect(cache.activations[projectId]!.entries[0]!.version).toBe(2)
+          expect(cache.activations[projectId]!.entries[0]!.digestHex).not.toBe(shown()!.digestHex)
+        }
 
         lose(teamId, skill, table, otherTable, stops)
         await syncAndAccept(computer, teamId)
