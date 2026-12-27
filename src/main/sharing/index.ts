@@ -273,6 +273,8 @@ export class Sharing {
   private readonly activeWorkers = new Set<string>()
   /** Serializes mutating operations per artifact so concurrent calls never race or orphan pages. */
   private readonly artifactLocks = new Map<string, Promise<void>>()
+  /** Changes waiting to start, before expect() records an in-flight change on the page. */
+  private readonly queuedChanges = new Map<string, ShareAccess[]>()
   /** Monotonic counter bumped whenever a local per-artifact mutation commits to the store. */
   private mutationSeq = 0
   /** Latest committed mutation sequence per artifact so stale listings never revert newer state. */
@@ -391,6 +393,17 @@ export class Sharing {
       ...(unanswered.length > 0 ? { unanswered } : {}),
       ...(unlinked.length > 0 ? { unlinked } : {}),
     }
+  }
+
+  /** A listing skips busy pages. A device cannot know which changes are waiting here. */
+  remoteStatus(status = this.status()): SharingStatus {
+    const published = status.published.map((page) => {
+      const queued = this.queuedChanges.get(page.id)
+      if (page.target !== 'kettu' || (!queued && !page.unconfirmed)) return page
+      const unconfirmed = (queued ?? []).reduce(widestAccess, shownAccess(page))
+      return { ...page, unconfirmed, code: null }
+    })
+    return { ...status, published }
   }
 
   /**
@@ -528,9 +541,8 @@ export class Sharing {
   }
 
   /**
-   * Publishes a version at a new URL of the target, Kettu unless another is named, at the level
-   * asked for where the target has levels; publishing an already published artifact updates it
-   * where it lives, applying the requested Kettu level when targeting Kettu.
+   * Publishes a version at the chosen target. Local callers can also update an existing page
+   * in place and change its access. Remote callers have separate actions for those changes.
    */
   async publish(
     rawId: unknown,
@@ -538,6 +550,7 @@ export class Sharing {
     rawTarget: unknown,
     rawAccess: unknown,
     rawCode?: unknown,
+    source?: 'remote',
   ): Promise<SharingResult> {
     const wanted = target(rawId, rawVersion)
     if (!wanted) return failed('failed', 'Not an artifact id and version.')
@@ -547,7 +560,7 @@ export class Sharing {
     const parsedCode = optionalCode(rawCode, rawTarget, rawAccess)
     if (!parsedCode.ok) return parsedCode.error
     return this.withArtifactLock(wanted.id, () =>
-      this.publishLocked(wanted.id, wanted.version, rawTarget, rawAccess, parsedCode.code),
+      this.publishLocked(wanted.id, wanted.version, rawTarget, rawAccess, parsedCode.code, source),
     )
   }
 
@@ -637,7 +650,7 @@ export class Sharing {
   /** Takes the page down where it lives, so the URL stops working; one already gone is done. */
   async unpublish(rawId: unknown): Promise<SharingResult> {
     if (!isArtifactId(rawId)) return failed('failed', 'Not an artifact id.')
-    return this.withArtifactLock(rawId, async () => {
+    return this.withPageChange(rawId, undefined, async () => {
       if (!this.store.page(rawId) && this.store.unanswered().some(({ id }) => id === rawId)) {
         const result = await this.findToStop(rawId)
         if (result) return result
@@ -938,6 +951,22 @@ export class Sharing {
     }
   }
 
+  private withPageChange(
+    id: string,
+    access: ShareAccess | undefined,
+    work: () => Promise<SharingResult>,
+  ): Promise<SharingResult> {
+    const queued = this.queuedChanges.get(id) ?? []
+    // A code change or taking a page down cannot widen its current access.
+    queued.push(access ?? 'private')
+    this.queuedChanges.set(id, queued)
+    return this.withArtifactLock(id, () => {
+      queued.shift()
+      if (!queued.length) this.queuedChanges.delete(id)
+      return work()
+    })
+  }
+
   private markMutated(id: string): void {
     this.artifactMutatedSeq.set(id, ++this.mutationSeq)
   }
@@ -948,12 +977,23 @@ export class Sharing {
     rawTarget: SharingTarget,
     rawAccess: ShareAccess,
     code?: string,
+    source?: 'remote',
   ): Promise<SharingResult> {
     const page = this.store.page(id)
     const replacing = !CLOUD_SHARING && rawTarget === 'cloudflare' && page?.target === 'kettu'
     if (replacing && page.accountId !== this.deps.kettu.account()?.id) return failed('not_found')
     if (page && !replacing) {
       if (!this.isPageVisible(page)) return failed('not_found', 'This artifact is not published.')
+      // A page may have appeared or changed while this request waited for the lock.
+      if (
+        source === 'remote' &&
+        (page.unconfirmed ||
+          page.target !== rawTarget ||
+          page.access !== rawAccess ||
+          (code !== undefined && page.code !== code))
+      ) {
+        return { ...failed('failed', 'Refresh the published page and try again.'), unchanged: true }
+      }
       return this.publishExistingLocked(page, version, rawTarget, rawAccess, code)
     }
     const sent = this.store.unanswered().find((entry) => entry.id === id)
@@ -1346,7 +1386,7 @@ export class Sharing {
     change: { access?: ShareAccess; code?: string; newCode?: true },
   ): Promise<SharingResult> {
     if (!isArtifactId(rawId)) return failed('failed', 'Not an artifact id.')
-    return this.withArtifactLock(rawId, () => {
+    return this.withPageChange(rawId, change.access, () => {
       const page = this.store.page(rawId)
       if (!page || !this.isPageVisible(page)) {
         return Promise.resolve(failed('not_found', 'This artifact is not published.'))

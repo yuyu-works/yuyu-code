@@ -19,6 +19,7 @@ import {
   type AdminUpdates,
 } from './host-admin'
 import { SettingsStore } from './settings'
+import { Sharing, type SharingDeps } from './sharing'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import enMain from '@shared/locales/en/main.json'
 import zhMain from '@shared/locales/zh-CN/main.json'
@@ -672,6 +673,201 @@ describe('host-admin-remote', () => {
       { event: { type: 'attention', attention: { ...ended, ...told } }, deviceId: null },
       { event: { type: 'attention', attention: ended }, deviceId: null },
     ])
+  })
+
+  describe('remote sharing', () => {
+    const id = `art_${'A'.repeat(26)}`
+    const other = `art_${'B'.repeat(26)}`
+    const page = { id: 'abcdefghijklmnopqrst', url: 'https://a.pages.example/', bytes: 1 }
+    const second = { id: 'bcdefghijklmnopqrstu', url: 'https://b.pages.example/', bytes: 1 }
+    const request = { id, version: 1, target: 'kettu', access: 'public' }
+    const list = (pages: unknown[]) => Response.json({ pages, usage: { bytes: 2, limit: 10 } })
+
+    async function setup(fetch: SharingDeps['fetch']) {
+      const file = join(dir, 'index.html')
+      await writeFile(file, '<p>Test</p>')
+      const sharing = await Sharing.load({
+        userDataPath: dir,
+        contentDir: dir,
+        host: {
+          content: async (_, version) => ({
+            kind: 'found',
+            version: version ?? 1,
+            title: 'Test',
+            key: 'k',
+            strict: false,
+            files: [{ path: 'index.html', file, size: 11 }],
+          }),
+          artifacts: async () => null,
+        },
+        kettu: {
+          base: 'https://account.example',
+          account: () => ({ id: '6f9619ff-8b86-d011-b42d-00c04fc964ff', email: 'a@example.com' }),
+          withToken: (call) => call('test'),
+        },
+        cipher: { encrypt: async (text) => text, decrypt: async (text) => text },
+        encryptionAvailable: async () => true,
+        plainText: () => false,
+        fetch,
+        changed: (status) => admin.sharingChanged(status),
+      })
+      const { admin, events } = createAdmin(await SettingsStore.load(dir), {}, { sharing })
+      const call = (method: string, params?: unknown) => admin.answer(CALLER_ID, method, params)
+      return { sharing, call, events }
+    }
+
+    it('checks remote publish intent in queue order', async () => {
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const writes: string[] = []
+      const published = { ...page, access: 'public' }
+      const { sharing, call } = await setup(async (_, { method }) => {
+        if (method === 'GET') return list([published])
+        writes.push(method ?? '')
+        if (method === 'POST') {
+          started.resolve()
+          await release.promise
+        }
+        return Response.json(published)
+      })
+      const first = call('sharing.publish', request)
+      await started.promise
+      const retry = call('sharing.publish', request)
+      const conflicts = [
+        call('sharing.publish', { ...request, version: 2, access: 'private' }),
+        call('sharing.publish', { ...request, version: 2, target: 'cloudflare' }),
+        call('sharing.publish', { ...request, access: 'code' }),
+      ]
+      release.resolve()
+      const results = await Promise.all(conflicts)
+      await sharing.flush()
+      const current = { result: { status: { published: [{ id, version: 1, access: 'public' }] } } }
+      expect(await first).toMatchObject(current)
+      expect(await retry).toMatchObject(current)
+      expect(writes).toEqual(['POST'])
+      for (const result of results) {
+        expect(result).toMatchObject({ result: { failed: 'failed', unchanged: true } })
+      }
+      expect(await call('sharing.update', { id, version: 2 })).toMatchObject({
+        result: { status: { published: [{ id, version: 2, access: 'public' }] } },
+      })
+      expect(writes).toEqual(['POST', 'PUT'])
+      await sharing.flush()
+    })
+
+    it('requires confirmed access for a remote publish retry', async () => {
+      const published = { ...page, access: 'private' }
+      const writes: string[] = []
+      let online = true
+      const { sharing, call } = await setup(async (_, { method }) => {
+        if (method !== 'GET') writes.push(method ?? '')
+        if (!online) throw new Error('net::ERR_CONNECTION_RESET')
+        if (method === 'GET') return list([published])
+        if (method === 'PATCH') published.access = 'public'
+        return Response.json(published)
+      })
+      const initial = { ...request, access: 'private' }
+      await call('sharing.publish', initial)
+      online = false
+      const change = { id, access: 'public' }
+      expect(await call('sharing.setAccess', change)).toMatchObject({
+        result: { failed: 'network' },
+      })
+      expect(await call('sharing.publish', { ...initial, version: 2 })).toMatchObject({
+        result: { failed: 'failed' },
+      })
+      online = true
+      expect(await call('sharing.refresh')).toMatchObject({
+        result: { published: [{ id, access: 'private', version: 1 }] },
+      })
+      expect(await call('sharing.publish', request)).toMatchObject({ result: { failed: 'failed' } })
+      expect(await call('sharing.setAccess', change)).toMatchObject({
+        result: { status: { published: [{ id, access: 'public' }] } },
+      })
+      expect(writes).toEqual(['POST', 'PATCH', 'PATCH'])
+      await sharing.flush()
+    })
+
+    it.each(['setAccess', 'newCode', 'unpublish'] as const)(
+      'keeps a queued %s unconfirmed during remote refresh',
+      async (action) => {
+        const updating = Promise.withResolvers<void>()
+        const updated = Promise.withResolvers<void>()
+        const changing = Promise.withResolvers<void>()
+        const changed = Promise.withResolvers<void>()
+        const protectedPage = { ...page, access: 'code', code: 'test1234' }
+        const normal = { ...second, access: 'private' }
+        let current: typeof protectedPage | null = protectedPage
+        let posts = 0
+        const { sharing, call, events } = await setup(async (_, { method }) => {
+          if (method === 'POST') return Response.json(++posts === 1 ? protectedPage : normal)
+          if (method === 'GET') return list(current ? [current, normal] : [normal])
+          if (method === 'PUT') {
+            updating.resolve()
+            await updated.promise
+            return new Response(null, { status: 204 })
+          }
+          changing.resolve()
+          await changed.promise
+          if (action === 'setAccess') {
+            return Response.json({ error: 'rate_limited' }, { status: 429 })
+          }
+          if (action === 'unpublish') {
+            current = null
+            return new Response(null, { status: 204 })
+          }
+          current = { ...protectedPage, code: 'next1234' }
+          return Response.json(current)
+        })
+        await call('sharing.publish', { ...request, access: 'code' })
+        await call('sharing.publish', { ...request, id: other, access: 'private' })
+        const update = call('sharing.update', { id, version: 2 })
+        await updating.promise
+        const params = action === 'setAccess' ? { id, access: 'public' } : { id }
+        const change = call(`sharing.${action}`, params)
+        normal.access = 'public'
+        events.length = 0
+        const queued = await call('sharing.refresh')
+        const event = events[0]?.event
+        const local = sharing.status().published.find((entry) => entry.id === id)
+        updated.resolve()
+        await changing.promise
+        const active = await call('sharing.refresh')
+        changed.resolve()
+        const result = await change
+        const completed = await call('sharing.status')
+        const settled = await call('sharing.refresh')
+        await sharing.flush()
+
+        const unconfirmed = action === 'setAccess' ? 'public' : 'code'
+        const pending = {
+          published: expect.arrayContaining([
+            expect.objectContaining({ id, unconfirmed, code: null }),
+            expect.objectContaining({ id: other, access: 'public' }),
+          ]),
+        }
+        expect(queued).toMatchObject({ result: pending })
+        expect(local?.code).toBe(protectedPage.code)
+        expect(local).not.toHaveProperty('unconfirmed')
+        expect(event).toMatchObject({ type: 'sharing.changed', status: pending })
+        expect(active).toMatchObject({ result: pending })
+        expect(await update).toMatchObject({ result: { status: pending } })
+        if (action === 'setAccess') {
+          expect(result).toMatchObject({ result: { failed: 'rate_limited', unchanged: true } })
+        } else {
+          expect(result).toHaveProperty('result.status')
+        }
+        expect(completed).toEqual(settled)
+        expect(settled).toEqual({ result: sharing.status() })
+        const after = sharing.status().published.find((entry) => entry.id === id)
+        if (current) {
+          expect(after?.code).toBe(current.code)
+          expect(after).not.toHaveProperty('unconfirmed')
+        } else {
+          expect(after).toBeUndefined()
+        }
+      },
+    )
   })
 
   describe('HostAdmin remote trust boundary', () => {
@@ -2275,7 +2471,8 @@ describe('host-admin-remote', () => {
       const publish = vi.fn(async () => ({ status: {} as never }))
       const setAccess = vi.fn(async () => ({ status: {} as never }))
       const setCode = vi.fn(async () => ({ status: {} as never }))
-      const { admin } = createAdmin(settings, {}, { sharing: { publish, setAccess, setCode } })
+      const sharing = { publish, setAccess, setCode, remoteStatus: () => ({}) as never }
+      const { admin } = createAdmin(settings, {}, { sharing })
 
       await admin.answer(CALLER_ID, 'sharing.publish', {
         id: 'art_1',
@@ -2284,7 +2481,7 @@ describe('host-admin-remote', () => {
         access: 'code',
         code: 'demo2026',
       })
-      expect(publish).toHaveBeenCalledWith('art_1', 2, 'kettu', 'code', 'demo2026')
+      expect(publish).toHaveBeenCalledWith('art_1', 2, 'kettu', 'code', 'demo2026', 'remote')
 
       await admin.answer(CALLER_ID, 'sharing.setAccess', {
         id: 'art_1',
