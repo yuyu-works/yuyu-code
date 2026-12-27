@@ -163,14 +163,15 @@ export class RemoteWorkRetries {
     if (event.archivedAt == null) return Promise.resolve(false)
   }
 
-  /** A probe may have settled this very turn before its resume marker reached the home. */
-  shouldNoteResume(request: BotRequest, event: Update): boolean {
+  /** A probe may still be reading this turn's reply when its resume marker reaches the home. */
+  shouldNoteResume(request: BotRequest, event: Update, reading?: WorkSessionUpdate): boolean {
     if (!request.remoteRetry && !this.attempts.has(request)) return true
     if (event.archivedAt != null) return false
     return !(
       request.remoteRetry &&
       event.lastTurnEndedAt != null &&
-      event.lastTurnEndedAt === this.host.lastEnd(request)
+      (event.lastTurnEndedAt === reading?.lastTurnEndedAt ||
+        event.lastTurnEndedAt === this.host.lastEnd(request))
     )
   }
 

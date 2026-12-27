@@ -6503,6 +6503,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   let remoteSeq = 1
   let remoteState: BotWorkSessionState | null = null
   let pendingProbe: Promise<BotWorkSessionState> | undefined
+  let pendingReply: Promise<BotRemoteAnswer> | undefined
   let notices: Array<{ title: string; body: string }> = []
   let remoteCalls: BotRemoteCall[] = []
 
@@ -6544,6 +6545,11 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
             ? { ok: true, data: remoteState }
             : { ok: false, code: 'not_found', message: 'gone' }
         }
+        if (call.kind === 'read_session_reply' && pendingReply) {
+          const reply = pendingReply
+          pendingReply = undefined
+          return reply
+        }
         return { ok: true, data: null }
       },
       emit: () => {},
@@ -6565,6 +6571,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     remoteSeq = 1
     remoteState = null
     pendingProbe = undefined
+    pendingReply = undefined
     notices = []
     remoteCalls = []
   })
@@ -6755,6 +6762,101 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       expect(remoteCalls.filter((c) => c.kind === 'read_session_reply')).toHaveLength(1)
     },
   )
+
+  it.each(['reconnect', 'restart', 'timeout'])(
+    'settles a remote retry once when its resume arrives during the reply read (%s)',
+    async (scenario) => {
+      const { manager, hostId, update, failed, old, begin, reconnect } =
+        await beginRemoteRetry('limit')
+      const confirm = { ...begin, action: 'confirm' as const, level: 'commands' as const }
+      expect(await manager.remoteWorkRetry(hostId, confirm)).toBe(true)
+      expect(await manager.remoteWorkRetry(hostId, { ...confirm, action: 'start' })).toBe(true)
+      const agentId = 'claude-code~backup'
+      const restart = scenario === 'restart'
+      if (restart) {
+        await manager.onRemoteEvent({ ...update, agentId, status: 'running', permissionCount: 0 })
+        await manager.dispose()
+      }
+      const home = restart ? makeManager() : manager
+      const state = home as unknown as {
+        runStartupRecovery(): Promise<void>
+        finishRequest(): Promise<void>
+        flushMainReports(botId: string): Promise<void>
+        unattendedRounds: Map<string, number>
+      }
+      const recovery = vi.spyOn(state, 'runStartupRecovery')
+      const finish = vi.spyOn(state, 'finishRequest')
+      const reports = () =>
+        sessions.sent.filter((s) => s.kettu && s.text.includes(failed.id)).length
+      const rounds = () => state.unattendedRounds.get(failed.botId) ?? 0
+      const reads = () => remoteCalls.filter((c) => c.kind === 'read_session_reply').length
+      const reply = Promise.withResolvers<BotRemoteAnswer>()
+      pendingReply = reply.promise
+      remoteState = { ...old, agentId, lastTurnReason: 'end_turn', lastTurnEndedAt: 900 }
+      online = true
+      const probe = restart ? home.load() : reconnect()
+      await vi.waitFor(() => expect(reads()).toBe(1))
+      const before = { reports: reports(), rounds: rounds() }
+      const resumed = { ...update, ...remoteState, resumedAt: 700 }
+      await home.onRemoteEvent(resumed)
+      // Drain any premature report separately, outside the debounce window of the first read.
+      await state.flushMainReports(failed.botId)
+      clock += 1_700
+      reply.resolve(
+        scenario === 'timeout'
+          ? { ok: false, code: 'timeout', message: 'Lost reply' }
+          : { ok: true, data: 'First result' },
+      )
+      await probe
+      if (restart) await recovery.mock.results[0]!.value
+      await home.onRemoteEvent(resumed)
+      await state.flushMainReports(failed.botId)
+      expect({
+        reads: reads(),
+        settlements: finish.mock.calls.length,
+        reports: reports() - before.reports,
+        rounds: rounds() - before.rounds,
+      }).toEqual({ reads: 1, settlements: 1, reports: 1, rounds: 1 })
+      const current = async () => (await home.workOf(failed.botId)).find((r) => r.id === failed.id)
+      expect(await current()).toMatchObject({
+        status: 'delivered',
+        summary: scenario === 'timeout' ? null : 'First result',
+      })
+      await home.onRemoteEvent({ ...resumed, resumedAt: 1_000, lastTurnEndedAt: 1_100 })
+      await state.flushMainReports(failed.botId)
+      expect(reads()).toBe(2)
+      expect(finish).toHaveBeenCalledTimes(2)
+      expect(reports() - before.reports).toBe(2)
+      expect(rounds() - before.rounds).toBe(2)
+      expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(false)
+    },
+  )
+
+  it('keeps a newer remote turn that finishes during the retry reply read', async () => {
+    const { manager, update, current, old, reconnect } = await beginRemoteRetry('failed')
+    remoteState = {
+      ...old,
+      agentId: 'claude-code~backup',
+      lastTurnReason: 'end_turn',
+      lastTurnEndedAt: 900,
+    }
+    const reply = Promise.withResolvers<BotRemoteAnswer>()
+    pendingReply = reply.promise
+    const probe = reconnect()
+    const reads = () => remoteCalls.filter((c) => c.kind === 'read_session_reply').length
+    await vi.waitFor(() => expect(reads()).toBe(1))
+    pendingReply = Promise.resolve({ ok: true, data: 'New result' })
+    await manager.onRemoteEvent({
+      ...update,
+      ...remoteState,
+      resumedAt: 1_000,
+      lastTurnEndedAt: 1_100,
+    })
+    reply.resolve({ ok: true, data: 'Late result' })
+    await probe
+    expect(reads()).toBe(2)
+    expect(await current()).toMatchObject({ status: 'delivered', summary: 'New result' })
+  })
 
   it('keeps a remote retry within the original grant when a wider grant is available', async () => {
     const { manager, hostId, failed, begin } = await beginRemoteRetry('failed')

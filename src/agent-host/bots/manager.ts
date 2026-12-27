@@ -721,8 +721,8 @@ export class BotManager {
   private readonly stoppingSessions = new Map<string, number>()
   /** Active `beginSessionStop` guards keyed by stopId for leak-free release. */
   private readonly activeStops = new Map<string, { keys: string[]; requestIds: string[] }>()
-  /** Request IDs currently awaiting `readWorkReply` inside `applySessionState`. */
-  private readonly readingWorkReply = new Set<string>()
+  /** The turn being settled, before its reply and completion can be recorded together. */
+  private readonly readingWorkReply = new Map<string, WorkSessionUpdate>()
   /** Request IDs whose in-flight delivery was interrupted by `beginSessionStop`. */
   private readonly suppressedDeliveries = new Set<string>()
   private remoteEventsNeeded = false
@@ -3292,7 +3292,7 @@ export class BotManager {
     if (hasPendingReport) return true
     if ((this.flushingReports.get(bot.id) ?? 0) > 0) return true
     if (this.reportTimers.has(bot.id) && sessionId === bot.mainSessionId) return true
-    for (const reqId of this.readingWorkReply) {
+    for (const reqId of this.readingWorkReply.keys()) {
       const req = this.requests.get(reqId)
       if (
         req &&
@@ -18228,7 +18228,8 @@ export class BotManager {
       const confirming = this.remoteRetries.confirmUpdate(request, event)
       if (confirming && !(await confirming)) return
       this.workers.seen(event.hostId, event.sessionId, event)
-      if (this.remoteRetries.shouldNoteResume(request, event)) {
+      const reading = this.readingWorkReply.get(request.id)
+      if (this.remoteRetries.shouldNoteResume(request, event, reading)) {
         await this.noteRemoteResume(request, event)
       }
       // Read a newer delivery first, so the turn that reported it ends with its card.
@@ -20055,10 +20056,16 @@ export class BotManager {
           this.clearTrackedWorkPermissionsSync(request, 'cancelled')
         }
       }
+      // A repeated summary must not start cleanup before the original read finishes.
+      const readingRetry =
+        request.remoteRetry &&
+        update.lastTurnEndedAt != null &&
+        this.readingWorkReply.get(request.id)?.lastTurnEndedAt === update.lastTurnEndedAt
       // Reused delivered work sessions (e.g. follow-up `send_message` running a local merge)
       // never leave terminal status, so recheck delivery convergence when a newer turn ends.
       if (
         request.status === 'delivered' &&
+        !readingRetry &&
         request.archivedAt === null &&
         (update.status === 'ready' || update.status === 'closed') &&
         update.workPending !== true &&
@@ -20088,6 +20095,7 @@ export class BotManager {
         }
       } else if (
         (request.status === 'failed' || request.status === 'cancelled') &&
+        !readingRetry &&
         request.archivedAt === null &&
         request.worktree &&
         !request.delivery &&
@@ -20359,50 +20367,37 @@ export class BotManager {
             // Session became ready before completing any turn (for example during initial setup
             // before the first prompt runs); keep running until a turn finishes.
             request.status = 'running'
-          } else if (this.didChildHandoffsAllFail(request)) {
-            request.status = 'failed'
-            request.summary = null
-            request.endedAt = this.now()
-            this.readingWorkReply.add(request.id)
-            let reply: string | null
-            try {
-              reply = await this.readWorkReply(request)
-            } finally {
-              this.readingWorkReply.delete(request.id)
-            }
-            if (
-              request.sessionId !== null &&
-              this.isStoppingSession(request.targetHostId, request.sessionId)
-            ) {
-              this.suppressedDeliveries.add(request.id)
-              return
-            }
-            if (this.disposed || request.status !== 'failed') return
-            const childOutcome = this.synthesizeChildHandoffOutcome(request)
-            request.error =
-              cleanText(reply) ?? childOutcome?.summary ?? 'Delegated Bot handoff failed.'
-            await this.markDeliveryStopped(bot, request)
           } else {
-            request.status = 'delivered'
-            setWorkErrorTemplate(request, null)
+            const status = this.didChildHandoffsAllFail(request) ? 'failed' : 'delivered'
+            request.status = status
+            if (status === 'failed') request.summary = null
+            else setWorkErrorTemplate(request, null)
             request.endedAt = this.now()
-            this.readingWorkReply.add(request.id)
-            let summary: string | null
+            this.readingWorkReply.set(request.id, update)
+            const current = () => this.readingWorkReply.get(request.id) === update
             try {
-              summary = await this.readWorkReply(request)
+              const reply = await this.readWorkReply(request)
+              if (
+                request.sessionId !== null &&
+                this.isStoppingSession(request.targetHostId, request.sessionId)
+              ) {
+                this.suppressedDeliveries.add(request.id)
+                return
+              }
+              // A later turn can finish before this read returns, with the same status.
+              if (this.disposed || request.status !== status || !current()) return
+              if (status === 'failed') {
+                const childOutcome = this.synthesizeChildHandoffOutcome(request)
+                request.error =
+                  cleanText(reply) ?? childOutcome?.summary ?? 'Delegated Bot handoff failed.'
+              } else {
+                request.summary = reply
+              }
+              await this.markDeliveryStopped(bot, request)
+              if (!current() || request.status !== status) return
             } finally {
-              this.readingWorkReply.delete(request.id)
+              if (current()) this.readingWorkReply.delete(request.id)
             }
-            if (
-              request.sessionId !== null &&
-              this.isStoppingSession(request.targetHostId, request.sessionId)
-            ) {
-              this.suppressedDeliveries.add(request.id)
-              return
-            }
-            if (this.disposed || request.status !== 'delivered') return
-            request.summary = summary
-            await this.markDeliveryStopped(bot, request)
           }
         }
       }
