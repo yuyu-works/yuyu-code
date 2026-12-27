@@ -155,6 +155,56 @@ class RoutineRunPagesTest {
     }
 
     @Test
+    fun liveResultBeforeTheFirstReplyCannotReplaceTheLastUnreadPage() = runTest {
+        val order = mutableListOf<String>()
+        val blue = mutableSetOf<String>()
+        val live = mutableListOf<RoutineRun>()
+        val pages = RoutineRunPages { before ->
+            when (before) {
+                null -> {
+                    val event = run("52")
+                    live += event
+                    blue += event.id
+                    RunPage(rows(51, 2), 2.0)
+                }
+                2.0 -> {
+                    order += "read 1"
+                    RunPage(listOf(run("1")))
+                }
+                else -> error("Unexpected cursor")
+            }
+        }
+        val first = pages.read(null, emptyList())
+        val shown = mergeRoutineRunPage(RunPage(), emptyList(), first, live, earlier = false)
+        blue += shown.runs.map { it.id }
+        assertEquals(51, blue.size)
+        val marked = pages.scanAndMarkSeen("r", first, expected = 51, onPrefetched = { blue += it }) {
+            order += "mark"
+        }
+        assertTrue(marked)
+        assertEquals(listOf("read 1", "mark"), order)
+        assertEquals(rows(52, 1).map { it.id }.toSet(), blue)
+        assertEquals(listOf(run("1")), pages.read(shown.older, shown.runs).runs)
+        assertEquals(listOf("read 1", "mark"), order)
+    }
+
+    @Test
+    fun partialScanCannotMarkDuplicatesOrUnrelatedRowsAsUnreadResults() = runTest {
+        val first = RunPage(listOf(run("3")), 3.0)
+        for (end in listOf(null, 3.0)) {
+            val pages = RoutineRunPages {
+                RunPage(listOf(
+                    run("3"), run("2").copy(seen = true), run("1").copy(routineId = "other"),
+                ), end)
+            }
+            val marked = pages.scanAndMarkSeen("r", first, expected = 2, onPrefetched = {}) {
+                error("Incomplete read must not mark the routine")
+            }
+            assertFalse(marked)
+        }
+    }
+
+    @Test
     fun unreadScanAndPagingShareEachRequestAndRespectTheEndCursor() = runTest {
         val reads = mutableListOf<Double?>()
         val pages = RoutineRunPages { before ->

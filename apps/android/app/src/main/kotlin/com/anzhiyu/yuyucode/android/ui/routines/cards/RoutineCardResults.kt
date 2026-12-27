@@ -107,6 +107,29 @@ internal class RoutineRunPages(private val load: suspend (Double?) -> RunPage) {
     suspend fun prefetch(before: Double): RunPage =
         pending[before] ?: load(before).also { pending[before] = it }
 
+    // A whole-routine mark also covers unseen results on pages the user has not opened.
+    // Only IDs from this scan count toward the summary, never events or a retained tail.
+    suspend fun scanAndMarkSeen(
+        routineId: String, first: RunPage, expected: Int,
+        onPrefetched: (List<String>) -> Unit, markSeen: suspend () -> Unit,
+    ): Boolean {
+        fun unreadIds(page: RunPage) = page.runs.filter { it.routineId == routineId && it.isUnseenResult() }.map { it.id }
+
+        val unread = unreadIds(first).toMutableSet()
+        val visited = mutableSetOf<Double>()
+        var cursor = first.older
+        while (unread.size < expected) {
+            if (cursor == null || !visited.add(cursor)) return false
+            val more = prefetch(cursor)
+            val ids = unreadIds(more)
+            unread += ids
+            onPrefetched(ids)
+            cursor = more.older
+        }
+        if (unread.isNotEmpty()) markSeen()
+        return true
+    }
+
     suspend fun read(before: Double?, visible: List<RoutineRun>): RunPage {
         val cached = before?.let { pending.remove(it) } ?: return load(before)
         // A run event or a refresh may have delivered a newer copy since the scan.
@@ -249,18 +272,11 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
             runs = merged.runs
             loaded = true
             if (!marked && !earlier) {
-                // markSeen clears the whole routine, including pages not yet on screen.
                 val expected = routine.unseen.ended
                 if (fresh == null) fresh = expected
-                var cursor = page.older
-                val visited = mutableSetOf<Double>()
-                while (blue.size < expected && cursor != null && visited.add(cursor)) {
-                    val more = pages.prefetch(cursor)
-                    more.runs.filter { it.routineId == id && it.isUnseenResult() }.forEach { blue += it.id }
-                    cursor = more.older
+                marked = pages.scanAndMarkSeen(id, page, expected, onPrefetched = { blue += it }) {
+                    host.client.markSeen(id)
                 }
-                if (expected > 0 || blue.isNotEmpty()) host.client.markSeen(id)
-                marked = true
             }
         } catch (e: CancellationException) {
             throw e
