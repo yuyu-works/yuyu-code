@@ -1,6 +1,39 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Viewing settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查看设置"
+          }
+        }
+      }
+    },
+    "Choose another account": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重选账号"
+          }
+        }
+      }
+    },
+    "Account unavailable. Choose another account.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此账号不可用，请重新选择账号。"
+          }
+        }
+      }
+    },
     "New session default": {
       "extractionState": "manual",
       "localizations": {

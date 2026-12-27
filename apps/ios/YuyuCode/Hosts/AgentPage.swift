@@ -286,6 +286,9 @@ struct AgentPage: View {
             if several {
               Text(verbatim: account.id).font(.caption).foregroundStyle(Palette.ink3)
             }
+            if selected && several {
+              Text("Viewing settings", tableName: "Yuyu").font(.caption).foregroundStyle(Palette.ink3)
+            }
             if host.isDefaultAgent(account) {
               Text("New session default", tableName: "Yuyu").font(.caption).foregroundStyle(Palette.ink)
             }

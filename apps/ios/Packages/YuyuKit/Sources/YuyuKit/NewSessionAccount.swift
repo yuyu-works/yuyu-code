@@ -27,10 +27,15 @@ public struct NewSessionAccount: Sendable, Equatable {
 
   public init?(agents: [AgentStatus], settings: HostSettings?, last: String?, explicit: String? = nil,
                waiting: Bool = false) {
-    guard explicit != nil || !waiting else { return nil }
+    guard !waiting else { return nil }
     let menu = agents.menuAgents.filter { settings?.disabledAgents.contains($0.id) != true }
+    if let explicit, !explicit.isEmpty {
+      guard menu.contains(where: { $0.id == explicit }) else { return nil }
+      id = explicit
+      return
+    }
     guard let first = menu.first else { return nil }
-    id = menu.first { $0.id == explicit }?.id ?? settings?.sessionDefault(in: menu)
+    id = settings?.sessionDefault(in: menu)
       ?? menu.first { $0.id == last }?.id ?? first.id
   }
 
@@ -69,7 +74,9 @@ public enum AccountChange: Sendable {
 }
 
 extension HostClient {
-  public func changeAccount(_ change: AccountChange, from current: HostSettings) async throws -> HostSettings {
+  public func changeAccount(
+    _ change: AccountChange, from current: HostSettings, onRemoved: @MainActor @Sendable (String) -> Void = { _ in }
+  ) async throws -> HostSettings {
     let next: HostSettings
     switch change {
     case .use(let id):
@@ -86,6 +93,8 @@ extension HostClient {
       next = try await updateHostSettings(HostSettingsPatch().disabledAgents(disabled))
     case .remove(let id):
       try await removeAgent(id, trash: false)
+      // The removal stands even when the next read fails.
+      await onRemoved(id)
       next = try await hostSettings()
     }
     guard change.matches(next) else {

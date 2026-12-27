@@ -108,7 +108,7 @@ struct NewSessionView: View {
   private var agents: [AgentStatus] { place?.agents.menuAgents ?? [] }
   /// The agent the session starts with; nil while the computer has none.
   private var account: NewSessionAccount? {
-    guard settled, let place else { return nil }
+    guard settled, let place, place.id == hostId else { return nil }
     return NewSessionAccount(
       agents: agents, settings: place.hostSettings, last: agentId, explicit: explicitAgent,
       waiting: place.waitingForSettings || place.changingAccount)
@@ -449,11 +449,12 @@ struct NewSessionView: View {
     guard !ready else { return }
     ready = true
     let saved = app.draftStore.newSessionDraft()
-    if let saved, saved.draft.hasSharedFiles,
+    if let saved, saved.draft.hasSharedFiles || saved.draft.newSessionAgent != nil,
       !target.draft.isEmpty || (target.hostId != nil && target.hostId != saved.hostId)
+        || (target.agentId != nil && saved.draft.newSessionAgent != nil && target.agentId != saved.draft.newSessionAgent)
         || saved.hostId.flatMap(app.host) == nil
     {
-      // A separate, explicitly targeted composer cannot change the saved share on another computer.
+      // A separate composer cannot change a share or an account-bound draft for a different target.
       keeping = .separate
       prompt = target.draft
     } else if target.draft.isEmpty {
@@ -493,7 +494,7 @@ struct NewSessionView: View {
   /// stays on the computer it was added on.
   private func switchHost(to next: HostModel) {
     let harness = agent.map(AgentMark.harness)
-    if drafts?.items.contains(where: { $0.sharedFile != nil }) == true {
+    if drafts?.items.contains(where: { $0.sharedFile != nil }) == true || (explicitAgent != nil && agent == nil && !isEmpty) {
       keepDraft()
       keeping = .separate
       prompt = ""
@@ -703,7 +704,9 @@ struct NewSessionView: View {
         ModeButton(mode: mode) { ModeMenu.items(mode) { pick(mode.id, .string($0)) } }.layoutPriority(1)
       }
       Spacer(minLength: 0)
-      if let workflow {
+      if let place, let explicitAgent, agent == nil, !place.waitingForSettings, !place.changingAccount {
+        agentButton(explicitAgent, on: place, unavailable: true)
+      } else if let workflow {
         PopButton(items: { workflowItems }) {
           HStack(spacing: 5) {
             Image(icon: .flow).font(Typography.icon(16))
@@ -739,7 +742,7 @@ struct NewSessionView: View {
     .foregroundStyle(Palette.ink)
   }
 
-  private func agentButton(_ agent: String, on place: HostModel) -> some View {
+  private func agentButton(_ agent: String, on place: HostModel, unavailable: Bool = false) -> some View {
     let provider = effectiveProviderArg(for: agent, on: place)?.view
     let providerName = providerName(for: provider, on: place)
     let providerModel = providerModelName(for: provider, on: place)
@@ -747,14 +750,18 @@ struct NewSessionView: View {
     return Button {
       choosingAgent = true
     } label: {
-      ModelChipLabel(
-        agentId: agent, options: options, fallback: place.agentName(agent), role: role?.title,
-        providerName: providerName, modelOverride: providerModel, hideOfficialModel: hideOfficial
-      )
+      if unavailable {
+        Text("Choose another account", tableName: "Yuyu")
+      } else {
+        ModelChipLabel(
+          agentId: agent, options: options, fallback: place.agentName(agent), role: role?.title,
+          providerName: providerName, modelOverride: providerModel, hideOfficialModel: hideOfficial
+        )
+      }
     }
     .buttonStyle(ComposerChipStyle(open: choosingAgent, inset: 10))
     .accessibilityLabel(
-      ComposerOptions.modelLabel(
+      unavailable ? Text("Account unavailable. Choose another account.", tableName: "Yuyu") : ComposerOptions.modelLabel(
         options, fallback: place.agentName(agent), providerName: providerName, modelOverride: providerModel,
         hideOfficialModel: hideOfficial)
     )
@@ -768,6 +775,7 @@ struct NewSessionView: View {
           choose(agent: picked, values: chosen)
           if let selection { pickProvider(selection, agent: picked, host: place) }
         },
+        startsOnOthers: unavailable,
         roles: HostPlugins.of(place).roles, activeRole: role?.ref, pickRole: chooseRole)
     }
   }
@@ -1129,7 +1137,7 @@ struct NewSessionView: View {
   }
 
   private func chooseRole(_ picked: YuyuRole) {
-    explicitAgent = agent
+    if let agent { explicitAgent = agent }
     role = picked
     roleModel = picked.suggests.model
     roleEffort = picked.suggests.effort
@@ -1370,7 +1378,7 @@ struct NewSessionView: View {
   }
 
   private func firstToStepAgent() {
-    guard firstOff, let capable = agents.first(where: { StepAgents.canDoSteps($0.id) }) else { return }
+    guard explicitAgent == nil || agent != nil, firstOff, let capable = agents.first(where: { StepAgents.canDoSteps($0.id) }) else { return }
     explicitAgent = capable.id
     agentId = capable.id
     values = [:]

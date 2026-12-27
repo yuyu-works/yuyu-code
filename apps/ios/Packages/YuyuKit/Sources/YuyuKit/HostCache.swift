@@ -20,6 +20,7 @@ public struct HostCache: Sendable {
   /// The No project group's orders; nil until a host that keeps them has said.
   public private(set) var noProject: NoProject?
   public private(set) var agents: [AgentStatus] = []
+  private var removedRegistrations: Set<String> = []
   public private(set) var agentOptions: [AgentOptions] = []
   /// The host's workflow tasks; empty on a host from before them.
   public private(set) var tasks: [String: TaskSummary] = [:]
@@ -131,7 +132,7 @@ public struct HostCache: Sendable {
     sessionsRevision = nil
     needsSessionsBaselineSync = false
     self.projects = projects
-    self.agents = agents
+    loadAgents(agents)
     self.agentOptions = agentOptions
     known.formUnion([.sessions, .projects, .agents, .agentOptions])
   }
@@ -143,7 +144,7 @@ public struct HostCache: Sendable {
   ) {
     apply(delta: delta, clearPreparedOnFull: true)
     self.projects = projects
-    self.agents = agents
+    loadAgents(agents)
     self.agentOptions = agentOptions
     dropPrepared()
     known.formUnion([.sessions, .projects, .agents, .agentOptions])
@@ -167,8 +168,7 @@ public struct HostCache: Sendable {
       known.insert(.projects)
     }
     if case .success(let items) = reply.agents {
-      agents = items.filled { id in agents.first { $0.id == id } }
-      known.insert(.agents)
+      loadAgents(items.filled { id in agents.first { $0.id == id } })
     }
     if case .success(let items) = reply.agentOptions {
       agentOptions = items.filled { id in agentOptions.first { $0.agentId == id } }
@@ -176,10 +176,23 @@ public struct HostCache: Sendable {
     }
   }
 
+  /// A status event can predate removal. Only a fresh list can confirm a new registration.
+  public mutating func invalidateRegistration(_ id: String) {
+    removedRegistrations.insert(id)
+    agents.removeAll { $0.id == id }
+    if prepared?.agentId == id { dropPrepared() }
+  }
+
+  public mutating func loadAgents(_ list: [AgentStatus]) {
+    agents = list
+    for agent in list where agent.registered != false { removedRegistrations.remove(agent.id) }
+    known.insert(.agents)
+  }
+
   /// Updates the non-session base lists alongside a finished `sessions.list` sync.
   public mutating func loadMetadata(projects: [Project], agents: [AgentStatus], agentOptions: [AgentOptions]) {
     self.projects = projects
-    self.agents = agents
+    loadAgents(agents)
     self.agentOptions = agentOptions
     known.formUnion([.projects, .agents, .agentOptions])
   }
@@ -571,6 +584,7 @@ public struct HostCache: Sendable {
       }
       applySessionRemovedEvent(id, rev: rev)
     case .agentStatus(let status):
+      guard !removedRegistrations.contains(status.id) else { return }
       if let index = agents.firstIndex(where: { $0.id == status.id }) {
         agents[index] = status
       } else {
@@ -660,6 +674,7 @@ public struct HostCache: Sendable {
   private mutating func applySessionSummaryEvent(_ summary: SessionSummary, rev: Int?) {
     advanceSessionsRevision(rev)
     if let info = summary.prepared {
+      guard !removedRegistrations.contains(summary.agentId) else { return }
       // One the host opened in place of the one held is newer; a late answer of an older one is not.
       let newer = prepared.map { $0.id == summary.id || ($0.prepared?.openedAt ?? 0) <= info.openedAt } ?? true
       if newer && summary.status == .ready { prepared = summary }
