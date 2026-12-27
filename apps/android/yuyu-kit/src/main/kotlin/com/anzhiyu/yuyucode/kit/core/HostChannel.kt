@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.kit.core
 
+import com.anzhiyu.yuyucode.kit.client.PendingPublishes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -44,6 +46,11 @@ class PlacedAnswer(
     val place: Long?,
 )
 
+/** A cancelled write that the channel removed before it ever had a connection. */
+internal class CancelledBeforeSend(cause: CancellationException) : CancellationException(cause.message) {
+    init { initCause(cause) }
+}
+
 /** Protocol-level error returned by a host RPC or Data Lane stream. */
 class HostRpcException(
     val code: String,
@@ -63,6 +70,8 @@ class HostRpcException(
     val params: JsonObject? = null,
     /** Why the Marketplace refused, where the host passes that on, carried in `error.data.code`. */
     val marketCode: String? = null,
+    /** Local transport evidence only. A host can itself return an offline error. */
+    internal val notSent: Boolean = false,
 ) : Exception(message) {
     /** What the host wrote, for code that looks for something in it. */
     val hostMessage: String = message
@@ -147,6 +156,9 @@ class HostRpcException(
  * 真实连接由 `RemoteChannel` 实现，单元测试与离线预览可由 `FixtureChannel` 替换。
  */
 interface HostChannel {
+    /** First publishes still awaiting confirmation on this pairing, including across sign-in. */
+    val pendingPublishes: PendingPublishes? get() = null
+
     /** 向主机发送一次 RPC 请求并等待结果。 */
     suspend fun request(method: String, params: JsonObject = JsonObject(emptyMap())): JsonElement?
 
