@@ -259,15 +259,18 @@ internal class TeamRequestWindow(
         recent.addLast(nowMs())
     }
 
-    suspend fun beforeLeaveRead() {
-        while (true) {
-            val remaining = synchronized(recent) {
-                if (recent.size < REQUESTS_PER_MINUTE - 1) return
-                recent.first() + WINDOW_MS - nowMs()
-            }
-            if (remaining <= 0) return
-            pause(remaining)
+    suspend fun beforeLeaveRead(reads: Int = 1, canWait: Boolean = true) {
+        if (reads >= REQUESTS_PER_MINUTE) throw TeamCallException.Spent()
+        fun remaining() = synchronized(recent) {
+            // The last request that must expire to fit these reads and one POST.
+            val index = recent.size + reads - REQUESTS_PER_MINUTE
+            if (index < 0) 0L else recent[index] + WINDOW_MS - nowMs()
         }
+        val wait = remaining()
+        if (wait <= 0) return
+        if (!canWait) throw TeamCallException.Spent()
+        pause(wait)
+        if (remaining() > 0) throw TeamCallException.Spent()
     }
 
     private companion object {
@@ -300,6 +303,14 @@ internal class TeamApi(
 
     /** Preview and confirmation are separate actions, with other reads possible in between. */
     fun forTeamLeave() = TeamApi(origin, fetcher, signIn, window = window, leavingTeam = true)
+
+    private var inLeaveRecheck = false
+
+    /** Wait before listing projects again. Even a renewed GET must not split the final pass. */
+    suspend fun beginLeaveRecheck(projectCount: Int) {
+        window.beforeLeaveRead(projectCount + 1)
+        inLeaveRecheck = true
+    }
 
     /** The teams this account is an active member of. */
     suspend fun teams(): List<TeamRow> = get("/teams") { answer ->
@@ -702,7 +713,7 @@ internal class TeamApi(
     ): T {
         suspend fun accessToken(refused: String? = null): String {
             // Check the account after any wait, including on a renewed read.
-            if (leavingTeam && method == "GET") window.beforeLeaveRead()
+            if (leavingTeam && method == "GET") window.beforeLeaveRead(canWait = !inLeaveRecheck)
             return signIn.token(refused) ?: throw noToken()
         }
         var token = accessToken()

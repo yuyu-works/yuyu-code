@@ -35,6 +35,7 @@ class TeamLeaveTest {
     private val app get() = phone.app
     private val view get() = phone.view(team)
     private val posts get() = world.asked.filter { it.endsWith("/leave") }
+    private var soleMemberPath: String? = null
 
     private fun join(isLead: Boolean = false): WorldProject {
         phone.identify(team)
@@ -66,18 +67,20 @@ class TeamLeaveTest {
                 }
             }
         }
-        val members = TeamWorld.answer {
+        fun grants(alone: Boolean) = TeamWorld.answer {
             putJsonArray("members") {
                 addJsonObject {
                     put("accountId", me.account)
                     put("role", "member")
                 }
-                addJsonObject {
+                if (!alone) addJsonObject {
                     put("accountId", owner.account)
                     put("role", "lead")
                 }
             }
         }
+        val members = grants(alone = false)
+        val alone = grants(alone = true)
         val recent = ArrayDeque<Long>()
         world.instead = { path ->
             while (recent.isNotEmpty() && recent.first() <= world.now - 60_000) recent.removeFirst()
@@ -85,6 +88,7 @@ class TeamLeaveTest {
             when {
                 recent.size > 120 -> TeamWorld.tooMany()
                 path.endsWith("/projects") -> projects
+                path == soleMemberPath -> alone
                 path.endsWith("/members") -> members
                 else -> null
             }
@@ -106,6 +110,43 @@ class TeamLeaveTest {
     }
 
     @Test
+    fun `a refresh between preview and confirmation shares the leave window`() = runTest {
+        val members = prepareTeamLeave(38)
+        val question = preview()
+        val serve = world.instead
+        world.instead = { null }
+        val before = world.asked.size
+        app.refresh()
+        assertTrue(world.asked.size > before)
+        world.instead = serve
+        checkChangeWhileWaiting(question, members)
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [39, 48, 49])
+    fun `a project becoming empty during the wait needs a new confirmation`(count: Int) = runTest {
+        val members = prepareTeamLeave(count)
+        checkChangeWhileWaiting(preview(), members)
+    }
+
+    private suspend fun checkChangeWhileWaiting(question: TeamLeave.Confirmation, members: List<String>) {
+        assertTrue(question.emptyProjects.isEmpty())
+        var atWait = -1
+        world.waitForLeave = { remaining ->
+            assertEquals(-1, atWait)
+            atWait = world.asked.size
+            soleMemberPath = members.last()
+            world.now += remaining
+        }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
+        assertTrue(atWait >= 0)
+        assertEquals(listOf("/teams/${team.id}/projects") + members.reversed(), world.asked.drop(atWait))
+        assertTrue(posts.isEmpty())
+        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
+        assertEquals(listOf("P"), preview().emptyProjects)
+    }
+
+    @Test
     fun `a renewed read counts and time spent confirming reduces the wait`() = runTest {
         val members = prepareTeamLeave(38)
         val serve = world.instead
@@ -117,12 +158,60 @@ class TeamLeaveTest {
         world.now += 17_000
         world.waitForLeave = { remaining ->
             assertEquals(43_000L, remaining)
-            assertEquals(119, world.asked.size)
+            assertEquals(81, world.asked.size)
             world.now += remaining
         }
         assertEquals(TeamLeave.Left(false), app.confirmLeave(question))
         assertEquals(121, world.asked.size)
         assertEquals(listOf(members.first(), "/teams/${team.id}/leave"), world.asked.takeLast(2))
+    }
+
+    @Test
+    fun `the reverse pass waits for just enough earlier reads to expire`() = runTest {
+        prepareTeamLeave(39)
+        world.waits = { _, _ ->
+            if (world.asked.size == 3) world.now += 1_000
+            if (world.asked.size == 4) world.now += 16_000
+        }
+        val question = preview()
+        // Three reads must expire. The first two are 17 seconds old and the third is 16.
+        world.waitForLeave = { remaining ->
+            assertEquals(82, world.asked.size)
+            assertEquals(44_000L, remaining)
+            world.now += remaining
+        }
+        assertEquals(TeamLeave.Left(false), app.confirmLeave(question))
+        assertEquals(1, posts.size)
+    }
+
+    @Test
+    fun `a renewed read cannot split the reverse pass at the limit`() = runTest {
+        val members = prepareTeamLeave(38)
+        val question = preview()
+        val serve = world.instead
+        world.instead = { path ->
+            val answer = serve(path)
+            if (world.asked.size == 119) TeamWorld.refusal(401, "invalid_token") else answer
+        }
+        world.waitForLeave = { error("Already checking the final list") }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), app.confirmLeave(question))
+        assertEquals(119, world.asked.size)
+        assertEquals(members.first(), world.asked.last())
+        assertTrue(posts.isEmpty())
+        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
+    }
+
+    @Test
+    fun `a reverse pass larger than the window stops without waiting forever`() = runTest {
+        prepareTeamLeave(119)
+        val question = preview()
+        var waits = 0
+        world.waitForLeave = { remaining ->
+            assertEquals(0, waits++)
+            world.now += remaining
+        }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), app.confirmLeave(question))
+        assertTrue(posts.isEmpty())
     }
 
     @Test
@@ -134,7 +223,7 @@ class TeamLeaveTest {
             world.now += remaining
         }
         assertEquals(TeamLeave.Blocked(TeamTrouble.SIGN_IN), app.confirmLeave(question))
-        assertEquals(119, world.asked.size)
+        assertEquals(82, world.asked.size)
         assertTrue(posts.isEmpty())
         assertNotNull(phone.keys(team))
     }
@@ -148,7 +237,7 @@ class TeamLeaveTest {
         val job = launch { app.confirmLeave(question) }
         runCurrent()
         assertTrue(job.isActive)
-        assertEquals(119, world.asked.size)
+        assertEquals(82, world.asked.size)
         job.cancelAndJoin()
         assertTrue(posts.isEmpty())
         assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))

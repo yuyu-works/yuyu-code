@@ -52,6 +52,7 @@ internal suspend fun TeamApi.checkLeave(
         if (needsLead.isNotEmpty()) return TeamLeave.Blocked(TeamTrouble.LAST_LEAD, needsLead)
         if (confirmation == null) return TeamLeave.Confirmation(team.id, project, empty)
         if (!confirmation.covers(empty)) return changed
+        if (pass == 0 && project == null) beginLeaveRecheck(listed.size)
     }
     return checkNotNull(confirmation)
 }
