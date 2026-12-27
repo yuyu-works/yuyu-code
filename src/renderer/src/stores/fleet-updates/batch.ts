@@ -1,4 +1,5 @@
 import type { FleetLegacySshWaiting, FleetNodeSnapshot } from '@shared/fleet-updates'
+import { canonicalJson } from '@shared/mcp-tool-schema'
 import {
   canCancelRemoteUpdate,
   canStageRemoteUpdate,
@@ -108,6 +109,15 @@ function scopedStopId(node: FleetNodeSnapshot, requestId: string | null): string
   })
 }
 
+/** A pending status read can return a fresh copy of the pre-request snapshot. */
+function sameSnapshot(
+  before: UpdateStatus | null | undefined,
+  status: UpdateStatus | null | undefined,
+): boolean {
+  if (!before || !status) return !before && !status
+  return before === status || canonicalJson(before) === canonicalJson(status)
+}
+
 /** A host can broadcast another controller's transfer while our RPC is still in flight. */
 class RemoteBatchRequest {
   private readonly deviceId = useHostsStore.getState().status?.self?.deviceId
@@ -158,9 +168,9 @@ class RemoteBatchRequest {
     if (!this.pendingStop || batchRequests.has(this.hostId) || !reply || !canStop(reply)) return
     this.bind(reply)
     if (this.requestId === undefined) return
-    // An unchanged snapshot predates the RPC. Any intervening broadcast must agree with its reply.
+    // Both the status at Stop and any later progress must agree with the reply if they changed.
     for (const status of [this.pendingStop.status, current]) {
-      if ((status ?? null) === (before ?? null)) continue
+      if (sameSnapshot(before, status)) continue
       if (!status || !canStop(status) || !this.matches(status)) return
     }
     const id = scopedStopId(this.pendingStop, this.requestId)
@@ -174,7 +184,7 @@ class RemoteBatchRequest {
     latest: UpdateStatus | undefined,
   ): UpdateStatus {
     this.bind(reply)
-    if (!latest || latest === before) return reply
+    if (!latest || sameSnapshot(before, latest)) return reply
     if (
       latest.requestId !== reply.requestId ||
       latest.initiator?.deviceId !== reply.initiator?.deviceId

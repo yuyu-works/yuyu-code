@@ -24237,6 +24237,99 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
+      describe.each(['whenIdle', 'downloadOnly'] as const)('%s pending status read', (strategy) => {
+        const method = strategy === 'downloadOnly' ? 'updates.downloadOnly' : 'updates.download'
+
+        async function startWithRefresh() {
+          const { fleet, request } = await setupBatch(strategy, ['fast', 'slow'])
+          const read = Promise.withResolvers<typeof available>()
+          const download = Promise.withResolvers<typeof available>()
+          request.mockImplementation((id: string, action: string) => {
+            if (action === 'host.info') return Promise.resolve(info)
+            if (action === 'updates.status') return read.promise
+            if (action === method) {
+              return id === 'slow' ? download.promise : Promise.resolve(transfer('B', 'fast-id'))
+            }
+            return Promise.resolve({ ...available, phase: 'cancelled' })
+          })
+          const refresh = fleet.syncRemoteHostUpdates('slow')
+          await Promise.resolve()
+          expect(request).toHaveBeenLastCalledWith('slow', 'updates.status', undefined)
+          const start = fleet.startFleetUpdateAll()
+          expect(request).toHaveBeenCalledWith('slow', method, undefined)
+          // The earlier read returns the same offer, decoded again with a different key order.
+          read.resolve({
+            ...available,
+            state: { mode: 'install', version: '0.1.86', kind: 'available' },
+          })
+          await refresh
+          const { fast, slow } = fleet.useFleetUpdatesStore.getState().remoteStatuses
+          expect(fast.phase).toBe('downloading')
+          expect(slow).toEqual(available)
+          const broadcast = (status: typeof available) =>
+            fleet.fleetHostEvent('slow', { type: 'updates.changed', status })
+          const stops = () =>
+            request.mock.calls.filter(([, action]) => action.startsWith('updates.cancel'))
+          return { fleet, start, broadcast, download, stops }
+        }
+
+        it.each(['broadcast', 'reply'])(
+          'stops the slow download after a repeated offer and a late %s',
+          async (first) => {
+            const { fleet, start, broadcast, download, stops } = await startWithRefresh()
+            await fleet.cancelFleetBatch()
+            if (first === 'broadcast') broadcast(transfer('B', 'slow-id'))
+            expect(stops()).toEqual([['fast', 'updates.cancelRequest', { requestId: 'fast-id' }]])
+            download.resolve(transfer('B', 'slow-id'))
+            await start
+            expect(stops()).toEqual([
+              ['fast', 'updates.cancelRequest', { requestId: 'fast-id' }],
+              ['slow', 'updates.cancelRequest', { requestId: 'slow-id' }],
+            ])
+          },
+        )
+
+        it('keeps the direct reply actionable when it arrives before Stop', async () => {
+          const { fleet, start, download, stops } = await startWithRefresh()
+          download.resolve(transfer('B', 'slow-id'))
+          await start
+          await fleet.cancelFleetBatch()
+          expect(stops()).toEqual([
+            ['fast', 'updates.cancelRequest', { requestId: 'fast-id' }],
+            ['slow', 'updates.cancelRequest', { requestId: 'slow-id' }],
+          ])
+        })
+
+        it.each([
+          ['another request', transfer('B', 'different')],
+          ['another device', transfer('A', 'slow-id')],
+          [
+            'a legacy download',
+            makeUpdateStatus({ phase: undefined, state: transfer('B', 'old').state }),
+          ],
+          ['a changed offer', { ...available, state: { ...available.state, version: '0.1.87' } }],
+        ] as const)('respects %s at Stop even if the latest event matches', async (_, other) => {
+          const { fleet, start, broadcast, download, stops } = await startWithRefresh()
+          broadcast(other)
+          await fleet.cancelFleetBatch()
+          broadcast(transfer('B', 'slow-id'))
+          download.resolve(transfer('B', 'slow-id'))
+          await start
+          expect(stops()).toEqual([['fast', 'updates.cancelRequest', { requestId: 'fast-id' }]])
+        })
+
+        it('does not stop a download that finished ahead of the reply', async () => {
+          const { fleet, start, broadcast, download, stops } = await startWithRefresh()
+          await fleet.cancelFleetBatch()
+          const ready = transfer('B', 'slow-id', true)
+          broadcast(ready)
+          download.resolve(transfer('B', 'slow-id'))
+          await start
+          expect(stops()).toEqual([['fast', 'updates.cancelRequest', { requestId: 'fast-id' }]])
+          expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.slow).toEqual(ready)
+        })
+      })
+
       it.each(['conflict', 'forbidden', 'other device', 'other request', 'replaced'])(
         'drops a pending stop on %s',
         async (reason) => {
