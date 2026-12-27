@@ -223,6 +223,13 @@ private struct RoutineResultCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityHint(expanded ? Text("Collapse") : Text("Expand"))
+        .contextMenu {
+          if let output = run.output, !output.isEmpty {
+            Button("Copy", image: .copy) {
+              UIPasteboard.general.string = MarkdownHtmlComments.strip(output)
+            }
+          }
+        }
       }
 
       ForEach(artifacts) { artifact in
