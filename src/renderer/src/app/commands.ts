@@ -92,7 +92,7 @@ async function openSubscription(
       if (!current()) return
       if (!online()) return openComputerSettings(host)
       if (matchesExpiryAgent(agents, agentId, group)) {
-        return openHostSettingsItem(host, 'agents', agentId)
+        return openHostSettingsItem(host, 'agents', agentId, { fromSubscription: true })
       }
     } catch {
       if (!current()) return
