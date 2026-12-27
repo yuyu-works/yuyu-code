@@ -1151,7 +1151,12 @@ import {
   defaultCancelTaskPrompt,
 } from './sessions/agent-tasks'
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
-import { isExternalBotSource, botMemoryOnFinish, confirmBotRetry } from './sessions/bot-sessions'
+import {
+  isExternalBotSource,
+  botMemoryOnFinish,
+  confirmBotRetry,
+  stopBotRetry,
+} from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
@@ -23023,29 +23028,21 @@ export class SessionManager {
     const activeHandoff = this.beginHandoff(live)
     const confirm = async () => {
       if (!botWork) return
-      await confirmBotRetry(live.record, this.deps, () =>
+      await confirmBotRetry(live, this.deps, () =>
         this.levelNow(live.record, live.thread.session.config),
       )
       if (this.isArchived(live.record)) throw restrictedSession('session.botWork.readOnly')
     }
+    const changing = () =>
+      live.record.agentId !== switchAgent.agentId || providerChanged || roleTransition !== undefined
     try {
-      if (
-        (live.record.agentId !== switchAgent.agentId ||
-          providerChanged ||
-          roleTransition !== undefined) &&
-        live.record.rewound
-      ) {
+      if (changing() && live.record.rewound) {
         await this.applyRewind(live).catch((error: unknown) => {
           throw agentError(error)
         })
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
       }
-      if (
-        live.record.agentId !== switchAgent.agentId ||
-        live.record.carry ||
-        providerChanged ||
-        roleTransition !== undefined
-      ) {
+      if (changing() || live.record.carry) {
         startNew = await this.handOver(
           live,
           switchAgent.agentId,
@@ -38393,6 +38390,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     // Nothing runs in a session that is not live.
     if (!live) return void this.recordOf(sessionId)
+    if (!forMessage) stopBotRetry(live)
     if (
       live.record.origin === 'subagent' &&
       !(live.turn && !live.turn.ended && this.isLiveDirectPromptableSwarmWorker(sessionId))
@@ -46561,7 +46559,9 @@ export class SessionManager {
 
     // Invalidate any in-flight report microtasks and drop already-queued completion reports for
     // stopped sessions so a late report cannot wake the caller after `stop_session`.
+    const stoppedRetries = new Set<string>()
     for (const id of stoppedSessionIds) {
+      if (stopBotRetry(this.live.get(id))) stoppedRetries.add(id)
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
     }
     const starterIds = new Set<string>()
@@ -46645,7 +46645,7 @@ export class SessionManager {
         )
         stoppedTasks.push(...childTasks)
         const childTurnStopped = await this.stopLiveTurnForStop(childLive, true, needsDetach)
-        if (childTurnStopped || childTasks.length > 0) {
+        if (childTurnStopped || stoppedRetries.has(childLive.id) || childTasks.length > 0) {
           stoppedSessions.push({
             id: childLive.id,
             title:
@@ -46704,6 +46704,7 @@ export class SessionManager {
       this.refreshRelease(targetLive)
     }
 
+    stoppedTurn ||= stoppedRetries.has(sessionId)
     const alreadyIdle =
       !stoppedTurn &&
       clearedQueue === 0 &&

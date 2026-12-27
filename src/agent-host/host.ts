@@ -4530,14 +4530,16 @@ export class AgentHost {
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
-      checkRemoteWorkRetry: async (hostId, sessionId, level) => {
+      checkRemoteWorkRetry: async (hostId, sessionId, level, start) => {
         const attempt = this.retryingBotWork.get(sessionId)
         if (level && !attempt) return false
         const answer = await this.botRemoteCall({
           kind: 'work_retry',
           hostId,
           sessionId,
-          ...(level && attempt ? { action: 'confirm', level, attempt } : { action: 'check' }),
+          ...(level && attempt
+            ? { action: start ? 'start' : 'confirm', level, attempt }
+            : { action: 'check' }),
         })
         return answer.ok && answer.data === true
       },
@@ -11104,11 +11106,15 @@ export class AgentHost {
   }
 
   private async rearmRemoteWork(hostId: string, sessionId: string, attempt: string) {
-    const call = (action: 'begin' | 'rollback') =>
+    // Older homes reopen the failed request on begin. Only a home that understands
+    // the staged retry can accept prepare, which leaves the failed request intact.
+    const call = (action: 'prepare' | 'rollback') =>
       this.botRemoteCall({ kind: 'work_retry', hostId, sessionId, action, attempt })
-    const answer = await call('begin')
+    const answer = await call('prepare')
     if (!answer.ok || answer.data !== true) {
-      if (!answer.ok) void call('rollback')
+      if (!answer.ok && (answer.code === 'offline' || answer.code === 'timeout')) {
+        void call('rollback')
+      }
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
     return {

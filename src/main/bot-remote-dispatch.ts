@@ -1420,7 +1420,7 @@ export async function handleBotRemoteCall(params: {
             sessionId: call.sessionId,
             action: call.action,
             ...(call.action !== 'check' ? { attempt: call.attempt } : {}),
-            ...(call.action === 'confirm' ? { level: call.level } : {}),
+            ...('level' in call ? { level: call.level } : {}),
           }),
         }
       case 'dispatch_session': {

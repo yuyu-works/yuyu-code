@@ -2821,6 +2821,13 @@ export interface BotRequest extends ErrorTemplate {
   baseBranch?: string
   /** The last time the user sent the session on over there, by that computer's clock, seen here. */
   remoteResumedAt?: number
+  /** The turn replaced by a remote retry, in the runner's clock. Kept only on the host. */
+  remoteRetry?: {
+    sessionId: string
+    from: AgentId
+    priorEnd: number | null
+    completedAt?: number
+  }
   /** Source base branch the created worktree was actually cut from (e.g. `dev`), persisted for delivery. */
   worktreeBase?: string | null
   branch: string | null
@@ -3417,8 +3424,8 @@ export type BotWorkPermissionAnswer =
 /** Only the final check of a particular retry can authorize a takeover. */
 export type BotWorkRetryParams =
   | { sessionId: string; action: 'check' }
-  | { sessionId: string; action: 'begin' | 'rollback'; attempt: string }
-  | { sessionId: string; action: 'confirm'; attempt: string; level: BotGrantLevel }
+  | { sessionId: string; action: 'prepare' | 'rollback'; attempt: string }
+  | { sessionId: string; action: 'confirm' | 'start'; attempt: string; level: BotGrantLevel }
 
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =

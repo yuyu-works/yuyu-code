@@ -1,27 +1,43 @@
 // Small checks of a Bot's sessions.
 
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
-import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
+import type { Live } from './live'
 import { restrictedSession } from './notices'
 
-/** The home may have replaced the work while the runner was preparing a handoff. */
+/** A failed session looks idle while its retry waits for the home. Keep the handoff
+ * locked until its owner unwinds, but invalidate its outstanding replies immediately. */
+export function stopBotRetry(live: Live | undefined): boolean {
+  if (!live?.handoff || live.record.origin !== 'bot_work' || live.turn) return false
+  live.handoffGeneration++
+  return true
+}
+
+/** Both replies belong to the same handoff. Only claim it after receiving confirmation. */
 export async function confirmBotRetry(
-  record: SessionRecord,
+  live: Live,
   deps: SessionManagerDeps,
   levelNow: () => BotGrantLevel,
 ): Promise<void> {
+  const { record, handoffGeneration } = live
   const home = record.bot?.homeHostId
-  if (home) {
-    const level = levelNow()
-    const allowed = await deps.checkRemoteWorkRetry?.(home, record.id, level).catch(() => false)
-    if (!allowed || record.bot?.homeHostId !== home || levelNow() !== level) {
+  const level = levelNow()
+  const verify = (allowed: boolean | undefined): void => {
+    if (
+      !allowed ||
+      live.handoffGeneration !== handoffGeneration ||
+      record.bot?.homeHostId !== home ||
+      levelNow() !== level ||
+      deps.botWorkSuperseded?.(record.id) ||
+      record.lastTurn?.reason === 'cancelled'
+    ) {
       throw restrictedSession('session.botWork.readOnly')
     }
   }
-  if (deps.botWorkSuperseded?.(record.id) || record.lastTurn?.reason === 'cancelled') {
-    throw restrictedSession('session.botWork.readOnly')
-  }
+  if (!home) return verify(true)
+  const check = deps.checkRemoteWorkRetry
+  verify(await check?.(home, record.id, level).catch(() => false))
+  verify(await check?.(home, record.id, level, true).catch(() => false))
 }
 
 export function isExternalBotSource(kind: BotSessionRef['sourceKind']): boolean {

@@ -502,6 +502,7 @@ import {
   isResumedOut,
   updateTurnFailureError,
   classifyCutProbe,
+  hasRetryResult,
   compareAutoResumeCandidates,
   continuesOnlyByUser,
   RESUME_BACKGROUND_PROMPT,
@@ -759,7 +760,7 @@ export class BotManager {
       !this.bots.has(r.botId) ||
       !r.sessionId ||
       this.isStoppingSession(r.targetHostId, r.sessionId),
-    lastEnd: (r) => this.lastWorkTurnEndedAt.get(r.id),
+    lastEnd: (r) => this.lastWorkTurnEndedAt.get(r.id) ?? r.remoteRetry?.completedAt,
     read: async (r) => {
       const probe = await this.readWorkStateProbe(r)
       return probe.kind === 'found' ? probe.state : null
@@ -767,7 +768,7 @@ export class BotManager {
     rearm: (r, retry) =>
       this.rearmForRework(r.targetHostId, retry.sessionId, { byUser: true, remoteRetry: retry }),
     apply: (r, state) => {
-      if (state.archivedAt == null || this.remoteRetries.startedTurn(r)) {
+      if (state.archivedAt == null || r.remoteRetry) {
         this.workers.seen(r.targetHostId, r.sessionId!, state)
       }
       return this.applySessionState(r, state)
@@ -15086,7 +15087,7 @@ export class BotManager {
     for (const req of matched) {
       this.clearWorkStallMonitor(req.id)
       if (req.sessionId) keys.add(this.stopSessionKey(req.targetHostId, req.sessionId))
-      if (this.readingWorkReply.has(req.id)) {
+      if (this.remoteRetries.delete(req.id) || this.readingWorkReply.has(req.id)) {
         this.suppressedDeliveries.add(req.id)
         requestIds.push(req.id)
       }
@@ -15538,7 +15539,8 @@ export class BotManager {
       clearArchived: true,
       ...(options.byUser ? { byUser: true } : {}),
     })
-    this.remoteRetries.rearmed(request, options.remoteRetry)
+    // The rearm boundary can also come from storage when the in-memory clock is empty.
+    this.remoteRetries.rearmed(request, options.remoteRetry, this.pendingRework.get(request.id))
     if (options.remoteRetry) this.pendingRework.delete(request.id)
     if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
     await this.persistRequests()
@@ -18554,8 +18556,6 @@ export class BotManager {
   }
 
   private classifyCutProbe(request: BotRequest, update: WorkSessionUpdate) {
-    if (this.remoteRetries.startedTurn(request)?.hasResult(update))
-      return { kind: 'settle' } as const
     return classifyCutProbe(request, update, this.bots.get(request.botId), () =>
       this.hasOpenChildWork(request),
     )
@@ -20019,9 +20019,8 @@ export class BotManager {
       return
     }
     const wasHeld = request.errorCode === 'bot_dependency_unread'
-    const retry = this.remoteRetries.startedTurn(request)
-    if (retry?.priorFailure(request, update)) return
-    const retryResult = retry?.hasResult(update)
+    if (this.remoteRetries.priorFailure(request, update)) return
+    const retryResult = request.remoteRetry && hasRetryResult(update)
     const cutBefore = request.cutAt
     if (retryResult) {
       delete request.cutAt
@@ -20431,6 +20430,9 @@ export class BotManager {
     ) {
       if (update.lastTurnEndedAt != null) {
         this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
+      }
+      if (request.remoteRetry && update.lastTurnEndedAt != null) {
+        request.remoteRetry = { ...request.remoteRetry, completedAt: update.lastTurnEndedAt }
       }
       await this.finishRequest(bot, request, prevStatus)
       return

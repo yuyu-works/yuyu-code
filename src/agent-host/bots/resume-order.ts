@@ -157,6 +157,21 @@ export function resumeFromOutside(
   }
 }
 
+/** A retry can finish before the home hears from the runner again. Its end and the
+ * home's cut time are readings of different clocks, even after a restart. */
+export function hasRetryResult(update: WorkSessionUpdate): boolean {
+  const failed = updateTurnFailureError(update) !== null
+  return (
+    (update.status === 'ready' ||
+      update.status === 'closed' ||
+      update.status === 'failed' ||
+      update.status === 'auth_required') &&
+    update.interrupted == null &&
+    update.permissionCount === 0 &&
+    (failed || (update.workPending !== true && update.lastTurnEndedAt != null))
+  )
+}
+
 /** Classify a reconnect probe before scheduling any automatic continuation. */
 export function classifyCutProbe(
   request: BotRequest,
@@ -179,7 +194,8 @@ export function classifyCutProbe(
   if (
     BOT_TERMINAL_STATUSES.has(request.status) ||
     request.archivedAt !== null ||
-    update.archivedAt != null
+    update.archivedAt != null ||
+    (request.remoteRetry && hasRetryResult(update))
   ) {
     return { kind: 'settle' }
   }

@@ -839,10 +839,17 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     h.finishPrompt()
   })
 
-  it.each(['superseded', 'offline', 'allowed'])(
+  it.each(['superseded', 'offline', 'allowed', 'stop', 'cancel', 'revoked'])(
     'rechecks a remote retry at takeover even if the stop was lost (%s)',
     async (result) => {
-      const check = vi.fn(async (_home: string, _session: string, level?: string) => {
+      const confirmed = Promise.withResolvers<void>()
+      const receipt = Promise.withResolvers<boolean>()
+      const check = vi.fn(async (_home: string, _session: string, level?: string, start?: true) => {
+        if (start) return result !== 'revoked'
+        if (level && (result === 'stop' || result === 'cancel' || result === 'revoked')) {
+          confirmed.resolve()
+          return receipt.promise
+        }
         if (!level) return true
         if (result === 'offline') throw new Error('Disconnected')
         return result === 'allowed'
@@ -864,6 +871,15 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         expect(h.sessions.summary(sessionId).canRetryBotWorkWithAgent).toBe(true),
       )
       const retry = h.sessions.retryBotWork(sessionId, undefined, { agentId: 'claude-code~backup' })
+      if (result === 'stop' || result === 'cancel' || result === 'revoked') {
+        await confirmed.promise
+        if (result === 'stop') {
+          const stopped = await h.sessions.stopFromTool(sessionId)
+          expect(stopped.alreadyIdle).toBe(false)
+        }
+        if (result === 'cancel') await h.sessions.cancel(sessionId)
+        receipt.resolve(true)
+      }
       if (result === 'allowed') {
         await expect(retry).resolves.toBe(true)
         await vi.waitFor(() => expect(h.promptCallCount()).toBe(2))
