@@ -509,3 +509,28 @@ test('a waiting run uses the shared agent note and falls back to the permission 
   permission.description = 'git status';
   assert.match(textOn(page), /Check branch/);
 });
+
+test('web switch and padded target both reverse a queued toggle while a downgrade is pending', async t => {
+  for (const via of ['switch', 'margin', 'failed']) {
+    const gate = Promise.withResolvers();
+    const { page, level, writes } = await detail(t, { save: () => gate.promise });
+    page.settings = true;
+    const toggle = () => all(page, 'Toggle').at(-1).onChange[0];
+    const pad = () => all(page, 'Row').filter(r => r.width?.[0] === 52 && r.height?.[0] === 48).at(-1).onClick[0];
+    level('read');
+    await tick();
+    toggle()(true);
+    assert.equal(page.queuedWeb, true);
+    if (via === 'failed') gate.reject(Error('Failed'));
+    else {
+      if (via === 'switch') toggle()(false);
+      else pad()();
+      assert.equal(page.queuedWeb, false);
+      gate.resolve();
+    }
+    await tick();
+    assert.deepEqual(writes, [{ scope: { level: 'read', web: false }, botFullAccess: false }]);
+    assert.equal(page.queuedWeb, undefined);
+    assert.equal(page.routine().scope.web, false);
+  }
+});

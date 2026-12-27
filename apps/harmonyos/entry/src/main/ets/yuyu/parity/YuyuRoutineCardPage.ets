@@ -93,7 +93,7 @@ export struct YuyuRoutineCardPage {
   private timer: number = -1;
   private draftId: string = '';
   private draft: RoutineEdits = {};
-  private queuedWeb: boolean | undefined = undefined;
+  @State private queuedWeb: boolean | undefined = undefined;
   private scopeRevision: number = -1;
   private captured: boolean = false;
   private scroll: Scroller = new Scroller();
@@ -309,6 +309,7 @@ export struct YuyuRoutineCardPage {
       !this.promptError && this.editingPrompt === target.prompt && matchesRoutineScopeTarget(target, this.routine());
     let receipt: Routine | undefined = undefined;
     this.scopeRevision = full === true ? -1 : revision;
+    if (scope.web !== target.scope.web) this.queuedWeb = scope.web;
     this.savingScope = true;
     try {
       if (full === true) {
@@ -870,6 +871,7 @@ export struct YuyuRoutineCardPage {
             ForEach([this.grantRevision], (revision: number) => {
               YuyuRoutineSettings({ store: this.store, rt: this.routine()!, palette: this.palette, lang: this.lang,
                 isDark: this.isDark, hour24: this.hour24, hostName: this.hostName(), online: this.hostOnline(),
+                webValue: this.queuedWeb ?? this.routine()!.scope.web,
                 prompt: this.editingPrompt, busy: this.writing, switchVersion: this.switchVersion,
                 onEdit: (key: string): void => this.edit(key, revision),
                 onWeb: (web: boolean): void => this.changeWeb(revision, web),

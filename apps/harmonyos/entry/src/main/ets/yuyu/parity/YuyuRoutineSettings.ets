@@ -72,6 +72,7 @@ export struct YuyuRoutineSettings {
   @Prop online: boolean = false;
   @Prop busy: boolean = false;
   @Prop switchVersion: number = 0;
+  @Prop webValue: boolean = false;
   @Prop prompt: string = '';
   onEdit: (key: string) => void = () => {};
   onWeb: (web: boolean) => void = () => {};
@@ -204,7 +205,7 @@ export struct YuyuRoutineSettings {
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'globe', iconSize: 20, tint: this.palette.ink2 });
           Text(this.words().network).fontSize(this.font(16)).fontColor(this.palette.ink).layoutWeight(1);
-          DetailSwitch({ palette: this.palette, label: this.words().network, value: this.rt.scope.web,
+          DetailSwitch({ palette: this.palette, label: this.words().network, value: this.webValue,
             usable: this.online && !this.busy && !this.rt.unknownScope, version: this.switchVersion, onToggle: this.onWeb });
         }.padding({ left: 16, right: 14 }).width('100%').constraintSize({ minHeight: 52 });
         this.Line();
