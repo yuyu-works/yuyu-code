@@ -1,4 +1,4 @@
-import { nextScheduleRuns, scheduleProblem, SCHEDULE_DAY_MS, SCHEDULE_MIN_GAP_MS } from './RoutineModels';
+import { nextScheduleRuns, scheduleProblem, SCHEDULE_DAY_MS } from './RoutineModels';
 import type { RoutineSchedule, ScheduleProblem } from './RoutineModels';
 
 export type ZoneOffset = (at: number) => number;
@@ -42,17 +42,16 @@ export function previewSchedule(schedule: RoutineSchedule, now: number, offset: 
   const start = elapsed ? now : now + offset(now);
   const problem = scheduleProblem(schedule, start, 0);
   if (problem && problem.kind !== 'past') return { times: [], problem };
-  const count = schedule.kind === 'cron' ? 200 : 3;
+  const count = schedule.kind === 'cron' ? 200 : 4;
   const slots = nextScheduleRuns(schedule, start, count, Infinity, 0);
   const times: number[] = [];
   for (const slot of slots) {
     const at = elapsed ? slot.at : routineInstant(slot.at, offset);
-    if (at <= now) continue;
-    if (times.length && at - times[times.length - 1] < SCHEDULE_MIN_GAP_MS) {
-      return { times: [], problem: { field: 'expression', kind: 'frequent' } };
-    }
+    // scheduleProblem checks the local interval. Distinct wall slots can coincide in a DST gap.
+    if (at <= now || (times.length && at <= times[times.length - 1])) continue;
     times.push(at);
+    if (times.length === 3) break;
   }
   if (!times.length && schedule.kind === 'once') return { times, problem: { field: 'time', kind: 'past' } };
-  return { times: times.slice(0, 3) };
+  return { times };
 }

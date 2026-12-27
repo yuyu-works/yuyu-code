@@ -45,3 +45,15 @@ test('future and invalid schedules, clock rounding and phone fallback', () => {
   assert.equal(untilNext(2.99 * hour), 2);
   assert.equal(untilNext(179999), 2);
 });
+
+test('spring cron collisions run once and the second autumn hour still previews three days', () => {
+  const spring = previewSchedule({ kind: 'cron', expression: '0,30 2 * * *' }, Date.parse('2026-03-08T06:10Z'), ny);
+  assert.equal(spring.problem, undefined);
+  assert.deepEqual(spring.times, ['08T07:00', '09T06:00', '09T06:30'].map(v => Date.parse('2026-03-' + v + 'Z')));
+  const fall = Date.parse('2026-11-01T06:10Z');
+  for (const schedule of [{ kind: 'weekly', days: [0, 1, 2, 3, 4, 5, 6], time: '01:30' },
+    { kind: 'cron', expression: '30 1 * * *' }]) {
+    assert.deepEqual(previewSchedule(schedule, fall, ny).times,
+      [2, 3, 4].map(day => Date.parse('2026-11-0' + day + 'T06:30Z')));
+  }
+});
