@@ -9,7 +9,7 @@ import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from 
 import { artifactCopy } from '../../theme/ArtifactStrings';
 import { botV2Strings } from '../../theme/BotV2Strings';
 import { homeNewSessionStrings } from '../../theme/HomeNewSessionStrings';
-import { marketplaceKindIcon, marketplaceStrings } from '../../theme/MarketplaceStrings';
+import { marketplaceCategoryLabel, marketplaceKindIcon, marketplaceStrings } from '../../theme/MarketplaceStrings';
 import { BarSize, DrawerSize, HomeSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import type { PopAnchor } from '../../theme/PopPlace';
@@ -21,8 +21,8 @@ import { usageFilterStrings } from '../../theme/UsageFilterStrings';
 import { blockedReasonText, formatRelativeTimestamp } from '../../theme/WorkflowStrings';
 import { partsWords } from '../YuyuParityText';
 import { currentRetryStep, libraryModel } from './YuyuLibraryModel';
-import type { LibraryArea, LibraryDisplay, LibraryGroup, LibraryItem, LibraryNotice, LibraryProject, LibraryRead,
-  LibraryScope, LibraryTask, TaskStand } from './YuyuLibraryModel';
+import type { LibraryArea, LibraryDisplay, LibraryGroup, LibraryInstalledGroup, LibraryItem, LibraryNotice,
+  LibraryProject, LibraryRead, LibraryScope, LibraryTask, TaskStand } from './YuyuLibraryModel';
 import { libraryWords, LibraryWords } from './YuyuLibraryText';
 
 export type ArtifactDestination = 'all' | 'byProject' | 'trash';
@@ -61,6 +61,7 @@ export struct YuyuLibraryPage {
   @State private page: LibraryDisplay = libraryModel({ hosts: [], projects: [], reads: [], artifacts: [],
     tasks: [], views: [], taskSessions: [], language: 'en', allowMarket: false, loading: true }, {}, false);
   @State private menu: boolean = false;
+  @State private installedExpanded: boolean = false;
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   @State private stageWidth: number = 0;
   @State private now: number = Date.now();
@@ -121,6 +122,7 @@ export struct YuyuLibraryPage {
   }
 
   private select(next: LibraryScope): void {
+    this.installedExpanded = false;
     this.selection = next;
     this.refresh();
   }
@@ -242,21 +244,54 @@ export struct YuyuLibraryPage {
     else this.onOpenTask(id, line.task.id);
   }
 
-  private marketHost(): string {
-    return this.store.hosts.length > 1 ? this.page.scope.hostId ?? '' : '';
-  }
-
   private canBrowse(): boolean {
     return this.instance.initialized && this.instance.policy.allowPublicMarketplace &&
       this.page.market.state !== 'hidden' && this.page.scope.project === undefined;
   }
 
-  private browse(space: 'discover' | 'installed'): void {
-    if (this.canBrowse()) this.onOpenMarket(this.marketHost(), space);
+  private browse(): void {
+    const host = this.store.hosts.length > 1 ? this.page.scope.hostId ?? '' : '';
+    if (this.canBrowse()) this.onOpenMarket(host, 'discover');
   }
 
-  private answer(item: LibraryItem, resolve: boolean): void {
-    if (this.canBrowse() && this.store.hostOnline(item.hostId)) this.onMarketItem(item.hostId, item.item, resolve);
+  private installedRows(hostId: string): LibraryItem[] {
+    return this.page.installed.find(group => group.hostId === hostId)?.rows ?? [];
+  }
+
+  private showingGroups(): boolean {
+    return this.installedExpanded && this.page.installed.length > 1;
+  }
+
+  private openInstalled(hostId: string): void {
+    if (this.active && this.canBrowse() && this.store.hostOnline(hostId) && this.installedRows(hostId).length) {
+      this.onOpenMarket(hostId, 'installed');
+    }
+  }
+
+  private showInstalled(): void {
+    if (!this.active || !this.canBrowse()) return;
+    if (this.page.installed.length === 1) this.openInstalled(this.page.installed[0].hostId);
+    else this.installedExpanded = !this.installedExpanded;
+  }
+
+  private answer(row: LibraryItem, resolve: boolean): void {
+    if (!this.active || !this.canBrowse() || !this.store.hostOnline(row.hostId)) return;
+    const current = this.installedRows(row.hostId).find(r => r.revision === row.revision &&
+      r.item.kind === row.item.kind && r.item.id === row.item.id);
+    if (current && (!resolve || current.item.isProblem)) this.onMarketItem(row.hostId, current.item, resolve);
+  }
+
+  private marketNote(row: LibraryItem): string {
+    const m = marketplaceStrings(this.strings.language);
+    const item = row.item;
+    if (item.isProblem) return item.attentionReason || item.statusDetail || m.installedNeedsAttentionTitle;
+    const kind = marketplaceCategoryLabel(item.kind, m);
+    return row.updateAvailable ? kind + ' · ' + m.installedStatusUpdateAvailable : kind;
+  }
+
+  private marketKey(row: LibraryItem): string {
+    return JSON.stringify([row.hostId, row.host, row.revision, row.item.kind, row.item.id, row.item.name,
+      row.item.isProblem, this.marketNote(row), this.marketAction(row.item)]);
   }
 
   private marketAction(item: MarketplaceInstalledItem): string {
@@ -458,21 +493,44 @@ export struct YuyuLibraryPage {
   }
 
   @Builder
-  private Need(need: LibraryItem) {
+  private MarketRow(row: LibraryItem) {
     Row({ space: 8 }) {
       Row({ space: 10 }) {
-        YuyuIcon({ icon: marketplaceKindIcon(need.item.kind), iconSize: HomeSize.mark, tint: this.palette.ink2 });
+        YuyuIcon({ icon: marketplaceKindIcon(row.item.kind), iconSize: HomeSize.mark, tint: this.palette.ink2 })
+          .accessibilityLevel('no-hide-descendants');
         Column({ space: 3 }) {
-          Text(need.item.name).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink);
-          Text((need.item.attentionReason || need.item.statusDetail ||
-            marketplaceStrings(this.strings.language).installedNeedsAttentionTitle) + (this.store.hosts.length > 1 && !this.page.scope.hostId ? ' · ' + need.host : ''))
+          Text(row.item.name).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink);
+          Text(this.marketNote(row) + (this.store.hosts.length > 1 && !this.page.scope.hostId &&
+            !this.showingGroups() ? ' · ' + row.host : ''))
             .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
         }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+        if (!row.item.isProblem) {
+          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+        }
       }.layoutWeight(1).constraintSize({ minHeight: BarSize.button })
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
-      .onClick((): void => this.answer(need, false));
-      this.Link(this.marketAction(need.item), (): void => this.answer(need, true));
+      .accessibilityText(row.item.name + ' ' + this.marketNote(row) + ' ' + row.host)
+      .onClick((): void => this.answer(row, false));
+      if (row.item.isProblem) {
+        this.Link(this.marketAction(row.item), (): void => this.answer(row, true));
+      }
     }.width('100%').padding({ top: 6, bottom: 6 });
+  }
+
+  @Builder
+  private InstalledGroups() {
+    ForEach(this.page.installed, (group: LibraryInstalledGroup) => {
+      Row({ space: 8 }) {
+        Text(group.host).fontSize(this.font(TypeSize.detail)).fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink).layoutWeight(1);
+        Text(String(group.rows.length)).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
+        YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+      }.width('100%').constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
+      .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.openInstalled(group.hostId));
+      ForEach(this.installedRows(group.hostId), (row: LibraryItem) => {
+        this.MarketRow(row);
+      }, (row: LibraryItem) => this.marketKey(row));
+    }, (group: LibraryInstalledGroup) => JSON.stringify([group.hostId, group.host, group.rows.length]));
   }
 
   private updateAction(): () => void {
@@ -487,13 +545,15 @@ export struct YuyuLibraryPage {
     Row() {
       Text(marketplaceStrings(this.strings.language).pageTitle + (this.page.market.total ? '  ' + this.page.market.total : ''))
         .fontSize(this.font(TypeSize.title)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
-      this.Link(this.words().browse, (): void => this.browse('discover'));
+      this.Link(this.words().browse, (): void => this.browse());
     }.width('100%').constraintSize({ minHeight: BarSize.button });
     if (this.page.market.state === 'results' || this.page.market.state === 'empty') {
       Column({ space: 6 }) {
-        ForEach(this.page.market.rows, (need: LibraryItem) => {
-          this.Need(need);
-        }, (need: LibraryItem) => JSON.stringify(need));
+        if (!this.showingGroups()) {
+          ForEach(this.page.market.rows, (row: LibraryItem) => {
+            this.MarketRow(row);
+          }, (row: LibraryItem) => this.marketKey(row));
+        }
         if (this.page.updates.length > 0) {
           Row({ space: 10 }) {
             YuyuIcon({ icon: 'download', iconSize: HomeSize.mark, tint: this.palette.ink2 });
@@ -518,12 +578,16 @@ export struct YuyuLibraryPage {
             Text(marketplaceStrings(this.strings.language).spaceInstalled).fontSize(this.font(TypeSize.row))
               .fontColor(this.palette.ink).layoutWeight(1);
             Text(String(this.page.market.total)).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
-            YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+            YuyuIcon({ icon: this.page.installed.length === 1 ? 'chevron-right' :
+              this.installedExpanded ? 'chevron-up' : 'chevron-down', iconSize: 14, tint: this.palette.ink3 });
           }.width('100%').constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
-          .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.browse('installed'));
+          .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.showInstalled());
+          if (this.showingGroups()) {
+            this.InstalledGroups();
+          }
         } else {
           Text(this.words().noMarket).fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink2);
-          this.Link(this.words().browse, (): void => this.browse('discover'));
+          this.Link(this.words().browse, (): void => this.browse());
         }
       }.width('100%').padding(14).borderRadius(DrawerSize.groupRadius).backgroundColor(this.palette.card);
     } else if (this.page.market.state === 'offline') {

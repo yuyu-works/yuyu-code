@@ -86,8 +86,15 @@ export interface LibraryItem {
   hostId: string;
   revision?: number;
   latest?: string | null;
+  updateAvailable?: boolean;
   host: string;
   item: MarketplaceInstalledItem;
+}
+
+export interface LibraryInstalledGroup {
+  hostId: string;
+  host: string;
+  rows: LibraryItem[];
 }
 
 export interface LibraryDisplay {
@@ -100,6 +107,7 @@ export interface LibraryDisplay {
   groups: LibraryGroup[];
   live: number;
   market: LibrarySection<LibraryItem>;
+  installed: LibraryInstalledGroup[];
   updates: LibraryItem[];
   updating: boolean;
 }
@@ -242,15 +250,29 @@ export function libraryModel(data: LibraryInput, scope: LibraryScope, expanded: 
     return value === 'results' && !read?.installed ? 'loading' : value;
   };
   const needs: LibraryItem[] = [];
+  const installed: LibraryInstalledGroup[] = [];
   const updates: LibraryItem[] = [];
-  let installed = 0;
+  let total = 0;
   let updating = false;
   for (const host of hosts) {
     const read = reads.get(host.id);
     if (marketState(host) !== 'results' || !read?.installed) continue;
-    installed += read.installed.counts.all;
+    const problems: LibraryItem[] = [];
+    const others: LibraryItem[] = [];
+    const available = new Set((read.updates ?? []).map(item => rowKey(item.kind, item.id)));
     for (const item of read.installed.items) {
-      if (item.isProblem) needs.push({ hostId: host.id, host: host.name, item });
+      const row: LibraryItem = { hostId: host.id, host: host.name, revision: read.revision, item,
+        updateAvailable: item.hasUpdate || available.has(rowKey(item.kind, item.id)) };
+      if (item.isProblem) {
+        problems.push(row);
+        if (needs.length < 3) needs.push(row);
+      } else {
+        others.push(row);
+      }
+    }
+    if (read.installed.items.length) {
+      installed.push({ hostId: host.id, host: host.name, rows: problems.concat(others) });
+      total += read.installed.items.length;
     }
     for (const item of read.updates ?? []) {
       updates.push({ hostId: host.id, host: host.name, item, revision: read.revision,
@@ -263,7 +285,7 @@ export function libraryModel(data: LibraryInput, scope: LibraryScope, expanded: 
     state, name, scope: selected ? scope : {}, projects,
     artifacts: section(hosts, h => stateOf(h, reads.get(h.id)?.artifacts), artifacts.slice(0, 8), artifacts.length, unreadable),
     tasks: section(hosts, h => stateOf(h, reads.get(h.id)?.tasks), preview, lines.length, unreadable),
-    groups, live: live.length, updates, updating,
-    market: section(hosts, marketState, needs.slice(0, 3), installed, unreadable),
+    groups, live: live.length, installed, updates, updating,
+    market: section(hosts, marketState, needs, total, unreadable),
   };
 }
