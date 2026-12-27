@@ -10,24 +10,22 @@ extension RoutinesStore {
     return routine(host.id, id)
   }
 
-  func saveScope(
-    _ host: HostModel, _ id: String, change: @escaping (inout PermissionScope) -> Void,
-    revokeFullAccess: Bool = false
-  ) {
+  func saveScope(_ host: HostModel, _ id: String, _ edit: RoutineScopeEdit) {
     Self.cardWrites.enqueue(host: host.id, routine: id) {
       do {
         guard host.state.isConnected else {
           self.actionError = String(localized: "\(host.displayName) is offline.")
           return
         }
-        guard let current = try await self.readForEdit(host, id) else {
+        let saved = try await self.readForEdit(host, id)
+        guard host.state.isConnected else {
+          self.actionError = String(localized: "\(host.displayName) is offline.")
+          return
+        }
+        guard let saved, let update = edit.change(for: saved, features: host.features) else {
           self.actionError = String(localized: "The routine was modified. Please confirm again.", table: "Yuyu")
           return
         }
-        var scope = current.scope
-        change(&scope)
-        let revoke = revokeFullAccess && current.supportsBotFullAccess(features: host.features)
-        let update = RoutineChange.scope(scope, botFullAccess: revoke ? false : nil)
         self.put(host.id, try await host.client.updateRoutine(id, [update]))
       } catch {
         self.actionError = host.words(for: error)

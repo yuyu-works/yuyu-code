@@ -132,7 +132,7 @@ struct RoutineCardSettings: View {
         isOn: Binding(
           get: { routine.scope.web },
           set: { enabled in
-            store.saveScope(host, routine.id, change: { $0.web = enabled })
+            store.saveScope(host, routine.id, .web(enabled))
           })
       ) {
         HStack(spacing: 12) {

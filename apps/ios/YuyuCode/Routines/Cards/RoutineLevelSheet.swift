@@ -126,12 +126,13 @@ struct RoutineLevelSheet: View {
         modified()
       }
     case .level(let level):
-      guard let current = store.routine(host.id, routine.id), current.matchesFullAccessConfirmation(routine) else {
+      let edit = RoutineScopeEdit.level(level, confirmed: routine)
+      guard let current = store.routine(host.id, routine.id), edit.matches(current) else {
         modified()
         return
       }
       if current.scope.level != level || current.hasBotFullAccess {
-        store.saveScope(host, current.id, change: { $0.level = level }, revokeFullAccess: true)
+        store.saveScope(host, current.id, edit)
       }
       dismiss()
     }
