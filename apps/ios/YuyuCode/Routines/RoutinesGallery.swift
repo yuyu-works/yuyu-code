@@ -69,6 +69,7 @@
     // MARK: Fixtures
 
     struct Fixtures: Sendable {
+      var listError: HostRequestError?
       var routines: [JSONValue] = []
       var runs: [String: JSONValue] = [:]
       var requests: [String: JSONValue] = [:]
@@ -90,7 +91,7 @@
     private static func run(
       _ id: String, routine: String, status: String, trigger: String = "schedule", scheduledFor: Double?,
       startedAt: Double?, workingMs: Double, ended: Bool = true, output: String? = nil, error: String? = nil,
-      session: String? = nil
+      session: String? = nil, seen: Bool = true
     ) -> JSONValue {
       [
         "id": .string(id), "routineId": .string(routine), "trigger": .string(trigger),
@@ -100,7 +101,7 @@
         "endedAt": ended ? startedAt.map { .double($0 + workingMs) } ?? .null : .null,
         "workingMs": .double(workingMs), "stopReason": nil,
         "error": error.map { ["message": .string($0)] } ?? .null, "output": output.map(JSONValue.string) ?? .null,
-        "usage": nil, "changedFiles": [], "seen": true,
+        "usage": nil, "changedFiles": [], "seen": .bool(seen),
       ]
     }
 
@@ -108,7 +109,7 @@
       _ id: String, _ name: String, prompt: String, agent: String = "claude-code", project: String? = tracker,
       model: String? = "claude-sonnet-5-5", schedule: JSONValue, level: String = "read", web: Bool = false,
       botId: String? = nil, enabled: Bool = true, state: String = "on", next: Double? = nil, pause: JSONValue = .null,
-      active: JSONValue = .null, last: JSONValue = .null, failed: Int = 0
+      active: JSONValue = .null, last: JSONValue = .null, failed: Int = 0, unseenEnded: Int = 0
     ) -> JSONValue {
       [
         "id": .string(id), "name": .string(name), "prompt": .string(prompt), "agentId": .string(agent),
@@ -119,7 +120,7 @@
         "scope": ["level": .string(level), "web": .bool(web)], "timeLimitMinutes": 60, "enabled": .bool(enabled),
         "createdAt": 0, "updatedAt": 0, "checkedThrough": 0, "state": .string(state),
         "nextRunAt": next.map(JSONValue.double) ?? .null, "pause": pause, "activeRun": active, "lastRun": last,
-        "unseen": ["failed": .int(failed), "ended": 0], "sessions": 12,
+        "unseen": ["failed": .int(failed), "ended": .int(unseenEnded)], "sessions": 12,
       ]
     }
 
@@ -259,11 +260,14 @@
     private static func cardHosts(_ now: Double, base: [String: JSONValue]) -> [HostModel] {
       if page == "routines-nohost" { return [] }
       if page == "routines-broken" {
-        var answers = base
-        answers.removeValue(forKey: "routines.list")
+        let error = HostRequestError(
+          code: "host_restarted",
+          message: String(localized: "The connection to the computer dropped. Try again once it's back."))
         let info = HostInfo(
           id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4")
-        return [HostModel(info: info, channel: FixtureChannel(answers: answers, offline: false))]
+        return [
+          HostModel(info: info, channel: Channel(base: base, fixtures: Fixtures(listError: error), offline: false))
+        ]
       }
       let bot = BotView(
         id: "release", name: "发版协调", handle: "release", avatar: .preset(preset: .fox, palette: .fox),
@@ -282,10 +286,11 @@
       let failures = history(
         "r-sync", times: [now - 15 * minute, now - day, now - 2 * day],
         failed: [0: "The docs site returned 502 Bad Gateway.", 1: "Timed out.", 2: "Timed out."],
-        outputs: ["Checks passed."], took: minute)
+        outputs: ["Checks passed."], took: minute, seen: false)
       box.routines[0] = routine(
         "r-sync", "文档链接检查", prompt: "Check the documentation links.", agent: "codex", model: "gpt-5.5",
-        schedule: schedule(daily: "03:00"), next: next(3, now: now), last: failures[0], failed: 3)
+        schedule: schedule(daily: "03:00"), next: next(3, now: now), last: failures[0], failed: failures.count,
+        unseenEnded: failures.count)
       box.runs["r-sync"] = ["runs": .array(failures), "older": nil]
       let second = HostModel(
         info: HostInfo(id: "gallery-box", name: "build-box", kind: .server, system: "Linux", version: "0.2.4"),
@@ -315,22 +320,15 @@
     private static func addCardExamples(_ fixtures: inout Fixtures, now: Double) {
       let releaseRuns = history(
         "r-release", times: (1...4).map { now + 2 * minute - Double($0) * 30 * minute },
-        outputs: ["**测试版**装了 41 台，没有新的崩溃。\n\n详情见报告。"], took: minute)
-      var unseen: [JSONValue] = []
-      for run in releaseRuns {
-        var fields = run.objectValue ?? [:]
-        fields["seen"] = false
-        unseen.append(.object(fields))
-      }
+        outputs: ["**测试版**装了 41 台，没有新的崩溃。\n\n详情见报告。"], took: minute, seen: false)
       let release = routine(
         "r-release", "发版", prompt: "Summarize the beta rollout.",
         schedule: ["kind": "every", "minutes": 30, "from": .double(at(0))],
-        botId: "release", next: now + 2 * minute, last: unseen[0])
+        botId: "release", next: now + 2 * minute, last: releaseRuns[0], unseenEnded: releaseRuns.count)
       var fields = release.objectValue ?? [:]
-      fields["unseen"] = ["failed": 0, "ended": 4]
       fields["pausePercent"] = 90
       fixtures.routines.append(.object(fields))
-      fixtures.runs["r-release"] = ["runs": .array(unseen), "older": nil]
+      fixtures.runs["r-release"] = ["runs": .array(releaseRuns), "older": nil]
 
       let weekday = Calendar.current.component(.weekday, from: RoutineFormat.date(at(18, days: 1))) - 1
       let upcoming = routine(
@@ -465,7 +463,7 @@
     /// A run of a history: the failed and skipped ones by their place, everything else succeeded.
     private static func history(
       _ routine: String, times: [Double], failed: [Int: String] = [:], skipped: Set<Int> = [], outputs: [String],
-      took: Double
+      took: Double, seen: Bool = true
     ) -> [JSONValue] {
       times.enumerated().map { index, time in
         let id = "\(routine)-\(index)"
@@ -481,7 +479,7 @@
         return run(
           id, routine: routine, status: error == nil ? "succeeded" : "failed", scheduledFor: time, startedAt: time,
           workingMs: took + Double(index % 5) * 9_000, output: error == nil ? outputs[index % outputs.count] : nil,
-          error: error)
+          error: error, seen: seen)
       }
     }
 
@@ -598,6 +596,7 @@
         case "routines.list":
           // After the sessions list, which says the computer reports run state, as on a real host.
           try? await Task.sleep(for: .milliseconds(500))
+          if let error = fixtures.withLock({ $0.listError }) { throw error }
           return ["routines": .array(fixtures.withLock { $0.routines }), "problem": nil]
         case "routines.runs": return fixtures.withLock { $0.runs[routineId] } ?? ["runs": [], "older": nil]
         case "routines.markSeen", "routines.cancelRun": return .null
