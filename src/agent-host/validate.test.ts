@@ -2688,6 +2688,14 @@ describe('routine requests', () => {
     timeLimitMinutes: 60,
   }
 
+  it('preserves an explicit initial enabled state for routine copies', () => {
+    const create = posix['routines.create']
+    expect(create(draft)).not.toHaveProperty('enabled')
+    expect(create({ ...draft, enabled: false })).toHaveProperty('enabled', false)
+    expect(create({ ...draft, enabled: true })).toHaveProperty('enabled', true)
+    rejects(() => create({ ...draft, enabled: 'false' }))
+  })
+
   it('keeps the sessions of 100 runs unless the draft chooses another of the choices', () => {
     expect(posix['routines.create'](draft)).toMatchObject({ keptRunSessions: 100 })
     expect(posix['routines.create']({ ...draft, keptRunSessions: 25 })).toMatchObject({

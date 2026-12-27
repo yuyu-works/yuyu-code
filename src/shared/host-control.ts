@@ -806,6 +806,8 @@ export type HostToMain =
       /** The account and the window, alike on every host signed in to that account. */
       key: string
       usedPercent: number | null
+      /** When the host observed the limit, before any notification delay. Older hosts omit it. */
+      observedAt?: number
       /** The session the used-up window stopped, whose own notice this one replaces. */
       sessionId?: string
       title: string

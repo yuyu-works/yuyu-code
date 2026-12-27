@@ -97,7 +97,9 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   public var isAutoRetryable: Bool { effectiveDeliveryStatus == .queued }
 
   public var draftFiles: [SessionDraft.SharedFile] {
-    files.enumerated().map { .init(shareId: id, index: $0.offset, file: $0.element) }
+    files.enumerated().map {
+      .init(shareId: id, index: $0.offset, file: $0.element, owner: .init(accountId: accountId))
+    }
   }
 
   public func isDraft(forHost hostId: String, botId: String) -> Bool {

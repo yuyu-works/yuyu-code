@@ -12339,6 +12339,23 @@
         }
       }
     },
+    "The copy may still be on. Check the routines list and turn it off.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The copy may still be on. Check the routines list and turn it off."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "副本可能仍处于开启状态，请在定时任务列表中查看并手动关闭。"
+          }
+        }
+      }
+    },
     "Failed (routine)": {
       "extractionState": "manual",
       "localizations": {

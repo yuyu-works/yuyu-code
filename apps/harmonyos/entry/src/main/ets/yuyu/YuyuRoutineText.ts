@@ -10,6 +10,10 @@ export interface YuyuRoutineStrings {
   fullAccessQuestion: string;
   allowFullAccess: string;
   routineChangedReconfirm: string;
+  promptConflict: string;
+  promptRequired: string;
+  promptNotSaved: string;
+  discardPrompt: string;
   pauseAt: string;
   pauseAtDetail: string;
   extraReadFolders: string;
@@ -29,6 +33,10 @@ const EN: YuyuRoutineStrings = {
   fullAccessQuestion: 'Grant Full access?',
   allowFullAccess: 'Allow Full access',
   routineChangedReconfirm: 'This routine changed. Review it and confirm again.',
+  promptConflict: 'The prompt changed on the computer. Copy your edits before discarding them to see the latest prompt.',
+  promptRequired: 'Enter a prompt before saving.',
+  promptNotSaved: 'Couldn’t save the prompt. Try again.',
+  discardPrompt: 'Discard prompt edits',
   pauseAt: 'Hold routines at',
   pauseAtDetail:
     'Once an agent has used this much of a plan limit, its routines go on hold until it resets. Change it in Settings on the computer.',
@@ -49,6 +57,10 @@ const ZH: YuyuRoutineStrings = {
   fullAccessQuestion: '授予完全访问权限？',
   allowFullAccess: '允许完全访问',
   routineChangedReconfirm: '任务已被修改，请重新确认',
+  promptConflict: '电脑上的提示词已更改。放弃本次修改后可查看最新内容。如需保留输入，请先复制。',
+  promptRequired: '请先填写提示词再保存。',
+  promptNotSaved: '提示词未能保存，请重试。',
+  discardPrompt: '放弃本次修改',
   pauseAt: '定时任务用到多少就先停',
   pauseAtDetail:
     '智能体的套餐额度用到这个数，它的定时任务就先停着，恢复后接着跑。请在电脑的设置中更改。',

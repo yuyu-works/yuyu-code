@@ -197,6 +197,7 @@ export interface YuyuPersonalAgentCopy {
   shareDraftUnread: string;
   draftInvalid: string;
   draftOnOtherComputer: string;
+  draftUploading: string;
   shareRecentSessionsLabel: string;
   shareCountItems: string;
   shareImagesCount: string;
@@ -441,6 +442,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareDraftUnread: '没能读到原来的草稿，请再试一次。',
   draftInvalid: '原来的草稿打不开了，可以重新编辑。',
   draftOnOtherComputer: '另一份草稿的附件在「{host}」上。切换到这台电脑就能查看。',
+  draftUploading: '附件正在上传，请等上传完成后再切换电脑。',
   shareRecentSessionsLabel: '选择要放入草稿的会话',
   shareCountItems: '共 {n} 项内容',
   shareImagesCount: '{n} 张图片',
@@ -685,6 +687,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareDraftUnread: 'Couldn’t read the existing draft. Please try again.',
   draftInvalid: 'The previous draft couldn’t be opened. You can start a new draft.',
   draftOnOtherComputer: 'Switch to {host} to see your other draft and its attachments.',
+  draftUploading: 'Wait for the attachments to finish uploading before switching computers.',
   shareRecentSessionsLabel: 'Pick a session for this draft',
   shareCountItems: '{n} shared items',
   shareImagesCount: '{n} images',

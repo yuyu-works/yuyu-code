@@ -90,9 +90,11 @@ export function parseMobileDeviceInfo(raw: unknown): MobileDeviceInfo | null {
 
 // Booting an AVD moves the lease from avd:<name> to the running emulator serial.
 export function deviceOpenMatches(request: MobileDeviceInfo, opened: MobileDeviceInfo,
-  session: string, latest: MobileDeviceInfo[]): boolean {
+  session: string, latest: MobileDeviceInfo[], refreshed: boolean): boolean {
   if (!session || opened.sessionId !== session || opened.state === 'unavailable') return false;
   const current = latest.find((d: MobileDeviceInfo): boolean => d.id === opened.id);
+  // A newer list can already show a release by the time the open receipt arrives.
+  if (refreshed && (!current || current.sessionId !== session || current.state === 'unavailable')) return false;
   if (current?.sessionId && current.sessionId !== session) return false;
   if (request.id === opened.id) return current !== undefined;
   return request.kind === 'emulator' && request.id.startsWith('avd:') &&
