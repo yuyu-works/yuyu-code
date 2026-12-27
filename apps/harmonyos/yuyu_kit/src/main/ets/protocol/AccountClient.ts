@@ -289,6 +289,10 @@ export interface AccountResponse {
 
 export const REPORT_PATH = '/api/v1/reports';
 
+interface ReportCapabilities {
+  assistantConsent?: string;
+}
+
 interface ReportReceipt {
   id?: string;
 }
@@ -2149,7 +2153,24 @@ export class AccountSession {
     }
   }
 
-  async submitReport(report: PhoneReport, version: string, computerId: string, canSend: () => boolean): Promise<string> {
+  async supportsReportAssistant(canSend: () => boolean): Promise<boolean> {
+    const config = this.service.instanceConfig();
+    if (!canSend() || config.mode !== 'hosted' || config.origin !== ACCOUNT_ORIGIN ||
+      config.instanceId !== OFFICIAL_INSTANCE_ID) return false;
+    try {
+      const response = await this.request({
+        method: 'GET', path: REPORT_PATH + '/capabilities', quiet: true, canSend,
+      });
+      if (response.status !== 200 || !canSend()) return false;
+      const capabilities = JSON.parse(response.body) as ReportCapabilities | null;
+      return capabilities?.assistantConsent === 'v1';
+    } catch {
+      return false;
+    }
+  }
+
+  async submitReport(report: PhoneReport, version: string, computerId: string, canSend: () => boolean,
+    assistantConsent: boolean = false): Promise<string> {
     const config = this.service.instanceConfig();
     if (!canSend() || config.mode !== 'hosted' || config.origin !== ACCOUNT_ORIGIN ||
       config.instanceId !== OFFICIAL_INSTANCE_ID) throw new AccountError('policy_blocked');
@@ -2164,6 +2185,7 @@ export class AccountSession {
     const field = (name: string, value: string): string =>
       '--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n';
     const head = field('description', description) + field('version', version) + field('platform', 'harmonyos') +
+      (assistantConsent === true ? field('assistantConsent', 'v1') : '') +
       '--' + boundary + '\r\nContent-Disposition: form-data; name="bundle"; filename="report.zip"\r\n' +
       'Content-Type: application/zip\r\n\r\n';
     const body = concatBytes([utf8Encode(head), report.bytes, utf8Encode('\r\n--' + boundary + '--\r\n')]);

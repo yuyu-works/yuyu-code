@@ -467,6 +467,30 @@ class AccountService(
         )
     }
 
+    internal val canAskReportAssistant: Boolean
+        get() = !isSelfHosted && normalizedBase == PRODUCTION_URL
+
+    suspend fun supportsReportAssistant(accessToken: String): Boolean {
+        if (!canAskReportAssistant) return false
+        val path = "/api/v1/reports/capabilities"
+        return try {
+            val response = send(
+                AccountHttpRequest(
+                    url = "$normalizedBase$path",
+                    headers = mapOf("Authorization" to "Bearer $accessToken", "Cache-Control" to "no-store"),
+                    timeoutMs = 5_000L,
+                ),
+                path = path,
+                expectedStatus = 200,
+            )
+            response.str("assistantConsent") == "v1"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
      * 提交本设备问题诊断报告（`POST /api/v1/reports`，RFC 7578 `multipart/form-data`）。
      * 返回格式为 `KR-XXXXXX` 的报告编号。
@@ -478,11 +502,17 @@ class AccountService(
         version: String,
         platform: String,
         language: String? = null,
+        assistantConsent: Boolean = false,
     ): String {
         val boundary = "kettu-${UUID.randomUUID()}"
         val multipartBody = buildMultipart(
             boundary = boundary,
-            fields = listOf("description" to description, "version" to version, "platform" to platform),
+            fields = buildList {
+                add("description" to description)
+                add("version" to version)
+                add("platform" to platform)
+                if (assistantConsent && canAskReportAssistant) add("assistantConsent" to "v1")
+            },
             fileFieldName = "bundle",
             fileName = "report.zip",
             fileContentType = "application/zip",

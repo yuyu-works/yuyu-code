@@ -3436,7 +3436,7 @@ async function start(): Promise<void> {
         hostAdmin?.diagnosticsChanged(diagnosticsStatus())
       },
       onRecorded: (span) => sendCommand({ kind: 'report-problem', span }),
-      submit: (upload) => account.submitReport(upload),
+      submit: (upload, offer) => account.submitReport(upload, offer),
       about: async () => {
         const info = await appInfo()
         return { version: info.version, system: info.system }

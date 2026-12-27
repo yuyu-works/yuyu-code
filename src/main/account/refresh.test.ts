@@ -12,7 +12,7 @@ import type { IdentityCipher } from '../remote-identity'
 import { desktopCipher } from '../secret-storage'
 import { beginDaemonPairing } from '../daemon-retry'
 import { Account, DEFAULT_FLUSH_TIMEOUT_MS, AVATAR_RETRY_COOLDOWN_MS, NotSignedIn } from './index'
-import { AccountApi, REFRESH_TIMEOUT_MS, type AccountFetch } from './service'
+import { ACCOUNT_URL, AccountApi, REFRESH_TIMEOUT_MS, type AccountFetch } from './service'
 import {
   accountFile,
   openToken,
@@ -237,6 +237,59 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     version: '1',
     platform: 'test',
   }
+
+  it('scopes report assistant consent to the selected upload and sign-in', async () => {
+    const forms: FormData[] = []
+    const fetch: AccountFetch = async (url, init) => {
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token') {
+        return json({ access_token: 'access', refresh_token: 'next', expires_in: 3600 })
+      }
+      expect(new Headers(init.headers).get('authorization')).toBe('Bearer access')
+      if (path === '/api/v1/reports/capabilities') {
+        expect(init.method).toBe('GET')
+        expect(init.body).toBeUndefined()
+        expect(init.redirect).toBe('error')
+        return json({ assistantConsent: 'v1' })
+      }
+      expect(path).toBe('/api/v1/reports')
+      forms.push(init.body as FormData)
+      return forms.length === 2 ? json({}, 503) : json({ id: 'KR-7F3K2Q' })
+    }
+    const account = await loadAccount(fetch, { api: new AccountApi(ACCOUNT_URL, fetch, () => now) })
+    const offer = await account.reportAssistantOffer('acct-1')
+    expect(offer).toBeTruthy()
+    await account.submitReport(upload)
+    expect((await account.submitReport(upload, offer)).ok).toBe(false)
+    expect(forms).toHaveLength(2)
+    await account.submitReport(upload, offer)
+    await account.submitReport(upload)
+    expect(forms.map((form) => form.get('assistantConsent'))).toEqual([null, 'v1', 'v1', null])
+    for (const form of forms) {
+      expect(form.get('description')).toBe(upload.description)
+      expect(new Uint8Array(await (form.get('bundle') as Blob).arrayBuffer())).toEqual(
+        upload.bundle,
+      )
+    }
+    await seedStored('replacement')
+    await account.reload()
+    expect((await account.submitReport(upload, offer)).ok).toBe(false)
+    expect(forms).toHaveLength(4)
+  })
+
+  it('hides report assistance on older, unavailable and non-official services', async () => {
+    const fetch = vi.fn<AccountFetch>()
+    const api = new AccountApi(ACCOUNT_URL, fetch)
+    fetch
+      .mockResolvedValueOnce(json({ assistantConsent: 'v1' }, 404))
+      .mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(json({ assistantConsent: true }))
+      .mockRejectedValueOnce(new Error('timeout'))
+    for (let i = 0; i < 4; i++) expect(await api.supportsReportAssistant('access')).toBe(false)
+    const other = new AccountApi('https://example.org', fetch)
+    expect(await other.supportsReportAssistant('access')).toBe(false)
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
 
   it.each(['invalid_token', 'unauthorized'])('retries a report once after %s', async (code) => {
     let refreshes = 0

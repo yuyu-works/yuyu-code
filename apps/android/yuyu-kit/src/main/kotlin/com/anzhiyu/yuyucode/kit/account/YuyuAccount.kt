@@ -1100,14 +1100,33 @@ class YuyuAccount(
         }
     }
 
+    suspend fun supportsReportAssistant(owner: Session): Boolean {
+        if (!isOfficial || !service.canAskReportAssistant || owner !== sessions.value) return false
+        return try {
+            authorized { token ->
+                owner === sessions.value && service.supportsReportAssistant(token) && owner.isCurrent
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** Submits a diagnostic report bundle and returns its report id (e.g. `KR-XXXXXX`). */
     suspend fun submitReport(
         bundle: ByteArray,
         description: String,
         version: String,
         platform: String,
+        owner: Session = sessions.value,
+        assistantConsent: Boolean = false,
     ): String = authorized { token ->
-        service.submitReport(token, bundle, description, version, platform, language = language())
+        if (owner !== sessions.value || !owner.isCurrent) throw AccountNotSignedInException()
+        service.submitReport(
+            token, bundle, description, version, platform, language = language(),
+            assistantConsent = assistantConsent && isOfficial,
+        )
     }
 
     /**

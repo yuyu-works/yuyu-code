@@ -175,6 +175,7 @@ function review(t, signedIn = true) {
   const calls = [];
   const policy = kit.evaluateInstancePolicy(kit.createOfficialInstanceRecord(), '1.2.3', env.now, {});
   const store = { hosts: [], cloudEnabledByHost: {}, textSizeIndex: 2 };
+  env.accountSession.supportsReportAssistant = async () => false;
   env.accountSession.submitReport = async (report, version, host, allowed) => {
     assert.equal(host, '');
     assert.ok(allowed());
@@ -234,6 +235,25 @@ test('Help opens one full preview offline and exports exactly that description w
   tap(zh, /卡死/);
   assert.match(textOn(zh), /保存手机压缩包/);
   assert.doesNotMatch(textOn(zh), /TypeError|发送问题报告/);
+});
+
+test('a crash preview cannot carry report assistance to another draft', async t => {
+  const { show, env } = review(t);
+  env.accountSession.supportsReportAssistant = async () => true;
+  const page = show();
+  tap(page, /Script error/);
+  await settle();
+  assert.ok(page.assistantAvailable);
+  assert.equal(page.assistantConsent, false);
+  page.assistantConsent = true;
+  tap(page, /Back/);
+  tap(page, /Freeze/i);
+  await settle();
+  assert.equal(page.assistantConsent, false);
+  const choices = [];
+  env.accountSession.submitReport = async (...args) => { choices.push(args[4]); return 'KR-123ABC'; };
+  await page.send();
+  assert.deepEqual(choices, [false]);
 });
 
 test('manual upload requires an eligible service and a valid receipt removes only the reviewed report', async t => {

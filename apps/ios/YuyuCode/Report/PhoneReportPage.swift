@@ -39,6 +39,8 @@ struct PhoneReportPage: View {
   @State private var pickedItems: [PhotosPickerItem] = []
   @State private var screenshots: [ScreenshotItem] = []
   @State private var packing = false
+  @State private var assistantPreview: URL?
+  @State private var assistantConsent = false
   /// What goes once packed, for the user to look over.
   @State private var bundle: PhoneBundle?
   @State private var packed: [(host: HostModel, report: DeviceReport)] = []
@@ -102,6 +104,14 @@ struct PhoneReportPage: View {
       if current, let local { store.closeNotice(for: local.id) }
     }
     .task(id: online.map(\.id)) { await drafting(force: false) }
+    .task(id: canSend ? bundle?.zip : nil) {
+      assistantPreview = nil
+      assistantConsent = false
+      guard canSend, let zip = bundle?.zip else { return }
+      if await app.account.supportsReportAssistant(owner: owner), !Task.isCancelled, canSend, bundle?.zip == zip {
+        assistantPreview = zip
+      }
+    }
     .task(id: pickedItems) {
       if !pickedItems.isEmpty { await loadScreenshots(pickedItems, event: draftID) }
     }
@@ -109,6 +119,8 @@ struct PhoneReportPage: View {
       if local == nil, draftID != nil, bundle == nil { select(nil) }
     }
     .onDisappear {
+      assistantPreview = nil
+      assistantConsent = false
       visible = false
       revision += 1
       #if DEBUG
@@ -424,6 +436,22 @@ struct PhoneReportPage: View {
         }
       }
     }
+    if canSend && assistantPreview == bundle.zip {
+      Section {
+        Toggle(isOn: $assistantConsent) {
+          Text("Allow AI help for this report", tableName: "Yuyu")
+        }
+        .disabled(sending)
+      } footer: {
+        FormFootnoteMark {
+          Text(
+            "Third-party AI can use this report’s text, app version and platform to find duplicates, reply and investigate. It can’t read attachments, diagnostic bundles, screenshots or past messages. Technical details may become a public issue without personal information. View replies or stop AI at any time on the website under My account › Feedback. Stopping won’t remove published details.",
+            tableName: "Yuyu"
+          )
+          .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
     Section {
       VStack(spacing: 10) {
         if canSend && bundle.review.isCurrent() {
@@ -640,6 +668,7 @@ struct PhoneReportPage: View {
   private func send(_ bundle: PhoneBundle) {
     guard canSend, !sending, visible, self.bundle?.zip == bundle.zip, bundle.review.isCurrent() else { return }
     sending = true
+    let allowAssistant = assistantPreview == bundle.zip && assistantConsent
     let account = app.account
     Task {
       defer {
@@ -671,7 +700,8 @@ struct PhoneReportPage: View {
         let full = ([bundle.review.description] + (lines.isEmpty ? [] : [lines.joined(separator: "\n")])).joined(
           separator: "\n\n")
         let receipt = try await bundle.review.submit {
-          try await account.submitReport(bundle: data, description: full, owner: owner)
+          try await account.submitReport(
+            bundle: data, description: full, owner: owner, assistantConsent: allowAssistant)
         }
         bundle.discard()
         guard visible, current else { return }

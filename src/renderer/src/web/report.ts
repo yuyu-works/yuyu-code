@@ -40,6 +40,7 @@ export function webReports(admin: AdminCall, options?: WebReportOptions): YuyuAp
   return {
     // The page cannot capture itself; the dialog offers no screenshot here.
     capture: async () => {},
+    assistantOffer: async () => null,
     prepare: async (request): Promise<ReportPrepareResult> => {
       const answer = await admin('host.report', { request })
       if (!answer.ok) return { ok: false, reason: answer.reason }

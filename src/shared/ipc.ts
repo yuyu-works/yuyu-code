@@ -646,7 +646,8 @@ export interface IpcInvokeContract
   'report:view': { args: [id: string, path: string]; result: ReportFileView }
   'report:save': { args: [id: string]; result: string | null }
   'report:discard': { args: [id: string]; result: void }
-  'report:submit': { args: [id: string]; result: ReportSubmitResult }
+  'report:assistant-offer': { args: [accountId: string]; result: string | null }
+  'report:submit': { args: [id: string, offer: string | null]; result: ReportSubmitResult }
   'report:recording': { args: []; result: ReportRecording | null }
   'report:record': { args: [on: boolean]; result: ReportRecording | null }
   'shell:show-data-folder': { args: []; result: void }
@@ -2304,8 +2305,10 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     /** Asks where to save the zip; resolves to the path, or null if cancelled. */
     save(id: string): Promise<string | null>
     discard(id: string): Promise<void>
+    /** The option for this sign-in, passed back only if the user selects it for this upload. */
+    assistantOffer(accountId: string): Promise<string | null>
     /** Submits a bundle as the user reviewed it, with the sign-in of the host that built it. */
-    submit(id: string): Promise<ReportSubmitResult>
+    submit(id: string, offer?: string | null): Promise<ReportSubmitResult>
     recording(): Promise<ReportRecording | null>
     /** Starts or stops recording steps to reproduce; stopping opens the dialog. */
     record(on: boolean): Promise<ReportRecording | null>

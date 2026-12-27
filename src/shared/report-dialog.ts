@@ -101,7 +101,11 @@ export interface ReportFormControllerOptions {
   isDialogActive: (key: number) => boolean
   closeDialog: (key: number) => boolean
   prepare: (request: ReportRequest) => Promise<ReportPrepareOutcome>
-  submit: (bundle: { report: PreparedReport; ref: string | null }) => Promise<ReportSubmitResult>
+  submit: (bundle: {
+    report: PreparedReport
+    ref: string | null
+    offer?: string
+  }) => Promise<ReportSubmitResult>
   save: (reportId: string) => Promise<string | null>
   discard: (reportId: string) => Promise<void> | void
   onSettle?: () => void
@@ -122,7 +126,7 @@ export interface ReportFormController {
   setExtra(extra: ReportExtra, checked: boolean): boolean
   applyAgentDraft(draft: string): boolean
   setViewing(viewing: boolean): void
-  run(action: ReportAction): Promise<void>
+  run(action: ReportAction, offer?: string): Promise<void>
 }
 
 function normalizeExtras(
@@ -247,7 +251,7 @@ export function createReportFormController(
       if (snapshot.viewing === viewing) return
       update({ viewing })
     },
-    async run(what) {
+    async run(what, offer) {
       if (!isAlive() || snapshot.busy !== null || snapshot.submitted !== null) return
       if (snapshot.description.trim() === '') return
 
@@ -289,7 +293,11 @@ export function createReportFormController(
         if (what === 'submit') {
           options.onAction?.('report.submit', report.files.length)
           inFlightReportId = report.id
-          const result = await options.submit({ report, ref: made.ref })
+          const result = await options.submit({
+            report,
+            ref: made.ref,
+            ...(offer ? { offer } : {}),
+          })
           inFlightReportId = null
           if (result.ok) {
             options.onEntryAnswered?.({ kind: 'sent', reportId: result.id })

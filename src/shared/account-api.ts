@@ -685,13 +685,33 @@ export class AccountApi {
     )
   }
 
+  async supportsReportAssistant(accessToken: string): Promise<boolean> {
+    if (this.base !== ACCOUNT_URL) return false
+    try {
+      const body = await this.request(
+        '/api/v1/reports/capabilities',
+        { method: 'GET', headers: { authorization: `Bearer ${accessToken}` }, cache: 'no-store' },
+        5000,
+        200,
+      )
+      return body?.assistantConsent === 'v1'
+    } catch {
+      return false
+    }
+  }
+
   /** Submits a problem report; the id it was given, such as KR-7F3K2Q. */
-  async submitReport(accessToken: string, upload: ReportUpload): Promise<string> {
+  async submitReport(
+    accessToken: string,
+    upload: ReportUpload,
+    assistantConsent = false,
+  ): Promise<string> {
     const form = new FormData()
     form.set('bundle', new Blob([upload.bundle], { type: 'application/zip' }), 'report.zip')
     form.set('description', upload.description)
     form.set('version', upload.version)
     form.set('platform', upload.platform)
+    if (assistantConsent === true && this.base === ACCOUNT_URL) form.set('assistantConsent', 'v1')
     const body = await this.request(
       '/api/v1/reports',
       { method: 'POST', headers: { authorization: `Bearer ${accessToken}` }, body: form },

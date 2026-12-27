@@ -274,14 +274,15 @@ describe('report-dialog', () => {
       })
       controller.mount()
 
-      const firstAttempt = controller.run('submit')
+      const firstAttempt = controller.run('submit', 'selected')
       expect(controller.getSnapshot().busy).toBe('submit')
       expect(controller.setDescription('Description B')).toBe(false)
 
-      prepareDeferred.resolve({ ok: true, report: makePreparedReport('rep-sub'), ref: 'remote-1' })
+      prepareDeferred.resolve({ ok: true, report: makePreparedReport('rep-sub'), ref: null })
       await flushMicrotasks()
 
       expect(submit).toHaveBeenCalledTimes(1)
+      expect(submit).toHaveBeenCalledWith(expect.objectContaining({ offer: 'selected' }))
       expect(controller.setDescription('Description B')).toBe(false)
 
       // First submit fails with network error -> unlocks form and preserves cached bundle.
@@ -298,6 +299,8 @@ describe('report-dialog', () => {
       const submitDeferred2 = deferred<ReportSubmitResult>()
       submit.mockReturnValueOnce(submitDeferred2.promise)
       const secondAttempt = controller.run('submit')
+      // Reusing the prepared ZIP must not carry the first attempt's consent.
+      expect(submit).toHaveBeenLastCalledWith({ report: makePreparedReport('rep-sub'), ref: null })
       expect(prepare).toHaveBeenCalledTimes(1)
       expect(controller.setDescription('Description B')).toBe(false)
 

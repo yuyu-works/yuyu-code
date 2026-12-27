@@ -1623,9 +1623,13 @@ export function registerIpcHandlers({
   handle('report:view', 2, (_, id, path) => reports.view(id, path))
   handle('report:save', 1, ({ window }, id) => reports.save(window, id))
   handle('report:discard', 1, (_, id) => reports.discard(id))
-  handle('report:submit', 1, async (_, id) => {
+  handle('report:assistant-offer', 1, (_, id) =>
+    typeof id === 'string' ? account.reportAssistantOffer(id) : null,
+  )
+  handle('report:submit', 2, async (_, id, offer) => {
+    if (offer !== null && typeof offer !== 'string') throw new Error('Invalid report offer')
     actionLog.info('report.submit')
-    return reports.submit(id)
+    return reports.submit(id, offer)
   })
   handle('report:recording', 0, () => reports.recordingState())
   handle('report:record', 1, (_, on) => {

@@ -28,6 +28,7 @@ import {
   AccountServiceError,
   DESKTOP_CLIENT,
   DEVICE_LIMIT,
+  ACCOUNT_URL,
   isReportTokenRefused,
   isRevokedRefreshError,
   isTransientRefreshError,
@@ -1293,13 +1294,48 @@ export class Account {
     if (needsRetry) this.schedulePendingPersistRetry()
   }
 
+  // The offer identifies the sign-in that saw support. Only the form knows whether it was selected.
+  private reportOffer: { generation: number; id: string } | null = null
+
+  async reportAssistantOffer(accountId: string): Promise<string | null> {
+    if (
+      this.options.api.base !== ACCOUNT_URL ||
+      !this.stored ||
+      this.stored.profile.id !== accountId ||
+      !this.options.cloud()
+    )
+      return null
+    const generation = this.generation
+    try {
+      const token = await this.accessToken(null)
+      if (generation !== this.generation || !this.options.cloud()) return null
+      const supported = await this.options.api.supportsReportAssistant(token)
+      if (!supported || generation !== this.generation || !this.options.cloud()) return null
+      if (this.reportOffer?.generation !== generation) {
+        this.reportOffer = { generation, id: newState() }
+      }
+      return this.reportOffer.id
+    } catch {
+      return null
+    }
+  }
+
   /** Submits a problem report with this sign-in: its id, or why not. */
-  async submitReport(upload: ReportUpload): Promise<ReportUploadResult> {
+  async submitReport(
+    upload: ReportUpload,
+    offer: string | null = null,
+  ): Promise<ReportUploadResult> {
     if (!this.stored || !this.options.cloud()) return { ok: false, reason: 'signed_out' }
     const generation = this.generation
     const submit = (token: string): Promise<string> => {
       if (generation !== this.generation) throw new SignedOut()
-      return this.options.api.submitReport(token, upload)
+      if (
+        offer !== null &&
+        (this.reportOffer?.id !== offer || this.reportOffer.generation !== generation)
+      ) {
+        throw new SignedOut()
+      }
+      return this.options.api.submitReport(token, upload, offer !== null)
     }
     try {
       const token = await this.accessToken(null)

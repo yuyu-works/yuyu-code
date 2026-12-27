@@ -46,8 +46,11 @@ export async function prepare(
 }
 
 /** Submits what was reviewed, with the sign-in of the host that built it. */
-export async function submit(hostId: string | null, bundle: Bundle): Promise<ReportSubmitResult> {
-  if (hostId === null) return window.kettu.report.submit(bundle.report.id)
+export async function submit(
+  hostId: string | null,
+  bundle: Bundle & { offer?: string },
+): Promise<ReportSubmitResult> {
+  if (hostId === null) return window.kettu.report.submit(bundle.report.id, bundle.offer)
   if (bundle.ref === null) return { ok: false, reason: 'failed' }
   return reportSubmitResult(
     await window.kettu.hosts.request(hostId, 'host.submitReport', { ref: bundle.ref }),

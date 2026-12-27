@@ -79,7 +79,7 @@ class AccountTest {
         val patchRequests = mutableListOf<AccountHttpRequest>()
         val patchPayloads = mutableListOf<Map<String, String>>()
 
-        val baseUrl = "https://www.kettu.test"
+        var baseUrl = "https://www.kettu.test"
 
         fun service(nowMs: () -> Long = System::currentTimeMillis): AccountService =
             AccountService(
@@ -184,6 +184,10 @@ class AccountTest {
                         if (bearer(req) == null) return@synchronized invalidToken
                         val groupsField = relayTokenGroupsJson?.let { ""","relayGroups":$it""" } ?: ""
                         200 to """{"token":"kr1.opaque-relay-token","expiresAt":1763203600000$groupsField}"""
+                    }
+                    path == "/api/v1/reports/capabilities" -> {
+                        check(req.method == "GET" && req.body == null && bearer(req) != null)
+                        200 to """{"assistantConsent":"v1"}"""
                     }
                     path == "/api/v1/reports" && req.method == "POST" -> {
                         reportTimeouts.add(req.timeoutMs)
@@ -744,6 +748,45 @@ class AccountTest {
             if (!isGood) assertEquals(AccountStatus.SignedOut(null, SignInFailure.WRONG_SERVER), outcome)
             assertEquals(if (isGood) 1 else 0, server.tokenRequests.size - asked, "$address")
         }
+    }
+
+    @Test
+    fun reportAssistantChoiceBelongsToOneUploadAndLogin() = runBlocking {
+        val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
+        val account = account(server, MemorySecretStore())
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        val session = account.sessions.value
+        assertTrue(account.supportsReportAssistant(session))
+        val bundle = byteArrayOf(0x50, 0x4b, 0x03, 0x04)
+        assertThrows(AccountServiceException::class.java) {
+            runBlocking { account.submitReport(byteArrayOf(0), "sample", "1", "android", session, true) }
+        }
+        assertEquals(1, server.reportTimeouts.size)
+        for (selected in listOf(false, true, false)) {
+            account.submitReport(bundle, "sample", "1", "android", session, selected)
+            val fields = server.reports.last()
+            assertEquals(if (selected) "v1" else null, fields["assistantConsent"]?.decodeToString())
+            assertArrayEquals(bundle, fields["bundle"])
+        }
+        account.signOut()
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        assertFalse(account.supportsReportAssistant(session))
+        assertThrows(AccountNotSignedInException::class.java) {
+            runBlocking { account.submitReport(bundle, "sample", "1", "android", session, true) }
+        }
+        assertEquals(3, server.reports.size)
+    }
+
+    @Test
+    fun reportAssistantRequiresExplicitSupport() = runBlocking {
+        for ((status, body) in listOf(404 to """{"assistantConsent":"v1"}""", 200 to "{}", 200 to """{"assistantConsent":true}""")) {
+            val service = AccountService(fetcher = { AccountHttpResponse(status, body.toByteArray()) })
+            assertFalse(service.supportsReportAssistant("sample"))
+        }
+        var calls = 0
+        val other = AccountService(baseUrl = "https://example.org", fetcher = { calls++; error("unexpected") })
+        assertFalse(other.supportsReportAssistant("sample"))
+        assertEquals(0, calls)
     }
 
     @Test

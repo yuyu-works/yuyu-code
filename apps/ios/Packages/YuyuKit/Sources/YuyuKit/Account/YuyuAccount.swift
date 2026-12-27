@@ -918,10 +918,24 @@ public actor YuyuAccount {
     return try await authorized { try await service.relayToken($0, remoteDesktop: remoteDesktop) }
   }
 
+  public func supportsReportAssistant(owner: PairingAccount) async -> Bool {
+    guard owner === pairingAccount, owner.isCurrent, service.canAskReportAssistant,
+      policy().allowsProblemReportUpload
+    else { return false }
+    let service = service
+    let readPolicy = policy
+    let supported = try? await authorized { token in
+      guard owner.isCurrent, readPolicy().allowsProblemReportUpload, !Task.isCancelled else { return false }
+      return await service.supportsReportAssistant(token)
+    }
+    return supported == true && owner.isCurrent && readPolicy().allowsProblemReportUpload
+  }
+
   /// Sends a problem report of this device with the account; its id. Throws `AccountNotSignedIn`
   /// while signed out, and what the service answered otherwise.
   public func submitReport(
-    bundle: Data, description: String, version: String, platform: String, owner: PairingAccount? = nil
+    bundle: Data, description: String, version: String, platform: String, owner: PairingAccount? = nil,
+    assistantConsent: Bool = false
   ) async throws -> String {
     let owner = owner ?? pairingAccount
     guard owner === pairingAccount, owner.isCurrent else { throw AccountNotSignedIn() }
@@ -939,7 +953,8 @@ public actor YuyuAccount {
         throw CancellationError()
       }
       return try await service.submitReport(
-        $0, bundle: bundle, description: description, version: version, platform: platform)
+        $0, bundle: bundle, description: description, version: version, platform: platform,
+        assistantConsent: assistantConsent)
     }
   }
 

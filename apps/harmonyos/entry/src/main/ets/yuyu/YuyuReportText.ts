@@ -78,6 +78,8 @@ export interface PhoneReportWords {
   saveFailed: string;
   retry: string;
   uncertain: string;
+  assistant: string;
+  assistantHint: string;
   feedbackChecked: string;
   receipt: string;
   partial: string;
@@ -117,6 +119,8 @@ const EN_REPORT: PhoneReportWords = {
   saveFailed: 'Could not save the phone ZIP. Check available space and try again.',
   retry: 'Retry phone upload',
   uncertain: 'The phone report may have arrived. Check My account › Feedback on the website before deciding whether to resend it.',
+  assistant: 'Allow AI help for this report',
+  assistantHint: 'Third-party AI can use this report’s text, app version and platform to find duplicates, reply and investigate. It can’t read attachments, diagnostic bundles, screenshots or past messages. Technical details may become a public issue without personal information. View replies or stop AI at any time on the website under My account › Feedback. Stopping won’t remove published details.',
   feedbackChecked: 'I checked my feedback list',
   receipt: 'Computer reference',
   partial: 'Computer report received. Resending will upload only the phone ZIP.',
@@ -156,6 +160,8 @@ const ZH_REPORT: PhoneReportWords = {
   saveFailed: '未能保存手机压缩包，请检查剩余空间后重试。',
   retry: '重试发送手机包',
   uncertain: '没收到手机报告编号，不确定有没有送到。请先到官网的「我的账号 › 反馈」核对，再决定是否重发。',
+  assistant: '允许 AI 协助处理本次报告',
+  assistantHint: '第三方 AI 可用本次报告的文字、应用版本和平台查重、回复和排查问题。它无法读取附件、诊断包和截图，也不会查看以前的消息。去除个人信息后的技术描述可能会整理成公开议题。可随时在官网「我的账号 › 反馈」查看回复或停止 AI 处理，已公开的内容不会自动删除。',
   feedbackChecked: '已核对反馈列表',
   receipt: '电脑报告编号',
   partial: '电脑包已收到。再次发送时只会上传手机包。',

@@ -1096,7 +1096,9 @@ fun PhoneReportScreen(
     val langVersion = LocalLanguageVersion.current
     val _recompose = langVersion
     val ui by app.state.collectAsState()
-    val accountStatus by app.account.status.collectAsState()
+    val account = app.account
+    val accountStatus by account.status.collectAsState()
+    val reportSession by account.sessions.collectAsState()
     val colors = Palette.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -1142,6 +1144,13 @@ fun PhoneReportScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var submittedReportId by remember { mutableStateOf<String?>(null) }
     var submittedHostReportId by remember { mutableStateOf<String?>(null) }
+
+    val canSubmit = signedIn && ui.instancePolicy.allowProblemReportUpload
+    var assistantAvailable by remember(reportSession, canSubmit, includeCrash) { mutableStateOf(false) }
+    var assistantConsent by remember(reportSession, canSubmit, includeCrash) { mutableStateOf(false) }
+    LaunchedEffect(reportSession, canSubmit, includeCrash) {
+        if (canSubmit) assistantAvailable = account.supportsReportAssistant(reportSession)
+    }
 
     val screenshotPicker = rememberReportScreenshotPicker(
         onUrisPicked = { picked ->
@@ -1304,6 +1313,8 @@ fun PhoneReportScreen(
         sending = true
         errorMessage = null
         submittedHostReportId = null
+        val owner = reportSession
+        val allowAssistant = canSubmit && assistantAvailable && assistantConsent
         val hostVersions = hostPairs.mapNotNull { it.second.version }
         val hostTarget = if (useHost) chosenOnlineHost else null
         val attachedScreenshots = screenshots.map { it.toDiagnosticScreenshot() }
@@ -1341,6 +1352,8 @@ fun PhoneReportScreen(
                         description = fullDesc,
                         version = app.clientInfo.version,
                         platform = app.clientInfo.platform,
+                        owner = owner,
+                        assistantConsent = allowAssistant,
                     )
                     submittedReportId = phoneId
                     if (withCrash) {
@@ -1667,6 +1680,24 @@ fun PhoneReportScreen(
                             },
                             style = YuyuType.facts.copy(lineHeight = 19.sp),
                             color = colors.ink2,
+                        )
+                    }
+                }
+            }
+
+            if (canSubmit && assistantAvailable) {
+                item(key = "report_assistant") {
+                    YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+                        SettingsToggleRow(
+                            title = if (YuyuStrings.isChinese()) "允许 AI 协助处理本次报告" else "Allow AI help for this report",
+                            subtitle = if (YuyuStrings.isChinese()) {
+                                "第三方 AI 可用本次报告的文字、应用版本和平台查重、回复和排查问题。它无法读取附件、诊断包和截图，也不会查看以前的消息。去除个人信息后的技术描述可能会整理成公开议题。可随时在官网「我的账号 › 反馈」查看回复或停止 AI 处理，已公开的内容不会自动删除。"
+                            } else {
+                                "Third-party AI can use this report’s text, app version and platform to find duplicates, reply and investigate. It can’t read attachments, diagnostic bundles, screenshots or past messages. Technical details may become a public issue without personal information. View replies or stop AI at any time on the website under My account › Feedback. Stopping won’t remove published details."
+                            },
+                            checked = assistantConsent,
+                            enabled = !sending,
+                            onCheckedChange = { assistantConsent = it },
                         )
                     }
                 }

@@ -70,7 +70,7 @@ export interface ReportDeps {
   /** A recording ended: the dialog opens with its span. */
   onRecorded(span: { from: number; to: number }): void
   /** Submits with this computer's sign-in; null for its id once it is. */
-  submit(upload: ReportUpload): Promise<ReportUploadResult>
+  submit(upload: ReportUpload, offer: string | null): Promise<ReportUploadResult>
   /** This app's version and system, as a bug report names them. */
   about(): Promise<{ version: string; system: string }>
 }
@@ -216,16 +216,19 @@ export class Reports {
    * Submits a bundle this computer built, as the user reviewed it, with this computer's sign-in.
    * One another host built is that host's to submit.
    */
-  async submit(id: unknown): Promise<ReportSubmitResult> {
+  async submit(id: unknown, offer: string | null = null): Promise<ReportSubmitResult> {
     const kept = this.shelf.get(id)
     if (!kept?.request) return { ok: false, reason: 'failed' }
     const [bytes, about] = await Promise.all([readFile(kept.file), this.deps.about()])
-    const result = await this.deps.submit({
-      bundle: new Uint8Array(bytes),
-      description: kept.request.description,
-      version: about.version,
-      platform: about.system,
-    })
+    const result = await this.deps.submit(
+      {
+        bundle: new Uint8Array(bytes),
+        description: kept.request.description,
+        version: about.version,
+        platform: about.system,
+      },
+      offer,
+    )
     if (!result.ok) return result
     log.info('Submitted a problem report', { id: result.id, size: kept.size })
     return { ok: true, id: result.id, ...about }

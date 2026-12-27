@@ -2811,6 +2811,40 @@ test('phone report sends exactly four parts as binary to the signed-in service',
   assert.deepEqual(new Uint8Array(await form.get('bundle').arrayBuffer()), report.bytes);
 });
 
+test('report assistant requires an authenticated capability and a separate choice per upload', async () => {
+  const f = sessionFixture();
+  await f.login();
+  f.requests.length = 0;
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('synthetic', '', [Uint8Array.of(255, 216, 255, 0, 128, 255, 217)]);
+  for (const response of [reply({}, 404), reply({}), reply({ assistantConsent: true }), reply({ assistantConsent: 'v2' })]) {
+    f.respond = async () => response;
+    assert.equal(await f.session.supportsReportAssistant(approved), false);
+  }
+  f.respond = async () => { throw new Error('timeout'); };
+  assert.equal(await f.session.supportsReportAssistant(approved), false);
+  f.respond = async () => reply({ assistantConsent: 'v1' });
+  assert.equal(await f.session.supportsReportAssistant(approved), true);
+  for (const req of f.requests) {
+    assert.equal(req.path, '/api/v1/reports/capabilities');
+    assert.equal(req.method, 'GET');
+    assert.equal(req.body, '');
+    assert.match(req.headers.Authorization, /^Bearer access-/);
+  }
+  f.requests.length = 0;
+  f.respond = async () => reply({}, 503);
+  await assert.rejects(f.session.submitReport(report, '1', '', approved, true));
+  assert.equal(f.requests.length, 1);
+  f.respond = async () => reply({ id: 'KR-7F3K2Q' });
+  for (const selected of [true, false]) {
+    await f.session.submitReport(report, '1', '', approved, selected);
+    const req = f.requests.at(-1);
+    const form = await new Response(req.body, { headers: { 'Content-Type': req.headers['Content-Type'] } }).formData();
+    assert.equal(form.get('assistantConsent'), selected ? 'v1' : null);
+    assert.deepEqual(new Uint8Array(await form.get('bundle').arrayBuffer()), report.bytes);
+  }
+});
+
 test('report consent is rechecked before bearer renewal and after it, with no replay on failure', async () => {
   const { makePhoneReport } = await import('../main/ets/index.ts');
   const report = makePhoneReport('offline', '', []);

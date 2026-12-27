@@ -43,6 +43,8 @@ export struct CrashReportCard {
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('contextChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State drafts: ExitDraft[] = [];
   @State preview: PhoneReport | null = null;
+  @State assistantAvailable: boolean = false;
+  @State assistantConsent: boolean = false;
   @State confirming: boolean = false;
   @State checkFeedback: boolean = false;
   @State busy: boolean = false;
@@ -88,6 +90,8 @@ export struct CrashReportCard {
     this.selected = '';
     this.confirming = false;
     this.checkFeedback = false;
+    this.assistantAvailable = false;
+    this.assistantConsent = false;
     this.preview = null;
     this.message = '';
     this.receipt = '';
@@ -132,10 +136,18 @@ export struct CrashReportCard {
     }
     this.selected = draft.id;
     this.preview = phone;
+    void this.checkAssistant(this.preview);
     this.busy = crashReports.isSending(draft.id);
     this.checkFeedback = !this.busy && draft.checkFeedback;
     this.message = '';
     this.receipt = '';
+  }
+
+  private async checkAssistant(phone: PhoneReport): Promise<void> {
+    const allowed = (): boolean => phone === this.preview && this.canSend();
+    if (!allowed()) return;
+    const supported = await accountSession.supportsReportAssistant(allowed);
+    if (allowed()) this.assistantAvailable = supported;
   }
 
   private remove(): void {
@@ -181,7 +193,8 @@ export struct CrashReportCard {
     this.busy = true;
     this.message = '';
     try {
-      const receipt = await accountSession.submitReport(phone, getAppVersionName(), '', allowed);
+      const receipt = await accountSession.submitReport(phone, getAppVersionName(), '', allowed,
+        this.assistantAvailable && this.assistantConsent);
       if (!validReportId(receipt)) throw new AccountError('report_unconfirmed');
       const showReceipt = this.current() && phone === this.preview;
       crashReports.finishSend(id, 'received');
@@ -222,6 +235,18 @@ export struct CrashReportCard {
               .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
               .onClick((): void => this.checked())
           } else if (this.canSend()) {
+            if (this.assistantAvailable) {
+              Row({ space: 8 }) {
+                Text(phoneReportWords(this.language).assistant)
+                  .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.assistantConsent })
+                  .accessibilityText(phoneReportWords(this.language).assistant)
+                  .selectedColor(this.palette.switchOn)
+                  .onChange((on: boolean): void => { this.assistantConsent = on; })
+              }.width('100%')
+              Text(phoneReportWords(this.language).assistantHint)
+                .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+            }
             Text(phoneReportWords(this.language).destination)
               .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
             Button(hostAdminStrings(this.language).reportSendAction).width('100%').height(44).borderRadius(12)

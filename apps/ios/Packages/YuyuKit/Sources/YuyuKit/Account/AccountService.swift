@@ -403,11 +403,23 @@ public struct AccountService: Sendable {
     (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first)?.hasPrefix("zh") == true ? "zh-CN" : "en"
   }
 
+  var canAskReportAssistant: Bool { instance.isOfficial && base == Self.production }
+
+  func supportsReportAssistant(_ accessToken: String) async -> Bool {
+    guard canAskReportAssistant else { return false }
+    let path = "/api/v1/reports/capabilities"
+    var request = URLRequest(url: base.appending(path: "api/v1/reports/capabilities"))
+    request.httpMethod = "GET"
+    request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+    let body = try? await send(request, path: path, expectedStatus: 200)
+    return body?["assistantConsent"]?.stringValue == "v1"
+  }
+
   /// Sends a problem report of this device: the zip it packed, what the user wrote and the app's
   /// version and platform. The report's id, as `KR-` and six characters.
   public func submitReport(
     _ accessToken: String, bundle: Data, description: String, version: String, platform: String,
-    language: String? = nil
+    language: String? = nil, assistantConsent: Bool = false
   ) async throws -> String {
     let boundary = "kettu-\(UUID().uuidString)"
     var request = URLRequest(url: base.appending(path: "api/v1/reports"))
@@ -415,8 +427,10 @@ public struct AccountService: Sendable {
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
     request.setValue(language ?? Self.defaultLanguage, forHTTPHeaderField: "Accept-Language")
     request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+    var fields = [("description", description), ("version", version), ("platform", platform)]
+    if assistantConsent && canAskReportAssistant { fields.append(("assistantConsent", "v1")) }
     request.httpBody = Self.multipart(
-      boundary: boundary, fields: [("description", description), ("version", version), ("platform", platform)],
+      boundary: boundary, fields: fields,
       file: (name: "bundle", filename: "report.zip", type: "application/zip", data: bundle))
     let body = try await send(request, path: "/api/v1/reports")
     guard let id = body?["id"]?.stringValue, id.wholeMatch(of: /KR-[0-9A-HJKMNP-TV-Z]{6}/) != nil else {

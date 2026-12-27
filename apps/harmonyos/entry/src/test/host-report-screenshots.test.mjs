@@ -15,6 +15,7 @@ function report(hostId = '', online = true) {
   const calls = [];
   const accountSession = {
     state: { status: 'signedIn' }, sessionGeneration: 3,
+    async supportsReportAssistant() { return false; },
     async submitReport(report, version, id, current) {
       assert.ok(current());
       calls.push(['phone', report, version, id]);
@@ -267,6 +268,34 @@ test('covered reports keep both receipt numbers without storing the bundle or sh
     if (changeAccount) assert.doesNotMatch(textOn(restored), /KR-/);
     else assert.match(textOn(restored), /KR-123ABC.*KR-7F3K2Q/);
   }
+});
+
+test('report assistant selection stays out of saved drafts and can be cleared on retry', async () => {
+  const { page, env, store, HostReportPage } = report();
+  const route = {};
+  page.reportRoute = () => route;
+  env.accountSession.supportsReportAssistant = async () => true;
+  const choices = [];
+  env.accountSession.submitReport = async (...args) => {
+    choices.push(args[4]);
+    throw new kit.AccountError('invalid_request');
+  };
+  await page.buildBundle();
+  assert.equal(page.assistantConsent, false);
+  assert.ok(page.assistantAvailable);
+  page.assistantConsent = true;
+  await page.submitBundle();
+  assert.deepEqual(choices, [true]);
+  page.assistantConsent = false;
+  await page.submitBundle();
+  assert.deepEqual(choices, [true, false]);
+  page.assistantConsent = true;
+  page.aboutToDisappear();
+  const next = open(HostReportPage, { store, palette: {}, strings: { language: 'zh-CN' }, reportRoute: () => route });
+  await Promise.resolve();
+  assert.ok(next.phone);
+  assert.equal(next.assistantConsent, false);
+  assert.match(textOn(next), /第三方 AI/);
 });
 
 test('themed report placeholders stay readable and Done leaves no confirmation on the route', async () => {
