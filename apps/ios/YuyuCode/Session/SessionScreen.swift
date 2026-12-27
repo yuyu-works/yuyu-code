@@ -853,7 +853,13 @@ struct SessionScreen: View {
           }
         },
         onSessionStatusChange: {
-          if scrollState.following { follow() }
+          guard scrollState.following else { return }
+          if session.isActivelyRunning {
+            follow()
+          } else {
+            // The final run row can resize after the last output event.
+            landAtEnd()
+          }
         }
       )
     )
@@ -1438,23 +1444,45 @@ struct SessionScreen: View {
         model.makeWaitingRows()
         let generation = model.threadGeneration
         let start = drawnStart(model.rowCount)
+        var anchor: ThreadListScroller.HistoryAnchor?
+        var reachedInsertion = false
+        @MainActor func beforeInsert() -> Bool {
+          reachedInsertion = true
+          guard !scrollState.following, !scrollState.hurried else { return true }
+          guard listScroller.isNearTop(1) else { return true }
+          guard !waitingAtTop else { return false }
+          anchor = listScroller.historyAnchor(
+            start: drawnStart(model.rowCount), hasStepSentBack: hasStepSentBack, items: model.items)
+          return anchor != nil
+        }
         if start > 0 {
           await restOrNearTop()
-          guard scrollState.visit == visit, model.threadGeneration == generation, canExtend
+          guard scrollState.visit == visit, model.threadGeneration == generation, canExtend, beforeInsert()
           else { return }
           draw(from: min(start, drawnStart(model.rowCount)) - Self.moreDrawn)
         } else {
           @MainActor func shouldInsert() -> Bool {
             scrollState.visit == visit && (scrollState.hurried || canExtend)
           }
-          guard await model.loadOlder(entries: Self.entriesAhead, ready: restOrNearTop, shouldInsert: shouldInsert)
+          guard
+            await model.loadOlder(
+              entries: Self.entriesAhead, ready: restOrNearTop, shouldInsert: shouldInsert, beforeInsert: beforeInsert)
           else {
-            if model.threadGeneration == generation, shouldInsert() { scrollState.failedAt = .now }
+            if !reachedInsertion, model.threadGeneration == generation, shouldInsert() { scrollState.failedAt = .now }
             return
           }
         }
         guard scrollState.visit == visit else { return }
         scrollState.motion = nil
+        if let anchor {
+          await listScroller.restore(anchor) {
+            guard scrollState.visit == visit, model.threadGeneration == generation, !scrollState.following,
+              !scrollState.hurried, scrollState.motion == nil
+            else { return nil }
+            return entryScrollTarget(anchor.id)
+          }
+          guard scrollState.visit == visit else { return }
+        }
         // A thread shorter than the screen now has more to show below its new top.
         if scrollState.following { scrollToEnd(animated: false) }
         // Once the list has laid them out: a page of steps alone takes little room.
@@ -1505,13 +1533,17 @@ struct SessionScreen: View {
     }
   }
 
-  /// Waits for the thread to rest, for a page comes in unnoticed then, unless its top is about to
-  /// be reached.
+  /// At the top, wait out the rubber band and read the anchor just before either insertion.
+  private var waitingAtTop: Bool {
+    listScroller.waitingAtTop || (scrollState.phase != .idle && listScroller.isNearTop(1))
+  }
+
   private func restOrNearTop() async {
-    for _ in 0..<60
-    where scrollState.phase != .idle && !scrollState.hurried && scrollState.motion == .earlier
-      && !listScroller.isNearTop(Self.screensLeft)
-    {
+    let visit = scrollState.visit
+    for _ in 0..<60 {
+      guard scrollState.visit == visit, !Task.isCancelled, !scrollState.hurried, scrollState.motion == .earlier,
+        waitingAtTop || (scrollState.phase != .idle && !listScroller.isNearTop(Self.screensLeft))
+      else { return }
       try? await Task.sleep(for: .milliseconds(50))
     }
   }
@@ -2882,7 +2914,7 @@ private struct SessionListScrollModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .onChange(of: botHeader.map(ObjectIdentifier.init), initial: true) {
+      .onChange(of: botHeader.map(ObjectIdentifier.init), initial: true) { [scrollState] in
         listScroller.drag.cancelled = { [weak scrollState] in scrollState?.cancelMotion() }
         listScroller.drag.moved = { [weak scrollState, botHeader] y, began in
           scrollState?.panned(y, began: began)
@@ -2911,7 +2943,8 @@ private struct SessionListScrollModifier: ViewModifier {
         #else
           let driven = taken
         #endif
-        if driven || (scrollState.phase == .decelerating && scrollState.motion != .later) {
+        let coasting = scrollState.phase == .decelerating && !scrollState.following && scrollState.motion != .later
+        if driven || (coasting && !listScroller.waitingAtTop) {
           if scroll.movedUp(since: old) {
             scrollState.motion = .earlier
           } else if driven && scroll.offset > old.offset && new < oldToEnd {

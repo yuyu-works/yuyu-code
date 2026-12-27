@@ -44,8 +44,8 @@ final class ThreadListScroller {
   private var requestGeneration: UInt64 = 0
   private var pendingRequest: Request?
   private var pendingTask: Task<Void, Never>?
-  /// Where the last animated scroll to the end goes, for as long as it can take.
-  private var sent: (to: CGFloat, until: CFTimeInterval)?
+  /// The upper edge of our last animation, before streaming may have resized the rows.
+  private var sent: (upper: CGFloat, height: CGFloat, until: CFTimeInterval)?
 
   isolated deinit {
     drag.follow(nil)
@@ -80,6 +80,72 @@ final class ThreadListScroller {
     return list.contentOffset.y + list.adjustedContentInset.top < list.bounds.height * screens
   }
 
+  /// UIKit pins a bouncing list to its old top even when the first message moves down a page.
+  /// Let the bounce finish before inserting. Away from the edge UIKit preserves momentum.
+  var waitingAtTop: Bool {
+    guard let list = resolveLiveCollectionView() else { return false }
+    let top = list.contentOffset.y + list.adjustedContentInset.top
+    return top < -0.5
+      || (top < list.bounds.height
+        && (list.isTracking || list.isDragging || list.isDecelerating || list.hasUncommittedUpdates))
+  }
+
+  struct HistoryAnchor {
+    fileprivate weak var list: UICollectionView?
+    fileprivate let generation: UInt64
+    let id: String
+    fileprivate let y: CGFloat
+  }
+
+  /// The leading sentinel can stay at y = 0 across a prepend. Remember a message instead.
+  func historyAnchor(start: Int, hasStepSentBack: Bool, items: [ConversationItem]) -> HistoryAnchor? {
+    guard let list = resolveLiveCollectionView(), !list.hasUncommittedUpdates, list.numberOfSections > 0 else {
+      return nil
+    }
+    let count = list.numberOfItems(inSection: 0)
+    let leading = ThreadListScrollPlan.leadingRowCount(hasEarlierSentinel: true, hasStepSentBack: hasStepSentBack)
+    for path in list.indexPathsForVisibleItems.sorted() where path.section == 0 {
+      let index = start + path.item - leading
+      guard path.item >= leading, path.item < count, items.indices.contains(index),
+        let frame = list.layoutAttributesForItem(at: path)?.frame,
+        frame.height > 0, frame.maxY > list.contentOffset.y + list.adjustedContentInset.top,
+        frame.minY < list.contentOffset.y + list.bounds.height - list.adjustedContentInset.bottom
+      else { continue }
+      return HistoryAnchor(
+        list: list, generation: requestGeneration, id: items[index].id, y: frame.minY - list.contentOffset.y)
+    }
+    return nil
+  }
+
+  /// Correct only the displacement of that same message, after the new rows commit. A new
+  /// gesture, jump, visit or list takes precedence over the correction.
+  func restore(_ anchor: HistoryAnchor, resolve: () -> ThreadListScrollPlan.Target?) async {
+    await Task.yield()
+    var settled = 0
+    for _ in 0..<Self.maxRetries {
+      guard !Task.isCancelled, requestGeneration == anchor.generation,
+        let list = anchor.list, list === resolveLiveCollectionView(),
+        !list.isTracking, !list.isDragging, !list.isDecelerating, !list.isScrollAnimating,
+        case .item(let row, let minimum) = resolve()
+      else { return }
+      if !list.hasUncommittedUpdates, list.bounds.height > 0, list.numberOfSections > 0,
+        list.numberOfItems(inSection: 0) >= minimum, row >= 0, row < minimum,
+        let frame = list.layoutAttributesForItem(at: IndexPath(item: row, section: 0))?.frame
+      {
+        let y = frame.minY - anchor.y
+        guard y.isFinite else { return }
+        if abs(y - list.contentOffset.y) > 0.5 {
+          settled = 0
+          list.setContentOffset(CGPoint(x: list.contentOffset.x, y: y), animated: false)
+        } else {
+          settled += 1
+          if settled >= Self.requiredSettledChecks { return }
+        }
+      }
+      try? await Task.sleep(for: Self.retryInterval)
+    }
+  }
+
   /// Only a thread that still fits on screen needs another page without a new scroll.
   var fitsViewport: Bool {
     guard let list = resolveLiveCollectionView(), !list.hasUncommittedUpdates, list.contentSize.height > 0 else {
@@ -91,7 +157,7 @@ final class ThreadListScroller {
 
   /// A batch or the trailing sentinel can lag behind the last scroll event. Only wait at
   /// the end itself: a later change in row heights must not turn a short drag into a return.
-  func confirmEnd(_ confirmed: @escaping () -> Void) -> Task<Void, Never>? {
+  func confirmEnd(_ confirmed: @escaping @MainActor () -> Void) -> Task<Void, Never>? {
     guard let list = resolveLiveCollectionView(), remainingToBottom(list) <= Self.settleTolerance else { return nil }
     if showsEnd(list) {
       confirmed()
@@ -132,14 +198,21 @@ final class ThreadListScroller {
   /// bar. Not so a list that SwiftUI lays out anew, which can stand at its top for a moment, or the
   /// way to an end that came closer, as when the phone turns.
   var isTakenElsewhere: Bool {
-    guard let collectionView, collectionView.isScrollAnimating else { return false }
+    guard let collectionView, collectionView.isScrollAnimating, !collectionView.hasUncommittedUpdates else {
+      return false
+    }
     guard let sent, CACurrentMediaTime() < sent.until else { return true }
-    return collectionView.contentOffset.y < sent.to - 2
+    // Being short of our target is normal during an animation. Only travel above
+    // its range on unchanged content indicates another scroll.
+    let y = collectionView.contentOffset.y
+    if y + collectionView.adjustedContentInset.top <= 2 { return true }
+    return y < sent.upper - 2 && abs(collectionView.contentSize.height - sent.height) <= 2
   }
 
   /// Cancels any pending scroll request, such as when the user begins dragging, the screen leaves
   /// the window, or the displayed session changes.
   func cancel() {
+    sent = nil
     requestGeneration &+= 1
     pendingRequest = nil
     pendingTask?.cancel()
@@ -361,7 +434,11 @@ final class ThreadListScroller {
       collectionView.setContentOffset(collectionView.contentOffset, animated: false)
     }
     guard abs(targetY - collectionView.contentOffset.y) > 0.5 else { return }
-    sent = animated ? (targetY, CACurrentMediaTime() + 0.6) : nil
+    if animated {
+      sent = (
+        min(targetY, collectionView.contentOffset.y), collectionView.contentSize.height, CACurrentMediaTime() + 0.6
+      )
+    }
     collectionView.setContentOffset(
       CGPoint(x: collectionView.contentOffset.x, y: targetY),
       animated: animated

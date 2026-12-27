@@ -1093,7 +1093,8 @@ final class SessionModel {
   /// Puts the host's page of entries before the first one here, once `ready` returns; false when
   /// none was read. The page is the host's own size, or `entries` back to the start of their turn.
   func loadOlder(
-    entries: Int? = nil, ready: () async -> Void = {}, shouldInsert: @MainActor () -> Bool = { true }
+    entries: Int? = nil, ready: () async -> Void = {}, shouldInsert: @MainActor () -> Bool = { true },
+    beforeInsert: @MainActor () -> Bool = { true }
   ) async -> Bool {
     guard let before = older, !loadingOlder, cachedAt == nil else { return false }
     let generation = threadGeneration
@@ -1114,7 +1115,8 @@ final class SessionModel {
       page = again
     }
     // The reader may have turned around during either the wait or the second read.
-    guard threadGeneration == generation, shouldInsert() else { return false }
+    // Capture the reading position only at the last check, after any second read.
+    guard threadGeneration == generation, shouldInsert(), beforeInsert() else { return false }
     return prepend(page, before: before)
   }
 

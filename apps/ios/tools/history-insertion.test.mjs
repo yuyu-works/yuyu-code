@@ -35,12 +35,18 @@ function runSwift(input) {
 }
 
 const host = `
+struct ConversationItem { let id: String }
 struct Field { var stringValue: String? }
 struct Page { var entries: [[String: Field]] = [] }
 
 final class Model {
   var session: Int? = 1, older: Int? = 1440, cachedAt: Int?
   var rowCount = 20
+  var thread: Int? = 1
+  var items: [ConversationItem] {
+    (0..<rowCount).map { ConversationItem(id: String(97201 + $0 - (rowCount - 20))) }
+  }
+  var didInsert: () -> Void = {}
   func makeWaitingRows() {}
   var loadingOlder = false, pageEntryChanged = false
   var threadGeneration = 0, reads = 0, inserts = 0
@@ -55,6 +61,7 @@ final class Model {
 
   func prepend(_ page: Page, before: Int) -> Bool {
     inserts += 1
+    didInsert()
     return true
   }
 
@@ -129,15 +136,16 @@ function between(source, start, end) {
   return source.slice(first, last)
 }
 
-test('one early drag loads one page and only a verified return resumes streaming', () => {
+test('history preserves the reading position and follows output only after a real return', () => {
   const screen = read('Session/SessionScreen')
   const scroller = read('Session/ThreadListScroller')
   // Run the app's callbacks against a virtual clock and a synthetic list. Stay inside
   // the prefetch range after insertion so layout cannot hide a second page request.
   const input = `
 import Foundation
+import CoreGraphics
 import Observation
-enum ScrollPhase { case idle, interacting, decelerating }
+enum ScrollPhase { case idle, interacting, decelerating, animating }
 ${between(screen, '@Observable', 'struct SessionScreen:')}
 ${between(read('App/SessionModel'), 'struct EntriesMark:', '/// A request of the session')}
 ${host}
@@ -158,18 +166,64 @@ enum Clock {
   }
 }
 
+extension IndexPath {
+  init(item: Int, section: Int) { self.init(indexes: [section, item]) }
+  var section: Int { self[0] }
+  var item: Int { self[1] }
+}
+enum ThreadListScrollPlan {
+  enum Target { case item(rowIndex: Int, expectedMinimumRows: Int), bottom(expectedMinimumRows: Int) }
+  static func bottomContentOffsetY(
+    contentHeight: Double, boundsHeight: Double, topInset: Double, bottomInset: Double
+  ) -> Double { max(-topInset, contentHeight + bottomInset - boundsHeight) }
+${between(read('../Packages/YuyuKit/Sources/YuyuKit/ThreadListScrollPlan'), '  public static func leadingRowCount', '  /// Validates a scroll target')}
+}
 typealias UICollectionView = ThreadListScroller
 final class ThreadListScroller {
   var isTracking = false, isDragging = false, isDecelerating = false
   var hasUncommittedUpdates = false, visible = false
   var numberOfSections = 1, distance = 0.0, nearTop = true
-  func numberOfItems(inSection: Int) -> Int { 21 }
-  var indexPathsForVisibleItems: [(section: Int, item: Int)] { [(0, visible ? 20 : 19)] }
+  var requestGeneration: UInt64 = 0
+  var added = 0, correction = 0.0, atTop = false
+  func numberOfItems(inSection: Int) -> Int { 21 + added + (atTop ? 1 : 0) }
+  var indexPathsForVisibleItems: [IndexPath] {
+    [IndexPath(item: atTop ? 1 : (visible ? 20 : 19), section: 0)]
+  }
+  struct Attributes { let frame: CGRect }
+  func layoutAttributesForItem(at path: IndexPath) -> Attributes? {
+    let y = 197.0 + Double(path.item - 1) * 70 + correction
+    return Attributes(frame: CGRect(x: 0, y: y, width: 400, height: 70))
+  }
+  func setContentOffset(_ point: CGPoint, animated: Bool) {
+    contentOffset = point
+    correction = 21 // The inserted rows acquire their measured heights.
+  }
+${between(scroller, '  var waitingAtTop:', '  /// Only a thread that still fits')}
   func resolveLiveCollectionView() -> UICollectionView? { self }
-${scroller.match(/^  private static let (maxRetries|retryInterval|settleTolerance)\b.*$/gm).join('\n')}
+${scroller.match(/^  private static let (maxRetries|retryInterval|settleTolerance|requiredSettledChecks)\b.*$/gm).join('\n')}
   func remainingToBottom(_ list: UICollectionView) -> Double { list.distance }
-  var fitsViewport = false, isTakenElsewhere = false
-  func isNearTop(_ screens: CGFloat) -> Bool { nearTop }
+  var fitsViewport = false, isScrollAnimating = false
+  var collectionView: UICollectionView? { self }
+  var contentOffset = CGPoint.zero
+  var contentSize = CGSize(width: 400, height: 9716)
+  var adjustedContentInset = (top: CGFloat.zero, bottom: CGFloat.zero)
+  var bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
+  typealias CFTimeInterval = Double
+${scroller.match(/^  private var sent: .*$/m)[0]}
+  var settles = 0
+  func scrollToBottom(
+    animated: Bool, stopIfUserDragging: Bool, settle: Bool,
+    onlyIf: () -> Bool, resolveTarget: () -> ThreadListScrollPlan.Target?
+  ) {
+    guard onlyIf(), resolveTarget() != nil else { return }
+    if settle { settles += 1 }
+    scrollCollectionToBottom(self, animated: animated)
+  }
+  func animateOutput() { scrollCollectionToBottom(self, animated: true) }
+${method('Session/ThreadListScroller', 'scrollCollectionToBottom')}
+  func CACurrentMediaTime() -> Double { 0 }
+${between(scroller, '  var isTakenElsewhere:', '  /// Cancels any pending scroll')}
+  func isNearTop(_ screens: CGFloat) -> Bool { screens == 1 ? atTop : nearTop }
 ${between(scroller, '  func confirmEnd(', '  private func remainingToBottom')}
 }
 
@@ -187,10 +241,23 @@ private final class Replay {
   func scrollToEnd(animated: Bool) { follows += 1 }
   func scrollToEnd(_ animated: Bool, _ idle: Bool) { follows += 1 }
   func follow() { follows += 1 }
+  struct Pace { func pause(for duration: Duration) {} }
+  let followPace = Pace(), reduceMotion = false
+  var revealTask: Task<Void, Never>?
+${method('Session/SessionScreen', 'jump')}
+${method('Session/SessionScreen', 'landAtEnd')}
+${method('Session/SessionScreen', 'bottomScrollTarget')}
+  func stopped() {
+    struct Session { var isActivelyRunning = false }
+    let session = Session()
+${between(screen, '        onSessionStatusChange: {\n', '        }\n      )').split('onSessionStatusChange: {')[1]}
+  }
 ${method('Session/SessionScreen', 'draw')}
 ${between(screen, '  static let firstDrawn', '  /// When a message of the user')}
 ${between(screen, '  private func reachUp()', '  /// Takes the items far above')}
-${method('Session/SessionScreen', 'restOrNearTop')}
+  var hasStepSentBack = false
+${method('Session/SessionScreen', 'entryScrollTarget')}
+${between(screen, '  private var waitingAtTop:', '  /// Whether the user')}
 ${method('Session/SessionScreen', 'sentByUser')}
 ${method('Session/SessionScreen', 'olderOnly')}
 ${method('Session/SessionScreen', 'finishedScrolling')}
@@ -207,6 +274,116 @@ ${between(screen, '        let new = CGFloat(scroll.toEnd)', '        track.setF
     let old = EntriesMark(edits: edits - 1, rows: model.rowCount)
     let new = EntriesMark(edits: edits, rows: model.rowCount)
 ${between(screen, '          keepWindow(old, new)', '        },\n        onSessionStatusChange:')}
+  }
+
+  func localBounce() async {
+    model.rowCount = 140
+    let list = listScroller, state = scrollState
+    state.landed = true
+    state.follow(false)
+    state.phase = .decelerating
+    list.atTop = true
+    list.contentOffset.y = -132
+    state.panned(283, began: true)
+    move(to: 4240)
+    for _ in 0..<20 { await Clock.tick() }
+    let before = drawnStart(model.rowCount)
+    list.contentOffset.y = 0
+    state.phase = .idle
+    finishedScrolling()
+    list.added = 60
+    for _ in 0..<40 { await Clock.tick() }
+    let y = list.layoutAttributesForItem(at: IndexPath(item: 61, section: 0))!.frame.minY
+    print("local bounce", before, drawnStart(model.rowCount), Int(y - list.contentOffset.y))
+  }
+
+  func bounce(reverse: Bool = false, leave: Bool = false) async {
+    let state = scrollState, list = listScroller
+    state.landed = true
+    state.follow(false)
+    state.phase = .decelerating
+    list.isDecelerating = true
+    list.atTop = true
+    model.didInsert = { [weak model] in
+      model?.rowCount += 94
+      list.hasUncommittedUpdates = true
+    }
+    state.panned(283, began: true)
+    model.onRead = { _ in try? await Clock.sleep(for: .milliseconds(250)) }
+    list.contentOffset.y = -132
+    move(to: 4240)
+    for ms in stride(from: 0, through: 1200, by: 10) {
+      if ms == 400 {
+        if !reverse && !leave { print("during bounce", model.inserts) }
+        list.contentOffset.y = -87
+        move(to: 10816)
+      }
+      if ms == 410 && reverse { state.panned(-8, began: true) }
+      if ms == 530 && leave { state.endVisit() }
+      if ms == 500 {
+        list.contentOffset.y = 0
+        list.isDecelerating = false
+        state.phase = .idle
+        finishedScrolling()
+      }
+      if ms == 560 {
+        list.added = model.rowCount - 20
+        list.hasUncommittedUpdates = false
+      }
+      if ms.isMultiple(of: 50) { output(ms) }
+      await Clock.tick()
+    }
+    if reverse { print("reverse during bounce", model.reads, model.inserts); return }
+    if leave { print("left before commit", model.inserts, Int(list.contentOffset.y)); return }
+    print("after bounce", model.reads, model.inserts)
+    let row = IndexPath(item: 95, section: 0)
+    let y = list.layoutAttributesForItem(at: row)!.frame.minY - list.contentOffset.y
+    print("anchor", model.items[row.item - 1].id, Int(y))
+    list.atTop = false
+    model.didInsert = {}
+    state.panned(120, began: true)
+    finishedScrolling()
+    for _ in 0..<50 { await Clock.tick() }
+    print("continue", model.reads, model.inserts)
+  }
+
+  func tail(_ path: String) {
+    let state = scrollState, list = listScroller
+    state.landed = true
+    state.follow(false)
+    list.visible = true
+    if path == "tap" {
+      jump()
+    } else {
+      state.panned(-3200, began: true)
+      finishedScrolling()
+    }
+    // A segmented reply returns to zero, then its last part grows during our animation.
+    state.phase = .animating
+    list.isScrollAnimating = true
+    list.contentOffset.y = 8254
+    list.animateOutput()
+    list.contentOffset.y = 8874
+    move(to: 78)
+    follows = 0
+    for remaining in [212.0, 275, 301, 369] {
+      output(Int(remaining))
+      move(to: remaining)
+    }
+    state.phase = .idle
+    list.isScrollAnimating = false
+    finishedScrolling()
+    list.contentOffset.y = 9007
+    list.contentSize.height = 9007 + 800 + 369
+    list.settles = 0
+    stopped()
+    print(path, state.following, follows > 0, list.settles, Int(list.contentSize.height - 800 - list.contentOffset.y))
+    state.dragging = true
+    state.phase = .interacting
+    state.panned(80, began: true)
+    move(to: 449)
+    stopped()
+    print("drag away", state.following, list.settles)
   }
 
   func run(_ name: String, returnToEnd: Bool = false) async {
@@ -277,6 +454,12 @@ ${between(screen, '          keepWindow(old, new)', '        },\n        onSessi
     print(name, hiddenAbove ?? -1, model.reads, model.inserts, state.following, follows > 0)
   }
 }
+await Replay().localBounce()
+await Replay().bounce()
+await Replay().bounce(reverse: true)
+await Replay().bounce(leave: true)
+Replay().tail("tap")
+Replay().tail("manual")
 for name in ["local", "remote", "reverse early", "cancel", "leave", "jump", "outside", "switch during read"] {
   await Replay().run(name)
 }
@@ -285,8 +468,20 @@ for name in ["immediate", "batch", "sentinel", "reverse", "estimate", "timeout",
   await Replay().run(name, returnToEnd: true)
 }
 `
-  // First drawn index, host reads, prepends, following, requests to follow output.
+  // Check the viewport before and after insertion, then both ways to return to the end.
   assert.deepEqual(runSwift(input.replaceAll('Task.sleep(', 'Clock.sleep(')), [
+    'local bounce 120 60 197',
+    'during bounce 0',
+    'after bounce 1 1',
+    'anchor 97201 197',
+    'continue 2 2',
+    'reverse during bounce 1 0',
+    'left before commit 1 0',
+    'tap true true 1 0',
+    'drag away false 1',
+    'manual true true 1 0',
+    'drag away false 1',
+    // First drawn index, host reads, prepends, following, requests to follow output.
     'local 60 0 0 false false',
     'remote 0 1 1 false false',
     'reverse early 0 0 0 false false',
