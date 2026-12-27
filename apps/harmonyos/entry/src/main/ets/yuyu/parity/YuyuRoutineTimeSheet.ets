@@ -309,7 +309,7 @@ export struct YuyuRoutineTimeSheet {
             .enabled(change < 0 ? this.minutes > 5 : this.minutes < 720)
             .onClick((): void => { this.minutes += change; this.update(); });
         } else {
-          Text(String(this.minutes) + ' ' + routineCopy(this.lang).schedEveryMinutes)
+          Text(String(this.minutes) + ' ' + (this.lang === 'zh-CN' ? routineCopy(this.lang).schedEveryMinutes : 'min'))
             .fontSize(this.font(25)).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1).textAlign(TextAlign.Center);
         }
       });

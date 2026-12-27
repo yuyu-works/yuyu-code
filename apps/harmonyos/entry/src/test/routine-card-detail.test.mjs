@@ -880,3 +880,21 @@ test('immediate choice editors show a centered heading and close without a save 
     assert.deepEqual(writes, []);
   }
 });
+
+test('the limit menu opens by the right edge and checks only the current value', async t => {
+  const { page, writes } = await detail(t);
+  page.settings = true;
+  for (const minutes of [30, 15]) {
+    const settings = mountedComponent(page, scope.YuyuRoutineSettings);
+    const [menu, options] = all(settings, 'Row').find(row => row.bindMenu).bindMenu;
+    assert.equal(options.placement, 'Placement.BottomRight');
+    const items = all(open(scope.YuyuRoutineSettings, { build: menu }), 'MenuItem');
+    assert.deepEqual(items.map(item => item.selected[0]), kit.ROUTINE_TIME_LIMITS.map(n => n === minutes));
+    assert.ok(items.every(item => item.selectIcon[0]));
+    if (minutes === 30) {
+      controls(settings).find(c => c.label === '15 min').press();
+      await tick();
+      assert.deepEqual(writes, [{ timeLimitMinutes: 15 }]);
+    }
+  }
+});

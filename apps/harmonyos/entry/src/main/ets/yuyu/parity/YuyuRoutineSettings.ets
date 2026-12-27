@@ -173,6 +173,7 @@ export struct YuyuRoutineSettings {
     Menu() {
       ForEach(ROUTINE_TIME_LIMITS, (minutes: number) => {
         MenuItem({ content: formatTimeLimitMinutes(minutes, this.lang) })
+          .selected(minutes === this.rt.timeLimitMinutes).selectIcon(true)
           .onClick((): void => { if (this.online && !this.busy) this.onLimit(minutes); });
       });
     }
@@ -217,7 +218,8 @@ export struct YuyuRoutineSettings {
             .fontColor(this.palette.ink3).layoutWeight(1).textAlign(TextAlign.End);
           YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
         }.width('100%').padding({ left: 16, right: 16 }).constraintSize({ minHeight: 52 })
-        .enabled(this.online && !this.busy).accessibilityGroup(true).bindMenu(this.Limits());
+        .enabled(this.online && !this.busy).accessibilityGroup(true)
+        .bindMenu(this.Limits(), { placement: Placement.BottomRight, enableArrow: false });
       }.width('100%').backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.lineSubtle }).borderRadius(22);
       Text(this.words().limits).fontSize(this.font(13)).fontColor(this.palette.ink3).margin({ left: 8, right: 8, top: 8 });
       Text(routineCopy(this.lang).sectionPrompt).fontSize(this.font(15)).fontWeight(600).fontColor(this.palette.ink2)

@@ -4,7 +4,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as zone from '../../../yuyu_kit/src/main/ets/model/RoutineZone.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutineCardsModel.ts';
 import * as cards from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
-import { all, controls, open, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, open, load, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const scope = {
   ...kit, ...model, ...cards, ...zone, ...load('theme/RoutineStrings.ets', kit),
@@ -95,4 +95,12 @@ test('times stack at 320vp, large text or when the longest label cannot fit with
   const cells = all(sheet, 'Text').filter(text => text.constraintSize?.[0].minHeight === 44);
   assert.equal(cells.length, 3);
   assert.ok(cells.every(c => c.width[0] === '100%' && c.padding[0].left === 8 && c.padding[0].right === 8));
+});
+
+test('the interval count uses the same short minute unit as the presets', t => {
+  const sheet = open(YuyuRoutineTimeSheet, { palette: {}, initial: { kind: 'every', minutes: 30, from: 0 } });
+  t.after(() => sheet.aboutToDisappear());
+  assert.ok(textNodes(sheet).some(node => node.text === '30 min'));
+  controls(sheet).find(c => c.label === '+').press();
+  assert.ok(textNodes(sheet).some(node => node.text === '31 min'));
 });
