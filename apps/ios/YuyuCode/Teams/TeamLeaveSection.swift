@@ -82,7 +82,7 @@ private struct LeaveRow: View {
           text: consequences(review), action: yuyuText("Leave and keep code")
         ) { confirm(review) }
       } catch {
-        if !Task.isCancelled { failure = error }
+        if !Task.isCancelled, sync === app.teams.leaveSync { failure = error }
       }
     }
   }
@@ -101,6 +101,7 @@ private struct LeaveRow: View {
           ? yuyuText("You’ve left. This device will retry local cleanup.")
           : project == nil ? yuyuText("You left the team.") : yuyuText("You left the project.")
       } catch {
+        guard sync === app.teams.leaveSync else { return }
         guard error == .unconfirmed else {
           app.teams.retryResourceRead(in: team.id, project: project?.id, from: sync)
           failure = error

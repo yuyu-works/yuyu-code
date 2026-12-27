@@ -20,6 +20,7 @@ public struct TeamRefusal: Error, Equatable, Hashable, Sendable {
   public var status: Int
   public var code: String
   public var retryAfter: TimeInterval?
+  var lastLeadProjectIDs: [String] = []
 
   public init(status: Int, code: String, retryAfter: TimeInterval? = nil) {
     self.status = status
@@ -197,7 +198,7 @@ public struct TeamServer: Sendable {
         guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else { throw .unreached }
         return answer
       }
-      guard let refusal = Self.refusal(data, response) else { throw .unreached }
+      guard let refusal = Self.refusal(data, response, teamLeave: teamLeave) else { throw .unreached }
       if refusal.status == 401 {
         guard retryUnauthorized, finalPass == nil, refused == nil else { throw .signInNeeded }
         refused = token
@@ -215,13 +216,20 @@ public struct TeamServer: Sendable {
   }
 
   /// The team server names its errors in snake case. Gateways answer in prose, with a page or not at all.
-  private static func refusal(_ data: Data, _ response: HTTPURLResponse) -> TeamRefusal? {
+  private static func refusal(_ data: Data, _ response: HTTPURLResponse, teamLeave: TeamLeave? = nil) -> TeamRefusal? {
     guard let body = try? JSONDecoder().decode(JSONValue.self, from: data), let code = body["error"]?.stringValue,
       code.wholeMatch(of: /[a-z][a-z0-9_]*/) != nil
     else { return nil }
     let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-    return TeamRefusal(
+    var refusal = TeamRefusal(
       status: response.statusCode, code: code, retryAfter: seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+    if teamLeave != nil, refusal.status == 409, code == "last_lead",
+      let ids = try? body["projectIds"]?.decode(as: [String].self),
+      ids.allSatisfy({ TeamIDs.bytes($0) != nil }), Set(ids).count == ids.count
+    {
+      refusal.lastLeadProjectIDs = ids
+    }
+    return refusal
   }
 }
 

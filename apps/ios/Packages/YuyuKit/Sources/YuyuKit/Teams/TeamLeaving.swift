@@ -81,7 +81,8 @@ public enum TeamLeaveError: Error, Equatable, Sendable {
   /// The request may have reached the server. Only a fresh membership check can lift the hold.
   case unconfirmed
 
-  fileprivate init(_ error: TeamServerError, wholeTeam: Bool = false) {
+  fileprivate init(_ error: TeamServerError, team: TeamSync.Held? = nil, preview: [TeamLeaveReview.Project]? = nil) {
+    let wholeTeam = team != nil
     switch error {
     case .signInNeeded: self = .signIn
     case .unreached: self = .unavailable
@@ -92,7 +93,7 @@ public enum TeamLeaveError: Error, Equatable, Sendable {
         case "leave_scope_unavailable" where wholeTeam: .scopeUnavailable
         case _ where wholeTeam && refusal.status == 429: .rateLimited
         case "team_owner": .owner
-        case "last_lead": .lastLead([])
+        case "last_lead": .lastLead(team?.leadProjects(refusal.lastLeadProjectIDs, preview: preview) ?? [])
         case "last_member": .lastMember
         case "restore_replay_mode": .restoring
         case "device_not_allowed", "reauth_required": .signIn
@@ -149,7 +150,7 @@ extension TeamSync {
           try await checkProject(held, project, account.api)
           review = TeamLeaveReview(id: id, team: team, project: project, expires: nil, projects: [])
         } else {
-          review = try await previewLeave(team, id)
+          review = try await previewLeave(held, id)
         }
         guard canSendLeave else {
           discardLeave(review)
@@ -162,7 +163,8 @@ extension TeamSync {
     return try result.get()
   }
 
-  private func previewLeave(_ team: String, _ id: UUID) async throws(TeamLeaveError) -> TeamLeaveReview {
+  private func previewLeave(_ held: Held, _ id: UUID) async throws(TeamLeaveError) -> TeamLeaveReview {
+    let team = held.place.team
     requests.leaveScope.begin(id)
     do throws(TeamLeaveError) {
       guard requests.canLeave else { throw .rateLimited }
@@ -171,9 +173,9 @@ extension TeamSync {
         preview = try await account.api.send(
           "POST", "/api/v1/teams/\(team)/leave/preview", body: .object([:]), teamLeave: .preview(id))
       } catch {
-        guard canSendLeave else { throw .changed }
+        guard canSendLeave, requests.leaveScope.contains(id) else { throw .changed }
         if error.needsMembershipCheck { _ = await stillIn(team, nil) }
-        throw TeamLeaveError(error, wholeTeam: true)
+        throw TeamLeaveError(error, team: held)
       }
       let expires = time.now() + .seconds(300)
       guard !preview.scopeToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -304,7 +306,7 @@ extension TeamSync {
       }
       failure = .unavailable
     } catch {
-      failure = TeamLeaveError(error, wholeTeam: project == nil)
+      failure = TeamLeaveError(error, team: project == nil ? held : nil, preview: review.projects)
       // An unused last slot proves no POST was dispatched, even if access or the pass expired.
       if !requests.window.finished(batch.id) {
         cancelDeparture(held, project)
@@ -389,6 +391,23 @@ extension TeamSync {
 }
 
 extension TeamSync.Held {
+  /// A rejected preview has no codes. At confirmation, even a known name must belong to that preview.
+  fileprivate func leadProjects(_ ids: [String], preview: [TeamLeaveReview.Project]?) -> [String] {
+    guard !ids.isEmpty, let detail = visibleDetail else { return [] }
+    var names: [String: String] = [:]
+    for project in detail.projects { names[project.id] = project.name }
+    if let preview {
+      var reviewed: [String: String] = [:]
+      for item in preview {
+        let code = item.code.wholeMatch(of: /[A-Za-z0-9_-]{1,100}/) != nil ? item.code : nil
+        reviewed[item.id] = names[item.id] ?? code
+      }
+      names = reviewed
+    }
+    let labels = ids.compactMap { names[$0] }
+    return labels.count == ids.count ? labels : []
+  }
+
   var visibleDetail: TeamDetail? {
     guard saved[nil].departure == nil || sendingLeave == "" else { return nil }
     var visible = saved.detail

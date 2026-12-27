@@ -51,9 +51,9 @@ struct TeamLeavingTests {
       return sync
     }
 
-    static func row(_ id: String, _ code: String, alone: Bool = false) -> JSONValue {
+    static func row(_ id: String, _ code: String, alone: Bool = false, lead: Bool = false) -> JSONValue {
       [
-        "id": .string(id), "code": .string(code), "role": alone ? "lead" : "member",
+        "id": .string(id), "code": .string(code), "role": alone || lead ? "lead" : "member",
         "memberCount": alone ? 1 : 2, "willEmpty": .bool(alone),
       ]
     }
@@ -361,6 +361,52 @@ struct TeamLeavingTests {
       #expect(s.world.now.asked.count == (confirming ? 2 : 1))
       #expect(try s.phone.keys == keys)
       #expect(await s.phone.start().team?.id == s.world.id)
+    }
+  }
+
+  @Test func lastLeadUsesOnlyThisTeamsNamesAndTheConfirmedPreview() async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let team = s.world.id
+    let extra = TeamWorld.id(1000)
+    s.resetRequests()
+    s.world.change {
+      $0.once["/leave/preview"] = .json(
+        409, ["error": "last_lead", "projectIds": [.string(s.other), .string(s.project)]])
+    }
+    await #expect(throws: TeamLeaveError.lastLead(["Maps", "Atlas"])) { try await sync.reviewLeave(team) }
+    #expect(s.world.now.asked == ["POST /\(team)/leave/preview"])
+
+    s.resetRequests()
+    let projects = [Setting.row(s.project, "ATLAS", lead: true), Setting.row(extra, "P-7", lead: true)]
+    s.world.change {
+      $0.once["/leave/preview"] = .json(200, ["scopeToken": "sample", "projects": .array(projects)])
+      $0.once["/leave/confirm"] = .json(
+        409, ["error": "last_lead", "projectIds": [.string(s.project), .string(extra)]])
+    }
+    let review = try await sync.reviewLeave(team)
+    await #expect(throws: TeamLeaveError.lastLead(["Atlas", "P-7"])) { try await sync.leave(review) }
+    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
+    #expect(s.world.now.asked == ["POST /\(team)/leave/preview", "POST /\(team)/leave/confirm"])
+    #expect(await sync.team?.projects.count == 2)
+  }
+
+  @Test func lastLeadWithoutARecognizableListStaysGeneric() async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let extra = TeamWorld.id(1000)
+    let projects = [Setting.row(s.project, "ATLAS"), Setting.row(extra, "not a project code")]
+    let ids: [JSONValue] = [
+      "unexpected", [.string(s.project), 42], ["not-an-id"], [.string(s.other)], [.string(extra)],
+      [.string(s.project), .string(s.project)],
+    ]
+    for list in ids {
+      s.world.change {
+        $0.once["/leave/preview"] = .json(200, ["scopeToken": "sample", "projects": .array(projects)])
+        $0.once["/leave/confirm"] = .json(409, ["error": "last_lead", "projectIds": list])
+      }
+      let review = try await sync.reviewLeave(s.world.id)
+      await #expect(throws: TeamLeaveError.lastLead([])) { try await sync.leave(review) }
     }
   }
 
@@ -816,8 +862,8 @@ struct TeamLeavingTests {
     #expect(await offline.team?.id == s.world.id)
   }
 
-  @MainActor @Test(.timeLimit(.minutes(1)))
-  func followDiscardsALateReceiptEvenAfterTheSameAccountReturns() async throws {
+  @MainActor @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func followDiscardsALateReceiptEvenAfterTheSameAccountReturns(_ refused: Bool) async throws {
     let s = try Setting()
     let sent = AsyncStream.makeStream(of: Void.self)
     let resume = AsyncStream.makeStream(of: Void.self)
@@ -839,6 +885,11 @@ struct TeamLeavingTests {
     _ = try await s.phone.look(sync)
     let keys = try s.phone.keys
     let review = try await sync.reviewLeave(s.world.id)
+    if refused {
+      s.world.change {
+        $0.once["/leave/confirm"] = .json(409, ["error": "last_lead", "projectIds": [.string(s.project)]])
+      }
+    }
     let leaving = Task {
       defer { sent.continuation.finish() }
       return try await sync.leave(review)
