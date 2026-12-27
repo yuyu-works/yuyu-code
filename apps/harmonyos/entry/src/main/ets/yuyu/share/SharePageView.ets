@@ -1,5 +1,6 @@
 import { publishedArtifactShortUrl } from '@yuyu/kit';
 import type { ShareAccess } from '@yuyu/kit';
+import { TurnDots } from '../../components/TurnDots';
 import { YuyuButton } from '../../components/YuyuControls';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { SYSTEM_FONT_SCALE_KEY, WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY } from '../../entryability/EntryAbility';
@@ -239,8 +240,9 @@ export struct SharePageView {
         this.CaptionBlock();
       } else if (this.snapshot.availability === 'loading') {
         Row() {
-          LoadingProgress().width(30).height(30).color(this.palette.ink2);
-        }.width('100%').height(180).justifyContent(FlexAlign.Center);
+          TurnDots({ phase: 'read', dotGridSize: 30, color: this.palette.ink2, reduceMotion: this.still });
+        }.width('100%').height(180).justifyContent(FlexAlign.Center)
+        .accessibilityGroup(true).accessibilityText(this.zh ? '正在加载' : 'Loading');
       } else {
         Text(readProblem(this.snapshot, this.zh)).fontColor(this.palette.ink)
           .fontSize(scaledFont(16, this.step)).width('100%')
@@ -388,7 +390,9 @@ export struct SharePageView {
             this.CodeValue();
           }
           if (this.snapshot.data.doing === 'newCode') {
-            LoadingProgress().width(20).height(20).color(this.palette.ink2);
+            Row() {
+              TurnDots({ dotGridSize: 20, color: this.palette.ink2, reduceMotion: this.still });
+            }.accessibilityGroup(true).accessibilityText(this.zh ? '正在换访问密码' : 'Changing access code');
           } else {
             Text(this.zh ? '换一个' : 'Change').fontSize(scaledFont(15, this.step)).fontColor(this.palette.control)
               .padding({ top: 8, bottom: 8 }).enabled(this.snapshot.plan.levels === 'on')
@@ -425,7 +429,7 @@ export struct SharePageView {
     Stack() {
       if (this.snapshot.plan.buttons[0] === 'publishing' || this.snapshot.data.doing === 'update') {
         Row({ space: 8 }) {
-          LoadingProgress().width(18).height(18).color(this.palette.onFill);
+          TurnDots({ dotGridSize: 18, color: this.palette.onFill, reduceMotion: this.still });
           Text(this.snapshot.data.doing === 'update' ? (this.zh ? '正在更新' : 'Updating') : this.mainLabel())
             .fontColor(this.palette.onFill).fontSize(scaledFont(16, this.step));
         }

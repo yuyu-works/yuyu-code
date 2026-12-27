@@ -1,6 +1,7 @@
 import type { ShareAccess } from '@yuyu/kit';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
+import { TurnDots } from '../../components/TurnDots';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { accessIcon, atLevel } from './ShareLayout';
 import { levelHint, levelName } from './SharePageText';
@@ -29,7 +30,8 @@ export struct ShareLevels {
 
   private heightVp(): number {
     const wraps = (this.zh ? 62 : 89) * this.scaleFactor > (this.widthVp - 6) / 3 - 8;
-    return Math.max(48, (wraps ? 41 : 22) * this.scaleFactor + 14 + (wraps && this.pending ? 20 : 0));
+    const stacked = this.pending !== undefined && !this.icons();
+    return Math.max(48, (wraps ? 41 : 22) * this.scaleFactor + 14 + (stacked ? 17 + 4 : 0));
   }
 
   private pick(value: ShareAccess): void {
@@ -49,8 +51,8 @@ export struct ShareLevels {
     Flex({ justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center,
       direction: this.icons() ? FlexDirection.Row : FlexDirection.Column }) {
       if (this.pending === level) {
-        LoadingProgress().width(17).height(17).color(this.palette.ink2)
-          .margin({ right: this.icons() ? 6 : 0 });
+        TurnDots({ dotGridSize: 17, color: this.palette.ink2, reduceMotion: this.still })
+          .flexShrink(0).margin({ right: this.icons() ? 6 : 0, bottom: this.icons() ? 0 : 4 });
       } else if (this.icons()) {
         YuyuIcon({ icon: accessIcon(level), iconSize: 17, tint: this.selected === level ? this.palette.ink : this.palette.ink2 })
           .margin({ right: 6 });
