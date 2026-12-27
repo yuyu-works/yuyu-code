@@ -83,6 +83,7 @@ export struct YuyuRoutineCardPage {
   @State private switchVersion: number = 0;
   @State private refreshing: boolean = false;
   @State private writing: boolean = false;
+  @State private stopping: boolean = false;
   @State private showTime: boolean = false;
   @State private showLevel: boolean = false;
   @State private sheetTarget: Routine | undefined = undefined;
@@ -776,14 +777,33 @@ export struct YuyuRoutineCardPage {
       'First run ' + this.when(this.next(), true) + '. Tap “Run now” to try it.';
   }
 
+  private async stop(run: RoutineRun): Promise<void> {
+    if (!this.hostOnline() || this.stopping || this.unsubEvents === null || run.routineId !== this.routineId) return;
+    this.stopping = true;
+    try {
+      await this.store.cancelRoutineRun(this.hostId, run.id);
+      this.historyRevision++;
+    } catch (e) {
+      this.fail((e as Error).message);
+    } finally {
+      this.stopping = false;
+    }
+  }
+
   @Builder
-  private More() {
+  private More(run?: RoutineRun) {
     Menu() {
       MenuItem({ content: routineCopy(this.lang).renameEllipsis })
         .onClick((): void => this.edit('name', this.grantRevision));
       MenuItem({ content: routineCopy(this.lang).duplicate })
         .onClick((): void => { if (this.hostOnline() && this.routine()) this.onDuplicate(this.routine()!); });
       MenuItem({ content: routineCopy(this.lang).reload }).onClick((): void => { void this.reloadAll(); });
+      if (run && (run.status === 'running' || run.status === 'waiting')) {
+        MenuItem({ content: routineCopy(this.lang).stopRun }).contentFontColor(this.palette.danger)
+          .enabled(!this.stopping).onClick((): void => {
+            if (this.routine()?.activeRun?.id === run.id) void this.stop(run);
+          });
+      }
       MenuItem({ content: routineCopy(this.lang).deleteEllipsis }).contentFontColor(this.palette.danger)
         .onClick((): void => this.confirmDelete());
     }
@@ -803,7 +823,7 @@ export struct YuyuRoutineCardPage {
         YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
       }.height(44).width(44).backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.line })
       .borderRadius(22).enabled(this.hostOnline() && !!this.routine() && !this.writing && !this.savingScope)
-      .accessibilityText(this.lang === 'zh-CN' ? '更多' : 'More').bindMenu(this.More());
+      .accessibilityText(this.lang === 'zh-CN' ? '更多' : 'More').bindMenu(this.More(this.routine()?.activeRun));
     }.width('100%').padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 10 });
   }
 
@@ -891,6 +911,7 @@ export struct YuyuRoutineCardPage {
           YuyuRoutineResults({ store: this.store, rt: this.routine()!, palette: this.palette, lang: this.lang,
             hour24: this.hour24, now: this.now, firstRun: this.firstRun(), revision: this.historyRevision,
             onOpenSession: this.onOpenSession, onOpenArtifact: this.onOpenArtifact,
+            stopping: this.stopping, onStop: (run: RoutineRun): void => { void this.stop(run); },
             onRun: (): void => { if (this.routine()) void this.act('run', this.routine()!); },
             onFix: (run: RoutineRun): void => this.fix(run) })
             .visibility(this.settings ? Visibility.None : Visibility.Visible);

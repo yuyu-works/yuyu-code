@@ -4,6 +4,7 @@ import { readRoutineHistory, resultPreview, routineHistoryForDisplay, routineRes
 import type { DisplayHistory, RoutineHistory, RoutineResultPlan, RoutineResultRow } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
 import { openRequestHeadline } from '../../components/RequestCopy';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
+import { overviewStrings } from '../../theme/OverviewStrings';
 import { requestStrings } from '../../theme/RequestStrings';
 import { answerChoices, choosePermissions } from './YuyuNeedActions';
 import { batchIdentity } from './YuyuNeedModel';
@@ -95,7 +96,8 @@ export struct YuyuRoutineResults {
   @State private plan: RoutineResultPlan = routineResults([], undefined, [], 0);
   private expansion: Map<string, boolean> = new Map();
   @State private loading: boolean = false;
-  @State private stopping: string = '';
+  @Prop stopping: boolean = false;
+  onStop: (run: RoutineRun) => void = () => {};
   @State private error: string = '';
   @State private older: number | undefined = undefined;
   @State private answering: boolean = false;
@@ -204,20 +206,6 @@ export struct YuyuRoutineResults {
     }
   }
 
-  private async stop(run: RoutineRun): Promise<void> {
-    if (!this.online() || this.stopping) return;
-    this.stopping = run.id;
-    try {
-      await this.store.cancelRoutineRun(this.rt.hostId, run.id);
-      await this.read();
-    } catch (e) {
-      this.error = (e as Error).message;
-      this.store.showToast(this.error, '', undefined, 'alert');
-    } finally {
-      this.stopping = '';
-    }
-  }
-
   private day(row: RoutineResultRow): string {
     if (!row.at) return routineCardWords(this.lang).unknown;
     if (row.daysAgo === 0) return routineCardWords(this.lang).today;
@@ -278,7 +266,7 @@ export struct YuyuRoutineResults {
     const pending = this.store.pendingAsksBySession[sid];
     const words = routineCardWords(this.lang);
     const view: RunAsk = {
-      items: [], stamp: '', heading: routineCopy(this.lang).runStatusWaiting, target: '', why: '',
+      items: [], stamp: '', heading: overviewStrings(this.lang).liveStatusWaiting, target: '', why: '',
       dangerous: false, quick: false, since: run.startedAt,
     };
     if (!this.online() || !sid || !active || active.activeRun?.id !== run.id || active.activeRun.status !== 'waiting' ||
@@ -358,7 +346,9 @@ export struct YuyuRoutineResults {
             Text(requestStrings(this.lang).destructive).fontSize(this.font(12)).fontColor(this.palette.dangerStrong)
               .backgroundColor(this.palette.dangerTint).padding(4).borderRadius(6).margin({ right: 6 });
           }
-          Text(view.heading).fontSize(this.font(15.5)).fontColor(this.palette.ink).margin({ right: 5 });
+          if (view.heading !== overviewStrings(this.lang).liveStatusWaiting || view.target) {
+            Text(view.heading).fontSize(this.font(15.5)).fontColor(this.palette.ink).margin({ right: 5 });
+          }
           if (view.target) {
             Text(view.target).fontFamily(MONO_FONT_FAMILY).fontSize(this.font(14)).fontColor(this.palette.ink)
               .backgroundColor(withAlpha(this.palette.attDot, 0.11)).padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -377,10 +367,7 @@ export struct YuyuRoutineResults {
           else this.store.openRequestSheet('', this.rt.hostId);
         },
         onAnswer: (allow: boolean): void => { void this.answer(row.run, view, allow); } });
-      Text(resultWords(this.lang).stop).fontSize(this.font(14)).fontColor(this.palette.danger)
-        .constraintSize({ minHeight: 44 }).enabled(this.online() && !this.stopping)
-        .onClick((): void => { void this.stop(row.run); });
-    }.width('100%').backgroundColor(this.palette.attTint).padding({ top: 12, left: 16, right: 16, bottom: 8 })
+    }.width('100%').backgroundColor(this.palette.attTint).padding({ top: 12, left: 16, right: 16, bottom: 14 })
     .border({ width: 0.5, color: this.palette.lineSubtle }).borderRadius(20);
   }
 
@@ -410,7 +397,7 @@ export struct YuyuRoutineResults {
           Text(this.time(row)).fontSize(this.font(16)).fontWeight(600).fontFeature("'tnum' 1")
             .fontColor(row.unread ? this.palette.control : this.palette.ink);
           if (row.run.status === 'waiting') {
-            Text(routineCopy(this.lang).runStatusWaiting).fontSize(this.font(13)).fontColor(this.palette.att).margin({ left: 8 });
+            Text(overviewStrings(this.lang).liveStatusWaiting).fontSize(this.font(13)).fontColor(this.palette.att).margin({ left: 8 });
           } else if (row.run.trigger === 'manual' || row.run.trigger === 'catch-up') {
             Text(row.run.trigger === 'manual' ? routineCopy(this.lang).runTriggerManual : routineCopy(this.lang).runTriggerCatchUp)
               .fontSize(this.font(12)).fontColor(this.palette.ink2).padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -443,7 +430,7 @@ export struct YuyuRoutineResults {
       }
       Button(resultWords(this.lang).stop).fontSize(this.font(15)).fontWeight(600).fontColor(this.palette.danger)
         .backgroundColor(this.palette.subtle).constraintSize({ minHeight: 44 }).flexGrow(1)
-        .enabled(this.online() && !this.stopping).onClick((): void => { void this.stop(run); });
+        .enabled(this.online() && !this.stopping).onClick((): void => this.onStop(run));
     }.width('100%').margin({ top: 12 });
   }
 

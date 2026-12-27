@@ -835,3 +835,33 @@ test('the command uses a light tint of the attention color', async t => {
   const command = textNodes(page).find(node => node.text === 'git status');
   assert.equal(command.set.backgroundColor[0], scope.withAlpha(page.palette.attDot, 0.11));
 });
+
+test('waiting and running share stop in the menu, only a running card also shows stop', async t => {
+  for (const status of ['waiting', 'running', undefined]) {
+    const activeRun = status ? { id: 'live', routineId: 'daily', sessionId: 's', status, startedAt: 1 } : undefined;
+    const { page, store, refresh } = await detail(t, { row: { activeRun } });
+    const stopped = [];
+    store.cancelRoutineRun = async (host, run) => stopped.push([host, run]);
+    const stop = controls(page).find(c => c.label === 'Stop run');
+    assert.equal(!!stop, !!status);
+    const button = controls(page).find(c => c.label === 'Stop');
+    assert.equal(!!button, status === 'running');
+    if (!status) continue;
+    if (status === 'waiting') {
+      assert.match(textOn(page), /Needs you/);
+      assert.doesNotMatch(textOn(page), /Waiting for you/);
+    }
+    stop.press();
+    button?.press();
+    await tick();
+    assert.deepEqual(stopped, [['h1', 'live']]);
+    if (button) {
+      button.press();
+      await tick();
+      assert.equal(stopped.length, 2);
+    }
+    await refresh({ activeRun: { ...activeRun, id: 'replacement' } });
+    stop.press();
+    assert.equal(stopped.length, button ? 2 : 1);
+  }
+});
