@@ -28,6 +28,8 @@
     "findDisk": "没停在「完全磁盘访问权限」？在左边点「隐私与安全」，再点它。",
     "unknownControl": "macOS 27.3 起点「＋」，在「最近请求」里选{{name}}，更早的版本把{{name}} 拖进列表。",
     "unknown": "macOS 27.3 起打开{{name}} 旁边的开关或点「＋」添加，更早的版本把{{name}} 拖进列表。",
+    "computerControl": "让{{name}}读取应用的窗口，并在里面点击和输入。",
+    "systemControl": "Computer use：在应用中点击与输入。",
     "note": "这两项权限由 macOS 授予{{name}}。"
   }
 }

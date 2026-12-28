@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import type { ComputerApp, ComputerUseStatus } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
 import { permissionDescription } from '@renderer/lib/mac-permissions'
-import { macControlPermission } from '@shared/yuyu/mac-permissions'
+import { macControlPermission, macPermissionItem } from '@shared/yuyu/mac-permissions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -252,11 +252,18 @@ export function buildComputerUseSection({
       ? ([
           {
             id: 'accessibility',
+            item: macPermissionItem(
+              'accessibility',
+              currentLocale(),
+              remote ? undefined : window.kettu.macVersion,
+            ),
             setting: 'computer-use.accessibility',
             description: permissionDescription(
               remote
                 ? i18n.t('yuyu:macControl', { names: macControlPermission(currentLocale()) })
-                : t('computer.accessibility.description'),
+                : i18n.t('mac-permissions:macGuide.computerControl', {
+                    name: productName(currentLocale()),
+                  }),
               'accessibility',
               status?.accessibility === 'granted',
               remote,
@@ -275,6 +282,11 @@ export function buildComputerUseSection({
           },
           {
             id: 'screen-recording',
+            item: macPermissionItem(
+              'screen-recording',
+              currentLocale(),
+              remote ? undefined : window.kettu.macVersion,
+            ),
             description: permissionDescription(
               t('computer.screenRecording.description'),
               'screen-recording',

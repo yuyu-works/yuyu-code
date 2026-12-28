@@ -3,7 +3,7 @@ import { SquareLock02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import { permissionDescription } from '@renderer/lib/mac-permissions'
-import { macControlPermission } from '@shared/yuyu/mac-permissions'
+import { macControlPermission, macPermissionItem } from '@shared/yuyu/mac-permissions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useHostPlatform } from '@renderer/lib/host-platform'
@@ -106,11 +106,16 @@ export function useSystemPermissionsSection(): SectionDef | null {
     },
     {
       id: 'accessibility',
+      item: macPermissionItem(
+        'accessibility',
+        currentLocale(),
+        remote ? undefined : window.kettu.macVersion,
+      ),
       setting: 'system-permissions.accessibility',
       description: permissionDescription(
         remote
           ? i18n.t('yuyu:macControl', { names: macControlPermission(currentLocale()) })
-          : t('systemPermissions.accessibility.description'),
+          : i18n.t('mac-permissions:macGuide.systemControl'),
         'accessibility',
         status?.accessibility === 'granted',
         remote,
@@ -127,6 +132,11 @@ export function useSystemPermissionsSection(): SectionDef | null {
     },
     {
       id: 'screen-recording',
+      item: macPermissionItem(
+        'screen-recording',
+        currentLocale(),
+        remote ? undefined : window.kettu.macVersion,
+      ),
       description: permissionDescription(
         t('systemPermissions.screenRecording.description'),
         'screen-recording',

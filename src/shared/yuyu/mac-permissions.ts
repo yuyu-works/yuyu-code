@@ -1,7 +1,7 @@
 // What macOS calls the two permissions computer use and Remote Desktop need, in System Settings ›
 // Privacy & Security. The one to control the computer was Accessibility up to macOS 26, has another
 // name in 27 and a third from 27.3, where an item called Accessibility is only for assistive apps.
-// The names of 27.3 are from https://support.apple.com/148830.
+// The 27.3 names match the English and Simplified Chinese System Settings strings.
 
 import type { ComputerPermissionKind } from '../computer-use'
 import { macGuide as en } from '../locales/en/mac-permissions.json'
@@ -11,7 +11,7 @@ import { productName } from './brand'
 /** Each name by itself, from the oldest system to the newest. */
 export const MAC_CONTROL_NAMES = {
   en: ['Accessibility', 'Device Control and Data Access', 'System & App Protection Override'],
-  zh: ['辅助功能', '设备控制和数据访问', '系统与 App 保护覆盖'],
+  zh: ['辅助功能', '设备控制和数据访问', '系统与App保护覆盖'],
 } as const
 
 const language = (locale: string): 'en' | 'zh' => (locale.startsWith('zh') ? 'zh' : 'en')
@@ -47,6 +47,20 @@ export function macScreenPermission(locale: string, version?: string): string {
     return language(locale) === 'zh' ? '屏幕录制' : 'Screen Recording'
   }
   return language(locale) === 'zh' ? '录屏与系统录音' : 'Screen & System Audio Recording'
+}
+
+// Without the local version, keep the catalog entry used by other hosts and agents.
+export function macPermissionItem(
+  kind: ComputerPermissionKind,
+  locale: string,
+  version?: string,
+): { name: string; keywords: string } | undefined {
+  if (!version) return
+  const label = kind === 'accessibility' ? macControlPermission : macScreenPermission
+  return {
+    name: label(locale, version),
+    keywords: [label('en', '14'), label('zh-CN', '14'), label('en', version)].join(' '),
+  }
 }
 
 /** `text` with the names in place of `{{macControl}}` and `{{macScreen}}`. */

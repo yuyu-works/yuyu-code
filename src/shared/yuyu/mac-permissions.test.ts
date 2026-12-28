@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { macPermissionGuide } from './mac-permissions'
+import { macPermissionGuide, macPermissionItem } from './mac-permissions'
 
 for (const locale of ['en', 'zh-CN']) {
   const zh = locale === 'zh-CN'
@@ -55,3 +55,19 @@ for (const locale of ['en', 'zh-CN']) {
     }
   }
 }
+
+it.each([
+  ['zh-CN', '系统与App保护覆盖', '录屏与系统录音'],
+  ['en', 'System & App Protection Override', 'Screen & System Audio Recording'],
+])('uses local settings names and keeps older search terms in %s', (locale, control, screen) => {
+  const access = macPermissionItem('accessibility', locale, '27.3')
+  const capture = macPermissionItem('screen-recording', locale, '27.3')
+  expect(access?.name).toBe(control)
+  expect(capture?.name).toBe(screen)
+  for (const term of ['辅助功能', 'accessibility'])
+    expect(access?.keywords.toLowerCase()).toContain(term)
+  for (const term of ['屏幕录制', 'screen recording'])
+    expect(capture?.keywords.toLowerCase()).toContain(term)
+  expect(macPermissionItem('accessibility', locale, undefined)).toBeUndefined()
+  expect(macPermissionItem('screen-recording', locale, undefined)).toBeUndefined()
+})

@@ -28,6 +28,8 @@
     "findDisk": "Not on “Full Disk Access”? Click “Privacy & Security” on the left, then “Full Disk Access”.",
     "unknownControl": "On macOS 27.3 or later, click “+” and choose {{name}} under “Recently Requested”, or on earlier versions drag {{name}} into the list.",
     "unknown": "On macOS 27.3 or later, turn on the switch next to {{name}} or click “+” to add it, or on earlier versions drag {{name}} into the list.",
+    "computerControl": "Lets {{name}} read apps’ windows and click and type in them.",
+    "systemControl": "Computer use: click and type in apps.",
     "note": "macOS grants both permissions to {{name}}."
   }
 }
