@@ -74,7 +74,7 @@ class WorkflowTaskHomeTreeTest {
     }
 
     @Test
-    fun `interrupted workflow expands origin Started here and multi-round step sessions from taskSessionsById`() {
+    fun `stopped workflow goes to history and resumes below its source with a row per round`() {
         val host = testHost()
         try {
             val origin = SessionSummary(
@@ -148,25 +148,27 @@ class WorkflowTaskHomeTreeTest {
                 loaded = true,
             )
 
-            val nodes = buildHostHomeTree(host, state)
-            assertEquals(1, nodes.size, "Origin session is folded under its workflow task")
-            val node = nodes.single()
+            val stopped = buildHostHomeTree(host, state).single()
+            assertEquals(origin, stopped.session)
+            assertEquals(task, stopped.endedRun)
+            assertEquals(listOf(task), HomeProject.rowsForHost(host, state).flatMap { it.history })
+
+            val resumed = state.copy(tasks = listOf(task.copy(status = TaskStatus.RUNNING)))
+            val nodes = buildHostHomeTree(host, resumed)
+            assertEquals(listOf(origin.id, task.id), nodes.map { it.parentId })
+            assertTrue(HomeProject.rowsForHost(host, resumed).all { it.history.isEmpty() })
+            val node = nodes.last()
             assertTrue(node.isTask)
-            assertTrue(node.isInterrupted)
-            assertEquals(3, node.children.size)
-
-            val startedHere = node.children[0]
-            assertTrue(startedHere.startedHere)
-            assertEquals("sess-origin", startedHere.sessionId)
-
-            val round1 = node.children[1]
+            assertFalse(node.isInterrupted)
+            assertEquals(2, node.children.size)
+            val round1 = node.children[0]
             assertEquals("sess-api-r1", round1.sessionId)
             assertEquals(1, round1.roundNumber)
             assertFalse(round1.isLatestRound)
             assertFalse(round1.failed)
             assertEquals(r1Session, round1.session)
 
-            val round2 = node.children[2]
+            val round2 = node.children[1]
             assertEquals("sess-api-r2", round2.sessionId)
             assertEquals(2, round2.roundNumber)
             assertTrue(round2.isLatestRound)
@@ -178,7 +180,7 @@ class WorkflowTaskHomeTreeTest {
             // Expand/collapse toggle respects defaultOpen and foldedParents
             assertFalse(isHomeNodeExpanded(node, emptySet()))
             assertTrue(isHomeNodeExpanded(node, setOf(node.id)))
-            assertNull(startedHere.roundNumber)
+            assertTrue(nodes.first().children.isEmpty())
         } finally {
             host.stop()
         }
@@ -246,14 +248,14 @@ class WorkflowTaskHomeTreeTest {
             )
 
             val tree = buildHostHomeTree(host, state)
-            assertEquals(1, tree.size, "Origin scratch session is folded under the workflow task")
-            val taskNode = tree.single()
+            assertEquals(listOf(origin.id, task.id), tree.map { it.parentId })
+            val taskNode = tree.last()
             assertTrue(taskNode.isTask)
             assertTrue(taskNode.scratch, "Workflow task started from scratch session must be marked scratch")
 
             val rows = HomeProject.rowsForHost(host, state)
             val noProjectRow = rows.firstOrNull { it.project == null }
-            assertEquals(listOf("task-scratch"), noProjectRow?.nodes?.map { it.parentId })
+            assertEquals(listOf(origin.id, "task-scratch"), noProjectRow?.nodes?.map { it.parentId })
             assertEquals(
                 listOf(null, regularProject.path),
                 rows.map { it.project?.path },
@@ -262,7 +264,7 @@ class WorkflowTaskHomeTreeTest {
 
             val groups = buildHomeProjectGroups(state, tree, projectFilter = null)
             assertEquals(
-                listOf("task-scratch"),
+                listOf(origin.id, "task-scratch"),
                 groups.firstOrNull { it.scratch }?.nodes?.map { it.parentId },
             )
 

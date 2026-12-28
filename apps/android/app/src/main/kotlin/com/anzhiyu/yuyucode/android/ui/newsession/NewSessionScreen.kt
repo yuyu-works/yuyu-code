@@ -81,11 +81,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -141,6 +143,8 @@ import com.anzhiyu.yuyucode.android.ui.composer.ComposerModeAndModel
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerModeIconButton
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerPlusButton
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerSendFace
+import com.anzhiyu.yuyucode.android.ui.composer.DraftDocuments
+import com.anzhiyu.yuyucode.android.ui.composer.HorizontalFitOrCompact
 import com.anzhiyu.yuyucode.android.ui.composer.InlineSlashCommandPopup
 import com.anzhiyu.yuyucode.android.ui.composer.YuyuGlassComposerTray
 import com.anzhiyu.yuyucode.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
@@ -153,6 +157,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.PlusSheetActionRow
 import com.anzhiyu.yuyucode.android.ui.composer.SendFace
 import com.anzhiyu.yuyucode.android.ui.composer.SlashCommandsSheet
 import com.anzhiyu.yuyucode.android.ui.composer.SlashTrigger
+import com.anzhiyu.yuyucode.android.ui.composer.WrittenNotSent
 import com.anzhiyu.yuyucode.android.ui.composer.applySlashCommandSelection
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerViewerState
 import com.anzhiyu.yuyucode.android.ui.composer.buildCameraUploadRequest
@@ -204,6 +209,7 @@ import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.GitHubStarState
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
 import com.anzhiyu.yuyucode.kit.model.Pace
@@ -260,6 +266,7 @@ private class NewSessionFormState(
     initialPendingExplicitAgentId: String?,
     initialDraft: String,
     initialPluginMentions: List<PluginMentionRef>,
+    initialDocuments: List<NewSessionDraftDocument>,
     /** The computer of the draft the page opened with, kept while it is offline too. */
     val draftHostId: String?,
 ) {
@@ -299,6 +306,7 @@ private class NewSessionFormState(
 
     var draftFieldValue by mutableStateOf(programmaticDraftValue(initialDraft))
     var pendingPluginMentions by mutableStateOf(initialPluginMentions)
+    var documents by mutableStateOf(initialDocuments)
     var projectFiles by mutableStateOf<List<String>>(emptyList())
     var loadingProjectFiles by mutableStateOf(false)
     var projectFilesLoadedKey by mutableStateOf<String?>(null)
@@ -419,6 +427,7 @@ private class NewSessionFormState(
         }
 
         pendingPluginMentions = emptyList()
+        documents = emptyList()
         draftProvider = null
         pendingExplicitAgentId = null
         activeRole = null
@@ -523,6 +532,7 @@ fun NewSessionScreen(
             initialPendingExplicitAgentId = if (keepPendingExplicit) explicitTargetAgent else null,
             initialDraft = opened.draft.text,
             initialPluginMentions = opened.draft.pluginMentions,
+            initialDocuments = opened.draft.documents,
             draftHostId = draftPlace?.hostId,
         )
     }
@@ -717,8 +727,10 @@ fun NewSessionScreen(
         NewSessionPlace(hostId = it.id, projectPath = effectiveProjectPath, noProject = form.noProject)
     }
     val adding = attachmentsState.isBusy || attachmentsState.isNotEmpty
-    LaunchedEffect(opened, draftText, form.pendingPluginMentions, draftPlace, adding) {
-        drafts.keep(opened.draft.id, target, draftText, form.pendingPluginMentions, draftPlace, adding)
+    LaunchedEffect(opened, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding) {
+        drafts.keep(
+            opened.draft.id, target, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding,
+        )
     }
     DisposableEffect(drafts) { onDispose { drafts.store.flush() } }
 
@@ -950,7 +962,10 @@ fun NewSessionScreen(
         branchError == null &&
         (
             form.composeKind == ComposeKind.Session ||
-                (selectedWorkflow != null && effectiveProjectPath != null && attachmentsState.isEmpty)
+                (
+                    selectedWorkflow != null && effectiveProjectPath != null && attachmentsState.isEmpty &&
+                        form.documents.isEmpty()
+                    )
             )
 
     val onSubmit: () -> Unit = {
@@ -967,6 +982,7 @@ fun NewSessionScreen(
             onSent = {
                 form.draftFieldValue = programmaticDraftValue("")
                 form.pendingPluginMentions = emptyList()
+                form.documents = emptyList()
                 drafts.sent(opened.draft.id)
             },
             onNavigate = onNavigate,
@@ -1029,6 +1045,7 @@ fun NewSessionScreen(
                 NewSessionBodyList(
                     app = app,
                     form = form,
+                    goesOn = target.carried != null,
                     hosts = ui.hosts,
                     onlineHosts = onlineHosts,
                     hostStates = hostStates,
@@ -1092,6 +1109,8 @@ fun NewSessionScreen(
                         attachmentsController.remove(id)
                     },
                     onDismissAttachmentErrors = { attachmentsController.dismissErrors() },
+                    asWritten = target.carried != null && draftText.isNotEmpty() && draftText == target.draft,
+                    onOpenDocument = { selectedHost?.let { host -> onNavigate(AppRoute.Artifact(host.id, it.id)) } },
                     onSubmit = onSubmit,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1176,8 +1195,9 @@ private fun submitNewSession(
     val h = host ?: return
     val promptText = form.draftFieldValue.text.trim()
     val stagedSnapshot = attachmentsController.state.value
-    if ((promptText.isEmpty() && stagedSnapshot.isEmpty) || stagedSnapshot.isBusy || form.submitting) return
-    if (form.composeKind == ComposeKind.Workflow && stagedSnapshot.isNotEmpty) return
+    val documents = form.documents
+    if ((promptText.isEmpty() && stagedSnapshot.isEmpty && documents.isEmpty()) || stagedSnapshot.isBusy || form.submitting) return
+    if (form.composeKind == ComposeKind.Workflow && (stagedSnapshot.isNotEmpty || documents.isNotEmpty())) return
     if (!isOnline) {
         form.errorText = YuyuStrings.t("This computer is offline.")
         return
@@ -1267,6 +1287,7 @@ private fun submitNewSession(
                 val content = buildList {
                     if (promptText.isNotEmpty()) add(UserContent.Text(promptText))
                     uploaded.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
+                    documents.forEach { add(UserContent.Ref(ContentRef.Link("kettu://artifact/${it.id}", it.title))) }
                     pluginRefsSnapshot.forEach { add(UserContent.Ref(ContentRef.Plugin(it))) }
                 }
                 val effectiveDraftProvider = draftProvider?.takeUnless {
@@ -1306,6 +1327,7 @@ private fun submitNewSession(
 private fun NewSessionBodyList(
     app: AppModel,
     form: NewSessionFormState,
+    goesOn: Boolean,
     hosts: List<HostModel>,
     onlineHosts: List<HostModel>,
     hostStates: Map<String, HostUiState>,
@@ -1338,12 +1360,25 @@ private fun NewSessionBodyList(
     ) {
         if (form.composeKind == ComposeKind.Session) {
             item(key = "hero") {
-                NewSessionHero(
-                    hosts = hosts,
-                    hostStates = hostStates,
-                    profileName = profileName,
-                    nowMs = form.nowMs,
-                )
+                if (goesOn) {
+                    Text(
+                        text = YuyuStrings.t("Carry on with the results"),
+                        style = YuyuType.hello.copy(fontSize = 24.sp),
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 28.dp)
+                            .semantics { heading() },
+                    )
+                } else {
+                    NewSessionHero(
+                        hosts = hosts,
+                        hostStates = hostStates,
+                        profileName = profileName,
+                        nowMs = form.nowMs,
+                    )
+                }
             }
         }
 
@@ -1548,6 +1583,9 @@ private fun NewSessionComposerBar(
     onOpenAttachmentImage: ((ComposerImagePreviewSelection) -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentErrors: () -> Unit,
+    /** The draft is still what the app wrote for the user to send. */
+    asWritten: Boolean,
+    onOpenDocument: (NewSessionDraftDocument) -> Unit,
     onSubmit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1555,7 +1593,7 @@ private fun NewSessionComposerBar(
     val haptic = LocalHapticFeedback.current
     val draft = form.draftFieldValue.text
     val effectiveAgentId = form.effectiveAgentId
-    val canSend = readyToSend && (draft.isNotBlank() || attachmentsState.isNotEmpty)
+    val canSend = readyToSend && (draft.isNotBlank() || attachmentsState.isNotEmpty || form.documents.isNotEmpty())
     val voice = compositionKey(selectedHost, form.composeKind, form.effectiveProjectPath, effectiveAgentId) {
         rememberVoiceInput(selectedHost?.app, isSample = selectedHost?.channel is FixtureChannel) { text, send ->
             form.draftFieldValue = insertVoiceTranscript(form.draftFieldValue, text) ?: return@rememberVoiceInput
@@ -1600,7 +1638,7 @@ private fun NewSessionComposerBar(
             )
         }
 
-        if (form.composeKind == ComposeKind.Workflow && attachmentsState.isNotEmpty) {
+        if (form.composeKind == ComposeKind.Workflow && (attachmentsState.isNotEmpty || form.documents.isNotEmpty())) {
             Text(
                 text = YuyuStrings.t("A task takes text only: remove the attachments to send it."),
                 style = YuyuType.facts,
@@ -1675,6 +1713,21 @@ private fun NewSessionComposerBar(
             modifier = Modifier
                 .padding(top = 4.dp)
                 .alpha(if (onlineHosts.isEmpty()) 0.45f else 1f),
+            footer = if (asWritten) {
+                {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 34.dp)
+                            .padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        WrittenNotSent()
+                    }
+                }
+            } else {
+                null
+            },
         ) {
             Column(
                 modifier = Modifier
@@ -1693,6 +1746,14 @@ private fun NewSessionComposerBar(
                     onOpenImage = onOpenAttachmentImage,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
+
+                if (form.documents.isNotEmpty()) {
+                    DraftDocuments(
+                        documents = form.documents,
+                        onOpen = onOpenDocument,
+                        onRemove = { gone -> form.documents = form.documents.filterNot { it.id == gone.id } },
+                    )
+                }
 
                 if (form.pendingPluginMentions.isNotEmpty()) {
                     LazyRow(

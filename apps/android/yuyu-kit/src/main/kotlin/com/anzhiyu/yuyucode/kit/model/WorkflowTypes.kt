@@ -648,8 +648,11 @@ data class RoundView(
     val stuck: Stuck? = null,
     val asking: Boolean = false,
     val awaitingUser: Boolean = false,
-    val question: String? = null,
     val pausedByCircuitBreaker: Boolean = false,
+    /** What it asks the user and waits for; absent otherwise and from an older host. */
+    val question: String? = null,
+    /** The short name its agent gave the round. */
+    val generatedTitle: String? = null,
     val merge: Merge? = null,
 ) {
     val shownReason: String? get() = HostMessage.worded(reason, reasonKind, reasonParams)
@@ -921,6 +924,8 @@ data class TaskStepSummary(
     val projectPath: String? = null,
     val startedAt: Double? = null,
     val endedAt: Double? = null,
+    /** The short name its agent gave the latest round. */
+    val generatedTitle: String? = null,
 )
 
 /** 任务来源会话。 */
@@ -1032,6 +1037,10 @@ data class TaskView(
     val deliverables: List<TaskDeliveryEntry.Deliverable>? = null,
     /** Worktrees of its parallel branches that stayed on disk when it ended; null from an older host. */
     val keptWorktrees: List<TaskKeptWorktree>? = null,
+    /** False from a host too old to keep where a workflow started; it then has no [from] either. */
+    val hasSourceRecord: Boolean = true,
+    /** The agent the user locked every step to, when they did. */
+    val lockedPick: StepPick? = null,
 ) {
     val id: String get() = summary.id
     val title: String get() = summary.title
@@ -1058,7 +1067,8 @@ private object TaskViewSerializer : KSerializer<TaskView> {
         merged["rounds"] = ModelJson.encodeToJsonElement(value.rounds)
         merged["waiting"] = ModelJson.encodeToJsonElement(value.waiting)
         merged["arrows"] = ModelJson.encodeToJsonElement(value.arrows)
-        value.from?.let { merged["from"] = ModelJson.encodeToJsonElement(it) }
+        if (value.hasSourceRecord) merged["from"] = value.from?.let { ModelJson.encodeToJsonElement(it) } ?: JsonNull
+        else merged.remove("from")
         jsonEncoder.encodeJsonElement(JsonObject(merged))
     }
 
@@ -1096,6 +1106,10 @@ private object TaskViewSerializer : KSerializer<TaskView> {
             circuitBreaker = obj["circuitBreaker"]?.takeIf { it !is JsonNull }
                 ?.let { runCatching { ModelJson.decodeFromJsonElement<TaskCircuitBreaker>(it) }.getOrNull() },
             deliverables = deliverables,
+            hasSourceRecord = "from" in obj,
+            lockedPick = (obj["stepModel"] as? JsonObject)?.takeIf { it.str("mode") == "locked" }
+                ?.get("pick")?.takeIf { it !is JsonNull }
+                ?.let { runCatching { ModelJson.decodeFromJsonElement<StepPick>(it) }.getOrNull() },
             keptWorktrees = (obj["keptWorktrees"] as? JsonArray)?.mapNotNull {
                 runCatching { ModelJson.decodeFromJsonElement<TaskKeptWorktree>(it) }.getOrNull()
             },
@@ -1295,6 +1309,9 @@ data class WorkflowSuggestion(
         data class Superseded(val replacedBy: String, val at: Double = 0.0) : Answer()
         data class Revoked(val by: String, val reason: String? = null, val at: Double = 0.0) : Answer()
         data object Unknown : Answer()
+
+        /** Whether the suggestion can go back to waiting for an answer. */
+        val canBeReconsidered: Boolean get() = this is Started || this is Declined
     }
 
     enum class Reply(val rawValue: String) {
@@ -1440,6 +1457,8 @@ data class TaskDeliveryEntry(
     val deliverables: List<Deliverable> = emptyList(),
     val written: Written? = null,
     val publishAsked: Double? = null,
+    val heldForUser: Boolean? = null,
+    val conclusion: String? = null,
 ) {
     @Serializable
     enum class Status {

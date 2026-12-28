@@ -250,9 +250,8 @@ private fun HomeExpandableChildRow(
     var menuOpen by remember(child.id) { mutableStateOf(false) }
     var menuEverOpened by remember(child.id) { mutableStateOf(false) }
 
-    val rowTitle = remember(child.startedHere, child.step?.name, child.roundNumber, child.session?.title) {
+    val rowTitle = remember(child.step?.name, child.roundNumber, child.session?.title) {
         when {
-            child.startedHere -> YuyuStrings.t("Started here")
             child.step != null -> {
                 val base = child.step.name.ifBlank { child.session?.displayTitle.orEmpty() }
                 val rn = child.roundNumber
@@ -290,16 +289,12 @@ private fun HomeExpandableChildRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (child.startedHere) {
-                YuyuIconView(icon = YuyuIcon.Chat, size = 14.dp, tint = colors.faint)
-            } else {
-                YuyuIconView(icon = YuyuIcon.Subsession, size = 13.dp, tint = colors.faint)
-                val aid = child.agentId
-                if (!aid.isNullOrBlank()) {
-                    AgentMark(agentId = aid, size = 14.dp)
-                } else if (child.step != null) {
-                    YuyuIconView(icon = YuyuIcon.User, size = 14.dp, tint = colors.ink3)
-                }
+            YuyuIconView(icon = YuyuIcon.Subsession, size = 13.dp, tint = colors.faint)
+            val aid = child.agentId
+            if (!aid.isNullOrBlank()) {
+                AgentMark(agentId = aid, size = 14.dp)
+            } else if (child.step != null) {
+                YuyuIconView(icon = YuyuIcon.User, size = 14.dp, tint = colors.ink3)
             }
 
             Text(

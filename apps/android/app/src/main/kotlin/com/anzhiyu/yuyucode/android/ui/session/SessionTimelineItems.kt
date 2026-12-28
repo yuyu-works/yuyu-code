@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
+import com.anzhiyu.yuyucode.kit.model.workflowSuggestionCardId
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -96,14 +97,12 @@ import coil.request.ImageRequest
 import coil.size.Scale
 import com.anzhiyu.yuyucode.android.ui.common.deliverableFileDisplayName
 import com.anzhiyu.yuyucode.android.ui.common.filesText
-import com.anzhiyu.yuyucode.android.ui.common.openDeliverableFile
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.SessionUiState
-import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuBrandIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -132,7 +131,6 @@ import com.anzhiyu.yuyucode.android.ui.common.SiteIconRegistry
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiActionRow
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketIconTile
-import com.anzhiyu.yuyucode.android.ui.marketplace.rememberPublishingAccount
 import com.anzhiyu.yuyucode.android.ui.bots.botWorkPermission
 import com.anzhiyu.yuyucode.android.ui.requests.CompactDiffPreview
 import com.anzhiyu.yuyucode.android.ui.requests.LocalAnswerSent
@@ -151,11 +149,7 @@ import com.anzhiyu.yuyucode.android.ui.subagents.SubagentRow
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.issue
 import com.anzhiyu.yuyucode.kit.client.pluginLinkCard
-import com.anzhiyu.yuyucode.kit.client.publishTaskWorkflow
-import com.anzhiyu.yuyucode.kit.client.saveTaskWorkflow
-import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.client.undeleteArtifact
-import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.AgentEntry
 import com.anzhiyu.yuyucode.kit.model.ArtifactEntry
@@ -209,7 +203,6 @@ import com.anzhiyu.yuyucode.kit.model.StopReason
 import com.anzhiyu.yuyucode.kit.model.SubagentEntry
 import com.anzhiyu.yuyucode.kit.model.SurfaceAccessEntry
 import com.anzhiyu.yuyucode.kit.model.TakeoverEntry
-import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.ThoughtEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -306,7 +299,7 @@ internal data class TimelineGroupResult(
  * - 遇到不会在对话流绘制的条目（如已聚合到顶栏的 `Plan`、审批回执 `User(approval=true)`、空内容 `Agent`）时直接跳过，绝不截断前后连续的工作组；
  * - 带有待审批权限、已回答审批结果、多步提问、Plan 审批或 Elicitation 的 `Tool` 单独展示为交互卡片；
  * - 同一轮对话若出现多个 `TurnEnd`，累加耗时并仅保留末尾唯一的 `TurnFooter`；
- * - 末尾追加 `WorkflowSuggestion` 卡片。
+ * - The card of a proposed workflow stands in place of the call that made it.
  */
 internal fun groupSessionTimeline(
     entries: List<ThreadEntry>,
@@ -324,10 +317,55 @@ internal fun groupSessionTimeline(
         groupTimelineRange(entries, start = segStart, end = segEnd, runState = runState, into = result)
         segStart = segEnd
     }
-    for (suggestion in suggestions) {
-        result.add(SessionTimelineItem.WorkflowCard(suggestion))
+    return placeWorkflowCards(result, suggestions)
+}
+
+private val WORKFLOW_CARD_TOOLS = setOf("suggest_workflow", "create_workflow")
+
+/** The tool of Yuyu Code's own that a call's title names. A bare name is one too, as some agents write it. */
+private fun ownTool(title: String): String? {
+    val calls = McpCall.of(title) ?: return title.trim()
+    return calls.singleOrNull()?.takeIf { it.server == McpCall.KETTU && it.direct }?.tool
+}
+
+/** Draws a suggestion's card in place of the call that made it, as the desktop does, which splits its work group. */
+private fun placeWorkflowCards(
+    entries: List<SessionTimelineItem>,
+    suggestions: List<WorkflowSuggestion>,
+): List<SessionTimelineItem> {
+    if (suggestions.isEmpty()) return entries
+    val pending = suggestions.associateByTo(linkedMapOf()) { it.id }
+    fun cardOf(entry: ThreadEntry): SessionTimelineItem.WorkflowCard? {
+        val id = (entry as? ThreadEntry.Tool)?.entry?.workflowSuggestionCardId() ?: return null
+        return pending.remove(id)?.let(SessionTimelineItem::WorkflowCard)
     }
-    return result
+    fun madeIt(entry: ThreadEntry) = entry is ThreadEntry.Tool && ownTool(entry.entry.title) in WORKFLOW_CARD_TOOLS
+    return buildList {
+        for (item in entries) {
+            when (item) {
+                is SessionTimelineItem.Entry -> {
+                    val card = cardOf(item.entry)
+                    if (card == null || !madeIt(item.entry)) add(item)
+                    if (card != null) add(card)
+                }
+                is SessionTimelineItem.WorkGroup -> {
+                    var from = 0
+                    item.steps.forEachIndexed { index, step ->
+                        val card = cardOf(step) ?: return@forEachIndexed
+                        val steps = item.steps.subList(from, if (madeIt(step)) index else index + 1)
+                        if (steps.isNotEmpty()) add(SessionTimelineItem.WorkGroup(steps.first().id, steps.toList()))
+                        add(card)
+                        from = index + 1
+                    }
+                    val rest = item.steps.subList(from, item.steps.size)
+                    if (from == 0) add(item)
+                    else if (rest.isNotEmpty()) add(SessionTimelineItem.WorkGroup(rest.first().id, rest.toList()))
+                }
+                else -> add(item)
+            }
+        }
+        for (suggestion in pending.values) add(SessionTimelineItem.WorkflowCard(suggestion))
+    }
 }
 
 /**
@@ -449,13 +487,7 @@ internal class IncrementalTimelineGrouper {
         entryItems: List<SessionTimelineItem>,
         suggestions: List<WorkflowSuggestion>,
     ): List<SessionTimelineItem> {
-        if (suggestions.isEmpty()) return entryItems
-        val out = ArrayList<SessionTimelineItem>(entryItems.size + suggestions.size)
-        out.addAll(entryItems)
-        for (suggestion in suggestions) {
-            out.add(SessionTimelineItem.WorkflowCard(suggestion))
-        }
-        return out
+        return placeWorkflowCards(entryItems, suggestions)
     }
 
     private fun extractOutlines(
@@ -636,14 +668,7 @@ internal fun withoutHandOuts(entries: List<ThreadEntry>): List<ThreadEntry> {
             is ThreadEntry.TurnEnd -> receipt = false
             is ThreadEntry.BotHandoff, is ThreadEntry.BotReceipt -> receipt = true
             is ThreadEntry.Tool -> {
-                // A bare name is Kettu's too, as some agents write it.
-                val calls = McpCall.of(entry.entry.title)
-                val call = calls?.singleOrNull()
-                val handsOut = if (calls == null) {
-                    entry.entry.title.trim() in HAND_OUTS
-                } else {
-                    call != null && call.server == McpCall.KETTU && call.direct && call.tool in HAND_OUTS
-                }
+                val handsOut = ownTool(entry.entry.title) in HAND_OUTS
                 val status = entry.entry.status
                 val running = status == ToolEntry.Status.PENDING || status == ToolEntry.Status.IN_PROGRESS
                 if (handsOut && isCollapsibleWorkStep(entry) &&
@@ -3827,293 +3852,6 @@ internal fun ArtifactRow(
 }
 
 @Composable
-internal fun TaskDeliveryCard(
-    entry: TaskDeliveryEntry,
-    host: HostModel,
-    projectFolder: String,
-    onNavigate: (AppRoute) -> Unit,
-    onOpenUrl: (String) -> Unit,
-    onToast: (String) -> Unit = {},
-    projectRoots: List<String> = emptyList(),
-) {
-    val colors = Palette.colors
-    val hostUi by host.state.collectAsState()
-    val scope = rememberCoroutineScope()
-    val isDone = entry.status == TaskDeliveryEntry.Status.DONE
-    val headIcon = when (entry.status) {
-        TaskDeliveryEntry.Status.DONE -> YuyuIcon.CheckCircle
-        TaskDeliveryEntry.Status.DROPPED -> YuyuIcon.MinusCircle
-        TaskDeliveryEntry.Status.CANCELLED -> YuyuIcon.XCircle
-    }
-    val headIconTint = if (isDone) colors.success else colors.ink3
-    val endedLabel = when (entry.status) {
-        TaskDeliveryEntry.Status.DONE -> YuyuStrings.t("Task done")
-        TaskDeliveryEntry.Status.DROPPED -> YuyuStrings.t("Task ended as not worth doing")
-        TaskDeliveryEntry.Status.CANCELLED -> YuyuStrings.t("Task cancelled")
-    }
-    val taskSummary = remember(hostUi.tasks, entry.taskId) { hostUi.tasks.firstOrNull { it.id == entry.taskId } }
-    val factsText = YuyuStrings.tf("%lld steps · %@", entry.steps, formatShortDuration(entry.durationMs))
-
-    YuyuCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        backgroundColor = if (isDone) colors.successTint else colors.subtle,
-        borderColor = if (isDone) colors.successEdge else colors.line,
-        cornerRadius = 18.dp,
-        padding = PaddingValues(horizontal = 13.dp, vertical = 12.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onNavigate(AppRoute.Task(TaskRef(host.id, entry.taskId))) },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            YuyuIconView(icon = headIcon, size = 18.dp, tint = headIconTint)
-            Text(
-                text = buildAnnotatedString {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.threadInk)) {
-                        append(endedLabel)
-                    }
-                    append(" · ")
-                    withStyle(SpanStyle(color = colors.threadText)) {
-                        append(factsText)
-                    }
-                },
-                style = YuyuType.body.copy(fontSize = 14.5.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
-                Text(
-                    text = YuyuStrings.t("Open task"),
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                    color = colors.primaryInk,
-                )
-                YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.primaryInk)
-            }
-        }
-
-        val branch = taskSummary?.branch?.takeIf { it.isNotBlank() }
-        if (entry.deliverables.isNotEmpty() || branch != null) {
-            Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                entry.deliverables.forEach { d ->
-                    val (ic, title, click) = when (d) {
-                        is TaskDeliveryEntry.Deliverable.PullRequest -> Triple(YuyuIcon.Pr, d.url) { onOpenUrl(d.url) }
-                        is TaskDeliveryEntry.Deliverable.Document -> Triple(YuyuIcon.Doc, d.title) {
-                            onNavigate(AppRoute.Artifact(host.id, d.artifactId))
-                        }
-                        is TaskDeliveryEntry.Deliverable.File -> Triple(
-                            YuyuIcon.File,
-                            d.title.ifBlank { deliverableFileDisplayName(d.path) },
-                        ) {
-                            openDeliverableFile(
-                                hostId = host.id,
-                                projectPath = projectFolder,
-                                rawPath = d.path,
-                                onNavigate = onNavigate,
-                                onError = onToast,
-                                projectRoots = projectRoots,
-                            )
-                        }
-                        is TaskDeliveryEntry.Deliverable.Link -> Triple(YuyuIcon.Link, d.title.ifBlank { d.url }) {
-                            onOpenUrl(d.url)
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(colors.card.copy(alpha = 0.72f))
-                            .clickable(onClick = click)
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        YuyuIconView(icon = ic, size = 15.dp, tint = colors.iconInk)
-                        Text(
-                            text = title,
-                            style = YuyuType.facts,
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        YuyuIconView(icon = YuyuIcon.ChevronRight, size = 12.dp, tint = colors.faint)
-                    }
-                }
-                if (branch != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        YuyuIconView(icon = YuyuIcon.Branch, size = 14.dp, tint = colors.iconInk)
-                        Text(
-                            text = branch,
-                            style = YuyuType.code.copy(fontSize = 12.5.sp),
-                            color = colors.threadText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Agent-written workflow block (`TaskDeliveryWritten` in iOS `TaskDelivery.swift`)
-        val written = entry.written
-        if (written != null) {
-            val agentName = remember(hostUi.agents, written.agentId) {
-                hostUi.agents.firstOrNull { it.id == written.agentId }?.name ?: written.agentId
-            }
-            var saved by remember(entry.taskId) { mutableStateOf(false) }
-            var busy by remember(entry.taskId) { mutableStateOf(false) }
-            val canPublish = rememberPublishingAccount(host, hostUi) != null
-            var publishRequested by remember(entry.taskId) { mutableStateOf(entry.publishAsked != null) }
-            var writtenSteps by remember(entry.taskId) { mutableStateOf<List<String>>(emptyList()) }
-            var errorMessage by remember(entry.taskId) { mutableStateOf<String?>(null) }
-
-            LaunchedEffect(entry.taskId) {
-                val view = runCatching { host.client.task(entry.taskId) }.getOrNull()
-                if (view != null) {
-                    val localeKey = if (YuyuStrings.isChinese()) "zh-CN" else "en"
-                    writtenSteps = view.workflow.steps.map { view.workflow.stepName(it.id, localeKey) }
-                    val library = runCatching { host.client.workflows() }.getOrNull()
-                    if (library != null && view.workflowHash.isNotBlank()) {
-                        saved = library.any { it.hash == view.workflowHash }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = if (isDone) colors.successEdge else colors.line)
-            Spacer(Modifier.height(10.dp))
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = YuyuStrings.tf("%@ wrote this workflow for this task, and it worked:", agentName),
-                    style = YuyuType.facts,
-                    color = colors.threadText,
-                )
-                if (writtenSteps.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        writtenSteps.forEachIndexed { idx, stepLabel ->
-                            if (idx > 0) {
-                                YuyuIconView(icon = YuyuIcon.ChevronRight, size = 11.dp, tint = colors.ink3)
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(colors.card.copy(alpha = 0.85f))
-                                    .border(0.5.dp, colors.line, RoundedCornerShape(9.dp))
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                AgentMark(agentId = written.agentId, size = 13.dp)
-                                Text(
-                                    text = stepLabel,
-                                    style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    YuyuButton(
-                        text = if (saved) {
-                            YuyuStrings.t("In my workflows")
-                        } else {
-                            YuyuStrings.t("Save as my workflow")
-                        },
-                        icon = if (saved) YuyuIcon.Check else YuyuIcon.Bookmark,
-                        style = YuyuButtonStyle.Subtle,
-                        compact = true,
-                        enabled = !saved && !busy,
-                        onClick = {
-                            if (busy || saved) return@YuyuButton
-                            busy = true
-                            errorMessage = null
-                            scope.launch {
-                                runCatching {
-                                    host.client.saveTaskWorkflow(entry.taskId)
-                                    saved = true
-                                    onToast(YuyuStrings.t("Saved to your library"))
-                                }.onFailure { err ->
-                                    errorMessage = err.message ?: YuyuStrings.t("Something went wrong")
-                                }
-                                busy = false
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (canPublish) YuyuButton(
-                        text = YuyuStrings.t("Publish to the Marketplace"),
-                        icon = YuyuIcon.Marketplace,
-                        style = YuyuButtonStyle.Subtle,
-                        compact = true,
-                        enabled = !busy,
-                        onClick = {
-                            if (busy) return@YuyuButton
-                            busy = true
-                            errorMessage = null
-                            scope.launch {
-                                runCatching {
-                                    host.client.publishTaskWorkflow(entry.taskId)
-                                    publishRequested = true
-                                    onToast(YuyuStrings.t("Publish request sent"))
-                                }.onFailure { err ->
-                                    errorMessage = err.message ?: YuyuStrings.t("Something went wrong")
-                                }
-                                busy = false
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (canPublish && publishRequested) {
-                    Text(
-                        text = YuyuStrings.tf(
-                            "%@ is making it general first; publishing waits for you in its card.",
-                            agentName,
-                        ),
-                        style = YuyuType.tag,
-                        color = colors.threadFaint,
-                    )
-                }
-                if (!errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = errorMessage!!,
-                        style = YuyuType.tag,
-                        color = colors.dangerStrong,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun PluginDenialCard(entry: PluginDenialEntry) {
     val colors = Palette.colors
     YuyuCard(
@@ -4966,44 +4704,6 @@ private fun RequestEntryCard(
 
         else -> Unit
     }
-}
-
-@Composable
-internal fun WorkflowSuggestionTimelineCard(
-    suggestion: WorkflowSuggestion,
-    host: HostModel,
-    onJumpToPendingRequest: (String) -> Unit,
-    onNavigate: (AppRoute) -> Unit,
-) {
-    val (label, tone) = when (suggestion.answer) {
-        WorkflowSuggestion.Answer.Waiting -> YuyuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
-        is WorkflowSuggestion.Answer.Starting -> YuyuStrings.t("Starting…") to HistoryTone.Waiting
-        is WorkflowSuggestion.Answer.Started -> YuyuStrings.t("Started") to HistoryTone.Positive
-        is WorkflowSuggestion.Answer.Saved -> YuyuStrings.t("Saved") to HistoryTone.Positive
-        WorkflowSuggestion.Answer.Declined,
-        WorkflowSuggestion.Answer.NotSaved,
-        -> YuyuStrings.t("Declined") to HistoryTone.Neutral
-        is WorkflowSuggestion.Answer.Failed -> YuyuStrings.t("Failed") to HistoryTone.Negative
-        is WorkflowSuggestion.Answer.Superseded,
-        is WorkflowSuggestion.Answer.Revoked,
-        WorkflowSuggestion.Answer.Unknown,
-        -> YuyuStrings.t("Workflow") to HistoryTone.Neutral
-    }
-    val startedTaskId = (suggestion.answer as? WorkflowSuggestion.Answer.Started)?.taskId
-    RequestTimelineCardFrame(
-        icon = YuyuIcon.Workflow,
-        title = suggestion.title?.takeIf { it.isNotBlank() } ?: suggestion.workflow.name,
-        detail = suggestion.task,
-        statusText = label,
-        tone = tone,
-        device = suggestion.device,
-        onFocusPending = if (suggestion.answer is WorkflowSuggestion.Answer.Waiting) {
-            { onJumpToPendingRequest(suggestion.id) }
-        } else null,
-        trailingAction = startedTaskId?.takeIf { it.isNotBlank() }?.let { tid ->
-            YuyuStrings.t("Open task") to { onNavigate(AppRoute.Task(TaskRef(host.id, tid))) }
-        },
-    )
 }
 
 private enum class HistoryTone { Waiting, Positive, Negative, Neutral }

@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.kit.client.RemoteDesktopClient
 import com.anzhiyu.yuyucode.kit.client.SessionListDelta
 import com.anzhiyu.yuyucode.kit.client.SessionWatchCoordinator
 import com.anzhiyu.yuyucode.kit.client.TerminalClient
+import com.anzhiyu.yuyucode.kit.client.WorkflowNote
 import com.anzhiyu.yuyucode.kit.client.remoteStatus
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelGroup
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelReply
@@ -87,6 +88,7 @@ import com.anzhiyu.yuyucode.kit.client.botWorkspaceReveal
 import com.anzhiyu.yuyucode.kit.client.bots
 import com.anzhiyu.yuyucode.kit.client.cancelBotRequest
 import com.anzhiyu.yuyucode.kit.client.cancelConnect
+import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.cancelUpdate
 import com.anzhiyu.yuyucode.kit.client.checkBotFolder
 import com.anzhiyu.yuyucode.kit.client.checkForUpdate
@@ -285,6 +287,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionView
 import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.ReplyCard
+import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadReadAhead
 import com.anzhiyu.yuyucode.kit.model.ThreadReadAheadSource
@@ -298,6 +301,8 @@ import com.anzhiyu.yuyucode.kit.model.filterActiveUserSessions
 import com.anzhiyu.yuyucode.kit.model.filterArchivedSessions
 import com.anzhiyu.yuyucode.kit.model.filterVisibleSessions
 import com.anzhiyu.yuyucode.kit.model.isSessionArchived
+import com.anzhiyu.yuyucode.kit.model.archivedRoot
+import com.anzhiyu.yuyucode.kit.model.sessionArchivedAt
 import com.anzhiyu.yuyucode.kit.model.served
 import com.anzhiyu.yuyucode.kit.model.work
 import com.anzhiyu.yuyucode.kit.push.HostAttention
@@ -928,6 +933,10 @@ data class HostUiState(
             linkVisual
         }
 
+    /** Whether this computer is out of reach, rather than only being connected to again. */
+    fun isAway(nowMs: Long = System.currentTimeMillis()): Boolean =
+        effectiveLinkVisual(nowMs).let { it == HostLinkVisual.Offline || it == HostLinkVisual.Failed }
+
     /** 电脑列表与仪表盘管理入口展示的 Kettu 更新实时徽标。 */
     fun updateBadge(): HostUpdateBadge? {
         if (isRestartingForUpdate) {
@@ -979,6 +988,12 @@ data class HostUiState(
     /** 判断指定会话自身或其任一祖先是否已归档（桌面端整树归档仅在父会话记录 `archivedAt`）。 */
     fun isSessionArchived(sessionId: String): Boolean =
         isSessionArchived(sessionsById, sessionId)
+
+    /** When a session left the list, on its own or with a parent; null while it is in the list. */
+    fun sessionArchivedAt(sessionId: String): Double? = sessionArchivedAt(sessionsById, sessionId)
+
+    /** What to restore so that a session comes back: itself, or the parent it was archived with. */
+    fun archivedRoot(sessionId: String): String = archivedRoot(sessionsById, sessionId)?.id ?: sessionId
 
     /** 默认会话列表展示的顶层未归档会话（排除已归档、祖先已归档、预热会话及 Routine/Task）。 */
     val visibleSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -1345,6 +1360,10 @@ class HostModel(
     )
 
     private var savesDrafts = true
+    private val workflowNotes = HashMap<String, WorkflowNote>()
+    private val _stoppingWorkflows = MutableStateFlow<Set<String>>(emptySet())
+    /** Workflows asked to stop whose answer has not come. */
+    val stoppingWorkflows: StateFlow<Set<String>> = _stoppingWorkflows.asStateFlow()
     private val pendingDeleteLock = Any()
     private var lastDeleteToken = 0.0
     private val pendingSessionDeleteDrafts = HashMap<String, PendingSessionDeleteDrafts>()
@@ -2552,6 +2571,8 @@ class HostModel(
                     app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
                     app?.stoppedWorkflowBanners?.onTaskRemoved(id, parsed.taskId)
                     taskSessionsLoadedKeys.remove(parsed.taskId)
+                    workflowNotes.remove(parsed.taskId)
+                    saveDraft(WorkflowNote.key(parsed.taskId), SessionDraft())
                 }
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
                     val updatedSummary = parsed.summary
@@ -3988,6 +4009,21 @@ class HostModel(
 
     fun saveDraft(sessionId: String, draft: SessionDraft) {
         if (savesDrafts) drafts?.save(id, sessionId, draft)
+    }
+
+    /** What is typed to a workflow's steps and has not gone, one for all its pages. */
+    fun workflowNote(taskId: String): WorkflowNote =
+        workflowNotes.getOrPut(taskId) { WorkflowNote(taskId, id) { drafts.takeIf { savesDrafts } } }
+
+    /** Stops a workflow; null when it was asked to already and has not answered. */
+    suspend fun stopWorkflow(taskId: String): TaskView? {
+        if (taskId in _stoppingWorkflows.value) return null
+        _stoppingWorkflows.update { it + taskId }
+        try {
+            return client.cancelTask(taskId)
+        } finally {
+            _stoppingWorkflows.update { it - taskId }
+        }
     }
 
     /** Removes the pictures a deleted session's saved draft no longer owns. */

@@ -25,14 +25,22 @@ import java.util.concurrent.TimeUnit
  * 判断指定会话是否已归档（自身带有 `archivedAt`，或沿 `parentId` 链向上的任一祖先已归档）。
  * 桌面端整树归档父会话时仅对父会话写入 `archivedAt`，子会话随父树一同隐藏，不会提升回默认列表。
  */
-fun isSessionArchived(summariesById: Map<String, SessionSummary>, sessionId: String): Boolean {
+fun isSessionArchived(summariesById: Map<String, SessionSummary>, sessionId: String): Boolean =
+    sessionArchivedAt(summariesById, sessionId) != null
+
+/** When a session left the list, on its own or with a parent; null while it is in the list. */
+fun sessionArchivedAt(summariesById: Map<String, SessionSummary>, sessionId: String): Double? =
+    archivedRoot(summariesById, sessionId)?.archivedAt
+
+/** The session that was archived itself and took this one along: this one, or a parent of it. */
+fun archivedRoot(summariesById: Map<String, SessionSummary>, sessionId: String): SessionSummary? {
     val seen = hashSetOf<String>()
     var current = summariesById[sessionId]
     while (current != null && seen.add(current.id)) {
-        if (current.archivedAt != null) return true
+        if (current.archivedAt != null) return current
         current = current.parentId?.let { summariesById[it] }
     }
-    return false
+    return null
 }
 
 /**

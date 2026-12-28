@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftFile
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
@@ -50,7 +51,8 @@ internal class NewSessionDrafts(
         if (latest != null) return OpenedNewSessionDraft(latest, restored = true)
         val id = savedId ?: UUID.randomUUID().toString()
         if (incoming != null) attachments(id).pendingImport = incoming
-        return OpenedNewSessionDraft(NewSessionDraft(id = id, text = target.draft), restored = false)
+        val draft = NewSessionDraft(id = id, text = target.draft, documents = target.carried.orEmpty())
+        return OpenedNewSessionDraft(draft, restored = false)
     }
 
     /** The attachments of a draft, the same for every page that shows it. */
@@ -85,12 +87,16 @@ internal class NewSessionDrafts(
         target: NewSessionTarget,
         text: String,
         mentions: List<PluginMentionRef>,
+        documents: List<NewSessionDraftDocument>,
         place: NewSessionPlace?,
         adding: Boolean,
     ) {
-        val offered = text.isNotEmpty() && text == target.draft && !target.draftIsTyped
+        val offered = text.isNotEmpty() && text == target.draft && !target.draftIsTyped &&
+            documents == target.carried.orEmpty()
         if (offered && !adding && store.read(id) == null) return
-        store.edit(id) { it.copy(text = text, pluginMentions = mentions, place = place ?: it.place) }
+        store.edit(id) {
+            it.copy(text = text, pluginMentions = mentions, documents = documents, place = place ?: it.place)
+        }
     }
 
     /** Empties a draft once its session or task has started. */

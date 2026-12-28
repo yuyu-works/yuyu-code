@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.ui.home.cards
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
@@ -11,6 +12,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
@@ -51,6 +53,12 @@ internal fun LazyListScope.cardSections(sections: List<CardHomeSection>, state: 
                 )
             }
         }
+        val moved = if (expanded) section.project?.movedToRecord(state.record.since).orEmpty() else emptyList()
+        if (section.project != null && moved.isNotEmpty()) item("moved:${section.key}", contentType = "moved") {
+            Box(cardPlacement(state).padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
+                MovedToRecordCard(section.project, moved, onDismiss = state.record.dismiss)
+            }
+        }
         val reveal = state.motion.reveal?.takeIf { it.key == section.key }
         if (expanded || reveal != null) cardList(section, state, reveal)
     }
@@ -73,6 +81,7 @@ private fun SectionHeading(
     val online = host.isOnline
     val hostName = (bot?.hostState ?: project?.hostState)?.name?.takeUnless { state.grouped }
     var menu by remember(section.key) { mutableStateOf(false) }
+    var record by rememberSaveable(section.key) { mutableStateOf(false) }
     val toggle = {
         if (section.rows.isNotEmpty()) state.motion.change(section.key, !expanded) {
             state.app.setHomeFold(section.key, !expanded)
@@ -144,7 +153,7 @@ private fun SectionHeading(
     } else if (project != null) {
         val folder = project.project
         HomeFolderHeader(
-            name = project.displayName, count = section.count, running = section.running, waiting = section.waiting,
+            name = project.displayName, count = section.count, running = section.runningAt(state.nowMs), waiting = section.waiting,
             expanded = expanded, onClick = toggle, gesture = gesture, joinTop = joinTop, joinBottom = joinBottom,
             pinned = project.isPinned, hostName = hostName,
             onAdd = if (!online || folder?.missing == true) null else ({ actions.newSession(project) }),
@@ -152,8 +161,16 @@ private fun SectionHeading(
                 if (folder == null) DashedFolderMark(size = 30.dp)
                 else ProjectIconMark(folder.icon, size = 30.dp, isRepository = folder.isRepository)
             },
+            record = if (project.history.isEmpty()) null else ({ WorkflowRecordButton(project.history.size) { record = true } }),
         )
         if (menu) actions.projectMenu(project, online) { menu = false }
+        if (record) WorkflowRecordSheet(
+            project, onDismiss = { record = false },
+            onOpen = {
+                record = false
+                actions.navigate(AppRoute.Task(TaskRef(host.id, it.id)))
+            },
+        )
     }
 }
 

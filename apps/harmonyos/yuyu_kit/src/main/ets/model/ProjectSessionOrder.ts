@@ -11,6 +11,7 @@ import {
   homeNodeUnseen,
 } from './HomeTree';
 import type { TaskSummary } from './WorkflowModels';
+import { WorkflowPairs, workflowSourceId } from './WorkflowReturn';
 
 export type ProjectSessionGroupKind = 'pinned' | 'today' | 'yesterday' | 'this_week' | 'month' | 'all';
 
@@ -136,6 +137,30 @@ export function sortProjectNodes(
 }
 
 /**
+ * Which workflows go below their conversation: not one the user pinned away from it, nor one in an
+ * order the user set by hand.
+ */
+function workflowPairs(
+  nodes: ReadonlyArray<HomeNode>,
+  sort: SessionSort,
+  pinnedSort: SessionSort,
+): WorkflowPairs<HomeNode> {
+  const pinned: Set<string> = new Set();
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i].session !== undefined && nodes[i].pinnedAt !== undefined) pinned.add(nodes[i].session!.id);
+  }
+  return new WorkflowPairs<HomeNode>(
+    nodes,
+    (node: HomeNode): TaskSummary | undefined => {
+      if (node.task === undefined) return undefined;
+      if (node.pinnedAt === undefined) return sort === 'custom' ? undefined : node.task;
+      return pinnedSort !== 'custom' && pinned.has(workflowSourceId(node.task) ?? '') ? node.task : undefined;
+    },
+    (node: HomeNode): string | undefined => node.session?.id,
+  );
+}
+
+/**
  * Groups a project's sessions and tasks in exact desktop sidebar order:
  * pinned rows first (in Pinned group's order), then the rest grouped by day/month for
  * `activity` / `created`, or as a single `all` group for `name` / `custom`.
@@ -149,13 +174,14 @@ export function groupProjectSessions(
   nowMs: number = Date.now(),
   weekStartsOn: number = 0,
 ): ProjectSessionGroup[] {
+  const pairs = workflowPairs(nodes, sort, pinnedSort);
   const pinned: HomeNode[] = [];
   const rest: HomeNode[] = [];
-  for (let i = 0; i < nodes.length; i++) {
-    if (nodes[i].pinnedAt !== undefined) {
-      pinned.push(nodes[i]);
+  for (let i = 0; i < pairs.rest.length; i++) {
+    if (pairs.rest[i].pinnedAt !== undefined) {
+      pinned.push(pairs.rest[i]);
     } else {
-      rest.push(nodes[i]);
+      rest.push(pairs.rest[i]);
     }
   }
   const groups: ProjectSessionGroup[] = [];
@@ -192,6 +218,7 @@ export function groupProjectSessions(
       nodes: ordered,
     });
   }
+  for (let i = 0; i < groups.length; i++) groups[i].nodes = pairs.place(groups[i].nodes);
   return groups;
 }
 
@@ -202,18 +229,19 @@ export function orderProjectTreeNodes(
   pinnedSort: SessionSort = 'pin',
   pinnedOrder: ReadonlyArray<string> | undefined = undefined,
 ): HomeNode[] {
+  const pairs = workflowPairs(nodes, sort, pinnedSort);
   const pinned: HomeNode[] = [];
   const rest: HomeNode[] = [];
-  for (let i = 0; i < nodes.length; i++) {
-    if (nodes[i].pinnedAt !== undefined) {
-      pinned.push(nodes[i]);
+  for (let i = 0; i < pairs.rest.length; i++) {
+    if (pairs.rest[i].pinnedAt !== undefined) {
+      pinned.push(pairs.rest[i]);
     } else {
-      rest.push(nodes[i]);
+      rest.push(pairs.rest[i]);
     }
   }
   const sortedPinned = pinned.length > 0 ? sortProjectNodes(pinned, pinnedSort, pinnedOrder, 'bottom') : [];
   const sortedRest = rest.length > 0 ? sortProjectNodes(rest, sort, order, 'top') : [];
-  return sortedPinned.concat(sortedRest);
+  return pairs.place(sortedPinned.concat(sortedRest));
 }
 
 /** Returns true when a HomeNode's title, branch, or any child session matches `query`. */
@@ -282,7 +310,7 @@ export function computeHomeProjectLine(nodes: ReadonlyArray<HomeNode>): HomeProj
   }
   const running: HomeNode[] = [];
   for (let i = 0; i < nodes.length; i++) {
-    if (nodes[i].group === 'running') running.push(nodes[i]);
+    if (nodes[i].group === 'running' && !nodes[i].stale) running.push(nodes[i]);
   }
   if (running.length > 0) {
     return { kind: 'running', nodes: running };

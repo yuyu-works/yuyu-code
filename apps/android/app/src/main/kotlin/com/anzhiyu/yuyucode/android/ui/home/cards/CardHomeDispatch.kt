@@ -68,7 +68,7 @@ internal class CardHomeDispatch(
                 val row = CardHomeRow(
                     key = node.stableListKey, title = node.title, agent = session.agentId.ifBlank { owner?.bot?.agentId.orEmpty() },
                     node = node, bot = owner, project = project, route = AppRoute.Session(SessionRef(group.id, session.id)),
-                    waiting = asks.size, request = asks.firstHeadline(),
+                    waiting = asks.size, request = asks.firstHeadline(), decides = asks.firstDecides(),
                 )
                 if (project != null) byProject.getOrPut(project.id) { mutableListOf() }.add(row)
                 else if (owner != null) byBot.getOrPut(owner.key) { mutableListOf() }.add(row)

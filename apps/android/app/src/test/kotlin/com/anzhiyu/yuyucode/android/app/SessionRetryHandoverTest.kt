@@ -65,6 +65,15 @@ class SessionRetryHandoverTest {
                         put("severity", "error")
                     })
                 }
+                if (notice == "result") {
+                    add(buildJsonObject {
+                        put("kind", "task_delivery")
+                        put("id", "result-a")
+                        put("taskId", "task-a")
+                        put("title", "Export audit")
+                        put("status", "done")
+                    })
+                }
             })
             put("seq", 1)
         }
@@ -190,6 +199,13 @@ class SessionRetryHandoverTest {
         assertEquals("notice-a", sent.obj("failure")?.str("noticeId"))
         assertEquals("turn-a", sent.obj("failure")?.str("turnId"))
         assertNull(sent.obj("switchAgent"))
+    }
+
+    @Test
+    fun `a workflow's result after the failure leaves its target`() = withSession(
+        targeted = true, notice = "result",
+    ) { session, _ ->
+        assertEquals(RetryTarget("notice-a", "turn-a"), session.state.value.retryFailure)
     }
 
     @Test

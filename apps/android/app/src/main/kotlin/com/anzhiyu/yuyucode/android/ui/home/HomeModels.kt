@@ -34,9 +34,12 @@ import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
-import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.StepLook
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.inWorkflowHistory
 import com.anzhiyu.yuyucode.kit.model.limitHomeTreeRows
+import com.anzhiyu.yuyucode.kit.model.look
+import com.anzhiyu.yuyucode.kit.model.pairedWorkflows
 import com.anzhiyu.yuyucode.kit.yuyu.shownError
 import java.time.Instant
 import java.time.LocalTime
@@ -175,6 +178,8 @@ internal data class HomeProject(
     val nodes: List<HomeNode>,
     /** Whether this project had any live nodes before pinned items were lifted into Pinned. */
     val hasUnliftedNodes: Boolean = nodes.isNotEmpty(),
+    /** Its workflows that were stopped, or whose result went back, the latest first. */
+    val history: List<TaskSummary> = emptyList(),
 ) {
     val id: String = "${host.id}/${project?.path ?: ":none"}"
 
@@ -229,7 +234,7 @@ internal data class HomeProject(
             ?: SessionSort.ACTIVITY
 
     /** Whether this project has no active sessions or tasks (used by Show/Hide empty projects). */
-    val isEmptyProject: Boolean get() = project != null && !hasUnliftedNodes
+    val isEmptyProject: Boolean get() = project != null && !hasUnliftedNodes && history.isEmpty()
 
     /** 构造供 `HomeProjectSorter` 使用的轻量排序描述符（按需惰性缓存）。 */
     val sortable: HomeSortableProject by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -348,13 +353,16 @@ internal data class HomeProject(
         val order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder
         val pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN
         val pinnedOrder = hostState.noProject?.pinnedSessionOrder
-        ProjectSessionOrder.groups(
+        val groups = ProjectSessionOrder.groups(
             items = nodes,
             sort = sort,
             order = order,
             pinnedSort = pinnedSort,
             pinnedOrder = pinnedOrder,
-        ).flatMap { it.items }
+        )
+        val ordered = groups.flatMap { it.items }
+        if (sort == SessionSort.CUSTOM) ordered
+        else pairedWorkflows(ordered, { it.parentId }, { it.task?.takeIf { task -> task.pinnedAt == null } })
     }
 
     /** 展开树模式按 5 条截断 + waiting/running 保活规则筛出的可见子会话列表（惰性缓存）。 */
@@ -436,19 +444,30 @@ internal data class HomeProject(
             val byPath = HashMap<String, MutableList<HomeNode>>()
             val unmatchedByNormKey = LinkedHashMap<String, Pair<String, MutableList<HomeNode>>>()
             val scratch = mutableListOf<HomeNode>()
+            val sessions = state.sessions.associateBy { it.id }
+            fun owner(path: String, owner: String?): String? =
+                ownerByNormPath[normalizeProjectPathKey(path)] ?: owner?.let { ownerByNormPath[normalizeProjectPathKey(it)] }
+            val history = state.tasks.filter { it.archivedAt == null && it.inWorkflowHistory(sessions) }
+                .sortedByDescending { it.endedAt ?: it.updatedAt }.groupBy { task ->
+                    val source = sessions[task.from?.sessionId]
+                    if (source?.scratch == true) null else owner(source?.projectPath ?: task.projectPath, source?.projectOwner)
+                }
             for (node in tree) {
                 if (node.scratch) {
                     scratch.add(node)
                     continue
                 }
-                val normPath = normalizeProjectPathKey(node.projectPath)
-                val normOwner = node.projectOwner?.let { normalizeProjectPathKey(it) }.orEmpty()
-                val ownerPrimaryPath = ownerByNormPath[normPath] ?: ownerByNormPath[normOwner]
+                val source = sessions[node.task?.from?.sessionId]
+                val path = source?.projectPath ?: node.projectPath
+                val projectOwner = source?.projectOwner ?: node.projectOwner
+                val normPath = normalizeProjectPathKey(path)
+                val normOwner = projectOwner?.let { normalizeProjectPathKey(it) }.orEmpty()
+                val ownerPrimaryPath = owner(path, projectOwner)
                 if (ownerPrimaryPath != null) {
                     byPath.getOrPut(ownerPrimaryPath) { mutableListOf() }.add(node)
                 } else {
-                    val preferredRaw = node.projectOwner?.takeIf { it.isNotBlank() }
-                        ?: node.projectPath.takeIf { it.isNotBlank() }
+                    val preferredRaw = projectOwner?.takeIf { it.isNotBlank() }
+                        ?: path.takeIf { it.isNotBlank() }
                     val fallbackNormKey = normOwner.ifEmpty { normPath }
                     if (preferredRaw != null && fallbackNormKey.isNotEmpty()) {
                         val bucket = unmatchedByNormKey.getOrPut(fallbackNormKey) {
@@ -461,22 +480,26 @@ internal data class HomeProject(
                 }
             }
 
+            fun ordered(nodes: List<HomeNode>) = pairedWorkflows(
+                nodes.sortedWith(latestFirst), { it.parentId }, { it.task?.takeIf { task -> task.pinnedAt == null } },
+            )
             val out = ArrayList<HomeProject>(activeProjects.size + unmatchedByNormKey.size + 1)
-            if (scratch.isNotEmpty() || state.noProject?.pinnedAt != null) {
+            if (scratch.isNotEmpty() || history.containsKey(null) || state.noProject?.pinnedAt != null) {
                 out.add(
                     HomeProject(
                         host = host,
                         hostState = state,
                         project = null,
-                        nodes = scratch.sortedWith(latestFirst),
+                        nodes = ordered(scratch),
+                        history = history[null].orEmpty(),
                     ),
                 )
             }
             val pinned = orderPinnedProjects(activeProjects, state.noProject?.pinnedProjectOrder.orEmpty())
             val unpinned = activeProjects.filter { it.pinnedAt == null }
             for (project in pinned + unpinned) {
-                val list = byPath[project.path].orEmpty().sortedWith(latestFirst)
-                out.add(HomeProject(host = host, hostState = state, project = project, nodes = list))
+                val list = ordered(byPath[project.path].orEmpty())
+                out.add(HomeProject(host = host, hostState = state, project = project, nodes = list, history = history[project.path].orEmpty()))
             }
 
             // Include fallback rows for live non-scratch sessions whose project is not yet in
@@ -485,7 +508,7 @@ internal data class HomeProject(
             if (unmatchedByNormKey.isNotEmpty()) {
                 val fallbacks = unmatchedByNormKey.entries.map { (normKey, entry) ->
                     val (rawPath, nodes) = entry
-                    val sortedNodes = nodes.sortedWith(latestFirst)
+                    val sortedNodes = ordered(nodes)
                     val archivedMatch = archivedByNormPath[normKey]
                     val fallbackProject = if (archivedMatch != null) {
                         archivedMatch.copy(archivedAt = null)
@@ -645,20 +668,16 @@ internal fun greetingForNow(name: String?): String {
     return YuyuStrings.tf("%@, %@", base, clean)
 }
 
-internal fun TaskSummary.toSegmentStates(): List<SegmentStepState> =
-    if (steps.isEmpty()) {
-        listOf(SegmentStepState.Pending)
-    } else {
-        steps.map { step ->
-            when (step.state) {
-                StepState.DONE -> SegmentStepState.Done
-                StepState.RUNNING -> SegmentStepState.Running
-                StepState.NEEDS_YOU -> SegmentStepState.Waiting
-                StepState.ERROR -> SegmentStepState.Failed
-                StepState.WAITING, StepState.NOT_REACHED, StepState.UNKNOWN -> SegmentStepState.Pending
-            }
-        }
+/** [away] is a computer out of reach, whose step at work may have moved on. */
+internal fun TaskSummary.toSegmentStates(away: Boolean = false): List<SegmentStepState> = steps.map { step ->
+    when (look(step, away)) {
+        StepLook.DONE -> SegmentStepState.Done
+        StepLook.NOW -> SegmentStepState.Running
+        StepLook.WAIT -> SegmentStepState.Waiting
+        StepLook.STUCK -> SegmentStepState.Failed
+        StepLook.UNSEEN, StepLook.CUT, StepLook.AHEAD -> SegmentStepState.Pending
     }
+}
 
 private val RELATIVE_CLOCK_TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("HH:mm", Locale.US)

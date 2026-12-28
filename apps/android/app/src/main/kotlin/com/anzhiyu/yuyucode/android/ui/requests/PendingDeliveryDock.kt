@@ -67,7 +67,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
  * collapsible [PendingDeliveryDock] above the composer so typing stays unobstructed.
  */
 internal val ThreadRequest.usesBlockingBottomDock: Boolean
-    get() = this !is ThreadRequest.Questions && this !is ThreadRequest.BotDelivery
+    get() = this !is ThreadRequest.Questions && this !is ThreadRequest.WorkflowProposal && this !is ThreadRequest.BotDelivery
 
 /** Partition of pending session requests into blocking dock requests and non-blocking deliveries. */
 internal data class BottomDockRequestPartition(
@@ -82,7 +82,7 @@ internal fun partitionBottomDockRequests(requests: List<ThreadRequest>): BottomD
     val deliveries = ArrayList<ThreadRequest.BotDelivery>()
     for (req in requests) {
         when (req) {
-            is ThreadRequest.Questions -> Unit
+            is ThreadRequest.Questions, is ThreadRequest.WorkflowProposal -> Unit
             is ThreadRequest.BotDelivery -> deliveries.add(req)
             else -> blocking.add(req)
         }

@@ -292,6 +292,9 @@ class WorkflowTaskRecoveryTest {
         val tasks = listOf(older, newer, archived)
 
         assertEquals("task-new", findOwningWorkflowTask(tasks, "sess-origin", null)?.id)
+        assertNull(workflowForStepSession(tasks, "sess-origin", null))
+        val stepRef = SessionTaskRef(taskId = "task-old", stepId = "backend", roundId = "r2")
+        assertEquals("task-old", workflowForStepSession(tasks, "sess-step", stepRef)?.id)
         assertEquals(
             "task-old",
             findOwningWorkflowTask(tasks, "sess-step", SessionTaskRef(taskId = "task-old", stepId = "backend", roundId = "r2"))?.id,

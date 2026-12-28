@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
+import com.anzhiyu.yuyucode.kit.model.Workflow
+import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
@@ -103,13 +105,17 @@ class PendingDeliveryDockTest {
         val del1 = delivery("d1")
         val del2 = delivery("d2")
 
-        val part = partitionBottomDockRequests(listOf(perm, ask, del1, work, del2))
+        val proposal = ThreadRequest.WorkflowProposal(
+            WorkflowSuggestion(id = "proposal", sessionId = "s1", workflow = Workflow(name = "Build")),
+        )
+        val part = partitionBottomDockRequests(listOf(perm, ask, proposal, del1, work, del2))
 
         assertEquals(listOf(perm, work), part.blockingRequests)
         assertEquals(listOf(del1, del2), part.deliveries)
         assertTrue(perm.usesBlockingBottomDock)
         assertTrue(work.usesBlockingBottomDock)
         assertFalse(ask.usesBlockingBottomDock)
+        assertFalse(proposal.usesBlockingBottomDock)
         assertFalse(del1.usesBlockingBottomDock)
     }
 

@@ -134,6 +134,7 @@ import com.anzhiyu.yuyucode.android.ui.session.sshAccessHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshExecHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshRolloutHeadline
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
+import com.anzhiyu.yuyucode.android.ui.workflow.startsText
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
@@ -2454,6 +2455,7 @@ private fun WorkflowProposalRequestBody(
     RegisterRequestFold(folded = titleCut && !titleExpanded) { titleExpanded = true }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!isSave) Text(s.startsText, style = YuyuType.facts, color = colors.ink2)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,

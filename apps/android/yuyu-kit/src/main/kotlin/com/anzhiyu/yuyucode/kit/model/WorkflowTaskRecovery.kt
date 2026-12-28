@@ -231,6 +231,10 @@ fun findOwningWorkflowTask(
     return latest
 }
 
+/** Only step conversations show a recovery prompt above the composer. */
+fun workflowForStepSession(tasks: List<TaskSummary>, sessionId: String, ref: SessionTaskRef?): TaskSummary? =
+    findOwningWorkflowTask(tasks, sessionId, ref)?.takeUnless { it.from?.sessionId == sessionId }
+
 /**
  * Resolves whether a workflow task is interrupted/stopped mid-way, which step it stopped at, which
  * step session corresponds to that step, and whether the host supports continuing it.

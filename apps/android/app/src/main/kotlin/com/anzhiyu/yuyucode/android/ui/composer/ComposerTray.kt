@@ -63,6 +63,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key as compositionKey
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -216,10 +217,12 @@ import com.anzhiyu.yuyucode.kit.model.SessionBoardWork
 import com.anzhiyu.yuyucode.kit.model.QueuePresentationState
 import com.anzhiyu.yuyucode.kit.model.ReplyAnnotation
 import com.anzhiyu.yuyucode.kit.model.SlashCommand
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.activeSpeed
 import com.anzhiyu.yuyucode.kit.model.filterMentionBots
+import com.anzhiyu.yuyucode.kit.model.latestWorkflow
 import com.anzhiyu.yuyucode.kit.model.lengthMs
 import com.anzhiyu.yuyucode.kit.model.matchLeadingBotHandoff
 import com.anzhiyu.yuyucode.kit.model.mergedWithFileCommands
@@ -470,6 +473,9 @@ fun ComposerTray(
     val isRunning = sessionState.isRunning
     val isOnline = host.isOnline
     val isArchived = summary?.archivedAt != null || hostState.isSessionArchived(sessionState.ref.sessionId)
+    val workflowRuns = remember(hostState.tasks, sessionState.ref.sessionId) {
+        latestWorkflow(hostState.tasks, sessionState.ref.sessionId)?.status == TaskStatus.RUNNING
+    }
     val isBotSession = view?.origin == SessionOrigin.BOT_MAIN ||
         summary?.isBotMain == true ||
         view?.bot?.role == BotSessionRef.Role.MAIN ||
@@ -641,6 +647,12 @@ fun ComposerTray(
         }
     }
     val draft = effectiveTextFieldValue.text
+    var asksSeen by remember(sessionState.ref.sessionId) { mutableIntStateOf(sessionState.composerAsks) }
+    LaunchedEffect(sessionState.composerAsks) {
+        if (sessionState.composerAsks == asksSeen) return@LaunchedEffect
+        asksSeen = sessionState.composerAsks
+        runCatching { editorFocusRequester.requestFocus() }
+    }
 
     fun applyProgrammaticDraftValue(nextValue: TextFieldValue, requestFocus: Boolean = false) {
         textFieldValue = nextValue
@@ -1311,6 +1323,7 @@ fun ComposerTray(
                     hostPlatform = hostState.platform,
                     linkVisual = hostState.linkVisual,
                     isOnline = isOnline,
+                    asWritten = draft.isNotEmpty() && draft == sessionState.offeredDraft,
                     projectIcon = resolvedProjectIcon,
                     isRepository = resolvedProjectIsRepo,
                     isScratch = isScratch,
@@ -1550,6 +1563,7 @@ fun ComposerTray(
                         switchTargetId != null -> YuyuStrings.t("Message for new agent…")
                         isRunning && steersByDefault -> YuyuStrings.t("Send into this turn…")
                         isRunning -> YuyuStrings.t("Queue a follow-up…")
+                        workflowRuns -> YuyuStrings.t("Keep chatting, the workflow carries on")
                         else -> YuyuStrings.t("Message…")
                     }
                     Text(
@@ -4175,6 +4189,8 @@ internal fun ComposerFooterRow(
     hostPlatform: String?,
     linkVisual: HostLinkVisual,
     isOnline: Boolean,
+    /** The draft is still what the app wrote for the user to send. */
+    asWritten: Boolean,
     projectIcon: ProjectIcon?,
     isRepository: Boolean,
     isScratch: Boolean,
@@ -4208,9 +4224,9 @@ internal fun ComposerFooterRow(
         val plan: ComposerFooterTierPlan
         val totalWidth: Int
 
-        if (!isOnline) {
+        if (!isOnline || asWritten) {
             val badgePlaceables = subcompose("trailing_offline") {
-                TrayConnectionBadge(signal = linkVisual)
+                if (isOnline) WrittenNotSent() else TrayConnectionBadge(signal = linkVisual)
             }.map { it.measure(unconstrained) }
             val badgeWidth = badgePlaceables.maxOfOrNull { it.width } ?: 0
             totalWidth = if (constraints.hasBoundedWidth) {

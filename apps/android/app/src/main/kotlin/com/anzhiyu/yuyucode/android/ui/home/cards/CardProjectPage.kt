@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.*
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.android.ui.home.*
@@ -172,6 +173,7 @@ private fun CardProjectPage(
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var showRecord by rememberSaveable { mutableStateOf(false) }
     val swipe = remember { mutableStateOf<String?>(null) }
     val work = dispatch.byProject[item.id].orEmpty()
     val activeBots = remember(work) {
@@ -183,8 +185,10 @@ private fun CardProjectPage(
         (if (grouped) dispatch.projectRows(item) else work).associateBy { it.node.stableListKey }
     }
     val rows = remember(item, dispatch, workRows) { dispatch.projectNodes(item) + workRows.values.map { it.node } }
-    val sections = remember(rows, workRows, questions, item.currentSessionSort, project, state.noProject, query, filter, now) {
-        val visible = rows.filter { node ->
+    // A search finds the workflows in the record as well.
+    val recorded = remember(host, state, item) { item.history.map { HomeNode(host, state, task = it) } }
+    val sections = remember(rows, recorded, workRows, questions, item.currentSessionSort, project, state.noProject, query, filter, now) {
+        val visible = (if (query.isBlank()) rows else rows + recorded).filter { node ->
             node.matches(query) && filter.matches(node, questions)
         }.distinctBy { it.stableListKey }
         val groups = ProjectSessionOrder.groups(
@@ -372,6 +376,11 @@ private fun CardProjectPage(
                     onSelect = { selected = if (id in selected) selected - id else selected + id },
                 )
             }
+            if (item.history.isNotEmpty() && query.isBlank() && !selecting) cardInsetItem(key = "workflow-record") {
+                SectionLabel(YuyuStrings.t("Stopped and finished workflows"), item.history.size, expanded = false) {
+                    showRecord = true
+                }
+            }
             if (item.archivedCount > 0 && query.isBlank() && !selecting) cardInsetItem(key = "archived") {
                 SectionLabel(YuyuStrings.t("Archived sessions"), item.archivedCount, expanded = false) {
                     onNavigate(AppRoute.ArchivedSessions(host.id, path, noProject = path == null))
@@ -394,6 +403,13 @@ private fun CardProjectPage(
             }
         }
     }
+    if (showRecord) WorkflowRecordSheet(
+        item, onDismiss = { showRecord = false },
+        onOpen = {
+            showRecord = false
+            onNavigate(AppRoute.Task(TaskRef(host.id, it.id)))
+        },
+    )
     val dismiss = { menu = null }
     if (online && project != null) when (menu) {
         ProjectMenu.Import -> ImportSessionsSheet(

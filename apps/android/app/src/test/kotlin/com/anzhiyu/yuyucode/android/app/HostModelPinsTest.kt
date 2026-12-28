@@ -98,6 +98,30 @@ class HostModelPinsTest {
         ).also { runCurrent() }
 
     @Test
+    fun `a workflow and its source keep separate pin places when either is unpinned`() = runTest {
+        val channel = baseChannel(sidebarPins = true)
+        channel.respondJson(
+            "tasks.list",
+            """[{"id":"t1","title":"Run","status":"running","from":{"sessionId":"s1"},"workflowId":"wf",
+                "workflowName":"WF","projectPath":"/work/app","createdAt":100.0,"updatedAt":200.0}]""",
+        )
+        val host = makeHost(channel)
+        try {
+            assertEquals("s1", host.state.value.tasks.single().from?.sessionId)
+            host.pinSession("s1", PinScope.SIDEBAR)
+            host.pinTask("t1", PinScope.PROJECT)
+            assertEquals(PinScope.PROJECT, host.state.value.tasks.single().pinScope)
+            host.pinTask("t1", null)
+            assertEquals(PinScope.SIDEBAR, host.state.value.session("s1")?.pinScope)
+            host.pinTask("t1", PinScope.GLOBAL)
+            host.pinSession("s1", null)
+            assertEquals(PinScope.GLOBAL, host.state.value.tasks.single().pinScope)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
     fun `optimistic pin updates immediately and rolls back when host refuses`() {
         runTest {
             val channel = baseChannel(sidebarPins = true)

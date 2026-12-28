@@ -171,6 +171,7 @@ class TaskFlowGraphLayoutTest {
                         "work" to mapOf(
                             "Retry A" to "重试甲",
                             "Retry B" to "重试乙",
+                            "Retry C" to "重试丙",
                         ),
                     ),
                 ),
@@ -183,6 +184,7 @@ class TaskFlowGraphLayoutTest {
                     outcomes = listOf(
                         WorkflowOutcome(name = "Retry A", to = listOf("work"), limit = 2),
                         WorkflowOutcome(name = "Retry B", to = listOf("work"), limit = 2),
+                        WorkflowOutcome(name = "Retry C", to = listOf("work"), limit = 2),
                         WorkflowOutcome(name = "Done", end = TaskEnd.DONE),
                     ),
                 ),
@@ -204,11 +206,12 @@ class TaskFlowGraphLayoutTest {
             arrows = listOf(
                 ArrowView(from = "work", outcome = "Retry A", to = listOf("work"), back = true, taken = 1, limit = 2),
                 ArrowView(from = "work", outcome = "Retry B", to = listOf("work"), back = true, taken = 1, limit = 2),
+                ArrowView(from = "work", outcome = "Retry C", to = listOf("work"), back = true, taken = 1, limit = 2),
             ),
         )
         val layout = computeFlowGraphLayout(view, "zh-CN")
         val backs = layout.edges.filter { it.back }
-        assertEquals(2, backs.size)
+        assertEquals(3, backs.size)
         val compacted = backs.filter { it.labelCompact }
         assertTrue(compacted.isNotEmpty())
         assertTrue(compacted.all { !it.label.contains("(1/2)") })

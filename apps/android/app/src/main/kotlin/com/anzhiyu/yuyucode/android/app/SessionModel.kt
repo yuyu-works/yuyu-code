@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.kit.client.answerWorkflowSuggestion
 import androidx.compose.runtime.Stable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -366,6 +367,10 @@ data class SessionUiState(
     /** Why the session could not be opened or its displayed thread might be stale. */
     val error: String? = null,
     val draft: String = "",
+    /** What the app last wrote as the draft for the user to send. */
+    val offeredDraft: String? = null,
+    /** How often something on the page asked for the composer to be written in. */
+    val composerAsks: Int = 0,
     val pasted: List<PastedText> = emptyList(),
     val attachments: List<Attachment> = emptyList(),
     /** Pictures and files being read and added on the host for the draft. */
@@ -583,7 +588,7 @@ data class SessionUiState(
             if (last.reason != LastTurn.Reason.FAILED && last.reason != LastTurn.Reason.LIMIT) return null
             for (entry in entries.asReversed()) {
                 when (entry) {
-                    is ThreadEntry.Git, is ThreadEntry.Plan -> continue
+                    is ThreadEntry.Git, is ThreadEntry.TaskDelivery, is ThreadEntry.Plan -> continue
                     is ThreadEntry.Notice -> {
                         val notice = entry.entry
                         if (notice.dismissed) continue
@@ -855,12 +860,26 @@ class SessionModel(
         return if (cur.suggestions == active) cur else cur.copy(suggestions = active)
     }
 
+    /** Puts a workflow suggestion that was answered back to waiting for an answer. */
+    suspend fun reconsiderWorkflow(id: String) {
+        if (!host.isOnline) return
+        val current = rawSuggestions.firstOrNull { it.id == id && it.answer.canBeReconsidered } ?: return
+        val reply = WorkflowSuggestion.Reply.RECONSIDER
+        val proposal = ThreadRequest.WorkflowProposal(current)
+        if (!host.answers.verifyAllow(allows = answerAllows(proposal, reply.rawValue, emptyMap()))) return
+        applyLiveSuggestion(host.client.answerWorkflowSuggestion(id, reply))
+    }
+
     private fun applyLiveSuggestion(suggestion: WorkflowSuggestion) {
         suggestionsMutationRevision += 1L
         mutatedSuggestionRevisionById[suggestion.id] = suggestionsMutationRevision
         val startedTaskId = (suggestion.answer as? WorkflowSuggestion.Answer.Started)?.taskId
         if (!startedTaskId.isNullOrBlank()) {
             removedTaskIds.remove(startedTaskId)
+        }
+        val previous = rawSuggestions.firstOrNull { it.id == suggestion.id }
+        if (suggestion.answer is WorkflowSuggestion.Answer.Waiting && previous?.answer?.canBeReconsidered == true) {
+            host.answers.reopenWorkflow(ref.sessionId, ThreadRequest.WorkflowProposal(suggestion))
         }
         rawSuggestions = rawSuggestions.filterNot { it.id == suggestion.id } + suggestion
         _state.update { syncWorkflowSuggestions(it) }
@@ -1637,6 +1656,18 @@ class SessionModel(
         if (_state.value.hasDraftPayload || _state.value.uploading > 0) return false
         updateDraft(text)
         return true
+    }
+
+    /** Writes [text] for the user to send, or goes to what they are writing there themselves. */
+    fun offerDraft(text: String) {
+        if (_state.value.draft.isNotBlank()) return focusComposer()
+        editDraft { it.copy(draft = text, offeredDraft = text) }
+        maybeAttachEarly(text)
+    }
+
+    /** Goes to the composer, for the user to say something there. */
+    fun focusComposer() {
+        _state.update { it.copy(composerAsks = it.composerAsks + 1) }
     }
 
     /** Adds text after what the composer already holds, as a share does. */
@@ -3820,7 +3851,8 @@ class SessionModel(
 
     /**
      * Answers one of the session's requests as its card says: the card hides at once and comes
-     * back, with why on it, if the answer fails. [onAnswered] runs once the computer took it.
+     * back, with why on it, if the answer fails. [onAnswered] runs once the computer took it, and
+     * [onSettled] once nothing of it is on its way any more, whatever came of it.
      */
     fun answerRequest(
         request: ThreadRequest,
@@ -3828,18 +3860,21 @@ class SessionModel(
         payload: Map<String, Any?> = emptyMap(),
         fallbackOnRestricted: (suspend () -> Any?)? = null,
         onRestrictedFailure: (() -> Unit)? = null,
+        onSettled: () -> Unit = {},
         onAnswered: () -> Unit = {},
     ) {
         val questions = host.app?.worktreeQuestions
         if (questions != null && request is ThreadRequest.BotDelivery && decision == BotDeliveryAction.DISCARD.rawValue) {
             scope.launch {
-                if (!questions.asksAboutDiscard(request.entry.work(host), done = onAnswered)) {
-                    sendAnswer(request, decision, payload, fallbackOnRestricted, onRestrictedFailure, onAnswered)
+                if (questions.asksAboutDiscard(request.entry.work(host), done = onAnswered)) {
+                    onSettled()
+                } else {
+                    sendAnswer(request, decision, payload, fallbackOnRestricted, onRestrictedFailure, onSettled, onAnswered)
                 }
             }
             return
         }
-        sendAnswer(request, decision, payload, fallbackOnRestricted, onRestrictedFailure, onAnswered)
+        sendAnswer(request, decision, payload, fallbackOnRestricted, onRestrictedFailure, onSettled, onAnswered)
     }
 
     private fun sendAnswer(
@@ -3848,21 +3883,25 @@ class SessionModel(
         payload: Map<String, Any?>,
         fallbackOnRestricted: (suspend () -> Any?)?,
         onRestrictedFailure: (() -> Unit)?,
+        onSettled: () -> Unit,
         onAnswered: () -> Unit,
     ) {
-        host.answers.answer(
+        val sent = host.answers.answer(
             sessionId = ref.sessionId,
             request = request,
             decision = decision,
             payload = payload,
             fallbackOnRestricted = fallbackOnRestricted,
             onRestrictedFailure = onRestrictedFailure,
-        ) { result ->
-            if (result is WorkflowSuggestion) {
-                applyLiveSuggestion(result)
-            }
-            onAnswered()
-        }
+            onSettled = onSettled,
+            onAnswered = { result ->
+                if (result is WorkflowSuggestion) {
+                    applyLiveSuggestion(result)
+                }
+                onAnswered()
+            },
+        )
+        if (!sent) onSettled()
     }
 
     /** What the session's requests look like after the answers given on this device. */

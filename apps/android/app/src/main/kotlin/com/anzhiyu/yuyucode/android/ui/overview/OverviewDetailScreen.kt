@@ -639,12 +639,11 @@ private fun DetailBranchRow(child: HomeChild, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         YuyuIconView(
-            icon = if (child.startedHere) YuyuIcon.Chat else YuyuIcon.Subsession,
+            icon = YuyuIcon.Subsession,
             size = 15.dp,
             tint = colors.iconInk,
         )
         val rowLabel = when {
-            child.startedHere -> YuyuStrings.t("Started here")
             child.step != null && child.roundNumber != null -> YuyuStrings.tf("%@ · Round %lld", child.step.name, child.roundNumber)
             else -> child.session?.displayTitle ?: child.step?.name ?: YuyuStrings.t("Untitled")
         }

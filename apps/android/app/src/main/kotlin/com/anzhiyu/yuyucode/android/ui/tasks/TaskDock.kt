@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -101,12 +101,11 @@ import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowOutcome
-import com.anzhiyu.yuyucode.kit.model.WorkflowStep
 import java.text.DateFormat
 import java.util.Date
 
 // ============================================================================
-// Task Review Dock, Wait Pill, Ended Bar, Version Compare & Comments Sheets
+// Task Review Dock, Wait Pill, Version Compare & Comments Sheets
 // (1:1 parity with iOS TaskDock.swift / TaskDocumentScreen.swift & g7-flow)
 // ============================================================================
 
@@ -208,9 +207,9 @@ internal fun taskNeedTitle(
  */
 @Composable
 internal fun TaskWaitPill(
+    need: TaskNeed,
     title: String,
     onOpen: () -> Unit,
-    dotColor: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -225,12 +224,7 @@ internal fun TaskWaitPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(dotColor ?: colors.att),
-        )
+        TaskNeedIcon(need, size = 15.dp)
         Text(
             text = title,
             style = YuyuType.body.copy(fontSize = 14.5.sp),
@@ -240,6 +234,22 @@ internal fun TaskWaitPill(
             modifier = Modifier.weight(1f, fill = false),
         )
         YuyuIconView(icon = YuyuIcon.ChevronUp, size = 13.dp, tint = colors.ink3)
+    }
+}
+
+/** What kind of answer a step waits for, red where something went wrong. */
+@Composable
+private fun TaskNeedIcon(need: TaskNeed, size: Dp) {
+    val colors = Palette.colors
+    when (need) {
+        is TaskNeed.Review -> YuyuIconView(icon = YuyuIcon.FileView, size = size, tint = colors.att)
+        is TaskNeed.Person -> YuyuIconView(icon = YuyuIcon.User, size = size, tint = colors.att)
+        is TaskNeed.Asking -> YuyuIconView(icon = YuyuIcon.Help, size = size, tint = colors.att)
+        is TaskNeed.Blocked -> YuyuIconView(icon = YuyuIcon.Clock, size = size, tint = colors.att)
+        is TaskNeed.Stuck -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = size, tint = colors.dangerStrong)
+        is TaskNeed.EndMerge -> YuyuIconView(icon = YuyuIcon.Merge, size = size, tint = colors.dangerStrong)
+        is TaskNeed.CircuitBreaker -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = size, tint = colors.warning)
+        TaskNeed.Unknown -> Unit
     }
 }
 
@@ -373,22 +383,7 @@ internal fun TaskReviewDock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    when (need) {
-                        is TaskNeed.Review -> Box(
-                            modifier = Modifier
-                                .padding(horizontal = 3.dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(colors.att),
-                        )
-                        is TaskNeed.Person -> YuyuIconView(icon = YuyuIcon.User, size = 17.dp, tint = colors.att)
-                        is TaskNeed.Asking -> YuyuIconView(icon = YuyuIcon.Help, size = 17.dp, tint = colors.att)
-                        is TaskNeed.Blocked -> YuyuIconView(icon = YuyuIcon.Clock, size = 17.dp, tint = colors.att)
-                        is TaskNeed.Stuck -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = 17.dp, tint = colors.dangerStrong)
-                        is TaskNeed.EndMerge -> YuyuIconView(icon = YuyuIcon.Merge, size = 17.dp, tint = colors.dangerStrong)
-                        is TaskNeed.CircuitBreaker -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = 17.dp, tint = colors.warning)
-                        TaskNeed.Unknown -> Unit
-                    }
+                    TaskNeedIcon(need, size = 17.dp)
 
                     Text(
                         text = taskNeedTitle(need, view, agents, localeKey),
@@ -512,10 +507,9 @@ internal fun TaskReviewDock(
                                 TaskDockNoteInput(
                                     value = note,
                                     onValueChange = { note = it },
-                                    placeholder = YuyuStrings.tf(
-                                        "What %@ should change, if you send it back",
-                                        agentName,
-                                    ),
+                                    // With no document to open, this is the one place for a note either way.
+                                    placeholder = if (doc == null) YuyuStrings.t("Review note (optional)…")
+                                    else YuyuStrings.tf("What %@ should change, if you send it back", agentName),
                                 )
                             }
                         }
@@ -758,7 +752,7 @@ internal fun TaskReviewDock(
                                     style = YuyuButtonStyle.Primary,
                                     enabled = !busy,
                                     maxLines = 2,
-                                    onClick = { onReviewRound(r.id, true, "") },
+                                    onClick = { onReviewRound(r.id, true, if (r.document == null) note else "") },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 44.dp),
@@ -892,18 +886,28 @@ internal fun TaskReviewDock(
                                     .fillMaxWidth()
                                     .heightIn(min = 44.dp),
                             )
-                            val sessionId = round?.sessionId
-                            if (!sessionId.isNullOrBlank()) {
-                                YuyuButton(
-                                    text = YuyuStrings.t("Open session"),
-                                    icon = YuyuIcon.External,
-                                    style = YuyuButtonStyle.Subtle,
-                                    enabled = !busy,
-                                    onClick = { onOpenSession(sessionId) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 44.dp),
-                                )
+                            AnswerRow(Modifier.fillMaxWidth()) {
+                                val sessionId = round?.sessionId
+                                if (!sessionId.isNullOrBlank()) {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Open session"),
+                                        icon = YuyuIcon.External,
+                                        style = YuyuButtonStyle.Subtle,
+                                        enabled = !busy,
+                                        onClick = { onOpenSession(sessionId) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                    )
+                                }
+                                if (step?.by == StepBy.AGENT) {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Choose who does it"),
+                                        icon = YuyuIcon.Pin,
+                                        style = YuyuButtonStyle.Subtle,
+                                        enabled = !busy,
+                                        onClick = { onPickStep(need.stepId) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1107,58 +1111,6 @@ private fun outcomeLeadsText(
     }
     if (outcome.to.isEmpty()) return ""
     return "→ ${outcome.to.joinToString(", ") { view.workflow.stepName(it, localeKey) }}"
-}
-
-/**
- * Compact bottom bar shown on Timeline once a task has ended (`TaskEndedBar` in iOS `TaskScreen.swift`).
- */
-@Composable
-internal fun TaskEndedBar(
-    view: TaskView,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val done = view.status == TaskStatus.DONE
-    val title = when (view.status) {
-        TaskStatus.DONE -> YuyuStrings.t("Task done")
-        TaskStatus.CANCELLED -> YuyuStrings.t("Task cancelled")
-        TaskStatus.DROPPED -> YuyuStrings.t("Task ended as not worth doing")
-        else -> YuyuStrings.t("Task ended")
-    }
-    val shape = RoundedCornerShape(28.dp)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-            .heightIn(min = 54.dp)
-            .yuyuGlass(shape = shape, style = YuyuGlassStyle.Tray)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        YuyuIconView(
-            icon = if (done) YuyuIcon.CheckCircle else YuyuIcon.StopCircle,
-            size = 18.dp,
-            tint = if (done) colors.ok else colors.ink3,
-        )
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = colors.ink)) {
-                    append(title)
-                }
-                val branch = view.summary.branch?.takeIf { it.isNotBlank() }
-                if (branch != null) {
-                    append(" · ")
-                    withStyle(SpanStyle(color = colors.ink2)) {
-                        append(branch)
-                    }
-                }
-            },
-            style = YuyuType.body.copy(fontSize = 14.5.sp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
 }
 
 // ============================================================================

@@ -102,13 +102,13 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
-import com.anzhiyu.yuyucode.android.ui.common.SegmentStepState
 import com.anzhiyu.yuyucode.android.ui.common.WorkflowSegmentedRing
 import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.entersByItself
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
 import com.anzhiyu.yuyucode.android.ui.common.view
+import com.anzhiyu.yuyucode.android.ui.home.toSegmentStates
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.tasks.taskNeedKey
 import com.anzhiyu.yuyucode.kit.client.retryStep
@@ -1428,18 +1428,7 @@ internal fun NeedItemMark(
                 )
             }
             is NeedItem.Kind.Task -> {
-                WorkflowSegmentedRing(
-                    steps = kind.task.steps.map { step ->
-                        when (step.state) {
-                            StepState.DONE -> SegmentStepState.Done
-                            StepState.RUNNING -> SegmentStepState.Running
-                            StepState.NEEDS_YOU -> SegmentStepState.Waiting
-                            StepState.ERROR -> SegmentStepState.Failed
-                            else -> SegmentStepState.Pending
-                        }
-                    },
-                    size = size,
-                )
+                WorkflowSegmentedRing(steps = kind.task.toSegmentStates(), size = size)
             }
             is NeedItem.Kind.Run -> {
                 Box(
