@@ -64,7 +64,9 @@ import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
 import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
 import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
-import { AddApprovalDialog } from '@renderer/features/settings/add-approval-dialog'
+import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
+import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
+import { approvals, useStrayApprovals } from '@renderer/stores/pair-approvals'
 import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { isWeb } from '@renderer/lib/platform'
@@ -124,6 +126,11 @@ import { ZoomHint } from './zoom-hint'
 const QuitConfirm = lazySoon(() =>
   import('@renderer/features/updates/quit-confirm').then((module) => ({
     default: module.QuitConfirm,
+  })),
+)
+const AddApprovalDialog = lazyPart(() =>
+  import('@renderer/features/settings/add-approval-dialog').then((m) => ({
+    default: m.AddApprovalDialog,
   })),
 )
 const DiscoveryRequestDialog = lazySoon(() =>
@@ -295,6 +302,32 @@ function useMountedOnce(active: boolean): boolean {
   const [mounted, setMounted] = useState(active)
   if (active && !mounted) setMounted(true)
   return mounted
+}
+
+// Listen from the first frame, but load the pairing steps only when a question arrives.
+function AddApprovalHost() {
+  useEffect(() => approvals.listen(), [])
+  const stray = useStrayApprovals((s) => s.strays[0])
+  const mounted = useMountedOnce(!!stray)
+  if (!mounted) return null
+  return (
+    <ErrorBoundary
+      resetKey={stray}
+      fallback={({ error, reset }) =>
+        stray && (
+          <Dialog protected surface="permission" open>
+            <DialogContent>
+              <ErrorBoundaryFallback error={error} onRetry={reset} />
+            </DialogContent>
+          </Dialog>
+        )
+      }
+    >
+      <PartBoundary>
+        <AddApprovalDialog />
+      </PartBoundary>
+    </ErrorBoundary>
+  )
 }
 
 export function App() {
@@ -627,7 +660,7 @@ export function App() {
         <PartBoundary>
           <DiscoveryRequestDialog />
         </PartBoundary>
-        {!isWeb && <AddApprovalDialog />}
+        {!isWeb && <AddApprovalHost />}
         {sshSignInMounted && (
           <PartBoundary>
             <SshSignInDialog />
