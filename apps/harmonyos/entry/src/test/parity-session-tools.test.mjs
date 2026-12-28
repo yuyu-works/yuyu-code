@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, mountedComponent, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, mountedComponents, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { botPauseActionKey, botActionFailedLead } from '../main/ets/state/BotActionFeedback.ts';
 import { formatBotCount } from '../main/ets/state/BotCountText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
@@ -15,6 +15,8 @@ import * as place from '../main/ets/theme/PopPlace.ts';
 import * as motion from '../main/ets/theme/PopMotion.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { homeWords } from '../main/ets/yuyu/parity/YuyuHomeText.ts';
+import { fill, returnCopy } from '../main/ets/yuyu/YuyuWorkflowReturnText.ts';
+import * as workflowWords from '../main/ets/yuyu/YuyuWorkflowWords.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { teamInFront } from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import { openApp } from './app-store.mjs';
@@ -34,6 +36,7 @@ function partsFor(enabled) {
   const parts = {
     ...kit, homeWords, teamInFront, ...botHelpers, ...place, ...motion, ...swarm, IOS_PARITY_UI: enabled, backSteps,
     ATTACHMENT_COUNT: 10, botPauseActionKey, botActionFailedLead, formatBotCount, ownAnswers, PendingActionTracker, mergeComposerCommands, ThreadPlace, personalAgentCopy,
+    ...workflowWords, fill, returnCopy,
     ThreadRefDirectory: class { sync() {} find() { return null; } },
     accountSession: { sessionGeneration: 1 }, securityLock: { lockCount: 0, isLocked: false },
     LengthMetrics: { vp: n => n }, scaledFont: n => n, animateTo: (_, run) => run(),
@@ -46,7 +49,7 @@ function partsFor(enabled) {
   for (const file of [
     'theme/Metrics', 'theme/PullColors', 'theme/BotStrings', 'theme/BotV2Strings', 'theme/SessionStrings',
     'theme/HomeNewSessionStrings', 'theme/ProjectStrings', 'theme/PinStrings', 'theme/WorkbenchSwarmStrings', 'components/BackStep', 'components/Scrim',
-    'components/GlassParts', 'components/PopMenu', 'components/SessionBarMenus', 'components/SwarmMarks', 'components/SessionHeader',
+    'components/GlassParts', 'components/PopMenu', 'components/SessionBarMenus', 'components/SwarmMarks', 'components/WorkflowTabs', 'components/SessionHeader',
     'components/BotBadges', 'components/BotAVComponents', 'yuyu/parity/YuyuBotChatHeader', 'yuyu/parity/YuyuSessionHeader',
     'pages/BotChatPage', 'pages/SessionDetailPage', 'pages/Index',
   ]) Object.assign(parts, load(file + '.ets', parts));
@@ -93,6 +96,45 @@ test('the default session header is unchanged, including when embedded inside a 
   assert.equal(all(page, 'SessionHeader').length, 0);
   assert.equal(all(page, 'SessionFindBar').length, 1);
 });
+
+for (const enabled of [false, true]) {
+  test(`a chat and the workflow it started stay a switch apart in the ${enabled ? 'new' : 'classic'} header`, () => {
+    const { page, parts, store } = fixture(enabled);
+    const run = { id: 'run', hostId: 'h1', hostName: 'Mac', title: 'Check the report', workflowName: 'Check', status: 'running',
+      running: true, needsYou: false, from: { sessionId: 's' }, projectPath: '/code', agents: ['pi'], createdAt: 1, updatedAt: 2,
+      steps: [{ id: 'a', name: 'Write', state: 'done', rounds: 1 }, { id: 'b', name: 'Check', state: 'running', rounds: 1 }] };
+    const switches = () => mountedComponents(page, parts.WorkflowTabs);
+    store.reduceMotion = true;
+    const opened = [];
+    page.onOpenTask = (host, task) => opened.push([host, task]);
+    store.tasks = [{ ...run, from: { sessionId: 'other' } }];
+    assert.equal(switches().length, 0);
+
+    store.tasks = [run];
+    const [tabs] = switches();
+    assert.deepEqual([tabs.at, tabs.name, tabs.agentId, tabs.states, tabs.label],
+      ['source', 'Build report', 'pi', 'done,running', 'Workflow 2/2']);
+    tap(page, 'Workflow 2/2');
+    assert.deepEqual(opened, [['h1', 'run']]);
+    assert.equal(page.barMenu, 'none');
+    tap(page, 'Build report');
+    assert.equal(page.barMenu, 'session');
+    page.barMenu = 'none';
+    page.renaming = true;
+    assert.equal(switches().length, 0);
+    page.renaming = false;
+
+    // The bar in the composer's place offers to connect again, and nothing is known to be at work.
+    const retry = () => controls(page).filter(button => button.label === 'Retry').length;
+    store.activeHost = { ...store.activeHost, signal: 'offline' };
+    assert.equal(retry(), 1);
+    store.isHostCutOff = () => true;
+    assert.equal(retry(), 0);
+    assert.deepEqual([switches()[0].icon, switches()[0].states], ['wifi-off', 'done,waiting']);
+    store.activeHost = { ...store.activeHost, connectionReason: 'update_host' };
+    assert.equal(retry(), 1);
+  });
+}
 
 test('the title uses the page menu and system back preserves the draft, find query and scroll owner', () => {
   const { page, back } = fixture();

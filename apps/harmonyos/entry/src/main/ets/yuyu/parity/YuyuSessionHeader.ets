@@ -1,21 +1,30 @@
 import { pullRequestIcon, subagentDisplayTitle } from '@yuyu/kit';
-import type { HostSignal, HostSummary, ProjectIcon, SessionSummary } from '@yuyu/kit';
+import type { HostSignal, HostSummary, ProjectIcon, SessionSummary, TaskSummary } from '@yuyu/kit';
 import { GlassButton, glassEdge, glassOptions, glassShadow } from '../../components/GlassParts';
 import { ProjectIconMark } from '../../components/ProjectIconMark';
 import { prStateColor } from '../../components/SessionBarMenus';
 import { SessionFindBar } from '../../components/SessionHeader';
 import { SlowConnectionBanner } from '../../components/SlowConnectionBanner';
 import { SwarmHeaderChip } from '../../components/SwarmMarks';
+import { WorkflowTabs } from '../../components/WorkflowTabs';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { BarSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import { sessionStrings } from '../../theme/SessionStrings';
 import type { YuyuStrings } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
+import { workflowRingStates, workflowTabSpoken, workflowTabText } from '../YuyuWorkflowWords';
 
 /** The page owns the menus, search and editor. The shell owns both the tools drawer and the docked workbench. */
 @Component
 export struct YuyuSessionHeader {
+  /** The workflow that goes with this conversation, a switch away in the title's place. */
+  @Prop workflow: TaskSummary | undefined = undefined;
+  /** Their computer is out of reach, so nothing is known to be at work. */
+  @Prop away: boolean = false;
+  /** The bar in the composer's place says that the computer is away. */
+  @Prop awayBelow: boolean = false;
+  onWorkflow: () => void = () => {};
   @Prop session: SessionSummary | undefined = undefined;
   @Prop @Watch('syncRestored') host: HostSummary | undefined = undefined;
   @Prop projectIcon: ProjectIcon | undefined = undefined;
@@ -119,6 +128,13 @@ export struct YuyuSessionHeader {
       case 'other_account': return copy.otherAccount;
       default: return this.signal() === 'unreachable' ? copy.unreachable + ' ' + name : name + ' ' + copy.disconnected;
     }
+  }
+
+  /** Another try would not help, so it says what would. */
+  private needsMoreThanRetry(): boolean {
+    const reason = this.host?.connectionReason;
+    return reason === 'removed' || reason === 'rejected' || reason === 'update_client' || reason === 'update_host' ||
+      reason === 'other_account';
   }
 
   @Builder
@@ -232,7 +248,20 @@ export struct YuyuSessionHeader {
           Blank().width(BarSize.button);
         }
         Row() {
-          this.Title();
+          if (this.workflow !== undefined && !this.renaming) {
+            WorkflowTabs({
+              at: 'source', name: this.title(), agentId: this.session?.agentId ?? '',
+              icon: this.session?.archivedAt !== undefined ? 'archive' : this.away ? 'wifi-off' : '',
+              states: workflowRingStates(this.workflow!, this.away),
+              label: workflowTabText(this.workflow!, this.strings.language),
+              spoken: workflowTabSpoken(this.workflow!, this.away, this.strings.language),
+              palette: this.palette, language: this.strings.language, isDark: this.isDark,
+              textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,
+              onGo: (): void => this.onWorkflow(), onMenu: (): void => this.onTitle(),
+            });
+          } else {
+            this.Title();
+          }
         }.layoutWeight(1).justifyContent(FlexAlign.Center);
         if (this.showPanelButton) {
           GlassButton({
@@ -271,7 +300,8 @@ export struct YuyuSessionHeader {
           notice: this.slowNotice, palette: this.palette, textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,
         });
       }
-      if (this.signal() === 'unreachable' || this.signal() === 'offline') {
+      if ((this.signal() === 'unreachable' || this.signal() === 'offline') &&
+        (!this.awayBelow || this.needsMoreThanRetry())) {
         Row({ space: 8 }) {
           Text(this.unavailable()).fontColor(this.palette.warning)
             .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).layoutWeight(1);

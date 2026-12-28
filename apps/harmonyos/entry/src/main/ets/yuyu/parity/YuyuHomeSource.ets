@@ -6,6 +6,7 @@ import { accountScopeKey, accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import { withSessionChanges } from '../../state/SessionUpdates';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
+import { asksToStart } from '../YuyuWorkflowSuggestion';
 import { homeOnline } from './YuyuHomeModel';
 import type { HomeInput, HomeReading, HomeWorkVisibility } from './YuyuHomeModel';
 import { workNode } from './YuyuListActions';
@@ -216,9 +217,12 @@ export class HomeSource {
       if (members.length) swarm[s.id] = members;
     }
     const details: Record<string, string> = {};
+    const workflowAsks: string[] = [];
     for (const id of Object.keys(store.pendingAsksBySession)) {
-      const request = store.pendingAsksBySession[id].requests[0];
+      const requests = store.pendingAsksBySession[id].requests;
+      const request = requests[0];
       if (!request) continue;
+      if (asksToStart(requests)) workflowAsks.push(id);
       const session = store.findSession(id);
       if (session) details[id] = openRequestHeadline(request, session.projectPath, session.hostName, language);
     }
@@ -239,6 +243,7 @@ export class HomeSource {
       hosts, hostsUnread: store.hostsUnread || store.unreadableHostIds.length > 0,
       readings: hosts.map(h => reading(store, h)), sessions: store.sessions.map(grouped),
       subSessions: store.subSessions.map(grouped), archivedSessions: store.archivedSessions.map(grouped), tasks, taskSessions: store.taskSessions,
+      workflowAsks,
       projectsByHost: store.hostProjectsByHost, noProjectByHost: store.noProjectByHost,
       bots, homeBotOrder: cards ? bots.map(b => homeBotOrderId(b.hostId, b.id)).join('\n') : store.homeBotOrder,
       keptBotOrders: cards ? undefined : store.keptBotOrders(), detailBySession: details,

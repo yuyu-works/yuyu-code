@@ -7,6 +7,7 @@ import { parseBotView } from '../main/ets/state/BotProtocol.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as lists from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 import * as chats from '../main/ets/yuyu/parity/YuyuBotChatsModel.ts';
+import { asksToStart } from '../main/ets/yuyu/YuyuWorkflowSuggestion.ts';
 import { openApp } from './app-store.mjs';
 
 export const host = id => ({ id, name: 'Computer ' + id, connection: 'direct', signal: 'connected',
@@ -50,6 +51,7 @@ export function fixture(route = 'Home', extra = {}) {
   });
   Object.defineProperty(store, 'sessionCardHostsReady', { get: () => !store.hostsUnread });
   const parts = { ...kit, scaledFont: n => n, ...home, ...lists, ...chats, withSessionChanges, IOS_PARITY_UI: true,
+    asksToStart, openRequestHeadline: request => request.title ?? '',
     securityLock, emptySecuritySnapshot: () => scope,
     accountScopeKey: () => scope.server, accountSession,
     loadStoredStringPref: (key, fallback) => disk.get(key) ?? fallback,
