@@ -218,8 +218,9 @@ struct SessionDelegateSheet: View {
         .font(Typography.scaled(15, relativeTo: .callout))
         .foregroundStyle(Palette.ink)
       Spacer(minLength: 8)
-      PopButton(items: {
-        [
+      PickButton(
+        title: Text("Target project"), prompt: Text("Search projects"),
+        items: [
           .row(String(localized: "No project"), icon: .chat, on: selectedProjectPath == nil) {
             selectedProjectPath = nil
           }
@@ -229,7 +230,7 @@ struct SessionDelegateSheet: View {
               selectedProjectPath = project.path
             }
           }
-      }) {
+      ) {
         HStack(spacing: 5) {
           ProjectFolderMark(size: 14)
           Text(verbatim: projectName)

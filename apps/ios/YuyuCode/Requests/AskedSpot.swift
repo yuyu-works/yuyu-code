@@ -2,11 +2,12 @@ import YuyuKit
 import SwiftUI
 
 /// Marks where a card shows what its request asks for, so the line above the composer can tell
-/// whether that is on screen as Allow is tapped. It is asked only then, so scrolling costs nothing.
+/// whether that is on screen, all of it, as Allow is tapped. It is asked only then, so scrolling costs
+/// nothing.
 struct AskedSpot: UIViewRepresentable {
   let requestId: String?
-  /// Whether the marked card displays all of its text (not clipped, or expanded via Show all).
-  var whole = true
+  /// The card draws all of it, with nothing folded or cut.
+  let whole: Bool
 
   /// Stable spot identifier shared between an SSH exec card and its dock.
   static func sshExecId(_ entryId: String) -> String { "ssh-exec:\(entryId)" }
@@ -14,7 +15,8 @@ struct AskedSpot: UIViewRepresentable {
   /// Whether a card of the request shows all of its text and most of it is on screen; nil when no card can tell.
   @MainActor static func isShown(_ requestId: String?) -> Bool? {
     guard let requestId else { return nil }
-    let answers = Spot.all.allObjects.filter { $0.requestId == requestId }.compactMap(\.isMostlyShown)
+    let answers = Spot.all.allObjects.filter { $0.requestId == requestId }
+      .compactMap { $0.whole ? $0.isMostlyShown : false }
     return answers.isEmpty ? nil : answers.contains(true)
   }
 
@@ -35,7 +37,7 @@ struct AskedSpot: UIViewRepresentable {
   final class Spot: UIView {
     static let all = NSHashTable<Spot>.weakObjects()
     var requestId: String?
-    var whole = true
+    var whole = false
 
     /// Measured against every list it scrolls in, without what lies under their bars. A row that a
     /// list keeps for later is hidden or in no window.

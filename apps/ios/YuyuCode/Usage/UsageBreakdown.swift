@@ -121,7 +121,7 @@ struct UsageBreakdownCard: View {
             count(rows.count)
           }
           if kind == .cost {
-            Text("\(Text.figure(UsageFormat.figure(Double(tokens)))) tokens")
+            Text("\(Text.figure(UsageFormat.tokenFigure(Double(tokens)))) tokens")
           } else if group == .type {
             if let costText = UsageWords.costSummary(
               board.allParts.pricedCurrencies, fallback: board.allParts.cost, symbols: board.currencySymbols)
@@ -247,9 +247,12 @@ struct UsageBreakdownCard: View {
     return HStack(spacing: 9) {
       RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 9, height: 9)
       name().foregroundStyle(Palette.ink).frame(maxWidth: .infinity, alignment: .leading)
-      Text(verbatim: UsageFormat.figure(Double(amount)))
-        .fontWeight(kind == .cost ? .regular : .medium).foregroundStyle(kind == .cost ? Palette.ink3 : Palette.ink)
-        .frame(minWidth: amountWidth, alignment: .trailing).fixedSize()
+      Text(
+        verbatim: kind == .requests || kind == .turns
+          ? UsageFormat.figure(Double(amount)) : UsageFormat.tokenFigure(Double(amount))
+      )
+      .fontWeight(kind == .cost ? .regular : .medium).foregroundStyle(kind == .cost ? Palette.ink3 : Palette.ink)
+      .frame(minWidth: amountWidth, alignment: .trailing).fixedSize()
       if showsCost {
         Text(verbatim: costText)
           .fontWeight(kind == .cost ? .medium : .regular).foregroundStyle(kind == .cost ? Palette.ink : Palette.ink3)

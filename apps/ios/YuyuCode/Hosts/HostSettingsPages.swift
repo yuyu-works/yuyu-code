@@ -111,7 +111,7 @@ struct UsageSettingsPage: View {
       }
     }
     if let synced = log.syncedAt {
-      let ago = Date(timeIntervalSince1970: synced / 1000).formatted(.relative(presentation: .named))
+      let ago = Date(timeIntervalSince1970: host.clock.local(synced) / 1000).formatted(.relative(presentation: .named))
       facts.append(String(localized: "synced \(ago)"))
     }
     return facts.joined(separator: " · ")

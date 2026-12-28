@@ -178,6 +178,9 @@ private func makeProject(
       summaries: [source.id: source, other.id: other],
       tasks: Dictionary(uniqueKeysWithValues: runs.map { ($0.id, $0) }), projects: [])
     #expect(Set(tree.nodes.map(\.id)) == [source.id, other.id])
+    #expect(runs.allSatisfy { $0.inWorkflowHistory([source.id: source]) })
+    let tasks = Dictionary(uniqueKeysWithValues: runs.map { ($0.id, $0) })
+    #expect(WorkflowPlacement.latest(tasks, source: source.id) == nil)
   }
 
   @Test func whatAStepStartedStaysInHomeAfterItsWorkflowLeftTheList() throws {
@@ -266,6 +269,17 @@ private func makeProject(
     // The workflow worked a moment ago, but its row follows the conversation's and opens no second "today".
     #expect(groups.map(\.kind) == [.today, .yesterday])
     #expect(groups.map { $0.nodes.map(\.id) } == [[recent.id], [source.id, run.id, older.id]])
+
+    // An explicitly project-pinned workflow retains its place even when its source is older.
+    run.pinnedAt = noon
+    run.pinScope = .project
+    let project = makeProject(path: "/sample", name: "Sample")
+    let pinned = HomeProjectGrouping.rows(homeTree: tree(), projects: [project], noProject: nil)
+    #expect(pinned.first?.nodes.map(\.id) == [run.id, recent.id, source.id, older.id])
+    let blocks = WorkflowPlacement.blocks(tree(), id: { $0.id }, task: { $0.task })
+    #expect(blocks.allSatisfy { $0.count == 1 })
+    run.pinnedAt = nil
+    run.pinScope = nil
 
     // Once it ended, the conversation says so until something else happens in it.
     run.status = .cancelled

@@ -196,12 +196,16 @@ struct BotSpaceView: View {
       uploading = true
       Task {
         defer { uploading = false }
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         do {
-          let data = try Data(contentsOf: url)
+          let data = try await Task.detached(priority: .userInitiated) {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            return try PickedFileReader.readBytes(at: url, maxBytes: PickedFileLimits.botSpaceBytes)
+          }.value
           _ = try await host.botSpaceAdd(botId: bot.id, name: url.lastPathComponent, bytes: data)
           await loadSpace()
+        } catch AttachmentFile.ReadFailure.tooLarge {
+          failure = RemoteChannel.tooLarge
         } catch {
           failure = host.words(for: error)
         }

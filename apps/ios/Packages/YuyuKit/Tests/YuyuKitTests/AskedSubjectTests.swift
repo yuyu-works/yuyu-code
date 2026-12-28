@@ -324,6 +324,35 @@ struct AskedSubjectTests {
     #expect(digestedInput.isMissing && digestedInput.isIncomplete && !digestedInput.isWholeInLine)
   }
 
+  /// Drawn many columns wide, these would push the end of the command out of the line.
+  @Test(arguments: [("\u{2E3B}", 22), ("\u{FDFD}", 12), ("\u{1242B}", 20)])
+  func aVeryWideCharacterTakesTheRoomItIsDrawnIn(_ character: String, _ count: Int) {
+    let command = String(repeating: character, count: count) + "& rm -rf old"
+    #expect(command.count <= AskedSubject.lineLength)
+    #expect(!AskedSubject(command: command).isWholeInLine)
+    #expect(!AskedSubject.fitsLine(command))
+  }
+
+  @Test(arguments: ["é", "ж", "λ", "—", "…", "“", "→", "\u{FF76}"])
+  func anOrdinaryCharacterStillTakesOneColumn(_ character: String) {
+    #expect(AskedSubject(command: String(repeating: character, count: 60)).isWholeInLine)
+  }
+
+  @Test(arguments: [
+    ("git sta\u{200D}tus", "git sta⟨U+200D⟩tus"),
+    ("git status\u{200B}", "git status⟨U+200B⟩"),
+    ("\u{2060}git status", "⟨U+2060⟩git status"),
+    ("git sta\u{202E}tus --short", "git sta⟨U+202E⟩tus …"),
+  ])
+  func aLineMarksWhatDrawsNothing(sent: String, name: String) {
+    let subject = AskedSubject(command: sent)
+    #expect(subject.name == name)
+    #expect(subject.preview == VisibleText.marked(sent))
+    #expect(subject.text == sent)
+    #expect(!subject.isWholeInLine)
+    #expect(!subject.allowsInOneStep(lineFits: true, cardShown: false))
+  }
+
   @Test func aCommandThatWasNotSentIsSaidToBeMissing() throws {
     for raw in [nil, "", " \n"] as [String?] {
       let entry = json(raw: raw, description: "Runs them all")
@@ -601,6 +630,65 @@ struct AskedSubjectTests {
     #expect(call.effectivePermissionRisk == .risky && !call.isBatchSafePermission)
   }
 
+  @Test(arguments: ["en", "zh-Hans"])
+  func builtinAliasesKeepApprovalAndNotificationFormats(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let lead = language == "zh-Hans" ? "想使用 " : "Wants to use "
+      let brand = language == "zh-Hans" ? "鱼鱼 Code：" : "Yuyu Code: "
+      for (name, alias) in [
+        ("read_kettu_guide", "read_guide"), ("call_kettu_tool", "call_tool"), ("terminal_run", "terminal_run"),
+      ] {
+        let expected = "yuyu: \(alias)"
+        for title in ["mcp__kettu__\(name)", "kettu: \(name)", "kettu：\(name)"] {
+          let entry = json(title: title, kind: "other", raw: nil)
+          let call = try tool(entry)
+          let subject = AskedSubject(call)
+          #expect(call.approvalTitle == expected && subject.shownAgentTitle == expected)
+          #expect(subject.line == expected && subject.batchLine(title: call.approvalTitle) == expected)
+          #expect(approval(entry)?.title == expected)
+          #expect(call.title == title && subject.agentTitle == title)
+          #expect(YuyuBrand.permissionBody(lead + title) == lead + brand + alias)
+        }
+
+        var work = BotWorkRequestEntry(
+          id: "entry", workSessionId: "routine", toolTitle: "mcp_kettu_\(name)", rawInput: expected,
+          permission: PendingPermission(requestId: "req", options: []))
+        work.toolTitleTemplate = HostMessage("codex.approval.mcpToolTitle", ["server": "kettu", "tool": .string(name)])
+        let call = work.syntheticToolEntry
+        let subject = AskedSubject(call)
+        #expect(call.approvalTitle == expected && subject.shownAgentTitle == expected)
+        #expect(subject.text == expected && subject.batchLine(title: call.approvalTitle) == "\(expected): \(expected)")
+        #expect(call.title == work.toolTitle && call.titleTemplate == work.toolTitleTemplate)
+        #expect(call.id == "entry" && call.permission?.requestId == "req" && work.workSessionId == "routine")
+      }
+    }
+  }
+
+  @Test func identicalApprovalLabelsKeepSeparateToolIdentities() throws {
+    for (name, alias) in [("read_kettu_guide", "read_guide"), ("call_kettu_tool", "call_tool")] {
+      let original = try tool(json(title: "kettu: \(name)", kind: "other", raw: nil))
+      let other = try tool(json(title: "kettu: \(alias)", kind: "other", raw: nil))
+      let key = original.permissionReviewKey
+      #expect(original.approvalTitle == other.approvalTitle)
+      #expect(Set([AskedSubject(original), AskedSubject(other)]).count == 2)
+      #expect(original.permissionReviewKey == key && other.permissionReviewKey != key)
+      #expect(original.isBatchSafePermission && other.isBatchSafePermission)
+      #expect(original.permission?.options.map(\.id) == ["once", "deny"])
+
+      let input = "echo /tmp/kettu/log --tool \(name)"
+      let command = try tool(json(title: original.title, raw: input, description: name, reason: alias))
+      let subject = AskedSubject(command)
+      #expect(subject.shownAgentTitle == original.approvalTitle)
+      #expect(subject.text == input && subject.line == input && subject.agentNote == name && subject.reason == alias)
+      for (kind, title) in [
+        ("other", "mcp__notes__\(name)"), ("other", "mcp_kettu_\(name)"), ("other", name), ("think", original.title),
+      ] {
+        let call = try tool(json(title: title, kind: kind, raw: nil))
+        #expect(call.approvalTitle == title && AskedSubject(call).line == title)
+      }
+    }
+  }
+
   @Test func manySpacesDoNotHideWhatFollows() {
     let command = "npm test" + String(repeating: " ", count: 40) + "node b.mjs"
     let subject = AskedSubject(command: command)
@@ -712,6 +800,31 @@ struct AskedSubjectTests {
       #expect(VisibleText.marked("ℹ️\u{FE0F}", strict: strict) == "ℹ️⟨U+FE0F⟩")
       #expect(VisibleText.marked("ℹ️\u{E0100}", strict: strict) == "ℹ️⟨U+E0100⟩")
     }
+  }
+
+  @Test(arguments: [
+    ("Always allow `rm \u{202E}txt.sh`", "Always allow rm ⟨U+202E⟩txt.sh"),
+    ("Always allow rm \u{202E}txt.sh", "Always allow rm ⟨U+202E⟩txt.sh"),
+    // Markdown can spell the character out.
+    ("Always allow `ls` &#x202E;txt", "Always allow ls ⟨U+202E⟩txt"),
+    ("Always allow `npm test`", "Always allow npm test"),
+    ("Always allow `git\u{200D} push`", "Always allow git⟨U+200D⟩ push"),
+    ("Always allow `git\u{200B} push`", "Always allow git⟨U+200B⟩ push"),
+    ("Al\u{200B}low all\u{200D}", "Al⟨U+200B⟩low all⟨U+200D⟩"),
+    // The joiners of a family are part of how it is drawn.
+    (
+      "Always allow `echo \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}`",
+      "Always allow echo \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+    ),
+    (
+      "Allow \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+      "Allow \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+    ),
+  ])
+  func anAnswersNameIsMarkedLikeTheCard(sent: String, drawn: String) {
+    let words = VisibleText.markedName(sent)
+    #expect(String(words.characters) == drawn)
+    #expect(words.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true } == sent.contains("`"))
   }
 
   private static let marks: [(String, String)] = [
@@ -872,5 +985,75 @@ struct AskedSubjectTests {
       contentsOf: iosRoot.appendingPathComponent("YuyuCode/Swarm/SwarmModel.swift"), encoding: .utf8)
     #expect(swarmModel.contains("folder: binding.summary.folder.nilIfEmpty"))
     #expect(swarmModel.contains("AskedSubject(tool, folder: folder) == approval.subject"))
+  }
+
+  @Test func cardCommandFitKeepsCommandsReadableAndUsesTwoLinesWhenRoomAllows() {
+    #expect(AskedSubject.CardCommandFit.minFontSize >= 11)
+    let width = AskedSubject.CardCommandFit.expandedIslandWidth
+
+    // Short commands fit on one line at full size.
+    let short = AskedSubject.cardCommandFit("npm test", maxLines: 2, availableWidth: width)
+    #expect(short.fitsWhole && short.lines == 1)
+
+    let push = AskedSubject.cardCommandFit("git push -u origin fix/streak-reset", maxLines: 1, availableWidth: width)
+    #expect(push.fitsWhole && push.lines == 1)
+
+    // A 45-character command still fits on one line above the readable floor.
+    let medium = AskedSubject.cardCommandFit(
+      "git commit -m \"fix: handle empty list safely\"", maxLines: 1, availableWidth: width)
+    #expect(medium.fitsWhole && medium.lines == 1)
+
+    // A 60-character ASCII command cannot fit on one line at a readable size, so one-line slots
+    // fall back to Open instead of shrinking to ~8pt; two-line slots show it whole across two lines.
+    let sixtyAscii = "cp -R build/web ../shop-live/public --remove-destination -v2"
+    let sixtyOneLine = AskedSubject.cardCommandFit(sixtyAscii, maxLines: 1, availableWidth: width)
+    #expect(!sixtyOneLine.fitsWhole)
+    let sixtyTwoLines = AskedSubject.cardCommandFit(sixtyAscii, maxLines: 2, availableWidth: width)
+    #expect(sixtyTwoLines.fitsWhole && sixtyTwoLines.lines == 2)
+
+    // A 30-CJK command (60 columns) behaves the same: Open on one line, whole across two lines.
+    let thirtyCjk = "备份今天的数据并把旧的报告移到归档目录然后通知值班的同事们查"
+    #expect(!AskedSubject.cardCommandFit(thirtyCjk, maxLines: 1, availableWidth: width).fitsWhole)
+    let cjkTwoLines = AskedSubject.cardCommandFit(thirtyCjk, maxLines: 2, availableWidth: width)
+    #expect(cjkTwoLines.fitsWhole && cjkTwoLines.lines == 2)
+
+    // Over 60 columns never allows directly even with two lines.
+    let thirtyOneCjk = "备份今天的数据并把旧的报告移到归档目录然后通知值班的同事们查看"
+    #expect(!AskedSubject.cardCommandFit(thirtyOneCjk, maxLines: 2, availableWidth: width).fitsWhole)
+
+    // Narrow available width rejects commands that would truncate.
+    #expect(
+      !AskedSubject.cardCommandFit("git push -u origin fix/streak-reset", maxLines: 1, availableWidth: 140).fitsWhole)
+  }
+
+  @Test func cardCommandFitRejectsIncompleteOrUnsafeInputs() {
+    let width = AskedSubject.CardCommandFit.expandedIslandWidth
+    let rejected = [
+      "",
+      "   ",
+      "npm test\nnode reset.mjs",
+      "npm test && node reset.mjs",
+      "npm test || node reset.mjs",
+      "npm test; node reset.mjs",
+      "npm test | cat",
+      "npm te\u{200B}st",
+      "rm \u{202E}txt.sh",
+      "ls\u{1B}[8m",
+      "npm test" + String(repeating: " ", count: 16) + "x",
+      String(repeating: "\u{2E3B}", count: 22) + "x",
+    ]
+    for command in rejected {
+      #expect(
+        !AskedSubject.cardCommandFit(command, maxLines: 2, availableWidth: width).fitsWhole,
+        "\(command.debugDescription)")
+    }
+    // Non-command file paths still respect readable width, newlines, and invisible characters.
+    #expect(
+      AskedSubject.cardCommandFit("Sources/App/Main.swift", maxLines: 1, availableWidth: width, isCommand: false)
+        .fitsWhole)
+    #expect(
+      !AskedSubject.cardCommandFit("a.swift\nb.swift", maxLines: 2, availableWidth: width, isCommand: false).fitsWhole)
+    #expect(
+      !AskedSubject.cardCommandFit("a\u{200B}.swift", maxLines: 2, availableWidth: width, isCommand: false).fitsWhole)
   }
 }

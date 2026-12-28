@@ -26,6 +26,8 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
     public var platform: String?
     /// 摘要行是否为终端命令，决定是否使用等宽字体与终端图标。
     public var isCommand: Bool?
+    /// True when `line` names a file path or address rather than free-form agent copy.
+    public var isFile: Bool?
     /// 运行中会话的计划已完成步数与总步数。
     public var planDone: Int?
     public var planTotal: Int?
@@ -164,10 +166,59 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
 
     public var id: String { "\(hostId)/\(isTask ? "task/" : "")\(itemId)" }
 
-    /// 构造供桌面小组件内联审批使用的 `PushNotice`，缺少安全审批字段时返回 nil。
+    /// Whether `line` names a command, file path, or address that must be shown whole before Allow
+    /// is offered on a Home Screen widget.
+    public var isCodeRequest: Bool { isCommand == true || isFile == true }
+
+    /// What a request is about: the agent's words, the question, else what it does.
+    public func requestHeading(
+      runCommand: String = "Run a command",
+      waitingForYou: String = "Waiting for you"
+    ) -> String {
+      if let ask, !ask.isEmpty { return ask }
+      if isTask { return line ?? title }
+      return line.map { isQuestion == true || isCommand != true ? $0 : runCommand } ?? waitingForYou
+    }
+
+    /// The command or file under `heading`; nil when there is no line or `heading` repeats it.
+    public func requestCommand(heading: String) -> String? {
+      guard waits, !isTask, isQuestion != true, let line, !line.isEmpty, line != heading else { return nil }
+      return line
+    }
+
+    /// Layout fit for a Home Screen widget slot. Non-code requests have no command to clip and
+    /// count as whole; code requests without a displayable line never count as whole.
+    public func commandFit(
+      heading: String, maxLines: Int, availableWidth: Double
+    ) -> AskedSubject.CardCommandFit {
+      guard isCodeRequest else {
+        return AskedSubject.CardCommandFit(fitsWhole: true, lines: 1)
+      }
+      guard let command = requestCommand(heading: heading) else {
+        return AskedSubject.CardCommandFit(fitsWhole: false, lines: 1)
+      }
+      return AskedSubject.cardCommandFit(
+        command,
+        maxLines: maxLines,
+        availableWidth: availableWidth,
+        isCommand: isCommand == true,
+        fontSize: AskedSubject.CardCommandFit.widgetFontSize)
+    }
+
+    /// 构造供桌面小组件内联审批使用的 `PushNotice`，缺少安全审批字段或命令未完整展示时返回 nil。
     public var inlineNotice: PushNotice? {
-      guard waits, !isTask, let signingHostId, !signingHostId.isEmpty,
-        let requestId, !requestId.isEmpty, let allowOptionId, !allowOptionId.isEmpty
+      inlineNotice(
+        heading: requestHeading(),
+        maxLines: 3,
+        availableWidth: AskedSubject.CardCommandFit.widgetMediumWidth)
+    }
+
+    /// Returns an inline approval `PushNotice` only when this widget slot can show the entire
+    /// command or file path at a readable size.
+    public func inlineNotice(heading: String, maxLines: Int, availableWidth: Double) -> PushNotice? {
+      guard waits, !isTask, destructive != true, let signingHostId, !signingHostId.isEmpty,
+        let requestId, !requestId.isEmpty, let allowOptionId, !allowOptionId.isEmpty,
+        commandFit(heading: heading, maxLines: maxLines, availableWidth: availableWidth).fitsWhole
       else { return nil }
       return PushNotice(
         host: signingHostId,
@@ -178,7 +229,8 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
         agentId: agentId,
         requestId: requestId,
         allow: allowOptionId,
-        deny: denyOptionId)
+        deny: denyOptionId,
+        requestText: LiveActivityFeedback.normalizeText(line))
     }
 
     /// The question a tap on one of `options` answers, by the option's place in the list.
@@ -188,7 +240,8 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
       else { return nil }
       return PushNotice(
         host: signingHostId, hostName: hostName ?? "", tag: "widget:\(itemId):\(requestId)", kind: .permission,
-        sessionId: itemId, agentId: agentId, requestId: requestId)
+        sessionId: itemId, agentId: agentId, requestId: requestId,
+        requestText: LiveActivityFeedback.normalizeText(line))
     }
 
     public init(

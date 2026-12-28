@@ -3,8 +3,9 @@ import Observation
 
 /// How a failed delivery of an offline-held message affects the local held queue.
 public enum HeldMessageFailureDisposition: Equatable, Sendable {
-  /// The message was not transmitted (or draining was cancelled): keep this message and all
-  /// trailing messages in the held queue and stop draining until the next reconnect or trigger.
+  /// The message was not transmitted (or draining was cancelled, or it waits for its agent): keep
+  /// this message and all trailing messages in the held queue and stop draining until the next
+  /// reconnect or trigger.
   case keepAndStop
   /// The delivery outcome is uncertain (for example, the connection dropped mid-flight or timed
   /// out), or the session can no longer drain: remove this message from the held queue, restore it
@@ -58,12 +59,19 @@ public final class HeldMessageQueue<Message: Identifiable> where Message.ID: Has
     return messages.remove(at: index)
   }
 
+  /// Takes every queued message out, oldest first, as when one they all depend on was refused.
+  public func takeAll() -> [Message] {
+    let taken = messages.filter { $0.id != inFlightId }
+    messages.removeAll { $0.id != inFlightId }
+    return taken
+  }
+
   /// Classifies how a delivery failure should update the held queue and whether draining continues.
   public static func failureDisposition(
     for error: any Error,
     canContinue: Bool
   ) -> HeldMessageFailureDisposition {
-    if error is CancellationError {
+    if error is CancellationError || error is HeldMessageWaits {
       return .keepAndStop
     }
     if let hostError = error as? HostRequestError {

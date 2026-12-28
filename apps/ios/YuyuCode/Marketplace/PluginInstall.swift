@@ -197,21 +197,8 @@ struct PluginConsentSheet: View {
           ready(plan)
         }
       }
-      .formPage(replaces ? Text("Replace \(name)") : Text("Install \(name)"))
+      .formPage(replaces ? Text("Replace \(name)") : Text("Install \(name)"), computer: host)
       .toolbar {
-        ToolbarItem(placement: .principal) {
-          VStack(spacing: 1) {
-            Group { replaces ? Text("Replace \(name)") : Text("Install \(name)") }
-              .font(Typography.Role.navTitle.font(protected: true)).foregroundStyle(Palette.ink).lineLimit(1)
-            HStack(spacing: 4) {
-              HostIcon(host.info, size: 11, relativeTo: .caption)
-              Text(verbatim: host.displayName).lineLimit(1)
-            }
-            .font(Typography.scaled(12.5, relativeTo: .caption, protected: true))
-            .foregroundStyle(Palette.ink3)
-          }
-          .accessibilityElement(children: .combine)
-        }
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
         }
@@ -395,6 +382,7 @@ struct PluginUpdateSheet: View {
   @State private var busy = false
   @State private var failure: String?
   @State private var showsUnchanged = false
+  @State private var submitted: InstalledYuyuPlugin?
   @Environment(\.dismiss) private var dismiss
 
   private var host: HostModel { model.host }
@@ -407,7 +395,10 @@ struct PluginUpdateSheet: View {
       Form {
         if let shown, let held = shown.held {
           if held.requiresDesktopUpdate {
-            Section { MarketNote(text: Text(verbatim: yuyuText("Update on your computer."))) }
+            Section {
+              MarketNote(text: Text(verbatim: yuyuText("Update on your computer.")))
+              if let failure { Text(verbatim: failure).foregroundStyle(Palette.dangerStrong) }
+            }
           } else {
             content(shown, held)
           }
@@ -417,24 +408,12 @@ struct PluginUpdateSheet: View {
           }
         }
       }
-      .formPage(Text("Update"))
+      .formPage(heading(shown), computer: host)
       .toolbar {
-        ToolbarItem(placement: .principal) {
-          VStack(spacing: 1) {
-            heading(shown).font(Typography.Role.navTitle.font(protected: true)).foregroundStyle(Palette.ink).lineLimit(
-              1)
-            HStack(spacing: 4) {
-              HostIcon(host.info, size: 11, relativeTo: .caption)
-              Text(verbatim: host.displayName).lineLimit(1)
-            }
-            .font(Typography.scaled(12.5, relativeTo: .caption, protected: true))
-            .foregroundStyle(Palette.ink3)
-          }
-          .accessibilityElement(children: .combine)
-        }
         ToolbarItem(placement: .cancellationAction) {
           Button("Stay on current version") {
-            if let shown { Task { await stay(shown) } }
+            guard let shown, submit(shown) else { return }
+            Task { await stay() }
           }
           .disabled(busy || shown?.held == nil)
         }
@@ -443,7 +422,8 @@ struct PluginUpdateSheet: View {
             DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
           } else if let shown, shown.held?.requiresDesktopUpdate == false {
             Button {
-              Task { await apply(shown) }
+              guard submit(shown) else { return }
+              Task { await apply() }
             } label: {
               Text("Update").foregroundStyle(Palette.primaryInk)
             }
@@ -453,6 +433,10 @@ struct PluginUpdateSheet: View {
     }
     .yuyuProtectedSurface()
     .interactiveDismissDisabled(busy)
+    .onChange(of: plugin) { _, next in
+      if let submitted, !submitted.matchesReviewedUpdate(next) { self.submitted = nil }
+    }
+    .onDisappear { submitted = nil }
   }
 
   @MainActor private func heading(_ plugin: InstalledYuyuPlugin?) -> Text {
@@ -512,24 +496,35 @@ struct PluginUpdateSheet: View {
 
   private var changed: String { yuyuText("The list has changed. Check it again before continuing.") }
 
-  private func apply(_ shown: InstalledYuyuPlugin) async {
-    guard !busy, shown.held?.requiresDesktopUpdate == false else { return }
+  private func submit(_ shown: InstalledYuyuPlugin) -> Bool {
+    guard !busy else { return false }
     guard shown.matchesReviewedUpdate(plugin) else {
       failure = changed
-      return
+      return false
     }
-    busy = true
     failure = nil
-    defer { busy = false }
-    guard await AppLock.mayAllow() else { return }
-    guard shown.matchesReviewedUpdate(plugin) else {
-      failure = changed
-      return
+    submitted = shown
+    busy = true
+    return true
+  }
+
+  private func apply() async {
+    defer {
+      submitted = nil
+      busy = false
     }
+    guard let shown = submitted, let held = shown.held, !held.requiresDesktopUpdate else { return }
     do {
-      if try await model.applyHeldUpdate(shown, verified: true) {
+      let installed = try await model.applyHeldUpdate(
+        shown,
+        confirm: { await AppLock.mayAllow() },
+        stillPresented: {
+          guard submitted == shown, let current = self.plugin, current.held == held else { return false }
+          return current.matchesReviewedUpdate(shown)
+        })
+      if installed {
         dismiss()
-      } else {
+      } else if submitted == nil || !shown.matchesReviewedUpdate(plugin) {
         failure = changed
       }
     } catch {
@@ -537,12 +532,20 @@ struct PluginUpdateSheet: View {
     }
   }
 
-  private func stay(_ shown: InstalledYuyuPlugin) async {
-    guard !busy, shown.matchesReviewedUpdate(plugin) else { return }
-    busy = true
-    await model.declineHeldUpdate(shown)
-    busy = false
-    dismiss()
+  private func stay() async {
+    defer {
+      submitted = nil
+      busy = false
+    }
+    guard let shown = submitted else { return }
+    do {
+      let declined = try await model.declineHeldUpdate(shown) {
+        submitted == shown && shown.matchesReviewedUpdate(plugin)
+      }
+      if declined { dismiss() } else { failure = changed }
+    } catch {
+      failure = error.localizedDescription
+    }
   }
 }
 

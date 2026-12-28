@@ -180,6 +180,7 @@ struct MediaViewer: View {
       }
       .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: photoToast?.id)
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .onGeometryChange(for: EdgeInsets.self) {
       $0.safeAreaInsets
     } action: { next in
@@ -331,6 +332,7 @@ struct MediaViewer: View {
     .padding(.leading, 20)
     .padding(.trailing, 12)
     .padding(.top, 6)
+    .kettuClearsWindowControls()
   }
 
   /// Show in Files for a project's picture, then one strip: the previous and next item with the
@@ -467,11 +469,12 @@ struct MediaViewer: View {
           let ratio = min(1, Double(received) / Double(total))
           Task { @MainActor in self.videoDownloadProgress = ratio }
         }
-        if let url = try await host.client.downloadFileIfAvailable(
+        if let url = try await host.client.downloadUnlessLegacy(
           path: path, projectPath: projectPath, onProgress: progress)
         {
           fileURL = url
         } else {
+          try Task.checkCancellation()
           do {
             fileURL = try await host.client.downloadMediaToTemp(
               name: media.name, projectPath: projectPath, path: path, sessionId: sessionId, onProgress: progress)

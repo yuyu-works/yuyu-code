@@ -1,24 +1,29 @@
-/// All composers on one computer share the same upload budget. Leave room for live user picks.
+/// One queue per host, shared by the composers and immediate Bot deliveries.
+/// Wait before reading the bytes so queued attachments do not occupy upload buffers.
 @MainActor
 public final class SharedUploadQueue {
-  private var waiting: [@MainActor () async -> Void] = []
-  private var active = 0
+  private var running = 0
+  private var waiting: [CheckedContinuation<Void, Never>] = []
 
   public init() {}
 
-  public func enqueue(_ work: @escaping @MainActor () async -> Void) {
-    waiting.append(work)
-    startNext()
+  public func withSlot<T>(_ upload: @MainActor () async throws -> T) async rethrows -> T {
+    if running < 4 {
+      running += 1
+    } else {
+      await withCheckedContinuation { waiting.append($0) }
+    }
+    defer {
+      if waiting.isEmpty {
+        running -= 1
+      } else {
+        waiting.removeFirst().resume()
+      }
+    }
+    return try await upload()
   }
 
-  private func startNext() {
-    guard active < 4, !waiting.isEmpty else { return }
-    active += 1
-    let work = waiting.removeFirst()
-    Task {
-      await work()
-      active -= 1
-      startNext()
-    }
+  public func enqueue(_ work: @escaping @MainActor () async -> Void) {
+    Task { await withSlot { await work() } }
   }
 }

@@ -97,7 +97,7 @@ struct TaskPanelPage: View {
         }
       }
     }
-    .navigationTitle("Documents")
+    .yuyuNavigationTitle(Text("Documents"))
     .navigationBarTitleDisplayMode(.inline)
   }
 }

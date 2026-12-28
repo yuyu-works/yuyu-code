@@ -36,12 +36,13 @@ struct PluginDenialLine: View {
 struct SentExpansion: View {
   let run: CommandRun?
   let attached: [PluginAttached]
+  @Environment(\.openInPlace) private var openInPlace
   @State private var open = false
 
   var body: some View {
     VStack(alignment: .trailing, spacing: 6) {
       Button {
-        withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+        openInPlace { open.toggle() }
       } label: {
         HStack(spacing: 4) {
           Image(icon: .puzzle).font(Typography.icon(12)).accessibilityHidden(true)

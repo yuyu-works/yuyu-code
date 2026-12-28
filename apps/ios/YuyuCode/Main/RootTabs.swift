@@ -189,8 +189,7 @@ struct TabsMain: View {
         previousSession: {},
         nextSession: {},
         toggleTerminal: { NotificationCenter.default.post(name: .kettuToggleTerminal, object: nil) },
-        newTerminal: { NotificationCenter.default.post(name: .kettuNewTerminal, object: nil) },
-        answerRequest: { _ in }
+        newTerminal: { NotificationCenter.default.post(name: .kettuNewTerminal, object: nil) }
       ),
       showingHelp: $showingShortcuts
     )
