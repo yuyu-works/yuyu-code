@@ -2673,7 +2673,7 @@
         },
         "full-access": {
           "name": "Full access",
-          "description": "Never ask for tool approval across steps"
+          "description": "Skip tool approval prompts for all workflow steps except those marked read-only"
         }
       }
     },

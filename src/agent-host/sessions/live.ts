@@ -424,6 +424,7 @@ export interface PendingRequest {
   nonBlocking: boolean
   /** Whether Kettu's command-safety heuristic flagged this request as high-risk/destructive. */
   heuristicRisky: boolean
+  readOnlyGrant?: { allowOnceId: string; valid: () => boolean }
   /** Kettu-synthesized session-level "Always allow in this session" metadata when offered. */
   sessionAllow?: {
     allowOnceId: string
@@ -826,6 +827,8 @@ export interface Live {
   stepStructuredReport: boolean
   /** Fallback first-turn prompt used if a task step session attaches without Kettu MCP. */
   stepFallbackPrompt: string | null
+  /** Deliberately local to this live step, never part of its session record. */
+  readOnlyGrant?: { agentId: AgentId; round: number | undefined }
   /** Session-scoped in-memory auto-allow for Kettu-gated Pi workflow step sessions. */
   sessionAlwaysAllow: boolean
   /** Since when nothing has needed its agent, and since when no port has shown it in front. */

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { approvalInputOf, commandFields } from '@shared/command-input'
-import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import { isSessionGrantOption } from '@shared/permission-modes'
 import type { Patch, PendingPermission, ToolEntry } from '@shared/thread'
 import { commandPreview } from '../attention'
 import { riskyRequest, type Shell } from '../command-safety'
@@ -93,7 +93,8 @@ export function renewCommand(
   // Session grants offered for the old input must not silently cover the replacement.
   pending.command!.reissued = true
   pending.mustAsk = true
-  pending.options = pending.options.filter((option) => option.id !== KETTU_ALLOW_SESSION_OPTION_ID)
+  pending.options = pending.options.filter((option) => !isSessionGrantOption(option.id))
+  delete pending.readOnlyGrant
   delete pending.sessionAllow
   live.permissions.set(requestId, pending)
   const permission = { ...previous, requestId, options: pending.options, mustAsk: true as const }

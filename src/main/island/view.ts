@@ -21,7 +21,7 @@ import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import { hidesText } from '@shared/hidden-text'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
-import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import { isSessionGrantOption } from '@shared/permission-modes'
 import type { LimitView } from '@shared/plan-limits'
 import type { PlacedEntry } from '@shared/plugin-placed'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
@@ -202,7 +202,7 @@ const OPTION_STYLE: Record<PermissionKind, IslandOptionStyle> = {
 function switchesToFullAccess(option: { id: string; kind: PermissionKind }): boolean {
   return (
     option.kind === 'allow_always' &&
-    (option.id === KETTU_ALLOW_SESSION_OPTION_ID || isFullAccessMode(option.id))
+    (isSessionGrantOption(option.id) || isFullAccessMode(option.id))
   )
 }
 

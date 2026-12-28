@@ -426,16 +426,24 @@ const POWERSHELL_READS = new Set(
 
 /** Whether running `command` as written changes nothing: it only reads files, git or the web. */
 export function readOnlyCommand(command: string, shell: Shell = 'posix'): boolean {
+  return readOnlySteps(command, shell) !== null
+}
+
+/** Use the exact words checked by the allow list for narrower read policies. */
+export function readOnlySteps(command: string, shell: Shell = 'posix'): Word[][] | null {
   if (shell === 'powershell') {
-    if (hasPowerShellSplat(command)) return false
+    if (hasPowerShellSplat(command)) return null
     const steps = commandSteps(command, shell)
-    return (
-      steps?.every(([program = '', ...args]) => {
+    if (
+      !steps?.every(([program = '', ...args]) => {
         if (args.includes('--%')) return false
         const name = program.toLowerCase()
         return POWERSHELL_READS.has(name) || programReads(name, args, false)
-      }) ?? false
+      })
     )
+      return null
+    return steps.map((step) => step.map((text) => ({ text, glob: /[*?[]/.test(text) })))
   }
-  return readSteps(command)?.every(stepReads) ?? false
+  const steps = readSteps(command)
+  return steps?.every(stepReads) ? steps : null
 }

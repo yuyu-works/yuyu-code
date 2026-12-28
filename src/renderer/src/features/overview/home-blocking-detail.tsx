@@ -35,6 +35,7 @@ import {
   isRankedHarness,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
+  KETTU_ALLOW_READ_ONLY_OPTION_ID,
   modeOptionIdFor,
   permissionModeRank,
 } from '@shared/permission-modes'
@@ -497,6 +498,7 @@ export function HomeBlockingEntryBody({
 
     const extraAllowLabelOf = (option: PermissionOption): string => {
       if (option.kind === 'allow_always') {
+        if (option.id === KETTU_ALLOW_READ_ONLY_OPTION_ID) return optionName(option)
         if (option.id === KETTU_ALLOW_SESSION_OPTION_ID) {
           return isSessionFullAccess(option)
             ? t('workbench.stage.allowSessionFullAccess')

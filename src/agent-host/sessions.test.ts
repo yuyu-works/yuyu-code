@@ -13,7 +13,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
@@ -70,6 +70,7 @@ import {
   type RequeuedMessage,
   type SessionOptions,
   type SessionTarget,
+  type PermissionRequest,
   type UpstreamSync,
 } from './connection'
 import { Diagnostics } from './diagnostics'
@@ -23946,6 +23947,400 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       },
     }
   }
+
+  describe('read-only step approvals', () => {
+    const grant = '__kettu_allow_read_only__'
+    async function setup(remote = false) {
+      const repo = path.join(dir, 'review')
+      await mkdir(repo, { recursive: true })
+      let target!: SessionTarget
+      const connection = {
+        newSession: async () => ({ sessionId: 'review', config: [makeClaudeMode()] }),
+        resumeSession: async () => ({ sessionId: 'review', config: [makeClaudeMode()] }),
+        register: (_: string, t: SessionTarget) => {
+          target = t
+        },
+        unregister: () => {},
+        reopen: () => {},
+        closeSession: async () => {},
+        cancel: async () => {},
+        prompt: vi.fn(() => new Promise(() => {})),
+        isClosed: false,
+        setConfigOption: vi.fn(async (_: string, _key: string, value: string) => [
+          makeClaudeMode(value),
+        ]),
+      }
+      const runtime = () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection,
+      })
+      const offersFullAccess = true
+      const agents = {
+        name: () => 'Claude Code',
+        offersFullAccess: () => offersFullAccess,
+        status: () => ({ limits: [], capabilities: { prompt: {} } }),
+        signedIn: () => {},
+        runtime,
+        ensureReady: async () => runtime(),
+      }
+      const stored = new Map<string, StoredThread>()
+      const threads: Partial<ThreadStore> = {
+        write: async (id, change) => {
+          const prev = stored.get(id)
+          const session = change.session ?? prev?.session
+          if (session)
+            stored.set(
+              id,
+              structuredClone({
+                head: change.head,
+                session,
+                entries: change.entries,
+                setAside: change.setAside ?? prev?.setAside ?? [],
+              }),
+            )
+        },
+        load: async (id) => structuredClone(stored.get(id) ?? null),
+        putOrigin: async () => undefined,
+      }
+      const { sessions } = manager({}, { agents, threads })
+      await sessions.load()
+
+      const base = { agentId: 'claude-code' as const, projectPath: repo }
+      const step = {
+        ...base,
+        worktree: null,
+        prepare: false,
+        options: {},
+        prompt: 'Review',
+        title: 'Audit',
+        task: { taskId: 't', stepId: 's', roundId: 'r', round: 1 },
+        permission: { source: 'explicit' as const, level: 'ask' as const, readOnly: true },
+      }
+      const { id } = remote
+        ? await sessions.create({
+            ...base,
+            permissionMode: 'ask',
+            remoteStartedBy: { hostId: 'peer', sessionId: 'starter' },
+          })
+        : await sessions.createStep(step)
+      await sessions.open(id)
+      let mgr = sessions
+      let seq = 0
+      async function send(
+        raw: string,
+        kind: NonNullable<Parameters<typeof toolRequest>[1]>['toolKind'] = 'execute',
+        extra: Partial<PermissionRequest> = {},
+      ) {
+        const key = 'req-' + ++seq
+        const req = toolRequest(key, {
+          toolKind: kind,
+          rawInput: raw,
+          locations: kind === 'execute' || !raw ? [] : [{ path: raw }],
+        })
+        req.output.patches[0]!.entry.title = 'Review'
+        const result = target.requestPermission({ ...req, ...extra }, new AbortController().signal)
+        const entry = (await mgr.snapshot(id))?.entries.find((e) => e.id === key)
+        if (entry?.kind !== 'tool') throw new Error('missing tool ' + raw)
+        const card = entry.permission
+        const option = card?.options.find((o) => o.id === grant)
+        const answer = async (value = grant) => {
+          if (!card) throw new Error('missing card ' + raw)
+          await mgr.respond(id, card.requestId, { optionId: value })
+          return result
+        }
+        return { key, card, option, answer, result, entry }
+      }
+      const live = sessions['live'].get(id)!
+      async function restart() {
+        const old = target
+        sessions.shutdown()
+        await sessions.flush()
+        mgr = manager({}, { agents, threads }).sessions
+        await mgr.load()
+        await mgr.sendFromKettu(id, 'Continue')
+        await vi.waitFor(() => expect(target).not.toBe(old))
+        return mgr['live'].get(id)!
+      }
+      return {
+        send,
+        live,
+        id,
+        sessions,
+        step,
+        connection,
+        restart,
+        get target() {
+          return target
+        },
+      }
+    }
+
+    it('offers one round of reads without changing mode or policy', async () => {
+      const { send, live, connection } = await setup()
+      const policy = structuredClone(live.record.permissionPolicy)
+      const scope = live.routineScope
+      const first = await send('git status')
+      expect(first.card?.options[1]).toMatchObject({
+        id: grant,
+        kind: 'allow_always',
+        nameTemplate: { key: 'permission.allowReadOnly' },
+        descriptionTemplate: { key: 'permission.allowReadOnlyDescription' },
+      })
+      expect(first.option?.name).toMatch(
+        /这一步里只看不改的不再问|Don't ask again for read-only actions in this step/,
+      )
+      expect(first.option?.description).toMatch(
+        /包括工作目录外的文件|Includes files outside the working folder/,
+      )
+      await first.answer('allow-once')
+      const next = await send('../other/file', 'read')
+      expect(next.option).toBeDefined()
+      expect(await next.answer()).toEqual({ optionId: 'allow-once' })
+      for (const cmd of [
+        'git log --oneline | head -20',
+        'grep -rn foo src/ 2>/dev/null',
+        'ls ../other/*.ts',
+        'cat .env.example',
+        'grep -rn "a:b" src',
+        'grep -v "//" a.ts',
+        "sed -n 's/^origin.main://p' a.txt",
+        'ls src/*.ts',
+        '../other/file',
+      ]) {
+        const r = await send(cmd, cmd.startsWith('../') ? 'read' : 'execute')
+        expect(r.entry.permissionResult, cmd).toMatchObject({ kind: 'allow_once', by: 'task' })
+        expect(await r.result).toEqual({ optionId: 'allow-once' })
+      }
+      expect(connection.setConfigOption).not.toHaveBeenCalled()
+      expect(live.record.permissionPolicy).toEqual(policy)
+      expect(live.taskPermission?.readOnly).toBe(true)
+      expect(live.routineScope).toBe(scope)
+      expect(live.record.sessionAlwaysAllow).toBeUndefined()
+      expect(live.sessionAlwaysAllow).toBe(false)
+    })
+
+    it.each(['writes', 'sensitive commands', 'sensitive reads', 'special requests'])(
+      'still asks for %s',
+      async (group) => {
+        const { send } = await setup()
+        const first = await send('git status')
+        expect(first.option).toBeDefined()
+        await first.answer()
+        async function blocked(...args: Parameters<typeof send>) {
+          const r = await send(...args)
+          expect(r.card, args[0]).toBeTruthy()
+          expect(r.option, args[0]).toBeUndefined()
+        }
+        if (group === 'writes') {
+          for (const c of [
+            'touch a',
+            'git commit -m x',
+            'rm x',
+            'cat a > b',
+            'echo $(date)',
+            'pnpm test',
+            'cat ' + 'a'.repeat(65536) + '\n…',
+          ])
+            await blocked(c)
+          for (const kind of ['edit', 'delete', 'move'] as const)
+            for (const file of ['inside', '../outside']) await blocked(file, kind)
+        } else if (group === 'sensitive commands') {
+          for (const c of [
+            'cat ~/.ssh/id_rsa',
+            'cat ~/.s*/id_*',
+            'cat .env',
+            'git show HEAD:.env',
+            'head -c 100 config/server.pem',
+            'grep -rn key ~',
+            'printenv',
+            'env',
+            'cat /proc/self/environ',
+            'rg x /',
+            'ls .*',
+            'cat id_*',
+            'grep x --include=*.env*',
+            'ls *.pem',
+          ])
+            await blocked(c)
+        } else if (group === 'sensitive reads') {
+          const secret = path.join(dir, '.ssh')
+          await mkdir(secret)
+          const link = path.join(dir, 'alias')
+          await symlink(secret, link, 'junction')
+          const broken = path.join(dir, 'broken')
+          await symlink(path.join(dir, 'missing'), broken, 'junction')
+          for (const file of [
+            path.join(homedir(), '.aws', 'credentials'),
+            '../other/.env',
+            link,
+            broken,
+            '',
+            '~/.aws/credentials',
+          ])
+            await blocked(file, 'read')
+          await blocked('~/.ssh', 'search')
+          await blocked('../other', 'search', { searchGlob: '.env*' })
+          await blocked('../other', 'search', { searchGlob: '*.pem' })
+        } else {
+          for (const special of [
+            { mustAsk: true },
+            { askedByPlugin: true },
+            { unlisted: true },
+            { risk: 'risky' },
+            { risk: 'destructive' },
+            { requireTraeApproval: true },
+            { plan: 'review' },
+            { nonBlocking: true },
+            { mcpTool: { server: 's', tool: 'run' } },
+            { questions: [] },
+            {
+              elicitation: {
+                kind: 'url',
+                server: 'x',
+                url: 'https://example.com',
+                message: 'test',
+              },
+            },
+          ] as Partial<PermissionRequest>[])
+            await blocked('git status', 'execute', special)
+          await blocked('../other/file', 'read', { mcpTool: { server: 's', tool: 'read' } })
+        }
+      },
+    )
+
+    it('requires known tools and clean paths before showing the offer', async () => {
+      const { send, live } = await setup()
+      expect((await send('git status')).option).toBeDefined()
+      expect((await send('git status', 'execute', { mcpTool: null })).option).toBeUndefined()
+      expect(
+        (await send('git status', 'execute', { toolName: 'mcp__files__bash' })).option,
+      ).toBeUndefined()
+      expect(
+        (await send('Get-ChildItem env:', 'execute', { shell: 'powershell' })).option,
+      ).toBeUndefined()
+      const old = live.record.projectPath
+      for (const projectPath of [homedir(), path.dirname(homedir()), path.join(old, '.ssh')]) {
+        live.record.projectPath = projectPath
+        expect((await send('git status')).option).toBeUndefined()
+      }
+    })
+
+    it('keeps native Grep scoped as before until the user approves this round', async () => {
+      const { send, live } = await setup()
+      const grep = { toolName: 'Grep', searchGlob: '*.ts' }
+      const first = await send(live.record.projectPath, 'search', grep)
+      expect(first.option).toBeDefined()
+      await first.answer()
+      expect(
+        (await send(live.record.projectPath, 'search', grep)).entry.permissionResult,
+      ).toMatchObject({ by: 'task' })
+      expect(
+        (await send(live.record.projectPath, 'search', { ...grep, searchGlob: '.env*' })).card,
+      ).toBeTruthy()
+    })
+    it('only offers the grant on local, scoped steps without native sandboxes', async () => {
+      const { send, live } = await setup()
+      for (const id of ['codex', 'deepseek', 'pi'] as const) {
+        live.record.agentId = id
+        const req = await send('git status')
+        expect(Boolean(req.option)).toBe(id === 'pi')
+        await req.answer('allow-once')
+      }
+      live.routineScope = null
+      expect((await send('git status')).option).toBeUndefined()
+    })
+    it('does not apply an old card to a new round', async () => {
+      const { send, sessions, id } = await setup()
+      const stale = await send('ls')
+      expect(stale.option).toBeDefined()
+      sessions.updateTaskMeta(id, { round: 2 })
+      expect(await stale.answer()).toEqual({ optionId: 'allow-once' })
+      expect((await send('ls')).option).toBeDefined()
+    })
+    it('keeps the same round on reconnect and asks on the next step', async () => {
+      const h = await setup()
+      const first = await h.send('git status')
+      expect(first.option).toBeDefined()
+      await first.answer()
+      await h.sessions['reconnect'](h.live)
+      expect((await h.send('ls')).entry.permissionResult).toMatchObject({ by: 'task' })
+      const next = await h.sessions.createStep({
+        ...h.step,
+        task: { ...h.step.task, stepId: 'other' },
+      })
+      await h.sessions.open(next.id)
+      const req = toolRequest('fresh', { toolKind: 'execute', rawInput: 'git status' })
+      req.output.patches[0]!.entry.title = 'Git'
+      const result = h.target.requestPermission(req, new AbortController().signal)
+      const entry = (await h.sessions.snapshot(next.id))?.entries.find((e) => e.id === 'fresh')
+      if (entry?.kind !== 'tool' || !entry.permission) throw new Error('Missing step card')
+      expect(entry.permission.options.some((o) => o.id === grant)).toBe(true)
+      await h.sessions.respond(next.id, entry.permission.requestId, { optionId: 'allow-once' })
+      await result
+    })
+    it('settles matching open cards only and leaves native rules available', async () => {
+      const { send, live } = await setup()
+      const one = await send('git status', 'execute', {
+        options: [
+          { id: 'allow-once', name: 'once', kind: 'allow_once' },
+          { id: 'rule', name: 'rule', kind: 'allow_always' },
+        ],
+      })
+      expect(one.card?.options.map((o) => o.id)).toEqual(['allow-once', grant, 'rule'])
+      const two = await send('ls src')
+      const three = await send('touch a')
+      await one.answer()
+      expect(live.permissions.has(two.card!.requestId)).toBe(false)
+      expect(await two.result).toEqual({ optionId: 'allow-once' })
+      expect(live.permissions.has(three.card!.requestId)).toBe(true)
+    })
+
+    it('revokes the old offer when the pending command changes', async () => {
+      const h = await setup()
+      const r = await h.send('git status')
+      expect(r.option).toBeDefined()
+      h.target.apply({
+        patches: [{ op: 'entry.update', id: r.key, changes: { rawInput: 'touch a' } }],
+        effects: [],
+      })
+      const pending = [...h.live.permissions.values()][0]!
+      expect(pending.options.some((o) => o.id === grant)).toBe(false)
+      expect(pending.readOnlyGrant).toBeUndefined()
+    })
+
+    it('limits a grant to one agent and round and forgets it on restart', async () => {
+      const { send, live, sessions, id, restart } = await setup()
+      const first = await send('git status')
+      expect(first.option).toBeDefined()
+      await first.answer()
+      live.record.agentId = 'claude-code~2'
+      const other = await send('git status')
+      expect(other.card).toBeTruthy()
+      await other.answer('allow-once')
+      live.record.agentId = 'claude-code'
+      expect((await send('git status')).card).toBeNull()
+      sessions.updateTaskMeta(id, { round: 2 })
+      const second = await send('git status')
+      expect(second.option).toBeDefined()
+      await second.answer()
+      const restored = await restart()
+      expect(restored.record.permissionPolicy?.readOnly).toBe(true)
+      expect((await send('git status')).card).toBeTruthy()
+    })
+
+    it('keeps remote sessions unscoped before and after restart', async () => {
+      const { send, live, restart } = await setup(true)
+      for (const current of [live, null]) {
+        const step = current ?? (await restart())
+        expect(step.routineScope).toBeNull()
+        const r = await send(path.join(step.record.projectPath, 'a'), 'read')
+        expect(r.card).toBeTruthy()
+        expect(r.option).toBeUndefined()
+        await r.answer('allow-once')
+      }
+    })
+  })
 
   it('captures workflowPermission from live and stored sessions and applies task policies across steps without polluting remembered modes', async () => {
     const repo = path.join(dir, 'repo-wf-perm')

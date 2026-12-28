@@ -17,7 +17,7 @@ import type { AttentionRequest } from '@shared/host-control'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import { plainLine } from '@shared/plain-line'
-import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import { isSessionGrantOption } from '@shared/permission-modes'
 import { isPluginStarter } from '@shared/plugins'
 import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
@@ -586,10 +586,7 @@ export function liveQuickOptions(
   if (!risky && allowOnceId) {
     const allowOnce = options.find((o) => o.id === allowOnceId)
     const allowAlways = options.find(
-      (o) =>
-        o.kind === 'allow_always' &&
-        o.id !== KETTU_ALLOW_SESSION_OPTION_ID &&
-        !isFullAccessMode(o.id),
+      (o) => o.kind === 'allow_always' && !isSessionGrantOption(o.id) && !isFullAccessMode(o.id),
     )
     const deny =
       options.find((o) => o.kind === 'reject_once') ??

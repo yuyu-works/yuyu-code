@@ -1,5 +1,6 @@
 // What the Claude Code mapper makes of the SDK's messages, against the same thread model ACP fills.
 
+import { toolView } from './tools'
 import os from 'node:os'
 import { describe, expect, it } from 'vitest'
 import {
@@ -1665,4 +1666,10 @@ describe('thought closing on content_block_stop', () => {
     ])
     expect(scope.thoughts.size).toBe(0)
   })
+})
+
+it('reports Grep paths for read-only step approvals', () => {
+  expect(
+    toolView('Grep', { path: '../outside', pattern: 'test', glob: '*.pem' }, '/repo').locations,
+  ).toEqual([{ path: '../outside' }])
 })

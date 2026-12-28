@@ -1,5 +1,18 @@
 // Automatic answers for tool requests in a session's project and granted folders.
-import { effectiveModeOf, effectiveTaskPermissionLevel } from '@shared/permission-modes'
+import { isMcpToolDisplay } from '@shared/mcp-call'
+import os from 'node:os'
+import {
+  canonicalizePathSync,
+  isInsideDir,
+  isSensitiveReadPath,
+  sensitiveReadGlob,
+} from '../acp/agy-auto-policy'
+import { readOnlySteps } from '../read-only-command'
+import {
+  hasReadOnlySandbox,
+  effectiveModeOf,
+  effectiveTaskPermissionLevel,
+} from '@shared/permission-modes'
 import type { PermissionScope } from '@shared/routines'
 import { harnessOf, type ThreadEntry, type ToolEntry } from '@shared/thread'
 import { riskyRequest } from '../command-safety'
@@ -32,12 +45,23 @@ export class SessionPermissionScope {
     readRoots: readonly string[] = [],
     options?: ScopeCheckOptions,
   ): string | null {
+    // Claude Grep historically supplied no scope locations. Its new path is
+    // for checking the explicit grant only, never a reason to skip the first card.
+    const grep = request.toolName === 'Grep' && harnessOf(live.record.agentId) === 'claude-code'
+    const localReadStep =
+      scope.level === 'read' &&
+      live.record.origin === 'task' &&
+      (live.taskPermission ?? live.record.permissionPolicy)?.readOnly
     return resolvedScopeAnswer(
       scope,
       workDir(live.record),
       {
         toolKind: entry.toolKind,
-        locations: entry.locations.map((location) => location.path),
+        locations: grep
+          ? []
+          : entry.locations.map(({ path }) =>
+              localReadStep && /^~(?:[/\\]|$)/.test(path) ? os.homedir() + path.slice(1) : path,
+            ),
         options: request.options,
       },
       this.deps.platform,
@@ -54,6 +78,85 @@ export class SessionPermissionScope {
       : live.routineReadRoots
     const writeRoots = bot ? (this.deps.botWriteRoots?.(bot.botId, live.id) ?? []) : []
     return { readRoots: [...new Set(readRoots)], writeRoots: [...new Set(writeRoots)] }
+  }
+
+  /** One eligibility check for the visible offer and every later automatic answer. */
+  readOnlyStepAnswer(live: Live, request: PermissionRequest): string | null {
+    const { record } = live
+    if (
+      record.origin !== 'task' ||
+      !record.task ||
+      !(live.taskPermission ?? record.permissionPolicy)?.readOnly ||
+      live.routineScope?.level !== 'read' ||
+      hasReadOnlySandbox(harnessOf(record.agentId)) ||
+      request.plan !== undefined ||
+      request.questions ||
+      request.elicitation ||
+      request.nonBlocking ||
+      request.mustAsk ||
+      request.askedByPlugin ||
+      request.unlisted ||
+      request.requireTraeApproval ||
+      request.risk === 'risky' ||
+      request.risk === 'destructive' ||
+      request.mcpTool !== undefined ||
+      (request.toolName && isMcpToolDisplay({ title: request.toolName }))
+    )
+      return null
+    const entry = live.thread.byId[request.toolEntryId]
+    if (
+      entry?.kind !== 'tool' ||
+      entry.question !== undefined ||
+      this.ambiguous(live, entry) ||
+      isMcpToolDisplay(entry)
+    )
+      return null
+    const { platform } = this.deps
+    const cwd = workDir(record)
+    const home = os.homedir()
+    const canonicalHome = canonicalizePathSync(home, null, platform, home)
+    if (!canonicalHome) return null
+    const protectedPath = (value: string, glob: boolean): boolean => {
+      const target = canonicalizePathSync(value, cwd, platform, home)
+      return (
+        target === null ||
+        isInsideDir(canonicalHome, target, platform) ||
+        /(?:^|[/\\])proc[/\\].*[/\\]environ$/i.test(target) ||
+        isSensitiveReadPath(value, cwd, platform, home, null) ||
+        (glob && sensitiveReadGlob(value))
+      )
+    }
+    if (protectedPath(cwd, false)) return null
+    const { toolKind, rawInput } = entry
+    if (toolKind === 'execute') {
+      if (
+        !rawInput ||
+        entry.commandInput ||
+        rawInput.length > 64 * 1024 ||
+        rawInput.endsWith('\n…')
+      )
+        return null
+      const steps = readOnlySteps(rawInput, request.shell)
+      if (!steps) return null
+      for (const step of steps) {
+        for (const { text, glob } of step) {
+          if (/^(?:.*[/\\])?(?:env|printenv)$/i.test(text) || /^env:/i.test(text)) return null
+          // A search for comment markers is not a recursive scan of the root.
+          const unsafe = (word: string) => word !== '' && word !== '//' && protectedPath(word, glob)
+          if (unsafe(text)) return null
+          const separator = text.search(/[=:]/)
+          if (separator >= 0 && unsafe(text.slice(separator + 1))) return null
+        }
+      }
+    } else if (toolKind === 'read' || toolKind === 'search') {
+      if (
+        !entry.locations.length ||
+        entry.locations.some((loc) => protectedPath(loc.path, true)) ||
+        (request.searchGlob && protectedPath(request.searchGlob, true))
+      )
+        return null
+    } else return null
+    return request.options.find((o) => o.kind === 'allow_once')?.id ?? null
   }
 
   /** The `allow_once` option the run's scope allows, or null when the request waits. */

@@ -3922,6 +3922,12 @@ export class PiConnection implements AgentConnection {
       ...(meta?.risk ? { risk: meta.risk } : {}),
       ...(meta?.reason ? { reason: meta.reason } : {}),
       ...(meta?.pluginChecked ? { pluginChecked: true } : {}),
+      ...(payload.toolName === 'grep' && typeof payload.input.glob === 'string'
+        ? { searchGlob: payload.input.glob }
+        : {}),
+      ...(payload.toolName === 'find' && typeof payload.input.pattern === 'string'
+        ? { searchGlob: payload.input.pattern }
+        : {}),
       ...(permission.shell ? { shell: permission.shell } : {}),
       ...(mcpOrigin
         ? {

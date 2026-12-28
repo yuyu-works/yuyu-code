@@ -153,6 +153,7 @@ import {
   explicitTaskPermission,
   isReadOnlyModeValue,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  KETTU_ALLOW_READ_ONLY_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   stripReservedPermissionOptions,
   modeOptionIdFor,
@@ -40208,6 +40209,24 @@ export class SessionManager {
       this.touch(live.id)
       return Promise.resolve(deny ? { optionId: deny.id } : 'cancelled')
     }
+    const readOnce =
+      blockedByPath || held ? null : this.permissionScope.readOnlyStepAnswer(live, request)
+    const { agentId, task } = live.record
+    const round = task?.round
+    if (readOnce && live.readOnlyGrant?.agentId === agentId && live.readOnlyGrant.round === round) {
+      this.emit(live, [
+        {
+          op: 'entry.update',
+          id: request.toolEntryId,
+          changes: {
+            permission: null,
+            permissionResult: { optionId: readOnce, kind: 'allow_once', by: 'task' },
+          },
+        },
+      ])
+      this.touch(live.id)
+      return Promise.resolve({ optionId: readOnce })
+    }
     // Nothing answered it so far, so it is the user's, unless a plugin they let approve did.
     const approvedByPlugin =
       ambiguous || request.askedByPlugin ? null : this.pluginRequests.approval(live, request)
@@ -40246,6 +40265,17 @@ export class SessionManager {
       ? (baseOptions.find((option) => option.kind === 'allow_once') ?? null)
       : null
     let options = baseOptions
+    if (readOnce) {
+      options = [...baseOptions]
+      options.splice(options.findIndex((o) => o.id === readOnce) + 1, 0, {
+        id: KETTU_ALLOW_READ_ONLY_OPTION_ID,
+        kind: 'allow_always',
+        name: t('permission.allowReadOnly'),
+        nameTemplate: template('permission.allowReadOnly'),
+        description: t('permission.allowReadOnlyDescription'),
+        descriptionTemplate: template('permission.allowReadOnlyDescription'),
+      })
+    }
     if (sessionAllowAction && allowOnceForSession) {
       const modeChoiceName =
         sessionAllowAction.kind === 'mode'
@@ -40322,6 +40352,19 @@ export class SessionManager {
         outsideTurn: live.turn === null && !live.childRunning && !request.nonBlocking,
         nonBlocking: request.nonBlocking === true,
         heuristicRisky,
+        ...(readOnce
+          ? {
+              readOnlyGrant: {
+                allowOnceId: readOnce,
+                valid: () =>
+                  live.record.agentId === agentId &&
+                  live.record.task?.round === round &&
+                  !this.outsideTurns.isHeld(live) &&
+                  !this.isOutsideStepAllowedPaths(live, live.thread.byId[request.toolEntryId]) &&
+                  this.permissionScope.readOnlyStepAnswer(live, request) === readOnce,
+              },
+            }
+          : {}),
         ...(sessionAllowAction && allowOnceForSession
           ? { sessionAllow: { allowOnceId: allowOnceForSession.id, action: sessionAllowAction } }
           : {}),
@@ -40769,6 +40812,7 @@ export class SessionManager {
     let result: Exclude<NonNullable<ToolEntry['permissionResult']>, string>
     let given: PermissionAnswer
     const form = pending.elicitation?.kind === 'form' ? pending.elicitation : null
+    let grantReads = false
     let sessionAllow: PendingRequest['sessionAllow']
     let botMcpAllow: PendingRequest['botMcpAllow']
     if ('answers' in answer) {
@@ -40812,7 +40856,12 @@ export class SessionManager {
         ...(device ? { device } : {}),
         ...(relayed ? { relayed: { plugin: relayed.plugin, from: relayed.from } } : {}),
       }
-      if (optionId === KETTU_ALLOW_SESSION_OPTION_ID && pending.sessionAllow) {
+      if (optionId === KETTU_ALLOW_READ_ONLY_OPTION_ID && pending.readOnlyGrant) {
+        const { allowOnceId, valid } = pending.readOnlyGrant
+        grantReads = valid()
+        if (!grantReads) result = { ...result, optionId: allowOnceId, kind: 'allow_once' }
+        given = { optionId: allowOnceId }
+      } else if (optionId === KETTU_ALLOW_SESSION_OPTION_ID && pending.sessionAllow) {
         sessionAllow = pending.sessionAllow
         given = { optionId: pending.sessionAllow.allowOnceId }
       } else if (optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID && pending.botMcpAllow) {
@@ -40825,6 +40874,7 @@ export class SessionManager {
     // Allowing something for good, or a plan that goes on in another mode, outlasts this turn. A
     // tool allowed for the whole Bot is a grant of its own and changes nothing here.
     if (
+      !grantReads &&
       !botMcpAllow &&
       (result.kind === 'allow_always' ||
         sessionAllow ||
@@ -40836,6 +40886,15 @@ export class SessionManager {
     live.answered.set(requestId, device ?? null)
     if (live.answered.size > ANSWERS_KEPT) {
       live.answered.delete(live.answered.keys().next().value!)
+    }
+    if (grantReads) {
+      live.readOnlyGrant = { agentId: live.record.agentId, round: live.record.task?.round }
+      for (const [id, other] of [...live.permissions]) {
+        if (!other.readOnlyGrant?.valid() || !currentCommand(live, other)) continue
+        const optionId = other.readOnlyGrant.allowOnceId
+        this.settlePermission(live, id, { optionId, kind: 'allow_once', by: 'task' })
+        other.answer({ optionId })
+      }
     }
     if (sessionAllow?.action.kind === 'gate') {
       live.sessionAlwaysAllow = true

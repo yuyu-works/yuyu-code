@@ -645,6 +645,23 @@ function isSensitiveReadNormalized(
   return false
 }
 
+// Check each wildcard component against the same credential names as literal reads.
+// Prefix both operands so a leading dot isn't hidden from the matcher.
+export function sensitiveReadGlob(pattern: string): boolean {
+  return pattern
+    .toLowerCase()
+    .split(/[/\\]/)
+    .some((part) => {
+      if (part === '*' || part === '**' || !/[*?[]/.test(part)) return false
+      if (part.length > 256 || part.includes('{')) return true
+      const matches = (name: string) => path.posix.matchesGlob('x' + name, 'x' + part)
+      return (
+        matches('.env') ||
+        [...SENSITIVE_DIR_SEGMENTS, ...SENSITIVE_FILENAMES, ...SENSITIVE_EXTENSIONS].some(matches)
+      )
+    })
+}
+
 /** 判断路径是否属于高敏感凭据/私钥路径（读操作也须拦截）。 */
 export function isSensitiveReadPath(
   rawPath: string,

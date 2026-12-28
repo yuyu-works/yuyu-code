@@ -22,6 +22,7 @@ beforeEach(async () => {
   await applyLanguage('en')
   calls = []
   const request = (method: string, params: unknown) => {
+    if (method === 'plugins.list') return Promise.resolve({ plugins: [] })
     calls.push({ method, params })
     return Promise.resolve(undefined)
   }
@@ -173,4 +174,58 @@ describe('Reserved option ID kind check and no allow_once fallback', () => {
       params: { sessionId: SESSION, requestId: 'req-no-once', optionId: 'always' },
     })
   })
+})
+
+it.each([
+  ['en', "Don't ask again for read-only actions in this step"],
+  ['zh-CN', '这一步里只看不改的不再问'],
+] as const)('labels read-only step approvals in %s', async (lang, label) => {
+  await applyLanguage(lang)
+  const options = [
+    { id: 'once', name: 'Once', kind: 'allow_once' as const },
+    {
+      id: '__kettu_allow_read_only__',
+      name: 'Host fallback',
+      kind: 'allow_always' as const,
+      nameTemplate: { key: 'permission.allowReadOnly' as const },
+    },
+    { id: 'deny', name: 'Deny', kind: 'reject_once' as const },
+  ]
+
+  const entry: ToolEntry = {
+    kind: 'tool',
+    id: 'ro',
+    title: 'git status',
+    toolKind: 'execute',
+    status: 'pending',
+    locations: [],
+    content: [],
+    permission: { requestId: 'req', risk: 'safe', options },
+    permissionResult: null,
+  }
+  const view = (tool: ToolEntry) => (
+    <TooltipProvider>
+      <PermissionEntry
+        ref={createRef<HTMLDivElement>()}
+        sessionId={SESSION}
+        entry={tool}
+        projectPath="/repo"
+        agentName="Agent"
+        media={[]}
+      />
+    </TooltipProvider>
+  )
+  const { rerender } = render(view(entry))
+  await settle()
+  expect(queryProtectedEntryControl('ro', '.ks-permission__always')?.textContent).toContain(label)
+  rerender(
+    view({
+      ...entry,
+      status: 'completed',
+      permission: null,
+      permissionResult: { kind: 'allow_always', optionId: '__kettu_allow_read_only__' },
+    }),
+  )
+  await settle()
+  expect(queryProtectedEntryControl('ro', '.ui-prc__result-head')?.textContent).toContain(label)
 })

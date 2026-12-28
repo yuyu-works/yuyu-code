@@ -23,6 +23,12 @@ import {
 /** Kettu-synthesized option id for session-scoped "Always allow in this session". */
 export const KETTU_ALLOW_SESSION_OPTION_ID = '__kettu_allow_session__'
 
+export const KETTU_ALLOW_READ_ONLY_OPTION_ID = '__kettu_allow_read_only__'
+
+export function isSessionGrantOption(id: string): boolean {
+  return id === KETTU_ALLOW_SESSION_OPTION_ID || id === KETTU_ALLOW_READ_ONLY_OPTION_ID
+}
+
 /** Kettu-synthesized option id for Bot-scoped persistent MCP tool authorization ("Always allow for this Bot"). */
 export const KETTU_ALLOW_BOT_MCP_OPTION_ID = '__kettu_allow_bot_mcp__'
 
@@ -31,8 +37,7 @@ export function stripReservedPermissionOptions<T extends { id: string }>(
   options: readonly T[],
 ): T[] {
   return options.filter(
-    (option) =>
-      option.id !== KETTU_ALLOW_SESSION_OPTION_ID && option.id !== KETTU_ALLOW_BOT_MCP_OPTION_ID,
+    (option) => !isSessionGrantOption(option.id) && option.id !== KETTU_ALLOW_BOT_MCP_OPTION_ID,
   )
 }
 
@@ -63,6 +68,10 @@ export type SessionAlwaysAllowAction =
 
 /** What a mode lets an agent do without asking: 1 asks before any change, 4 never asks. */
 export type ModeRank = 1 | 2 | 3 | 4
+
+export function hasReadOnlySandbox(harness: HarnessId): boolean {
+  return harness === 'codex' || harness === 'deepseek'
+}
 
 /** The rank of Full access modes across all ranked harnesses. */
 export const FULL_ACCESS_RANK: ModeRank = 4

@@ -70,6 +70,8 @@ export interface PermissionRequest {
   mcpTool?: { server: string; tool: string; rawInput?: unknown } | null
   /** The agent's own name of the tool, from an agent whose names say more than its kind. */
   toolName?: string
+  /** Native search filter, kept inside the host for permission checks. */
+  searchGlob?: string
   /** The call starts a subagent in a worktree of its own. */
   isolated?: true
   /**

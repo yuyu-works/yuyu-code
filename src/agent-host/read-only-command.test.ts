@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readOnlyCommand } from './read-only-command'
+import { readOnlySteps, readOnlyCommand } from './read-only-command'
 
 describe('readOnlyCommand', () => {
   it.each([
@@ -195,4 +195,13 @@ describe('readOnlyCommand', () => {
     expect(readOnlyCommand('Get-Content @params', 'powershell')).toBe(false)
     expect(readOnlyCommand('git status --% --output=a', 'powershell')).toBe(false)
   })
+})
+
+it('retains word and glob boundaries for read-only step approvals', () => {
+  expect(readOnlySteps('cat "a b" *.ts | head -20')?.[0]).toEqual([
+    { text: 'cat', glob: false },
+    { text: 'a b', glob: false },
+    { text: '*.ts', glob: true },
+  ])
+  expect(readOnlySteps('git status && touch x')).toBeNull()
 })
