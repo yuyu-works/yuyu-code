@@ -17,7 +17,7 @@ export function dockPermission(
   settings: Bounds | null,
   height: number,
   sheet?: Bounds,
-): Bounds {
+): Bounds | null {
   const width = Math.min(484, work.width - 16)
   const left = work.x + 8,
     right = work.x + work.width - width - 8
@@ -31,7 +31,7 @@ export function dockPermission(
       : work.x + (work.width - width) / 2,
   )
   const edge = settings ? settings.y + settings.height : bottom - 10
-  const y = clampY(edge + 10 <= bottom ? edge + 10 : edge - 40 - height)
+  const y = clampY(edge + 10)
   const panel = { x, y, width, height }
   if (!sheet || !overlaps(panel, sheet)) return panel
   return (
@@ -40,7 +40,7 @@ export function dockPermission(
       { ...panel, y: clampY(sheet.y - height - 10) },
       { ...panel, x: clampX(sheet.x + sheet.width + 10) },
       { ...panel, x: clampX(sheet.x - width - 10) },
-    ].find((rect) => !overlaps(rect, sheet)) ?? panel
+    ].find((rect) => !overlaps(rect, sheet)) ?? null
   )
 }
 

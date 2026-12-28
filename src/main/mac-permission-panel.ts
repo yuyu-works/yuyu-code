@@ -443,6 +443,10 @@ class PermissionPanel {
       ? screen.getDisplayMatching(bounds)
       : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
     const rect = dockPermission(display.workArea, bounds ?? null, this.height, sheet)
+    if (!rect) {
+      if (win.isVisible()) win.hide()
+      return
+    }
     const old = win.getBounds()
     if (
       rect.x !== old.x ||

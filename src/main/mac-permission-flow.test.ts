@@ -7,19 +7,31 @@ describe('System Settings placement', () => {
   it('follows the content with a ten point gap', () => {
     expect(dockPermission(work, settings, 120)).toEqual({ x: 444, y: 735, width: 484, height: 120 })
   })
-  it('reserves the bottom controls when there is no room below', () => {
-    expect(dockPermission(work, { ...settings, y: 180 }, 120).y).toBe(645)
-    expect(dockPermission(work, { ...settings, y: 275 }, 120).y).toBe(740)
+  it('uses the lowest available space when there is no room below', () => {
+    expect(dockPermission(work, { ...settings, y: 180 }, 120)?.y).toBe(772)
+    expect(dockPermission(work, { ...settings, y: 275 }, 120)?.y).toBe(772)
   })
   it('uses the display on the left and keeps narrow windows in bounds', () => {
-    expect(dockPermission({ ...work, x: -1440 }, { ...settings, x: -1240 }, 120).x).toBe(-996)
-    expect(dockPermission(work, { ...settings, width: 400, x: 1040 }, 120).x).toBe(948)
+    expect(dockPermission({ ...work, x: -1440 }, { ...settings, x: -1240 }, 120)?.x).toBe(-996)
+    expect(dockPermission(work, { ...settings, width: 400, x: 1040 }, 120)?.x).toBe(948)
     expect(dockPermission(work, null, 120)).toMatchObject({ x: 478, y: 772 })
   })
   it('moves out of the way of a system sheet', () => {
     const sheet = { x: 400, y: 450, width: 540, height: 380 }
     const panel = dockPermission(work, { ...settings, y: 275 }, 120, sheet)
-    expect(panel.y + panel.height <= sheet.y || panel.x >= sheet.x + sheet.width).toBe(true)
+    expect(panel && (panel.y + panel.height <= sheet.y || panel.x >= sheet.x + sheet.width)).toBe(
+      true,
+    )
+  })
+  it('hides when the sheet blocks all four sides', () => {
+    expect(
+      dockPermission({ x: 0, y: 0, width: 1024, height: 650 }, settings, 179, {
+        x: 180,
+        y: 140,
+        width: 660,
+        height: 395,
+      }),
+    ).toBeNull()
   })
 })
 

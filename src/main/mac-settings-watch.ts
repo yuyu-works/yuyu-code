@@ -7,11 +7,12 @@ export interface SettingsWindow {
   bounds?: Bounds
   sheet?: Bounds
   released?: boolean
+  number?: number
 }
 
 // Only geometry, window numbers and owners. A window title would require Screen Recording.
 // Read one byte per sample: EOF also shuts the child down if the parent goes away unexpectedly.
-const WATCH = `
+const watchScript = (previous: number) => `
 ObjC.import('AppKit')
 ObjC.import('CoreGraphics')
 ObjC.bindFunction('CGWindowListCopyWindowInfo', ['id', ['unsigned int', 'unsigned int']])
@@ -19,7 +20,7 @@ const input = $.NSFileHandle.fileHandleWithStandardInput
 const output = $.NSFileHandle.fileHandleWithStandardOutput
 const workspace = $.NSWorkspace.sharedWorkspace
 const settings = 'com.apple.systempreferences'
-let number = 0
+let number = ${previous}
 function value(row, key) { return ObjC.unwrap(row.objectForKey('kCGWindow' + key)) }
 function rect(row) {
   const b = ObjC.deepUnwrap(row.objectForKey('kCGWindowBounds'))
@@ -53,7 +54,7 @@ function sample() {
     number = value(main,'Number')
   }
   const bounds = rect(main)
-  const result = {bounds,visibility: auth ? 'sheet' : 'front'}
+  const result = {bounds,number,visibility: auth ? 'sheet' : 'front'}
   if (!value(main,'IsOnscreen') || (front && front !== settings && !auth)) {
     result.visibility='hidden'
     return result
@@ -90,46 +91,106 @@ while (true) {
 }
 `
 
+interface Worker {
+  sample(dragging: boolean): void
+  stop(): void
+}
+
+function launch(
+  previous: number,
+  reply: (snapshot: SettingsWindow) => void,
+  fail: () => void,
+): Worker {
+  const child = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', watchScript(previous)], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  const lines = createInterface({ input: child.stdout })
+  child.once('error', fail)
+  child.once('exit', fail)
+  child.stdin.on('error', fail)
+  lines.on('error', fail)
+  lines.on('line', (line) => {
+    let snapshot: SettingsWindow
+    try {
+      snapshot = JSON.parse(line) as SettingsWindow
+    } catch {
+      return fail()
+    }
+    reply(snapshot)
+  })
+  return {
+    sample: (dragging) => child.stdin.write(dragging ? 'd' : '\n'),
+    stop() {
+      lines.close()
+      child.stdin.end()
+      child.kill()
+    },
+  }
+}
+
+export function superviseSettings(
+  update: (snapshot: SettingsWindow) => void,
+  dragging: () => boolean,
+  start: typeof launch,
+  schedule: (run: () => void, ms: number) => () => void,
+): () => void {
+  let closed = false
+  let failures = 0
+  let previous = 0
+  let cancel: (() => void) | undefined
+  let worker: Worker | undefined
+
+  function begin(): void {
+    if (closed) return
+    let answered = false
+    let ended = false
+    function fail(): void {
+      if (closed || ended) return
+      ended = true
+      cancel?.()
+      worker?.stop()
+      worker = undefined
+      if (!answered) failures++
+      update({ visibility: 'unknown', released: true })
+      if (!closed && failures < 5) cancel = schedule(begin, 1000)
+    }
+    function sample(): void {
+      if (closed || ended) return
+      cancel = schedule(fail, answered ? 2500 : 10000)
+      worker?.sample(dragging())
+    }
+    function reply(snapshot: SettingsWindow): void {
+      if (closed || ended) return
+      cancel?.()
+      answered = true
+      failures = 0
+      // Reuse the window number so a close during a restart is still observable.
+      if (snapshot.number && Number.isSafeInteger(snapshot.number)) previous = snapshot.number
+      cancel = schedule(sample, 130)
+      update(snapshot)
+    }
+    try {
+      worker = start(previous, reply, fail)
+      sample()
+    } catch {
+      fail()
+    }
+  }
+  begin()
+  return () => {
+    if (closed) return
+    closed = true
+    cancel?.()
+    worker?.stop()
+  }
+}
+
 export function watchSettings(
   update: (snapshot: SettingsWindow) => void,
   dragging: () => boolean,
 ): () => void {
-  const child = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', WATCH], {
-    stdio: ['pipe', 'pipe', 'ignore'],
+  return superviseSettings(update, dragging, launch, (run, ms) => {
+    const timer = setTimeout(run, ms)
+    return () => clearTimeout(timer)
   })
-  const lines = createInterface({ input: child.stdout })
-  let done = false
-  let pending = 0
-  const timer = setInterval(() => {
-    if (pending && Date.now() - pending > 2500) return fail()
-    if (pending) return
-    pending = Date.now()
-    child.stdin.write(dragging() ? 'd' : '\n')
-  }, 130)
-  function stop(): void {
-    if (done) return
-    done = true
-    clearInterval(timer)
-    lines.close()
-    child.stdin.end()
-    child.kill()
-  }
-  function fail(): void {
-    if (done) return
-    stop()
-    update({ visibility: 'unknown' })
-  }
-  child.once('error', fail)
-  child.once('exit', fail)
-  child.stdin.on('error', fail)
-  lines.on('line', (line) => {
-    if (done) return
-    pending = 0
-    try {
-      update(JSON.parse(line) as SettingsWindow)
-    } catch {
-      fail()
-    }
-  })
-  return stop
 }
