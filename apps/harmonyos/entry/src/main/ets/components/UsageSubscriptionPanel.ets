@@ -162,8 +162,8 @@ export struct UsageSubscriptionPanel {
     Column({ space: 10 }) {
       if (subscriptionRisk(this.card, this.now) !== 'other') {
         Text(subscriptionBadge(this.card, this.now, this.language)).fontWeight(FontWeight.Medium)
-          .fontColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerStrong : this.palette.warning)
-          .backgroundColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerTint : this.palette.warningTint)
+          .fontColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerStrong : this.palette.att)
+          .backgroundColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerTint : this.palette.attTint)
           .fontSize(scaledFont(14, this.textSizeIndex)).padding({ left: 8, right: 8, top: 3, bottom: 3 }).borderRadius(8);
         Text(this.loginNote && subscriptionRisk(this.card, this.now) === 'login' ?
           this.loginNote : subscriptionNote(this.card, this.now, this.language))

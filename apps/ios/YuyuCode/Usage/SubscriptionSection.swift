@@ -83,9 +83,9 @@ struct SubscriptionBadge: View {
 
   var body: some View {
     Text(verbatim: text).font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-      .foregroundStyle(stopped ? Palette.danger : Palette.warning)
+      .foregroundStyle(stopped ? Palette.danger : Palette.att)
       .padding(.horizontal, 8).frame(minHeight: 22)
-      .background(stopped ? Palette.dangerTint : Palette.warningTint, in: Capsule())
+      .background(stopped ? Palette.dangerTint : Palette.attTint, in: Capsule())
   }
 }
 
@@ -281,7 +281,7 @@ struct SubscriptionSection: View {
   private var header: some View {
     VStack(alignment: .leading, spacing: 3) {
       Text(verbatim: words.title).font(Typography.scaled(20, .semibold, relativeTo: .title3)).tracking(-0.4)
-        .foregroundStyle(stopped ? Palette.danger : soon ? Palette.warning : Palette.ink)
+        .foregroundStyle(stopped ? Palette.danger : soon ? Palette.att : Palette.ink)
       Text(verbatim: explanation).font(Typography.scaled(13, relativeTo: .footnote)).lineSpacing(2)
         .foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
       if stopped {

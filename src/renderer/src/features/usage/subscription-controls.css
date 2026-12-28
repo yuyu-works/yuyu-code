@@ -110,7 +110,7 @@
 .k-sub-calendar p {
   max-width: 32ch;
 }
-.k-sub-calendar [role='status'] {
+.k-sub-calendar > [role='status'] {
   color: var(--plan-warn-text);
 }
 .k-sub-item {
