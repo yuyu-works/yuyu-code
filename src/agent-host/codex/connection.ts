@@ -136,6 +136,7 @@ import {
   sandboxPolicyFor,
   SERVICE_TIER_ID,
   serviceTierParam,
+  sideForkServiceTier,
   sideQuestionSettings,
   STANDARD_SERVICE_TIER,
   suggestionSettings,
@@ -714,6 +715,8 @@ interface ThreadRecord {
    * Codex's local config stays in effect.
    */
   followConfigPolicy: boolean
+  /** Explicit wire `approvalPolicy` override for ephemeral read-only side-question forks. */
+  approvalPolicyOverride: AskForApproval | null
   /** Latest resolved permission policy reported by Codex for this thread. */
   nativePolicy: Pick<ThreadSettings, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'> | null
   /** Out-of-order child turn effects buffered until this thread's parent is learned. */
@@ -776,6 +779,7 @@ function threadRecord(
     modelWithoutMetadata: null, // yuyu
     sampling: 0,
     followConfigPolicy: false,
+    approvalPolicyOverride: null,
     nativePolicy: null,
     pendingChildTurnEffects: [],
     sentSubagentNotifications: [],
@@ -2846,25 +2850,14 @@ export class CodexConnection implements AgentConnection {
       Boolean(codexProvider) ||
       explicitCustomProvider ||
       (parent.customProvider && !wantedModel && explicitProvider === null)
-    let forkServiceTier: string | undefined
-    if (codexProvider || explicitCustomProvider) {
-      forkServiceTier = STANDARD_SERVICE_TIER
-    } else if (targetCustomProvider) {
-      if (ask.lightweight || ask.fast === false || source?.serviceTier) {
-        forkServiceTier = STANDARD_SERVICE_TIER
-      }
-    } else if (ask.lightweight) {
-      forkServiceTier =
-        serviceTierParam({ serviceTier: null }, targetModel) ??
-        (!targetModel && source?.serviceTier ? STANDARD_SERVICE_TIER : undefined)
-    } else if (typeof ask.fast === 'boolean') {
-      const desiredTier = ask.fast ? (fastTier(targetModel) ?? 'priority') : null
-      forkServiceTier =
-        serviceTierParam({ serviceTier: desiredTier }, targetModel) ??
-        (!targetModel && ask.fast === false && source?.serviceTier
-          ? STANDARD_SERVICE_TIER
-          : undefined)
-    }
+    const forkServiceTier = sideForkServiceTier({
+      forceStandard: Boolean(codexProvider) || explicitCustomProvider,
+      targetCustomProvider,
+      lightweight: ask.lightweight,
+      fast: ask.fast,
+      sourceServiceTier: source?.serviceTier,
+      targetModel,
+    })
     // Without auto-allowed tools every tool call asks, and a thread without a target declines it.
     const servers = (options.mcpServers ?? []).map((server) =>
       server.type === 'stdio' ? server : { ...server, autoAllow: [] },
@@ -2881,6 +2874,7 @@ export class CodexConnection implements AgentConnection {
       threadId: sessionId,
       cwd: launchCwd,
       approvalPolicy: 'never',
+      approvalsReviewer: 'user',
       sandbox: 'read-only',
       ...(codexProvider
         ? { modelProvider: codexProvider.modelProvider }
@@ -2906,6 +2900,8 @@ export class CodexConnection implements AgentConnection {
       isCustom,
       customEffortLevels,
     )
+    record.followConfigPolicy = false
+    record.approvalPolicyOverride = 'never'
     this.noteOpened(record, parent.launchCwd ?? cwd, sideOptions, builtConfig)
     if (ask.lightweight) {
       record.settings = suggestionSettings(
@@ -2913,10 +2909,10 @@ export class CodexConnection implements AgentConnection {
         models ?? (await this.listModels().catch(() => [])),
         record.customEffortLevels,
       )
-    } else if (hasOverrides) {
+    } else {
       record.settings = sideQuestionSettings(
         record.settings,
-        models ?? (await this.listModels().catch(() => [])),
+        hasOverrides ? (models ?? (await this.listModels().catch(() => []))) : [],
         {
           model: wantedModel,
           effort: wantedEffort,
@@ -3541,6 +3537,7 @@ export class CodexConnection implements AgentConnection {
     mode: { approvalPolicy: AskForApproval },
     forSettingsUpdate: boolean,
   ): AskForApproval {
+    if (record.approvalPolicyOverride) return record.approvalPolicyOverride
     if (mode.approvalPolicy !== 'never') return mode.approvalPolicy
     if (record.sandboxConstrained) return 'on-request'
     if (
