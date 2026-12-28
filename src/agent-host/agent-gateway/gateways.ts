@@ -57,7 +57,9 @@ function credentialsOf({ key, headers }: ConfiguredGateway): Set<string> {
 
 /** An endpoint can echo a header in a model id or in its catalog metadata. */
 function echoesCredential(models: unknown, configured: ConfiguredGateway): boolean {
-  const secrets = credentialsOf(configured)
+  // Short local keys often also name the host or a model namespace.
+  const secrets = [...credentialsOf(configured)].filter((secret) => secret.length >= 12)
+  if (secrets.length === 0) return false
   const contains = (value: unknown): boolean => {
     if (typeof value === 'string') {
       for (const secret of secrets) if (value.includes(secret)) return true

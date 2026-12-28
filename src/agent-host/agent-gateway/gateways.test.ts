@@ -135,15 +135,30 @@ describe('AgentGateways', () => {
     },
   )
 
+  it('lists models when a short key occurs in the gateway address', async () => {
+    configured = { ...at('http://127.0.0.1:8080'), key: '1' }
+    const gateways = await start(false)
+    expect(await offered(gateways)).toEqual(models)
+    await gateways.flush()
+  })
+
+  it('keeps a model whose namespace matches a short gateway key', async () => {
+    configured = { ...at('http://127.0.0.1:8080'), key: 'ollama' }
+    models = ['ollama/qwen3']
+    const gateways = await start(false)
+    expect(await offered(gateways)).toEqual(models)
+    await gateways.flush()
+  })
+
   it('rejects late results after a key change and model ids echoing credentials', async () => {
     const gateways = await start(false)
     onRequest = () => {
-      configured = { ...at('http://127.0.0.1:8080'), key: 'replacement' }
+      configured = { ...at('http://127.0.0.1:8080'), key: 'replacement1' }
     }
     await gateways.refresh(AGENT, true)
     expect(gateways.models(AGENT).models).toEqual([])
     onRequest = undefined
-    models = ['echo-replacement']
+    models = ['echo-replacement1']
     await gateways.refresh(AGENT, true)
     expect(gateways.models(AGENT).models).toEqual([])
   })
