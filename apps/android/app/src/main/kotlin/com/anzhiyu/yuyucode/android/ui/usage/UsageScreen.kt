@@ -160,8 +160,10 @@ import com.anzhiyu.yuyucode.kit.model.hasTimedBasePool
 import com.anzhiyu.yuyucode.kit.model.isStale
 import com.anzhiyu.yuyucode.kit.model.listedAgents
 import com.anzhiyu.yuyucode.kit.model.planName
+import com.anzhiyu.yuyucode.kit.model.planSummary
 import com.anzhiyu.yuyucode.kit.model.resetsSoon
 import com.anzhiyu.yuyucode.kit.model.summarizePlanLimitSources
+import com.anzhiyu.yuyucode.kit.model.scope
 import com.anzhiyu.yuyucode.kit.model.tightest
 import com.anzhiyu.yuyucode.kit.model.expiryNote
 import com.anzhiyu.yuyucode.kit.model.formatPlanBalance
@@ -1198,11 +1200,14 @@ private fun UsageHelloHeader(
         )
         if (fullest != null) {
             val (card, window) = fullest
+            val pools = card.limits.planSummary(nowMs)?.pools.orEmpty()
             val shownPct = window.shownPercent(displayMode)
+            val scope = window.limit.scope.takeIf { pools.size <= 1 }
+            val subject = scope?.let { "${card.title} · $it" } ?: card.title
             val prefix = if (displayMode == PlanLimitDisplayMode.LEFT) {
-                YuyuStrings.tf("Plan limit hello left", card.title)
+                YuyuStrings.tf("Plan limit hello left", subject)
             } else {
-                YuyuStrings.tf("%@ is at", card.title)
+                YuyuStrings.tf("%@ is at", subject)
             }
             val periodLabel = shortWindowLabel(window.limit, isZh)
             val suffix = if (displayMode == PlanLimitDisplayMode.LEFT) {
@@ -1223,19 +1228,28 @@ private fun UsageHelloHeader(
                     maxLines = usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
-                ConcentricLimitRings(
-                    ratios = listOf(window.percent / 100f),
-                    size = 15.dp,
-                    strokeWidth = 2.dp,
-                    showRemaining = displayMode.showsRemaining,
-                )
-                Text(
-                    text = suffix,
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
-                    color = colors.ink,
-                    maxLines = usageLineLimit,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val shown = if (pools.size > 1) {
+                    // The number first: with large text the end of each is cut off.
+                    pools.map { it.window to "${it.window.formattedPercent(displayMode)} ${it.name}" }
+                } else {
+                    listOf(window to suffix)
+                }
+                shown.forEach { (reading, text) ->
+                    ConcentricLimitRings(
+                        ratios = listOf(reading.percent / 100f),
+                        size = 15.dp,
+                        strokeWidth = 2.dp,
+                        showRemaining = displayMode.showsRemaining,
+                    )
+                    Text(
+                        text = text,
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
+                        color = colors.ink,
+                        maxLines = usageLineLimit,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
         }
         offlineHosts.forEach { host ->

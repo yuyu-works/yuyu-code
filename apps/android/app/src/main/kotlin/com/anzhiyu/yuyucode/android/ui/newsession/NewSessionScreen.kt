@@ -14,7 +14,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -140,6 +139,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.AttachmentPickMode
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentCardsStrip
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerBottomBackdrop
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerImagePreviewSelection
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerModeAndModel
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerModeIconButton
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerPlusButton
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerSendFace
@@ -197,7 +197,6 @@ import com.anzhiyu.yuyucode.kit.client.startTask
 import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.client.worktreeSettings
 import com.anzhiyu.yuyucode.kit.model.AgentDefaultProviderChoice
-import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
@@ -1949,15 +1948,6 @@ private fun NewSessionComposerBar(
                         Spacer(Modifier.width(4.dp))
                     }
 
-                    pillsState.mode?.let { modeOption ->
-                        ComposerModeIconButton(
-                            option = modeOption,
-                            open = form.activeSheet == NewSessionSheetKind.Mode,
-                            enabled = !form.submitting && isOnline,
-                            onClick = { form.activeSheet = NewSessionSheetKind.Mode },
-                        )
-                    }
-
                     val agentOfficialDisabled = effectiveAgentId != null &&
                         selectedHostState?.isOfficialDisabled(effectiveAgentId) == true
                     val agentBoundProviders = if (effectiveAgentId != null) {
@@ -1969,86 +1959,69 @@ private fun NewSessionComposerBar(
                         pillsState.model != null ||
                             (form.composeKind == ComposeKind.Session && (agentBoundProviders.isNotEmpty() || agentOfficialDisabled))
                         )
-                    when {
-                        (form.composeKind == ComposeKind.Session && form.agentNeedsChoice) ||
-                            (selectedHostState?.settingsReadFailed == true && !form.agentUserSelected) -> {
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                text = YuyuStrings.t("Choose agent"),
-                                style = YuyuType.buttonSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                                color = colors.control,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { form.activeSheet = NewSessionSheetKind.Agent }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
-                        }
-                        form.composeKind == ComposeKind.Session && noAgent -> {
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                text = YuyuStrings.t("No agent"),
-                                style = YuyuType.buttonSmall,
-                                color = colors.faint,
-                                modifier = Modifier.padding(horizontal = 8.dp),
-                            )
-                        }
-                        showModelPill -> {
-                            val modelPill = pillsState.model
-                            val activeNewProv = selectedHostState?.let {
-                                newSessionProvider(form.draftProvider, it, effectiveAgentId!!)
-                            }
-                            val activeNewProvRecord = activeNewProv?.let { ap ->
-                                selectedHostState?.providers?.firstOrNull { it.id == ap.providerId }
-                            }
-                            val activeNewProvName = activeNewProv?.let { activeNewProvRecord?.name ?: it.providerId }
-                            val activeNewProvModel = activeNewProv?.let { ap ->
-                                AgentProviderRouting.displayModelName(
-                                    ap.model,
-                                    activeNewProvRecord?.models?.firstOrNull { it.id == ap.model }?.name,
+                    ComposerModeAndModel(
+                        modifier = Modifier.weight(1f),
+                        mode = { showLabel ->
+                            pillsState.mode?.let { modePill ->
+                                ComposerModeIconButton(
+                                    option = modePill,
+                                    open = form.activeSheet == NewSessionSheetKind.Mode,
+                                    enabled = !form.submitting && isOnline,
+                                    showShortLabel = showLabel,
+                                    onClick = { form.activeSheet = NewSessionSheetKind.Mode },
                                 )
                             }
-                            val displayModelName = when {
-                                activeNewProvModel != null -> activeNewProvModel
-                                agentOfficialDisabled -> YuyuStrings.t("No sources")
-                                else -> modelPill?.modelName
-                                    ?: selectedHostState?.agents?.firstOrNull { it.id == effectiveAgentId }?.name
-                                    ?: effectiveAgentId!!
-                            }
-                            val effectiveNewSpeed = if (activeNewProvName != null || agentOfficialDisabled) null else modelPill?.activeSpeed
-                            val effectiveEffortLabel = if (agentOfficialDisabled && activeNewProv == null) null else modelPill?.effortLabel
-                            val effectiveUltracodeOn = if (agentOfficialDisabled && activeNewProv == null) false else modelPill?.ultracodeOn == true
-                            BoxWithConstraints(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterEnd,
-                            ) {
-                                val availableWidth = maxWidth
-                                val modelChip: @Composable (Boolean) -> Unit = { compactSpeed ->
-                                    ModelComposerPill(
+                        },
+                        model = { compact ->
+                            when {
+                                (form.composeKind == ComposeKind.Session && form.agentNeedsChoice) ||
+                                    (selectedHostState?.settingsReadFailed == true && !form.agentUserSelected) -> {
+                                    Text(
+                                        text = YuyuStrings.t("Choose agent"),
+                                        style = YuyuType.buttonSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                        color = colors.control,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { form.activeSheet = NewSessionSheetKind.Agent }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    )
+                                }
+                                form.composeKind == ComposeKind.Session && noAgent -> {
+                                    Text(
+                                        text = YuyuStrings.t("No agent"),
+                                        style = YuyuType.buttonSmall,
+                                        color = colors.faint,
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                    )
+                                }
+                                showModelPill -> {
+                                    val activeNewProv = selectedHostState?.let {
+                                        newSessionProvider(form.draftProvider, it, effectiveAgentId!!)
+                                    }
+                                    val display = resolveNewSessionModelDisplay(
+                                        hostState = selectedHostState,
                                         agentId = effectiveAgentId!!,
-                                        modelName = displayModelName,
-                                        providerName = activeNewProvName,
-                                        activeSpeed = effectiveNewSpeed,
-                                        effortLabel = effectiveEffortLabel,
-                                        ultracodeOn = effectiveUltracodeOn,
-                                        compactSpeed = compactSpeed,
+                                        options = pillsState.modelSheetOptions,
+                                        provider = activeNewProv,
+                                        pillsState = pillsState,
+                                    )
+                                    ModelComposerPill(
+                                        agentId = display.agentId,
+                                        modelName = display.modelName,
+                                        origin = display.origin,
+                                        activeSpeed = display.activeSpeed,
+                                        effortLabel = display.effortLabel,
+                                        ultracodeOn = display.ultracodeOn,
+                                        compactSpeed = compact,
                                         online = isOnline,
                                         open = form.activeSheet == NewSessionSheetKind.Model,
+                                        enabled = !form.submitting && isOnline,
                                         onClick = { form.activeSheet = NewSessionSheetKind.Model },
                                     )
                                 }
-                                if (effectiveNewSpeed?.isSelect == true) {
-                                    HorizontalFitOrCompact(
-                                        availableWidth = availableWidth,
-                                        full = { modelChip(false) },
-                                        compact = { modelChip(true) },
-                                    )
-                                } else {
-                                    modelChip(false)
-                                }
                             }
-                        }
-                        else -> Spacer(Modifier.weight(1f))
-                    }
+                        },
+                    )
 
                     VoiceMicButton(voice, enabled = !form.submitting && isOnline)
 

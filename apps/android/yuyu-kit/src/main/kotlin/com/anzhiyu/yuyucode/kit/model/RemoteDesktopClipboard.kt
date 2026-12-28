@@ -14,6 +14,14 @@ const val REMOTE_DESKTOP_CLIPBOARD_CHARS = 1_000_000
 /** Of one part. Escaped in JSON, a unit takes up to six bytes of a message's 64 KiB. */
 private const val PART_CHARS = 10_000
 
+/**
+ * Maximum parts a valid clipboard transfer can take. Because [piecesOf] stops one UTF-16 unit
+ * early when avoiding splitting a surrogate pair, each non-final part holds at least
+ * `PART_CHARS - 1` units, so a max-length text uses at most 101 parts.
+ */
+const val REMOTE_DESKTOP_CLIPBOARD_MAX_PARTS =
+    (REMOTE_DESKTOP_CLIPBOARD_CHARS + PART_CHARS - 2) / (PART_CHARS - 1)
+
 /** Of one `text` input event, which takes 4 KiB: a unit is at most three bytes of UTF-8. */
 private const val TYPED_CHARS = 1_300
 
@@ -39,7 +47,7 @@ data class RemoteDesktopClipboardPart(
     companion object {
         fun fromJson(obj: JsonObject): RemoteDesktopClipboardPart? {
             val id = obj.long("id")?.takeIf { it >= 0 } ?: return null
-            val parts = obj.int("parts") ?: return null
+            val parts = obj.int("parts")?.takeIf { it in 1..REMOTE_DESKTOP_CLIPBOARD_MAX_PARTS } ?: return null
             val part = obj.int("part")?.takeIf { it in 0 until parts } ?: return null
             val text = obj.str("text")?.takeIf { it.length in 1..PART_CHARS } ?: return null
             return RemoteDesktopClipboardPart(id, part, parts, text, obj.bool("paste") == true)
@@ -98,7 +106,19 @@ class RemoteDesktopClipboardShare(
     private var both: Long? = null
 
     private var comingId = -1L
+    private var comingParts = 0
+    private var comingChars = 0
     private val coming = mutableListOf<String>()
+
+    internal val bufferedPartCount: Int get() = coming.size
+    internal val bufferedCharCount: Int get() = comingChars
+
+    private fun clearComing() {
+        coming.clear()
+        comingId = -1L
+        comingParts = 0
+        comingChars = 0
+    }
 
     /** A new connection, whose computer may hold something else by now. */
     fun reset() {
@@ -119,8 +139,7 @@ class RemoteDesktopClipboardShare(
 
     private fun forgetCopies() {
         both = null
-        coming.clear()
-        comingId = -1L
+        clearComing()
     }
 
     /** The user pasted. Gives false when the computer is to paste what it has itself. */
@@ -143,16 +162,27 @@ class RemoteDesktopClipboardShare(
     fun receive(part: RemoteDesktopClipboardPart) {
         if (screenLocked) return
         if (part.part == 0) {
+            clearComing()
+            if (part.parts !in 1..REMOTE_DESKTOP_CLIPBOARD_MAX_PARTS) return
+            if (part.text.isEmpty() || part.text.length > PART_CHARS) return
             comingId = part.id
-            coming.clear()
+            comingParts = part.parts
         }
-        if (part.id != comingId || part.part != coming.size) return
+        if (part.id != comingId) return
+        if (part.parts != comingParts ||
+            part.part != coming.size ||
+            part.text.isEmpty() ||
+            part.text.length > PART_CHARS ||
+            part.text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS - comingChars
+        ) {
+            clearComing()
+            return
+        }
         coming += part.text
-        if (coming.size < part.parts) return
+        comingChars += part.text.length
+        if (coming.size < comingParts) return
         val text = coming.joinToString("")
-        coming.clear()
-        comingId = -1L
-        if (text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) return
+        clearComing()
         if (phone.write(text)) both = phone.stamp else say(Notice.NOT_TAKEN)
     }
 }

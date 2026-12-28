@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.app.work
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -76,6 +77,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
+import com.anzhiyu.yuyucode.android.ui.common.swipeRevealSemantics
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.model.BotChannelReplyWait
 import com.anzhiyu.yuyucode.kit.model.BotGrantAsk
@@ -86,6 +88,7 @@ import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotTargetAuthorization
 import com.anzhiyu.yuyucode.kit.model.BotTaskSections
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.awaitsDeliveryAction
 import com.anzhiyu.yuyucode.kit.model.canArchive
 import com.anzhiyu.yuyucode.kit.model.endTimestampMs
@@ -891,6 +894,7 @@ private fun BotTaskRequestRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
+            .swipeRevealSemantics()
             .clickable(onClick = onClick),
     ) {
         Column(
@@ -928,8 +932,7 @@ private fun BotTaskRequestRow(
                         interrupted -> "${YuyuStrings.t("Interrupted")} · ${YuyuStrings.t("What it did so far is kept")}"
                         req.awaitsDeliveryAction && req.delivery != null -> BotV2Labels.deliveryHeadline(req.delivery!!)
                         !req.failureLine.isNullOrBlank() -> req.failureLine!!
-                        !req.shownSummary.isNullOrBlank() -> req.shownSummary!!
-                        else -> null
+                        else -> req.shownSummary?.let { ReplyCard.plain(it) }
                     }
                     if (!detailLine.isNullOrBlank()) {
                         Text(
@@ -1595,8 +1598,8 @@ fun BotTaskDetailScreen(
                                 color = colors.ink2,
                             )
                         }
-                        if (!req.shownSummary.isNullOrBlank()) {
-                            Text(text = req.shownSummary!!, style = YuyuType.facts, color = colors.ink2)
+                        req.shownSummary?.let { ReplyCard.plain(it) }?.takeIf { it.isNotBlank() }?.let { summary ->
+                            Text(text = summary, style = YuyuType.facts, color = colors.ink2)
                         }
                     }
                 }

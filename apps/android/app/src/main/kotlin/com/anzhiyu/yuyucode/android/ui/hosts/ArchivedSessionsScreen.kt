@@ -86,6 +86,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
+import com.anzhiyu.yuyucode.android.ui.common.swipeRevealSemantics
 import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
 import com.anzhiyu.yuyucode.android.ui.common.dustAnchor
 import com.anzhiyu.yuyucode.android.ui.home.SessionAgentBubble
@@ -919,6 +920,7 @@ private fun ArchivedSessionRowItem(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .swipeRevealSemantics()
                         .combinedClickable(
                             onClick = {
                                 if (isRevealed || openedSwipeKey != null) {

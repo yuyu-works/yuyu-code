@@ -29,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,6 +42,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +57,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import java.util.concurrent.atomic.AtomicBoolean
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -62,6 +68,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuRaise
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconPickerSheet
 import com.anzhiyu.yuyucode.android.ui.common.yuyuRaised
@@ -145,10 +152,15 @@ fun EditProjectSheet(
     host: HostModel,
     project: Project,
     onDismiss: () -> Unit,
+    isParentPageStillShowing: (() -> Boolean)? = null,
     onRemoved: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val sheetActive = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        onDispose { sheetActive.set(false) }
+    }
     val hostState by host.state.collectAsState()
     val liveProject = remember(hostState.projects, project) {
         hostState.projects.firstOrNull { it.path == project.path } ?: project
@@ -326,13 +338,18 @@ fun EditProjectSheet(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
+                val closeLabel = YuyuStrings.t("Close")
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .size(32.dp)
+                        .semantics {
+                            contentDescription = closeLabel
+                            role = Role.Button
+                        }
                         .clip(CircleShape)
                         .background(if (colors.isDark) colors.subtle else colors.card)
-                        .clickable(enabled = !saving, onClick = onDismiss),
+                        .clickable(enabled = !saving, onClickLabel = closeLabel, role = Role.Button, onClick = onDismiss),
                     contentAlignment = Alignment.Center,
                 ) {
                     YuyuIconView(icon = YuyuIcon.Close, size = 14.dp, tint = colors.ink2)
@@ -391,6 +408,7 @@ fun EditProjectSheet(
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .fillMaxWidth()
+                    .sheetProtectedBody()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 24.dp),
@@ -855,10 +873,17 @@ fun EditProjectSheet(
             host = host,
             project = liveProject,
             onDismiss = { askingRemove = false },
+            isOriginStillShowing = {
+                sheetActive.get() || (isParentPageStillShowing?.invoke() == true)
+            },
             onRemoved = {
-                askingRemove = false
-                onDismiss()
-                onRemoved?.invoke()
+                if (sheetActive.get()) {
+                    askingRemove = false
+                    onDismiss()
+                }
+                if (isParentPageStillShowing == null || isParentPageStillShowing.invoke()) {
+                    onRemoved?.invoke()
+                }
             },
         )
     }

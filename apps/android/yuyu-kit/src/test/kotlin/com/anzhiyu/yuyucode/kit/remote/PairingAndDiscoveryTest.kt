@@ -205,6 +205,33 @@ class PairingAndDiscoveryTest {
     }
 
     @Test
+    fun `legacy unsigned pairing flags cannot override desktop ownership`() {
+        val dir = Files.createTempDirectory("yuyu-local-pairings").toFile()
+        try {
+            val file = File(dir, "known-hosts.json")
+            val store = KnownHostStore(file)
+            val local = KnownHost(name = "Studio", publicKey = NoiseKeyPair.generate().publicKey)
+            val a = KnownHost(
+                name = "Mac A", publicKey = NoiseKeyPair.generate().publicKey,
+                accountId = "acc-a", unsignedLocalPairing = true,
+            )
+            val b = a.copy(name = "Mac B", publicKey = NoiseKeyPair.generate().publicKey, accountId = "acc-b")
+            listOf(local, a, b).forEach(store::save)
+            val reopened = KnownHostStore(file)
+            val groupsSignedOut = reopened.accountGroups(null)
+            assertEquals(listOf("Studio"), groupsSignedOut.current.map { it.name })
+            assertEquals(mapOf("acc-a" to listOf(a), "acc-b" to listOf(b)), groupsSignedOut.otherAccounts)
+            assertEquals(listOf("Studio"), reopened.hostsForAccount(null).map { it.name })
+            assertEquals(listOf(local, a), reopened.hostsForAccount("acc-a"))
+            assertEquals(listOf(local, b), reopened.accountGroups("acc-b").current)
+            assertEquals(listOf(a), reopened.accountGroups("acc-b").otherAccounts["acc-a"])
+            assertTrue(a.copy(wasRemoved = true).belongsToOtherAccount(null))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `KnownHostStore 持久化、iOS 格式兼容与按账号折叠隔离`() {
         val dir = Files.createTempDirectory("kettu-hosts-test").toFile()
         val file = File(dir, "known-hosts.json")
@@ -231,6 +258,12 @@ class PairingAndDiscoveryTest {
             assertEquals(listOf("Mac B"), groupsForA.otherAccounts["acc-b"]?.map { it.name })
 
             assertEquals(listOf("Studio", "Mac B"), legacy.hostsForAccount("acc-b").map { it.name })
+
+            // A legacy record with an owner has no evidence of an anonymous local pairing.
+            val groupsSignedOut = legacy.accountGroups(null)
+            assertEquals(listOf("Studio"), groupsSignedOut.current.map { it.name })
+            assertEquals(setOf("acc-a", "acc-b"), groupsSignedOut.otherAccounts.keys)
+            assertEquals(listOf("Studio"), legacy.hostsForAccount(null).map { it.name })
 
             // 重新加载并验证落盘持久化与移除账号
             val reopened = KnownHostStore(file)

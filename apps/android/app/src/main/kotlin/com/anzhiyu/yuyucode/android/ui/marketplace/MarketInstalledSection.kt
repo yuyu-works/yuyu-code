@@ -800,6 +800,7 @@ private fun InstalledPluginCardRow(
         YuyuSwitch(
             checked = plugin.enabled,
             onCheckedChange = onToggle,
+            label = title,
         )
     }
 }
@@ -861,6 +862,7 @@ private fun InstalledSkillCardRow(
         YuyuSwitch(
             checked = skill.on,
             onCheckedChange = onToggle,
+            label = skill.name,
         )
     }
 }
@@ -939,6 +941,7 @@ private fun InstalledMcpCardRow(
         YuyuSwitch(
             checked = server.on,
             onCheckedChange = onToggle,
+            label = title,
         )
     }
 }
@@ -1001,6 +1004,7 @@ private fun InstalledWorkflowCardRow(
         YuyuSwitch(
             checked = workflow.enabled,
             onCheckedChange = onToggle,
+            label = workflow.name,
         )
     }
 }

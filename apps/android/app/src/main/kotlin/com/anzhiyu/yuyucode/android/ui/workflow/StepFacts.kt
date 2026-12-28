@@ -100,10 +100,17 @@ private fun saidIn(entries: List<ThreadEntry>): List<String> = entries.mapNotNul
  * it is here, for a count of a part would be wrong.
  */
 @Composable
-internal fun StepFacts(row: StepRow, view: TaskView, host: HostModel, openSession: (String) -> Unit) {
+internal fun StepFacts(
+    row: StepRow,
+    view: TaskView,
+    host: HostModel,
+    hostById: (String) -> HostModel?,
+    openSession: (String?, String) -> Unit,
+) {
     val sessionId = view.stepSession(row.id)
-    val online = rememberOnline(host)
-    val session = remember(host.id, sessionId) { sessionId?.let(host::sessionModel) }
+    val target = if (row.hostId.isNullOrBlank()) host else hostById(row.hostId)
+    val online = target != null && rememberOnline(target)
+    val session = remember(target, sessionId) { if (target != null) sessionId?.let(target::sessionModel) else null }
     if (session != null && online) DisposableEffect(session) { onDispose(session.retainScreen()) }
     val state = session?.state?.collectAsState()?.value
     val entries = state?.takeIf { it.isThreadLive }?.entries.orEmpty()
@@ -132,7 +139,7 @@ internal fun StepFacts(row: StepRow, view: TaskView, host: HostModel, openSessio
         if (sessionId != null) {
             // The words are lower than the space a finger needs, part of which is the card's own padding.
             WorkflowTextButton(
-                YuyuStrings.t("See this step’s conversation"), { openSession(sessionId) },
+                YuyuStrings.t("See this step’s conversation"), { openSession(row.hostId, sessionId) },
                 Modifier.padding(top = 2.dp).layout { button, constraints ->
                     val placed = button.measure(constraints)
                     layout(placed.width, placed.height - 8.dp.roundToPx()) { placed.placeRelative(0, 0) }
@@ -164,7 +171,7 @@ private fun WorkRow(work: StepWork) {
 
 /** A round before the last one: how it ended and how long it took. */
 @Composable
-private fun RoundRow(round: RoundView, view: TaskView, openSession: (String) -> Unit) {
+private fun RoundRow(round: RoundView, view: TaskView, openSession: (String?, String) -> Unit) {
     val colors = Palette.colors
     val session = round.sessionId?.takeIf { it != view.from?.sessionId }
     val sentBack = view.rounds.any { it.sentBack?.roundId == round.id }
@@ -172,7 +179,7 @@ private fun RoundRow(round: RoundView, view: TaskView, openSession: (String) -> 
     val ended = round.endedAt
     Row(
         Modifier.heightIn(min = 28.dp).then(
-            if (session != null) Modifier.clickable(role = Role.Button) { openSession(session) }
+            if (session != null) Modifier.clickable(role = Role.Button) { openSession(round.hostId, session) }
             else Modifier.semantics(mergeDescendants = true) {},
         ),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),

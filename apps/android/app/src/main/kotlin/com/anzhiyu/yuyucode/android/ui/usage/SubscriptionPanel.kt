@@ -12,8 +12,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -118,7 +116,7 @@ private fun SubscriptionEditor(card: PlanCardItem, sub: Subscription, actions: S
             Text(t("Only remind me if renewal fails."), style = YuyuType.facts, color = colors.ink2)
         }
         YuyuSwitch(checked = sub.renews, enabled = enabled,
-            modifier = Modifier.semantics { contentDescription = label },
+            label = label,
             onCheckedChange = { actions.run(card, SubscriptionChange.Renews(it)) })
     }
     if (sub.renewsSet == true) TextButton(enabled = enabled,

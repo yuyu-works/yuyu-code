@@ -1,7 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.projects
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
-
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -29,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -107,15 +108,22 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuDialogTextField
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.LocalDustCoordinator
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
+import com.anzhiyu.yuyucode.android.ui.common.PinActionRunner
+import com.anzhiyu.yuyucode.android.ui.common.PinMenuDropdownEntry
+import com.anzhiyu.yuyucode.android.ui.common.PinPlacesBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.PinPlacesDropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.PinSheetRequest
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
+import com.anzhiyu.yuyucode.android.ui.common.swipeRevealSemantics
 import com.anzhiyu.yuyucode.android.ui.common.TypingDotsCapsule
 import com.anzhiyu.yuyucode.android.ui.common.WorkflowSegmentedRing
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
@@ -132,13 +140,17 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
+import com.anzhiyu.yuyucode.android.ui.common.showsComputerPinPlace
 import com.anzhiyu.yuyucode.android.ui.home.ArchiveProjectConfirmDialog
 import com.anzhiyu.yuyucode.android.ui.home.ArchiveSessionAsk
 import com.anzhiyu.yuyucode.android.ui.home.ArchiveSessionConfirmSheet
 import com.anzhiyu.yuyucode.android.ui.home.HomeChild
+import com.anzhiyu.yuyucode.android.ui.home.HomeExpandableChildRows
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
+import com.anzhiyu.yuyucode.android.ui.home.HomeNodeExpandPill
 import com.anzhiyu.yuyucode.android.ui.home.HomeProject
 import com.anzhiyu.yuyucode.android.ui.home.HomeSessionContextMenuItems
+import com.anzhiyu.yuyucode.android.ui.home.openChildSessionRoute
 import com.anzhiyu.yuyucode.android.ui.home.SessionAgentBubble
 import com.anzhiyu.yuyucode.android.ui.home.activeRunPlan
 import com.anzhiyu.yuyucode.android.ui.home.archiveSessionWithUndo
@@ -156,10 +168,11 @@ import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarDocked
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarOpen
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarToggle
 import com.anzhiyu.yuyucode.android.ui.main.TabletSidebarToggleButton
-import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
+import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionEntryBadge
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.requestIcon
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
+import com.anzhiyu.yuyucode.android.ui.subagents.SubagentCountBadge
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmSidebarMemberRows
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmUiCoordinator
 import com.anzhiyu.yuyucode.kit.client.gitStatus
@@ -169,7 +182,12 @@ import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
 import com.anzhiyu.yuyucode.kit.model.LastTurn
+import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.PinPlace
+import com.anzhiyu.yuyucode.kit.model.PinPlaceOption
+import com.anzhiyu.yuyucode.kit.model.PinTargetKind
 import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionGroup
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
 import com.anzhiyu.yuyucode.kit.model.ProjectWorktreeSettings
@@ -180,11 +198,11 @@ import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
-import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.yuyu.shownError
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 private data class ProjectBotWorkItem(
     val bot: BotView,
@@ -217,19 +235,28 @@ fun ProjectPageScreen(
     val dustCoordinator = LocalDustCoordinator.current
 
     // 仅订阅项目页实际关心的全局字段切片，不再订阅全部主机的完整流式状态
-    val projectAppSlice by app.state.collectSliceAsState { it.hosts to it.foldedParents }
+    val projectAppSlice by app.state.collectSliceAsState {
+        Triple(it.hosts, it.foldedParents, it.showsComputerPinPlace())
+    }
     val allHosts = projectAppSlice.first
     val foldedParents = projectAppSlice.second
+    val showComputerPlace = projectAppSlice.third
     val hostState by host.state.collectAsState()
     val requestSnapshot by app.requests.state.collectAsState()
 
     // Supports in-place project switching without pushing onto the nav stack.
     var activePath by remember(host.id, initialPath) { mutableStateOf(initialPath) }
+    val screenActive = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        onDispose { screenActive.set(false) }
+    }
     var query by remember { mutableStateOf("") }
     var gitStatus by remember { mutableStateOf<GitStatus?>(null) }
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
     var switcherMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
+    var pinSheetRequest by remember { mutableStateOf<PinSheetRequest?>(null) }
+    val projectListState = rememberLazyListState()
     var importingOpen by remember { mutableStateOf(false) }
     var editingProjectOpen by remember { mutableStateOf(false) }
     var archivingProjectOpen by remember { mutableStateOf(false) }
@@ -372,26 +399,20 @@ fun ProjectPageScreen(
 
     // Default agent + model pill for the floating ProjectNewSessionBar
     val defaultAgentBadge = remember(
+        host.id,
+        activePath,
         hostState.agents,
         hostState.agentOptions,
-        hostState.providers,
         hostState.defaultAgentId,
         hostState.disabledAgentIds,
+        hostState.providers,
+        hostState.agentProviders,
+        hostState.prepared,
     ) {
-        val agents = hostState.agents.menuAgents()
-        val pickedId = resolveNewSessionAgentId(
-            usableAgents = agents,
-            configuredDefaultAgentId = hostState.defaultAgentId,
-            disabledAgentIds = hostState.disabledAgentIds,
+        resolveNewSessionEntryBadge(
+            hostState = hostState,
+            projectPath = activePath,
         )
-        val picked = pickedId?.let { id -> agents.firstOrNull { it.id == id } }
-        if (picked != null) {
-            val opts = hostState.agentOptions.firstOrNull { it.agentId == picked.id }
-            val modelOpt = opts?.config?.firstOrNull { it.category == com.anzhiyu.yuyucode.kit.model.ConfigOption.Category.MODEL }
-            val modelName = hostState.formatModelChoiceLabel(picked.id, modelOpt?.stringValue)
-                ?: picked.name
-            picked.id to modelName
-        } else null
     }
 
     fun switchInPlace(nextPath: String?) {
@@ -399,6 +420,122 @@ fun ProjectPageScreen(
         activePath = nextPath
         query = ""
         openedSwipeKey = null
+    }
+
+    val projectPinSpec = remember(
+        project?.pinnedAt,
+        project?.pinScope,
+        activePath,
+        hostState.noProject?.pinnedAt,
+        hostState.noProject?.pinScope,
+        showComputerPlace,
+        hostState.supportsSidebarPins,
+    ) {
+        when {
+            project != null -> buildPinMenuSpec(
+                kind = PinTargetKind.PROJECT,
+                isPinned = project.pinnedAt != null,
+                rawScope = project.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = hostState.supportsSidebarPins,
+            )
+            activePath == null -> buildPinMenuSpec(
+                kind = PinTargetKind.NO_PROJECT,
+                isPinned = hostState.noProject?.pinnedAt != null,
+                rawScope = hostState.noProject?.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = hostState.supportsSidebarPins,
+            )
+            else -> null
+        }
+    }
+
+    fun openSessionPinPlaces(session: SessionSummary) {
+        val spec = buildPinMenuSpec(
+            kind = if (session.scratch) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+            isPinned = session.isPinned,
+            rawScope = session.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = hostState.supportsSidebarPins,
+        )
+        val placesSpec = when (spec) {
+            is PinMenuSpec.Places -> spec
+            is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                showUnpin = spec.isPinned,
+                currentPlace = if (spec.isPinned) spec.targetPlace else null,
+            )
+        }
+        pinSheetRequest = PinSheetRequest(
+            title = session.displayTitle,
+            hostName = hostState.name,
+            spec = placesSpec,
+            onPickPlace = { place ->
+                PinActionRunner.pinSession(
+                    app = app,
+                    host = host,
+                    sessionId = session.id,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    scope = scope,
+                    listState = projectListState,
+                    alwaysShowToast = true,
+                )
+            },
+            onUnpin = {
+                PinActionRunner.pinSession(
+                    app = app,
+                    host = host,
+                    sessionId = session.id,
+                    place = null,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+        )
+    }
+
+    fun openTaskPinPlaces(task: TaskSummary) {
+        val spec = buildPinMenuSpec(
+            kind = PinTargetKind.TASK,
+            isPinned = task.isPinned,
+            rawScope = task.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = hostState.supportsSidebarPins,
+        )
+        val placesSpec = when (spec) {
+            is PinMenuSpec.Places -> spec
+            is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                showUnpin = spec.isPinned,
+                currentPlace = if (spec.isPinned) spec.targetPlace else null,
+            )
+        }
+        pinSheetRequest = PinSheetRequest(
+            title = task.title,
+            hostName = hostState.name,
+            spec = placesSpec,
+            onPickPlace = { place ->
+                PinActionRunner.pinTask(
+                    app = app,
+                    host = host,
+                    taskId = task.id,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+            onUnpin = {
+                PinActionRunner.pinTask(
+                    app = app,
+                    host = host,
+                    taskId = task.id,
+                    place = null,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+        )
     }
 
     val hazeState = rememberYuyuHazeState()
@@ -423,6 +560,7 @@ fun ProjectPageScreen(
                     hostId = host.id,
                     hostState = hostState,
                     project = project,
+                    pinSpec = projectPinSpec,
                     currentSessionSort = currentItem.currentSessionSort,
                     isRepo = isRepo,
                     sessionCount = allNodes.size,
@@ -433,11 +571,30 @@ fun ProjectPageScreen(
                     onSwitcherMenuChange = { switcherMenuOpen = it },
                     onSwitchProject = ::switchInPlace,
                     onEditProject = { editingProjectOpen = true },
-                    onPinProjectToggle = {
-                        val p = project ?: return@ProjectTopBar
-                        scope.launch {
-                            ProjectRpcActions.pinProject(host, p.path, p.pinnedAt == null)
-                                .onFailure { host.reportActionError(it.message) }
+                    onPickProjectPinPlace = { place ->
+                        val targetPath = project?.path
+                        if (project != null || activePath == null) {
+                            PinActionRunner.pinProject(
+                                app = app,
+                                host = host,
+                                projectPath = targetPath,
+                                place = place,
+                                showComputerPlace = showComputerPlace,
+                                alwaysShowToast = true,
+                            )
+                        }
+                    },
+                    onUnpinProject = {
+                        val targetPath = project?.path
+                        if (project != null || activePath == null) {
+                            PinActionRunner.pinProject(
+                                app = app,
+                                host = host,
+                                projectPath = targetPath,
+                                place = null,
+                                showComputerPlace = showComputerPlace,
+                                alwaysShowToast = true,
+                            )
                         }
                     },
                     onChangeSessionSort = { sort ->
@@ -575,6 +732,7 @@ fun ProjectPageScreen(
                             } else {
                                 val pinnedShown = groups.firstOrNull()?.kind is ProjectSessionGroup.Kind.Pinned
                                 LazyColumn(
+                                    state = projectListState,
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth(),
@@ -620,6 +778,7 @@ fun ProjectPageScreen(
                                             ProjectTreeNodeItem(
                                                 app = app,
                                                 node = node,
+                                                showComputerPlace = showComputerPlace,
                                                 online = online,
                                                 expanded = isExpanded,
                                                 nowMs = nowMs,
@@ -630,7 +789,17 @@ fun ProjectPageScreen(
                                                 onNavigate = onNavigate,
                                                 onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
                                                 onOpenTask = { tid -> onNavigate(AppRoute.Task(TaskRef(host.id, tid))) },
-                                                onPinSession = { s -> host.togglePinSession(s.id, !s.isPinned) },
+                                                onOpenSessionPinPlaces = ::openSessionPinPlaces,
+                                                onPinSessionDirect = { s, place ->
+                                                    PinActionRunner.pinSession(
+                                                        app = app,
+                                                        host = host,
+                                                        sessionId = s.id,
+                                                        place = place,
+                                                        showComputerPlace = showComputerPlace,
+                                                        alwaysShowToast = true,
+                                                    )
+                                                },
                                                 onMarkSessionReadToggle = { s -> host.markSessionUnread(s.id, !s.isUnread) },
                                                 onRenameSession = { s ->
                                                     renamingSession = s
@@ -645,7 +814,17 @@ fun ProjectPageScreen(
                                                     archiveSessionWithUndo(app, host, s, cascadeChildren = false)
                                                 },
                                                 onDeleteSession = { s -> pendingDeleteSession = s },
-                                                onPinTask = { t -> host.togglePinTask(t.id, t.pinnedAt == null) },
+                                                onOpenTaskPinPlaces = ::openTaskPinPlaces,
+                                                onPinTaskDirect = { t, place ->
+                                                    PinActionRunner.pinTask(
+                                                        app = app,
+                                                        host = host,
+                                                        taskId = t.id,
+                                                        place = place,
+                                                        showComputerPlace = showComputerPlace,
+                                                        alwaysShowToast = true,
+                                                    )
+                                                },
                                                 onArchiveTask = { t -> host.archiveTask(t.id, true) },
                                                 onDeleteTask = { t -> pendingDeleteTask = t },
                                             )
@@ -719,10 +898,12 @@ fun ProjectPageScreen(
 
     // Edit project sheet (name, icon, multi-repo management, host folder browser with New Folder)
     if (editingProjectOpen && project != null) {
+        val editedPath = project.path
         EditProjectSheet(
             host = host,
             project = project,
             onDismiss = { editingProjectOpen = false },
+            isParentPageStillShowing = { screenActive.get() && activePath == editedPath },
             onRemoved = onBack,
         )
     }
@@ -738,6 +919,13 @@ fun ProjectPageScreen(
         )
     }
 
+    pinSheetRequest?.let { request ->
+        PinPlacesBottomSheet(
+            request = request,
+            onDismiss = { pinSheetRequest = null },
+        )
+    }
+
     // Archive session with running sub-sessions confirmation sheet
     archiveSessionAsk?.let { ask ->
         ArchiveSessionConfirmSheet(
@@ -749,10 +937,12 @@ fun ProjectPageScreen(
 
     // Remove project confirmation dialog
     if (removingOpen && project != null) {
+        val removedPath = project.path
         ProjectRemovalDialog(
             host = host,
             project = project,
             onDismiss = { removingOpen = false },
+            isOriginStillShowing = { screenActive.get() && activePath == removedPath },
             onRemoved = onBack,
         )
     }
@@ -921,6 +1111,7 @@ private fun ProjectTopBar(
     hostId: String,
     hostState: HostUiState,
     project: Project?,
+    pinSpec: PinMenuSpec?,
     currentSessionSort: SessionSort,
     isRepo: Boolean,
     sessionCount: Int,
@@ -931,7 +1122,8 @@ private fun ProjectTopBar(
     onSwitcherMenuChange: (Boolean) -> Unit,
     onSwitchProject: (String?) -> Unit,
     onEditProject: () -> Unit,
-    onPinProjectToggle: () -> Unit,
+    onPickProjectPinPlace: (PinPlace) -> Unit,
+    onUnpinProject: () -> Unit,
     onChangeSessionSort: (SessionSort) -> Unit,
     botsAtWork: List<ProjectBotWorkItem>,
     onOpenActiveBots: () -> Unit,
@@ -953,6 +1145,7 @@ private fun ProjectTopBar(
     var switcherEverOpened by remember { mutableStateOf(false) }
     var moreMenuEverOpened by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
+    var pinPlacesOpen by remember { mutableStateOf(false) }
     if (switcherMenuOpen) switcherEverOpened = true
     if (moreMenuOpen) moreMenuEverOpened = true
     val duplicateNames = remember(switcherChoices) {
@@ -1220,27 +1413,14 @@ private fun ProjectTopBar(
                             expanded = moreMenuOpen,
                             onDismissRequest = { onMoreMenuChange(false) },
                         ) {
-                            if (project != null) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (project.pinnedAt != null) YuyuStrings.t("Unpin project") else YuyuStrings.t("Pin project"),
-                                            style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
-                                            color = colors.ink,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        YuyuIconView(
-                                            icon = if (project.pinnedAt != null) YuyuIcon.Unpin else YuyuIcon.Pin,
-                                            size = 16.dp,
-                                            tint = colors.ink,
-                                        )
-                                    },
+                            if (pinSpec != null) {
+                                PinMenuDropdownEntry(
+                                    spec = pinSpec,
                                     enabled = online,
-                                    onClick = {
-                                        onMoreMenuChange(false)
-                                        onPinProjectToggle()
-                                    },
+                                    onDismissParent = { onMoreMenuChange(false) },
+                                    onOpenPlaces = { pinPlacesOpen = true },
+                                    onPickPlace = onPickProjectPinPlace,
+                                    onUnpin = onUnpinProject,
                                 )
                             }
                             DropdownMenuItem(
@@ -1363,6 +1543,17 @@ private fun ProjectTopBar(
                         }
                     }
 
+                    if (pinPlacesOpen && pinSpec is PinMenuSpec.Places) {
+                        PinPlacesDropdownMenu(
+                            expanded = pinPlacesOpen,
+                            spec = pinSpec,
+                            hostName = hostState.name,
+                            onDismiss = { pinPlacesOpen = false },
+                            onPickPlace = onPickProjectPinPlace,
+                            onUnpin = onUnpinProject,
+                        )
+                    }
+
                     if (sortMenuOpen) {
                         DropdownMenu(
                             expanded = sortMenuOpen,
@@ -1403,6 +1594,7 @@ private fun ProjectTopBar(
 private fun ProjectTreeNodeItem(
     app: AppModel,
     node: HomeNode,
+    showComputerPlace: Boolean,
     online: Boolean,
     expanded: Boolean,
     nowMs: Long,
@@ -1413,13 +1605,15 @@ private fun ProjectTreeNodeItem(
     onNavigate: (AppRoute) -> Unit,
     onOpenSession: (String) -> Unit,
     onOpenTask: (String) -> Unit,
-    onPinSession: (SessionSummary) -> Unit,
+    onOpenSessionPinPlaces: (SessionSummary) -> Unit,
+    onPinSessionDirect: (SessionSummary, PinPlace?) -> Unit,
     onMarkSessionReadToggle: (SessionSummary) -> Unit,
     onRenameSession: (SessionSummary) -> Unit,
     onArchiveSessionAll: (SessionSummary) -> Unit,
     onArchiveSessionOnly: (SessionSummary) -> Unit,
     onDeleteSession: (SessionSummary) -> Unit,
-    onPinTask: (TaskSummary) -> Unit,
+    onOpenTaskPinPlaces: (TaskSummary) -> Unit,
+    onPinTaskDirect: (TaskSummary, PinPlace?) -> Unit,
     onArchiveTask: (TaskSummary) -> Unit,
     onDeleteTask: (TaskSummary) -> Unit,
 ) {
@@ -1427,6 +1621,47 @@ private fun ProjectTreeNodeItem(
     val haptic = LocalHapticFeedback.current
     val session = node.session
     val task = node.task
+    val canPinSession = session != null &&
+        session.parentId == null &&
+        !session.isBotWork &&
+        !session.isBotMain
+    val sessionPinSpec = remember(
+        session?.id,
+        session?.scratch,
+        session?.pinnedAt,
+        session?.pinScope,
+        showComputerPlace,
+        node.hostState.supportsSidebarPins,
+    ) {
+        if (session != null && canPinSession) {
+            buildPinMenuSpec(
+                kind = if (session.scratch) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+                isPinned = session.isPinned,
+                rawScope = session.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = node.hostState.supportsSidebarPins,
+            )
+        } else {
+            null
+        }
+    }
+    val taskPinSpec = remember(
+        task?.id,
+        task?.pinnedAt,
+        task?.pinScope,
+        showComputerPlace,
+        node.hostState.supportsSidebarPins,
+    ) {
+        task?.let { t ->
+            buildPinMenuSpec(
+                kind = PinTargetKind.TASK,
+                isPinned = t.isPinned,
+                rawScope = t.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = node.hostState.supportsSidebarPins,
+            )
+        }
+    }
     val cachedSwarmSnapshot = session?.let { SwarmUiCoordinator.cachedSnapshot(node.host.id, it.id) }
     val swarmMembers = remember(session, cachedSwarmSnapshot, node.subagents) {
         if (session == null) {
@@ -1449,47 +1684,50 @@ private fun ProjectTreeNodeItem(
     }
     var menuOpen by remember(node.id) { mutableStateOf(false) }
     var menuEverOpened by remember(node.id) { mutableStateOf(false) }
-    val latestOnPinSession by rememberUpdatedState(onPinSession)
+    var pinPlacesMenuOpen by remember(node.id) { mutableStateOf(false) }
+    val latestOnOpenSessionPinPlaces by rememberUpdatedState(onOpenSessionPinPlaces)
     val latestOnMarkSessionReadToggle by rememberUpdatedState(onMarkSessionReadToggle)
     val latestOnArchiveSessionAll by rememberUpdatedState(onArchiveSessionAll)
     val latestOnDeleteSession by rememberUpdatedState(onDeleteSession)
-    val latestOnPinTask by rememberUpdatedState(onPinTask)
+    val latestOnOpenTaskPinPlaces by rememberUpdatedState(onOpenTaskPinPlaces)
     val latestOnArchiveTask by rememberUpdatedState(onArchiveTask)
     val latestOnDeleteTask by rememberUpdatedState(onDeleteTask)
 
-    val pinLabel = when {
-        session != null -> if (session.isPinned) YuyuStrings.t("Unpin") else YuyuStrings.t("Pin")
-        task != null -> if (task.pinnedAt != null) YuyuStrings.t("Unpin") else YuyuStrings.t("Pin")
-        else -> ""
-    }
+    val pinLabel = YuyuStrings.t("Pin")
     val readLabel = if (session != null) {
         if (session.isUnread) YuyuStrings.t("Read (mark read)") else YuyuStrings.t("Unread")
     } else {
         ""
     }
-    val leadingActions = remember(session, task, pinLabel, readLabel, colors.usageOrange, colors.control) {
+    val leadingActions = remember(session, task, canPinSession, pinLabel, readLabel, colors.usageOrange, colors.control) {
         if (session != null) {
-            listOf(
-                SwipeRowAction(
-                    icon = if (session.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
-                    label = pinLabel,
-                    backgroundColor = colors.usageOrange,
-                    onClick = { latestOnPinSession(session) },
-                ),
-                SwipeRowAction(
-                    icon = YuyuIcon.CheckDouble,
-                    label = readLabel,
-                    backgroundColor = colors.control,
-                    onClick = { latestOnMarkSessionReadToggle(session) },
-                ),
-            )
+            buildList {
+                if (canPinSession) {
+                    add(
+                        SwipeRowAction(
+                            icon = YuyuIcon.Pin,
+                            label = pinLabel,
+                            backgroundColor = colors.usageOrange,
+                            onClick = { latestOnOpenSessionPinPlaces(session) },
+                        ),
+                    )
+                }
+                add(
+                    SwipeRowAction(
+                        icon = YuyuIcon.CheckDouble,
+                        label = readLabel,
+                        backgroundColor = colors.control,
+                        onClick = { latestOnMarkSessionReadToggle(session) },
+                    ),
+                )
+            }
         } else if (task != null) {
             listOf(
                 SwipeRowAction(
-                    icon = if (task.pinnedAt != null) YuyuIcon.Unpin else YuyuIcon.Pin,
+                    icon = YuyuIcon.Pin,
                     label = pinLabel,
                     backgroundColor = colors.usageOrange,
-                    onClick = { latestOnPinTask(task) },
+                    onClick = { latestOnOpenTaskPinPlaces(task) },
                 ),
             )
         } else {
@@ -1545,6 +1783,7 @@ private fun ProjectTreeNodeItem(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .swipeRevealSemantics()
                         .combinedClickable(
                             onClick = {
                                 if (isRevealed || openedSwipeKey != null) {
@@ -1730,6 +1969,17 @@ private fun ProjectTreeNodeItem(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
+                                node.isInterrupted -> {
+                                    YuyuIconView(icon = YuyuIcon.AlertCircle, size = 12.dp, tint = colors.warning)
+                                    Text(
+                                        text = YuyuStrings.t("Interrupted"),
+                                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.warning,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                                 else -> {
                                     val branch = session?.branch ?: task?.branch
                                     if (!branch.isNullOrBlank()) {
@@ -1755,27 +2005,18 @@ private fun ProjectTreeNodeItem(
                                 }
                             }
 
+                            if (session != null) {
+                                SubagentCountBadge(app = app, host = node.host, sessionId = session.id, onNavigate = onNavigate)
+                            }
+
                             if (node.children.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(colors.subtle)
-                                        .clickable(onClick = onToggleExpand)
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Text(
-                                        text = node.children.size.toString(),
-                                        style = YuyuType.tag.tabular,
-                                        color = colors.ink2,
-                                    )
-                                    YuyuIconView(
-                                        icon = if (expanded) YuyuIcon.ChevronUp else YuyuIcon.ChevronDown,
-                                        size = 10.dp,
-                                        tint = colors.ink3,
-                                    )
-                                }
+                                HomeNodeExpandPill(
+                                    count = node.children.size,
+                                    expanded = expanded,
+                                    isTask = node.isTask,
+                                    compact = false,
+                                    onToggle = onToggleExpand,
+                                )
                             }
                         }
                     }
@@ -1792,11 +2033,13 @@ private fun ProjectTreeNodeItem(
                                 app = app,
                                 host = node.host,
                                 session = session,
+                                showComputerPlace = showComputerPlace,
                                 hasKids = node.children.any { it.session != null },
                                 online = online,
                                 onDismiss = { menuOpen = false },
                                 onNavigate = onNavigate,
-                                onPinToggle = { onPinSession(session) },
+                                onOpenPinPlaces = { pinPlacesMenuOpen = true },
+                                onPinDirect = { place -> onPinSessionDirect(session, place) },
                                 onMarkReadToggle = { onMarkSessionReadToggle(session) },
                                 onRename = { onRenameSession(session) },
                                 onArchiveAll = { onArchiveSessionAll(session) },
@@ -1804,14 +2047,16 @@ private fun ProjectTreeNodeItem(
                                 onDelete = { onDeleteSession(session) },
                             )
                         } else if (task != null) {
-                            DropdownMenuItem(
-                                text = { Text(if (task.pinnedAt != null) YuyuStrings.t("Unpin") else YuyuStrings.t("Pin"), style = YuyuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                leadingIcon = { YuyuIconView(icon = if (task.pinnedAt != null) YuyuIcon.Unpin else YuyuIcon.Pin, size = 16.dp, tint = colors.ink) },
-                                onClick = {
-                                    menuOpen = false
-                                    onPinTask(task)
-                                },
-                            )
+                            if (taskPinSpec != null) {
+                                PinMenuDropdownEntry(
+                                    spec = taskPinSpec,
+                                    enabled = online,
+                                    onDismissParent = { menuOpen = false },
+                                    onOpenPlaces = { pinPlacesMenuOpen = true },
+                                    onPickPlace = { place -> onPinTaskDirect(task, place) },
+                                    onUnpin = { onPinTaskDirect(task, null) },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(YuyuStrings.t("Archive"), style = YuyuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
                                 leadingIcon = { YuyuIconView(icon = YuyuIcon.Archive, size = 16.dp, tint = colors.ink) },
@@ -1831,6 +2076,26 @@ private fun ProjectTreeNodeItem(
                             )
                         }
                     }
+                }
+                if (pinPlacesMenuOpen && session != null && sessionPinSpec is PinMenuSpec.Places) {
+                    PinPlacesDropdownMenu(
+                        expanded = pinPlacesMenuOpen,
+                        spec = sessionPinSpec,
+                        hostName = node.hostState.name,
+                        onDismiss = { pinPlacesMenuOpen = false },
+                        onPickPlace = { place -> onPinSessionDirect(session, place) },
+                        onUnpin = { onPinSessionDirect(session, null) },
+                    )
+                }
+                if (pinPlacesMenuOpen && task != null && taskPinSpec is PinMenuSpec.Places) {
+                    PinPlacesDropdownMenu(
+                        expanded = pinPlacesMenuOpen,
+                        spec = taskPinSpec,
+                        hostName = node.hostState.name,
+                        onDismiss = { pinPlacesMenuOpen = false },
+                        onPickPlace = { place -> onPinTaskDirect(task, place) },
+                        onUnpin = { onPinTaskDirect(task, null) },
+                    )
                 }
             }
         }
@@ -1852,190 +2117,32 @@ private fun ProjectTreeNodeItem(
             )
         }
 
-        // Expandable child rows (sub-sessions & task steps), also anchored as DustPart.Children
-        AnimatedVisibility(visible = expanded && node.children.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .dustAnchor(key = dustKey, part = DustPart.Children, background = colors.app)
-                    .padding(start = 42.dp, end = 16.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                node.children.forEach { child ->
-                    ProjectTreeChildRow(
-                        app = app,
-                        host = node.host,
-                        child = child,
-                        online = online,
-                        onNavigate = onNavigate,
-                        onOpenSession = { sid -> onOpenSession(sid) },
-                        onPinSession = onPinSession,
-                        onMarkSessionReadToggle = onMarkSessionReadToggle,
-                        onRenameSession = onRenameSession,
-                        onArchiveSessionAll = onArchiveSessionAll,
-                        onArchiveSessionOnly = onArchiveSessionOnly,
-                        onDeleteSession = onDeleteSession,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun ProjectTreeChildRow(
-    app: AppModel,
-    host: HostModel,
-    child: HomeChild,
-    online: Boolean,
-    onNavigate: (AppRoute) -> Unit,
-    onOpenSession: (String) -> Unit,
-    onPinSession: (SessionSummary) -> Unit,
-    onMarkSessionReadToggle: (SessionSummary) -> Unit,
-    onRenameSession: (SessionSummary) -> Unit,
-    onArchiveSessionAll: (SessionSummary) -> Unit,
-    onArchiveSessionOnly: (SessionSummary) -> Unit,
-    onDeleteSession: (SessionSummary) -> Unit,
-) {
-    val colors = Palette.colors
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    val targetSessionId = child.sessionId
-    val showUnread = child.showsUnreadDot
-    val menuState = remember(child.step?.sessionId, child.session, child.step != null) {
-        SessionIdCopyActions.resolveChildRowContextMenu(
-            stepSessionId = child.step?.sessionId,
-            session = child.session,
-            isStepRow = child.step != null,
-        )
-    }
-    var menuOpen by remember(child.id) { mutableStateOf(false) }
-    var menuEverOpened by remember(child.id) { mutableStateOf(false) }
-
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = ((child.level - 1).coerceAtLeast(0) * 12).dp)
-                .clip(RoundedCornerShape(10.dp))
-                .combinedClickable(
-                    enabled = targetSessionId != null || menuState.hasContextMenu,
-                    onClick = { targetSessionId?.let(onOpenSession) },
-                    onLongClick = if (menuState.hasContextMenu) {
-                        {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            menuEverOpened = true
-                            menuOpen = true
-                        }
+        // Expandable child rows ("Started here", workflow steps, and sub-sessions), anchored as DustPart.Children
+        if (node.children.isNotEmpty()) {
+            HomeExpandableChildRows(
+                app = app,
+                node = node,
+                expanded = expanded,
+                showComputerPlace = showComputerPlace,
+                online = online,
+                dustKey = dustKey,
+                indentStart = 42.dp,
+                indentEnd = 16.dp,
+                onNavigate = onNavigate,
+                onOpenSession = { targetHostId, sid ->
+                    if (targetHostId == node.host.id) {
+                        onOpenSession(sid)
                     } else {
-                        null
-                    },
-                )
-                .padding(horizontal = 8.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            YuyuIconView(icon = YuyuIcon.Subsession, size = 13.dp, tint = colors.faint)
-            child.agentId?.let { AgentMark(agentId = it, size = 14.dp) }
-            Text(
-                text = child.step?.name ?: child.session?.displayTitle ?: "",
-                style = YuyuType.facts.copy(
-                    fontSize = 13.5.sp,
-                    fontWeight = if (showUnread || child.waits) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = when {
-                    child.waits -> colors.att
-                    showUnread -> colors.ink
-                    else -> colors.ink2
+                        onNavigate(openChildSessionRoute(targetHostId, sid))
+                    }
                 },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                onOpenTask = onOpenTask,
+                onMarkSessionReadToggle = onMarkSessionReadToggle,
+                onRenameSession = onRenameSession,
+                onArchiveSessionAll = onArchiveSessionAll,
+                onArchiveSessionOnly = onArchiveSessionOnly,
+                onDeleteSession = onDeleteSession,
             )
-            if (child.waits) {
-                AttentionDot(size = 7.dp)
-            } else if (child.running) {
-                DotMatrix(size = 11.dp, color = colors.fox)
-            } else if (child.waitsOnBackground) {
-                BackgroundTasksMark(session = child.session, size = 11.dp)
-            } else if (showUnread) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(colors.control),
-                )
-            }
-        }
-
-        if (menuState.hasContextMenu && (menuEverOpened || menuOpen)) {
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-            ) {
-                when (menuState.kind) {
-                    ChildRowMenuKind.FULL_SESSION -> {
-                        val childSession = child.session
-                        if (childSession != null) {
-                            HomeSessionContextMenuItems(
-                                app = app,
-                                host = host,
-                                session = childSession,
-                                hasKids = false,
-                                online = online,
-                                onDismiss = { menuOpen = false },
-                                onNavigate = onNavigate,
-                                onPinToggle = { onPinSession(childSession) },
-                                onMarkReadToggle = { onMarkSessionReadToggle(childSession) },
-                                onRename = { onRenameSession(childSession) },
-                                onArchiveAll = { onArchiveSessionAll(childSession) },
-                                onArchiveOnlyThis = { onArchiveSessionOnly(childSession) },
-                                onDelete = { onDeleteSession(childSession) },
-                            )
-                        }
-                    }
-
-                    ChildRowMenuKind.STEP_COPY_ONLY -> {
-                        if (menuState.hasCopyResumeCommand) {
-                            val resumeCmd = menuState.resumeCommand!!
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = YuyuStrings.t("Copy resume command"),
-                                        style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
-                                        color = colors.ink,
-                                    )
-                                },
-                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Terminal, size = 16.dp, tint = colors.ink) },
-                                onClick = {
-                                    menuOpen = false
-                                    copyResumeCommandToClipboard(context = context, app = app, resumeCommand = resumeCmd)
-                                },
-                            )
-                        }
-                        if (menuState.hasCopySessionId) {
-                            val copySessionId = menuState.sessionId!!
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = YuyuStrings.t("Copy session ID"),
-                                        style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
-                                        color = colors.ink,
-                                    )
-                                },
-                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Copy, size = 16.dp, tint = colors.ink) },
-                                onClick = {
-                                    menuOpen = false
-                                    copySessionIdToClipboard(context = context, app = app, sessionId = copySessionId)
-                                },
-                            )
-                        }
-                    }
-
-                    ChildRowMenuKind.NONE -> Unit
-                }
-            }
         }
     }
 }
@@ -2200,7 +2307,7 @@ private fun ProjectNewSessionBar(
                         color = colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 120.dp),
+                        modifier = Modifier.widthIn(max = 148.dp),
                     )
                 }
             }
@@ -2578,7 +2685,13 @@ fun ProjectWorktreeSettingsScreen(
                         padding = PaddingValues(14.dp),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = waitForSetup,
+                                    enabled = !fieldsDisabled,
+                                    onCheckedChange = { waitForSetup = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -2601,6 +2714,7 @@ fun ProjectWorktreeSettingsScreen(
                                 checked = waitForSetup,
                                 onCheckedChange = { waitForSetup = it },
                                 enabled = !fieldsDisabled,
+                                decorative = true,
                             )
                         }
                     }

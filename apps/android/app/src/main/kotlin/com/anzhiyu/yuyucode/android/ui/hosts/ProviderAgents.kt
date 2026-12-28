@@ -213,7 +213,7 @@ internal fun ProviderAgentsSection(
                                 )
                             }
                         }
-                        YuyuSwitch(checked = on, enabled = enabled, onCheckedChange = { use(listOf(agent), it) })
+                        YuyuSwitch(checked = on, enabled = enabled, onCheckedChange = { use(listOf(agent), it) }, decorative = true)
                     }
                 }
             }

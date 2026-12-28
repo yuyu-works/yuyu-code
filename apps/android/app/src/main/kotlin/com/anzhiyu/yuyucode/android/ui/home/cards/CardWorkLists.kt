@@ -92,19 +92,20 @@ internal fun rememberDispatchedRows(app: AppModel, activeProjectId: String? = nu
     val hosts by app.state.collectSliceAsState { it.hosts }
     val (entries, states) = rememberGlobalWaitingEntries(app)
     return remember(hosts, states, entries, activeProjectId) {
-        val pairs = hosts.mapNotNull { host -> states[host.id]?.let { host to it } }
+        val pairs = hosts.mapNotNull { host ->
+            states[host.id]?.takeIf { host.isPairedBotHomeHost && it.isPairedBotHomeHost }?.let { host to it }
+        }
         val questions = Questions(entries)
         val snapshot = HomeProjectsSnapshot.build(
             pairs, pairs.size > 1, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
             showEmpty = true, flatOrder = emptyList(),
         )
-        val bots = pairs.flatMap { (host, state) ->
-            if (!host.isPairedBotHomeHost || !state.isPairedBotHomeHost) emptyList()
-            else state.bots.map { HomeBotItem(host, state, it) }
-        }
-        val projects = snapshot.allFlatEditableItems.filter { it.project != null }.associateBy { it.id }
+        // A list route needs the full project and Bot, even when Home lifted them into a pinned section.
+        val bots = pairs.flatMap { (host, state) -> state.bots.map { HomeBotItem(host, state, it) } }
+        val projects = pairs.flatMap { (host, state) -> HomeProject.rowsForHost(host, state) }
+            .filter { it.project != null }.associateBy { it.id }
         val source = CardHomeDispatch(snapshot, bots, questions)
-        CardWorkIndex(source, questions, states, projects, activeProjectId)
+        CardWorkIndex(source, questions, pairs.associate { it.first.id to it.second }, projects, activeProjectId)
     }
 }
 

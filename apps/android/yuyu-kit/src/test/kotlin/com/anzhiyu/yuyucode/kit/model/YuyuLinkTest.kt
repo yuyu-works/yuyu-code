@@ -165,15 +165,43 @@ class YuyuLinkTest {
     }
 
     @Test
-    fun `parses session links, oauth callbacks, and unknown routes with explicit reasons`() {
+    fun `parses artifact, session, and provider links containing callback or code without misrouting`() {
+        val id = "art_01M8YG41KWYR99RSENN8EMKZHW"
+
         assertEquals(
-            YuyuLink.OAuthCallback,
+            YuyuLink.Artifact(id, YuyuLink.Artifact.Place.Section("oauth-callback-handling")),
+            YuyuLink.parse("kettu://artifact/$id/section/oauth-callback-handling"),
+        )
+        assertEquals(
+            YuyuLink.Artifact(id, YuyuLink.Artifact.Place.File("docs/callback.html")),
+            YuyuLink.parse("kettu://artifact/$id/file/docs/callback.html"),
+        )
+        assertEquals(
+            YuyuLink.Artifact(id, null),
+            YuyuLink.parse("kettu://artifact/$id?code=1"),
+        )
+        assertEquals(
+            YuyuLink.Session(sessionId = "callback-debug-1", hostId = null),
+            YuyuLink.parse("kettu://session/callback-debug-1"),
+        )
+        assertEquals(
+            YuyuLink.Session(sessionId = "sess_1", hostId = null),
+            YuyuLink.parse("kettu://session/sess_1?code=abc"),
+        )
+        val provider = YuyuLink.parse("kettu://provider/import?preset=deepseek&name=callback")
+        assertTrue(provider is YuyuLink.ProviderImport)
+        assertEquals(
+            YuyuLink.Invalid("kettu://callback?code=abc&state=xyz", YuyuLink.InvalidReason.UNKNOWN_ROUTE),
             YuyuLink.parse("kettu://callback?code=abc&state=xyz"),
         )
         assertEquals(
-            YuyuLink.OAuthCallback,
+            YuyuLink.Invalid("kettu://auth/callback?state=123", YuyuLink.InvalidReason.UNKNOWN_ROUTE),
             YuyuLink.parse("kettu://auth/callback?state=123"),
         )
+    }
+
+    @Test
+    fun `parses session links and unknown routes with explicit reasons`() {
         assertEquals(
             YuyuLink.Session(sessionId = "sess_123", hostId = null),
             YuyuLink.parse("kettu://session/sess_123"),

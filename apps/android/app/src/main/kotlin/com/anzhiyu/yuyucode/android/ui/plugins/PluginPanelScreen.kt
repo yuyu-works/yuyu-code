@@ -74,6 +74,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletWorkbenchHeaderSlot
@@ -816,9 +817,15 @@ private fun PluginFormViewBody(
             when (field.type) {
                 "switch" -> {
                     val checked = (current as? PluginFormValue.BoolVal)?.value ?: false
+                    val onToggleField: (Boolean) -> Unit = { values[field.key] = PluginFormValue.BoolVal(it) }
                     YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = checked,
+                                    onCheckedChange = onToggleField,
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -828,7 +835,8 @@ private fun PluginFormViewBody(
                             }
                             YuyuSwitch(
                                 checked = checked,
-                                onCheckedChange = { values[field.key] = PluginFormValue.BoolVal(it) },
+                                onCheckedChange = onToggleField,
+                                decorative = true,
                             )
                         }
                     }

@@ -17,6 +17,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskFrom
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.StepRoundSessionRef
 import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
@@ -417,7 +418,7 @@ class HomeTreeUnreadTest {
             // The step was done again, which gave it another session.
             val step = TaskStepSummary(
                 "s1", "Build", state = StepState.RUNNING, rounds = 2, sessionId = "round-2", startedAt = 1_000.0,
-                roundSessions = listOf("round-1", "round-2").map { TaskStepSummary.RoundSession(it) },
+                roundSessions = listOf("round-1", "round-2").mapIndexed { i, id -> StepRoundSessionRef(id, i + 1, id) },
             )
             val run = TaskSummary(
                 id = "run", projectPath = "/work/app", title = "Import", workflowId = "wf-1", workflowName = "Import",
@@ -429,7 +430,7 @@ class HomeTreeUnreadTest {
                     host, hostState(host, started + read, listOf(run.copy(steps = listOf(step)))),
                 ).associate { node -> node.parentId to node.children.map { it.id } }
                 assertEquals(
-                    mapOf("source" to emptyList<String>(), "run" to listOf("step/s1", "own", "next", "later")), rows(step),
+                    mapOf("source" to emptyList<String>(), "run" to listOf("step/s1/round-1", "own", "next", "step/s1/round-2", "later")), rows(step),
                 )
                 // An older host names only the session of the last round, so the other has no row below.
                 assertEquals(

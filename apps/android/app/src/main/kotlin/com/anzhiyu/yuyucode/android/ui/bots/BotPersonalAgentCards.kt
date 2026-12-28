@@ -120,6 +120,7 @@ import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.FromHandoff
 import com.anzhiyu.yuyucode.kit.model.HandoffReply
 import com.anzhiyu.yuyucode.kit.model.isCutOff
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.startOfDayMs
 import java.io.File
@@ -150,6 +151,10 @@ internal data class DeliveryTimelineTarget(
     val lazyListIndex: Int,
     val entryId: String,
 )
+
+// Strip card source before stripping the fence markers that identify it.
+private fun botReplyPlainText(markdown: String): String =
+    stripMarkdownToPlainText(ReplyCard.plain(markdown))
 
 private val QUALIFIED_HOST_PATH_PREFIX = Regex("^kettu-host:[^:]+:")
 
@@ -623,7 +628,8 @@ internal fun deliverableArtifactKind(artifactType: String): ArtifactKind =
         "document", "doc", "markdown" -> ArtifactKind.DOCUMENT
         "slides", "deck", "presentation" -> ArtifactKind.SLIDES
         "canvas", "board" -> ArtifactKind.CANVAS
-        else -> ArtifactKind.WEB
+        "page" -> ArtifactKind.WEB
+        else -> ArtifactKind.fromWireKind(artifactType.trim().lowercase(Locale.ROOT))
     }
 
 /** Maps a deliverable's wire `artifactType` string to its localized display label. */
@@ -633,15 +639,18 @@ internal fun deliverableKindLabel(artifactType: String): String = when (delivera
     ArtifactKind.SLIDES -> YuyuStrings.t("Slides (assistant)")
     ArtifactKind.CANVAS -> YuyuStrings.t("Canvas")
     ArtifactKind.WEB -> YuyuStrings.t("Web page")
+    ArtifactKind.DIAGRAM -> YuyuStrings.t("Diagram")
+    ArtifactKind.UNKNOWN -> YuyuStrings.t("Artifact")
 }
 
 /** Maps a deliverable's wire `artifactType` string to its primary shareable export format. */
-internal fun deliverablePrimaryExportFormat(artifactType: String): ArtifactExportFormat =
+internal fun deliverablePrimaryExportFormat(artifactType: String): ArtifactExportFormat? =
     when (deliverableArtifactKind(artifactType)) {
         ArtifactKind.SHEET -> ArtifactExportFormat.EXCEL
         ArtifactKind.DOCUMENT -> ArtifactExportFormat.WORD
         ArtifactKind.SLIDES -> ArtifactExportFormat.POWERPOINT
         ArtifactKind.CANVAS, ArtifactKind.WEB -> ArtifactExportFormat.PDF
+        ArtifactKind.DIAGRAM, ArtifactKind.UNKNOWN -> null
     }
 
 /** Maps a deliverable's wire `artifactType` to a clear vector icon. */
@@ -651,6 +660,8 @@ internal fun deliverableKindIcon(artifactType: String): YuyuIcon = when (deliver
     ArtifactKind.SLIDES -> YuyuIcon.Slides
     ArtifactKind.CANVAS -> YuyuIcon.Design
     ArtifactKind.WEB -> YuyuIcon.Web
+    ArtifactKind.DIAGRAM -> YuyuIcon.Flowchart
+    ArtifactKind.UNKNOWN -> YuyuIcon.Artifacts
 }
 
 // ============================================================================
@@ -1708,6 +1719,7 @@ fun BotReassignSheet(
             }
 
             // Remember preference toggle
+            val rememberLabel = YuyuStrings.t("Remember for similar tasks")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1720,7 +1732,7 @@ fun BotReassignSheet(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = YuyuStrings.t("Remember for similar tasks"),
+                        text = rememberLabel,
                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                     )
@@ -1732,6 +1744,7 @@ fun BotReassignSheet(
                 }
                 YuyuSwitch(
                     checked = rememberRule,
+                    label = rememberLabel,
                     enabled = busyTargetKey == null,
                     onCheckedChange = { rememberRule = it },
                 )
@@ -1812,7 +1825,7 @@ fun PersonalAgentDeliverablesCard(
             liveDelivery.waitsForUser
         )
 
-    val replyWords = remember(reply) { stripMarkdownToPlainText(reply?.text.orEmpty()).takeIf { it.isNotBlank() } }
+    val replyWords = remember(reply) { botReplyPlainText(reply?.text.orEmpty()).takeIf { it.isNotBlank() } }
 
     var sendBackOpen by remember(entry.id) { mutableStateOf(false) }
     var busyFileKey by remember(entry.id) { mutableStateOf<String?>(null) }
@@ -2075,7 +2088,7 @@ fun PersonalAgentDeliverablesCard(
                 // Footer actions: Ask for changes + Copy summary / Send back (Phase 1 aligns with desktop #620)
                 val hasFiles = deliverables.any { it is BotDeliverable.Artifact || it is BotDeliverable.File }
                 val plainSummary = remember(summaryText) {
-                    summaryText?.let(::stripMarkdownToPlainText)?.takeIf { it.isNotBlank() }
+                    summaryText?.let(::botReplyPlainText)?.takeIf { it.isNotBlank() }
                 }
                 val hasForwardable = hasFiles || plainSummary != null
                 Row(
@@ -2481,7 +2494,7 @@ fun BotSendBackSheet(
                 }
             }
 
-            if (totalFileCount > 0) {
+            if (totalFileCount > 0 && artifacts.all { deliverablePrimaryExportFormat(it.artifactType) != null }) {
                 SendBackOptionRow(
                     icon = YuyuIcon.Share,
                     title = YuyuStrings.t("Share files…"),
@@ -2506,7 +2519,7 @@ fun BotSendBackSheet(
                                         title = art.title.ifBlank { title },
                                         version = art.version,
                                         kind = deliverableArtifactKind(art.artifactType),
-                                        format = deliverablePrimaryExportFormat(art.artifactType),
+                                        format = requireNotNull(deliverablePrimaryExportFormat(art.artifactType)),
                                         sourceHostId = art.hostId,
                                         sourceSessionId = parentSessionId,
                                         includeNullHostId = art.hostId.isNullOrBlank() && !parentSessionId.isNullOrBlank(),
@@ -2549,7 +2562,9 @@ fun BotSendBackSheet(
                 )
             }
 
-            if (primaryArtifact != null && primaryArtifact.hostId.isNullOrBlank()) {
+            if (primaryArtifact != null && primaryArtifact.hostId.isNullOrBlank() &&
+                deliverablePrimaryExportFormat(primaryArtifact.artifactType) != null
+            ) {
                 SendBackOptionRow(
                     icon = YuyuIcon.Pdf,
                     title = YuyuStrings.t("Share PDF only"),
@@ -2584,7 +2599,7 @@ fun BotSendBackSheet(
             }
 
             val plainSummaryPayload = remember(summaryText, title) {
-                stripMarkdownToPlainText(summaryText?.takeIf { it.isNotBlank() } ?: title).takeIf { it.isNotBlank() }
+                botReplyPlainText(summaryText?.takeIf { it.isNotBlank() } ?: title).takeIf { it.isNotBlank() }
             }
             if (plainSummaryPayload != null && replyWords == null) {
                 SendBackOptionRow(
@@ -2805,7 +2820,7 @@ fun PersonalAgentHandoffCard(
     val returnCardId = entry.handoffId
         ?.takeIf { it.isNotBlank() && hasSeparateReturnCard && effectiveStatus.isTerminal }
     val endReason = when (effectiveStatus) {
-        BotRequestStatus.Failed -> summaryText ?: linkedRequest?.error?.takeIf { it.isNotBlank() }
+        BotRequestStatus.Failed -> summaryText?.let { ReplyCard.plain(it) } ?: linkedRequest?.error?.takeIf { it.isNotBlank() }
         BotRequestStatus.Expired -> expiredJobReason(linkedRequest)
         else -> null
     }
