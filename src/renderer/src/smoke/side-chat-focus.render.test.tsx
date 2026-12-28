@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, renderHook, within } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { AgentId, SideChatEntry } from '@shared/thread'
+import type { AgentId, SideChatEntry, ThreadEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { useKeyboardShortcuts } from '@renderer/app/shortcuts'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -19,6 +19,7 @@ import { hideSide, loadSides, openSide } from '@renderer/features/side-window/si
 import SideWindow from '@renderer/features/side-window/side-window'
 import { useLoadedSides } from '@renderer/features/side-window/use-sides'
 import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
+import { useAgentsStore } from '@renderer/stores/agents'
 import { draftAttachments, setDraftAttachments } from '@renderer/stores/attachments'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -377,6 +378,121 @@ it('clears only the submitted draft after a delayed side question arrives (#7078
   await act(async () => fail(new Error('side ask failed')))
   expect(input.value).toBe('keep me during retry')
   expect(view.getByRole('alert').textContent).toBe('side ask failed')
+})
+
+function showSideThread(agentId: AgentId, entries: ThreadEntry[]) {
+  const id = 'side-draft'
+  const replica = thread(id)
+  useThreadsStore.setState((s) => ({
+    replicas: {
+      ...s.replicas,
+      [id]: {
+        ...replica,
+        state: {
+          session: { ...replica.state.session, parentId: 'pinned', agentId },
+          order: entries.map((entry) => entry.id),
+          byId: Object.fromEntries(entries.map((entry) => [entry.id, entry])),
+        },
+      } as never,
+    },
+  }))
+}
+
+function exchange(question: string, answer: string): ThreadEntry[] {
+  return [
+    { kind: 'user', id: 'u', at: 1, content: [{ type: 'text', text: question }] },
+    { kind: 'agent', id: 'a', at: 2, markdown: answer, streaming: false, attachments: [] },
+    { kind: 'turn_end', id: 'end', stopReason: 'end_turn', durationMs: 1 },
+  ]
+}
+
+it('asks OpenCode in a side chat that follows the main chat permissions', async () => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  markSessionLocal(id)
+  const agentId = 'opencode' as AgentId
+  useAgentsStore.setState((s) => ({
+    byId: { ...s.byId, [agentId]: { ...s.byId[agentId]!, disabled: false } },
+  }))
+  const parent = { ...useSessionsStore.getState().byId[main]!, agentId }
+  useSessionsStore.getState().upsert(parent)
+  const side = {
+    ...parent,
+    id,
+    parentId: main,
+    side: { of: main, access: 'follow' as const, readAt: null },
+  }
+  showSideThread(agentId, [])
+  const queued: unknown[] = []
+  Object.assign(window.kettu, {
+    agents: {
+      request: async (method: string, params: unknown) => {
+        if (method === 'sessions.sides')
+          return { way: 'uncached', readOnly: false, rereads: null, sides: [] }
+        if (method === 'sessions.sideOpen') return side
+        if (method !== 'sessions.queue') return new Promise(() => {})
+        queued.push(params)
+        return { itemId: 'queued' }
+      },
+    },
+  })
+  const question = 'Which file changed?'
+  writeDraft(id, question)
+  const view = render(
+    <TooltipProvider>
+      <SideWindow sessionId={main} />
+    </TooltipProvider>,
+  )
+  act(() => openSide(main))
+  await settle()
+  expect(sideWindowOf(main).shown).toBe(id)
+  const mode = await view.findByRole('button', { name: 'Match main chat' })
+  fireEvent.click(mode)
+  const cannotHold = await view.findByText(/cannot be held to reading/)
+  expect(cannotHold.closest('[aria-disabled="true"]')).toBeTruthy()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  act(() => emitAppEvent({ kind: 'send-composer', sessionId: id, paneId: null }))
+  await settle()
+  expect(queued).toMatchObject([{ sessionId: id, content: [{ type: 'text', text: question }] }])
+  act(() => {
+    useSessionsStore.getState().upsert({ ...side, side: { ...side.side, readAt: 1 } })
+    showSideThread(agentId, exchange(question, 'Only the README changed.'))
+  })
+  expect(await view.findByText('Only the README changed.')).toBeTruthy()
+})
+
+it('keeps a side chat readable without sending or losing its draft while setup is unknown', async () => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  markSessionLocal(id)
+  useSessionsStore.getState().upsert({
+    ...useSessionsStore.getState().byId[main]!,
+    id,
+    parentId: main,
+    side: { of: main, access: 'read', readAt: 1 },
+  })
+  showSideThread(AGENT, exchange('Which file?', 'The earlier answer.'))
+  setSideWindow(main, { open: true, shown: id, setup: null })
+  const request = vi.fn(() => new Promise(() => {}))
+  Object.assign(window.kettu, { agents: { request } })
+  writeDraft(id, 'Keep this question')
+  const view = render(
+    <TooltipProvider>
+      <SideWindow sessionId={main} />
+    </TooltipProvider>,
+  )
+  expect(await view.findByText('The earlier answer.')).toBeTruthy()
+  for (const setup of [null, { way: 'none' as const, readOnly: false, rereads: null }]) {
+    act(() => setSideWindow(main, { setup }))
+    expect(view.getByText('The earlier answer.')).toBeTruthy()
+    act(() => emitAppEvent({ kind: 'send-composer', sessionId: id, paneId: null }))
+    await settle()
+    expect(request).not.toHaveBeenCalledWith('sessions.queue', expect.anything())
+    expect(readDraft(id)).toBe('Keep this question')
+  }
+  act(() => setSideWindow(main, { setup: { way: 'cached', readOnly: true, rereads: null } }))
+  await settle()
+  expect(view.container.querySelector('.cm-content')?.textContent).toContain('Keep this question')
 })
 
 it.each([false, true])('sends /btw alone (side draft %s)', async (prior) => {
