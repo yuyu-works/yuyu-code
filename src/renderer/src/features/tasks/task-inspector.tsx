@@ -735,11 +735,7 @@ function StepDetailBody({
               {t('inspector.host')}
             </div>
             <div className="mt-0.5 flex items-center gap-1 truncate text-meta font-medium text-primary">
-              <Glyph
-                icon={ComputerIcon}
-                size={12}
-                className={cn('shrink-0', remoteHost ? 'text-(--control-on)' : 'text-icon')}
-              />
+              <Glyph icon={ComputerIcon} size={12} className="shrink-0 text-icon" />
               <span className="truncate">{remoteHost ?? homeLabel}</span>
             </div>
           </div>
@@ -850,7 +846,7 @@ function StepDetailBody({
         </div>
 
         {remoteHost && (
-          <div className="flex items-center justify-between gap-2 rounded-lg bg-(--control-on-tint) px-2.5 py-2 text-small text-(--control-on)">
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-subtle px-2.5 py-2 text-small text-secondary">
             <span className="min-w-0 truncate">
               {t('inspector.remoteBanner', { host: remoteHost })}
             </span>

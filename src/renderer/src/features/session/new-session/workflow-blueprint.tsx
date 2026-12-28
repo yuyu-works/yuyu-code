@@ -874,7 +874,7 @@ export function WorkflowBlueprint({
                       </span>
                       <span className="flex shrink-0 items-center justify-end gap-1.5 text-small text-tertiary">
                         {remoteHost ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-(--control-on)">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-subtle px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-secondary">
                             <Glyph icon={ComputerIcon} size={10} />
                             <span>{remoteHost}</span>
                           </span>
@@ -1331,7 +1331,7 @@ function DagViewport({
                     {t(`newSession.workflow.mode.${stepMode}`)}
                   </span>
                   {remoteHost && (
-                    <span className="inline-flex max-w-22 items-center gap-0.5 rounded-full bg-(--control-on-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--control-on)">
+                    <span className="inline-flex max-w-22 items-center gap-0.5 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
                       <Glyph icon={ComputerIcon} size={9.5} className="shrink-0" />
                       <span className="truncate">{remoteHost}</span>
                     </span>

@@ -1412,7 +1412,7 @@
   width: 18px;
   height: 18px;
   margin-left: auto;
-  color: var(--control-on);
+  color: var(--muted);
 }
 /* What changed, under the version that did it, with the way through its places. */
 .k-vt-steps {

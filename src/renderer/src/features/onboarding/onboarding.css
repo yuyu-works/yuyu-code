@@ -354,8 +354,8 @@
   font-size: var(--text-caption);
   font-weight: var(--weight-semibold);
   letter-spacing: 0;
-  color: var(--control-on);
-  background: var(--control-on-tint);
+  color: var(--text-secondary);
+  background: var(--bg-selected);
 }
 .kob-agents {
   padding: 5px;

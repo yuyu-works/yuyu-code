@@ -92,8 +92,8 @@
 }
 
 .ks-badge-pro {
-  background: color-mix(in srgb, var(--switch-on) 14%, transparent);
-  color: var(--switch-on);
+  background: var(--bg-selected);
+  color: var(--text-primary);
 }
 
 /* 远程查看其他主机时的只读边界提示条（平铺发丝线，严禁左竖条） */

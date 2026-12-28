@@ -441,11 +441,7 @@ function VersionRow({
           <b title={title ?? versionNote(version.note, t) ?? author(version.author)}>
             {title ?? versionNote(version.note, t) ?? author(version.author)}
           </b>
-          {current && (
-            <span className="k-vt-tag" data-tone="info">
-              {t('history.current')}
-            </span>
-          )}
+          {current && <span className="k-vt-tag">{t('history.current')}</span>}
           {published && (
             <span className="k-vt-pub" title={t('history.publishedHere')}>
               <Icon icon={Globe02Icon} size={14} />

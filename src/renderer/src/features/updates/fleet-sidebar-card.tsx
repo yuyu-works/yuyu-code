@@ -266,7 +266,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
       )
       if (view.updatingAside) {
         action = (
-          <span className="shrink-0 text-small font-medium text-(--control-on) tabular">
+          <span className="shrink-0 text-small font-medium text-secondary tabular">
             {view.updatingAside}
           </span>
         )

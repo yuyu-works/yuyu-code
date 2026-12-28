@@ -795,7 +795,7 @@ export function StepInspector({
                             )}
 
                             {outcome.to.length > 1 && (
-                              <span className="inline-flex items-center gap-1 text-[calc(11px*var(--ui-scale))] text-(--control-on)">
+                              <span className="inline-flex items-center gap-1 text-[calc(11px*var(--ui-scale))] text-secondary">
                                 <Glyph icon={GitForkIcon} size={11} />
                                 <span>
                                   {t('editor.parallelTargetHint', { count: outcome.to.length })}
@@ -1075,7 +1075,7 @@ export function StepInspector({
                             {t('editor.crossHostTitle')}
                           </span>
                           {step.host && (
-                            <span className="rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--control-on)">
+                            <span className="rounded-full bg-subtle px-2 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
                               {t('editor.remoteTag')}
                             </span>
                           )}
@@ -1280,7 +1280,7 @@ export function StepInspector({
                     className={cn(
                       'shrink-0 rounded-full px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium tabular-nums',
                       maxRounds !== null || maxDurationMinutes !== null
-                        ? 'bg-(--control-on-tint) text-(--control-on)'
+                        ? 'bg-subtle text-secondary'
                         : 'bg-subtle text-tertiary',
                     )}
                   >
@@ -1364,11 +1364,7 @@ export function StepInspector({
                   <span
                     className={cn(
                       'rounded-full px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium',
-                      isPlugin
-                        ? 'bg-(--warning-tint) text-warning'
-                        : isCommunity
-                          ? 'bg-(--control-on-tint) text-(--control-on)'
-                          : 'bg-subtle text-secondary',
+                      isPlugin ? 'bg-(--warning-tint) text-warning' : 'bg-subtle text-secondary',
                     )}
                   >
                     {isPlugin
@@ -1389,10 +1385,8 @@ export function StepInspector({
                   {workflowFormat !== null && (
                     <span
                       className={cn(
-                        'rounded-md px-2 py-0.5 font-mono text-[calc(11px*var(--ui-scale))]',
-                        workflowFormat === 2
-                          ? 'bg-(--control-on-tint) font-medium text-(--control-on)'
-                          : 'bg-subtle text-secondary',
+                        'rounded-md bg-subtle px-2 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-secondary',
+                        workflowFormat === 2 && 'font-medium',
                       )}
                     >
                       {t('editor.formatBadge', { format: workflowFormat })}

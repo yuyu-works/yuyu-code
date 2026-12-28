@@ -297,9 +297,6 @@ button.ks-row:focus-visible {
 .ks-tray-btn--ssh-open:hover {
   background: color-mix(in srgb, var(--switch-on) 20%, transparent);
 }
-.ks-row__mark--ssh-forward {
-  color: var(--switch-on);
-}
 .ks-ssh-fwd__map {
   font-family: var(--font-mono);
   font-size: var(--text-small);
@@ -615,10 +612,10 @@ button.ks-row:focus-visible {
   margin-top: 3px;
   padding: 0 7px;
   border-radius: var(--radius);
-  background: var(--primary-from);
+  background: var(--bg-selected);
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
-  color: var(--control-on);
+  color: var(--ui-ccc-ink);
 }
 .ks-qpill {
   position: absolute;
