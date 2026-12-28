@@ -258,3 +258,56 @@ describe('live checks in flight', () => {
     expect(await check).toBeNull()
   })
 })
+
+describe('permission refresh during startup', () => {
+  it.each(['probe', 'viewer', 'agent'])(
+    'defers overlapping grants during a %s handshake',
+    async (kind) => {
+      const h = await setUp()
+      const ready = Promise.withResolvers<void>()
+      const start = h.bridge.ensureStarted.bind(h.bridge)
+      vi.spyOn(h.bridge, 'ensureStarted').mockImplementationOnce(async (...args) => {
+        await ready.promise
+        return start(...args)
+      })
+      const stop = vi.spyOn(h.bridge, 'stop')
+      const connecting =
+        kind === 'agent'
+          ? h.service.handleAgentCall(
+              'local',
+              {
+                sourceHostName: 'Local',
+                sourceSessionId: 'session',
+                agentId: 'agent',
+                agentName: 'Agent',
+              },
+              'computer_screen_snapshot',
+              {},
+            )
+          : h.service
+              .handleRequest(LOCAL, kind === 'probe' ? PROBE : 'remoteDesktop.open', {})
+              .catch((error: unknown) => error)
+      expect(h.bridge.ensureStarted).toHaveBeenCalledOnce()
+      const grants = [h.service.screenPermissionGranted(), h.service.screenPermissionGranted()]
+      const interrupted = stop.mock.calls.length
+      ready.resolve()
+      await connecting
+      await Promise.all(grants)
+      expect(interrupted).toBe(0)
+      await vi.waitFor(() =>
+        expect(h.received.filter((type) => type === 'kettu.handshake')).toHaveLength(2),
+      )
+      expect(stop).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('does not ask the helper after the guide closed during startup', async () => {
+    let active = true
+    const h = await setUp(true, async (kind, ask) => ask(kind, () => active))
+    h.preparing.mockImplementation(() => {
+      active = false
+    })
+    await h.service.handleRequest(LOCAL, REQUEST, permission)
+    expect(h.received).not.toContain('rd.requestPermission')
+  })
+})
