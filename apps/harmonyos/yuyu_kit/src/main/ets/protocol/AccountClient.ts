@@ -287,6 +287,11 @@ export interface AccountResponse {
   headers?: Record<string, string>;
 }
 
+// A team departure must not be replayed after an authentication refusal.
+export function isTeamLeaveStep(path: string): boolean {
+  return /^\/api\/v1\/teams\/[^/]+\/leave\/(preview|confirm)$/.test(path);
+}
+
 export const REPORT_PATH = '/api/v1/reports';
 
 interface ReportCapabilities {
@@ -2230,9 +2235,11 @@ export class AccountSession {
       if (asked.canSend !== undefined && !asked.canSend()) throw new AccountError('policy_blocked');
       const access = await this.accessToken(refused);
       this.checkStillCurrent(generation, service);
+      const leave = isTeamLeaveStep(asked.path);
+      if (leave && asked.canSend?.() !== true) throw new AccountError('cancelled');
       const answer = await service.forward(access, asked);
       this.checkStillCurrent(generation, service);
-      if (answer.status !== 401 || readServiceFailure(answer)?.error !== 'invalid_token') {
+      if (leave || answer.status !== 401 || readServiceFailure(answer)?.error !== 'invalid_token') {
         return answer;
       }
       if (refused.length > 0) {

@@ -18,15 +18,16 @@ import type { UsageHost, UsageRange, UsageScope, UsageState } from '../../state/
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { isUnknownMethodError } from '../YuyuServerCopy';
-import { checkUsageRecord, exportUsageFile, logIdentity, recordAvailable, recordFailure, recordHost, resetCard,
+import { checkUsageRecord, exportUsageFile, recordAvailable, recordFailure, recordHost, resetCard,
   spendConfirmedReset, usageDidNotRun, UsageRecordsSheet, usageRequest } from './YuyuUsageActions';
-import type { UsageTarget } from './YuyuUsageActions';
+import type { UsageLogChoice, UsageTarget } from './YuyuUsageActions';
 import { usageWords } from './YuyuUsageText';
 import { planSummary, usageCalendar } from './YuyuUsageModel';
 import type { UsageFocus, UsageInput, UsageRecordActions } from './YuyuUsageModel';
 import { YuyuUsagePage } from './YuyuUsagePage';
 
 interface ActiveRead { hostId: string; cancel: () => void; }
+interface ReimportAttempt { started: boolean; cancel?: () => void; }
 
 // AppStore.openUsage() follows the global host selection. These two feeds belong to this route only.
 @Component
@@ -50,6 +51,8 @@ export struct YuyuUsageRoute {
   @State private exporting: boolean = false;
   private sequence: number = 0;
   private permitWrite?: () => boolean;
+  @State private logRevision: number = 0;
+  private reimport?: ReimportAttempt;
   @State private selected: string = '';
   @State private focus: UsageFocus | null = null;
   @State private input: UsageInput | null = null;
@@ -138,11 +141,17 @@ export struct YuyuUsageRoute {
     const permit = this.permitWrite;
     const target = write ? this.target : null;
     const selected = this.selected;
-    const canSend = (): boolean => valid() && (!write || (permit !== undefined && this.permitWrite === permit && permit()));
+    const reimport = method === 'usage.reimport' ? this.reimport : undefined;
+    const canSend = (_resending?: boolean, writing?: boolean): boolean => {
+      if (!valid() || (write && (!permit || this.permitWrite !== permit || !permit()))) return false;
+      if (reimport && writing) reimport.started = true;
+      return true;
+    };
     if (!canSend()) throw new Error('offline');
     let request: ActiveRead | undefined;
     try {
       const reply = await usageRequest(this.store, id, method, params, canSend, (cancel: () => void): void => {
+        if (reimport) reimport.cancel = cancel;
         request = { hostId: id, cancel };
         this.pending.add(request);
       }, write ? 'noReplay' : undefined);
@@ -262,10 +271,19 @@ export struct YuyuUsageRoute {
       if (!this.input || epoch !== this.epoch || this.owner !== this.ownerKey()) return;
       const actions: UsageRecordActions[] = [];
       for (const host of state.hosts) {
-        if (this.sheetOpen && this.target?.kind === 'logs' && this.target.hostId === host.id &&
-          host.status?.fromComputer === false) {
-          this.dismiss(this.target.id);
-          showAppToast(usageWords(this.language).changed);
+        if (this.sheetOpen && this.target?.kind === 'logs' && this.target.hostId === host.id) {
+          if (host.status?.fromComputer === false) {
+            this.dismiss(this.target.id);
+            showAppToast(usageWords(this.language).changed);
+          } else if (host.error !== null && !this.reimport?.started &&
+            this.input.usage?.hosts.find(previous => previous.id === host.id)?.error === null) {
+            // Keep the selection, but recovery cannot revive a tap or a queued write.
+            this.logRevision++;
+            this.permitWrite = undefined;
+            this.reimport?.cancel?.();
+            this.reimport = undefined;
+            this.busy = false;
+          }
         }
         if (!host.online || !host.status || host.status.unavailable || host.error) continue;
         actions.push({ hostId: host.id, logs: host.status.fromComputer && host.status.logs.length > 0,
@@ -332,9 +350,8 @@ export struct YuyuUsageRoute {
       showAppToast(usageWords(this.language).changed);
       return;
     }
-    const target: UsageTarget = { id: ++this.sequence, hostId, hostName: host.name, canWrite,
-      logs: kind === 'logs' ? host.status?.logs.map(logIdentity) ?? [] : [], kind, account: card?.key ?? '',
-      agentId: card?.resets?.agentId ?? '', since: host.status?.recordSince ?? null };
+    const target: UsageTarget = { id: ++this.sequence, hostId, hostName: host.name, canWrite, kind,
+      account: card?.key ?? '', agentId: card?.resets?.agentId ?? '', since: host.status?.recordSince ?? null };
     if (!canWrite() || !this.available(target)) {
       showAppToast(usageWords(this.language).changed);
       return;
@@ -366,6 +383,7 @@ export struct YuyuUsageRoute {
     this.sheetOpen = false;
     this.busy = false;
     this.permitWrite = undefined;
+    this.reimport = undefined;
   }
 
   private willDismiss(id?: number): (action: DismissSheetAction) => void {
@@ -399,24 +417,31 @@ export struct YuyuUsageRoute {
     }
   }
 
-  private async importOrClear(target: UsageTarget, agent: string): Promise<void> {
-    if (this.busy || !this.feed || !this.sameTarget(target)) return;
+  private async importOrClear(target: UsageTarget, choice: UsageLogChoice | null, revision: number): Promise<void> {
+    const current = (): boolean => revision === this.logRevision && this.sameTarget(target);
+    if (this.busy || !this.feed || !current()) return;
     const feed = this.feed;
     const clear = target.kind === 'clear';
-    const valid = (): boolean => this.sameTarget(target) && this.feed === feed && this.available(target, agent);
+    const identity = choice?.identity ?? '';
+    const agent = choice?.agentId ?? '';
+    if (!clear && (!choice || !this.available(target, identity))) return;
+    const valid = (): boolean => current() && this.feed === feed && this.available(target, identity);
     const words = usageWords(this.language);
+    const reimport: ReimportAttempt | undefined = clear ? undefined : { started: false };
+    this.reimport = reimport;
+    const onStart = (cancel: () => void): void => { if (reimport) reimport.cancel = cancel; };
     let submitted = false;
     this.busy = true;
     try {
-      if (!await checkUsageRecord(this.store, feed, target, agent, valid) || !valid()) {
-        if (this.sameTarget(target)) showAppToast(words.changed);
+      if (!await checkUsageRecord(this.store, feed, target, identity, valid, onStart) || !valid()) {
+        if (current()) showAppToast(words.changed);
         return;
       }
       this.permitWrite = valid;
       submitted = true;
       if (clear) await feed.clearRecord(target.hostId);
       else await feed.reimportAgent(target.hostId, agent);
-      if (this.sameTarget(target)) {
+      if (current()) {
         const status = this.input?.usage?.hosts.find(host => host.id === target.hostId)?.status;
         if (!clear && status?.logs.some(log => log.agentId === agent && log.error !== null)) {
           showAppToast(words.importIncomplete);
@@ -425,9 +450,9 @@ export struct YuyuUsageRoute {
         }
       }
     } catch (error) {
-      if (this.sameTarget(target)) showAppToast(recordFailure(words, clear, submitted, error as Error));
+      if (current()) showAppToast(recordFailure(words, clear, submitted, error as Error));
     } finally {
-      this.dismiss(target.id);
+      if (revision === this.logRevision) this.dismiss(target.id);
     }
   }
 
@@ -455,10 +480,14 @@ export struct YuyuUsageRoute {
           }
         },
       });
-    } else if (target.kind !== 'reset' && recordHost(target, this.input)) {
-      UsageRecordsSheet({ host: recordHost(target, this.input)!, limitHosts: this.input!.limitHosts,
+    } else if (target.kind === 'logs' || (target.kind === 'clear' && recordHost(target, this.input))) {
+      UsageRecordsSheet({ host: recordHost(target, this.input) ?? null, hostName: target.hostName,
+        limitHosts: this.input?.limitHosts ?? [],
         clear: target.kind === 'clear', language: this.language, palette: this.palette, textSizeIndex: this.textSizeIndex,
-        busy: this.busy, onConfirm: (agent: string): void => { void this.importOrClear(target, agent); },
+        busy: this.busy, logRevision: this.logRevision,
+        onConfirm: (choice: UsageLogChoice | null, revision: number): void => {
+          void this.importOrClear(target, choice, revision);
+        },
         onClose: (): void => this.dismiss(target.id) });
     } else {
       Text(usageWords(this.language).changed).fontColor(this.palette.ink2).padding(18);

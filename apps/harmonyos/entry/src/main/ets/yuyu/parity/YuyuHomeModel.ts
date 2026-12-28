@@ -1,6 +1,6 @@
 import {
   allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
-  homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, orderBotsWithPersonalFirst, orderHomeBots,
+  homeNodeParentId, homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, isSubSessionWaiting, orderBotsWithPersonalFirst, orderHomeBots,
   orderProjectTreeNodes, resolveHomeTreeOpenStates,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
@@ -602,28 +602,54 @@ function memberRow(member: SwarmSidebarMember, index: number): HomeNested {
 }
 
 function childRow(child: HomeChild): HomeNested {
+  // HomeTree includes subagent activity in the child totals. Each has its own row here.
+  const waiting = !!child.session && isSubSessionWaiting(child.session);
   return {
     key: child.id, title: child.session?.title ?? '', level: Math.min(2, child.level),
     session: child.session, agentId: child.agentId ?? '', sessionId: child.sessionId,
-    startedHere: child.startedHere, waiting: child.waits, running: child.running, done: false,
+    startedHere: child.startedHere, waiting, running: !waiting && child.session?.phase === 'running', done: false,
   };
 }
 
 function stepRow(step: TaskStepSummary, hostId: string, child?: HomeChild): HomeNested {
   const id = step.sessionId;
+  const waiting = step.state === 'needs_you' || (!!child?.session && isSubSessionWaiting(child.session));
   return {
     key: 'step:' + step.id, step, title: step.name, level: 1, session: child?.session,
     agentId: child?.agentId ?? step.agentId ?? '',
     sessionId: child?.sessionId ?? (id && !id.startsWith(hostId + '/') ? hostId + '/' + id : id),
-    waiting: step.state === 'needs_you' || !!child?.waits,
-    running: step.state === 'running' || !!child?.running, done: step.state === 'done',
+    waiting, running: !waiting && step.state === 'running', done: step.state === 'done',
   };
 }
 
 export function homeNested(line: HomeLine): HomeNested[] {
   const node = line.node;
-  if (!node) return [];
+  if (!node || (!node.task && !node.children.length && !node.subagents.length && !line.members?.length)) return [];
   const result: HomeNested[] = [];
+  // HomeTree already flattened the descendants. Keep session and swarm targets ahead of duplicate agents.
+  const seen = new Set<string>([node.id]);
+  for (const child of node.children) {
+    if (child.sessionId) seen.add(child.sessionId);
+  }
+  for (const member of line.members ?? []) {
+    if (member.sessionId) seen.add(member.sessionId);
+  }
+  const rootId = node.session ? homeNodeParentId(node) : undefined;
+  const addAgents = (rows: HomeNested[], agents: SessionSummary[]): void => {
+    for (const agent of agents) {
+      if (seen.has(agent.id)) continue;
+      seen.add(agent.id);
+      const waiting = isSubSessionWaiting(agent);
+      const level = rootId && (agent.parentId === node.id || agent.parentId === rootId) ? 1 : 2;
+      rows.push({ key: 'agent:' + agent.id, title: agent.title, level,
+        session: agent, sessionId: agent.id, agentId: agent.agentId, waiting,
+        running: !waiting && agent.phase === 'running', done: !waiting && agent.phase === 'idle' });
+    }
+  };
+  const addChild = (rows: HomeNested[], child: HomeChild): void => {
+    rows.push(childRow(child));
+    addAgents(rows, child.subagents);
+  };
   if (node.task) {
     const children = new Map<string, HomeChild>();
     const nested = new Map<string, HomeNested[]>();
@@ -634,21 +660,19 @@ export function homeNested(line: HomeLine): HomeNested[] {
         children.set(current, child);
       } else if (current) {
         const rows = nested.get(current) ?? [];
-        rows.push(childRow(child));
+        addChild(rows, child);
         nested.set(current, rows);
-      } else result.push(childRow(child));
+      } else addChild(result, child);
     }
     for (const step of node.task.steps) {
-      result.push(stepRow(step, node.hostId, children.get(step.id)));
+      const child = children.get(step.id);
+      result.push(stepRow(step, node.hostId, child));
+      if (child) addAgents(result, child.subagents);
       for (const row of nested.get(step.id) ?? []) result.push(row);
     }
   } else {
-    for (const child of node.children) result.push(childRow(child));
-    for (const agent of node.subagents) {
-      result.push({ key: 'agent:' + agent.id, title: agent.title, level: 1,
-        session: agent, sessionId: agent.id, agentId: agent.agentId, waiting: agent.phase === 'needs_you',
-        running: agent.phase === 'running', done: agent.phase === 'idle' });
-    }
+    for (const child of node.children) addChild(result, child);
+    addAgents(result, node.subagents);
     (line.members ?? []).forEach((member: SwarmSidebarMember, index: number): void => {
       result.push(memberRow(member, index));
     });
