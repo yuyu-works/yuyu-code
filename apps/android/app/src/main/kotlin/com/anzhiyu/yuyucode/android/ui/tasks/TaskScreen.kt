@@ -305,6 +305,15 @@ fun TaskScreen(
         }
     }
 
+    fun review(round: String, approve: Boolean, note: String) {
+        val request = suspend { host.client.reviewRound(taskRef.taskId, round, approve, note.trim().ifEmpty { null }) }
+        if (approve) allow(YuyuStrings.t("Approved"), request) else perform(YuyuStrings.t("Sent back"), request = request)
+    }
+
+    fun answer(round: String, outcome: String, note: String) = allow(YuyuStrings.t("Submitted")) {
+        host.client.answerStep(taskRef.taskId, round, outcome, note.trim().ifEmpty { null })
+    }
+
     val listed = state.tasks.firstOrNull { it.id == taskRef.taskId }
     val task = view?.summary?.takeUnless { listed != null && listed.updatedAt > it.updatedAt } ?: listed
     val lookup = rememberSource(host, task, view, reach.away)
@@ -571,16 +580,7 @@ fun TaskScreen(
                                     busy = busy || !online, shownKey = dockNeedKey, onShownKeyChange = { dockNeedKey = it },
                                     onFold = if (chart) ({ docked = false }) else null,
                                     onOpenDocument = ::openRound, onOpenSession = ::openSession, onPickStep = { picking = it },
-                                    onReviewRound = { round, approve, note ->
-                                        val words = note.trim().ifEmpty { null }
-                                        if (approve) allow(YuyuStrings.t("Approved")) { host.client.reviewRound(task.id, round, true, words) }
-                                        else perform(YuyuStrings.t("Sent back")) { host.client.reviewRound(task.id, round, false, words) }
-                                    },
-                                    onAnswerStep = { round, outcome, note ->
-                                        allow(YuyuStrings.t("Submitted")) {
-                                            host.client.answerStep(task.id, round, outcome, note.trim().ifEmpty { null })
-                                        }
-                                    },
+                                    onReviewRound = ::review, onAnswerStep = ::answer,
                                     onRetryStep = { id, note ->
                                         perform(YuyuStrings.t("Retrying step")) {
                                             host.client.retryStep(task.id, id, note.trim().ifEmpty { null })

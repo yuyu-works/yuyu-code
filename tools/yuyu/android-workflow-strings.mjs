@@ -92,10 +92,7 @@ const TEXT = [
   ['Was at %lld/%lld', '离线前 %1$lld/%2$lld'],
   ['Stopped at step %lld, “%@”', '停在第 %1$lld 步「%2$@」'],
   ['Stopped right away. Nothing was made.', '刚开始就停了，没有留下东西'],
-  [
-    'Everything made is kept, and you can keep chatting here.',
-    '做好的都留着，这个会话照常聊。',
-  ],
+  ['Everything made is kept, and you can keep chatting here.', '做好的都留着，这个会话照常聊。'],
   ['Open record', '打开记录'],
   ['Start again', '重新开始'],
   ['Workflow done', '工作流做完了'],
@@ -151,10 +148,7 @@ const TEXT = [
   ['got the result', '收到结果'],
   ['Add to “%@”…', '给「%@」补一句…'],
   ['Add to this step and the ones after…', '给这一步和后面的步骤补一句…'],
-  [
-    'Only sent to “%@”, never to the original conversation',
-    '只发给「%@」，不会发到原会话',
-  ],
+  ['Only sent to “%@”, never to the original conversation', '只发给「%@」，不会发到原会话'],
   ['That step is over, so this was not sent.', '那一步已经结束，这句没有发出去。'],
   ['This workflow is gone', '这个工作流不在了'],
   ['Couldn’t open this workflow', '打不开这个工作流'],
