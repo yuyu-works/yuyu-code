@@ -9,7 +9,7 @@ import { tempFolder } from '../testing/temp'
 import { UnreadableEntries } from '../unreadable'
 import { localBotRecords } from './bot-records'
 import type { BotRecordStore } from './records/calls'
-import { BOT_RECORDS_FILE, BotRecordsError } from './records/db'
+import { BOT_RECORDS_FILE, BOT_RECORDS_VERSION, BotRecordsError } from './records/db'
 import { noteInterruptedWait, noteTurnEnd, requestTimes } from './request-times'
 import { BotStorage } from './storage'
 
@@ -214,6 +214,43 @@ describe('requests saved before the database', () => {
     expect(again).toHaveLength(2)
     expect(existsSync(requestsFile(dir))).toBe(false)
   })
+
+  it.each(['unavailable', 'newer schema', 'first read only'])(
+    'starts from the fallback with an unreadable deletion list (%s)',
+    async (failure) => {
+      const dir = await tempFolder('kettu-bot-storage-')
+      const store = openStorage(dir)
+      const [removed, kept, extra] = [request(1), request(2), request(3)] as const
+      await store.saveRequests([removed, kept])
+      // Stop after the deletion commits, before the old file can be removed.
+      await store.records.saveRequests([kept], [removed.id])
+      await store.close()
+      writeOlderRequests(dir, [removed, kept, extra])
+      const original = readFileSync(requestsFile(dir), 'utf8')
+      const file = path.join(dir, 'state', BOT_RECORDS_FILE)
+      const version = (value: number) => {
+        const db = new DatabaseSync(file)
+        db.exec(`PRAGMA user_version = ${value}`)
+        db.close()
+      }
+      const records = flakyRecords(dir)
+      if (failure === 'newer schema') version(BOT_RECORDS_VERSION + 1)
+      records.down = failure === 'unavailable'
+      const offline = openStorage(dir, records)
+      if (failure === 'first read only') {
+        vi.spyOn(offline.records, 'deletedRequests').mockResolvedValueOnce(null)
+      }
+      const loaded = await offline.loadRequests()
+      expect(loaded).toMatchObject([removed, kept, extra])
+      expect(readFileSync(requestsFile(dir), 'utf8')).toBe(original)
+      await offline.saveRequests(loaded)
+      await offline.close()
+      if (failure === 'newer schema') version(BOT_RECORDS_VERSION)
+      const next = openStorage(dir)
+      expect((await next.loadRequests()).map(({ id }) => id).sort()).toEqual([kept.id, extra.id])
+      expect(existsSync(requestsFile(dir))).toBe(false)
+    },
+  )
 
   it.each(['before', 'failed', 'after'])(
     'never requeues completed fallback work when deletion stops %s commit',
