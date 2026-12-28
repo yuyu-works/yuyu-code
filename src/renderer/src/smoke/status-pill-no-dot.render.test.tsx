@@ -108,6 +108,9 @@ describe('status labels use tinted pills without colored dots', () => {
   })
 
   it('omits status-dot pseudo-elements from host, badge, plugin, and provider styles', () => {
+    expect(read('../features/marketplace/market-parts.css')).not.toMatch(
+      /\.mkt-status[^\n]*::(?:before|after)/,
+    )
     expect(read('../features/marketplace/published.css')).not.toMatch(/\.k-pub-state[^\n]*::before/)
     expect(read('../features/marketplace/marketplace.css')).not.toMatch(
       /\.k-workflow-state[^\n]*::before/,

@@ -6,6 +6,7 @@ import type { ToolEntry } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { hostOfSessionKey, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { agentName as agentLabel } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -38,7 +39,11 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
   const { t } = useTranslation(['bots', 'session', 'yuyu'])
   const entry = useEntry(sessionId, entryId, 'bot_work_request')
   const animation = useEntryAnimation(sessionId, entryId)
-  const workSummary = useSessionsStore((s) => (entry ? s.byId[entry.workSessionId] : undefined))
+  const workHostId = entry
+    ? resolveRecordTargetHost(hostOfSessionKey(sessionId), entry.workHostId)
+    : null
+  const workSessionId = sessionKeyForHost(entry?.workSessionId, workHostId)
+  const workSummary = useSessionsStore((s) => (workSessionId ? s.byId[workSessionId] : undefined))
   // A job the assistant handed out asks here in the name of the Bot doing it.
   const asker = entry?.askedBy
   const askingBot = useBotsStore((s) => (asker ? s.byId[asker.botId] : undefined))
@@ -83,10 +88,10 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
 
   if (!entry || !synthetic) return null
 
-  const workAgentName = askerName ?? agentLabel(entry.workAgentId, entry.workHostId)
+  const workAgentName = askerName ?? agentLabel(entry.workAgentId, workHostId)
   const workFolder = workSummary ? sessionFolder(workSummary) : ''
   const openWork = () => {
-    openSession(entry.workSessionId, workSummary?.projectPath ?? '')
+    openSession(workSessionId ?? entry.workSessionId, workSummary?.projectPath ?? '')
   }
 
   const job = (
@@ -157,7 +162,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
           key={permission.requestId}
           {...common}
           agentIdOverride={entry.workAgentId}
-          hostIdOverride={entry.workHostId}
+          hostIdOverride={workHostId}
           askingBotId={asker?.botId}
         />
       )
@@ -170,8 +175,8 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
             projectPath={workFolder}
             media={[]}
             agentIdOverride={entry.workAgentId}
-            hostIdOverride={entry.workHostId}
-            configSessionId={entry.workSessionId}
+            hostIdOverride={workHostId}
+            configSessionId={workSessionId ?? entry.workSessionId}
             hideStepCard
           />
         </WorkChangesNoticeProvider>
@@ -205,8 +210,8 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
         agentName={workAgentName}
         media={[]}
         agentIdOverride={entry.workAgentId}
-        hostIdOverride={entry.workHostId}
-        configSessionId={entry.workSessionId}
+        hostIdOverride={workHostId}
+        configSessionId={workSessionId ?? entry.workSessionId}
         hideStepCard
       />
     )
@@ -227,7 +232,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
           </>
         ) : (
           <>
-            <AgentMark agent={entry.workAgentId} size={12} hostId={entry.workHostId} />
+            <AgentMark agent={entry.workAgentId} size={12} hostId={workHostId} />
             <span>{t('bots:work.escalatedFrom')}</span>
           </>
         )}

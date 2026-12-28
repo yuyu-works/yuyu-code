@@ -77,11 +77,13 @@ import type { OutsideReader } from '../outside-sessions'
 import type { CacheTtlReader } from '../prompt-cache'
 import type { PromptPrefixStore } from '../prompt-prefix-store'
 import type { ModelRequestsReader } from '../model-requests/reader'
+import type { SubagentRecordReader } from '../claude/subagent-record'
 import type { IdleRelease } from '../idle-release'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
 import { MAX_RETRY_WAIT_MS } from '../providers/turn-retry'
 import type { SessionStart, TurnOrigin } from '../turn-origin'
 import type { SendsFile } from '../sends'
+import type { DrawingsNet } from './drawings'
 import type { TurnSender as LiveTurnSender } from './live'
 import type { TurnSender } from './outside-turns'
 import type { TaskSessionHooksRef } from '../workflow/engine'
@@ -216,10 +218,16 @@ export const SESSION_TIMINGS: SessionTimings = {
 
 export interface SessionEvents {
   /**
-   * 向订阅端口广播合并后的补丁批次；当批次包含 `entry.appendOutput` 时，附带 `legacy` 工厂，
-   * 供未协商 `tool-output-append` 的旧设备按需降级为等价的 `entry.update` 批次。
+   * Broadcasts coalesced patch batches to watching ports. `legacy` downgrades `entry.appendOutput`
+   * for peers without `tool-output-append`; `withImageRefs` extracts large inline images into
+   * stored blob refs for local windows and peers advertising `patch-image-refs`.
    */
-  patches(batch: PatchBatch, portIds: readonly string[], legacy?: () => PatchBatch): void
+  patches(
+    batch: PatchBatch,
+    portIds: readonly string[],
+    legacy?: () => PatchBatch,
+    withImageRefs?: (source: PatchBatch) => PatchBatch,
+  ): void
   /** To every port, or to `portIds` alone for a prepared session. */
   summary(summary: SessionSummary, portIds?: readonly string[], rev?: number): void
   /** To every port. `prepared`: it was one window's alone and never listed. */
@@ -357,6 +365,10 @@ export interface SessionMcp {
   memoryTools?(sessionId: string): MemoryToolAccess | null
 }
 
+/** What decides the skills and servers of a session; one still being made has no folder here. */
+export type CommandSession = Pick<SessionRecord, 'bot' | 'startedBy' | 'parentId'> &
+  Partial<Pick<SessionRecord, 'projectPath' | 'projectOwner'>>
+
 /** Kettu's own slash commands, as sessions use them. */
 export interface SessionCommands {
   /**
@@ -365,11 +377,7 @@ export interface SessionCommands {
    */
   expand(text: string, agentOwn: ReadonlySet<string>): Promise<CommandExpansion | null>
   /** What of `needs` the session `of` is not handed anyway, which it must be given. */
-  extra(
-    agentId: AgentId,
-    needs: CommandNeeds,
-    of?: Pick<SessionRecord, 'bot' | 'startedBy' | 'parentId'> | null,
-  ): CommandNeeds
+  extra(agentId: AgentId, needs: CommandNeeds, of?: CommandSession | null): CommandNeeds
 }
 
 /** Kettu's own events as plugins hear of them, and the hooks that may act. */
@@ -523,8 +531,8 @@ export interface BotWorkPermissionSnapshot {
 }
 
 export interface SessionManagerDeps {
-  /** The skills and servers Bots have of their own. */
-  botTools?: Pick<SessionToolSets, 'arrived' | 'leavesOwnOut'>
+  /** The skills and servers Bots and remote workflow steps carry of their own. */
+  botTools?: Pick<SessionToolSets, 'arrived' | 'arrivedFromCreate' | 'leavesOwnOut'>
   platform: Platform
   /** Why no run may start now, as while a project's folder is changed; null when they may. */
   runsHeld?(): string | null
@@ -559,6 +567,13 @@ export interface SessionManagerDeps {
     sessionId: string,
     write: Extract<MapperEffect, { kind: 'artifactWrite' }>,
   ) => void
+  /** Synchronizes artifact comment batches with the exact session turns and queue entries they bind to. */
+  commentBatches?: {
+    turnStarted(sessionId: string, batchId: string): void
+    turnEnded(sessionId: string, batchIds: readonly string[]): void
+    dropped(sessionId: string, batchId: string): void
+    queueChanged(sessionId: string): void
+  }
   /** The user's answers about each folder's own MCP servers; without them none start. */
   projectMcp?: ProjectMcpAnswers
   /**
@@ -649,6 +664,8 @@ export interface SessionManagerDeps {
   }
   /** Reads how long a session's prompt cache lasts from the agent's own transcript. */
   cacheTtl?: CacheTtlReader
+  /** Reads a subagent's effort and speed from the agent's own record of it. */
+  subagentRecord?: SubagentRecordReader
   /** Reads a session's requests to its model from the agent's own record of the session. */
   modelRequests?: ModelRequestsReader
   /**
@@ -671,6 +688,8 @@ export interface SessionManagerDeps {
     removeSessionCopies: (sessionId: string) => Promise<void>
     stopped?: (sessionId: string) => void
   }
+  /** Reads and downloads the pictures tools make; without it a web address brings none. */
+  drawings?: { homeDir: string; net: DrawingsNet }
   /** The artifacts service; without it every attach passes no MCP servers. */
   mcp?: SessionMcp
   /**
@@ -680,7 +699,7 @@ export interface SessionManagerDeps {
   skills?: (
     record: SessionRecord,
     kettu: boolean,
-  ) => Promise<Pick<SessionOptions, 'skillRoots' | 'localPlugins'>>
+  ) => Promise<Pick<SessionOptions, 'skillRoots' | 'localPlugins' | 'skillsOff'>>
   /**
    * Skills delivered through Kettu's `read_skill` MCP tool for agents that do not load skill
    * folders themselves; null for folder-based agents.

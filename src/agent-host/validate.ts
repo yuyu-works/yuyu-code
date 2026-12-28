@@ -1,6 +1,9 @@
 // Hand-written guards for every request on the agent host port. A validator returns a fresh
 // params object with only the known fields, or throws `invalid_params` before anything runs.
 
+import { HOST_METHODS } from '@shared/agent-host'
+import { EXTERNAL_BOT_METHODS } from '@shared/external-bots'
+import { CARD_METHODS } from '@shared/market-card-calls'
 import type { Platform } from '@shared/platform'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { LETTER_MARKS, letterYear } from '@shared/yuyu/letter' // yuyu: ours
@@ -37,12 +40,27 @@ function letterId(o: Fields): string {
   return o.id as string
 }
 
+// The wire contract also describes features that this host does not expose. PortHub
+// checks HOST_METHODS before dispatch. Keep the two registered tables in step with it,
+// limiting omissions to known optional families so unrelated mismatches remain visible.
+const enabled = new Set<string>(HOST_METHODS)
+const optional = [...EXTERNAL_BOT_METHODS, ...CARD_METHODS, 'market.people'] as const
+
+export function registerHostMethods<T extends Record<(typeof optional)[number], unknown>>(
+  methods: T,
+): T {
+  for (const method of optional) {
+    if (!enabled.has(method)) Reflect.deleteProperty(methods, method)
+  }
+  return methods
+}
+
 export function createValidators(
   platform: Platform,
   options?: { personalAgentV1?: boolean },
 ): Validators {
   const personalAgentV1 = options?.personalAgentV1 ?? PERSONAL_AGENT_V1
-  return {
+  return registerHostMethods<Validators>({
     ...agentsValidators(platform),
     ...marketValidators(platform),
     ...libraryValidators(platform),
@@ -80,5 +98,5 @@ export function createValidators(
     'teamIsolation.openWorktree': validateTeamRunId,
     'teamIsolation.cleanupWorktree': validateTeamCleanupWorktree,
     'teamIsolation.lockWorktree': validateTeamRunId,
-  }
+  })
 }

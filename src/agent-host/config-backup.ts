@@ -307,6 +307,7 @@ export class SealedConfigBackups {
   private readonly blobs: SealedBlobStore
   private readonly maxBackups: number
   private ledger: SealedConfigBackupLedger | null = null
+  private ledgerUnreadable = false
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly deps: SealedConfigBackupsDeps) {
@@ -321,17 +322,66 @@ export class SealedConfigBackups {
   }
 
   private async load(): Promise<SealedConfigBackupLedger> {
-    this.ledger ??= await this.deps.ledger.load().catch((error: unknown) => {
+    if (this.ledger) return this.ledger
+    try {
+      this.ledger = await this.deps.ledger.load()
+      this.ledgerUnreadable = false
+    } catch (error: unknown) {
+      this.ledgerUnreadable = true
       this.deps.log('warn', `Could not read the config backup record: ${(error as Error).message}`)
       return { version: 1 as const, agents: {} }
-    })
+    }
     return this.ledger
   }
 
-  private async save(ledger: SealedConfigBackupLedger): Promise<boolean> {
-    this.ledger = ledger
-    this.deps.ledger.save(ledger)
-    return this.deps.ledger.flushWritten()
+  private assertWritableLedger(): void {
+    if (this.deps.ledger.readOnly) {
+      throw new Error('The config backup record is from a newer version and is read-only')
+    }
+    if (this.ledgerUnreadable || this.deps.ledger.unread) {
+      throw new Error('Could not read the config backup record; refusing to modify config')
+    }
+  }
+
+  private async save(
+    nextLedger: SealedConfigBackupLedger,
+    previousLedger: SealedConfigBackupLedger,
+  ): Promise<boolean> {
+    if (this.deps.ledger.readOnly) return false
+    this.deps.ledger.save(nextLedger)
+    const written = await this.deps.ledger.flushWritten()
+    if (!written) {
+      // Replace the queued retry snapshot so a later retry cannot persist the rolled-back record.
+      this.deps.ledger.save(previousLedger)
+      return false
+    }
+    this.ledger = nextLedger
+    return true
+  }
+
+  private async revertFileIfUnchanged(
+    file: string,
+    target: string,
+    expected: string | null,
+    previous: string | null,
+    claudeLock = false,
+  ): Promise<'reverted' | 'changed' | 'failed'> {
+    const attempt = async (): Promise<'reverted' | 'changed' | 'failed'> => {
+      try {
+        if ((await configTarget(file)) !== target) return 'changed'
+        const current = await readTextIfExists(target)
+        if (current !== expected) return 'changed'
+        if (previous !== null) {
+          await writeTarget(target, previous)
+        } else {
+          await rm(target, { force: true })
+        }
+        return 'reverted'
+      } catch {
+        return 'failed'
+      }
+    }
+    return claudeLock ? withClaudeLock(file, attempt).catch(() => 'failed' as const) : attempt()
   }
 
   private async requireKey(): Promise<Buffer> {
@@ -386,6 +436,7 @@ export class SealedConfigBackups {
     return this.run(async () => {
       const key = await this.requireKey()
       const ledger = await this.load()
+      this.assertWritableLedger()
       const bucket = ledger.agents[params.agentId] ?? { backups: [] }
       const target = await configTarget(params.file)
       const before = await readTextIfExists(target)
@@ -407,18 +458,15 @@ export class SealedConfigBackups {
         next.takeovers = { ...bucket.takeovers, [params.file]: sealed }
       }
       const takeover = managed && edit.takeover !== null
-      const save = async (blob?: string | null) => {
-        const agents = { ...ledger.agents, [params.agentId]: next }
-        const written = await this.save({ ...ledger, agents })
-        if (takeover && (!written || this.deps.ledger.readOnly)) {
-          // Replace the failed snapshot in memory and in the pending retry.
-          await this.save(ledger)
-          await this.blobs.drop(blob)
+      const nextLedger = { ...ledger, agents: { ...ledger.agents, [params.agentId]: next } }
+      if (unchanged) {
+        if (
+          managed &&
+          next.takeovers?.[params.file] !== stored &&
+          !(await this.save(nextLedger, ledger))
+        ) {
           throw new Error('Could not save the terminal config takeover')
         }
-      }
-      if (unchanged) {
-        if (managed && next.takeovers?.[params.file] !== stored) await save()
         return { written: false, backupId: null }
       }
 
@@ -434,19 +482,49 @@ export class SealedConfigBackups {
       next.backups = kept
 
       // Persist the takeover and its backup together before replacing the config.
-      if (takeover) await save(blob)
+      if (takeover && !(await this.save(nextLedger, ledger))) {
+        await this.blobs.drop(blob)
+        throw new Error('Could not save the terminal config takeover')
+      }
       const put = async () => {
         if ((await configTarget(params.file)) !== target) throw new Error('Config target changed')
+        if ((await readTextIfExists(target)) !== before) throw new Error('Config file changed')
         await writeTarget(target, after)
       }
       try {
         await (params.claudeLock ? withClaudeLock(params.file, put) : put())
       } catch (error) {
-        if (takeover) await this.save(ledger)
+        if (takeover) {
+          // Even if rolling back the ledger also fails, the old ledger must remain in
+          // memory and in JsonFile's retry queue. The disk may still refer to the blob.
+          this.ledger = ledger
+          this.deps.ledger.save(ledger)
+          if (!(await this.deps.ledger.flushWritten())) throw error
+        }
         await this.blobs.drop(blob)
         throw error
       }
-      if (!takeover) await save()
+      if (!takeover && !(await this.save(nextLedger, ledger))) {
+        const outcome = await this.revertFileIfUnchanged(
+          params.file,
+          target,
+          after,
+          before,
+          params.claudeLock,
+        )
+        await this.blobs.drop(blob).catch(() => {})
+        if (outcome === 'changed') {
+          throw new Error(
+            'Could not save the config backup record; config file changed after write so it was left untouched',
+          )
+        }
+        if (outcome === 'failed') {
+          throw new Error(
+            'Could not save the config backup record and could not revert the config change',
+          )
+        }
+        throw new Error('Could not save the config backup record; reverted the config change')
+      }
       for (const old of dropped) {
         for (const entry of old.files) await this.blobs.drop(entry.blob)
       }
@@ -479,6 +557,7 @@ export class SealedConfigBackups {
     return this.run(async () => {
       await this.requireKey()
       const ledger = await this.load()
+      this.assertWritableLedger()
       const bucket = ledger.agents[agentId]
       const existing = bucket?.backups ?? []
       const target = existing.find((item) => item.id === backupId)
@@ -493,24 +572,43 @@ export class SealedConfigBackups {
         })
       }
 
-      const preRestoreFiles: SealedBackupFile[] = []
+      const preRestore: {
+        path: string
+        target: string
+        before: string | null
+        after: string | null
+        blob: string | null
+      }[] = []
+      let restored = 0
       try {
         for (const item of toRestore) {
-          const current = await readTextIfExists(item.path)
-          preRestoreFiles.push({
+          const resolved = await configTarget(item.path)
+          const current = await readTextIfExists(resolved)
+          preRestore.push({
             path: item.path,
+            target: resolved,
+            before: current,
+            after: item.text,
             blob: current !== null ? await this.blobs.sealText(current) : null,
           })
         }
-        for (const item of toRestore) {
-          if (item.text !== null) {
-            await writeInPlace(item.path, item.text)
+        for (const item of preRestore) {
+          if ((await configTarget(item.path)) !== item.target)
+            throw new Error('Config target changed')
+          if ((await readTextIfExists(item.target)) !== item.before)
+            throw new Error('Config file changed')
+          if (item.after !== null) {
+            await writeTarget(item.target, item.after)
           } else {
             await rm(item.path, { force: true })
           }
+          restored++
         }
       } catch (error) {
-        for (const file of preRestoreFiles) await this.blobs.drop(file.blob)
+        for (const item of preRestore.slice(0, restored).reverse()) {
+          await this.revertFileIfUnchanged(item.path, item.target, item.after, item.before)
+        }
+        for (const file of preRestore) await this.blobs.drop(file.blob)
         throw error
       }
 
@@ -519,21 +617,47 @@ export class SealedConfigBackups {
         at: Date.now(),
         reason: 'restore',
         first: false,
-        files: preRestoreFiles,
+        files: preRestore.map(({ path: filePath, blob }) => ({ path: filePath, blob })),
       }
       const { kept, dropped } = pruneSealedBackups([...existing, record], this.maxBackups)
-      for (const old of dropped) {
-        for (const entry of old.files) await this.blobs.drop(entry.blob)
-      }
       const takeovers = { ...bucket?.takeovers }
       for (const file of toRestore) takeovers[file.path] = null
-      await this.save({
+      const nextLedger: SealedConfigBackupLedger = {
         ...ledger,
         agents: {
           ...ledger.agents,
           [agentId]: { backups: kept, takeovers },
         },
-      })
+      }
+      if (!(await this.save(nextLedger, ledger))) {
+        let changed = false
+        let failed = false
+        for (const item of preRestore) {
+          const outcome = await this.revertFileIfUnchanged(
+            item.path,
+            item.target,
+            item.after,
+            item.before,
+          )
+          if (outcome === 'changed') changed = true
+          else if (outcome === 'failed') failed = true
+        }
+        for (const item of preRestore) await this.blobs.drop(item.blob).catch(() => {})
+        if (failed) {
+          throw new Error(
+            'Could not save the config backup record and could not revert the restored config',
+          )
+        }
+        if (changed) {
+          throw new Error(
+            'Could not save the config backup record; restored config file changed after write so it was left untouched',
+          )
+        }
+        throw new Error('Could not save the config backup record; reverted the restored config')
+      }
+      for (const old of dropped) {
+        for (const entry of old.files) await this.blobs.drop(entry.blob)
+      }
     })
   }
 }

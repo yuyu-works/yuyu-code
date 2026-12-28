@@ -17,9 +17,9 @@ export function unsupportedField(error: unknown): string | undefined {
   if (!isPortError(error) || error.code !== 'invalid_params') return undefined
   const message = error.message.trim()
   const prefix =
-    /^(?:unknown|unrecognized|unexpected|unsupported)\s+(?:field|property|param(?:eter)?|key)s?(?:\s*[:=]\s*|\s+)(["'`]?)(\w+)\1\.?$/i
+    /^(?:unknown|unrecognized|unexpected|unsupported)\s+(?:field|property|param(?:eter)?|key)s?(?:\s*[:=]\s*|\s+)(["'`]?)(\w+|remoteStartedBy\.tools)\1\.?$/i
   const suffix =
-    /^(["'`]?)(\w+)\1\s+(?:is\s+)?(?:unknown|unrecognized|unexpected|not supported|unsupported)\.?$/i
+    /^(["'`]?)(\w+|remoteStartedBy\.tools)\1\s+(?:is\s+)?(?:unknown|unrecognized|unexpected|not supported|unsupported)\.?$/i
   return (prefix.exec(message) ?? suffix.exec(message))?.[2]
 }
 

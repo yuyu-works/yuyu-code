@@ -1,3 +1,4 @@
+import { OPENCODE_OPTIONS_FRESHNESS } from '../agent-manager/options-freshness'
 import { parseJsonVersion } from '../agent-updates'
 import type { AgentDefinition } from '../catalog'
 import { OPENCODE_CLI } from '../installed-cli'
@@ -36,4 +37,5 @@ export const OPENCODE: AgentDefinition = {
     needsInstallScript: true,
   },
   cli: OPENCODE_CLI,
+  optionsFreshness: OPENCODE_OPTIONS_FRESHNESS,
 }

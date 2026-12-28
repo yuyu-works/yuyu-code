@@ -44,6 +44,11 @@ export const LISTING_TEXT: boolean = false
 
 /** Marketplace features whose backend endpoints are not live yet; kept hidden until server support lands. */
 export const MARKETPLACE_FEATURED: boolean = false
+export const MARKETPLACE_PEOPLE: boolean = false
+/** Downloaded or locally authored HTML cards, separate from built-in reply formats. */
+export const MARKETPLACE_CARDS: boolean = false
+/** Bots backed by an account at an external service. */
+export const EXTERNAL_BOTS: boolean = false
 export const MARKETPLACE_SHARE_LINK: boolean = false
 export const MARKETPLACE_REPORT: boolean = false
 export const MARKETPLACE_GITHUB_PUBLISH: boolean = false

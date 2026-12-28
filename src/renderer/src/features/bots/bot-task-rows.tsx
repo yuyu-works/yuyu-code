@@ -22,6 +22,9 @@ import {
   type BotView,
 } from '@shared/bots'
 import { botTargetAccessGrantDisplay } from '@shared/bot-grants'
+import { hasCompleteHandoffText } from '@shared/bot-handoff-ask'
+import { handoffParts } from '@shared/yuyu/shown-parts'
+import { EXTERNAL_NAMES } from '@shared/external-bots'
 import { markHidden } from '@shared/hidden-text'
 import type { BotSshAccessDecision } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
@@ -402,6 +405,8 @@ export function GrantAskRow({
     }
   }
 
+  const incomplete = ask.handoff && !hasCompleteHandoffText(ask.handoff)
+  const blockHandoff = incomplete || Boolean(ask.handoff?.external)
   const canAnswerSsh = Boolean(ask.ssh)
   const requestedPath = targetEntry?.requestedProjectPath ?? null
   const canAnswerTarget = !ask.ssh && Boolean(requestedPath)
@@ -427,7 +432,7 @@ export function GrantAskRow({
     decision: BotTargetAccessDecision,
     options?: { registerProject?: boolean; unregisterProject?: boolean },
   ) => {
-    if (busy) return
+    if (busy || (blockHandoff && decision !== 'decline')) return
     const registerProject = options?.registerProject === true
     const unregisterProject = options?.unregisterProject === true
     setBusy(true)
@@ -442,7 +447,7 @@ export function GrantAskRow({
             decision !== 'decline' && {
               projectMode: 'all_projects' as const,
               projectPaths: [],
-              shown: ['handoff'],
+              shown: handoffParts(ask.handoff),
             }
           : {
               projectMode: 'selected_projects' as const,
@@ -529,11 +534,21 @@ export function GrantAskRow({
         .filter(Boolean)
         .join(' · ')
     : ask.handoff
-      ? t('profile.grantHandoff', {
-          handle: markHidden(ask.handoff.handle),
-          text: markHiddenLines(ask.handoff.text),
-          bot: shownBotName,
-        })
+      ? [
+          ask.handoff.external &&
+            t('targetAccess.handoffLeaves', {
+              name: EXTERNAL_NAMES[ask.handoff.external.provider],
+            }),
+          t('profile.grantHandoff', {
+            handle: markHidden(ask.handoff.handle),
+            text: incomplete
+              ? t('targetAccess.handoffIncomplete')
+              : markHiddenLines(ask.handoff.text),
+            bot: shownBotName,
+          }),
+        ]
+          .filter(Boolean)
+          .join('\n')
       : ask.unregisterProjectOnly
         ? [
             ask.projectName
@@ -605,7 +620,7 @@ export function GrantAskRow({
       <div
         role="button"
         tabIndex={0}
-        className="kbp-ask kbp-ask--clickable"
+        className="kbp-ask kbp-ask--clickable kbp-ask--grant"
         onClick={(event) => {
           if (isInteractiveRowTarget(event.target)) return
           openSource()
@@ -686,7 +701,7 @@ export function GrantAskRow({
                 <Button
                   type="button"
                   size="xs"
-                  disabled={busy}
+                  disabled={busy || blockHandoff}
                   onClick={() => void answerTarget('allow_once')}
                 >
                   {t('targetAccess.handoffAllow')}

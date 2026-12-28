@@ -4,7 +4,13 @@
 import type { Locale } from '@shared/locale'
 import type { Platform } from '@shared/platform'
 import type { SettingsFile } from '@shared/settings'
-import { compareReleaseVersions, type UpdateState, type UpdateStatus } from '@shared/updates'
+import {
+  compareReleaseVersions,
+  type UpdateBusySummary,
+  type UpdateConfirmationAction,
+  type UpdateState,
+  type UpdateStatus,
+} from '@shared/updates'
 
 export type UpdateMode = 'install' | 'link'
 
@@ -311,4 +317,38 @@ export function errorMessage(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
   const line = text.split('\n')[0].trim() || 'Unknown error'
   return line.length > 300 ? `${line.slice(0, 299)}…` : line
+}
+
+export function waitBusyOf(busy: UpdateBusySummary): { sessions: number; terminals?: number } {
+  return busy.terminals > 0
+    ? { sessions: busy.waitableSessions, terminals: busy.terminals }
+    : { sessions: busy.waitableSessions }
+}
+
+export function hasBusySummaryWork(busy: UpdateBusySummary): boolean {
+  return (
+    busy.sessions > 0 ||
+    busy.terminals > 0 ||
+    busy.unsavedFiles > 0 ||
+    busy.probeIncomplete === true
+  )
+}
+
+export function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {
+  return (
+    a.sessions === b.sessions &&
+    a.waitableSessions === b.waitableSessions &&
+    a.terminals === b.terminals &&
+    (a.backgroundTerminals ?? 0) === (b.backgroundTerminals ?? 0) &&
+    (a.probeIncomplete === true) === (b.probeIncomplete === true) &&
+    a.unsavedFiles === b.unsavedFiles &&
+    JSON.stringify(a.terminalDetails ?? []) === JSON.stringify(b.terminalDetails ?? [])
+  )
+}
+
+export function sameConfirmationChoices(
+  a: readonly UpdateConfirmationAction[],
+  b: readonly UpdateConfirmationAction[],
+): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index])
 }

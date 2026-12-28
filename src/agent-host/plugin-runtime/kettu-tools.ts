@@ -13,6 +13,7 @@ import { proxyTarget } from '@shared/proxy-text'
 import { CATALOG, parseToolId } from '@shared/settings-catalog'
 import { TOOL_GROUPS } from '../artifacts/tool-groups'
 import type { Caller } from '../artifacts/tools'
+import { isCardToolName } from '../reply-cards/tools'
 import type { PluginActivityFact } from './activity'
 import type { PluginCallContext } from './call'
 import { HeldParts, type HeldPart, type ReadPart } from './held-parts'
@@ -130,6 +131,11 @@ function callPlace({ project, session }: PluginToolCallOptions): CallPlace {
   return session === undefined || project === null ? null : { session }
 }
 
+/** A card draft belongs to an agent turn, even when the plugin is serving that turn. */
+export function hostPluginToolRule(name: string, group: McpToolGroup | undefined): ToolRule {
+  return isCardToolName(name) ? { closed: 'agent' } : pluginToolRule(name, group)
+}
+
 export class KettuTools {
   private readonly loads = new Map<string, Load>()
   private readonly held = new HeldParts()
@@ -141,7 +147,7 @@ export class KettuTools {
   list(context: PluginCallContext): PluginKettuTool[] {
     return this.deps.service.toolsForPlugins().flatMap((tool) => {
       const group = TOOL_GROUPS.get(tool.name)
-      const rule = pluginToolRule(tool.name, group)
+      const rule = hostPluginToolRule(tool.name, group)
       if (!group || 'closed' in rule || !context.permissions.includes(rule.permission)) return []
       return [
         {
@@ -267,7 +273,7 @@ export class KettuTools {
     if (group === undefined) {
       throw new Error(`There is no tool "${name}". tools.list() gives the ones you may call.`)
     }
-    const rule = pluginToolRule(name, group)
+    const rule = hostPluginToolRule(name, group)
     if ('closed' in rule) {
       const instead = rule.instead ? ` Use ${rule.instead} instead.` : ''
       throw new Error(`"${name}" is closed to plugins: ${TOOL_CLOSED[rule.closed]}.${instead}`)

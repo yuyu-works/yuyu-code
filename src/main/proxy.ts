@@ -13,6 +13,7 @@ import type { ProxyTestResult } from '@shared/ipc'
 import {
   parseCustomProxyUrl,
   DEFAULT_BROWSER_PROXY,
+  isUnusableSavedCustomProxyUrl,
   resolveEffectiveBrowserProxy,
   type BrowserProxySettings,
   type ProxySettings,
@@ -250,6 +251,7 @@ export function sessionProxy(
     })
   }
   // Chromium 要求 proxyRules 仅包含 scheme://host:port，不能带路径或账密凭据。
+  if (isUnusableSavedCustomProxyUrl(proxy.url)) return { mode: 'system' }
   const url = URL.parse(proxy.url.trim())
   if (!url || !url.hostname) return { mode: 'system' }
   return withBypassRules({
@@ -272,6 +274,7 @@ export function browserSessionProxy(
   if (effective.kind === 'direct') return { mode: 'direct' }
   if (effective.kind === 'system') return { mode: 'system' }
   // Chromium 要求 proxyRules 仅包含 scheme://host:port，不能带路径或账密凭据。
+  if (isUnusableSavedCustomProxyUrl(effective.url)) return { mode: 'system' }
   const url = URL.parse(effective.url.trim())
   if (!url || !url.hostname) return { mode: 'system' }
   return withBypassRules({
@@ -588,6 +591,7 @@ function parseHttpProxyAuthFromUrl(url: URL): CustomProxyAuth | null {
  */
 export function parseCustomProxyAuth(proxy: ProxySettings): CustomProxyAuth | null {
   if (proxy.mode !== 'custom') return null
+  if (isUnusableSavedCustomProxyUrl(proxy.url)) return null
   const url = URL.parse(proxy.url.trim())
   if (!url) return null
   return parseHttpProxyAuthFromUrl(url)
@@ -603,6 +607,7 @@ export function parseBrowserProxyAuth(
 ): (CustomProxyAuth & { source: 'browser' | 'global' }) | null {
   const effective = resolveEffectiveBrowserProxy(proxy, browserProxy)
   if (effective.kind !== 'custom') return null
+  if (isUnusableSavedCustomProxyUrl(effective.url)) return null
   const url = URL.parse(effective.url.trim())
   if (!url) return null
   const auth = parseHttpProxyAuthFromUrl(url)
