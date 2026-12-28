@@ -244,6 +244,9 @@
   text-wrap: pretty;
 }
 /* The filters stay on top while the list goes under them. */
+.mkt-head + .ui-segc {
+  margin-top: 16px;
+}
 .mkt-head + .mkt-list {
   margin-top: 22px;
 }
