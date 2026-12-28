@@ -245,8 +245,9 @@ export struct NewSessionPage {
   private preparedCurrent?: () => boolean;
   // A pane can be recreated under the lock screen. Ignore input until its own draft is back.
   @State private draftPending: boolean = false;
-  // False while a computer's agents and projects load: what the page shows then was not chosen.
-  private optionsReady: boolean = false;
+  // The account prompt first renders before the list arrives. Observe readiness so it can
+  // start tracking the chosen account once loading finishes.
+  @State private optionsReady: boolean = false;
   private initialWorkflowApplied: boolean = false;
   private workflowOwner: string = '';
   private hostOnline: boolean = false;

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as kit from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -359,6 +360,13 @@ for (const action of ['disable', 'remove']) {
     assert.deepEqual(mac.calls.slice(start).filter(([m]) => m === 'sessions.create').map(([, p]) => p.agentId), [A]);
   });
 }
+
+test('the account prompt observes readiness even when the first render is still loading', () => {
+  // The page harness strips decorators and redraws everything. On the device, short-circuiting
+  // on a plain false field leaves the prompt without any observable dependency.
+  const source = readFileSync(new URL('../main/ets/pages/NewSessionPage.ets', import.meta.url), 'utf8');
+  assert.match(source, /@State\s+(?:private\s+)?optionsReady\b/);
+});
 
 test('a removal on the computer invalidates a picked account before a pending list returns', async () => {
   const mac = await paired();
