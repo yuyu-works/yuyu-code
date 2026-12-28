@@ -198,7 +198,7 @@ export async function bakePublishedDiagrams(input: {
   const nextPath = (): string => {
     while (true) {
       counter += 1
-      const candidate = `images/kettu-diagram-${counter}.png`
+      const candidate = `images/yuyu-diagram-${counter}.png`
       if (!taken.has(candidate)) {
         taken.add(candidate)
         return candidate

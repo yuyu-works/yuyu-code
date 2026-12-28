@@ -683,7 +683,7 @@ export class ExternalBrowserManager {
     }
   }
 
-  /** True when `sessionId` is restricted to Kettu built-in browser and cannot use external browsers. */
+  /** True when `sessionId` is restricted to Yuyu Code built-in browser and cannot use external browsers. */
   isIsolated(sessionId: string, explicitIsolated = false): boolean {
     return (
       explicitIsolated ||
@@ -698,7 +698,7 @@ export class ExternalBrowserManager {
     if (!this.isIsolated(sessionId)) return
     throw new ToolFailure(
       'not_allowed',
-      'Isolated Bot sessions cannot control your desktop browser. Use Kettu built-in browser instead.',
+      'Isolated Bot sessions cannot control your desktop browser. Use Yuyu Code built-in browser instead.',
     )
   }
 
@@ -1107,7 +1107,7 @@ export class ExternalBrowserManager {
   /** Switches a session between Kettu built-in, Kettu extension, and Chrome 144+ direct. */
   setSessionEngine(sessionId: string, engine: SessionBrowserEngine): ExternalBrowserSessionState {
     if (this.isIsolated(sessionId) && engine !== 'builtin') {
-      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+      throw new Error('Isolated Bot sessions must use Yuyu Code built-in browser')
     }
     return this.transitionSessionTarget(sessionId, {
       engine,
@@ -1119,7 +1119,7 @@ export class ExternalBrowserManager {
   /** Switches a session directly to a specific connected browser extension profile (user-initiated). */
   setSessionExtensionInstance(sessionId: string, instanceId: string): ExternalBrowserSessionState {
     if (this.isIsolated(sessionId)) {
-      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+      throw new Error('Isolated Bot sessions must use Yuyu Code built-in browser')
     }
     const conn = this.extensionServer.getConnection(instanceId)
     if (!conn || !conn.alive) {

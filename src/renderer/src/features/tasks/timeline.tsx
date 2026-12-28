@@ -1,155 +1,29 @@
+// What a round of a step came to, as a card, and the document it handed in.
+
 import type { ReactNode } from 'react'
-import {
-  ArrowTurnBackwardIcon,
-  File01Icon,
-  Message01Icon,
-  Tick02Icon,
-  UserIcon,
-} from '@hugeicons/core-free-icons'
+import { ArrowTurnBackwardIcon, File01Icon, Tick02Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { isBackArrow, type RoundView, type TaskView } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
-import { ProjectPathContext } from '@renderer/features/files/file-refs'
-import { UserContentView } from '@renderer/features/session/entries/user-content'
 import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { clockTime, runningFor } from '@renderer/lib/format'
+import { runningFor } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import {
-  artifactShown,
-  openArtifactTab,
-  openSession,
-  taskPanel,
-  useViewStore,
-} from '@renderer/stores/view'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { artifactShown, openArtifactTab, taskPanel, useViewStore } from '@renderer/stores/view'
 import {
   openStepSession,
   outcomeTitle,
   pickedByText,
   pickLine,
   pickReason,
-  stepHostLabel,
-  workflowTitle,
   stepTitle,
   useModelText,
 } from './model'
-import { StepsSummary } from './ended-summary'
-
-/** A thing on the timeline, in the order it happened: a round of a step, or a note you added. */
-type Item =
-  { kind: 'round'; at: number; round: RoundView } | { kind: 'note'; at: number; text: string }
-
-/** Rounds the timeline shows: finished ones and those at work, not those still queued. */
-const SHOWN = new Set(['starting', 'working', 'picking', 'done', 'stopped', 'stuck'])
-
-/**
- * The task as it went: what was asked and where it came from, a card per round of a step, with
- * who did it, who picked them and why, its outcome and time and what it handed in; the notes you
- * added; then the cards that wait for you and the steps still to come. Once it ended, what it
- * delivered and a row per step instead.
- */
-export function Timeline({ view }: { view: TaskView }) {
-  if (view.status !== 'running') {
-    return (
-      <ProjectPathContext value={view.worktreePath ?? view.projectPath}>
-        <div className="flex flex-col gap-5">
-          <Asked view={view} />
-          <StepsSummary view={view} />
-        </div>
-      </ProjectPathContext>
-    )
-  }
-  const items: Item[] = [
-    ...view.rounds
-      .filter((round) => SHOWN.has(round.state))
-      .map((round): Item => ({ kind: 'round', at: round.startedAt ?? round.queuedAt, round })),
-    ...view.notes.map((note): Item => ({ kind: 'note', at: note.at, text: note.text })),
-  ].sort((a, b) => a.at - b.at)
-  return (
-    <ProjectPathContext value={view.worktreePath ?? view.projectPath}>
-      <div className="flex flex-col gap-2.5">
-        <Asked view={view} />
-        {items.map((item) =>
-          item.kind === 'round' ? (
-            <RoundCard key={item.round.id} view={view} round={item.round} />
-          ) : (
-            <NoteBubble key={`note:${item.at}`} text={item.text} at={item.at} />
-          ),
-        )}
-        <Upcoming view={view} />
-      </div>
-    </ProjectPathContext>
-  )
-}
-
-/** The task's own text at the top, as the message that started it, and where it came from. */
-function Asked({ view }: { view: TaskView }) {
-  return (
-    <div className="ks-user mb-2">
-      <SentText text={view.text} />
-      <StartedFrom view={view} />
-    </div>
-  )
-}
-
-/** Where the task came from, the conversation it opens when it started from one, and when. */
-export function StartedFrom({ view, className }: { view: TaskView; className?: string }) {
-  const { t } = useTranslation('tasks')
-  const from = useSessionsStore((s) => (view.from ? s.byId[view.from.sessionId] : undefined))
-  return (
-    <span
-      className={cn('flex min-w-0 items-center gap-1.5 text-hint text-(--thread-faint)', className)}
-    >
-      <Glyph icon={Message01Icon} size={12} className="shrink-0" />
-      {from ? (
-        <button
-          type="button"
-          className="truncate hover:text-(--thread-ink) hover:underline"
-          onClick={() => openSession(from.id, from.projectPath)}
-        >
-          {t('timeline.startedFrom', {
-            session: sessionTitle(from),
-            workflow: workflowTitle(view, view),
-            time: clockTime(view.createdAt),
-          })}
-        </button>
-      ) : (
-        <span className="truncate">
-          {t('timeline.started', {
-            workflow: workflowTitle(view, view),
-            time: clockTime(view.createdAt),
-          })}
-        </span>
-      )}
-    </span>
-  )
-}
-
-/** Text you wrote, in the same bubble a message you sent has in a session. */
-function SentText({ text }: { text: string }) {
-  return (
-    <div className="ks-user__bubble">
-      <UserContentView content={[{ type: 'text', text }]} />
-    </div>
-  )
-}
-
-function NoteBubble({ text, at }: { text: string; at: number }) {
-  const { t } = useTranslation('tasks')
-  return (
-    <div className="ks-user my-1">
-      <SentText text={text} />
-      <span className="text-hint text-(--thread-faint)">
-        {t('timeline.noteAdded', { time: clockTime(at) })}
-      </span>
-    </div>
-  )
-}
 
 /**
  * What you sent this round back with, when you did in its review. A send back by an agent is that
@@ -163,7 +37,7 @@ function reviewedBack(view: TaskView, round: RoundView) {
 }
 
 /** A round of a step as a card: its head opens the round's session. */
-function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
+export function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
   const { t, i18n } = useTranslation('tasks')
   const now = useNow()
   const hostId = round.hostId ?? hostOfPath(view.projectPath)
@@ -360,50 +234,5 @@ export function DocumentChip({
       <Glyph icon={File01Icon} size={13} className="shrink-0" />
       {children ?? <span className="truncate">{label}</span>}
     </button>
-  )
-}
-
-/** The steps still to come, in the workflow's order, each marked when it waits for you or is pinned. */
-function Upcoming({ view }: { view: TaskView }) {
-  const { t } = useTranslation('tasks')
-  if (view.status !== 'running') return null
-  const furthest = Math.max(
-    -1,
-    ...view.rounds.map((round) => view.workflow.steps.findIndex((s) => s.id === round.stepId)),
-  )
-  const next = view.workflow.steps
-    .slice(furthest + 1)
-    .filter((step) => !view.rounds.some((round) => round.stepId === step.id))
-  if (next.length === 0) return null
-  const hostId = hostOfPath(view.projectPath)
-  return (
-    <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-hint text-(--thread-faint)">
-      <span>{t('timeline.next')}</span>
-      {next.map((step, i) => {
-        const remoteHost = stepHostLabel(view, step.id)
-        return (
-          <span key={step.id} className="inline-flex items-center gap-1.5">
-            {i > 0 && <span aria-hidden>→</span>}
-            <span className="text-(--thread-muted)">{stepTitle(view.workflow, step.id)}</span>
-            {remoteHost && (
-              <Badge variant="neutral" className="font-normal">
-                {remoteHost}
-              </Badge>
-            )}
-            {(step.by === 'you' || step.youReview) && (
-              <Badge variant="warning" className="font-medium">
-                {step.by === 'you' ? t('flow.you') : t('timeline.youReview')}
-              </Badge>
-            )}
-            {view.pins[step.id] && (
-              <span className="inline-flex items-center gap-1">
-                <AgentMark agent={view.pins[step.id]!.agentId} size={11} hostId={hostId} />
-                {t('timeline.pinned')}
-              </span>
-            )}
-          </span>
-        )
-      })}
-    </p>
   )
 }

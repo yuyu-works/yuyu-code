@@ -11,6 +11,7 @@ import { constants } from 'node:fs'
 import { copyFile, lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
 import {
   asksFor,
   drawingCall,
@@ -360,7 +361,7 @@ export class Drawings {
       if (isLoopbackHostLike(url.hostname) !== local) return null
       const answer = await (local ? net.local : net.public)({
         url,
-        headers: { 'user-agent': 'Kettu', accept: 'image/*', 'accept-encoding': 'identity' },
+        headers: { 'user-agent': CLIENT_NAME, accept: 'image/*', 'accept-encoding': 'identity' },
         maxBytes: CARRIED_MEDIA_BYTES,
         signal,
       })

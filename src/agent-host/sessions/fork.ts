@@ -55,6 +55,7 @@ const NOT_FORKED = [
   'turnRole',
   'botTurnRestore',
   'queue',
+  'workflowReturns',
   'rewound',
   'noForkRewind',
   'carried',

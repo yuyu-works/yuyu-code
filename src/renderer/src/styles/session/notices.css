@@ -39,6 +39,20 @@
 .ks-bar__icon {
   color: var(--thread-muted);
 }
+/* A session there is only to read: quieter than a card, on the ground the composer has around it. */
+.ks-bar[data-reading] {
+  gap: 9px;
+  min-height: calc(52px * var(--ui-scale));
+  padding: 8px 12px 8px 16px;
+  border-radius: calc(var(--radius) * 7 / 3);
+  color: var(--thread-quiet);
+  background: var(--composer-tray-bg);
+  box-shadow: inset 0 0 0 var(--border-width) var(--thread-line);
+}
+.ks-bar[data-reading='small'] {
+  min-height: calc(48px * var(--ui-scale));
+  padding: 6px 10px 6px 14px;
+}
 
 /* Notices in the thread, on Tool Call Card's corners and type. */
 .ks-thread .ks-notice {

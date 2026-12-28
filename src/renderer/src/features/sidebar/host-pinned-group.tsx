@@ -566,7 +566,6 @@ export const HostPinnedGroup = memo(function HostPinnedGroup({
                   <TaskRow
                     key={row.id}
                     task={row.task}
-                    origin={row.origin}
                     sortGroupKey={
                       canSort && !hasStatusFilters && rows.length > 1 ? groupKey : undefined
                     }

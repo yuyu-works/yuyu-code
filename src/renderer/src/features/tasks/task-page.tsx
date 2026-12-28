@@ -1,35 +1,22 @@
-import {
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ChangeEvent,
-} from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent } from 'react'
 import {
   Alert02Icon,
   AlertCircleIcon,
-  ArrowRight01Icon,
+  ArrowDown01Icon,
   ArrowUp02Icon,
   Attachment01Icon,
-  BookmarkAdd01Icon,
   Cancel01Icon,
-  CheckmarkCircle02Icon,
   File01Icon,
   FlowIcon,
   GitBranchIcon,
-  GitMergeIcon,
   Image01Icon,
-  MinusSignCircleIcon,
-  MoreHorizontalIcon,
   RefreshIcon,
-  SidebarRightIcon,
+  StopIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
-import { githubReferenceOf, type GitHubReference } from '@shared/git'
 import {
   canSubmitTaskStepDraft,
   EMPTY_TASK_STEP_DRAFT,
@@ -50,10 +37,7 @@ import {
   stepPrefixOf,
   type TaskSummary,
   type TaskView,
-  type WireWorkflowEntry,
 } from '@shared/workflow'
-import { serializeWorkflowToYamlV2 } from '@shared/workflow-ast'
-import { Icon } from '@renderer/components/affect/app-shell'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
@@ -79,7 +63,6 @@ import {
 } from '@renderer/components/ui/resizable'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
-import { useReferenceData } from '@renderer/features/git/gh-reference-data'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { SendFace } from '@renderer/features/session/composer/send-face'
 import { ThemedTools } from '@renderer/features/session/composer/themed-tools'
@@ -92,15 +75,12 @@ import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
-import { errorMessage, host, hostAt, sessionHost, taskHost } from '@renderer/lib/host'
-import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
+import { host, hostAt, sessionHost, taskHost } from '@renderer/lib/host'
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
-import { loadReference } from '@renderer/stores/git'
-import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { retryTaskLists, useTaskAbsence } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -111,45 +91,29 @@ import {
   setTaskFlow,
   taskPanel,
 } from '@renderer/stores/view'
-import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
-import { DeliverableRows } from './deliverables'
 import { KeptWorktreesCard } from './kept-worktrees'
 import { Flowchart } from './flowchart'
-import { latestRound, needKey, progressText, workflowTitle } from './model'
+import { latestRound, needKey, progressText, stepTitle, workflowTitle } from './model'
 import {
   ensureStepAttachmentsUploaded,
   readStepAttachments,
   removeStepAttachment,
   type StepAttachmentDraft,
 } from './step-attachments'
+import { CancelTaskDialog } from './cancel-task-dialog'
 import { DeleteTasksDialog } from './delete-task-dialog'
-import { CancelTaskDialog, TaskMenuItems, TaskTitleField } from './task-menu'
+import { TaskMenuItems, TaskTitleField } from './task-menu'
 import { updateTask } from './actions'
+import { useSaveWorkflow } from './save-workflow'
+import { LostSource, Notice, SourceNotice } from './source-notice'
 import { TaskInspector, type TaskInspectorTab } from './task-inspector'
 import { TaskRing } from './task-ring'
-import { StartedFrom, Timeline } from './timeline'
 import { useTaskSessions, useTaskView } from './use-task'
+import { useSourceState, type SourceState } from './use-workflow-source'
+import { SourceLine, WorkflowPage } from './workflow-page'
+import { WorkflowTabs } from './workflow-tabs'
 
-const PANEL_OPEN_KEY = 'kettu:task-inspector-open'
-
-function readInspectorOpen(): boolean {
-  try {
-    const raw = layoutStorage.getItem(PANEL_OPEN_KEY)
-    if (raw === '0' || raw === 'false') return false
-    return true
-  } catch {
-    return true
-  }
-}
-
-function writeInspectorOpen(open: boolean): void {
-  try {
-    layoutStorage.setItem(PANEL_OPEN_KEY, open ? '1' : '0')
-  } catch {
-    // Ignore storage quota or sandbox restrictions.
-  }
-}
-
+/** The step a page without a choice is about: one that waits or works, else the last one done. */
 function defaultStepOf(view: TaskView): string {
   const active =
     view.needs[0]?.stepId ??
@@ -162,15 +126,15 @@ function defaultStepOf(view: TaskView): string {
 }
 
 /**
- * Plan A native dual-sheet Task workbench:
- * - Left independent SHEET: top bar (TaskRing, title, workflow chip, Flowchart | Timeline
- *   switch, inspector toggle), top-down vertical flowchart or timeline, and bottom NotesComposer.
- * - Right independent SHEET: TaskInspector with Step / Needs / Deliverables / Host & Pin.
+ * A workflow's own page: over it the switch between the conversation it started from and itself;
+ * its steps or their flowchart, with a line for the step at work under them; and beside it, once a
+ * step is picked, that step's details in a sheet of their own.
  */
 export default function TaskPage({ taskId, flow }: { taskId: string; flow: boolean }) {
   const { t } = useTranslation('tasks')
   const task = useTasksStore((s) => s.summaries[taskId])
-  const away = isAway(useOtherHost(task ? hostOfPath(task.projectPath) : null)?.connection ?? null)
+  const source = useSourceState(task)
+  const away = source.kind === 'away'
   const { view, error, retry } = useTaskView(taskId, !!task && !away)
   const sessionIds = (task?.steps ?? []).flatMap((step) =>
     !step.hostId && step.sessionId ? [step.sessionId] : [],
@@ -186,9 +150,13 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
   const [focusNeed, setFocusNeed] = useState<{ key: string; nonce: number } | null>(null)
+  // A step that is not at work, whose details asked for the line that runs it again.
+  const [redoing, setRedoing] = useState<string | null>(null)
+  // The switch went to a conversation that is gone.
+  const [lost, setLost] = useState(false)
 
   const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
-  const inspectorOpen = inspectorPref ?? (hasNeeds ? true : readInspectorOpen())
+  const inspectorOpen = !away && (inspectorPref ?? hasNeeds)
   const inspectorTab: TaskInspectorTab = userTab ?? 'step'
   const workbenchLayout = resolveTaskWorkbenchLayout({
     hasView: !!view,
@@ -211,23 +179,23 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     return defaultStepOf(view)
   }, [view, selectedStepId])
 
-  const toggleInspector = () => {
-    const next = !inspectorOpen
-    setInspectorPref(next)
-    writeInspectorOpen(next)
-  }
-
+  // The step whose details are open. Pressed again, it closes them.
+  const openStepId = inspectorOpen && view ? effectiveStepId : null
   const handleSelectStep = (stepId: string) => {
-    setSelectedStepId(stepId)
-    if (!inspectorOpen) {
-      setInspectorPref(true)
-      writeInspectorOpen(true)
-    }
-    if (inspectorTab !== 'pin') {
-      setUserTab('step')
-    }
+    const again = stepId === openStepId && (inspectorTab === 'step' || inspectorTab === 'pin')
+    setSelectedStepId(again ? null : stepId)
+    setInspectorPref(!again)
+    setRedoing(null)
+    if (inspectorTab !== 'pin') setUserTab('step')
   }
 
+  const need = hasNeeds ? view.needs[0] : undefined
+  const needShown =
+    !!need &&
+    inspectorOpen &&
+    (need.kind === 'circuit_breaker'
+      ? inspectorTab === 'needs'
+      : inspectorTab === 'needs' || (inspectorTab === 'step' && openStepId === need.stepId))
   const handleFocusNeed = () => {
     if (!view || view.needs.length === 0) return
     const firstNeed = view.needs[0]!
@@ -235,7 +203,6 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     if (firstNeed.kind === 'circuit_breaker') {
       if (!inspectorOpen) {
         setInspectorPref(true)
-        writeInspectorOpen(true)
       }
       setUserTab('needs')
       return
@@ -243,7 +210,6 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     setSelectedStepId(firstNeed.stepId)
     if (!inspectorOpen) {
       setInspectorPref(true)
-      writeInspectorOpen(true)
     }
     setUserTab('step')
     const docId = resolveFocusNeedDocumentId(view, firstNeed, useArtifactsStore.getState().hidden)
@@ -257,19 +223,11 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     }
   }
 
-  // The timeline opens at its end, as a thread does, where what waits for you is.
-  const scroller = useRef<HTMLDivElement>(null)
-  const ready = !!view
-  useLayoutEffect(() => {
-    const element = scroller.current
-    if (ready && element) element.scrollTop = element.scrollHeight
-  }, [ready, flow])
-
   // Shown, it counts as read, but for the user's own mark, which opening it took back already.
   const unread = task?.unread === true && !task.manualUnread
   useEffect(() => {
-    if (unread) void updateTask(taskId, { unread: false }).catch(() => {})
-  }, [unread, taskId])
+    if (unread && !away) void updateTask(taskId, { unread: false }).catch(() => {})
+  }, [unread, taskId, away])
 
   if (!task) {
     return (
@@ -279,94 +237,115 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     )
   }
 
-  let body
-  if (view) {
-    body = flow ? (
-      <Flowchart view={view} selectedStepId={effectiveStepId} onSelectStep={handleSelectStep} />
-    ) : (
-      <Timeline view={view} />
-    )
-  } else if (error || away) {
-    body = (
-      <Empty className="mt-12">
-        <EmptyHeader>
-          <EmptyTitle>{t('page.unavailable')}</EmptyTitle>
-          <EmptyDescription>{away ? t('page.hostAway') : error}</EmptyDescription>
-        </EmptyHeader>
-        {!away && (
-          <Button size="sm" variant="outline" onClick={retry}>
-            {t('page.retry')}
-          </Button>
-        )}
-      </Empty>
-    )
-  } else {
-    body = <ThreadSkeleton />
-  }
+  const gone = lost && (source.kind === 'deleted' || source.kind === 'missing')
+  // The line under the page speaks to the step at work, whose details have one of their own once
+  // they are open. Any other step's details ask for it to run that step again.
+  const live =
+    !!view &&
+    resolveTaskStepSendMode({
+      taskStatus: task.status,
+      viewStatus: view.status,
+      round: latestRound(view, effectiveStepId),
+    }) === 'queue'
+  const writes = !gone && !away && (openStepId ? !live && redoing === openStepId : live)
+  const notices = (
+    <>
+      <SourceNotice task={task} view={view} source={source} />
+      {error && !view && !away && (
+        <Notice
+          icon={Alert02Icon}
+          tone="bad"
+          title={t('page.unavailable')}
+          body={error}
+          action={
+            <Button size="sm" variant="outline" className="k-wfn__btn" onClick={retry}>
+              {t('page.retry')}
+            </Button>
+          }
+        />
+      )}
+      {view && need && !away && !needShown && <NeedNotice view={view} onGo={handleFocusNeed} />}
+      {view && <PendingRemoteStopsBar view={view} />}
+      {view && <KeptWorktreesCard view={view} />}
+    </>
+  )
 
   const leftSheet = (
     <div className={cn(SHEET, 'ks-session flex h-full min-h-0 flex-1 flex-col')}>
       <TaskBar
         task={task}
         view={view}
+        source={source}
         flow={flow}
+        lost={gone}
+        onLost={setLost}
         inspectorOpen={inspectorOpen}
-        onToggleInspector={toggleInspector}
+        onToggleInspector={() => setInspectorPref(!inspectorOpen)}
       />
-      {/* Single pinned top guidance bar whenever any step needs attention (zero duplicate NeedCards) */}
-      {view && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
-      {view?.pendingRemoteStops && view.pendingRemoteStops.length > 0 && (
-        <PendingRemoteStopsBar view={view} />
-      )}
-      {/* Top Deliverables Card visible across both Flowchart & Timeline once the task ends */}
-      {view && view.status !== 'running' && <TopDeliverablesCard view={view} />}
-      {view && <KeptWorktreesCard view={view} />}
-      {flow ? (
-        // The vertical flowchart's canvas fills the sheet and pans/zooms smoothly.
-        <div className="flex min-h-0 flex-1 flex-col gap-2 px-5 pt-3 pb-3">
-          {view && (
-            <div data-thread-column="" className="mx-auto w-full max-w-(--thread-column)">
-              <StartedFrom view={view} />
+      <div className="k-wfp" data-look={flow ? 'flow' : 'list'}>
+        {gone ? (
+          <LostSource task={task} view={view} source={source} />
+        ) : flow ? (
+          <div className="k-wfp__flow">
+            {notices}
+            <SourceLine task={task} source={source} />
+            {view ? (
+              <Flowchart
+                view={view}
+                source={source}
+                selectedStepId={openStepId}
+                onSelectStep={handleSelectStep}
+              />
+            ) : (
+              !away && !error && <ThreadSkeleton />
+            )}
+          </div>
+        ) : (
+          <div className="k-wfp__scroll">
+            <div className="k-wfp__grid">
+              {notices}
+              <WorkflowPage
+                task={task}
+                view={view}
+                source={source}
+                openStepId={openStepId}
+                onSelectStep={handleSelectStep}
+              />
             </div>
+          </div>
+        )}
+        <div className="k-wfp__foot" hidden={!writes}>
+          {task.status === 'running' && (
+            <StepActionComposer
+              key={task.id}
+              task={task}
+              view={view}
+              selectedStepId={effectiveStepId}
+              disabled={away}
+            />
           )}
-          {body}
-        </div>
-      ) : (
-        <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-          <div className="ks-thread ks-thread__column mx-auto w-full px-6 pt-4 pb-6">{body}</div>
-        </div>
-      )}
-      <div className="px-5 pb-4">
-        <div
-          data-thread-column=""
-          className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2"
-        >
-          {task.status !== 'running' && <EndedLine task={task} view={view} />}
-          <StepActionComposer
-            key={task.id}
-            task={task}
-            view={view}
-            selectedStepId={effectiveStepId}
-            disabled={away}
-          />
         </div>
       </div>
     </div>
   )
 
   const rightSheet =
-    workbenchLayout.showInspector && view ? (
+    workbenchLayout.showInspector && view && !away && !gone ? (
       <div className={cn(SHEET, 'flex h-full min-h-0 min-w-0 flex-1 flex-col')}>
         <TaskInspector
           overlay={workbenchLayout.showNarrowInspector}
           view={view}
+          source={source}
           selectedStepId={effectiveStepId}
           tab={inspectorTab}
+          redoing={writes}
           onTabChange={setUserTab}
           focusNeed={focusNeed}
+          onRedo={(on) => setRedoing(on ? effectiveStepId : null)}
           onClose={() => {
             setInspectorPref(false)
-            writeInspectorOpen(false)
+            setSelectedStepId(null)
+            setRedoing(null)
           }}
         />
       </div>
@@ -418,7 +397,6 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   )
 }
 
-/** The page of a task deleted since, or never on this host. */
 /** The page of a task on no list: its lists load, one failed, its computer is away, or it is gone. */
 function Unlisted({ taskId }: { taskId: string }) {
   const { t } = useTranslation('tasks')
@@ -487,136 +465,158 @@ function Missing() {
 }
 
 /**
- * The top bar: the ring and the task's name, which a click renames, its More menu, the workflow with
- * the step it is on, Needs you or how it ended; Flowchart | Timeline and inspector toggle on right.
+ * The top bar: the switch between the conversation a workflow came from and itself, or for one that
+ * never had one its ring, its name, which a click renames, and how it stands; then the chevron of
+ * its More menu. On the right, how the page shows it, and stopping it while it runs.
  */
 function TaskBar({
   task,
   view,
+  source,
   flow,
+  lost,
+  onLost,
   inspectorOpen,
   onToggleInspector,
 }: {
   task: TaskSummary
   view: TaskView | undefined
+  source: SourceState
   flow: boolean
+  lost: boolean
+  onLost: (shown: boolean) => void
   inspectorOpen: boolean
   onToggleInspector: () => void
 }) {
   const { t } = useTranslation('tasks')
   const titleRef = useRef<HTMLButtonElement>(null)
-  const rename = useRenaming(() => titleRef.current)
+  const moreRef = useRef<HTMLButtonElement>(null)
+  const rename = useRenaming(() => titleRef.current ?? moreRef.current)
   const [width, setWidth] = useState(0)
   const measure = () => setWidth(titleRef.current?.getBoundingClientRect().width ?? 0)
   const [moreOpen, setMoreOpen] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const saveWorkflow = useSaveWorkflow(view)
   const progress = progressText(task)
+  const away = source.kind === 'away'
+  const tabbed = task.from !== null
   return (
     <TopBar>
-      <BarGroup className={cn('gap-2 overflow-x-clip', BAR_TITLE)}>
-        <span className="grid w-4 shrink-0 place-items-center">
-          <TaskRing task={task} size={16} />
-        </span>
+      <BarGroup className={cn('overflow-x-clip', BAR_TITLE, tabbed ? 'k-tabbed gap-1' : 'gap-1.5')}>
+        {tabbed && !rename.renaming ? (
+          <WorkflowTabs
+            task={task}
+            source={source}
+            selected={lost ? 'source' : 'workflow'}
+            onLost={onLost}
+          />
+        ) : (
+          <span className={cn('grid w-4 shrink-0 place-items-center', tabbed && 'ml-2.25')}>
+            <TaskRing task={task} size={16} />
+          </span>
+        )}
         {rename.renaming ? (
           <TaskTitleField
             task={task}
             caretAt={rename.caretAt}
             onDone={rename.finish}
             style={{ minWidth: width }}
-            className={TITLE_FIELD}
+            className={cn(TITLE_FIELD, tabbed && 'ml-0.5')}
           />
         ) : (
-          <Button
-            ref={titleRef}
-            variant="ghost"
-            title={task.title}
-            className={cn(TITLE_NAME, 'min-w-16')}
-            onClick={(event) => {
-              measure()
-              rename.start(event)
-            }}
-          >
-            <span className="truncate">{task.title}</span>
-          </Button>
-        )}
-        <DropdownMenu
-          open={moreOpen}
-          onOpenChange={setMoreOpen}
-          onOpenChangeComplete={rename.menu.onOpenChangeComplete}
-        >
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="quiet"
-                size="icon-sm"
-                aria-label={t('page.more')}
-                title={t('page.more')}
-                className="shrink-0"
-              />
-            }
-          >
-            <Icon icon={MoreHorizontalIcon} size={16} />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
-            <TaskMenuItems
-              task={task}
-              place="page"
-              onRename={() => {
+          !tabbed && (
+            <Button
+              ref={titleRef}
+              variant="ghost"
+              title={task.title}
+              className={cn(TITLE_NAME, 'min-w-16')}
+              onClick={(event) => {
                 measure()
-                rename.menu.onRename()
+                rename.start(event)
               }}
-              onCancel={() => setCancelling(true)}
-              onDelete={() => setDeleting(true)}
-            />
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <span className="ks-chip shrink-1000" title={workflowTitle(task, view)}>
-          <Glyph icon={FlowIcon} size={13} />
-          <span className="ks-chip__text truncate @max-[44rem]/top-bar:hidden">
-            {workflowTitle(task, view)}
-          </span>
-          {progress && <span className="ks-chip__dim tabular-nums">{progress}</span>}
-        </span>
-        <TaskState task={task} />
+            >
+              <span className="truncate">{task.title}</span>
+            </Button>
+          )
+        )}
+        {!away && !lost && (
+          <DropdownMenu
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            onOpenChangeComplete={rename.menu.onOpenChangeComplete}
+          >
+            <DropdownMenuTrigger
+              render={
+                <button
+                  ref={moreRef}
+                  type="button"
+                  aria-label={t('page.more')}
+                  title={t('page.more')}
+                  className="ks-title-more"
+                />
+              }
+            >
+              <Glyph icon={ArrowDown01Icon} size={12} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
+              <TaskMenuItems
+                task={task}
+                place="page"
+                details={view && { open: inspectorOpen, onToggle: onToggleInspector }}
+                onSaveWorkflow={saveWorkflow}
+                onRename={() => {
+                  measure()
+                  rename.menu.onRename()
+                }}
+                onCancel={() => setCancelling(true)}
+                onDelete={() => setDeleting(true)}
+              />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {!tabbed && (
+          <>
+            <span className="ks-chip shrink-1000" title={workflowTitle(task, view)}>
+              <Glyph icon={FlowIcon} size={13} />
+              <span className="ks-chip__text truncate @max-[44rem]/top-bar:hidden">
+                {workflowTitle(task, view)}
+              </span>
+              {progress && <span className="ks-chip__dim tabular-nums">{progress}</span>}
+            </span>
+            <TaskState task={task} />
+          </>
+        )}
       </BarGroup>
       <BarRoom />
-      <BarGroup className="flex shrink-0 items-center gap-1.5">
-        <SegmentedControl
-          aria-label={t('page.view')}
-          variant="tray"
-          size="sm"
-          value={flow ? 'flow' : 'timeline'}
-          onChange={(value) => setTaskFlow(task.id, value === 'flow')}
-          options={[
-            { value: 'flow', label: t('page.flowchart') },
-            { value: 'timeline', label: t('page.timeline') },
-          ]}
-        />
-        <Button
-          variant="quiet"
-          size="icon-sm"
-          aria-label={t('inspector.toggle')}
-          title={t('inspector.toggle')}
-          aria-pressed={inspectorOpen}
-          onClick={onToggleInspector}
-          className={cn('relative shrink-0', inspectorOpen && 'bg-hover text-primary')}
-        >
-          <Glyph icon={SidebarRightIcon} size={15} />
-          {!inspectorOpen && task.needsYou && task.status === 'running' && (
-            <span
-              aria-hidden
-              className="absolute top-1 right-1 size-1.5 rounded-full bg-attention-dot"
-            />
+      {!lost && (
+        <BarGroup className="flex shrink-0 items-center gap-2">
+          <SegmentedControl
+            aria-label={t('page.view')}
+            variant="tray"
+            size="sm"
+            value={flow ? 'flow' : 'timeline'}
+            onChange={(value) => setTaskFlow(task.id, value === 'flow')}
+            options={[
+              { value: 'flow', label: t('page.flowchart') },
+              { value: 'timeline', label: t('page.timeline') },
+            ]}
+          />
+          {task.status === 'running' && !away && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="rounded-(--button-radius-sm)"
+              title={t('menu.cancelConfirm')}
+              onClick={() => setCancelling(true)}
+            >
+              <Glyph icon={StopIcon} size={15} />
+              <span className="@max-[44rem]/top-bar:sr-only">{t('menu.cancelConfirm')}</span>
+            </Button>
           )}
-        </Button>
-      </BarGroup>
-      <CancelTaskDialog
-        task={task}
-        archive="if-no-output"
-        open={cancelling}
-        onOpenChange={setCancelling}
-      />
+        </BarGroup>
+      )}
+      <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
       <DeleteTasksDialog
         tasks={[task]}
         open={deleting}
@@ -654,78 +654,30 @@ export function TaskState({ task }: { task: TaskSummary }) {
   )
 }
 
-/** In the composer's place once the task ended: how it ended, and its branch merged when it was. */
-function EndedLine({ task, view }: { task: TaskSummary; view: TaskView | undefined }) {
-  const pr = view?.deliverables?.find((d) => d.kind === 'pull_request')
-  const reference = pr ? githubReferenceOf(pr.url) : null
-  if (reference && task.status === 'done' && task.branch) {
-    return <PullLine task={task} reference={reference} />
-  }
-  return <EndedText task={task} merged={false} />
-}
-
-function PullLine({ task, reference }: { task: TaskSummary; reference: GitHubReference }) {
-  const hostId = hostOfPath(task.projectPath)
-  const { data } = useReferenceData(reference, hostId)
-  useEffect(() => loadReference(reference, false, hostId), [reference, hostId])
-  return <EndedText task={task} merged={data?.kind === 'pull' && data.pr.state === 'merged'} />
-}
-
-function EndedText({ task, merged }: { task: TaskSummary; merged: boolean }) {
-  const { t } = useTranslation('tasks')
-  const done = task.status === 'done'
-  const text = done
-    ? task.branch
-      ? t(merged ? 'composer.doneMerged' : 'composer.doneOn', { branch: task.branch })
-      : t('composer.doneLine')
-    : t(task.status === 'dropped' ? 'composer.droppedLine' : 'composer.cancelledLine')
-  return (
-    <p className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-(--thread-line) px-4 py-2.5 text-small text-(--thread-muted)">
-      <Glyph
-        icon={done ? (merged ? GitMergeIcon : CheckmarkCircle02Icon) : MinusSignCircleIcon}
-        size={15}
-        className={cn('shrink-0', done ? 'text-success' : 'text-tertiary')}
-      />
-      <span className="truncate">{text}</span>
-    </p>
-  )
-}
-
-/** Single pinned top guidance bar pointing directly to the waiting step in the right workbench. */
-function PinnedNeedsBar({ view, onFocusNeed }: { view: TaskView; onFocusNeed: () => void }) {
+/** The first thing that waits for the user, while no open details show it. */
+function NeedNotice({ view, onGo }: { view: TaskView; onGo: () => void }) {
   const { t, i18n } = useTranslation('tasks')
-  const first = view.needs[0]
-  if (!first) return null
-  const isError = first.kind === 'stuck' || first.kind === 'end_merge'
-  const stepLabel =
+  const first = view.needs[0]!
+  const bad = first.kind === 'stuck' || first.kind === 'end_merge'
+  const step =
     first.kind === 'circuit_breaker'
       ? t('circuitBreaker.badgeLabel')
       : stepPrefixOf(view.workflow, first.stepId, i18n.language)
-  const label =
-    view.needs.length > 1
-      ? t('workbench.needsBannerMulti', { count: view.needs.length, step: stepLabel })
-      : t('workbench.needsBannerSingle', { step: stepLabel })
   return (
-    <div className="shrink-0 border-b border-(--border-subtle) px-5 py-2">
-      <div
-        data-thread-column=""
-        className={cn(
-          'mx-auto flex w-full max-w-(--thread-column) items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-small',
-          isError
-            ? 'bg-(--danger-tint) text-danger'
-            : 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)',
-        )}
-      >
-        <span className="inline-flex min-w-0 items-center gap-2 font-medium">
-          <Glyph icon={isError ? Alert02Icon : AlertCircleIcon} size={14} className="shrink-0" />
-          <span className="truncate">{label}</span>
-        </span>
-        <Button size="xs" variant="outline" className="shrink-0" onClick={onFocusNeed}>
-          <span>{t('workbench.needsBannerGo')}</span>
-          <Glyph icon={ArrowRight01Icon} size={12} />
+    <Notice
+      icon={bad ? Alert02Icon : AlertCircleIcon}
+      tone={bad ? 'bad' : 'wait'}
+      title={
+        view.needs.length > 1
+          ? t('workbench.needsBannerMulti', { count: view.needs.length, step })
+          : t('workbench.needsBannerSingle', { step })
+      }
+      action={
+        <Button size="sm" variant="outline" className="k-wfn__btn" onClick={onGo}>
+          {t('workbench.needsBannerGo')}
         </Button>
-      </div>
-    </div>
+      }
+    />
   )
 }
 
@@ -764,88 +716,6 @@ function PendingRemoteStopsBar({ view }: { view: TaskView }) {
             <span className="min-w-0 font-medium">{text}</span>
           </div>
         ))}
-      </div>
-    </div>
-  )
-}
-
-const EMPTY_WORKFLOWS: WireWorkflowEntry[] = []
-
-/** Pinned top Deliverables Card rendered once a task finishes, visible in both Flowchart and Timeline. */
-function TopDeliverablesCard({ view }: { view: TaskView }) {
-  const { t } = useTranslation('tasks')
-  const hostId = hostOfPath(view.projectPath)
-  const entries = useWorkflowsStore(
-    (s) => s.byHost[workflowsKey(hostId)]?.entries ?? EMPTY_WORKFLOWS,
-  )
-  const libraryLoaded = useWorkflowsStore((s) => s.byHost[workflowsKey(hostId)]?.loaded === true)
-  useEffect(() => {
-    if (!libraryLoaded && view.status === 'done') {
-      void useWorkflowsStore.getState().load(hostId)
-    }
-  }, [hostId, libraryLoaded, view.status])
-  const [savingWorkflow, setSavingWorkflow] = useState(false)
-  const [savedToLibrary, setSavedToLibrary] = useState(false)
-  const deliverables = view.deliverables ?? []
-  const isAdHocWorkflow =
-    view.status === 'done' &&
-    libraryLoaded &&
-    !savedToLibrary &&
-    !entries.some((entry) => entry.id === view.workflowId)
-
-  if (deliverables.length === 0 && !isAdHocWorkflow) return null
-
-  const handleSaveAsMyWorkflow = async () => {
-    if (savingWorkflow) return
-    setSavingWorkflow(true)
-    try {
-      const yamlText = serializeWorkflowToYamlV2(view.workflow)
-      const prepared = prepareWorkflowForHostSave(yamlText, hostId)
-      const saved = await hostAt(hostId, 'workflows.save', { text: prepared.text, approve: true })
-      await useWorkflowsStore.getState().load(hostId)
-      setSavedToLibrary(true)
-      toast(t('workbench.savedWorkflowToast', { name: saved.entry.name }), undefined, {
-        tone: 'success',
-        ...(prepared.notice ? { description: prepared.notice } : {}),
-      })
-    } catch (reason) {
-      toast(errorMessage(reason), undefined, { tone: 'warning' })
-    } finally {
-      setSavingWorkflow(false)
-    }
-  }
-
-  return (
-    <div className="shrink-0 border-b border-(--border-subtle) px-5 py-2.5">
-      <div
-        data-thread-column=""
-        className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2 rounded-xl bg-(--thread-card) px-3.5 py-2.5 shadow-(--thread-card-shadow)"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-small font-semibold text-primary">
-            <Glyph icon={CheckmarkCircle02Icon} size={14} className="text-success" />
-            <span>{t('workbench.deliverablesTitle')}</span>
-          </span>
-          {isAdHocWorkflow && (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={savingWorkflow}
-              onClick={() => void handleSaveAsMyWorkflow()}
-            >
-              <Glyph icon={BookmarkAdd01Icon} size={12} />
-              <span>{t('workbench.saveWorkflow')}</span>
-            </Button>
-          )}
-        </div>
-        {deliverables.length > 0 && (
-          <DeliverableRows
-            deliverables={deliverables}
-            panel={taskPanel(view.id)}
-            projectPath={view.worktreePath ?? view.projectPath}
-            local={hostId === null}
-          />
-        )}
       </div>
     </div>
   )
@@ -893,7 +763,7 @@ function StepActionComposer({
   const activeStepId = resolveTaskComposerStepId(view, selectedStepId)
   const step = activeStepId ? view?.workflow.steps.find((s) => s.id === activeStepId) : undefined
   const round = view && step ? latestRound(view, step.id) : undefined
-  const stepLabel = view && step ? stepPrefixOf(view.workflow, step.id, i18n.language) : task.title
+  const stepLabel = view && step ? stepTitle(view.workflow, step.id) : task.title
   const sendMode = resolveTaskStepSendMode({
     taskStatus: task.status,
     viewStatus: view?.status,
@@ -1245,9 +1115,11 @@ function StepActionComposer({
                 )}
               </span>
               <span className="kettu-tray__group ml-auto">
-                <span className="truncate px-1.5 text-hint text-(--shell-faint)">
+                <span className="truncate px-1.5 text-hint text-(--shell-muted)">
                   {isSelectedRunningLocal
-                    ? t('workbench.sendToStepHint', { step: stepLabel })
+                    ? t(task.from === null ? 'return.stepOnlyPlain' : 'return.stepOnly', {
+                        step: stepLabel,
+                      })
                     : t('workbench.retriggerHint', { step: stepLabel })}
                 </span>
               </span>

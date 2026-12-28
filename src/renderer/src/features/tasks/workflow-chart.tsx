@@ -367,14 +367,7 @@ function StepTile({
   const name = localStepName(workflow, step.id)
   const mode = stepModeOf(step)
   const line = stepLine(tools, step, t)
-  const titles = toolTitles(tools, step)
   const stepNum = String(index + 1).padStart(2, '0')
-  const who =
-    mode === 'input'
-      ? t('workflow.card.tip.yours')
-      : index === 0 && agentId
-        ? t('workflow.card.tip.first', { agent: agentName })
-        : t('workflow.card.tip.picks', { who: whoPicksText({ workflow, pins: {} }, step.id) })
 
   return (
     <HoverCard>
@@ -416,42 +409,85 @@ function StepTile({
           {t(`newSession.workflow.mode.${mode}`)}
         </span>
       </HoverCardTrigger>
-      <HoverCardContent side="right" align="start" sideOffset={8} className="w-72 p-3">
-        <div className="flex flex-col gap-1.5 text-meta leading-relaxed">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-ui font-medium text-primary">
-              {stepNum} {name}
-            </span>
-            <span
-              className={cn(
-                'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-                modeBadgeTone(mode),
-              )}
-            >
-              {t(`newSession.workflow.mode.${mode}`)}
-            </span>
-          </div>
-          {step.prompt && (
-            <span className="line-clamp-5 whitespace-pre-line text-secondary">{step.prompt}</span>
-          )}
-          {mode === 'review' && (
-            <span className="text-secondary">{t('workflow.card.tip.see')}</span>
-          )}
-          {step.host && !isLocalHostAlias(step.host) && (
-            <span className="text-secondary">
-              {t('tasks:flow.onHost', { host: step.host })}
-              {step.project ? ` · ${step.project}` : ''}
-            </span>
-          )}
-          {titles.length > 0 && (
-            <span className="text-secondary">
-              {t('workflow.card.node.uses', { tools: listOf(titles) })}
-            </span>
-          )}
-          <span className="text-tertiary">{who}</span>
-        </div>
-      </HoverCardContent>
+      <StepTip
+        workflow={workflow}
+        tools={tools}
+        step={step}
+        index={index}
+        agentId={agentId}
+        agentName={agentName}
+      />
     </HoverCard>
+  )
+}
+
+/** What a step is told and who does it, beside its tile. */
+export function StepTip({
+  workflow,
+  tools,
+  step,
+  index,
+  agentId,
+  agentName,
+  doer,
+  side = 'right',
+}: {
+  workflow: Workflow
+  tools: readonly SuggestedTool[]
+  step: WorkflowStep
+  index: number
+  agentId: AgentId | null
+  agentName: string
+  /** Who does it, when that is settled before it starts. */
+  doer?: string
+  side?: 'right' | 'top'
+}) {
+  const { t } = useTranslation(['session', 'tasks'])
+  const name = localStepName(workflow, step.id)
+  const mode = stepModeOf(step)
+  const titles = toolTitles(tools, step)
+  const stepNum = String(index + 1).padStart(2, '0')
+  const who =
+    mode === 'input'
+      ? t('workflow.card.tip.yours')
+      : (doer ??
+        (index === 0 && agentId
+          ? t('workflow.card.tip.first', { agent: agentName })
+          : t('workflow.card.tip.picks', { who: whoPicksText({ workflow, pins: {} }, step.id) })))
+  return (
+    <HoverCardContent side={side} align="start" sideOffset={8} className="w-72 p-3">
+      <div className="flex flex-col gap-1.5 text-meta leading-relaxed">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-ui font-medium text-primary">
+            {stepNum} {name}
+          </span>
+          <span
+            className={cn(
+              'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
+              modeBadgeTone(mode),
+            )}
+          >
+            {t(`newSession.workflow.mode.${mode}`)}
+          </span>
+        </div>
+        {step.prompt && (
+          <span className="line-clamp-5 whitespace-pre-line text-secondary">{step.prompt}</span>
+        )}
+        {mode === 'review' && <span className="text-secondary">{t('workflow.card.tip.see')}</span>}
+        {step.host && !isLocalHostAlias(step.host) && (
+          <span className="text-secondary">
+            {t('tasks:flow.onHost', { host: step.host })}
+            {step.project ? ` · ${step.project}` : ''}
+          </span>
+        )}
+        {titles.length > 0 && (
+          <span className="text-secondary">
+            {t('workflow.card.node.uses', { tools: listOf(titles) })}
+          </span>
+        )}
+        <span className="text-tertiary">{who}</span>
+      </div>
+    </HoverCardContent>
   )
 }
 

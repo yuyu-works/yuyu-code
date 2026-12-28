@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
 } from 'react'
 import {
   Add01Icon,
@@ -159,7 +160,10 @@ import {
 } from '@renderer/stores/sessions'
 import { openComputerSettings } from '@renderer/features/settings/host-sections'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
-import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
+import { useProjectWorkflows } from './use-project-workflows'
+import { WorkflowRecord } from './workflow-record'
+import { placeWorkflows } from '@shared/workflow-step-rows'
+import { pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { isRunningTerminal, useTerminalsStore } from '@renderer/stores/terminals'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
@@ -260,7 +264,7 @@ import {
 import { useSidebarStatusMatches, type SidebarStatusMatches } from './use-sidebar-status-matches'
 import { useStableActiveRows } from './use-stable-active-rows'
 import { SortableGroup, SortableList } from './sortable-list'
-import { TaskRow } from './task-row'
+import { TaskRow } from './task-row-part'
 import { RowHostName } from './row-host-name'
 import { UnreadHosts } from './unread-hosts'
 
@@ -2037,9 +2041,7 @@ export const ProjectGroup = memo(function ProjectGroup({
       [summaries, project, allProjects, hostId, shownBotIds],
     ),
   )
-  const tasks = useTasksStore(
-    useShallow((s) => (project ? listedTasks(s.summaries, ownedFolders) : [])),
-  )
+  const { tasks, record } = useProjectWorkflows(ownedFolders)
   const baseRows = useMemo(
     () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top', undefined, key),
     [tree, tasks, sortMode, customOrder, key],
@@ -2066,12 +2068,16 @@ export const ProjectGroup = memo(function ProjectGroup({
     () => prioritizeDraftRows(baseRows, projectDraftedIds, { sortMode }),
     [baseRows, projectDraftedIds, sortMode],
   )
-  const activeOrderedRows = useStableActiveRows(
+  const stableRows = useStableActiveRows(
     prioritizedRows,
     activeSessionsFirst,
     sortMode,
     customOrder,
     away,
+  )
+  const activeOrderedRows = useMemo(
+    () => (sortMode === 'custom' ? stableRows : placeWorkflows(stableRows, tasks)),
+    [sortMode, stableRows, tasks],
   )
   const rows = useMemo(
     () =>
@@ -2510,6 +2516,8 @@ export const ProjectGroup = memo(function ProjectGroup({
         data-sticky={showingAllRows ? '' : undefined}
         data-drop={unpinDropHot ? 'into' : undefined}
         data-menu={moreOpen || menuOpen || undefined}
+        data-record={record.length === 0 ? undefined : drawn ? 'beside' : ''}
+        style={{ '--k-rec-digits': String(record.length).length } as CSSProperties}
       >
         <ContextMenu
           onOpenChange={setMenuOpen}
@@ -2520,6 +2528,7 @@ export const ProjectGroup = memo(function ProjectGroup({
           <ContextMenuTrigger render={drawn ?? row} />
           {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
         </ContextMenu>
+        {record.length > 0 && <WorkflowRecord tasks={record} />}
         {drawn ? (
           <ThemedRowMenu
             open={moreOpen}
@@ -2644,7 +2653,6 @@ const GroupRow = memo(function GroupRow({
   return (
     <TaskRow
       task={row.task}
-      origin={row.origin}
       indent={indent}
       tabStopDisabled={tabStopDisabled}
       showHost={showHost}

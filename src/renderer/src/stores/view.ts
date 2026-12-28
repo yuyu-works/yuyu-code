@@ -3442,8 +3442,8 @@ function marketplaceView(
   }
 }
 
-/** A task's page, on its flowchart by default unless `flow: false` asks for its timeline. */
-export function openTask(taskId: string, { flow = true }: { flow?: boolean } = {}): void {
+/** A task's page, opening on its timeline unless the flowchart was requested. */
+export function openTask(taskId: string, { flow = false }: { flow?: boolean } = {}): void {
   const before = useViewStore.getState()
   guardViewChange(
     () => {

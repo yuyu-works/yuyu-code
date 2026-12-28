@@ -317,7 +317,11 @@ export function tasksValidators(
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.note': (params) => {
       const o = fields(params)
-      return { taskId: taskId(o), text: string(o, 'text', TASK_NOTE_CHARS) }
+      return {
+        taskId: taskId(o),
+        text: string(o, 'text', TASK_NOTE_CHARS),
+        ...optionalRequestId(o),
+      }
     },
     'tasks.pin': (params) => {
       const o = fields(params)

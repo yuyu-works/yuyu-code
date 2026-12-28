@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Workflow, WorkflowStep } from './workflow'
 import {
+  betweenSource,
   estimateFlowLabelSize,
   flowLaneEdges,
   laneMiddle,
@@ -232,6 +233,20 @@ describe('flow-layout back-arrow lanes and label spacing', () => {
     expect(wideBacks[1]!.label[0] - wideBacks[0]!.label[0]).toBeGreaterThan(
       narrowBacks[1]!.label[0] - narrowBacks[0]!.label[0],
     )
+  })
+
+  it('moves measured return labels with the chart between the source conversation pills', () => {
+    const layout = layoutFlow(fourStepTwoBacks, TASK_METRICS, {
+      labelSizeOf: (edge) => (edge.back ? { width: 180, height: 18 } : null),
+    })
+    const placed = betweenSource(layout, TASK_METRICS, 28, 12)
+    expect(placed.source?.map((pill) => pill.at)).toEqual(['start', 'end'])
+    expect(placed.edges[0]?.labelBox).toBeNull()
+    for (const edge of layout.edges.filter((edge) => edge.back)) {
+      const moved = placed.edges.find((item) => item.id === edge.id)!
+      expect(moved.label).toEqual([edge.label[0], edge.label[1] + 40])
+      expect(moved.labelBox).toEqual({ ...edge.labelBox, y: edge.labelBox!.y + 40 })
+    }
   })
 
   it('lists exact lane edge ids via flowLaneEdges and preserves disjointness under sideways()', () => {

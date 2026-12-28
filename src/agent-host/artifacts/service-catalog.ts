@@ -199,10 +199,10 @@ export function externalInstructions(flags: GuideFlags): string {
     capabilities.push('read/write project memory')
   }
   if (surfaces.length > 0) {
-    capabilities.push(`drive Kettu ${surfaces.join('/')} when available`)
+    capabilities.push(`drive Yuyu Code ${surfaces.join('/')} when available`)
   }
 
-  const notes = ['You are connected to Kettu over its local external MCP server.']
+  const notes = ['You are connected to Yuyu Code over its local external MCP server.']
   if (capabilities.length > 0) {
     const joined =
       capabilities.length === 1
@@ -220,7 +220,7 @@ export function externalInstructions(flags: GuideFlags): string {
     notes.push('Call read_kettu_guide with a topic name before using specialized tools.')
   }
   if (!flags.memory && !flags.disabledGroups?.includes('memory')) {
-    notes.push('Memory is currently turned off in Kettu settings.')
+    notes.push('Memory is currently turned off in Yuyu Code settings.')
   }
   return notes.join(' ')
 }

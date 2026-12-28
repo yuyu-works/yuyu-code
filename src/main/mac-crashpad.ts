@@ -6,6 +6,7 @@ import { realpath as fsRealpath } from 'node:fs/promises'
 import { posix as pathPosix } from 'node:path'
 import { promisify } from 'node:util'
 import { compareReleaseVersions, parseReleaseVersion } from '@shared/updates'
+import { PRODUCT_NAME } from '@shared/yuyu/brand'
 import type { Logger } from './log'
 
 const execFileAsync = promisify(execFile)
@@ -243,7 +244,7 @@ export async function cleanStaleCrashpadHandlers(
     platform = process.platform,
     execPath = process.execPath,
     crashDumpsDir = '',
-    productName = 'Kettu',
+    productName = PRODUCT_NAME,
     currentVersion = '',
     currentPid = process.pid,
     uid = process.getuid?.() ?? 0,
@@ -326,14 +327,14 @@ export async function cleanStaleCrashpadHandlers(
       versions.add(candidate.version)
     } catch (error) {
       if (!isEsrch(error)) {
-        log.warn('Could not stop a stale crashpad handler from an earlier Kettu version')
+        log.warn('Could not stop a stale crashpad handler from an earlier Yuyu Code version')
       }
     }
   }
 
   if (stopped.length > 0) {
     log.info(
-      `Stopped ${stopped.length} stale crashpad handler(s) from earlier Kettu version(s): ${[...versions].join(', ')}`,
+      `Stopped ${stopped.length} stale crashpad handler(s) from earlier Yuyu Code version(s): ${[...versions].join(', ')}`,
     )
   }
   return stopped

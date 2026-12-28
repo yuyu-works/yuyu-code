@@ -1,5 +1,6 @@
 // CLI formatting and execution helpers for `kettu mcp` subcommands.
 
+import { CLI_NAME } from '@shared/yuyu/brand'
 import {
   resolveExternalMcpSettings,
   type ExternalMcpSettings,
@@ -47,7 +48,7 @@ export function externalMcpReport(
     return `${lines.join('\n')}\n`
   }
   const bridgeCmd = formatCommand(
-    { command: status.bridgeCommand || 'kettu', args: status.bridgeArgs },
+    { command: status.bridgeCommand || CLI_NAME, args: status.bridgeArgs },
     platform,
   )
   lines.push(`Stdio bridge: ${bridgeCmd}`)

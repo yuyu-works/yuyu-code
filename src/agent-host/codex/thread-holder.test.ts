@@ -14,7 +14,7 @@ const ASKER = 110
 const AT = 1_000_000_000
 const APP_SERVER = '/Users/someone/bin/codex app-server'
 const HELPER =
-  '/Applications/Kettu.app/Contents/Frameworks/Kettu Helper.app/Contents/MacOS/Kettu Helper --type=utility'
+  '/Applications/Yuyu Code.app/Contents/Frameworks/Yuyu Code Helper.app/Contents/MacOS/Yuyu Code Helper --type=utility'
 
 const row = (pid: number, ppid: number, command: string, startedAt = AT): ProcessRow => ({
   pid,
@@ -26,7 +26,7 @@ const row = (pid: number, ppid: number, command: string, startedAt = AT): Proces
 
 const BASE = [
   row(1, 0, '/sbin/launchd'),
-  row(90, 1, '/Applications/Kettu.app/Contents/MacOS/Kettu'),
+  row(90, 1, '/Applications/Yuyu Code.app/Contents/MacOS/Yuyu Code'),
   row(SELF, 90, HELPER),
   row(ASKER, SELF, APP_SERVER),
 ]
@@ -86,24 +86,27 @@ describe('threadHolder', () => {
   })
 
   it.each([
+    '/Applications/Yuyu Code.app/Contents/MacOS/Yuyu Code',
+    '/opt/yuyu-code/yuyu-code',
     HELPER.replace('/Applications/', '/Users/someone/Applications/'),
-    '/x/Electron Helper --type=utility --user-data-dir=/Users/someone/Library/Kettu Dev --lang=en',
-    '/home/someone/.local/share/kettu/node/bin/node /home/someone/kettu/daemon/agent-host.cjs',
-  ])('names another Kettu: %s', async (host) => {
+    '/x/Electron Helper --type=utility --user-data-dir=/Users/someone/Library/Yuyu Code Dev --lang=en',
+    '/home/someone/.local/share/yuyu-code/node/bin/node /home/someone/yuyu-code/daemon/agent-host.cjs',
+  ])('names another Yuyu Code: %s', async (host) => {
     const { find } = await setUp([...BASE, row(300, 1, host), row(301, 300, APP_SERVER)])
     expect(await find([301])).toBe('other-kettu')
   })
 
   it.each([
+    ['a separate installation', '/Applications/Kettu.app/Contents/MacOS/Kettu', APP_SERVER],
     ['the Codex app', '/Applications/Codex.app/Contents/MacOS/Codex', APP_SERVER],
     ['a terminal', '-zsh', '/opt/homebrew/bin/codex'],
-    ['a folder named kettu', '/bin/zsh /work/kettu/run.sh', APP_SERVER],
-  ])('names a program outside Kettu: %s', async (_name, starter, command) => {
+    ['a folder named yuyu-code', '/bin/zsh /work/yuyu-code/run.sh', APP_SERVER],
+  ])('names a program outside Yuyu Code: %s', async (_name, starter, command) => {
     const { find } = await setUp([...BASE, row(400, 1, starter), row(401, 400, command)])
     expect(await find([401])).toBe('external')
   })
 
-  it("names a terminal's Codex outside, also in this Kettu's terminal", async () => {
+  it("names a terminal's Codex outside, also in this Yuyu Code's terminal", async () => {
     const { find } = await setUp([
       ...BASE,
       row(95, 90, HELPER),
@@ -129,7 +132,7 @@ describe('threadHolder', () => {
   it('ends no process and says no path, command or pid', async () => {
     const { control, find } = await setUp([...BASE, row(400, 1, '-zsh'), row(401, 400, APP_SERVER)])
     const text = holderText(THREAD, await find([401]))
-    expect(text).toBe(`Codex thread ${THREAD} is held by a program outside Kettu (external)`)
+    expect(text).toBe(`Codex thread ${THREAD} is held by a program outside Yuyu Code (external)`)
     expect(control.kill).not.toHaveBeenCalled()
     expect(control.taskkill).not.toHaveBeenCalled()
   })
@@ -146,7 +149,7 @@ describe('a resume Codex refuses for another writer', () => {
       log: () => {},
       threadHeld,
     })
-    server.on('initialize', () => ({ userAgent: 'Kettu/0.180.0 (test)', codexHome: '/codex' }))
+    server.on('initialize', () => ({ userAgent: 'Yuyu-Code/0.180.0 (test)', codexHome: '/codex' }))
     server.on('thread/resume', () => {
       throw new FakeRpcError(-32600, `thread ${THREAD} already has an active writer`)
     })

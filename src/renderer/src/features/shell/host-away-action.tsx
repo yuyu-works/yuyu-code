@@ -25,11 +25,13 @@ export function HostAwayAction({
   connection,
   hostId,
   isWsl = false,
+  variant = 'outline',
   className,
 }: {
   connection: HostConnection
   hostId?: string
   isWsl?: boolean
+  variant?: 'default' | 'outline'
   className?: string
 }) {
   const { t } = useTranslation('settings')
@@ -37,11 +39,7 @@ export function HostAwayAction({
   const signingIn = useAccountStore((s) => s.status?.state === 'signing-in')
   const action = isWeb ? null : actionFor(connection, cloudOn, isWsl && Boolean(hostId))
   if (!action) return null
-  const props = {
-    variant: 'outline',
-    size: 'sm',
-    className,
-  } as const
+  const props = { variant, size: 'sm', className } as const
   switch (action) {
     case 'signIn':
       return (

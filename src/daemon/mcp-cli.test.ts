@@ -54,7 +54,7 @@ describe('kettu mcp CLI formatting', () => {
       }),
       'darwin',
     )
-    expect(report).toContain('Stdio bridge: kettu mcp connect kettu --data /tmp/kettu-data')
+    expect(report).toContain('Stdio bridge: yuyu mcp connect kettu --data /tmp/kettu-data')
   })
 
   it('prints a recovery hint when Local HTTP failed to listen', () => {

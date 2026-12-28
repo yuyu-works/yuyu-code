@@ -98,8 +98,8 @@ describe('publishing embedded diagrams without leaking diagram data', () => {
 
     expect(baked).not.toBeNull()
     expect(baked!.extraFiles).toHaveLength(1)
-    expect(baked!.extraFiles[0]!.path).toBe('images/kettu-diagram-1.png')
-    expect(baked!.entryText).toContain('![Public flow](images/kettu-diagram-1.png)')
+    expect(baked!.extraFiles[0]!.path).toBe('images/yuyu-diagram-1.png')
+    expect(baked!.entryText).toContain('![Public flow](images/yuyu-diagram-1.png)')
     expect(baked!.entryText).toContain('*(Private diagram)*')
     // No kettu://artifact/ URLs, no art_* IDs, and no content from unreferenced pages remain.
     expect(baked!.entryText).not.toContain('kettu://artifact/')
@@ -168,16 +168,16 @@ describe('publishing embedded diagrams without leaking diagram data', () => {
     const parsed = JSON.parse(baked!.entryText) as { slides: Record<string, unknown>[] }
     expect(parsed.slides[0]).toMatchObject({
       layout: 'image',
-      image: 'images/kettu-diagram-1.png',
+      image: 'images/yuyu-diagram-1.png',
       boxes: { image: { x: 80, y: 120, w: 900, h: 480 } },
     })
     expect(parsed.slides[1]).toMatchObject({
       layout: 'bullets',
-      image: 'images/kettu-diagram-1.png',
+      image: 'images/yuyu-diagram-1.png',
     })
     expect(parsed.slides[2]).toMatchObject({ layout: 'blank' })
     const blankElements = parsed.slides[3]!.elements as Record<string, unknown>[]
-    expect(blankElements[0]).toMatchObject({ type: 'image', image: 'images/kettu-diagram-1.png' })
+    expect(blankElements[0]).toMatchObject({ type: 'image', image: 'images/yuyu-diagram-1.png' })
     expect(blankElements[1]).toMatchObject({ type: 'text', text: 'Missing chart' })
     const valid = parseDeck(baked!.entryText, new Set(baked!.extraFiles.map((file) => file.path)))
     expect('deck' in valid).toBe(true)
@@ -288,7 +288,7 @@ describe('publishing embedded diagrams without leaking diagram data', () => {
     if (!('deck' in parsed)) return
     expect(parsed.deck.slides[0]).toMatchObject({
       layout: 'image',
-      image: 'images/kettu-diagram-1.png',
+      image: 'images/yuyu-diagram-1.png',
       alt: 'Diagram',
     })
     expect(parsed.deck.slides[1]).toMatchObject({
@@ -440,7 +440,7 @@ describe('publishing embedded diagrams without leaking diagram data', () => {
     expect(prepared).not.toBeNull()
     const published = prepared!.entryBytes.toString('utf8')
     expect(prepared!.extraFiles).toHaveLength(1)
-    expect(published).toContain('![Public flow](images/kettu-diagram-1.png)')
+    expect(published).toContain('![Public flow](images/yuyu-diagram-1.png)')
     expect(published).toContain('*(Mixed scheme)*')
     expect(published).not.toMatch(/kettu:\/\//i)
     expect(published).not.toContain(DIAGRAM_ID)

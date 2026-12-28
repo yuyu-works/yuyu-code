@@ -937,7 +937,7 @@ export interface TaskSummary {
   /** When it ended, done, dropped or cancelled; absent from an older host. */
   endedAt?: number | null
   /**
-   * The session whose suggestion card started it, whose row it takes in the sidebar; absent from
+   * The session whose suggestion card started it, independent of the task's own row; absent from
    * an older host.
    */
   from?: { sessionId: string } | null

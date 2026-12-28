@@ -413,6 +413,7 @@ export interface SuggestionsDeps {
       from: { sessionId: string; outside: boolean; channel: boolean },
       given?: ResolvedWorkflow,
     ): Promise<TaskView>
+    stopped?(taskId: string, sessionId: string): boolean
     cancel(taskId: string, sessionId: string): Promise<TaskView>
     /** The user started the task from the app at `portId`. */
     started?(taskId: string, portId: string): void
@@ -960,10 +961,13 @@ export class WorkflowSuggestions {
     return view
   }
 
-  /** Use it instead: a card folded by Do it here waits again. */
+  /** A declined or stopped suggestion waits for another explicit approval. */
   async reconsider(id: string): Promise<WorkflowSuggestion> {
     const record = this.record(id)
-    if (record.answer.kind !== 'declined') {
+    const stopped =
+      record.answer.kind === 'started' &&
+      this.deps.tasks.stopped?.(record.answer.taskId, record.sessionId)
+    if (record.answer.kind !== 'declined' && !stopped) {
       throw new HostError('conflict', t('workflow.cardAnswered'))
     }
     record.answer = { kind: 'waiting' }

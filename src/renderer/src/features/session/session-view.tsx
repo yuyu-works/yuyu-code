@@ -123,6 +123,12 @@ import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
 
+const RecordNotice = lazySoon(() =>
+  import('@renderer/features/tasks/record-notice').then((module) => ({
+    default: module.RecordNotice,
+  })),
+)
+
 // Remember idle preloads too, so a warm session skips the skeleton on its first render.
 let threadSettled = false
 const Thread = lazySoon(async () => {
@@ -141,6 +147,7 @@ export function SessionView({
   awayBar,
   lockedBar,
   composer,
+  composerLine,
   embedded = false,
   blank,
 }: {
@@ -155,6 +162,8 @@ export function SessionView({
   lockedBar?: ReactNode
   /** A composer of the page that holds the session, such as an external Bot's, in place of its own. */
   composer?: ReactNode
+  /** What the empty composer says there, in place of its own line. */
+  composerLine?: string
   /** Compact mode when embedded inside a secondary workbench pane (e.g. TaskInspector). */
   embedded?: boolean
   /** What stands in for the thread before the first message, in a side chat's window. */
@@ -282,6 +291,7 @@ export function SessionView({
       awayBar={awayBar}
       lockedBar={lockedBar}
       composer={composer}
+      composerLine={composerLine}
       embedded={embedded}
       blank={blank}
     />
@@ -295,6 +305,7 @@ function SessionBody({
   awayBar,
   lockedBar,
   composer,
+  composerLine,
   embedded,
   blank,
 }: {
@@ -304,6 +315,7 @@ function SessionBody({
   awayBar?: ReactNode
   lockedBar?: ReactNode
   composer?: ReactNode
+  composerLine?: string
   embedded: boolean
   blank?: ReactNode
 }) {
@@ -747,6 +759,8 @@ function SessionBody({
       <div
         ref={sessionRootRef}
         className="ks-session relative flex h-full min-h-0 flex-col [contain:size_layout]"
+        data-embedded={embedded || undefined}
+        style={embedded ? ({ '--pane-gutter': `${gutter}px` } as CSSProperties) : undefined}
         {...drop.handlers}
         {...waitingPause.handlers}
       >
@@ -773,6 +787,11 @@ function SessionBody({
                       className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col"
                       data-thread-body={sessionId}
                     >
+                      {!embedded && (
+                        <PartBoundary>
+                          <RecordNotice sessionId={sessionId} />
+                        </PartBoundary>
+                      )}
                       {summary.task && <StepSentBack summary={summary} />}
                       {!archived && !away && !sessionIsArchived && !archivedProject && (
                         <ProjectConfigSkippedBanner
@@ -869,6 +888,7 @@ function SessionBody({
                               sessionId={sessionId}
                               agentName={name}
                               mustSwitch={agentRemoved || agentOff}
+                              line={composerLine}
                               swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
                               trayState={stateRow}
                               trayAgentId={summary.agentId}

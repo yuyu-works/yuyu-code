@@ -149,7 +149,7 @@ function DiagramEmbedNodeView({ node, deleteNode }: NodeViewProps) {
 
 const diagramNodeView = ReactNodeViewRenderer(DiagramEmbedNodeView)
 
-const BAKED_DIAGRAM_SRC = /(?:^|\/)kettu-diagram-\d+\.png(?:[?#]|$)/
+const BAKED_DIAGRAM_SRC = /(?:^|\/)yuyu-diagram-\d+\.png(?:[?#]|$)/
 const BAKED_WIDE_PX = 720
 
 function createIconSvg(icon: IconSvgElement, size: number, className?: string): SVGSVGElement {

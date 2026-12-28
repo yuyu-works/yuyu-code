@@ -13,10 +13,10 @@ export type ThreadHolder = 'this-run' | 'last-run' | 'other-kettu' | 'external' 
 const KINDS: ThreadHolder[] = ['this-run', 'last-run', 'other-kettu', 'external', 'unknown']
 
 const SAID: Record<ThreadHolder, string> = {
-  'this-run': 'a process this run of Kettu started',
-  'last-run': 'a process the last run of this Kettu left',
-  'other-kettu': 'another Kettu',
-  external: 'a program outside Kettu',
+  'this-run': 'a process this run of Yuyu Code started',
+  'last-run': 'a process the last run of Yuyu Code left',
+  'other-kettu': 'another Yuyu Code instance',
+  external: 'a program outside Yuyu Code',
   unknown: 'a process that could not be identified',
 }
 
@@ -48,13 +48,13 @@ function lineOf(rows: Map<number, ProcessRow>, pid: number): ProcessRow[] {
 
 const isAppServer = (row: ProcessRow): boolean => /\sapp-server(?:\s|$)/.test(row.command ?? '')
 
-/** The app or its helpers, a development build on Kettu's data folder, or the `kettu` CLI's host. */
+/** The app or its helpers, a development build on Yuyu Code's data folder, or the `yuyu` CLI's host. */
 function isKettu({ command = '' }: ProcessRow): boolean {
   const program = command.split(' --')[0]!.trim()
   return (
-    /(?:^|[\\/])kettu(?: helper(?: \([a-z]+\))?)?(?:\.exe)?$/i.test(program) ||
-    /\s--user-data-dir=.*[\\/]Kettu(?: Dev)?(?=\s--|$)/.test(command) ||
-    /[\\/]kettu[\\/]daemon[\\/]agent-host\.c?js(?:\s|$)/.test(command)
+    /(?:^|[\\/])(?:yuyu code|yuyu-code)(?: helper(?: \([a-z]+\))?)?(?:\.exe)?$/i.test(program) ||
+    /\s--user-data-dir=.*[\\/]Yuyu Code(?: Dev)?(?=\s--|$)/.test(command) ||
+    /[\\/](?:yuyu-code|Yuyu Code Daemon)[\\/]daemon[\\/]agent-host\.c?js(?:\s|$)/.test(command)
   )
 }
 

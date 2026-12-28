@@ -480,7 +480,6 @@ export const PinnedSectionBody = memo(function PinnedSectionBody({
                   <TaskRow
                     key={row.id}
                     task={row.task}
-                    origin={row.origin}
                     sortGroupKey={
                       canSortSess && !hasStatusFilters && model.rows.length > 1
                         ? PINNED_GROUP

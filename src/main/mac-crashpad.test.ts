@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { cleanStaleCrashpadHandlers, parseDarwinPsOutput, type MacProcessRow } from './mac-crashpad'
 
 const UID = 501
-const APP_BUNDLE = '/Applications/Kettu.app'
-const EXEC_PATH = `${APP_BUNDLE}/Contents/MacOS/Kettu`
+const APP_BUNDLE = '/Applications/Yuyu Code.app'
+const EXEC_PATH = `${APP_BUNDLE}/Contents/MacOS/Yuyu Code`
 const HANDLER_LINK = `${APP_BUNDLE}/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler`
 const HANDLER_REAL = `${APP_BUNDLE}/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler`
-const CRASH_DB = '/Users/alice/Library/Application Support/Kettu/Crashpad'
+const CRASH_DB = '/Users/alice/Library/Application Support/Yuyu Code/Crashpad'
 
 const OLD_START = 'Fri Dec 25 08:00:00 2026'
 const CURRENT_START = 'Fri Dec 25 10:00:00 2026'
@@ -24,7 +24,7 @@ function crashpadArgs(
   const {
     exe = HANDLER_LINK,
     database = CRASH_DB,
-    productName = 'Kettu',
+    productName = 'Yuyu Code',
     version = '0.1.99',
     includeMonitorFlag = true,
   } = options
@@ -115,7 +115,7 @@ describe('macOS stale chrome_crashpad_handler cleanup (#11286)', () => {
       platform: 'darwin',
       execPath: EXEC_PATH,
       crashDumpsDir: CRASH_DB,
-      productName: 'Kettu',
+      productName: 'Yuyu Code',
       currentVersion: '0.1.107',
       currentPid: 5000,
       uid: UID,
@@ -131,7 +131,7 @@ describe('macOS stale chrome_crashpad_handler cleanup (#11286)', () => {
 
     const allLogs = [...log.info.mock.calls, ...log.warn.mock.calls].flat().join(' ')
     expect(allLogs).not.toContain('/Users/alice')
-    expect(allLogs).not.toContain('/Applications/Kettu.app')
+    expect(allLogs).not.toContain('/Applications/Yuyu Code.app')
     expect(allLogs).not.toContain('--database=')
     expect(allLogs).not.toContain('chrome_crashpad_handler')
   })
@@ -157,7 +157,7 @@ describe('macOS stale chrome_crashpad_handler cleanup (#11286)', () => {
       'different userData crashpad database folder',
       {
         args: crashpadArgs({
-          database: '/Users/alice/Library/Application Support/Kettu Dev/Crashpad',
+          database: '/Users/alice/Library/Application Support/Yuyu Code Dev/Crashpad',
         }),
       },
     ],
@@ -186,13 +186,13 @@ describe('macOS stale chrome_crashpad_handler cleanup (#11286)', () => {
       },
     ],
     [
-      'same version as running Kettu',
+      'same version as running Yuyu Code',
       {
         args: crashpadArgs({ version: '0.1.107' }),
       },
     ],
     [
-      'newer version than running Kettu',
+      'newer version than running Yuyu Code',
       {
         args: crashpadArgs({ version: '0.1.108' }),
       },
@@ -258,7 +258,7 @@ describe('macOS stale chrome_crashpad_handler cleanup (#11286)', () => {
       platform: 'darwin',
       execPath: EXEC_PATH,
       crashDumpsDir: CRASH_DB,
-      productName: 'Kettu',
+      productName: 'Yuyu Code',
       currentVersion: '0.1.107',
       currentPid: 5000,
       uid: UID,
@@ -299,7 +299,7 @@ describe('macOS stale chrome_crashpad_handler cleanup (#11286)', () => {
       platform: 'darwin',
       execPath: EXEC_PATH,
       crashDumpsDir: CRASH_DB,
-      productName: 'Kettu',
+      productName: 'Yuyu Code',
       currentVersion: '0.1.107',
       currentPid: 5000,
       uid: UID,
@@ -314,7 +314,7 @@ describe('macOS stale chrome_crashpad_handler cleanup (#11286)', () => {
     expect(killed).toEqual([])
   })
 
-  it('does nothing when another Kettu main process from the same bundle is still running', async () => {
+  it('does nothing when another Yuyu Code main process from the same bundle is still running', async () => {
     const stale: MacProcessRow = {
       pid: 1462,
       ppid: 1,
@@ -341,7 +341,7 @@ describe('macOS stale chrome_crashpad_handler cleanup (#11286)', () => {
       platform: 'darwin',
       execPath: EXEC_PATH,
       crashDumpsDir: CRASH_DB,
-      productName: 'Kettu',
+      productName: 'Yuyu Code',
       currentVersion: '0.1.107',
       currentPid: 5000,
       uid: UID,
@@ -371,7 +371,7 @@ describe('macOS stale chrome_crashpad_handler cleanup (#11286)', () => {
     const base = {
       execPath: EXEC_PATH,
       crashDumpsDir: CRASH_DB,
-      productName: 'Kettu',
+      productName: 'Yuyu Code',
       currentVersion: '0.1.107',
       currentPid: 5000,
       uid: UID,

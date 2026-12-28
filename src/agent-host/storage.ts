@@ -1,5 +1,6 @@
 // The host's JSON files: versioned, migrated at load, written atomically and debounced.
 
+import { workflowReturnsOf, type WorkflowReturn } from './sessions/workflow-returns'
 import { access, copyFile, link, open, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
@@ -876,6 +877,7 @@ export interface SessionRecord {
   pendingInterSession?: QueuedPrompt[]
   /** Callers that got a "not idle" report and await one final idle or terminal notification. */
   pendingIdleReports?: PendingIdleReport[]
+  workflowReturns?: WorkflowReturn[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
@@ -2440,6 +2442,7 @@ export function parseSessionsFile(
       ...dismissedReferencesOf(item.dismissedReferences),
       ...earlierOf(item.earlier),
       ...carryOf(item.carry),
+      ...workflowReturnsOf(item.workflowReturns),
       ...worktreeOf(item.worktree),
       ...agentWorktreeOf(item.agentWorktree),
       ...(item.folderMoved === true ? { folderMoved: true as const } : {}),

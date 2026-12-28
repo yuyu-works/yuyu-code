@@ -2677,7 +2677,7 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
           }
           if ('autoCompactThreshold' in entry) {
             if (!takesKettuAutoCompact(harnessId)) {
-              problems.push(`"agents.${harnessId}" has no Kettu auto-compact threshold`)
+              problems.push(`"agents.${harnessId}" has no Yuyu Code auto-compact threshold`)
             } else if (
               entry.autoCompactThreshold !== null &&
               !isAgyAutoCompactThreshold(entry.autoCompactThreshold)
@@ -3717,7 +3717,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         }
         if (entry.autoCompactThreshold !== undefined) {
           const problem = !takesKettuAutoCompact(harnessId)
-            ? `"agents.${harnessId}" has no Kettu auto-compact threshold`
+            ? `"agents.${harnessId}" has no Yuyu Code auto-compact threshold`
             : isAgyAutoCompactThreshold(entry.autoCompactThreshold)
               ? null
               : `"agents.${harnessId}.autoCompactThreshold" must be false or a whole percent from ${AGY_AUTO_COMPACT_SPEC.min} to ${AGY_AUTO_COMPACT_SPEC.max}`

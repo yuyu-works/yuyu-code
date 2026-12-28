@@ -5529,6 +5529,7 @@ describe('worktree requests', () => {
         options: {},
       },
       'tasks.retriggerStep': { taskId: 't-0123456789ab', stepId: 'build', text: 'x' },
+      'tasks.note': { taskId: 't-0123456789ab', text: 'x' },
     } as const
     for (const [method, params] of Object.entries(sends)) {
       const check = posix[method as keyof typeof sends] as (params: unknown) => unknown
