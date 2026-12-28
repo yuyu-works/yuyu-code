@@ -207,12 +207,7 @@ import {
   stepTargetSpecs,
 } from './remote'
 import { beginLaunch, launchUnanswered, startMissed } from './remote-launch'
-import {
-  noteRemoteTurn,
-  type RemoteStopDeps,
-  RemoteStopManager,
-  resetRemoteTurnForSend,
-} from './remote-stops'
+import { noteRemoteTurn, RemoteStopManager, resetRemoteTurnForSend } from './remote-stops'
 import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
 import {
   isMultiRepoWorktree,
@@ -365,7 +360,6 @@ export interface TaskRemoteBridge {
   callTimeoutMs?: number
   /** Optional timed retry schedule (ms) for connected-but-failing deferred remote stops. */
   stopRetryDelaysMs?: readonly number[]
-  stopIfCurrent?: RemoteStopDeps['stopIfCurrent']
 }
 
 /** A step of a task as its start and its end are told: no note, report or text of the task. */
@@ -1102,7 +1096,6 @@ export class TaskEngine implements TaskSessionHooks {
       syncRemoteEvents: () => this.syncRemoteEvents(),
       callRemote: (call, ms) => this.callRemote(call, ms),
       timeoutMs: () => this.remoteCallTimeoutMs(),
-      stopIfCurrent: deps.remote?.stopIfCurrent?.bind(deps.remote),
       ...(deps.remote?.stopRetryDelaysMs ? { retryDelaysMs: deps.remote.stopRetryDelaysMs } : {}),
       log: (level, message) => deps.log(level, message),
     })
@@ -1510,20 +1503,7 @@ export class TaskEngine implements TaskSessionHooks {
     const ref = hostId
       ? this.byRemoteSession.get(remoteSessionKey(hostId, sessionId))
       : this.bySession.get(sessionId)
-    if (!ref) return null
-    const task = this.tasks.get(ref.taskId)
-    if (!task || task.status !== 'running' || !task.from) return null
-    const round = task.rounds.find((r) => r.id === ref.roundId)
-    if (
-      !round ||
-      !LIVE.has(round.state) ||
-      round.pausedByCircuitBreaker ||
-      round.sessionId !== sessionId ||
-      (round.hostId ?? null) !== (hostId ?? null)
-    ) {
-      return null
-    }
-    return task.from.sessionId
+    return ref ? (this.tasks.get(ref.taskId)?.from?.sessionId ?? null) : null
   }
 
   /** The step a session works for, as its summary names it. */

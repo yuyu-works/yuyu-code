@@ -135,7 +135,7 @@ const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0
 export interface FileLockOptions {
   /** Maximum time to wait for another process to release the lock (default 10s). */
   timeoutMs?: number
-  /** Maximum age of a leftover reclaim sentinel (default 30s). */
+  /** Age after which a lock file is treated as stale even if its PID is alive (default 30s). */
   staleMs?: number
   /** Grace window before an unreadable/empty lock file is reclaimed as corrupt (default 2s). */
   corruptGraceMs?: number
@@ -371,7 +371,9 @@ export function withFileLock<T>(
 
       const stale = record
         ? !activeFileLockOwners.has(record.owner) &&
-          (record.pid === process.pid || !isPidAlive(record.pid))
+          (record.pid === process.pid ||
+            !isPidAlive(record.pid) ||
+            now - record.createdAt >= staleMs)
         : now - info.mtimeMs >= corruptGraceMs
 
       if (stale) {

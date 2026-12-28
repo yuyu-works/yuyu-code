@@ -66,7 +66,6 @@ async function createRemoteHarness(options: {
   stored?: TaskRecord[]
   now?: () => number
   stopRetryDelaysMs?: readonly number[]
-  noConditionalStop?: boolean
   onRemoteCall: (call: HostBridgeCall) => Promise<HostBridgeAnswer> | HostBridgeAnswer
 }) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-remote-stops-'))
@@ -117,8 +116,8 @@ async function createRemoteHarness(options: {
     titleTask: async () => null,
     git: {
       isRepo: async () => false,
-      checkedOut: async () => null,
       head: async () => null,
+      checkedOut: async () => null,
       uncommitted: async () => [],
       merging: async () => false,
       conflicts: async () => [],
@@ -141,19 +140,6 @@ async function createRemoteHarness(options: {
       selfHostId: () => SELF_HOST,
       selfHostName: () => 'Local Mac',
       call: async (call) => options.onRemoteCall(call),
-      stopIfCurrent: options.noConditionalStop
-        ? undefined
-        : async (guard) => {
-            expect(guard.starterHostId).toBe(SELF_HOST)
-            expect(guard.starterSessionId).toBeTruthy()
-            expect(guard.turnStartedAt).toBeGreaterThan(0)
-            return options.onRemoteCall({
-              kind: 'stop_session',
-              hostId: guard.hostId,
-              sessionId: guard.sessionId,
-              cascade: true,
-            })
-          },
       onEventsNeeded: (needed) => {
         eventsNeeded.push(needed)
       },
@@ -244,18 +230,12 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
         taskOriginId = call.params.remoteStartedBy?.sessionId ?? ''
         return {
           ok: true,
-          data: {
-            id: 'remote-s1',
-            status: 'running',
-            projectPath: '/remote/repo',
-            turnStartedAt: 5_000,
-          },
+          data: { id: 'remote-s1', status: 'running', projectPath: '/remote/repo' },
         }
       }
       if (call.kind === 'inspect_session') {
         if (!online) return { ok: false, code: 'offline', message: 'Host offline' }
         return inspectAnswer(call.sessionId, {
-          summaryExtra: { turnStartedAt: 5_000 },
           remoteStartedBy: { hostId: SELF_HOST, hostName: 'Local Mac', sessionId: taskOriginId },
         })
       }
@@ -749,18 +729,17 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     }
   })
 
-  it('retries only for the original turn on a host with conditional stop support', async () => {
+  it('still stops when the original step turn is still running (modern and older remote hosts)', async () => {
     const localNow = 1_700_000_000_000
     const remoteClock = localNow + 10 * 3_600_000 // Paired computer clock 10 hours ahead
 
-    for (const mode of ['modern-same-turn', 'legacy-host', 'unguarded'] as const) {
+    for (const mode of ['modern-same-turn', 'legacy-host'] as const) {
       let online = true
       let taskOriginId = ''
       let stopsOnReconnect = 0
       let reconnecting = false
 
       const h = await createRemoteHarness({
-        noConditionalStop: mode === 'unguarded',
         now: () => localNow,
         onRemoteCall: (call) => {
           if (call.kind === 'list_targets') return targetAnswer(online)
@@ -773,7 +752,7 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
                 id: `remote-${mode}`,
                 status: 'running',
                 projectPath: '/remote/repo',
-                ...(mode !== 'legacy-host'
+                ...(mode === 'modern-same-turn'
                   ? { turnStartedAt: remoteClock + 1_000, userTurnAt: remoteClock + 900 }
                   : {}),
               },
@@ -828,10 +807,8 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
       h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
       await h.settle()
 
-      expect(stopsOnReconnect).toBe(mode === 'modern-same-turn' ? 1 : 0)
-      const pending = h.engine.get(task.id).pendingRemoteStops
-      if (mode === 'unguarded') expect(pending?.[0]?.reason).toBe('failed')
-      else expect(pending).toBeUndefined()
+      expect(stopsOnReconnect).toBe(1)
+      expect(h.engine.get(task.id).pendingRemoteStops).toBeUndefined()
     }
   })
 })

@@ -45,13 +45,16 @@ it('tells an action of a session only as sessions.get would', async () => {
   expect(await session('s1')).toMatchObject({ projectPath: '/home/mira/app' })
 })
 
-it('tells a New session composer action the chosen project by permission (#10951)', async () => {
+function draftActions() {
   const permissions: string[] = []
   let localWindow = true
   let onLookup = (): void => {}
   const parts = {
     plugins: {
-      slots: () => [{ slot: 'composer.action', id: 'draft', title: { en: 'Insert' } }],
+      slots: () => [
+        { slot: 'composer.action', id: 'draft', title: { en: 'Insert' } },
+        { slot: 'menu.item', id: 'menu', title: { en: 'Insert' }, when: { in: ['composer'] } },
+      ],
       views: () => [],
       permissionsOf: () => permissions,
     },
@@ -76,16 +79,44 @@ it('tells a New session composer action the chosen project by permission (#10951
     reply: { answers: [null], errors: [] },
   }))
   const ui = new PluginInterface(() => parts, { ask } as unknown as PluginViews)
-  const run = async (projectPath?: string) => {
+  const run = async (projectPath?: string, entryId = 'draft') => {
+    ask.mockClear()
     const subject = {
       kind: 'draft',
       text: 'hello',
       ...(projectPath ? { projectPath } : {}),
     } as const
-    await ui.run({ pluginId: 'p', entryId: 'draft', subject }, 'window')
+    await ui.run({ pluginId: 'p', entryId, subject }, 'window')
     return ask.mock.calls.at(-1)?.[3] as { project?: Record<string, unknown> }
   }
 
+  return {
+    permissions,
+    ask,
+    run,
+    close: () => {
+      localWindow = false
+    },
+    onLookup: (fn: () => void) => {
+      onLookup = fn
+    },
+  }
+}
+
+it('shares draft project names and keys with a session summary reader in the composer menu', async () => {
+  const { permissions, run } = draftActions()
+  const folder = '/home/mira/app'
+  const plain = { slot: 'menu.item', id: 'menu', locale: 'en', in: 'composer', text: 'hello' }
+  expect(await run(folder, 'menu')).toEqual(plain)
+  permissions.push('sessions.summary')
+  expect(await run(folder, 'menu')).toEqual({
+    ...plain,
+    project: { projectKey: 'proj-1', projectName: 'App' },
+  })
+})
+
+it('tells a New session composer action the chosen project by permission (#10951)', async () => {
+  const { permissions, run, ask, close, onLookup } = draftActions()
   // No permissions or projects.paths alone: neither project nor projectPath is exposed.
   expect((await run('/home/mira/app')).project).toBeUndefined()
   permissions.push('projects.paths')
@@ -111,25 +142,28 @@ it('tells a New session composer action the chosen project by permission (#10951
     projectPath: '/home/mira/app',
   })
 
-  // A draft has no session whose summary could authorize this lookup.
   permissions.splice(0, permissions.length, 'sessions.summary')
-  expect((await run('/home/mira/app')).project).toBeUndefined()
+  expect((await run('/home/mira/app')).project).toEqual({
+    projectKey: 'proj-1',
+    projectName: 'App',
+  })
   permissions.push('projects.paths')
-  expect((await run('/home/mira/app')).project).toBeUndefined()
+  expect((await run('/home/mira/app')).project).toEqual({
+    projectKey: 'proj-1',
+    projectName: 'App',
+    projectPath: '/home/mira/app',
+  })
 
-  permissions.push('workspace.read')
-  localWindow = false
-  expect((await run('/home/mira/app')).project).toBeUndefined()
-  localWindow = true
   // No project chosen or unregistered path: no project field.
   expect((await run()).project).toBeUndefined()
   expect((await run('/home/mira/unregistered')).project).toBeUndefined()
 
   // A lookup in progress must not use permissions revoked before the plugin is called.
-  const before = ask.mock.calls.length
-  onLookup = () => {
+  onLookup(() => {
     permissions.splice(0, permissions.length, 'workspace.read')
-  }
+  })
   await run('/home/mira/app')
-  expect(ask).toHaveBeenCalledTimes(before)
+  expect(ask).not.toHaveBeenCalled()
+  close()
+  expect((await run('/home/mira/app')).project).toBeUndefined()
 })

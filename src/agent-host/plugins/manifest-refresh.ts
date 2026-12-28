@@ -23,6 +23,7 @@ import { recheckApproval } from './controls'
 import { readPackage, readPackageFolder, type PluginPackage } from './package'
 import type { PluginAppVersion } from './manifest'
 import { readPublishedPackage } from './published-package'
+import { fingerprintOf } from './recall-hold'
 import type { KeptProgram, PluginAccessDigests, PluginRecord } from './store'
 import { updateSendsOf } from './update-channels'
 
@@ -111,7 +112,8 @@ async function evaluateLocalManifest(
   checks: ManifestChecks,
 ): Promise<LocalManifestEvaluation> {
   const { source, fingerprint, contents } = record
-  const files = fingerprint && installedFiles(await readPackageFolder(packageDir), fingerprint)
+  const unpacked = await readPackageFolder(packageDir)
+  const files = fingerprint ? installedFiles(unpacked, fingerprint) : unpacked
   if (!files) throw new HostError('conflict', t('plugins.updateChanged'))
   const pkg =
     source.kind === 'local' && source.zip === undefined
@@ -135,6 +137,8 @@ async function evaluateLocalManifest(
   }
   const revision = 'local:' + record.dir + ':' + manifestVersion(checks.appVersion)
   const updateToken = checks.digest(record, pkg, revision, added)
+  // Older installations have no fingerprint. Record the bytes we just checked.
+  record.fingerprint ??= fingerprintOf(unpacked)
   return { pkg, afterDigests, added, revision, updateToken }
 }
 
@@ -147,7 +151,6 @@ export async function refreshStaleManifests(
   records: readonly PluginRecord[],
   deps: ManifestChecks & {
     packageDir: (record: PluginRecord) => string
-    disable: (record: PluginRecord) => Promise<boolean>
     now: () => number
     touch: (record: PluginRecord) => void
     log: LogFn
@@ -161,7 +164,6 @@ export async function refreshStaleManifests(
     try {
       evaluated = await evaluateLocalManifest(record, deps.packageDir(record), deps)
     } catch (error) {
-      if (await deps.disable(record)) changed = true
       deps.log('warn', `Could not re-parse manifest for plugin ${record.id}: ${logText(error)}`)
       continue
     }

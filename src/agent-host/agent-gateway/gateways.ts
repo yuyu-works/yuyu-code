@@ -27,7 +27,7 @@ import { providerSecrets } from '@shared/yuyu/provider-secrets'
 import { hostLabelOf } from '../providers/backup'
 import { knownModels } from '../providers/model-facts'
 import { fetchProviderModels } from '../providers/probe'
-import { ProviderRedirectError } from '../providers/probe-fetch'
+import { createProviderProbeFetch } from '../providers/probe-fetch'
 import { mergeUpstreamModels } from '../providers/upstream-models'
 import type { Fetch } from '../proxy-fetch'
 import { isObject } from '../settings-file'
@@ -39,6 +39,7 @@ import { servedIds, type GatewayModelList } from './listing'
 const FRESH_MS = 30_000
 /** Ticks set in a row are told of once. */
 const TELL_MS = 500
+const FIRST_LIST_MS = 4_000
 
 /** A display label omits the scheme. Bind the cache to the full target and its source,
  * without writing credentials, their digests or a user file path to disk. */
@@ -56,7 +57,9 @@ function credentialsOf({ key, headers }: ConfiguredGateway): Set<string> {
 
 /** An endpoint can echo a header in a model id or in its catalog metadata. */
 function echoesCredential(models: unknown, configured: ConfiguredGateway): boolean {
-  const secrets = credentialsOf(configured)
+  // Short local keys often also name the host or a model namespace.
+  const secrets = [...credentialsOf(configured)].filter((secret) => secret.length >= 12)
+  if (secrets.length === 0) return false
   const contains = (value: unknown): boolean => {
     if (typeof value === 'string') {
       for (const secret of secrets) if (value.includes(secret)) return true
@@ -100,13 +103,13 @@ export interface AgentGatewaysDeps {
   /** The models in the agent's menu changed after they were last handed out. */
   menuChanged(agentId: AgentId): void
   now?(): number
+  firstListMs?: number
   tellMs?: number
 }
 
 interface Live {
   configured: ConfiguredGateway
   binding: string
-  approved: boolean
   address: string
   trouble: AgentGatewayTrouble | null
   askedAt: number | null
@@ -235,10 +238,22 @@ export class AgentGateways {
     return { models, newModels: providerNewModels({ models, newModels: kept?.newModels }) }
   }
 
-  /** Opening a session only reads the cache. A new target needs a manual refresh first. */
+  /**
+   * The models to list for a session of the agent; null leaves the agent's own. A gateway that
+   * never listed any is asked now, for as long as a start can wait.
+   */
   async offered(agentId: AgentId): Promise<GatewayModelList | null> {
     const live = await this.sync(agentId)
     if (!live || !this.deps.inUse(agentId)) return null
+    if (!this.keptFor(agentId, live)) {
+      const waitMs = this.deps.firstListMs ?? FIRST_LIST_MS
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        this.read(agentId, live),
+        new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs))),
+      ]).finally(() => clearTimeout(timer))
+      if (this.live.get(agentId) !== live || !this.deps.inUse(agentId)) return null
+    }
     const kept = this.keptFor(agentId, live)
     live.menu = menuOf(live, kept)
     if (!kept || kept.models.length === 0) return null
@@ -264,13 +279,8 @@ export class AgentGateways {
    * Without `tell` the caller reads the menu again itself.
    */
   async refresh(agentId: AgentId, force = false, tell = true): Promise<void> {
-    const shown = this.live.get(agentId)
     const live = await this.sync(agentId)
     if (!live || !this.deps.inUse(agentId)) return
-    // Only the gateway refresh action on the same configuration can authorize discovery.
-    // Refreshing agent options also passes force, but never tell.
-    if (force && tell && shown === live) live.approved = true
-    if (!live.approved) return
     const since = live.askedAt === null ? Infinity : this.now() - live.askedAt
     if (!force && live.trouble === null && since >= 0 && since < FRESH_MS) return
     await this.read(agentId, live)
@@ -286,7 +296,7 @@ export class AgentGateways {
     await Promise.all(
       this.deps.agents().map(async (agentId) => {
         const live = await this.sync(agentId)
-        if (!live?.approved || !this.deps.inUse(agentId)) return
+        if (!live || !this.deps.inUse(agentId)) return
         const every = isLoopbackUrl(live.configured.baseUrl) ? localMs : remoteMs
         if (live.askedAt !== null && this.now() - live.askedAt < every) return
         await this.read(agentId, live)
@@ -338,7 +348,7 @@ export class AgentGateways {
 
   /** The agent's gateway as its configuration names it now. */
   private sync(agentId: AgentId): Promise<Live | null> {
-    // Apply reads in order. A slow read of an old file must not restore its approval.
+    // Apply reads in order. A slow read of an old file must not restore a previous target.
     const previous = this.syncing.get(agentId)
     const next = (previous ?? Promise.resolve()).then(() => this.syncNow(agentId))
     this.syncing.set(agentId, next)
@@ -363,7 +373,6 @@ export class AgentGateways {
       JSON.stringify(before.configured.headers) === JSON.stringify(configured.headers)
     ) {
       before.configured = configured
-      if (!this.deps.inUse(agentId)) before.approved = false
       return before
     }
     for (const secret of credentialsOf(configured)) addLogSecret(secret)
@@ -371,7 +380,6 @@ export class AgentGateways {
       configured,
       address,
       binding,
-      approved: false,
       ...(before?.binding === binding && before.readWith !== undefined
         ? { readWith: before.readWith }
         : {}),
@@ -407,23 +415,17 @@ export class AgentGateways {
       authKind,
       headers,
       apiKey: key,
-      fetch: async (url, init) => {
-        if (this.live.get(agentId) !== live || !live.approved || !this.deps.inUse(agentId)) {
+      fetch: createProviderProbeFetch(async (url, init) => {
+        if (this.live.get(agentId) !== live || !this.deps.inUse(agentId)) {
           throw new Error('Gateway configuration changed')
         }
-        // The agent's credentials are approved only for its configured endpoint on every page.
-        const response = await this.deps.fetch(url, { ...init, redirect: 'error' })
-        if (response.status >= 300 && response.status < 400) {
-          void response.body?.cancel()
-          throw new ProviderRedirectError('Blocked redirect from the agent gateway.')
-        }
-        return response
-      },
+        return this.deps.fetch(url, init)
+      }),
     })
     if (this.live.get(agentId) !== live) return
     await this.sync(agentId)
     if (this.live.get(agentId) !== live) return
-    if (!live.approved || !this.deps.inUse(agentId)) return
+    if (!this.deps.inUse(agentId)) return
     const kept = this.keptFor(agentId, live)
     if (answer.outcome !== 'ok') {
       const trouble: AgentGatewayTrouble | null =
