@@ -8,7 +8,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   ACCOUNT_ORIGIN, REPORT_PATH, AccountCrypto, AccountError, AccountResponse, AccountService, AccountSession,
   AccountTransport, AccountViewState, ClientInfo, currentCryptoPrimitives,
-  encodeBase64Url, SessionRenewal, utf8Encode, YUYU_CONTACT_EMAIL, YUYU_HOST, yuyuShownName, yuyuSiteUrl,
+  encodeBase64Url, isTeamLeaveStep, SessionRenewal, utf8Encode, YUYU_CONTACT_EMAIL, YUYU_HOST, yuyuShownName, yuyuSiteUrl,
 } from '@yuyu/kit';
 import type { AccountInstanceConfig, SessionVault } from '@yuyu/kit';
 import { SecureAccountVault, SecureSessionVault } from './AccountVault';
@@ -95,6 +95,11 @@ class HarmonyAccountTransport implements AccountTransport {
     }
     try {
       const response = await request.request(origin + path, options);
+      if (response.responseCode === 429 && isTeamLeaveStep(path)) {
+        const received = response.header as Record<string, string>;
+        const retry = received?.['retry-after'] ?? received?.['Retry-After'] ?? '';
+        return { status: 429, body: response.result as string, headers: { 'retry-after': retry } };
+      }
       return { status: response.responseCode, body: response.result as string };
     } finally {
       request.destroy();
