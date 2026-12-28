@@ -636,7 +636,11 @@ for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
     const mode = wireModeOption();
     const config = () => [mode];
     const store = {
-      setPreparedConfig: (...args) => sent.push(args), providersForHost: () => [],
+      setPreparedConfig: async (...args) => {
+        sent.push(args);
+        return true;
+      },
+      providersForHost: () => [],
       hostAgentsByHost: {}, draftImageUnsupported: {}, projectFor: () => undefined,
     };
     let pick;
