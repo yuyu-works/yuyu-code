@@ -101,7 +101,9 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
     if (mac.refuse) return reply({ type: 'error', error: { code: 'internal', message: mac.refuse } });
     if (answers[method] === undefined) return reply({ type: 'error', error: { code: 'internal', message: 'No answer' } });
     return reply({ type: 'response', result: answers[method](taken) });
-  }, () => {});
+  }, update => {
+    if (update.notificationsState) store.receiveUpdate('h1', update);
+  });
   store.clients.set('h1', client);
   store.hosts = [{ id: 'h1', name: 'Mac', connection: signal === 'offline' ? 'offline' : 'direct', signal }];
   store.hostAgentsByHost = { h1: [{ id: 'pi', name: 'Pi' }] };
@@ -497,6 +499,7 @@ for (const signal of ['connected', 'connecting', 'offline']) {
     const after = await tap(buttons.get('Mute'));
     // What was silent stays so. Without the computer the chat opens, to mute it from there later.
     assert.deepEqual(mac.muted, signal === 'connected' ? ['s-9', 's-2'] : ['s-9']);
+    assert.equal(mac.store.isSessionMuted('h1/s-2'), signal === 'connected');
     assert.equal(after.kind, signal === 'connected' ? 'artifact_viewer' : 'session');
   });
 }

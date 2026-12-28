@@ -304,6 +304,69 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(await !origins().isDisjoint(with: sponsors))
   }
 
+  @Test(arguments: ["official-only", "drained"])
+  func stopsASponsorTrialBeforeItsNextPing(_ change: String) async throws {
+    let cloud = FakeCloud()
+    let service = try await cloud.running()
+    let setup = await Setup(addresses: [])
+    let named = HostRelay(id: Relay.hostId(publicKey: setup.host.key.publicKey), urls: [cloud.main])
+    var known = setup.known
+    known.relay = named
+    known.relayRoutePreference = .auto
+    await setup.host.useRelay(named)
+    await setup.host.listen(at: [])
+    await setup.host.speak(3)
+    await setup.host.offer(features: [PathTrial.feature])
+    let relays = FakeRelays()
+    relays.online(named.id, host: setup.host)
+    relays.accept("kr1.1")
+    relays.paces.withLock { $0[cloud.main] = (.milliseconds(300), []) }
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    var timing = fastTiming
+    timing.now = relays.usePathClock()
+    timing.trialPause = { gap in
+      if gap == PathTrial.timedGapMs {
+        await gate.pass()
+        try Task.checkCancellation()
+      } else {
+        try await Task.sleep(for: gap)
+      }
+    }
+    let access = RemoteChannel.RelayAccess(
+      main: cloud.main, token: { await service.token(refused: $0) }, regions: service, open: relays.open)
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { setup.device },
+      relay: access, account: { "account-a" }, timing: timing)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(try await channel.request("echo", 0) == 0)
+    await service.hostRegions(known.id, message: message("relay.regions", file.lists.response, ["main"]))
+    await service.hostSponsors(known.id, message: sponsorsMessage())
+    let comparing = Task { await channel.comparePaths() }
+    try await waitFor { await setup.host.trialPads == [1] }
+    let socket = try #require(relays.sockets.last)
+    let sponsor = try #require(relays.connects.last?.origin)
+    #expect(await service.snapshot.sponsorOrigins.contains(sponsor))
+    if change == "official-only" {
+      await service.setOfficialOnly(true)
+      // Even with the clock stopped, the watch must close the forbidden temporary socket.
+      try await waitFor { socket.isClosed }
+    } else {
+      // A different connection reported the drain, without a preference change.
+      await service.drained(sponsor)
+    }
+    gate.open()
+    await comparing.value
+    #expect(socket.isClosed)
+    #expect(await setup.host.trialPads == [1])
+    #expect(await setup.host.hellos.count == 1)
+    #expect(try await channel.request("echo", 1) == 1)
+    await channel.stop()
+    await service.setForeground(false)
+  }
+
   @Test func leavesSponsorNodesOutWithoutARelayToken() async throws {
     let cloud = FakeCloud()
     let service = try await cloud.running()

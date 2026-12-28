@@ -6,9 +6,11 @@ class RemoteDesktopLatency {
     private var waited = 0L
     private var slowAnswers = 0
     private var calmSince: Long? = null
-    private var smoothed: Double? = null
 
-    val shownMs: Double? get() = smoothed?.let { maxOf(it, waited.toDouble()) }
+    /** Round-trip time from matching replies only. The overlay also counts time still waiting. */
+    var smoothedMs: Double? = null
+        private set
+    val shownMs: Double? get() = smoothedMs?.let { maxOf(it, waited.toDouble()) }
     var isPoor = false
         private set
 
@@ -21,15 +23,15 @@ class RemoteDesktopLatency {
         val sent = out[id] ?: return
         out.keys.removeAll { it <= id }
         val sample = (now - sent).coerceAtLeast(0).toDouble()
-        val delay = smoothed?.let { it * 0.7 + sample * 0.3 } ?: sample
-        smoothed = delay
+        val delay = smoothedMs?.let { it * 0.7 + sample * 0.3 } ?: sample
+        smoothedMs = delay
         slowAnswers = if (delay > 200) slowAnswers + 1 else 0
         look(now)
     }
 
     fun look(now: Long) {
         // Computers that predate the heartbeat never reply, even on an excellent network.
-        if (smoothed == null) return
+        if (smoothedMs == null) return
         waited = out.values.firstOrNull()?.let { now - it } ?: 0L
         if ((shownMs ?: return) > 200) {
             calmSince = null

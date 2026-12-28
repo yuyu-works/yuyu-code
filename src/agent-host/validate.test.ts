@@ -3573,6 +3573,16 @@ describe('comment and direct edit requests', () => {
 })
 
 describe('surface control requests', () => {
+  it('accepts only the session and tab ids for a phone selection', () => {
+    const select = posix['browser.selectTab']
+    const params = { sessionId: 's', tabId: 'b' }
+    expect(select({ ...params, order: 99, source: 'other', allowed: true })).toEqual(params)
+    rejects(() => select({ tabId: 'b' }))
+    rejects(() => select({ sessionId: 's' }))
+    rejects(() => select({ ...params, tabId: '' }))
+    rejects(() => select({ ...params, tabId: 't'.repeat(65) }))
+  })
+
   it('takes Done or Skip on a step card and the time a page was held', () => {
     expect(posix['control.answerAsk']({ sessionId: 's', entryId: 'e:1', outcome: 'done' })).toEqual(
       { sessionId: 's', entryId: 'e:1', outcome: 'done' },

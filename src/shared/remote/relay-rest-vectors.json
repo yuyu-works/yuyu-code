@@ -97,9 +97,9 @@
         { "at": 62001, "kind": "unreachable", "url": "b" },
         { "at": 62002, "kind": "unreachable", "url": "b" },
         { "at": 62003, "kind": "check", "available": ["main", "c"] },
-        { "at": 62004, "kind": "network", "available": ["main", "a", "b", "c"] },
-        { "at": 62005, "kind": "unreachable", "url": "a", "until": 14462005 },
-        { "at": 62006, "kind": "joined", "url": "b" },
+        { "at": 62004, "kind": "network", "available": ["main", "c"] },
+        { "at": 62005, "kind": "unreachable", "url": "a", "retry": true, "until": 14462005 },
+        { "at": 62006, "kind": "joined", "url": "b", "retry": true, "until": 0 },
         { "at": 662006, "kind": "stable", "url": "b", "since": 62006, "rests": 0 }
       ]
     }

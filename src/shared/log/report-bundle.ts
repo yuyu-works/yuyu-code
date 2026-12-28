@@ -107,7 +107,8 @@ export function settingsPatchForLog(patch: unknown): unknown {
  */
 export function settingsForReport(settings: SettingsFile | Record<string, unknown>): unknown {
   const copy = structuredClone(withoutAgentPictures(settings)) as Record<string, unknown>
-  const { thread, browser, agents, addedAgents, proxy, agentProxies, remote } = copy
+  const { thread, browser, agents, addedAgents, proxy, agentProxies, remote, notifications } = copy
+  if (isObject(notifications)) delete notifications['subscriptionExpiry']
   if ('marketplace' in copy) copy['marketplace'] = withMaskedMcpServers(copy['marketplace'])
   if (isObject(thread) && 'alwaysOpenIn' in thread) {
     copy['thread'] = { ...thread, alwaysOpenIn: count(thread['alwaysOpenIn']) }

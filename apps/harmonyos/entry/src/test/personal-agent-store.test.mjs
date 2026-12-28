@@ -397,6 +397,181 @@ test('sharing keeps finished attachments across a pause and preserves order', as
   assert.deepEqual(store.offlineBotShares, []);
 });
 
+test('a locked share reuses confirmed uploads across connection generations', async () => {
+  const prepared = [];
+  const { client, calls, store, lock } = sharingApp({
+    prepareSharedFile: async uri => {
+      prepared.push(uri);
+      return { bytes: Uint8Array.of(1), mimeType: 'text/plain', thumb: null };
+    },
+  });
+  const call = client.call;
+  client.call = async (request, bytes, current, mode) => {
+    assert.equal(mode, 'noReplay');
+    assert.ok(current());
+    const answer = await call(request);
+    if (calls.length === 2) lock(true);
+    if (request.method === 'attachments.held') return { heldAttachments: ['up-2'] };
+    return answer;
+  };
+  const uris = ['file:///staged/a', 'file:///staged/b', 'file:///staged/c'];
+  await store.handOverToBot(store.bots[0], 'Quote', 'Quote', uris, Array(3).fill('same.pdf'), Array(3).fill('file'));
+  await settleShares();
+  assert.deepEqual(prepared, uris.slice(0, 2));
+  store.connections.get('h1').connectionGeneration = 1;
+  lock(false);
+  await settleShares();
+  assert.equal(store.offlineBotShares[0].status, 'waiting_host');
+  await store.flushOfflineBotShares('h1');
+  assert.deepEqual(calls.map(c => c.method), [
+    'attachments.add', 'attachments.add', 'attachments.held', 'attachments.add', 'attachments.add', 'bots.sendMain',
+  ]);
+  assert.deepEqual(calls[2].params.ids, ['up-1', 'up-2']);
+  assert.deepEqual(prepared, [uris[0], uris[1], uris[0], uris[2]]);
+  assert.deepEqual(calls.at(-1).params.content.slice(1).map(part => part.ref.attachment.id), ['up-3', 'up-2', 'up-4']);
+  assert.deepEqual(store.offlineBotShares, []);
+});
+
+// The first computer confirmed both files but the connection changed before the message left.
+async function shareWithReceipts(system) {
+  const { client, store, hand, snapshots, calls } = sharingApp(system);
+  const call = client.call;
+  client.call = async request => {
+    const answer = await call(request);
+    if (calls.length === 2) store.connections.get('h1').connectionGeneration = 1;
+    answer.attachment.thumb = 'preview';
+    return answer;
+  };
+  await hand('First', 'one', 'two');
+  await settleShares();
+  assert.deepEqual(calls.map(c => c.method), ['attachments.add', 'attachments.add']);
+  assert.equal(snapshots.at(-1)[0].status, 'waiting_host');
+  assert.ok(!JSON.stringify(snapshots).includes('"thumb"'));
+  return snapshots;
+}
+
+function restoreWithReceipts(snapshot, held) {
+  const app = sharingApp({ readOfflineShares: () => parseStoredBotShares(JSON.stringify(snapshot)) });
+  app.answers['attachments.held'] = { heldAttachments: held };
+  const call = app.client.call;
+  app.client.call = async (request, bytes, current, mode) => {
+    assert.equal(mode, 'noReplay');
+    assert.ok(current());
+    const answer = await call(request);
+    if (answer.attachment) answer.attachment.id = 'new-' + answer.attachment.id;
+    return answer;
+  };
+  app.store.loadOfflineBotShares();
+  return app;
+}
+
+test('restored uploads survive an unanswered held check and are sent in file order', async () => {
+  const disk = JSON.stringify((await shareWithReceipts()).at(-1));
+  const { client, store, calls } = sharingApp({ readOfflineShares: () => parseStoredBotShares(disk) });
+  store.loadOfflineBotShares();
+  const call = client.call;
+  const checks = [];
+  client.call = async (request, bytes, current, mode) => {
+    assert.equal(mode, 'noReplay');
+    assert.ok(current());
+    if (request.method !== 'attachments.held') return call(request);
+    checks.push(request.params.ids);
+    if (checks.length === 1) throw new Error('timeout');
+    if (checks.length === 2) return {};
+    return { heldAttachments: ['up-2', 'up-1'] };
+  };
+  for (let n = 0; n < 2; n++) {
+    await store.flushOfflineBotShares('h1');
+    assert.deepEqual(calls, []);
+    assert.equal(store.offlineBotShares[0].status, 'waiting_host');
+  }
+  await store.flushOfflineBotShares('h1');
+  assert.deepEqual(checks, Array(3).fill(['up-1', 'up-2']));
+  assert.deepEqual(calls.map(c => c.method), ['bots.sendMain']);
+  assert.deepEqual(calls[0].params.content.slice(1).map(part => part.ref.attachment.id), ['up-1', 'up-2']);
+});
+
+test('a saved upload cannot follow a share to another account, server or pairing', async () => {
+  const disk = JSON.stringify((await shareWithReceipts()).at(-1));
+  for (const change of ['account', 'server', 'pairing', 'computer account']) {
+    let scope = 'official';
+    const app = sharingApp({ currentHostStorageScope: () => scope, readOfflineShares: () => parseStoredBotShares(disk) });
+    const { store, calls } = app;
+    store.loadOfflineBotShares();
+    const id = store.offlineBotShares[0].id;
+    if (change === 'account') app.remove('account');
+    if (change === 'server') scope = 'elsewhere';
+    if (change === 'pairing') store.hostPairingKey = () => JSON.stringify(['official', 'h1', 2]);
+    if (change === 'computer account') store.savedHosts.set('h1', { id: 'h1', account: 'two' });
+    await store.flushOfflineBotShares('h1');
+    await store.retryOfflineBotShare(id);
+    assert.deepEqual(calls, [], change);
+  }
+});
+
+test('a local share cannot reuse uploads after acquiring a phone account', async () => {
+  const saved = await shareWithReceipts({ accountSession: { state: { status: 'signedOut' } } });
+  const { store, calls } = restoreWithReceipts(saved.at(-1), ['up-1', 'up-2']);
+  await store.flushOfflineBotShares('h1');
+  assert.deepEqual(calls.map(c => c.method), ['attachments.add', 'attachments.add', 'bots.sendMain']);
+});
+
+test('a restart between uploads still needs confirmation before reusing the first file', async () => {
+  const snapshots = await shareWithReceipts();
+  const checkpoint = snapshots.find(items => items[0]?.status === 'sending' && items[0].uploads);
+  const { store, calls } = restoreWithReceipts(checkpoint, ['up-1']);
+  await store.flushOfflineBotShares('h1');
+  const [item] = store.offlineBotShares;
+  assert.equal(item.failure.kind, 'uncertain');
+  assert.deepEqual(calls, []);
+  await store.retryOfflineBotShare(item.id);
+  assert.deepEqual(calls.map(c => c.method), ['attachments.held', 'attachments.add', 'bots.sendMain']);
+  assert.deepEqual(calls[0].params.ids, ['up-1']);
+  assert.equal(calls[1].params.source.name, 'two');
+  assert.deepEqual(calls[2].params.content.slice(1).map(part => part.ref.attachment.id), ['up-1', 'new-up-1']);
+});
+
+test('a receipt is bound to the original share, recipient and staged file slot', async () => {
+  const [saved] = (await shareWithReceipts()).at(-1);
+  const restore = item => parseStoredBotShares(JSON.stringify([item]))[0].uploads.files.map(f => f.record?.id);
+  for (const field of ['accountId', 'scope', 'pairingKey', 'hostAccountId', 'hostId', 'botId', 'id']) {
+    assert.deepEqual(restore({ ...saved, [field]: 'different' }), [undefined, undefined], field);
+  }
+  assert.deepEqual(restore({ ...saved, fileUris: ['file:///staged/another', saved.fileUris[1]] }), [undefined, 'up-2']);
+  assert.deepEqual(restore({ ...saved, fileNames: ['one', 'renamed'] }), ['up-1', undefined]);
+  assert.deepEqual(restore({ ...saved, uploads: { ...saved.uploads, files: [null, {}] } }), [undefined, undefined]);
+});
+
+for (const lost of ['attachments.add', 'bots.sendMain']) {
+  test('lost ' + lost + ' after an upload never replays the share, even across restart', async () => {
+    const first = sharingApp();
+    const call = first.client.call;
+    first.client.call = async (request, bytes, current) => {
+      assert.ok(current());
+      const answer = await call(request);
+      if (request.method === lost && first.calls.length > 1) throw new Error('Request cancelled');
+      return answer;
+    };
+    await first.hand('First', 'one', 'two');
+    await settleShares();
+    await first.store.flushOfflineBotShares('h1');
+    const message = lost === 'bots.sendMain';
+    assert.deepEqual(first.calls.map(c => c.method), message ?
+      ['attachments.add', 'attachments.add', 'bots.sendMain'] : ['attachments.add', 'attachments.add']);
+    const confirmed = message ? ['up-1', 'up-2'] : ['up-1'];
+    const next = restoreWithReceipts(first.snapshots.at(-1), confirmed);
+    await next.store.flushOfflineBotShares('h1');
+    assert.deepEqual(next.calls, []);
+    const [stopped] = next.store.offlineBotShares;
+    assert.equal(stopped.failure.kind, message ? 'uncertain' : 'attachment_uncertain');
+    await next.store.retryOfflineBotShare(stopped.id);
+    assert.deepEqual(next.calls[0].params.ids, confirmed);
+    assert.deepEqual(next.calls.map(c => c.method), message ?
+      ['attachments.held', 'bots.sendMain'] : ['attachments.held', 'attachments.add', 'bots.sendMain']);
+    assert.deepEqual(next.store.offlineBotShares, []);
+  });
+}
+
 test('a share still waiting for the first write uses its uploaded file when access returns', async () => {
   const app = sharingApp();
   const { client, calls, store, lock, hand } = app;

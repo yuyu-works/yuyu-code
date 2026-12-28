@@ -29,7 +29,7 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'bots.webhookRotate', 'bots.webhookUpdate', 'bots.workspaceClean', 'bots.workspaceReveal',
   'browser.answerOrigin', 'browser.closeTab', 'browser.goBack', 'browser.goForward', 'browser.handedBack',
   'browser.navigate', 'browser.newTab', 'browser.reload', 'browser.resize', 'browser.revokeAccess',
-  'browser.takeOver',
+  'browser.selectTab', 'browser.takeOver',
   'computer.answerApp', 'computer.declineSetup', 'computer.handBack', 'computer.stop',
   'control.answerAsk',
   'decisions.answer', 'decisions.undo',

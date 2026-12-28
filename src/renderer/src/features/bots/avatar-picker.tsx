@@ -754,7 +754,7 @@ export function AvatarPicker({
               />
               <div className="kbe-upload-meta">
                 <b>{t('avatar.uploadTitle')}</b>
-                <small>{t('avatar.uploadHint')}</small>
+                <small>{t('avatar.uploadHint', { tab: t('avatar.tabPresets') })}</small>
               </div>
               <input
                 ref={inputRef}

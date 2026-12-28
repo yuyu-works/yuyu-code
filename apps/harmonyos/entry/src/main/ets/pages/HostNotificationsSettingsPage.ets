@@ -120,7 +120,9 @@ export struct HostNotificationsSettingsPage {
     const cur = this.notifState()?.choices.muted;
     if (!cur || !cur.includes(sessionId)) return;
     const next = cur.filter((id: string): boolean => id !== sessionId);
-    toastFailure(this.store.updateHostNotifications(this.hostId, { muted: next }).then((): void => {}),
+    // Like the session menu, only replace the list we read when the user tapped.
+    const valid = (): boolean => this.notifState()?.choices.muted === cur;
+    toastFailure(this.store.updateHostNotifications(this.hostId, { muted: next }, valid).then((): void => {}),
       this.strings.language);
   }
 

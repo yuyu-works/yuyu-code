@@ -1,8 +1,8 @@
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import { subagentRunning } from '@renderer/features/session/subagent/progress'
-import { childSummaries, useSessionsStore } from '@renderer/stores/sessions'
+import { childSummaries, subagentsForRow, useSessionsStore } from '@renderer/stores/sessions'
 import { useViewStore } from '@renderer/stores/view'
+import { activeSubagent } from './subagents'
 
 const NONE: SessionSummary[] = []
 
@@ -13,14 +13,12 @@ export function useBadgeSubagents(sessionIds: readonly string[], away: boolean):
       away
         ? NONE
         : sessionIds.flatMap((id) =>
-            childSummaries(s.byId, id).filter(
-              (child) => child.origin === 'subagent' && child.archivedAt === null,
-            ),
+            subagentsForRow(id, (parentId) => childSummaries(s.byId, parentId)),
           ),
     ),
   )
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
-  return showFinished || subagents.some(subagentRunning) ? subagents : NONE
+  return showFinished || subagents.some(activeSubagent) ? subagents : NONE
 }
 
 /** The requests of these sub-agents, which wait on the row their badge is on. */

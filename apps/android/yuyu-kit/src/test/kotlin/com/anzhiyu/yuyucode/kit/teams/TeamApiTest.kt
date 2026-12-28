@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.teams
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
 import kotlinx.coroutines.test.runTest
@@ -26,6 +27,7 @@ class TeamApiTest {
 
     /** The tokens a sign-in gives, one after the other. None is left once they are used up. */
     private class SignIn(private val tokens: List<String>, override val isSignedIn: Boolean = true) : TeamSignIn {
+        override val session = YuyuAccount.Session(0)
         val refused = ArrayList<String>()
 
         override suspend fun token(refused: String?): String? {
@@ -239,6 +241,87 @@ class TeamApiTest {
             .jsonObject.getValue("samples").jsonArray.map { it.jsonObject }.associateBy { it.text("name") }
 
     private fun JsonObject.text(key: String): String = getValue(key).jsonPrimitive.content
+
+    @Test
+    fun `a team preview and confirmation post only the agreed fields under one login`() = runTest {
+        val token = " example/+== "
+        val service = api { request ->
+            assertEquals("POST", request.method)
+            assertEquals("Bearer first", request.headers["Authorization"])
+            when {
+                request.url.endsWith("/api/v1/teams/$TEAM/leave/preview") -> {
+                    assertEquals("{}", request.body!!.decodeToString())
+                    answer(200, """{"scopeToken":"$token","projects":[]}""")
+                }
+                request.url.endsWith("/api/v1/teams/$TEAM/leave/confirm") -> {
+                    assertEquals(setOf("scopeToken"), sentLast().keys)
+                    assertTrue(sentLast().getValue("scopeToken").jsonPrimitive.content == token)
+                    answer(200, """{"accountId":"$TEAM","status":"removed"}""")
+                }
+                else -> error("Unexpected team request")
+            }
+        }
+        val question = service.previewLeave(TEAM)
+        assertTrue(question.projects.isEmpty())
+        val scope = checkNotNull(question.scope)
+        assertFalse(scope.toString().contains(token))
+        service.confirmLeave(TEAM, TEAM, scope) { }
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun `an incomplete or inconsistent team preview never becomes an empty scope`() = runTest {
+        val row = """{"id":"$TEAM","code":"P","role":"member","memberCount":1,"willEmpty":true}"""
+        val token = "synthetic_scope"
+        val invalid = listOf(
+            """{"scopeToken":"$token"}""",
+            """{"scopeToken":"$token","projects":null}""",
+            """{"projects":[]}""",
+            """{"projects":[],"scopeToken":" "}""",
+            """{"projects":[],"scopeToken":42}""",
+        ) + listOf(
+            "$row,$row", row.replace(TEAM, "../other"), row.replace("member\"", "owner\""),
+            row.replace("\"P\"", "\"\""), row.replace(":1", ":0"), row.replace(":1", ":2"),
+            row.replace(":1", ":\"1\""), row.replace("true", "\"true\""), row.replace(",\"willEmpty\":true", ""),
+        ).map { """{"scopeToken":"$token","projects":[$it]}""" }
+        for (body in invalid) {
+            val service = api { answer(200, body) }
+            val failure = runCatching { service.previewLeave(TEAM) }.exceptionOrNull()
+            assertTrue(failure is TeamCallException.Unreachable)
+            assertFalse(failure.toString().contains(token))
+        }
+    }
+
+    @Test
+    fun `an echoed scope token never appears in the rejection`() = runTest {
+        val marker = "synthetic_echo"
+        val service = api { request ->
+            if (request.url.endsWith("/preview")) answer(200, """{"scopeToken":"$marker","projects":[]}""")
+            else answer(409, """{"error":"$marker"}""")
+        }
+        val scope = checkNotNull(service.previewLeave(TEAM).scope)
+        val failure = runCatching { service.confirmLeave(TEAM, TEAM, scope) { } }.exceptionOrNull()
+        assertTrue(failure is TeamTroubleException)
+        assertFalse(failure.toString().contains(marker))
+    }
+
+    @Test
+    fun `a login replaced while getting access cannot submit a previous preview`() = runTest {
+        val signIn = object : TeamSignIn {
+            override val isSignedIn = true
+            override var session = YuyuAccount.Session(0)
+            override suspend fun token(refused: String?): String {
+                if (asked.isNotEmpty()) session = YuyuAccount.Session(1)
+                return "synthetic"
+            }
+        }
+        val service = api(signIn) { answer(200, """{"scopeToken":"example","projects":[]}""") }
+        val scope = checkNotNull(service.previewLeave(TEAM).scope)
+        val failure = runCatching { service.confirmLeave(TEAM, TEAM, scope) { } }.exceptionOrNull()
+        assertEquals(TeamTrouble.CHANGED, (failure as TeamTroubleException).trouble)
+        assertEquals(1, asked.size)
+        scope.discard()
+    }
 
     @Test
     fun `an id that is no id never becomes part of an address`() {

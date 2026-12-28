@@ -1,0 +1,6 @@
+{
+  "pages": [
+    { "id": "home", "file": "home.html", "width": 390, "height": 844 },
+    { "id": "detail", "file": "detail.html", "width": 390, "height": 844 }
+  ]
+}

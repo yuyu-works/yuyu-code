@@ -34,6 +34,8 @@ export interface DraftAttachment {
   status: 'adding' | 'ready' | 'failed'
   /** The host's record, once added. */
   attachment: Attachment | null
+  /** The record's owner. Null means this computer, even if another host uses the same id. */
+  hostId?: string | null
   thumb: string | null
   /** What is sent, in bytes. */
   size: number | null
