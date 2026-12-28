@@ -1643,8 +1643,8 @@ describe('web Blob fallback file downloads without Service Worker (#7229, #7230)
     expect(harness.saved).toHaveLength(0)
   })
 
-  it('pipelines concurrent multi-MiB file.read chunks in Blob fallback and reassembles in offset order (#11247)', async () => {
-    expect(PART_BYTES).toBeGreaterThanOrEqual(4 * 1024 * 1024)
+  it('pipelines concurrent 1 MiB file.read chunks in Blob fallback and reassembles in offset order (#11247)', async () => {
+    expect(PART_BYTES).toBe(1024 * 1024)
     const totalSize = PART_BYTES * 3 + 64
     let inFlight = 0
     let maxInFlight = 0

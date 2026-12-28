@@ -7,8 +7,8 @@ import { parseRange } from '@shared/media'
 /** Where the page's media URLs live: `/media/<token>/<file name>`, `?save` to download it. */
 export const MEDIA_PATH = '/media/'
 
-/** The most one part asks of the host, sized to fill the encrypted channel's in-flight window. */
-export const PART_BYTES = 4 * 1024 * 1024
+/** The most one part asks of the host, as the desktop app reads another host's media. */
+export const PART_BYTES = 1024 * 1024
 
 /**
  * The most one response to a range carries. A player asks again past it, so no response stays
