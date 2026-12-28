@@ -1407,7 +1407,6 @@ data class HostRequestEntry(
     val expiresAt: Double? = null,
     val steps: List<SetupStep> = emptyList(),
     val done: List<SetupStep> = emptyList(),
-    val appPath: String? = null,
 ) {
     sealed class Subject {
         data class Site(val origin: String) : Subject()
@@ -1477,8 +1476,7 @@ data class HostRequestEntry(
             val expiresAt = json.double("expiresAt")
             val steps = parseSteps(json["steps"])
             val done = parseSteps(json["done"])
-            val appPath = if (kind == "computer_app") json.str("appPath") else null
-            return HostRequestEntry(id, subject, answer, device, expiresAt, steps, done, appPath)
+            return HostRequestEntry(id, subject, answer, device, expiresAt, steps, done)
         }
 
         private fun parseSteps(element: JsonElement?): List<SetupStep> {

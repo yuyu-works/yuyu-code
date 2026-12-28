@@ -1212,8 +1212,6 @@ public struct HostRequestEntry: Hashable, Sendable {
 
   public var id: String
   public var subject: Subject
-  /// Executable path supplied by hosts that bind application approvals to an installation.
-  public var appPath: String?
   /// Nil while the request waits.
   public var answer: Answer?
   /// The paired device that answered; nil when one of the host's own windows did.
@@ -1234,7 +1232,6 @@ public struct HostRequestEntry: Hashable, Sendable {
     case "computer_app":
       guard let name = json["appName"]?.stringValue else { return nil }
       subject = .app(name: name)
-      appPath = json["appPath"]?.stringValue
     case "computer_setup": subject = .computerSetup
     default: return nil
     }
