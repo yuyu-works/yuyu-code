@@ -1557,7 +1557,7 @@ One tab of the side panel. A press selects it and the middle button closes it; d
 | `code` | text | Exit code of a terminal that ended (may be missing) |
 | `failed` | flag | Whether that code is a failure |
 | `needs` | text | How many sub-agents wait for the user (may be missing) |
-| `tone` | text | Its mark: `fox`, `live`, `info`, `warning`, `neutral` or `danger` (may be missing) |
+| `tone` | text | Its mark: `new` for something not seen yet, `fox` while it waits for the user, `live` while it runs something, or `info`, `warning`, `neutral` or `danger` (may be missing) |
 | `mark` | text | What the mark says, in words (may be missing) |
 | `canClose` | flag | Whether `close` does something now |
 | `closeLabel` | text | What `close` is called |
