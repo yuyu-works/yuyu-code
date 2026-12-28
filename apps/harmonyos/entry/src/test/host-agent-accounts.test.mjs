@@ -35,6 +35,7 @@ async function paired() {
     mac.calls.push([method, params]);
     const reply = result => client.receive({ id, type: 'response', result: structuredClone(result) });
     if (method === 'settings.get') {
+      if (mac.settingsError) return client.receive({ id, type: 'error', error: { code: mac.settingsError, message: 'read' } });
       const saved = structuredClone(mac.settings);
       await mac.wait;
       return reply(saved);
@@ -683,4 +684,128 @@ test('switching computers with a blocked draft waits for a choice and preserves 
   assert.equal(page.prompt, 'Test');
   await page.start();
   assert.deepEqual(mac.calls.slice(start).filter(([m]) => ['sessions.prepare', 'sessions.create'].includes(m)), []);
+});
+
+test('another phone changes disabled accounts during registration confirmation', async () => {
+  for (const enable of [false, true]) {
+    const mac = await paired();
+    if (enable) mac.settings.disabledAgents.push(B);
+    const gate = Promise.withResolvers();
+    mac.waitList = gate.promise;
+    const write = mac.store.setHostAgentEnabled('h1', B, enable);
+    await turn();
+    assert.equal(mac.waitList, undefined);
+    mac.settings.disabledAgents.push(C);
+    gate.resolve();
+    await write;
+    assert.deepEqual(mac.settings.disabledAgents, enable ? ['other', C] : ['other', C, B]);
+  }
+});
+
+test('failed final settings read never writes the stale disabled list', async () => {
+  const mac = await paired();
+  const gate = Promise.withResolvers();
+  mac.waitList = gate.promise;
+  const write = mac.store.setHostAgentEnabled('h1', B, false);
+  await turn();
+  mac.settingsError = 'timeout';
+  gate.resolve();
+  await assert.rejects(write);
+  assert.deepEqual(mac.writes(), []);
+});
+
+async function openComposer(mac, share) {
+  const { store } = mac;
+  Object.assign(store, {
+    listProjects: async () => [{ path: '/project' }], refreshHostModelProviders() {}, refreshWorkflows() {},
+    refreshAgentOptions() {}, restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user',
+    projectWorkflow: () => '', shareTarget: () => share,
+  });
+  const page = Object.assign(composer(store), {
+    loadRoles() {}, refreshGitSummary() {}, shareId: share ? 'item' : '', initialHostId: 'h1',
+    initialProjectPath: '/project', projectPath: '/project', noProject: false,
+  });
+  await page.chooseHost('h1', false);
+  await turn();
+  return page;
+}
+
+test('a shared draft follows the host default but never rebinds a picked login', async () => {
+  const mac = await paired();
+  mac.settings.general.defaultAgent = B;
+  mac.store.hostSettingsByHost = {};
+  const automatic = await openComposer(mac, {});
+  assert.equal(automatic.agentId, B);
+  assert.equal(automatic.explicitAgent, false);
+  mac.settings.general.defaultAgent = C;
+  mac.push();
+  automatic.syncAgentsFromStore();
+  assert.equal(automatic.agentId, C);
+  const picked = await openComposer(mac, { agentId: B, agentAccountId: 'previous-login' });
+  assert.equal(picked.accountUnavailable(), true);
+  assert.equal(picked.preparedId, '');
+});
+
+test('a settings timeout requires a choice but an unsupported settings method does not', async () => {
+  for (const code of ['timeout', 'unknown_method']) {
+    const mac = await paired();
+    mac.store.hostSettingsByHost = {};
+    mac.settingsError = code;
+    const page = await openComposer(mac);
+    if (code === 'unknown_method') {
+      assert.equal(page.preparedId, 'held-' + A);
+      continue;
+    }
+    await page.start();
+    assert.equal(mac.calls.some(([m]) => m === 'sessions.prepare' || m === 'sessions.create'), false);
+    assert.equal(page.chooseAgent(B), true);
+    await turn();
+    await page.start();
+    assert.equal(mac.calls.find(([m]) => m === 'sessions.create')?.[1].agentId, B);
+  }
+});
+
+test('workflow defaults stay automatic across saving and reopening', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  store.setDraft(store.newSessionDraftId, 'Test');
+  const page = Object.assign(composer(store), { modeTab: 'workflow', agentId: A });
+  page.keepOptions();
+  mac.settings.general.defaultAgent = B;
+  mac.push();
+  assert.equal(page.selectionCurrent('h1', A), false);
+  page.syncAgentsFromStore();
+  assert.equal(page.agentId, B);
+  const restored = Object.assign(composer(store), { modeTab: 'workflow', agentId: B });
+  restored.restoreOptions();
+  restored.syncAgentsFromStore();
+  assert.equal(restored.explicitAgent, false);
+  assert.equal(restored.agentId, B);
+  restored.chooseAgent(A);
+  restored.keepOptions();
+  page.restoreOptions();
+  page.syncAgentsFromStore();
+  assert.equal(page.agentId, A);
+  assert.equal(page.explicitAgent, true);
+});
+
+test('legacy logins survive draft restore only for the same registration and email or name', async () => {
+  for (const field of ['email', 'label']) {
+    const mac = await paired();
+    const { store } = mac;
+    const status = { ...account(B), account: { [field]: 'one' } };
+    store.receiveUpdate('h1', { richAgentChanged: status });
+    store.setDraft(store.newSessionDraftId, 'Test');
+    const page = composer(store);
+    page.chooseAgent(B);
+    page.keepOptions();
+    const restored = composer(store);
+    restored.restoreOptions();
+    assert.equal(restored.accountUnavailable(), false);
+    store.connections.get('h1').connectionGeneration = 2;
+    assert.equal(page.accountUnavailable(), false);
+    store.receiveUpdate('h1', { richAgentChanged: { ...status, account: { [field]: 'two' } } });
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(restored.accountUnavailable(), true);
+  }
 });

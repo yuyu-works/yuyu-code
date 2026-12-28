@@ -1,4 +1,21 @@
+import CryptoKit
+import Foundation
+
 extension AgentStatus {
+  public var registrationLabel: String { "\(name) · \(id)" }
+  public var subscriptionLabel: String { "\(account?.email ?? name) · \(id)" }
+
+  /// Keep older logins comparable without putting an email in the draft or share inbox.
+  public var sessionLoginID: String? {
+    if let id = account?.id, !id.isEmpty { return id }
+    let email = account?.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let label = account?.label.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let fallback = label.isEmpty ? name : label
+    guard !email.isEmpty || !fallback.isEmpty else { return nil }
+    let login = email.isEmpty ? "name:" + fallback : "email:" + email
+    return "legacy:" + Data(SHA256.hash(data: Data((id + "\n" + login).utf8))).base64EncodedString()
+  }
+
   public func sameRegistration(as status: AgentStatus) -> Bool {
     id == status.id && name == status.name && account == status.account && configDir == status.configDir
       && signIn == status.signIn && status.registered != false
@@ -21,8 +38,7 @@ extension HostSettings {
   }
 }
 
-/// A registration can be reused. A fresh pick can also use the live status on older hosts,
-/// but a saved draft needs a comparable workspace ID before it can resume.
+/// A saved pick must match the registration and its login, even after a restart.
 public struct NewSessionChoice: Sendable, Equatable {
   public let id: String
   public let accountID: String?
@@ -30,7 +46,7 @@ public struct NewSessionChoice: Sendable, Equatable {
 
   public init(_ status: AgentStatus) {
     id = status.id
-    accountID = status.account?.id
+    accountID = status.sessionLoginID
     picked = status
   }
 
@@ -42,9 +58,14 @@ public struct NewSessionChoice: Sendable, Equatable {
 
   fileprivate func matches(_ status: AgentStatus) -> Bool {
     guard status.id == id, status.registered != false else { return false }
-    if let picked { return picked.sameRegistration(as: status) }
+    if let picked {
+      if picked.sameRegistration(as: status) { return true }
+      guard picked.account?.id == nil, status.account?.id == nil, picked.signIn == status.signIn,
+        picked.configDir == status.configDir
+      else { return false }
+    }
     guard let accountID, !accountID.isEmpty else { return false }
-    return status.account?.id == accountID
+    return status.sessionLoginID == accountID
   }
 }
 
@@ -58,8 +79,10 @@ extension SessionDraft {
 public struct NewSessionAccount: Sendable, Equatable {
   public let id: String
 
-  public init?(agents: [AgentStatus], settings: HostSettings?, last: String?, explicit: NewSessionChoice? = nil,
-               waiting: Bool = false) {
+  public init?(
+    agents: [AgentStatus], settings: HostSettings?, last: String?, explicit: NewSessionChoice? = nil,
+    waiting: Bool = false, requiresChoice: Bool = false
+  ) {
     guard !waiting else { return nil }
     let menu = agents.menuAgents.filter { settings?.disabledAgents.contains($0.id) != true }
     if let explicit {
@@ -67,7 +90,7 @@ public struct NewSessionAccount: Sendable, Equatable {
       id = explicit.id
       return
     }
-    guard let first = menu.first else { return nil }
+    guard !requiresChoice, let first = menu.first else { return nil }
     id = settings?.sessionDefault(in: menu)
       ?? menu.first { $0.id == last }?.id ?? first.id
   }
@@ -107,8 +130,20 @@ public enum AccountChange: Sendable {
 }
 
 extension HostClient {
+  public func sessionSettingsRead() async -> (
+    snapshot: (cloudEnabled: Bool, agentOrder: [String], settings: HostSettings?)?, unsupported: Bool
+  ) {
+    do {
+      return (try await cloudAndAgentOrder(), false)
+    } catch {
+      return (nil, (error as? HostRequestError)?.isUnsupportedMethod == true)
+    }
+  }
+
   public func changeAccount(
-    _ change: AccountChange, from current: HostSettings, onRemoved: @MainActor @Sendable (String) -> Void = { _ in }
+    _ change: AccountChange, stillCurrent: @MainActor @Sendable () -> Bool = { true },
+    from current: HostSettings,
+    onRemoved: @MainActor @Sendable (String) -> Void = { _ in }
   ) async throws -> HostSettings {
     let next: HostSettings
     switch change {
@@ -117,12 +152,17 @@ extension HostClient {
         throw HostRequestError(code: "unknown_method", message: ShownLanguage.localized("Update on your computer.", table: "Yuyu"))
       }
       next = try await updateHostSettings(HostSettingsPatch().defaultAgent(id))
-    case .disableGroup(let ids):
-      let extra = ids.filter { !current.disabledAgents.contains($0) }
-      next = try await updateHostSettings(HostSettingsPatch().disabledAgents(current.disabledAgents + extra))
-    case .disabled(let id, let off):
-      var disabled = current.disabledAgents.filter { $0 != id }
-      if off { disabled.append(id) }
+    case .disableGroup, .disabled:
+      var disabled = try await hostSettings().disabledAgents
+      guard await stillCurrent() else {
+        throw HostRequestError(code: "stale", message: ShownLanguage.localized("Try again"))
+      }
+      if case .disabled(let id, let off) = change {
+        disabled.removeAll { $0 == id }
+        if off { disabled.append(id) }
+      } else if case .disableGroup(let ids) = change {
+        for id in ids where !disabled.contains(id) { disabled.append(id) }
+      }
       next = try await updateHostSettings(HostSettingsPatch().disabledAgents(disabled))
     case .remove(let id):
       try await removeAgent(id, trash: false)
@@ -141,6 +181,7 @@ extension HostClient {
 public struct SessionAccountSettings: Sendable {
   public private(set) var revision = 0
   public private(set) var waiting = true
+  public private(set) var requiresChoice = false
   public private(set) var value: HostSettings?
 
   public init() {}
@@ -149,12 +190,14 @@ public struct SessionAccountSettings: Sendable {
     revision += 1
     value = nil
     waiting = true
+    requiresChoice = false
   }
 
   @discardableResult
-  public mutating func accept(_ settings: HostSettings?, askedAt: Int? = nil) -> Bool {
+  public mutating func accept(_ settings: HostSettings?, askedAt: Int? = nil, unsupported: Bool = false) -> Bool {
     guard askedAt == nil || revision == askedAt else { return false }
     waiting = false
+    requiresChoice = settings == nil && value == nil && !unsupported
     if let settings {
       revision += 1
       value = settings
@@ -166,15 +209,23 @@ public struct SessionAccountSettings: Sendable {
     fileprivate let revision: Int
     fileprivate let connection: Int
     fileprivate let settings: HostSettings?
+    fileprivate let unsupported: Bool
   }
 
   public func readAfterResume(on client: HostClient, connection: Int) async -> Resume? {
     guard waiting else { return nil }
-    return Resume(revision: revision, connection: connection, settings: try? await client.hostSettings())
+    do {
+      let settings = try await client.hostSettings()
+      return Resume(revision: revision, connection: connection, settings: settings, unsupported: false)
+    } catch {
+      return Resume(
+        revision: revision, connection: connection, settings: nil,
+        unsupported: (error as? HostRequestError)?.isUnsupportedMethod == true)
+    }
   }
 
   public mutating func finish(_ read: Resume, connection: Int) -> Bool {
     guard connection == read.connection else { return false }
-    return accept(read.settings, askedAt: read.revision)
+    return accept(read.settings, askedAt: read.revision, unsupported: read.unsupported)
   }
 }

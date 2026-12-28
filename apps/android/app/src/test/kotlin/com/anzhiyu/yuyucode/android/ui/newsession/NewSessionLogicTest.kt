@@ -673,4 +673,32 @@ class NewSessionLogicTest {
         assertFalse(fromClearedAgent.agentNeedsChoice)
         assertFalse(fromClearedAgent.agentUserSelected)
     }
+
+    @Test
+    fun shareChoiceCannotRebindToTheNextLogin() {
+        val original = agent("codex", "Work").copy(account = AgentAccount("account", "Work", id = "one"))
+        val replacement = original.copy(account = original.account!!.copy(id = "two"))
+        val target = com.anzhiyu.yuyucode.android.app.NewSessionTarget(
+            agentId = original.id, draftIsTyped = true,
+            shareLogin = com.anzhiyu.yuyucode.android.app.ShareLogin(SessionAccountChoice(original).accountId),
+        )
+        val display = listOf(original, agent("codex~another", "Another"))
+        assertNull(resolveConfiguredDefaultAgentId(display, null))
+        assertEquals("codex~another", resolveConfiguredDefaultAgentId(display, "codex~another"))
+        val choice = target.initialAccountChoice(replacement)
+        assertTrue(choice.matches(original))
+        assertFalse(choice.matches(replacement))
+        assertFalse(target.copy(shareLogin = null).initialAccountChoice(replacement).matches(replacement))
+    }
+
+    @Test
+    fun legacyDraftMatchesOnlyTheSameEmailOrLabel() {
+        for (email in listOf(null, "a@example.invalid")) {
+            val original = agent("codex", "Work").copy(account = AgentAccount("account", "One", email = email))
+            val choice = SessionAccountChoice(SessionAccountChoice(original).accountId)
+            assertTrue(choice.matches(original))
+            val next = original.copy(account = original.account!!.copy(label = "Two", email = email?.let { "b@example.invalid" }))
+            assertFalse(choice.matches(next))
+        }
+    }
 }

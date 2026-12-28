@@ -318,6 +318,7 @@ function newSession() {
     restoreAttachments(_, hostId) { this.attachmentHost = hostId; },
     isOfficialDisabled: () => false, defaultProviderView: () => null,
     prepareSession: async () => null, discardSession: async () => {}, setPreparedConfig: async () => {},
+    needsSessionAccountPick: () => false, hostConnectionGeneration: () => 1, sessionLoginId: (_, id) => 'login-' + id,
     hostRichAgent: (_, id) => ({ account: { id: 'login-' + id } }), hostAccountGuard: () => () => true,
     hostAgentsByHost: {}, sessionAgentCurrent: () => true, sessionAgentUnavailable: () => false,
     hostSettingsByHost: { mac: {}, studio: {} }, async refreshHostSettings() {}, async createSession(...params) { this.created = params; return 's'; },

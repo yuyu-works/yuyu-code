@@ -402,6 +402,7 @@ data class HostUiState(
     /** Whether host settings have been loaded via `settings.get`, `settings.update`, or `settings.changed`. */
     val hostSettingsLoaded: Boolean = false,
     val settingsReadFinished: Boolean = false,
+    val settingsReadFailed: Boolean = false,
     val reportsDefaultAgent: Boolean = false,
     val reportsDisabledAgents: Boolean = false,
     val changingAccount: Boolean = false,
@@ -1933,6 +1934,7 @@ class HostModel(
                         connectionEpoch = it.connectionEpoch + 1L,
                         hostSettingsLoaded = false,
                         settingsReadFinished = false,
+                        settingsReadFailed = false,
                         reportsDefaultAgent = false,
                         reportsDisabledAgents = false,
                         defaultAgentId = null,
@@ -4412,6 +4414,7 @@ class HostModel(
                 agentOrder = settings.agentOrder,
                 hostSettingsLoaded = true,
                 settingsReadFinished = true,
+                settingsReadFailed = false,
                 reportsDefaultAgent = settings.reportsDefaultAgent,
                 reportsDisabledAgents = settings.reportsDisabledAgents,
                 settingsRevision = cur.settingsRevision + 1,
@@ -4430,11 +4433,12 @@ class HostModel(
             _state.update { it.copy(changingAccount = true, settingsRevision = it.settingsRevision + 1) }
             val id = target?.id
             val revision = state.value.settingsRevision
-            val settings = client.hostSettings()
-            check(here() && state.value.settingsRevision == revision)
             val fresh = if (target != null) {
                 client.agents().singleOrNull { it.id == target.id && it.registered != false }
             } else null
+            check(here() && state.value.settingsRevision == revision)
+            // Read after the list so another phone's intervening change is part of this patch.
+            val settings = client.hostSettings()
             check(here() && state.value.settingsRevision == revision)
             // A list captured before an agent.status or agent.removed event can still match the old login.
             if (target != null && (agentRevision() != confirmedAt || fresh == null || !target.sameRegistration(fresh))) {
@@ -4490,10 +4494,20 @@ class HostModel(
     suspend fun refreshHostSettings(): HostSettings? {
         if (!isOnline || state.value.changingAccount) return null
         val askedAt = state.value.settingsRevision
-        val settings = runCatching { client.hostSettings() }.getOrNull()
+        val settings = try {
+            client.hostSettings()
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            val code = (error as? com.anzhiyu.yuyucode.kit.core.HostRpcException)?.code
+            val unsupported = code == "unknown_method" || code == "method_not_found" || code == "not_implemented"
+            _state.update {
+                if (!isOnline || it.settingsRevision != askedAt || it.hostSettingsLoaded) it
+                else it.copy(settingsReadFinished = true, settingsReadFailed = !unsupported)
+            }
+            return null
+        }
         if (state.value.settingsRevision != askedAt || !isOnline) return null
-        if (settings != null) applyHostSettings(settings, askedAt)
-        else _state.update { it.copy(settingsReadFinished = true) }
+        applyHostSettings(settings, askedAt)
         return settings
     }
 

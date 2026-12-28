@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.newsession
 
 import androidx.compose.ui.text.input.TextFieldValue
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
@@ -153,12 +154,32 @@ internal fun resolveConfiguredDefaultAgentId(
     return usableAgents.firstOrNull { it.id == configured && it.eligibleForDefault(disabledAgentIds) }?.id
 }
 
-/** A fresh pick can compare the live status. A restored draft needs the host's opaque workspace ID. */
-internal class SessionAccountChoice(val accountId: String?, private val picked: AgentStatus? = null) {
-    constructor(status: AgentStatus) : this(status.account?.id, status)
+/** Older hosts report a name or email instead of a workspace ID. Keep only its local digest. */
+internal fun AgentStatus.sessionLoginId(): String? {
+    account?.id?.takeIf { it.isNotBlank() }?.let { return it }
+    val email = account?.email?.trim()?.takeIf { it.isNotEmpty() }
+    val label = account?.label?.trim()?.takeIf { it.isNotEmpty() } ?: name.trim()
+    val identity = if (email != null) "email:$email" else if (label.isNotEmpty()) "name:$label" else return null
+    val hash = java.security.MessageDigest.getInstance("SHA-256").digest("$id\n$identity".toByteArray())
+    return hash.joinToString("", "legacy:") { "%02x".format(it) }
+}
 
-    fun matches(status: AgentStatus): Boolean = picked?.sameRegistration(status)
-        ?: (status.registered != false && !accountId.isNullOrBlank() && accountId == status.account?.id)
+internal fun NewSessionTarget.initialAccountChoice(current: AgentStatus?): SessionAccountChoice =
+    if (draftIsTyped || shareLogin != null) SessionAccountChoice(shareLogin?.accountId)
+    else current?.let { SessionAccountChoice(it) } ?: SessionAccountChoice(null)
+
+internal class SessionAccountChoice(val accountId: String?, private val picked: AgentStatus? = null) {
+    constructor(status: AgentStatus) : this(status.sessionLoginId(), status)
+
+    fun matches(status: AgentStatus): Boolean {
+        if (picked != null) {
+            if (picked.sameRegistration(status)) return true
+            if (picked.id != status.id || picked.account?.id != null || status.account?.id != null ||
+                picked.signIn != status.signIn || picked.configDir != status.configDir
+            ) return false
+        }
+        return status.registered != false && !accountId.isNullOrBlank() && accountId == status.sessionLoginId()
+    }
 }
 
 /** The login shown at submit time, even when the agent follows the host default. */
@@ -169,7 +190,7 @@ internal class SessionSubmission(private val agent: AgentStatus, private val cho
 }
 
 internal fun sessionStartAgent(state: HostUiState, explicit: String?, choice: SessionAccountChoice? = null): String? {
-    if (state.changingAccount || !state.settingsReadFinished) return null
+    if (state.changingAccount || !state.settingsReadFinished || (explicit == null && state.settingsReadFailed)) return null
     val agents = state.agents.menuAgents()
     if (explicit != null && agents.none { it.id == explicit && choice?.matches(it) == true }) return null
     return resolveNewSessionAgentId(agents, state.defaultAgentId, explicit, state.disabledAgentIds)

@@ -178,6 +178,7 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
       async call(req, bytes, guard, mode) {
         if (req.method === 'projects.list') return { projects: state.projects };
         if (req.method === 'agents.list') return { agents: await store.availableAgents(id) };
+        if (req.method === 'settings.get') return { hostSettings: { general: {}, disabledAgents: [] } };
         if (req.method === 'attachments.held') return { heldAttachments: state.expired ? [] : req.params.ids };
         if (guard && !guard()) throw new Error('stale');
         state.writes.push([id, req.method, req.params, mode]);
@@ -341,6 +342,8 @@ test('a project share restores its agent, keeps later edits and opens the create
   original.picks = new Map([['old', true]]);
   original.aboutToDisappear();
   assert.equal(app.store.draftOptions(original.draftId()).agentId, 'pi');
+  assert.equal(app.store.draftOptions(original.draftId()).automaticAgent, true);
+  assert.equal(app.record.agentId, undefined);
 
   app.sheet.agentMenu().find(item => item.value === 'Codex').action();
   assert.equal(app.record.agentId, 'codex');
@@ -364,6 +367,8 @@ test('a project share restores its agent, keeps later edits and opens the create
   const page = app.editor(props);
   await tick();
   assert.equal(page.agentId, 'codex');
+  assert.equal(page.explicitAgent, true);
+  assert.equal(page.accountId, 'codex-2');
   assert.equal(page.picks.size, 0);
   app.lock.isLocked = true;
   assert.equal(page.chooseAgent('pi'), false);

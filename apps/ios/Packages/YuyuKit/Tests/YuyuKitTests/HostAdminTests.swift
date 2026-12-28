@@ -985,7 +985,11 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(!state.waiting)
     #expect(state.value == nil)
     let agents = [try account("a"), try account("b")]
-    #expect(NewSessionAccount(agents: agents, settings: state.value, last: "b", waiting: state.waiting)?.id == "b")
+    #expect(state.requiresChoice)
+    #expect(
+      NewSessionAccount(
+        agents: agents, settings: state.value, last: "b", waiting: state.waiting,
+        requiresChoice: state.requiresChoice) == nil)
     #expect(failed.requests.map(\.method) == ["settings.get"])
   }
 
@@ -1235,6 +1239,76 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex"]]])
     _ = try await client.changeAccount(.remove("codex~c"), from: off)
     #expect(channel.requests.suffix(2).map(\.method) == ["settings.removeAgent", "settings.get"])
-    #expect(channel.requests[2].params == ["agentId": "codex~c", "trash": false])
+    #expect(channel.requests[4].params == ["agentId": "codex~c", "trash": false])
+  }
+
+  @Test func disabledAccountsStartWithTheLatestComputerList() async throws {
+    let stale = try settings.decode(as: HostSettings.self)
+    var latest = stale
+    latest.disabledAgents.append("other")
+    var result = latest
+    result.disabledAgents.append("work")
+    let channel = RecordingChannel([
+      "settings.get": try JSONValue(encoding: latest), "settings.update": try JSONValue(encoding: result),
+    ])
+    _ = try await HostClient(channel: channel).changeAccount(.disabled("work", true), from: stale)
+    #expect(channel.requests.map(\.method) == ["settings.get", "settings.update"])
+    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex", "other", "work"]]])
+    let failed = RecordingChannel()
+    let write = try? await HostClient(channel: failed).changeAccount(.disabled("work", false), from: stale)
+    #expect(write == nil)
+    #expect(failed.requests.map(\.method) == ["settings.get"])
+  }
+
+  @Test func timedOutSettingsNeedAnExplicitChoice() throws {
+    var state = SessionAccountSettings()
+    state.accept(nil)
+    let a = try account("a")
+    #expect(state.requiresChoice)
+    #expect(NewSessionAccount(agents: [a], settings: nil, last: nil, requiresChoice: state.requiresChoice) == nil)
+    #expect(
+      NewSessionAccount(
+        agents: [a], settings: nil, last: nil, explicit: NewSessionChoice(a),
+        requiresChoice: state.requiresChoice)?.id == a.id)
+    state.accept(nil, unsupported: true)
+    #expect(!state.requiresChoice)
+    #expect(NewSessionAccount(agents: [a], settings: nil, last: nil, requiresChoice: state.requiresChoice)?.id == a.id)
+  }
+
+  @Test func sameNameMenusIdentifyTheRegistration() throws {
+    let a = try account("codex")
+    let b = try account("codex~work")
+    #expect(a.registrationLabel == "Work · codex")
+    #expect(b.registrationLabel == "Work · codex~work")
+    #expect(b.subscriptionLabel == "Work · codex~work")
+    var c = b
+    c.account?.email = "work@example.invalid"
+    #expect(c.subscriptionLabel == "work@example.invalid · codex~work")
+  }
+
+  @Test func legacyDraftComparesEmailOrLabel() throws {
+    var a = try account("a")
+    a.account?.id = nil
+    for email: String? in [nil, "a@example.invalid"] {
+      a.account?.email = email
+      let saved = NewSessionChoice(id: a.id, accountID: NewSessionChoice(a).accountID)
+      #expect(NewSessionAccount(agents: [a], settings: nil, last: nil, explicit: saved)?.id == a.id)
+      var other = a
+      other.account?.label = "Other"
+      other.account?.email = email == nil ? nil : "other@example.invalid"
+      #expect(NewSessionAccount(agents: [other], settings: nil, last: nil, explicit: saved) == nil)
+    }
+  }
+
+  @Test func shareSnapshotKeepsThePickedLoginAndFollowsDefaults() throws {
+    let a = try account("codex")
+    var b = try account("codex~work")
+    let list = ShareChoices.Agent.offered([a, b], defaultAgent: b.id)
+    #expect(ShareChoices.Agent.defaultID(in: list) == b.id)
+    #expect(ShareChoices.Agent.defaultID(in: ShareChoices.Agent.offered([a, b])) == nil)
+    let selected = try #require(list.first(where: { $0.id == b.id }))
+    b.account?.id = "new-login"
+    let saved = NewSessionChoice(id: selected.id, accountID: selected.accountID)
+    #expect(NewSessionAccount(agents: [a, b], settings: nil, last: nil, explicit: saved) == nil)
   }
 }

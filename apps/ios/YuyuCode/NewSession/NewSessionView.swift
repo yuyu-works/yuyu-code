@@ -10,6 +10,7 @@ struct NewSessionTarget: Identifiable, Hashable {
   var noProject = false
   /// The agent picked where the session was asked for, as in a share.
   var agentId: String?
+  var fromShare = false
   /// A prompt supplied by another page. Inbox shares are already in the draft store.
   var draft = ""
 
@@ -116,7 +117,7 @@ struct NewSessionView: View {
     guard settled, let place, place.id == hostId else { return nil }
     return NewSessionAccount(
       agents: agents, settings: place.hostSettings, last: agentId, explicit: choice,
-      waiting: place.waitingForSettings || place.changingAccount)
+      waiting: place.waitingForSettings || place.changingAccount, requiresChoice: place.needsSessionAccountPick)
   }
   private var agent: String? { account?.id }
   /// The draft's attachments while their host is the one the session starts on.
@@ -125,7 +126,7 @@ struct NewSessionView: View {
   /// The computer, agent and folder the session would start with.
   private var startKey: String {
     let id = agent
-    let login = agents.first { $0.id == id }?.account?.id
+    let login = agents.first { $0.id == id }?.sessionLoginID
     return "\(host?.id ?? "")\n\(id ?? "")\n\(login ?? "")\n\(project ?? "")"
   }
   /// The host's prepared session, once it answered for what the page shows.
@@ -533,7 +534,14 @@ struct NewSessionView: View {
     settled = true
     noProject = target.noProject
     if !noProject { projectPath = target.projectPath ?? (last?.host.id == hostId ? last?.projectPath : nil) }
-    if choice == nil, let id = target.agentId { selectAccount(id) }
+    // The share inbox has already saved the login from the picker. Never recapture it here.
+    if choice == nil, let id = target.agentId {
+      if target.fromShare {
+        choice = NewSessionChoice(id: id, accountID: nil)
+      } else {
+        selectAccount(id)
+      }
+    }
     if let picked = explicitAgent ?? (last?.host.id == hostId ? last?.agentId : nil) { agentId = picked }
   }
 
@@ -764,8 +772,10 @@ struct NewSessionView: View {
         ModeButton(mode: mode) { ModeMenu.items(mode) { pick(mode.id, .string($0)) } }.layoutPriority(1)
       }
       Spacer(minLength: 0)
-      if let place, let explicitAgent, agent == nil, !place.waitingForSettings, !place.changingAccount {
-        agentButton(explicitAgent, on: place, unavailable: true)
+      if let place, agent == nil, !place.waitingForSettings, !place.changingAccount,
+        let unavailable = explicitAgent ?? (place.needsSessionAccountPick ? agents.first?.id : nil)
+      {
+        agentButton(unavailable, on: place, unavailable: true)
       } else if let workflow {
         PopButton(items: { workflowItems }) {
           HStack(spacing: 5) {
@@ -1387,6 +1397,20 @@ struct NewSessionView: View {
     app.draftStore.saveNewSession(draft, on: owner)
   }
 
+  private func finishSubmittedDraft(
+    _ submitted: String, choice selected: NewSessionChoice?, key: String, store: DraftStore, revision: Int
+  ) -> Bool {
+    guard store === app.draftStore else { return false }
+    guard prompt == submitted, choice == selected, startKey == key else {
+      // The reply can arrive before SwiftUI delivers the editor's onChange.
+      if prompt != submitted && store.newSessionRevision == revision { keepDraft() }
+      return false
+    }
+    guard keeping == .separate || store.clearNewSession(ifUnchanged: revision) else { return false }
+    keeping = .sent
+    return true
+  }
+
   private func followHost() {
     guard let host, drafts?.host !== host, drafts?.isEmpty ?? true || drafts?.host == nil else { return }
     drafts = DraftAttachments(host: host, kept: keeping != .separate)
@@ -1404,6 +1428,10 @@ struct NewSessionView: View {
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let attachments = attachments
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
+    let submitted = prompt
+    let selected = choice
+    let store = app.draftStore
+    let revision = store.newSessionRevision
     let roleRef = role?.ref
     let base = projectPath.flatMap { WorktreeChoice.shared.base(host: host.id, project: $0) }
     let worktree = projectPath.flatMap { path in
@@ -1428,9 +1456,11 @@ struct NewSessionView: View {
             worktree: worktree, role: roleRef, provider: providerArg, picks: picked),
           on: host.id, client: host.client)
         if worktree != nil { WorktreeChoice.shared.slug = nil }
-        if keeping != .separate { app.draftStore.saveNewSession(SessionDraft(text: ""), on: nil) }
-        keeping = .sent
-        attachments?.sent()
+        if self.attachments === attachments,
+          finishSubmittedDraft(submitted, choice: selected, key: key, store: store, revision: revision)
+        {
+          attachments?.sent()
+        }
         host.session(summary.id).started(summary, config: config, prompt: content)
         app.openStarted(SessionRef(hostId: host.id, sessionId: summary.id))
       } catch {
@@ -1521,6 +1551,10 @@ struct NewSessionView: View {
     let key = startKey
     starting = true
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    let submitted = prompt
+    let selected = choice
+    let store = app.draftStore
+    let revision = store.newSessionRevision
     let start = TaskStart(
       projectPath: project, workflowId: entry.id, text: text, pace: pace, agentId: agent,
       options: options.filter { $0.category != .mode }.startValues(picks: values),
@@ -1532,9 +1566,11 @@ struct NewSessionView: View {
       guard key == startKey, host === self.host else { return }
       do {
         let view = try await host.client.startTask(start)
-        prompt = ""
-        pace = .balanced
-        taskPins = [:]
+        if finishSubmittedDraft(submitted, choice: selected, key: key, store: store, revision: revision) {
+          prompt = ""
+          pace = .balanced
+          taskPins = [:]
+        }
         app.openStarted(TaskRef(hostId: host.id, taskId: view.id))
       } catch {
         failure = error.localizedDescription

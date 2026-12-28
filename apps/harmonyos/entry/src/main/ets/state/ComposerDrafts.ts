@@ -23,6 +23,8 @@ export interface DraftOptions {
   agentId?: string;
   /** The host's opaque workspace hash, never a profile or email. */
   accountId?: string;
+  /** An attempted workflow retains its login for retries without becoming a manual choice. */
+  automaticAgent?: boolean;
   projectPath?: string;
   noProject?: boolean;
   /** Option values by id, as New session sends them. */
@@ -240,6 +242,7 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     workflowId: savedString(value.workflowId),
   };
   if (value.pace === 'quick' || value.pace === 'balanced' || value.pace === 'thorough') options.pace = value.pace;
+  if (value.automaticAgent === true) options.automaticAgent = true;
   if (value.noProject === true) options.noProject = true;
   if (value.summarize === true) options.summarize = true;
   if (isObject(value.picks)) {

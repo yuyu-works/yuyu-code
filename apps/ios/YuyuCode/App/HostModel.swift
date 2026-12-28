@@ -43,6 +43,7 @@ final class HostModel: Identifiable {
   var settingsRevision: Int { accountSettings.revision }
   var hostSettings: HostSettings? { accountSettings.value }
   var waitingForSettings: Bool { accountSettings.waiting }
+  var needsSessionAccountPick: Bool { accountSettings.requiresChoice }
   private(set) var changingAccount = false
   /// Shared by the Marketplace, task deliveries and pending publish cards on this computer.
   private(set) var marketAccount: MarketAccount?
@@ -2579,7 +2580,7 @@ final class HostModel: Identifiable {
     let generation = welcomeGeneration
     let page = app?.stackPath.wrappedValue.last
     let section = app?.section
-    func current() -> Bool {
+    @MainActor func current() -> Bool {
       state.isConnected && !wasRemoved && generation == welcomeGeneration && app?.host(id) === self
         && page == app?.stackPath.wrappedValue.last && section == app?.section
     }
@@ -2604,7 +2605,12 @@ final class HostModel: Identifiable {
     let asked = settingsRevision
     let reply: HostSettings
     do {
-      reply = try await client.changeAccount(change, from: latest) { [self] removed in
+      reply = try await client.changeAccount(
+        change,
+        stillCurrent: { [self] in
+          current() && asked == settingsRevision && change.accepts(confirmed, in: agents)
+        }, from: latest
+      ) { [self] removed in
         cache.invalidateRegistration(removed)
         saveLists()
       }
@@ -2992,7 +2998,7 @@ final class HostModel: Identifiable {
     async let workRead = client.work()
     async let targetsList = try? client.botTargets()
     let settingsAskedAt = settingsRevision
-    async let hostSettings = try? client.cloudAndAgentOrder()
+    async let hostSettings = client.sessionSettingsRead()
     async let noProjectRead = try? client.noProject()
     async let inboxList = try? client.agentInboxList(status: .all)
     async let providersList = try? client.listProviders()
@@ -3018,11 +3024,11 @@ final class HostModel: Identifiable {
     }
     if let targets { botTargets = targets }
     if settingsAskedAt == settingsRevision {
-      if let full = settings?.settings {
+      if let full = settings.snapshot?.settings {
         acceptSettings(full)
       } else {
-        accountSettings.accept(nil)
-        if let settings {
+        accountSettings.accept(nil, unsupported: settings.unsupported)
+        if let settings = settings.snapshot {
           setCloudEnabled(settings.cloudEnabled)
           agentOrder = settings.agentOrder
         }

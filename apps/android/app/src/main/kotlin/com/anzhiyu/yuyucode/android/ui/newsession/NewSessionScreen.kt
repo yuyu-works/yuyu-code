@@ -521,8 +521,7 @@ fun NewSessionScreen(
             initialAccountChoice = when {
                 !selection.agentUserSelected -> null
                 draftPlace?.agentId != null -> SessionAccountChoice(draftPlace.accountId)
-                else -> initAgents.firstOrNull { it.id == selection.agentId }?.let { SessionAccountChoice(it) }
-                    ?: SessionAccountChoice(null)
+                else -> target.initialAccountChoice(initAgents.firstOrNull { it.id == selection.agentId })
             },
             initialDraft = opened.draft.text,
             initialPluginMentions = opened.draft.pluginMentions,
@@ -638,7 +637,7 @@ fun NewSessionScreen(
     // Prepared-session lifecycle
     val preparedController = remember(scope) { NewSessionPreparedSessionController(scope) }
     val preparedState by preparedController.state.collectAsState()
-    val loginId = selectedAgent?.account?.id
+    val loginId = remember(selectedAgent) { selectedAgent?.sessionLoginId() }
     val startKey = newSessionStartKey(selectedHost?.id, effectiveAgentId, effectiveProjectPath, loginId)
     LaunchedEffect(selectedHost, startKey, form.accountChoice, isOnline, selectedHostState?.connectionEpoch) {
         preparedController.syncTarget(
@@ -1248,7 +1247,7 @@ private fun submitNewSession(
     form.submitting = true
     form.errorText = null
     scope.launch {
-        val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath, selectedAgent.account?.id)
+        val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath, selectedAgent.sessionLoginId())
         val (startOpts, candidateId) = preparedController.optionsForStart(
             h, latestKey, agentId, draftProvider, roleRef, hints,
         )
@@ -1911,7 +1910,8 @@ private fun NewSessionComposerBar(
                             (form.composeKind == ComposeKind.Session && (agentBoundProviders.isNotEmpty() || agentOfficialDisabled))
                         )
                     when {
-                        form.composeKind == ComposeKind.Session && form.agentNeedsChoice -> {
+                        (form.composeKind == ComposeKind.Session && form.agentNeedsChoice) ||
+                            (selectedHostState?.settingsReadFailed == true && !form.agentUserSelected) -> {
                             Spacer(Modifier.weight(1f))
                             Text(
                                 text = YuyuStrings.t("Choose agent"),

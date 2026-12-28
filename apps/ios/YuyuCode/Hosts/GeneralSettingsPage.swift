@@ -153,7 +153,9 @@ struct GeneralSettingsPage: View {
   private func agentItems(_ chosen: String?) -> [PopItem] {
     [.row(String(localized: "Ask each time"), on: chosen == nil) { setDefaultAgent(nil) }]
       + host.setUpAgents.filter { host.canUseForSessions($0) }.map { agent in
-        .row(agent.name, art: AgentMark(agent.id, size: 19), on: agent.id == chosen) { setDefaultAgent(agent) }
+        .row(agent.registrationLabel, art: AgentMark(agent.id, size: 19), on: agent.id == chosen) {
+          setDefaultAgent(agent)
+        }
       }
   }
 

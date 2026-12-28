@@ -53,6 +53,8 @@ class HostModelDefaultAgentSettingsTest {
 
         val writes = mutableListOf<Pair<String, JsonObject>>()
         var onWrite: () -> Unit = {}
+        var afterList: () -> Unit = {}
+        var readError: String? = null
         var pending: CompletableDeferred<Unit>? = null
         var pendingAgents: CompletableDeferred<Unit>? = null
 
@@ -65,6 +67,7 @@ class HostModelDefaultAgentSettingsTest {
 
         override suspend fun request(method: String, params: JsonObject): JsonElement? = when (method) {
             "settings.get" -> {
+                readError?.let { throw com.anzhiyu.yuyucode.kit.core.HostRpcException(it, "read") }
                 val reply = YuyuJson.parseToJsonElement(settingsJson)
                 pending?.await()
                 reply
@@ -87,6 +90,7 @@ class HostModelDefaultAgentSettingsTest {
             "agents.list" -> {
                 val reply = YuyuJson.encodeToJsonElement(agents)
                 pendingAgents?.await()
+                afterList()
                 reply
             }
             "agents.options" -> YuyuJson.encodeToJsonElement(emptyList<AgentOptions>())
@@ -407,6 +411,49 @@ class HostModelDefaultAgentSettingsTest {
                 b.copy(subscription = AgentStatus.Subscription(stopped = AgentStatus.Subscription.Stopped(1.0))))) {
                 assertEquals(a.id, resolveNewSessionAgentId(listOf(a, bad), b.id))
             }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun disabledListIsReadAfterRegistrationConfirmation() = runBlocking {
+        val target = readyAgent("codex", "Work")
+        val channel = SettingsHostChannel("""{"general":{},"disabledAgents":[]}""", listOf(target))
+        val host = HostModel(knownHost = testKnownHost("Test", 0x21), channel = channel, deviceCache = null,
+            dispatcher = Dispatchers.Unconfined)
+        try {
+            channel.afterList = { channel.readError = "timeout" }
+            assertTrue(runCatching { host.changeAccount(AccountAction.Disable, target) { true } }.isFailure)
+            assertTrue(channel.writes.isEmpty())
+            channel.readError = null
+            channel.afterList = { channel.settingsJson = """{"general":{},"disabledAgents":["other"]}""" }
+            channel.onWrite = {
+                channel.afterList = {}
+                channel.settingsJson = """{"general":{},"disabledAgents":["other","codex"]}"""
+                channel.agents = listOf(target.copy(disabled = true))
+            }
+            host.changeAccount(AccountAction.Disable, target) { true }
+            assertEquals("""{"patch":{"disabledAgents":["other","codex"]}}""", channel.writes.single().second.toString())
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun settingsTimeoutRequiresAPickButUnknownMethodDoesNot() = runBlocking {
+        val target = readyAgent("codex", "Work")
+        val channel = SettingsHostChannel("{}", listOf(target)).apply { readError = "timeout" }
+        val host = HostModel(knownHost = testKnownHost("Test", 0x21), channel = channel, deviceCache = null,
+            dispatcher = Dispatchers.Unconfined)
+        try {
+            host.refreshHostSettings()
+            val state = host.state.value
+            assertNull(sessionStartAgent(state, null))
+            assertEquals(target.id, sessionStartAgent(state, target.id, SessionAccountChoice(target)))
+            channel.readError = "unknown_method"
+            host.refreshHostSettings()
+            assertEquals(target.id, sessionStartAgent(host.state.value, null))
         } finally {
             host.stop()
         }

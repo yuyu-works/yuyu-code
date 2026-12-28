@@ -26,15 +26,26 @@ public struct ShareChoices: Codable, Hashable, Sendable {
   public struct Agent: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var name: String
+    public var accountID: String?
+    public var isDefault: Bool?
 
     public init(id: String, name: String) {
       self.id = id
       self.name = name
     }
 
+    public static func defaultID(in agents: [Agent]?) -> String? {
+      agents?.first { $0.isDefault == true }?.id
+    }
+
     /// The agents of a host's list that New session offers.
-    public static func offered(_ agents: [AgentStatus]) -> [Agent] {
-      agents.menuAgents.map { Agent(id: $0.id, name: $0.name) }
+    public static func offered(_ agents: [AgentStatus], defaultAgent: String? = nil) -> [Agent] {
+      agents.menuAgents.map { status in
+        var item = Agent(id: status.id, name: status.name)
+        item.accountID = status.sessionLoginID
+        item.isDefault = status.id == defaultAgent
+        return item
+      }
     }
   }
 

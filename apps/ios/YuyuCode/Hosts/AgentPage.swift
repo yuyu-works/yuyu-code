@@ -285,7 +285,7 @@ struct AgentPage: View {
             if candidate.id != account.id && !candidate.isOff && !candidate.subscriptionLoginExpired
               && candidate.signIn == "signed-in" && candidate.subscription?.stopped == nil
             {
-              Button(candidate.account?.email ?? candidate.name) { pick(candidate) }
+              Button(candidate.subscriptionLabel) { pick(candidate) }
             }
           }
           if ["claude-code", "codex", "deepseek"].contains(harness) {

@@ -132,6 +132,22 @@ for (const change of ['explicit login replaced', 'automatic login replaced', 're
   });
 }
 
+test('an automatic workflow retry follows a different default after restoration', async () => {
+  const { page, store, disk, key } = await startQueuedWorkflow('automatic login replaced');
+  page.aboutToDisappear();
+  assert.equal(await store.persistDraft(key), true);
+  const { store: reopened } = openApp(disk);
+  const { page: restored } = workflowPage();
+  Object.assign(restored, { store: reopened, agentId: 'other', prepare() {} });
+  reopened.hostAgentsByHost.h1 = [{ id: 'other' }];
+  reopened.hostRichAgentsByHost.h1 = [{ id: 'other', account: { id: 'new' } }];
+  restored.restoreOptions();
+  restored.syncAgentsFromStore();
+  assert.equal(restored.agentId, 'other');
+  assert.equal(restored.explicitAgent, false);
+  assert.equal(reopened.draftText(key), 'first');
+});
+
 test('retrying a blocked workflow waits for confirmation of the replacement login', async () => {
   const { page, store, key, requests } = await startQueuedWorkflow('automatic login replaced');
   assert.equal(page.failed, true);
