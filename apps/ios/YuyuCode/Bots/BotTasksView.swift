@@ -495,7 +495,7 @@ struct BotTasksView: View {
         if row.isCutOff {
           Text("Interrupted")
             .font(Typography.scaled(12, .medium, relativeTo: .caption))
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
         }
       }
     }
@@ -1560,7 +1560,7 @@ struct BotDeliveryDetailBlock: View {
         VStack(alignment: .leading, spacing: 8) {
           Text("Turn ended with delivery steps left unfinished.")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
           HStack(spacing: 8) {
             Button("Continue delivery") { onAction(.continue) }
               .buttonStyle(.secondary(.regular, fill: true))
@@ -1619,7 +1619,7 @@ struct BotDeliveryDetailBlock: View {
     case .done:
       Image(icon: .checkCircle).font(Typography.icon(14)).foregroundStyle(Palette.online)
     case .running:
-      DotMatrix(phase: .chase, size: 12, tint: Palette.control)
+      DotMatrix(phase: .chase, size: 12, tint: Palette.fox)
     case .failed:
       Image(icon: .xCircle).font(Typography.icon(14)).foregroundStyle(Palette.danger)
     case .todo:

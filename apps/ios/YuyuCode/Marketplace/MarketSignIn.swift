@@ -117,7 +117,7 @@ struct MarketSignInView: View {
       .padding(.horizontal, 8)
 
       HStack(spacing: 12) {
-        DotMatrix(phase: .chase, size: 16, tint: Palette.control)
+        DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
           .frame(width: 24)
         VStack(alignment: .leading, spacing: 2) {
           Text("Starting sign-in")
@@ -168,7 +168,7 @@ struct MarketSignInView: View {
       .padding(.horizontal, 8)
 
       HStack(spacing: 12) {
-        DotMatrix(phase: .chase, size: 16, tint: Palette.control)
+        DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
           .frame(width: 24)
         VStack(alignment: .leading, spacing: 2) {
           Text(reopenedNotice ? "Opened on \(host.displayName)" : "Waiting for the sign-in")
@@ -290,7 +290,7 @@ struct MarketSignInView: View {
         let remaining = Int(ceil(expiryDate.timeIntervalSince(context.date) / 60))
         VStack(spacing: 4) {
           HStack(spacing: 8) {
-            DotMatrix(phase: .chase, size: 14, tint: Palette.control)
+            DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
             Text("Waiting for \(title)…")
               .font(Typography.scaled(14, relativeTo: .subheadline))
               .foregroundStyle(Palette.ink3)

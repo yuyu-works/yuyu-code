@@ -706,7 +706,7 @@ struct UsageImporting: View {
 
   private var title: some View {
     HStack(spacing: 9) {
-      DotMatrix(phase: .read, size: dotSize)
+      DotMatrix(phase: .read, size: dotSize, tint: Palette.ink3)
       Text("Reading the agents’ logs", tableName: "Yuyu")
         .font(Typography.scaled(15, .medium, relativeTo: .subheadline)).tracking(-0.22)
         .foregroundStyle(Palette.ink)

@@ -228,7 +228,7 @@ struct SurfaceOperatorCard: View {
         VStack(alignment: .leading, spacing: 12) {
           HStack(spacing: 11) {
             Circle()
-              .fill(Palette.violetTint)
+              .fill(Palette.attTint)
               .frame(width: 32, height: 32)
               .overlay {
                 Image(icon: .key).font(Typography.icon(15)).foregroundStyle(Palette.paneAsksInk)

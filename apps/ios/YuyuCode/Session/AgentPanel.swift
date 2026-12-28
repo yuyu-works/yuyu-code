@@ -162,7 +162,7 @@ struct AgentPanel: View {
       || (host.isOfficialDisabled(for: item.id) && !host.hasUsableBoundProvider(for: item.id))
     return AgentMark(item.id, size: 21)
       .railDot(shared ? item.color.map(AgentDot.color) : nil, at: .bottomTrailing, x: 3, y: 2)
-      .railDot(warns ? Palette.attDot : nil, at: .topTrailing, x: 4, y: -3)
+      .railDot(warns ? Palette.limitWarn : nil, at: .topTrailing, x: 4, y: -3)
   }
 
   // MARK: An agent
@@ -221,7 +221,7 @@ struct AgentPanel: View {
           if let plan, !plan.isEmpty { Text(verbatim: "· \(plan)").foregroundStyle(Palette.ink3) }
           if let tag {
             Text(tag.text).font(Typography.scaled(12, .medium, relativeTo: .caption))
-              .foregroundStyle(tag.bad ? Palette.danger : Palette.att)
+              .foregroundStyle(tag.bad ? Palette.danger : Palette.warning)
           } else if id != agentId, let item, let near = limit(item) {
             Text(verbatim: "\(near.limit.label) \(near.formattedPercent(in: limitMode))")
               .font(Typography.scaled(12, .medium, relativeTo: .caption)).foregroundStyle(Palette.ink3)

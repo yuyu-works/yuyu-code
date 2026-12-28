@@ -168,7 +168,7 @@ private struct StepMark: View {
     if status == .completed {
       Image(icon: .checkCircle).font(Typography.icon(17)).foregroundStyle(Palette.ok)
     } else if current {
-      let color = phase == .ended ? Palette.ink3 : Palette.control
+      let color = phase == .ended ? Palette.ink3 : Palette.fox
       ZStack {
         Circle().stroke(color.opacity(0.22), lineWidth: 2.5)
         Circle().trim(from: 0, to: 0.6).stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))

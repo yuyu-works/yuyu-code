@@ -91,7 +91,7 @@ struct BotRoutinesPage: View {
 }
 
 /// A routine's last twenty runs as bars, the newest at the end (`.strip`): green done, red not,
-/// gray skipped or stopped.
+/// gray queued, skipped or stopped.
 struct BotRunStrip: View {
   let runs: [RoutineRun]
 
@@ -100,7 +100,7 @@ struct BotRunStrip: View {
     case .succeeded: Palette.success.opacity(0.62)
     case .failed, .timedOut: Palette.limitBad
     case .waiting: Palette.attDot
-    case .running, .starting, .queued: Palette.fox.opacity(0.55)
+    case .running, .starting: Palette.fox.opacity(0.55)
     default: Palette.ringTrack
     }
   }

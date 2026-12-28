@@ -590,7 +590,7 @@ private struct TerminalTab: View {
     Button(action: action) {
       HStack(spacing: 6) {
         if let agentId { AgentMark(agentId, size: 13) }
-        if busy || unseen { Circle().fill(busy ? Palette.online : Palette.control).frame(width: 6, height: 6) }
+        if busy || unseen { Circle().fill(busy ? Palette.fox : Palette.control).frame(width: 6, height: 6) }
         Text(verbatim: name).lineLimit(1)
         if let note = exitCode.map(String.init) ?? (stale ? "!" : nil) {
           Text(verbatim: note).foregroundStyle(Palette.faint)

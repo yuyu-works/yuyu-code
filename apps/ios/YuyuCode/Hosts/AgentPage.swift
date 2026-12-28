@@ -320,7 +320,7 @@ struct AgentPage: View {
     let row = SetRow(
       Text(verbatim: account.account?.email ?? (several ? account.name : account.account?.label ?? account.name)),
       note: accountNote(account, inUse: inUse, several: several, expired: expired, needsSignIn: needsSignIn),
-      lead: .none, noteTone: expired ? Palette.att : nil, noteLines: YuyuBrand.SUBSCRIPTION_DATES ? nil : 2
+      lead: .none, noteTone: expired ? Palette.warning : nil, noteLines: YuyuBrand.SUBSCRIPTION_DATES ? nil : 2
     ) {
       if YuyuBrand.SUBSCRIPTION_DATES, risk != .login,
         let badge = SubscriptionWords.badge(risk, left: account.subscription.flatMap { SubscriptionWords($0).left })

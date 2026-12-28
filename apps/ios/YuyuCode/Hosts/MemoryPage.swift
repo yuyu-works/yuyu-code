@@ -163,14 +163,17 @@ struct HostMemoryPage: View {
     ]
     items += usable.map { backend in
       .row(
-        backend.name, icon: .puzzle, value: MemoryText.stateLabel(backend.state), warm: backend.state != "ready",
+        backend.name, icon: .puzzle, value: MemoryText.stateLabel(backend.state),
+        tone: backend.state == "ready" ? Palette.ink3 : Palette.warning,
         on: chosen == backend.id
       ) { pick(backend.id) }
     }
     if let chosen, chosen != builtin, !usable.contains(where: { $0.id == chosen }) {
       items.append(
         .row(
-          memory.backendDisplayName(chosen), icon: .puzzle, value: MemoryText.stateLabel("missing"), warm: true,
+          memory.backendDisplayName(chosen), icon: .puzzle, value: MemoryText.stateLabel("missing"),
+          // color-role: the chosen one is gone, which is a warning
+          tone: Palette.warning,
           on: true, disabled: true
         ) {})
     }

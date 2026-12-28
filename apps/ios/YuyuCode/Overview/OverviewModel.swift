@@ -23,7 +23,7 @@ enum OverviewState: CaseIterable, Hashable {
   var color: Color {
     switch self {
     case .ready: Palette.ok
-    case .you: TaskInk.amber
+    case .you: TaskInk.waits
     case .running: Palette.attDot
     case .stopped: Palette.dangerStrong
     }

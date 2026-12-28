@@ -131,8 +131,8 @@ enum MarketFlowWho {
   case auto, you
 }
 
-/// One step in the row (`.ft`): who does it, its name and a line under it; an amber edge when it
-/// waits for the user.
+/// One step in the row (`.ft`): who does it, its name and a line under it, darker when it waits for
+/// the user.
 struct MarketFlowTile: View {
   let name: String
   let who: MarketFlowWho?
@@ -151,7 +151,7 @@ struct MarketFlowTile: View {
         if let line {
           line
             .font(Typography.scaled(11, relativeTo: .caption2))
-            .foregroundStyle(waits ? Palette.warning : Palette.ink3)
+            .foregroundStyle(waits ? Palette.ink2 : Palette.ink3)
             .lineLimit(1)
         }
       }
@@ -162,7 +162,7 @@ struct MarketFlowTile: View {
     .fixedSize(horizontal: true, vertical: false)
     .raised(.card, in: shape)
     .overlay {
-      if waits { shape.strokeBorder(Palette.limitWarn.opacity(0.55), lineWidth: 1) }
+      if waits { shape.strokeBorder(Palette.lineStrong, lineWidth: 1) }
     }
     .accessibilityElement(children: .combine)
   }
@@ -180,8 +180,8 @@ struct MarketFlowWhoTile: View {
         Image(icon: .sparkles).font(Typography.icon(14)).foregroundStyle(Palette.violet)
           .frame(width: size, height: size).background(Palette.violetTint, in: shape)
       case .you:
-        Image(icon: .user).font(Typography.icon(14)).foregroundStyle(Palette.warning)
-          .frame(width: size, height: size).background(Palette.warningTint, in: shape)
+        Image(icon: .user).font(Typography.icon(14)).foregroundStyle(Palette.ink2)
+          .frame(width: size, height: size).background(Palette.subtle, in: shape)
       }
     }
     .accessibilityHidden(true)
@@ -287,7 +287,7 @@ struct MarketFlowLegend: View {
       RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Palette.card)
         .overlay(
           RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(
-            Palette.limitWarn.opacity(0.55), lineWidth: 1)
+            Palette.lineStrong, lineWidth: 1)
         )
         .frame(width: 18, height: 14)
     case .back:
@@ -457,11 +457,12 @@ private struct MarketStepChart: View {
             MarketFlowEndMark(stop: true)
             Text(
               out.outcomes.map { workflow.shownOutcome(out.from, $0) }
-                .formatted(.list(type: .or).locale(ShownLanguage.locale)))
-              .font(.system(size: 11.5)).foregroundStyle(Palette.ink3)
-              .multilineTextAlignment(.center)
-              .frame(width: 64)
-              .fixedSize(horizontal: false, vertical: true)
+                .formatted(.list(type: .or).locale(ShownLanguage.locale))
+            )
+            .font(.system(size: 11.5)).foregroundStyle(Palette.ink3)
+            .multilineTextAlignment(.center)
+            .frame(width: 64)
+            .fixedSize(horizontal: false, vertical: true)
           }
           .frame(width: 80)
           .position(x: out.center.x, y: out.center.y + 22)
@@ -604,7 +605,7 @@ private struct MarketStepChart: View {
 }
 
 /// A step's card on the steps page (`.node`): who does it and its name, how its agent is picked,
-/// and You review in amber when the user approves what it hands in.
+/// and You review when the user approves what it hands in.
 private struct MarketStepNode: View {
   let workflow: Workflow
   let step: WorkflowStep
@@ -635,7 +636,7 @@ private struct MarketStepNode: View {
         }
         .labelStyle(MarketTightLabel())
         .font(Typography.scaled(12.5, relativeTo: .caption))
-        .foregroundStyle(Palette.warning)
+        .foregroundStyle(Palette.ink2)
         .padding(.leading, 32)
         .padding(.top, 7)
       }
@@ -646,7 +647,7 @@ private struct MarketStepNode: View {
     .raised(.card, in: shape)
     .overlay {
       if step.youReview || step.by == .you {
-        shape.strokeBorder(Palette.limitWarn.opacity(0.55), lineWidth: 1)
+        shape.strokeBorder(Palette.lineStrong, lineWidth: 1)
       }
     }
     .accessibilityElement(children: .combine)

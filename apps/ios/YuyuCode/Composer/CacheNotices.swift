@@ -307,7 +307,7 @@ struct FailurePop: View {
 
   var body: some View {
     ComposerPop(
-      icon: .alert, tint: failure.unsure ? Palette.att : Palette.dangerStrong,
+      icon: .alert, tint: failure.unsure ? Palette.warning : Palette.dangerStrong,
       title: failure.unsure ? Text("Not sure it arrived") : failure.notSent ? Text("Message not sent") : nil,
       text: Text(verbatim: failure.words), close: close
     )

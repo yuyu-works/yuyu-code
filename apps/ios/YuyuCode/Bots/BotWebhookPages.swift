@@ -616,10 +616,10 @@ struct BotWebhookSecretDrawer: View {
           HStack(spacing: 10) {
             Image(icon: authMode == .none ? .link : .key)
               .font(Typography.icon(18))
-              .foregroundStyle(authMode == .none ? Palette.warning : Palette.att)
+              .foregroundStyle(Palette.warning)
             Text(verbatim: noticeText)
               .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
-              .foregroundStyle(authMode == .none ? Palette.warning : Palette.att)
+              .foregroundStyle(Palette.warning)
           }
         }
 

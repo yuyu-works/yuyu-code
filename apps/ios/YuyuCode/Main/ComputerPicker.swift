@@ -182,7 +182,7 @@ struct ComputerScope: View {
           host.displayName, art: HostIcon(host.info, size: 17, relativeTo: .callout),
           value: host.signal == .offline
             ? String(localized: "Offline") : needs > 0 ? String(localized: "\(needs) need you") : nil,
-          warm: host.signal != .offline && needs > 0, on: picked == host.id
+          tone: host.signal != .offline && needs > 0 ? Palette.att : Palette.ink3, on: picked == host.id
         ) { app.pickComputer(host.id) })
     }
     if app.teamInstancesEnabled {
@@ -847,7 +847,7 @@ enum HomeViewMenu {
       .row(
         String(localized: "Overview"), icon: .overview,
         value: waiting > 0 ? String(localized: "\(waiting) need you") : nil,
-        warm: waiting > 0
+        tone: waiting > 0 ? Palette.att : Palette.ink3
       ) {
         leave()
         app.open(.overview)

@@ -451,7 +451,7 @@ struct ComputersPicture: View {
       AppIconChoice.current.preview.resizable()
         .frame(width: 50, height: 50)
         .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .shadow(color: Color(red: 180 / 255, green: 60 / 255, blue: 10 / 255).opacity(0.3), radius: 11, y: 10)
+        .shadow(color: Color(red: 20 / 255, green: 30 / 255, blue: 60 / 255).opacity(0.3), radius: 11, y: 10)
         .offset(x: 176, y: 54)
       computer("Linux", dot: .online).offset(x: 88, y: 122)
       computer("macOS", dot: .pairing).offset(x: 177, y: 126)

@@ -248,9 +248,10 @@ private struct SessionMcpRow: View {
   /// The state in a few words, the reason itself for one that failed.
   private var state: (text: String, ink: Color)? {
     switch server.state {
+    // color-role: a server that is up, not an agent at work
     case .running: (String(localized: "Connected"), Palette.success)
     case .idle: (String(localized: "Idle"), Palette.ink3)
-    case .starting: (String(localized: "Starting…"), Palette.primaryInk)
+    case .starting: (String(localized: "Starting…"), Palette.ink3)
     case .needsSignIn: (String(localized: "Needs sign-in"), Palette.warning)
     case .byAgent: (String(localized: "Run by the agent"), Palette.ink3)
     case .error(let reason): (reason, Palette.danger)

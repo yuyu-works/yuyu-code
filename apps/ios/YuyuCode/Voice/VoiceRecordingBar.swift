@@ -170,7 +170,7 @@ struct VoiceRecordingBar: View {
           if isFinalizing || isPreparing {
             ProgressView()
               .controlSize(.small)
-              .loadingInk(Palette.control)
+              .loadingInk(Palette.ink3)
           } else {
             VoiceWaveformView(levels: controller.levels, tint: nearLimit ? Palette.dangerStrong : Palette.control)
               .minimumScaleFactor(0.6)

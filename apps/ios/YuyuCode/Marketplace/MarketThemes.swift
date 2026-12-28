@@ -578,7 +578,7 @@ struct ThemeDiscoverRow: View {
   @ViewBuilder
   private var trailingAction: some View {
     if isBusy {
-      DotMatrix(phase: .chase, size: 15, tint: Palette.control)
+      DotMatrix(phase: .chase, size: 15, tint: Palette.ink3)
         .frame(width: 68, height: 30)
     } else if let installed {
       if updateVersion != nil {
@@ -1121,7 +1121,7 @@ struct InstalledThemesSection: View {
   ) -> some View {
     HStack(spacing: 8) {
       if isUpdating {
-        DotMatrix(phase: .chase, size: 15, tint: Palette.control).frame(width: 48, height: 30)
+        DotMatrix(phase: .chase, size: 15, tint: Palette.ink3).frame(width: 48, height: 30)
       } else if let market = item.marketplace, updateVersion != nil, isOnline {
         MarketPillButton(title: "Update") {
           Task {

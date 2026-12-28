@@ -78,7 +78,7 @@ struct TaskPanelPage: View {
               note: Text("\(TaskWords.step(view, round.stepId)) · Round \(round.n) · Version \(document.version)")
             ) {
               Bubble {
-                Image(icon: .doc).font(Typography.icon(14)).foregroundStyle(Palette.control)
+                Image(icon: .doc).font(Typography.icon(14)).foregroundStyle(Palette.iconInk)
               }
             }
           }

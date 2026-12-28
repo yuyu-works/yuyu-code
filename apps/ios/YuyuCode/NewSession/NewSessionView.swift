@@ -964,7 +964,8 @@ struct NewSessionView: View {
     let chosen = workflow?.entry.id
     var items = WorkflowMenu.entries(from: library.entries).map { entry in
       PopItem.row(
-        entry.shownName, icon: .flow, value: entry.block.map(Self.words), warm: entry.block?.waits == true,
+        entry.shownName, icon: .flow, value: entry.block.map(Self.words),
+        tone: entry.block?.waits == true ? Palette.att : Palette.ink3,
         on: entry.id == chosen
       ) {
         if entry.usable, entry.block == nil {

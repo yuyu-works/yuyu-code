@@ -38,9 +38,9 @@ struct HomeSwipeButton: View {
 
     var tint: Color {
       switch self {
-      case .archive: Palette.violet
+      case .archive: Palette.info
       case .delete: Palette.dangerStrong
-      case .pin, .unpin: Palette.usageOrange
+      case .pin, .unpin: Palette.info
       case .read, .unread: Palette.control
       }
     }

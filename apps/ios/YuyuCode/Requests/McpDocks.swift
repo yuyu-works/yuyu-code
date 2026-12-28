@@ -408,7 +408,7 @@ private struct DockScrollBody<Content: View>: View {
             Text("Scroll to the bottom to review all", tableName: "Yuyu")
               .font(Typography.scaled(12, .medium, relativeTo: .caption, protected: true))
           }
-          .foregroundStyle(Palette.att)
+          .foregroundStyle(Palette.control)
           .frame(maxWidth: .infinity, alignment: .center)
           .padding(.vertical, 3)
           .contentShape(Rectangle())

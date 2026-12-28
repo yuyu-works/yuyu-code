@@ -59,7 +59,7 @@ struct HostUpdatesPage: View {
                   .font(Typography.facts).foregroundStyle(Palette.ink3)
               }
             } icon: {
-              Image(icon: .alert).foregroundStyle(Palette.attDot)
+              Image(icon: .alert).foregroundStyle(Palette.limitWarn)
             }
           }
         } footer: {

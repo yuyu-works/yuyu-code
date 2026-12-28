@@ -575,7 +575,7 @@ struct BotMemoryEntryView: View {
                     .foregroundStyle(Palette.ink)
                   Spacer()
                   if moving {
-                    DotMatrix(phase: .chase, size: 13, tint: Palette.primaryInk)
+                    DotMatrix(phase: .chase, size: 13, tint: Palette.ink3)
                   }
                 }
               }

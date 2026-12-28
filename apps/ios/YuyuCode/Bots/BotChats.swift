@@ -59,7 +59,7 @@ extension BotChatList {
     }
     let item = PopItem.row(
       name, art: mark, value: warm ? String(localized: "Needs you") : time,
-      warm: warm, on: on
+      tone: warm ? Palette.att : Palette.ink3, on: on
     ) {
       if !on { pick(id) }
     }

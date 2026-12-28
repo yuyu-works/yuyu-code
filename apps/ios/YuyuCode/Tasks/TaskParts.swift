@@ -16,7 +16,7 @@ struct AutoSpark: View {
 
 /// A small tinted label: an outcome, You review, Pinned, Accepted.
 struct TaskChip: View {
-  enum Shade { case green, amber, red, gray, blue, auto }
+  enum Shade { case green, red, gray, blue, auto }
   let text: Text
   var icon: ImageResource?
   var tone: Shade = .gray
@@ -24,7 +24,6 @@ struct TaskChip: View {
   private var kitTone: Tone {
     switch tone {
     case .green: .ok
-    case .amber: .warn
     case .red: .bad
     case .gray: .neutral
     case .blue: .blue
@@ -82,7 +81,8 @@ struct ApproveButtonStyle: ButtonStyle {
       .font(
         dock
           ? Typography.Role.bodyMedium.font(protected: protectedSurface)
-          : Typography.Role.buttonLarge.font(protected: protectedSurface))
+          : Typography.Role.buttonLarge.font(protected: protectedSurface)
+      )
       .lineLimit(1)
       .labelStyle(.titleAndIcon)
       .foregroundStyle(Palette.success)

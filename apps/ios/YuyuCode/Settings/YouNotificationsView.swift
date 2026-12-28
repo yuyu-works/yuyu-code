@@ -317,7 +317,7 @@ private struct FromRow: View {
       Button(action: open) {
         SetLabel(
           title: Text(verbatim: host.displayName), note: note,
-          lead: .view(HostIcon(host.info, size: 20, relativeTo: .callout)), noteTone: signedOut ? Palette.att : nil
+          lead: .view(HostIcon(host.info, size: 20, relativeTo: .callout)), noteTone: signedOut ? Palette.warning : nil
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())

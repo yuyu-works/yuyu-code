@@ -72,7 +72,7 @@ struct WorkLine: View {
                   Text(verbatim: StepTime.text(context.date.timeIntervalSince(started).rounded(.down)))
                     .threadFont(12.5, relativeTo: .caption)
                     .monospacedDigit()
-                    .foregroundStyle(Palette.control)
+                    .foregroundStyle(Palette.att)
                     .fixedSize()
                     .padding(.leading, 8)
                 }
@@ -387,14 +387,14 @@ private struct TrackNode: View {
     .accessibilityHidden(true)
   }
 
-  /// 8.5 points in a ring of the page's ground; the running step's in blue with a tinted halo.
+  /// 8.5 points in a ring of the page's ground; the running step's in orange with a tinted halo.
   @ViewBuilder private var dot: some View {
-    let color = step.isActive ? Palette.control : step.failed ? Palette.dangerStrong : WorkMetrics.dot
+    let color = step.isActive ? Palette.fox : step.failed ? Palette.dangerStrong : WorkMetrics.dot
     Circle().fill(color).frame(width: 8.5, height: 8.5)
       .padding(3)
       .background(Circle().fill(Palette.app))
       .background {
-        if step.isActive { Circle().fill(Palette.controlTint).padding(-3) }
+        if step.isActive { Circle().fill(Palette.fox.opacity(0.14)).padding(-3) }
       }
   }
 }
@@ -626,7 +626,7 @@ struct StepLine: View {
     Text(verbatim: text)
       .threadFont(12.5, relativeTo: .caption)
       .monospacedDigit()
-      .foregroundStyle(live ? Palette.control : Palette.threadFaint)
+      .foregroundStyle(live ? Palette.att : Palette.threadFaint)
       .fixedSize()
   }
 }

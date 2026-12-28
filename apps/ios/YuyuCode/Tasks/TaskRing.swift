@@ -4,8 +4,7 @@ import SwiftUI
 /// The colors a task's parts share beside the palette's.
 enum TaskInk {
   /// Waiting for the person, as the desktop's sidebar marks it.
-  static let amber = Palette.limitWarn
-  static let amberText = Palette.warning
+  static let waits = Palette.attDot
   /// Auto's sparkle, the desktop's violet.
   static let auto = Palette.violet
   /// A step not reached yet.
@@ -16,13 +15,13 @@ enum TaskInk {
 }
 
 extension StepState {
-  /// The step's color on the ring: green done, fox orange running, amber waiting for the person,
+  /// The step's color on the ring: green done, orange running or waiting for the person,
   /// red stuck, gray not reached or waiting to start.
   var ringColor: Color {
     switch self {
     case .done: Palette.ok
     case .running: Palette.fox
-    case .needsYou: TaskInk.amber
+    case .needsYou: TaskInk.waits
     case .error: Palette.dangerStrong
     case .waiting, .notReached, .unknown: TaskInk.track
     }

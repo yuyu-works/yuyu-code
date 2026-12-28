@@ -589,7 +589,7 @@ struct InboxDetailPage: View {
           HStack(spacing: 12) {
             Image(icon: .artifacts)
               .font(Typography.icon(18))
-              .foregroundStyle(Palette.control)
+              .foregroundStyle(Palette.iconInk)
               .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
               Text(verbatim: artifact.title)

@@ -229,7 +229,7 @@ struct BotAvatarView: View {
       case .needsYou:
         dot(color: Palette.attDot)
       case .running:
-        dot(color: Palette.online)
+        dot(color: Palette.fox)
       case .paused:
         dot(color: Palette.disabled)
       case .idle:

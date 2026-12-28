@@ -684,14 +684,14 @@ struct BotRoutingReceiptCard: View {
       switch job.status {
       case .received, .running:
         HStack(spacing: 5) {
-          DotMatrix(phase: .chase, size: 10, tint: Palette.online)
+          DotMatrix(phase: .chase, size: 10)
           Text(verbatim: words)
             .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
-            .foregroundStyle(Palette.success)
+            .foregroundStyle(Palette.att)
         }
         .padding(.horizontal, 7.5)
         .padding(.vertical, 3)
-        .background(Palette.online.opacity(0.12), in: Capsule())
+        .background(Palette.attTint, in: Capsule())
         .fixedSize()
       case .waitingUser, .approvalTimeout:
         pill(words, ink: Palette.att, bg: Palette.att.opacity(0.12))
@@ -735,7 +735,7 @@ struct BotRoutingReceiptCard: View {
   }
 
   private func interruptedStrip(_ job: JobPresentation) -> some View {
-    strip(icon: .pause, ink: Palette.att, tint: Palette.attTint, text: BotV2Labels.interruptedNote) {
+    strip(icon: .pause, ink: Palette.warning, tint: Palette.warningTint, text: BotV2Labels.interruptedNote) {
       Button {
         retryJob(job)
       } label: {
