@@ -1691,7 +1691,7 @@
 
 .kb-trail-btn--autofix.is-fixing {
   color: var(--send);
-  background: color-mix(in srgb, var(--send) 14%, transparent);
+  background: color-mix(in srgb, var(--send) 14%, transparent); /* color-role: an agent is at it */
   animation: kb-af-pulse calc(1.4s * var(--motion-scale)) var(--ease-standard) infinite;
 }
 

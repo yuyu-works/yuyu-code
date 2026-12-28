@@ -402,6 +402,7 @@ button.avs-bar__switch:hover,
 .avs-btn.avs-ver:is(:hover, [aria-pressed='true']) {
   color: var(--text-primary);
 }
+/* color-role: warns that the version shown is an earlier one */
 .avs-btn.avs-ver[data-tone='earlier'] {
   background: color-mix(in srgb, var(--warning) 10%, transparent);
   color: color-mix(in srgb, var(--warning) 80%, var(--text-primary));

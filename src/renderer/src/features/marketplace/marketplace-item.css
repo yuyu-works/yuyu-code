@@ -1899,9 +1899,9 @@
 .mx-tprev__button {
   padding: 4px 10px;
   border-radius: 7px;
-  background: var(--send, var(--control-on));
+  background: var(--control-on);
   font-size: calc(12px * var(--ui-scale));
-  color: var(--send-fg, var(--bg-app));
+  color: var(--bg-app);
 }
 
 .mx-stage__image {
