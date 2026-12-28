@@ -36,6 +36,7 @@ struct DesktopTile {
   @Prop icon: string;
   @Prop label: string;
   @Prop active: boolean = false;
+  @Prop works: boolean = true;
   @Prop leaves: boolean = false;
   onTap: () => void = () => {};
 
@@ -60,7 +61,8 @@ struct DesktopTile {
     }
     .width(this.wide).height(80).padding({ left: 3, right: 3 }).justifyContent(FlexAlign.Center)
     .borderRadius(16).backgroundColor(this.ground())
-    .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) } })
+    .enabled(this.works)
+    .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) }, disabled: { .opacity(0.4) } })
     .accessibilityGroup(true).accessibilityText(this.label).accessibilitySelected(this.active)
     .onClick((): void => this.onTap());
   }
@@ -117,6 +119,10 @@ export struct RemoteDesktopPanel {
   // Who else controls the computer.
   @Prop holder: string;
   @Prop control: boolean;
+  @Prop privacyVisible: boolean = false;
+  @Prop privacySelected: boolean = false;
+  @Prop privacyEnabled: boolean = false;
+  onPrivacy: () => void = () => {};
   @Prop pointer: boolean;
   @Prop pointerSpeed: number;
   @Prop buttons: boolean;
@@ -172,6 +178,7 @@ export struct RemoteDesktopPanel {
     let count = 1;
     if (this.canRotate) count++;
     if (this.live) count += this.canSwitch ? 2 : 1;
+    if (this.privacyVisible) count++;
     if (this.live && this.control && this.canSpeak) count++;
     if (this.live && this.nodes.length > 0) count++;
     if (this.zoomed) count++;
@@ -267,6 +274,12 @@ export struct RemoteDesktopPanel {
           DesktopTile({
             palette: this.palette, wide: this.tileWidth(), icon: 'eye', label: this.copy().viewOnly,
             active: !this.control, onTap: (): void => this.onControl(),
+          });
+        }
+        if (this.privacyVisible) {
+          DesktopTile({
+            palette: this.palette, wide: this.tileWidth(), icon: 'privacy-screen', label: this.copy().privacyScreen,
+            active: this.privacySelected, works: this.privacyEnabled, onTap: (): void => this.onPrivacy(),
           });
         }
         if (this.live && this.control && this.canSpeak) {

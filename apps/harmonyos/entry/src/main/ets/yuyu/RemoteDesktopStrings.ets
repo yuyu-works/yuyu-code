@@ -80,6 +80,7 @@ export interface DesktopStrings {
   zoom: string;
   limited: string;
   asleep: string;
+  privacyUncovered: string;
   compatibility: string;
 }
 
@@ -165,6 +166,7 @@ const EN_DESKTOP: DesktopStrings = {
   zoom: 'Zoom',
   limited: 'An elevated window is blocking input.',
   asleep: 'Wake the display on the computer.',
+  privacyUncovered: 'Couldn’t cover %s’s screen. People nearby can still see it.',
   compatibility: 'Using compatibility video mode.',
 };
 
@@ -250,6 +252,7 @@ const ZH_DESKTOP: DesktopStrings = {
   zoom: '缩放',
   limited: '管理员窗口阻止了远程输入。',
   asleep: '请唤醒电脑显示器。',
+  privacyUncovered: '没能盖住 %s 的屏幕，旁边的人还看得到。',
   compatibility: '已切换到兼容视频模式。',
 };
 
@@ -274,6 +277,7 @@ export interface DesktopControlsStrings {
   disconnect: string;
   rotate: string;
   viewOnly: string;
+  privacyScreen: string;
   voice: string;
   voicePreview: string;
   voiceRetry: string;
@@ -328,6 +332,7 @@ const EN_CONTROLS: DesktopControlsStrings = {
   disconnect: 'Disconnect',
   rotate: 'Rotate screen',
   viewOnly: 'View only',
+  privacyScreen: 'Privacy screen',
   voice: 'Voice input',
   voicePreview: 'Preview before sending to computer',
   voiceRetry: 'Retry',
@@ -383,6 +388,7 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   disconnect: '断开',
   rotate: '旋转屏幕',
   viewOnly: '仅观看',
+  privacyScreen: '隐私屏',
   voice: '说话',
   voicePreview: '发送到电脑前预览',
   voiceRetry: '重录',

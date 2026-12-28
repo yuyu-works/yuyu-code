@@ -927,6 +927,13 @@ struct DesktopStage {
   @Builder
   private Notices() {
     Column({ space: 10 }) {
+      if (this.info.privacy.warns) {
+        Row({ space: 8 }) {
+          YuyuIcon({ icon: 'alert', iconSize: 17, tint: this.dark.warning });
+          Text(this.copy().privacyUncovered.replace('%s', () => this.store.hostById(this.hostId)?.name ?? this.copy().title))
+            .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
+        }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
+      }
       if (!this.showsLatency && (this.reconnecting || this.info.askingHost)) {
         Text(this.copy().reconnecting).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
           .backgroundColor('#B3000000').padding(11).borderRadius(15);
@@ -1057,6 +1064,8 @@ struct DesktopStage {
         this.panel = false;
         this.onRotate();
       },
+      privacyVisible: this.info.privacy.visible, privacySelected: this.info.privacy.selected,
+      privacyEnabled: this.info.privacy.enabled, onPrivacy: (): void => this.viewer?.togglePrivacy(),
       onControl: (): void => {
         if (this.info.control) this.viewer?.setMode('view');
         else this.viewer?.setMode('control', !!this.info.owner || this.info.operator);
