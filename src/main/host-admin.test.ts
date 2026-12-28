@@ -1801,6 +1801,48 @@ describe('host-admin-remote', () => {
       expect(settings.get().general.scratchRoot).toBe(dedicatedDir)
     })
 
+    it.each(['en', 'zh-CN'] as const)(
+      'rechecks paired settings after preflight in %s',
+      async (language) => {
+        setLocale(language)
+        const settings = await SettingsStore.load(dir)
+        settings.update({ remoteDesktop: { shareClipboard: true, autoLockOnDisconnect: false } })
+        const changed = vi.fn()
+        const owner = {
+          settings,
+          desktop: true,
+          facts: () => ({}),
+          changed,
+          beforeChange: async () => {
+            settings.update({ remoteDesktop: { shareClipboard: false } })
+          },
+        }
+        const call = {
+          kind: 'change',
+          remote: true,
+          patch: {
+            remoteDesktop: { shareClipboard: true, autoLockOnDisconnect: true },
+          },
+        }
+        const words = language === 'en' ? enMain : zhMain
+        expect(await answerSettingsCall(call, owner)).toEqual({
+          error: words.hostAdmin.settingLocalOnly,
+        })
+        expect(changed).not.toHaveBeenCalled()
+        expect(settings.get().remoteDesktop).toMatchObject({
+          shareClipboard: false,
+          autoLockOnDisconnect: false,
+        })
+        if (!PRIVACY_SCREEN) {
+          const patch = { remoteDesktop: { privacyScreen: true } }
+          expect(await answerSettingsCall({ ...call, patch }, owner)).toEqual({
+            error: words.hostAdmin.privacyUnavailable,
+          })
+        }
+        await settings.flush()
+      },
+    )
+
     it('rejects an entire paired privacy card after preflight but allows local changes', async () => {
       const settings = await SettingsStore.load(dir)
       if (!PRIVACY_SCREEN) settings.update({ remoteDesktop: { privacyScreen: true } })

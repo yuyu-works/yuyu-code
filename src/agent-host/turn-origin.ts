@@ -8,6 +8,7 @@ import { lowestGrantLevel } from '@shared/bot-grants'
 import type { BotGrantLevel } from '@shared/bots'
 import type { FromSession, QueuedPrompt } from '@shared/thread'
 import { isTurnOrigin, TURN_ORIGINS, type TurnOrigin, type TurnSource } from '@shared/turn-origin'
+import { isOwnPrompt } from './sessions/prompt-sender'
 import type { SessionRecord } from './storage'
 
 export { isTurnOrigin, isTurnSource, type TurnOrigin, type TurnSource } from '@shared/turn-origin'
@@ -15,9 +16,17 @@ export { isTurnOrigin, isTurnSource, type TurnOrigin, type TurnSource } from '@s
 /** A prompt as its origin is read from it; `own` when the user wrote it in this session. */
 export interface TurnPrompt extends Pick<
   QueuedPrompt,
-  'from' | 'channel' | 'approval' | 'kettu' | 'source' | 'madeAt'
+  'from' | 'channel' | 'approval' | 'kettu' | 'source' | 'madeAt' | 'device'
 > {
   own: boolean
+}
+
+/** Only an explicit user message without a paired sender establishes local presence. */
+export function localUserPrompts(prompts: readonly TurnPrompt[]): boolean {
+  return (
+    prompts.length > 0 &&
+    prompts.every((p) => p.source === 'user' && p.own && isOwnPrompt(p) && !p.device && !p.approval)
+  )
 }
 
 /** What a message says of the turn that sent it; empty when that is not known. */

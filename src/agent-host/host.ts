@@ -1866,6 +1866,7 @@ export class AgentHost {
           this.artifactService.workflowAssignmentsEnabled() && this.sessions.ownerConfigTurn(id),
         recheck: () => this.tasks.recheck(),
       },
+      localTurn: (sessionId) => this.sessions.localSettingsTurn(sessionId),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
@@ -13001,8 +13002,10 @@ export class AgentHost {
           sessions.emptyRetry.retry(params, portId, fromDevice(device)),
         )
       },
-      'sessions.sendOriginal': ({ sessionId, entryId }, { portId }) =>
-        this.userSends.run(sessionId, () => sessions.sendOriginal(sessionId, entryId, portId)),
+      'sessions.sendOriginal': ({ sessionId, entryId }, { portId, device }) =>
+        this.userSends.run(sessionId, () =>
+          sessions.sendOriginal(sessionId, entryId, portId, fromDevice(device)),
+        ),
       'sessions.sendNow': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () => sessions.sendNow(sessionId, itemId))
