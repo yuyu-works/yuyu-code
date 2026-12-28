@@ -15,7 +15,7 @@ import {
 } from '@shared/computer-overlay'
 import type { RemoteDesktopPermissionKind } from '@shared/remote-desktop'
 import { macPermissionFlow, type MacPermission } from '@shared/yuyu/mac-permissions'
-import { mayRecordScreen, probeScreenRecording, requestComputerPermission } from './computer-use'
+import { mayRecordScreen, screenRecording, requestComputerPermission } from './computer-use'
 import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
 import { locale } from './i18n'
 import { liveContents } from './live-contents'
@@ -100,19 +100,24 @@ function guideRemotePermission(
   })
 }
 
-async function openPane(request: Request, kind: MacPermission, direct: boolean): Promise<void> {
+async function openPane(
+  request: Request,
+  kind: MacPermission,
+  direct: boolean,
+  grants?: Grants,
+): Promise<void> {
   if (request.enabled?.() === false) return
   if (kind === 'full-disk-access') return openFullDiskAccessSettings()
   if (request.remote && !direct)
     return request.remote(kind === 'screen-recording' ? 'screenRecording' : 'accessibility')
-  return requestComputerPermission(kind, { direct })
+  return requestComputerPermission(kind, { direct, ...(grants && { checked: grants[kind] }) })
 }
 
 async function check(request: Request): Promise<Grants> {
   const grants: Grants = {}
   for (const kind of requestedPermissions(request.permission, request.both)) {
     try {
-      if (kind === 'screen-recording') grants[kind] = await probeScreenRecording()
+      if (kind === 'screen-recording') grants[kind] = await screenRecording.fresh()
       else if (kind === 'accessibility')
         grants[kind] = systemPreferences.isTrustedAccessibilityClient(false)
       else grants[kind] = (await fullDiskAccessStatus()) === 'granted'
@@ -285,15 +290,15 @@ class PermissionPanel {
     )
     this.timer ??= setInterval(() => this.tick(), 150)
     this.position()
-    await this.open(request)
+    await this.open(request, grants)
   }
 
-  private async open(request: Request): Promise<void> {
+  private async open(request: Request, grants?: Grants): Promise<void> {
     const state = this.flow?.state
     if (!state) return
     this.opening = true
     try {
-      await openPane(request, state.permission, macPermissionFlow(this.version) === 'drag')
+      await openPane(request, state.permission, macPermissionFlow(this.version) === 'drag', grants)
       if (this.request !== request) return
       this.opening = false
       this.lastCheck = 0
@@ -324,7 +329,7 @@ class PermissionPanel {
       return
     }
     if (action === 'open') {
-      void this.open(request).catch((error: unknown) =>
+      void this.open(request, fresh).catch((error: unknown) =>
         log.error('Could not open the next permission', error),
       )
       return

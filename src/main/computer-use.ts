@@ -7,12 +7,7 @@ import { access, constants, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { app, desktopCapturer, nativeImage, shell, systemPreferences, type Session } from 'electron'
-import type {
-  ComputerHold,
-  ComputerPermission,
-  ComputerPermissionKind,
-  ComputerUseStatus,
-} from '@shared/computer-use'
+import type { ComputerHold, ComputerPermissionKind, ComputerUseStatus } from '@shared/computer-use'
 import { probeFullDiskAccess } from '../agent-host/file-access/probe'
 import { APP_ID } from '@shared/yuyu/brand'
 
@@ -88,15 +83,8 @@ export function computerHostOptions(): { driverPath: string; selfPid: number; se
   }
 }
 
-function normalizeScreenRecording(
-  status: ReturnType<typeof systemPreferences.getMediaAccessStatus>,
-): ComputerPermission {
-  if (status === 'granted' || status === 'denied' || status === 'not-determined') return status
-  return status === 'restricted' ? 'denied' : 'unknown'
-}
-
 // A running process may keep the preflight answer from before the grant.
-export async function probeScreenRecording(): Promise<boolean | undefined> {
+async function probeScreenRecording(): Promise<boolean | undefined> {
   if (process.platform !== 'darwin') return undefined
   try {
     const { stdout } = await execFileAsync(
@@ -116,11 +104,42 @@ export async function probeScreenRecording(): Promise<boolean | undefined> {
   }
 }
 
-export async function mayRecordScreen(): Promise<boolean> {
-  return (
-    systemPreferences.getMediaAccessStatus('screen') === 'granted' ||
-    (await probeScreenRecording()) === true
-  )
+export class ScreenRecordingAccess {
+  private pending?: Promise<boolean | undefined>
+  private grantedUntil = 0
+
+  constructor(private readonly probe: () => Promise<boolean | undefined>) {}
+
+  /** The guide and Settings need a real answer even after a recent grant. */
+  fresh(): Promise<boolean | undefined> {
+    return (this.pending ??= this.probe()
+      .catch(() => undefined)
+      .then((answer) => {
+        this.pending = undefined
+        this.grantedUntil = answer ? Date.now() + 10_000 : 0
+        return answer
+      }))
+  }
+
+  async allowed(force = false): Promise<boolean> {
+    if (!force && !this.pending && Date.now() < this.grantedUntil) return true
+    const local = systemPreferences.getMediaAccessStatus('screen') === 'granted'
+    // The live port has a two-second deadline. Let a slower probe update the next check.
+    const answer = this.fresh()
+    const timeout = Promise.withResolvers<undefined>()
+    const timer = setTimeout(() => timeout.resolve(undefined), local ? 300 : 1500)
+    try {
+      return (await Promise.race([answer, timeout.promise])) ?? local
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
+export const screenRecording = new ScreenRecordingAccess(probeScreenRecording)
+
+export function mayRecordScreen(): Promise<boolean> {
+  return screenRecording.allowed()
 }
 
 function sessionType(): ComputerUseStatus['sessionType'] {
@@ -140,7 +159,7 @@ export async function computerUseStatus(): Promise<ComputerUseStatus> {
       () => false,
     ),
     mac ? probeFullDiskAccess().catch(() => 'unknown' as const) : Promise.resolve(null),
-    mac ? probeScreenRecording() : undefined,
+    mac ? screenRecording.fresh() : undefined,
   ])
   return {
     driver,
@@ -167,7 +186,9 @@ export interface ComputerPermissionDeps {
   direct?: boolean
   platform?: NodeJS.Platform
   isTrustedAccessibilityClient?: (prompt: boolean) => boolean
-  getScreenAccessStatus?: () => ReturnType<typeof systemPreferences.getMediaAccessStatus>
+  screen?: ScreenRecordingAccess
+  checked?: boolean | undefined
+  active?: () => boolean
   requestScreenSources?: () => Promise<unknown>
   openExternal?: (url: string) => Promise<void>
 }
@@ -181,7 +202,7 @@ export async function requestComputerPermission(
   deps: ComputerPermissionDeps = {},
 ): Promise<void> {
   const platform = deps.platform ?? process.platform
-  if (platform !== 'darwin') return
+  if (platform !== 'darwin' || deps.active?.() === false) return
   const openExternal = deps.openExternal ?? ((url: string) => shell.openExternal(url))
   if (deps.direct) return openExternal(PRIVACY_PANES[kind])
   if (kind === 'accessibility') {
@@ -190,8 +211,7 @@ export async function requestComputerPermission(
       ((prompt: boolean) => systemPreferences.isTrustedAccessibilityClient(prompt))
     if (isTrusted(true)) return
   } else {
-    const getStatus =
-      deps.getScreenAccessStatus ?? (() => systemPreferences.getMediaAccessStatus('screen'))
+    const screen = deps.screen ?? screenRecording
     const requestSources =
       deps.requestScreenSources ??
       (() =>
@@ -199,7 +219,11 @@ export async function requestComputerPermission(
           types: ['screen'],
           thumbnailSize: { width: 0, height: 0 },
         }))
-    if (normalizeScreenRecording(getStatus()) === 'granted') return
+    const granted =
+      'checked' in deps
+        ? (deps.checked ?? systemPreferences.getMediaAccessStatus('screen') === 'granted')
+        : await screen.allowed(true)
+    if (granted || deps.active?.() === false) return
     // On macOS, getMediaAccessStatus('screen') checks CGPreflightScreenCaptureAccess() and only
     // returns 'granted' or 'denied' (never 'not-determined'). Always probe desktopCapturer before
     // opening System Settings so Electron calls CGRequestScreenCaptureAccess(), which registers
@@ -209,9 +233,9 @@ export async function requestComputerPermission(
     } catch {
       // Expected when CGRequestScreenCaptureAccess() returns false on macOS.
     }
-    if (normalizeScreenRecording(getStatus()) === 'granted') return
+    if (deps.active?.() === false || (await screen.allowed(true))) return
   }
-  await openExternal(PRIVACY_PANES[kind])
+  if (deps.active?.() !== false) await openExternal(PRIVACY_PANES[kind])
 }
 
 /** Minimal subset of Electron's NativeImage needed to turn an icon into a data URL. */
