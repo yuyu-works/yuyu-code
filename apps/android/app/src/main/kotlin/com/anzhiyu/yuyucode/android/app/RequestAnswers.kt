@@ -248,6 +248,11 @@ class RequestAnswerer(
             (request is ThreadRequest.BotDelivery && wasGivenHere(request.entry.requestId)) ||
             (request is ThreadRequest.BotChannelReply && wasGivenHere(request.entry.replyId))
 
+    internal fun reopenWorkflow(sessionId: String, proposal: ThreadRequest.WorkflowProposal) {
+        val key = proposal.answerKey
+        edit(sessionId) { it.copy(hidden = it.hidden - key, failures = it.failures - key) }
+    }
+
     fun of(sessionId: String): SessionAnswers = _state.value[sessionId] ?: SessionAnswers()
 
     /**

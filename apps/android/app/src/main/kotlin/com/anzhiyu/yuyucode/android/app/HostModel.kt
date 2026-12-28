@@ -282,6 +282,8 @@ import com.anzhiyu.yuyucode.kit.model.filterActiveUserSessions
 import com.anzhiyu.yuyucode.kit.model.filterArchivedSessions
 import com.anzhiyu.yuyucode.kit.model.filterVisibleSessions
 import com.anzhiyu.yuyucode.kit.model.isSessionArchived
+import com.anzhiyu.yuyucode.kit.model.archivedRoot
+import com.anzhiyu.yuyucode.kit.model.sessionArchivedAt
 import com.anzhiyu.yuyucode.kit.model.served
 import com.anzhiyu.yuyucode.kit.model.work
 import com.anzhiyu.yuyucode.kit.push.HostAttention
@@ -892,6 +894,10 @@ data class HostUiState(
             linkVisual
         }
 
+    /** Whether this computer is out of reach, rather than only being connected to again. */
+    fun isAway(nowMs: Long = System.currentTimeMillis()): Boolean =
+        effectiveLinkVisual(nowMs).let { it == HostLinkVisual.Offline || it == HostLinkVisual.Failed }
+
     /** 电脑列表与仪表盘管理入口展示的 Kettu 更新实时徽标。 */
     fun updateBadge(): HostUpdateBadge? {
         if (isRestartingForUpdate) {
@@ -937,6 +943,12 @@ data class HostUiState(
     /** 判断指定会话自身或其任一祖先是否已归档（桌面端整树归档仅在父会话记录 `archivedAt`）。 */
     fun isSessionArchived(sessionId: String): Boolean =
         isSessionArchived(sessionsById, sessionId)
+
+    /** When a session left the list, on its own or with a parent; null while it is in the list. */
+    fun sessionArchivedAt(sessionId: String): Double? = sessionArchivedAt(sessionsById, sessionId)
+
+    /** What to restore so that a session comes back: itself, or the parent it was archived with. */
+    fun archivedRoot(sessionId: String): String = archivedRoot(sessionsById, sessionId)?.id ?: sessionId
 
     /** 默认会话列表展示的顶层未归档会话（排除已归档、祖先已归档、预热会话及 Routine/Task）。 */
     val visibleSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {

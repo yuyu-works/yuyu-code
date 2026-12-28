@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import com.anzhiyu.yuyucode.android.ui.bots.BotPanelSection
 import com.anzhiyu.yuyucode.android.ui.bots.BotSettingsTab
 import com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 
 /** Top-level navigation tabs matching iOS AppSection order. */
@@ -51,6 +52,8 @@ data class NewSessionTarget(
     val draftIsTyped: Boolean = false,
     val sharedFiles: List<SharedFile> = emptyList(),
     val noProject: Boolean = false,
+    /** The documents a workflow made, when the session goes on with what came out of it. */
+    val carried: List<NewSessionDraftDocument>? = null,
 )
 
 /** A file shared from another app, copied into the app's cache while the grant to read it lasted. */

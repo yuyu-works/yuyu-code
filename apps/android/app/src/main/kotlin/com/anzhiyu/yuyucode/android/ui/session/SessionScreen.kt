@@ -124,6 +124,7 @@ import com.anzhiyu.yuyucode.android.app.RoutineRunRef
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.system.Traces
@@ -233,6 +234,15 @@ import com.anzhiyu.yuyucode.android.ui.swarm.SwarmHeaderChip
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmThreadApprovalRows
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmUiCoordinator
 import com.anzhiyu.yuyucode.android.ui.swarm.rememberSwarmContext
+import com.anzhiyu.yuyucode.android.ui.workflow.OutputOpener
+import com.anzhiyu.yuyucode.android.ui.workflow.SourceState
+import com.anzhiyu.yuyucode.android.ui.workflow.WorkflowButton
+import com.anzhiyu.yuyucode.android.ui.workflow.WorkflowButtonLook
+import com.anzhiyu.yuyucode.android.ui.workflow.WorkflowHalf
+import com.anzhiyu.yuyucode.android.ui.workflow.WorkflowSwitch
+import com.anzhiyu.yuyucode.android.ui.workflow.rememberReach
+import com.anzhiyu.yuyucode.android.ui.workflow.rememberWorkflowThread
+import com.anzhiyu.yuyucode.android.ui.workflow.sourceState
 import com.anzhiyu.yuyucode.kit.model.SessionBranchesResult
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -979,6 +989,21 @@ fun SessionScreen(
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
     var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
+    val workflows = rememberWorkflowThread(
+        app = app,
+        opener = OutputOpener(
+            host = host,
+            projectPath = projectFolder,
+            projectRoots = sessionProjectRoots,
+            navigate = onNavigate,
+            openUrl = { url -> pendingExternalUrl = url },
+            toast = { app.showToast(it) },
+        ),
+        model = sessionModel,
+        state = sessionState,
+        lists = hostState,
+    )
+    val reach = rememberReach(host)
 
     val sessionActionBridge = LocalSessionActionBridge.current
     DisposableEffect(sessionActionBridge, sessionModel) {
@@ -1188,6 +1213,19 @@ fun SessionScreen(
                     onOpenWorkbench()
                 } else {
                     showPanelsSheet = true
+                }
+            },
+            workflowSwitch = workflows.latest?.let { run ->
+                {
+                    WorkflowSwitch(
+                        run,
+                        source = summary?.let { sourceState(it, reach.away, isArchived) } ?: SourceState.Checking,
+                        at = WorkflowHalf.Source,
+                        go = { app.goBetween(AppRoute.Task(TaskRef(host.id, run.id)), onBack, onNavigate) },
+                        menu = { showTitleMenu = true },
+                        title = title,
+                        away = reach.away,
+                    )
                 }
             },
             swarmChip = if (swarmCtx.hasSwarm && onOpenSwarm != null) {
@@ -1429,6 +1467,7 @@ fun SessionScreen(
         val worktree = summary?.worktree
         // The bar in the composer's place says it for a session that can't go on.
         val goneBarShows = worktreeGone == WorktreeGoneNext.NOTHING && summary?.isBotWork != true
+        val writes = !isArchived && !isSubagent && !goneBarShows && !(isBotWorkSession && botSessionRef != null)
         if (worktree != null && worktree.state in setOf("setup", "setup-failed", "missing", "gone") && !goneBarShows) {
             WorktreeStatusCard(
                 worktree = worktree,
@@ -1626,20 +1665,7 @@ fun SessionScreen(
                                 )
                             }
 
-                            is SessionTimelineItem.WorkflowCard -> {
-                                WorkflowSuggestionTimelineCard(
-                                    suggestion = item.suggestion,
-                                    host = host,
-                                    onJumpToPendingRequest = { reqId ->
-                                        val idx = pendingRequests.indexOfFirst { it.id == reqId }
-                                        if (idx >= 0) {
-                                            sessionModel.setActiveRequestIndex(idx)
-                                            sessionModel.setReplyInstead(false)
-                                        }
-                                    },
-                                    onNavigate = onNavigate,
-                                )
-                            }
+                            is SessionTimelineItem.WorkflowCard -> workflows.Suggested(item.suggestion, writes)
 
                             is SessionTimelineItem.TurnFooter -> {
                                 TurnFooterRow(
@@ -1853,17 +1879,7 @@ fun SessionScreen(
                                         },
                                     )
 
-                                    is ThreadEntry.TaskDelivery -> TaskDeliveryCard(
-                                        entry = entry.entry,
-                                        host = host,
-                                        projectFolder = projectFolder.ifBlank {
-                                            hostState.tasks.firstOrNull { it.id == entry.entry.taskId }?.projectPath.orEmpty()
-                                        },
-                                        onNavigate = onNavigate,
-                                        onOpenUrl = { url -> pendingExternalUrl = url },
-                                        onToast = { app.showToast(it) },
-                                        projectRoots = sessionProjectRoots,
-                                    )
+                                    is ThreadEntry.TaskDelivery -> workflows.Delivered(entry.entry, writes)
 
                                     is ThreadEntry.PluginDenial -> PluginDenialCard(entry.entry)
 
@@ -2301,12 +2317,13 @@ fun SessionScreen(
             } else {
                 emptyList()
             }
-            // Questions are answered inline inside the thread card (g5-requests); keep them out of the bottom dock.
+            // Questions and workflow suggestions are answered inline inside their thread card (g5-requests); keep
+            // them out of the bottom dock.
             val directPendingRequests = (if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
                 pendingRequests.filterNot { it.isBotWorkHostRestricted }
             } else {
                 pendingRequests
-            }).filterNot { it is ThreadRequest.Questions }
+            }).filterNot { it is ThreadRequest.Questions || it is ThreadRequest.WorkflowProposal }
             val showsRequestDock = directPendingRequests.isNotEmpty() &&
                 (isBotWorkSession || !sessionState.replyInsteadMode)
             if (!showsRequestDock && sessionState.sessionView != null) {
@@ -2379,7 +2396,7 @@ fun SessionScreen(
                                 onClick = {
                                     val target = active.target
                                     if (target != null) {
-                                        val dockIdx = directPendingRequests.indexOfFirst { it.id == target.entryId }
+                                        val dockIdx = pendingRequests.indexOfFirst { it.id == target.entryId }
                                         if (dockIdx >= 0) {
                                             sessionModel.setActiveRequestIndex(dockIdx)
                                         }
@@ -2479,8 +2496,9 @@ fun SessionScreen(
                                     onOpenWorkSession = { thid, sid ->
                                         onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
                                     },
-                                    activeIndex = activeRequestIndex.coerceIn(0, directPendingRequests.lastIndex),
-                                    onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
+                                    // The thread's links count all that waits, the dock only what it answers.
+                                    activeIndex = directPendingRequests.indexOf(pendingRequests.getOrNull(activeRequestIndex)).coerceAtLeast(0),
+                                    onSelectIndex = { sessionModel.setActiveRequestIndex(pendingRequests.indexOf(directPendingRequests[it])) },
                                     replyInstead = if (isBotWorkSession) false else sessionState.replyInsteadMode,
                                     allowReplyInstead = !isBotWorkSession,
                                     onToggleReplyInstead = {
@@ -2601,8 +2619,7 @@ fun SessionScreen(
                             ) {
                                 ArchivedSessionBottomBar(
                                     connected = isOnline,
-                                    onDelete = { showDeleteConfirm = true },
-                                    onRestore = { host.unarchiveSession(sessionRef.sessionId) },
+                                    onRestore = { host.unarchiveSession(hostState.archivedRoot(sessionRef.sessionId)) },
                                 )
                             }
                         } else if (isSubagent) {
@@ -4438,68 +4455,27 @@ private fun WorktreeGoneBottomBar(
     }
 }
 
-/**
- * Read-only floating glass bottom bar shown in place of the composer for archived sessions.
- */
+/** Stands where the composer would be in an archived conversation. */
 @Composable
-private fun ArchivedSessionBottomBar(
-    connected: Boolean,
-    onDelete: () -> Unit,
-    onRestore: () -> Unit,
-) {
-    val colors = Palette.colors
-    val trayShape = RoundedCornerShape(30.dp)
-    Box(
+private fun ArchivedSessionBottomBar(connected: Boolean, onRestore: () -> Unit) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
-            .yuyuGlass(
-                shape = trayShape,
-                style = YuyuGlassStyle.Tray,
-            ),
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .yuyuGlass(RoundedCornerShape(22.dp), YuyuGlassStyle.Surface, borderColor = Palette.colors.line)
+            .heightIn(min = 62.dp)
+            .padding(start = 18.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            YuyuIconView(icon = YuyuIcon.Archive, size = 15.dp, tint = colors.ink3)
-            Text(
-                text = YuyuStrings.t("Archived · read-only"),
-                style = YuyuType.facts,
-                color = colors.ink3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            val trashShape = RoundedCornerShape(9.dp)
-            Box(
-                modifier = Modifier
-                    .size(width = 34.dp, height = 32.dp)
-                    .clip(trashShape)
-                    .background(colors.dangerTint)
-                    .border(0.5.dp, colors.dangerBorder, trashShape)
-                    .clickable(enabled = connected, onClick = onDelete)
-                    .semantics {
-                        contentDescription = YuyuStrings.t("Delete")
-                        role = Role.Button
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                YuyuIconView(
-                    icon = YuyuIcon.Trash,
-                    size = 15.dp,
-                    tint = if (connected) colors.danger else colors.danger.copy(alpha = 0.45f),
-                )
-            }
-            YuyuButton(
-                text = YuyuStrings.t("Restore"),
-                style = YuyuButtonStyle.Primary,
-                enabled = connected,
-                onClick = onRestore,
-            )
-        }
+        Text(
+            text = YuyuStrings.t("Archived, only here to read"),
+            style = YuyuType.button.copy(fontWeight = FontWeight.Normal),
+            color = Palette.colors.ink2,
+            modifier = Modifier.weight(1f),
+        )
+        WorkflowButton(
+            YuyuStrings.t("Restore (workflow)"), onRestore, look = WorkflowButtonLook.Main, enabled = connected,
+        )
     }
 }
