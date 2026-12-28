@@ -445,13 +445,6 @@ internal data class HomeProject(
             val unmatchedByNormKey = LinkedHashMap<String, Pair<String, MutableList<HomeNode>>>()
             val scratch = mutableListOf<HomeNode>()
             val sessions = state.sessions.associateBy { it.id }
-            fun owner(path: String, owner: String?): String? =
-                ownerByNormPath[normalizeProjectPathKey(path)] ?: owner?.let { ownerByNormPath[normalizeProjectPathKey(it)] }
-            val history = state.tasks.filter { it.archivedAt == null && it.inWorkflowHistory(sessions) }
-                .sortedByDescending { it.endedAt ?: it.updatedAt }.groupBy { task ->
-                    val source = sessions[task.from?.sessionId]
-                    if (source?.scratch == true) null else owner(source?.projectPath ?: task.projectPath, source?.projectOwner)
-                }
             for (node in tree) {
                 if (node.scratch) {
                     scratch.add(node)
@@ -462,7 +455,7 @@ internal data class HomeProject(
                 val projectOwner = source?.projectOwner ?: node.projectOwner
                 val normPath = normalizeProjectPathKey(path)
                 val normOwner = projectOwner?.let { normalizeProjectPathKey(it) }.orEmpty()
-                val ownerPrimaryPath = owner(path, projectOwner)
+                val ownerPrimaryPath = ownerByNormPath[normPath] ?: ownerByNormPath[normOwner]
                 if (ownerPrimaryPath != null) {
                     byPath.getOrPut(ownerPrimaryPath) { mutableListOf() }.add(node)
                 } else {
@@ -480,6 +473,15 @@ internal data class HomeProject(
                 }
             }
 
+            // While projects.list is loading, keep the record with its conversation's fallback row.
+            val history = state.tasks.filter { it.archivedAt == null && it.inWorkflowHistory(sessions) }
+                .sortedByDescending { it.endedAt ?: it.updatedAt }.groupBy { task ->
+                    val source = sessions[task.from?.sessionId]
+                    if (source?.scratch == true) return@groupBy null
+                    val path = normalizeProjectPathKey(source?.projectPath ?: task.projectPath)
+                    val owner = source?.projectOwner?.let(::normalizeProjectPathKey).orEmpty()
+                    ownerByNormPath[path] ?: ownerByNormPath[owner] ?: unmatchedByNormKey[owner.ifEmpty { path }]?.first
+                }
             fun ordered(nodes: List<HomeNode>) = pairedWorkflows(
                 nodes.sortedWith(latestFirst), { it.parentId }, { it.task?.takeIf { task -> task.pinnedAt == null } },
             )
@@ -524,6 +526,7 @@ internal data class HomeProject(
                         hostState = state,
                         project = fallbackProject,
                         nodes = sortedNodes,
+                        history = history[rawPath].orEmpty(),
                     )
                 }.sortedWith(
                     compareByDescending<HomeProject> { it.updatedAt }

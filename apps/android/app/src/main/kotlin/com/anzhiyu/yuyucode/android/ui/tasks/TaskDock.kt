@@ -66,6 +66,7 @@ import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.AnnounceItemByItself
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
@@ -894,7 +895,11 @@ internal fun TaskReviewDock(
                                         icon = YuyuIcon.External,
                                         style = YuyuButtonStyle.Subtle,
                                         enabled = !busy,
-                                        onClick = { onOpenSession(sessionId) },
+                                        onClick = {
+                                            val target = round?.hostId ?: view.summary.steps.firstOrNull { it.id == need.stepId }?.hostId
+                                            if (onOpenRemoteSession != null) onOpenRemoteSession(target, sessionId)
+                                            else onOpenSession(sessionId)
+                                        },
                                         modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                                     )
                                 }

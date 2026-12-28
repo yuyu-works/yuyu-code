@@ -10,6 +10,9 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.ui.workflow.stepRows
+import com.anzhiyu.yuyucode.android.ui.workflow.stepSession
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
@@ -139,6 +142,18 @@ class WorkflowStepQuestionUiTest {
             AppRoute.Session(SessionRef("host-local", "sess-step-1")),
             item.destination,
         )
+    }
+
+    @Test
+    fun `workflow page uses the current round computer before the step computer`() {
+        val view = sampleTaskView(stepHostId = "step-host")
+        val state = HostUiState(id = "local", name = "Local")
+        fun target(run: TaskView) = run.summary.stepRows(run, state, away = false, changed = false).single()
+        assertEquals("step-host", target(view).hostId)
+        val elsewhere = view.copy(rounds = listOf(view.rounds.single().copy(hostId = "round-host", sessionId = "other")))
+        val row = target(elsewhere)
+        assertEquals("round-host", row.hostId)
+        assertEquals("other", elsewhere.stepSession(row.id))
     }
 
     @Test
