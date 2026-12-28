@@ -13,6 +13,12 @@ import {
   type ToolOptions,
 } from '../process-tree'
 import { findWindowsExecutable } from './executable'
+import {
+  hardenGitExec,
+  isGitExecutable,
+  NETWORK_GIT_SUBCOMMANDS,
+  parseGitInvocation,
+} from './safe-config'
 
 export type ExecFailure =
   'not-found' | 'cwd-missing' | 'timeout' | 'max-buffer' | 'killed' | 'spawn'
@@ -78,6 +84,7 @@ export interface ExecRunner {
 export const CHILD_ENV: NodeJS.ProcessEnv = {
   GIT_OPTIONAL_LOCKS: '0',
   GIT_TERMINAL_PROMPT: '0',
+  GIT_PAGER: 'cat',
   GCM_INTERACTIVE: 'never',
   GH_PROMPT_DISABLED: '1',
   GH_NO_UPDATE_NOTIFIER: '1',
@@ -114,38 +121,18 @@ export const GH_QUEUE_TIMEOUT_MULTIPLIER = 6
 /** Multiplies `timeoutMs` for `git status` queue waiting so queued scans do not starve behind a slow repo. */
 export const STATUS_QUEUE_TIMEOUT_MULTIPLIER = 6
 
-const GIT_GLOBAL_VALUE_FLAGS = new Set([
-  '-C',
-  '-c',
-  '--git-dir',
-  '--work-tree',
-  '--namespace',
-  '--super-prefix',
-  '--config-env',
-])
-const NETWORK_GIT_SUBCOMMANDS = new Set(['fetch', 'pull', 'push', 'ls-remote', 'clone'])
-
 export type ExecPoolKind = 'local' | 'status' | 'network' | 'gh'
 
 export function gitSubcommand(args: readonly string[]): string | null {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!
-    if (GIT_GLOBAL_VALUE_FLAGS.has(arg)) {
-      i++
-      continue
-    }
-    if (arg.startsWith('-')) continue
-    return arg
-  }
-  return null
+  return parseGitInvocation(args, undefined).subcommand
 }
 
 /** Separates heavy `git status`, network git, and `gh`/`glab` from fast local git commands. */
 export function classifyExecPool(file: string, args: readonly string[]): ExecPoolKind {
   const base = file.replace(/^.*[\\/]/, '').toLowerCase()
   if (base === 'gh' || base === 'gh.exe' || base === 'glab' || base === 'glab.exe') return 'gh'
-  if (base === 'git' || base === 'git.exe') {
-    const subcommand = gitSubcommand(args)
+  if (isGitExecutable(file)) {
+    const { subcommand } = parseGitInvocation(args, undefined)
     if (subcommand === 'status') return 'status'
     if (subcommand !== null && NETWORK_GIT_SUBCOMMANDS.has(subcommand)) return 'network'
   }
@@ -394,8 +381,8 @@ export function createExec(
     const poolKind = classifyExecPool(file, args)
     if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready()
     const startedAt = Date.now()
-    const env = { ...getEnv(), ...CHILD_ENV, ...options.env }
-    const command = await commandPath(file, env)
+    const baseEnv = { ...getEnv(), ...CHILD_ENV, ...options.env }
+    const command = await commandPath(file, baseEnv)
     if (command === null) return failed('not-found', `${file} was not found on PATH`)
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
@@ -420,6 +407,21 @@ export function createExec(
     try {
       if (stopped) return failed('killed', 'The git service was disposed')
       if (options.signal?.aborted) return failed('killed', 'The command was aborted')
+      const hardened = isGitExecutable(file)
+        ? hardenGitExec(
+            args,
+            baseEnv,
+            options.cwd,
+            options.env,
+            command,
+            options.timeoutMs,
+            options.signal,
+          )
+        : { args, env: baseEnv }
+      const result = hardened instanceof Promise ? await hardened : hardened
+      if (stopped || options.signal?.aborted) return failed('killed', 'The command was aborted')
+      if (!result) return failed('spawn', 'Could not read Git configuration')
+      const { args: execArgs, env } = result
       let execTimeoutMs: number
       if (separateQueueTimeout) {
         execTimeoutMs = options.timeoutMs
@@ -464,7 +466,7 @@ export function createExec(
         try {
           child = runFile(
             command,
-            [...args],
+            [...execArgs],
             {
               cwd: options.cwd,
               env,
