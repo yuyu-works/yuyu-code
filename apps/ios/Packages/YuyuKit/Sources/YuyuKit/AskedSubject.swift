@@ -36,6 +36,30 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     return text.utf16.count >= computerInputLimit && text.hasSuffix(computerCutMark)
   }
 
+  private static func hasClippedDetails(_ tool: ToolEntry) -> Bool {
+    if let marked = tool.permission?.clippedDetails { return !marked.isEmpty }
+
+    // Older hosts only left a marker at the UTF-16 limit of each individual field.
+    func cut(_ text: String?) -> Bool {
+      guard let text, text.hasSuffix(computerCutMark) else { return false }
+      return text.utf16.count == computerInputLimit + computerCutMark.utf16.count
+    }
+    if tool.locations.contains(where: { cut($0.path) }) { return true }
+    return tool.content.contains { item in
+      switch item {
+      case .markdown(let text, _, let lines):
+        return cut(text) || lines?.contains { line in
+          line.params.values.contains { cut($0.stringValue) }
+        } == true
+      case .diff(let diff):
+        return cut(diff.path) || cut(diff.oldText) || cut(diff.newText)
+          || diff.hunks?.contains { cut($0.oldText) || cut($0.newText) } == true
+      case .ref(.link(let uri, _)): return cut(uri)
+      case .ref, .digest: return false
+      }
+    }
+  }
+
   public let kind: Kind
   /// The text as the computer sent it, several files on a line each; nil when it sent none.
   public let text: String?
@@ -137,7 +161,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     contextDetail = context?.detail
     isCut =
       context?.complete == false || (context != nil && tool.rawInput == nil && tool.isDigested)
-      || Self.isCutByComputer(tool.rawInput) || Self.isCutByComputer(text)
+      || Self.isCutByComputer(tool.rawInput) || Self.hasClippedDetails(tool)
     hasDiff = toolHasDiff
     digest = text == nil ? tool.rawInputDigest : nil
     let title = Self.filled(tool.title)?.trimmingCharacters(in: .whitespacesAndNewlines)

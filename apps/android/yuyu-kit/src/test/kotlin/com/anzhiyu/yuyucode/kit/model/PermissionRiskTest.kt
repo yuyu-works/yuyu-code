@@ -11,6 +11,29 @@ import com.anzhiyu.yuyucode.kit.push.HostAttention
 class PermissionRiskTest {
 
     @Test
+    fun `decodes missing empty and named clipping details including future fields`() {
+        fun decode(fields: String) = YuyuJson.decodeFromString<PendingPermission>(
+            """{"requestId":"r1","options":[]$fields}""",
+        ).clippedDetails
+
+        assertNull(decode(""))
+        assertEquals(emptyList<String>(), decode(""","clippedDetails":[]"""))
+        assertEquals(listOf("content"), decode(""","clippedDetails":["content"]"""))
+        assertEquals(listOf("locations", "future"), decode(""","clippedDetails":["locations","future"]"""))
+    }
+
+    @Test
+    fun `host clipping marks take precedence over legacy detail lengths`() {
+        val cut = "a".repeat(64 * 1024) + "\n…"
+        val edit = ToolEntry("t", "Edit", locations = listOf(ToolEntry.Location(cut)))
+        assertTrue(edit.hasClippedPermissionDetails())
+        assertFalse(edit.hasClippedPermissionDetails(emptyList()))
+        val complete = ToolEntry("t", "Read", content = listOf(ToolContent.Markdown(cut + "more\n…")))
+        assertFalse(complete.hasClippedPermissionDetails())
+        assertTrue(complete.hasClippedPermissionDetails(listOf("content")))
+    }
+
+    @Test
     fun `decodes host risk safe risky destructive and ignores unknown future strings`() {
         val safe = YuyuJson.decodeFromString<PendingPermission>(
             """{"requestId":"r1","risk":"safe","risky":true}""",

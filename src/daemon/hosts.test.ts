@@ -221,7 +221,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
           })
           return
         case 'bots.list':
-          remote.send({ type: 'response', id: msg.id, result: { requests: [] } })
+          remote.send({ type: 'response', id: msg.id, result: { bots: [], requests: [] } })
           return
         case 'bots.checkFolder':
           remote.send({
@@ -432,6 +432,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         botId: 'bot-1',
         requestId: 'req-1',
       },
+      has_bot: { kind: 'has_bot', hostId: HOST_ONLINE, botId: 'bot-1' },
       count_bot_requests: { kind: 'count_bot_requests', hostId: HOST_ONLINE },
       move_bot: {
         kind: 'move_bot',
@@ -458,6 +459,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         continue
       }
       expect(answer.ok, `Daemon runBotRemoteCall(${kind}) 应成功`).toBe(true)
+      if (kind === 'has_bot') expect(answer).toEqual({ ok: true, data: false })
       if (kind === 'confirm_full_access') expect(answer).toEqual({ ok: true, data: null })
       if (kind === 'check_send') {
         expect(answer).toEqual({ ok: true, data: { arrived: false } })
