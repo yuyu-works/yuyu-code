@@ -194,7 +194,7 @@ export function buildComputerUseSection({
     {
       note: showMacPermissions ? (
         <GroupNote>
-          {i18n.t('yuyu:macGuide.note', { name: productName(currentLocale()) })}
+          {i18n.t('mac-permissions:macGuide.note', { name: productName(currentLocale()) })}
         </GroupNote>
       ) : undefined,
     },

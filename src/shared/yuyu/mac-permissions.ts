@@ -4,8 +4,8 @@
 // The names of 27.3 are from https://support.apple.com/148830.
 
 import type { ComputerPermissionKind } from '../computer-use'
-import { macGuide as en } from '../locales/en/yuyu.json'
-import { macGuide as zh } from '../locales/zh-CN/yuyu.json'
+import { macGuide as en } from '../locales/en/mac-permissions.json'
+import { macGuide as zh } from '../locales/zh-CN/mac-permissions.json'
 import { productName } from './brand'
 
 /** Each name by itself, from the oldest system to the newest. */

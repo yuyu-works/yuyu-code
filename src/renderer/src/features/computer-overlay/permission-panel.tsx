@@ -8,8 +8,8 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { PermissionPanelApi, PermissionPanelState } from '@shared/computer-overlay'
-import { macPanel as en } from '@shared/locales/en/yuyu.json'
-import { macPanel as zh } from '@shared/locales/zh-CN/yuyu.json'
+import { macPanel as en } from '@shared/locales/en/mac-permissions.json'
+import { macPanel as zh } from '@shared/locales/zh-CN/mac-permissions.json'
 import { productName } from '@shared/yuyu/brand'
 import {
   macControlPermission,
@@ -20,8 +20,8 @@ import {
 import icon from '@renderer/assets/yuyu-icon.svg'
 import { overlayI18n } from '@renderer/components/control/overlay-i18n'
 
-overlayI18n.addResourceBundle('en', 'yuyu', { macPanel: en })
-overlayI18n.addResourceBundle('zh-CN', 'yuyu', { macPanel: zh })
+overlayI18n.addResourceBundle('en', 'mac-permissions', { macPanel: en })
+overlayI18n.addResourceBundle('zh-CN', 'mac-permissions', { macPanel: zh })
 
 export function PermissionPanel({ api }: { api: PermissionPanelApi }) {
   const [state, setState] = useState<PermissionPanelState>()
@@ -42,7 +42,11 @@ export function PermissionPanel({ api }: { api: PermissionPanelApi }) {
 
 function Instructions({ api, state }: { api: PermissionPanelApi; state: PermissionPanelState }) {
   const { locale, version, permission, stage, index, count, next } = state
-  const { t } = useTranslation('yuyu', { i18n: overlayI18n, lng: locale, keyPrefix: 'macPanel' })
+  const { t } = useTranslation('mac-permissions', {
+    i18n: overlayI18n,
+    lng: locale,
+    keyPrefix: 'macPanel',
+  })
   const guide = macPermissionGuide(permission, locale, version)
   const name = productName(locale)
   const panel = useRef<HTMLElement>(null)
