@@ -209,3 +209,52 @@ describe('turned off while the program runs', () => {
     expect(h.received.at(-1)).toBe('quit')
   })
 })
+
+describe('live checks in flight', () => {
+  it.each([
+    ['off', 'remote_disabled'],
+    ['computer', 'disabled'],
+    ['lock', 'locked'],
+    ['quit', 'remote_disabled'],
+    ['revoke', 'idle'],
+  ] as const)('rejects a late screen grant after %s', async (action, reason) => {
+    const settings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const answer = Promise.withResolvers<boolean>()
+    let enabled = true
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: BINARY,
+      getComputerUseEnabled: () => enabled,
+      hasScreenRecording: () => answer.promise,
+    })
+    cleanups.push(() => service.dispose())
+    const check = service.computerLiveUnavailable()
+    if (action === 'off') settings.enabled = false
+    if (action === 'computer') enabled = false
+    if (action === 'lock') service.onScreenLockChanged(true)
+    if (action === 'quit') await service.dispose()
+    if (action === 'revoke') service.revokeComputerLive('idle')
+    answer.resolve(true)
+    expect(await check).toBe(reason)
+  })
+
+  it('asks about recording while the lock check is pending', async () => {
+    const lock = Promise.withResolvers<boolean>()
+    const recording = vi.fn(async () => true)
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      program: BINARY,
+      hasScreenRecording: recording,
+      isScreenLocked: () => lock.promise,
+    })
+    cleanups.push(() => service.dispose())
+    const check = service.computerLiveUnavailable()
+    lock.resolve(false)
+    expect(recording).toHaveBeenCalledOnce()
+    expect(await check).toBeNull()
+  })
+})

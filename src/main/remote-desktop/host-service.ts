@@ -7,6 +7,7 @@ import {
   type RemoteDesktopLanePortMessage,
   viewerCapabilities,
 } from './lane-port'
+import { ComputerLiveAccess } from './computer-live-access'
 import { desktopReason } from '@shared/message-templates'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -473,6 +474,7 @@ export class RemoteDesktopHostService {
   private displaySleepBlockerId: number | null = null
   private probeEpoch = 0
   private openingViewers = 0
+  private readonly liveAccess = new ComputerLiveAccess()
   private lastIndicatorJson: string | null = null
   private unsubBridgeState: (() => void) | null = null
   private unsubBridgeRunState: (() => void) | null = null
@@ -567,15 +569,7 @@ export class RemoteDesktopHostService {
 
   /** Check local viewing consent without starting the desktop program or a capture session. */
   async computerLiveUnavailable(): Promise<ComputerLiveReason | null> {
-    if (this.disposed || !this.deps.supported || !this.deps.getSettings().enabled) {
-      return 'remote_disabled'
-    }
-    if (!this.deps.program) return 'remote_disabled'
-    if (this.deps.getComputerUseEnabled?.() === false) return 'disabled'
-    if (this.deps.isScreenLocked && (await this.screenLock.ask()) !== false) return 'locked'
-    if (this.platform === 'darwin' && (await this.deps.hasScreenRecording?.()) === false)
-      return 'screen_recording'
-    return null
+    return this.liveAccess.check(this.deps, this.platform, this.screenLock, () => this.disposed)
   }
 
   /** Each transferred port represents one viewer. No identity is accepted in a check. */
@@ -645,6 +639,7 @@ export class RemoteDesktopHostService {
   }
 
   revokeComputerLive(reason: ComputerLiveReason): void {
+    this.liveAccess.revoke(reason)
     this.windowController = null
     this.deps.revokeComputerLive?.(reason)
     for (const gate of this.windowGates) gate.close()
