@@ -192,6 +192,7 @@ export class DemoHostResponder {
   private sessionSeqs: Map<string, number> = new Map();
   private pendingEvents: string[] = [];
   private demoQueueCounter: number = 0;
+  private disabledAgents: string[] = [];
   private providers: JsonObj[] = [];
   private agentProviders: Record<string, JsonObj> = {};
 
@@ -228,8 +229,14 @@ export class DemoHostResponder {
         return this.hostInfo();
       case 'settings.get':
         return this.hostSettings();
-      case 'settings.update':
+      case 'settings.update': {
+        const patch = params['patch'] as JsonObj | undefined;
+        const disabled = patch?.['disabledAgents'];
+        if (Array.isArray(disabled) && disabled.every((id: string): boolean => typeof id === 'string')) {
+          this.disabledAgents = disabled;
+        }
         return this.hostSettings();
+      }
       case 'remote.overview':
         return this.remoteOverview();
       case 'remote.status':
@@ -704,6 +711,7 @@ export class DemoHostResponder {
 
   private hostSettings(): JsonObj {
     return {
+      disabledAgents: this.disabledAgents,
       general: {
         promptSuggestions: true,
         lightModel: { agentId: 'claude-code', model: 'claude-haiku-4-5' },
@@ -864,7 +872,7 @@ export class DemoHostResponder {
 
   private agentsList(): JsonObj[] {
     const now = this.baseNow;
-    return [
+    const agents: JsonObj[] = [
       {
         id: 'claude-code',
         harnessId: 'claude-code',
@@ -958,6 +966,10 @@ export class DemoHostResponder {
         balances: [],
       },
     ];
+    for (const agent of agents) {
+      agent['disabled'] = this.disabledAgents.includes(agent['id'] as string);
+    }
+    return agents;
   }
 
   private agentsOptions(): JsonObj[] {
