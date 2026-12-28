@@ -191,7 +191,11 @@ final class NSKeyValueObservation {
   @MainActor init() {}
   final class Layer {
     var animating = false
-    func removeAllAnimations() { animating = false }
+    var moving = false
+    func removeAllAnimations() { animating = false; moving = false }
+    func removeAnimation(forKey key: String) {
+      if key == "position" { moving = false }
+    }
   }
   let layer = Layer()
   static func performWithoutAnimation(_ action: () -> Void) { action() }
@@ -1049,8 +1053,13 @@ ${transaction}
     list.added -= 90
     list.layer.animating = true
     summary.layer.animating = true
+    // The scroll edge is pinned to the viewport. Letting its position animate
+    // after the bounds snap back sends a band of blur across the whole reply.
+    let edge = UIView()
+    edge.layer.moving = true
+    list.subviews.append(edge)
     list.update()
-    print("trim", list.layer.animating, summary.layer.animating, indicator.layer.animating)
+    print("trim", list.layer.animating, summary.layer.animating, edge.layer.moving, indicator.layer.animating)
     // The next streamed attachment replaces two footer rows with one placeholder.
     list.added -= 1
     status.layer.animating = true
@@ -1077,7 +1086,7 @@ Replay().insertedRows()
     'same rows true',
     'batch true',
     'swap false false true',
-    'trim false false true',
+    'trim false false false true',
     'placeholder false false',
     'touch true',
     'dragging true',
