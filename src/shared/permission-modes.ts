@@ -64,6 +64,10 @@ export type SessionAlwaysAllowAction =
 /** What a mode lets an agent do without asking: 1 asks before any change, 4 never asks. */
 export type ModeRank = 1 | 2 | 3 | 4
 
+export function hasReadOnlySandbox(harness: HarnessId): boolean {
+  return harness === 'codex' || harness === 'deepseek'
+}
+
 /** The rank of Full access modes across all ranked harnesses. */
 export const FULL_ACCESS_RANK: ModeRank = 4
 

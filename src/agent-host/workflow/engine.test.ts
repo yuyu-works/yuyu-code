@@ -11791,6 +11791,41 @@ describe('remote step explicit project guard (#7756)', () => {
     }
   }
 
+  const audit = `format: 2
+name: Audit
+steps:
+  - id: inspect
+    name: Inspect
+    prompt: Inspect the changes.
+    next: check
+    options:
+      permission: read-only
+  - id: check
+    name: Check
+    prompt: Review the results.
+    next: done
+    options:
+      permission: read-only
+`
+  it('provides sandbox facts for read-only step grant decisions', async () => {
+    const h = await harness({
+      workflows: { audit },
+      agents: [
+        agent('claude-code', ['opus']),
+        agent('codex', ['gpt']),
+        agent('deepseek', ['deepseek'], { harness: 'deepseek' }),
+      ],
+    })
+    const task = await h.start('audit')
+    const report = await h.engine.report(h.sessionOf(task.id, 'inspect'), done)
+    expect(report.facts?.steps[0]).toMatchObject({ id: 'check', readOnly: true })
+    expect(report.facts?.agents).toMatchObject([
+      { id: 'claude-code', readOnlySandbox: false },
+      { id: 'codex', readOnlySandbox: true },
+      { id: 'deepseek', readOnlySandbox: true },
+    ])
+  })
+
   it.each(['inspect_session', 'send_session'] as const)(
     'keeps the session of a remote step when %s says its record did not read there',
     async (kind) => {
