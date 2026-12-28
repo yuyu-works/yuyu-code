@@ -264,8 +264,7 @@ struct RunningNowItem: Identifiable {
             }
           let stepText: String? = {
             guard !task.steps.isEmpty else { return nil }
-            let current = task.at ?? min(task.steps.count, task.steps.count { $0.state == .done } + 1)
-            return "\(current)/\(task.steps.count)"
+            return "\(task.workflowStepAt)/\(task.steps.count)"
           }()
           out.append(
             RunningNowItem(

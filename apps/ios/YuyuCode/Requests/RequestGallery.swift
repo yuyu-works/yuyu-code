@@ -279,7 +279,7 @@
         caption("Archived")
         ArchivedBar(model: host.session("gallery"))
         caption("Its computer is away")
-        AwayBar(host: host, since: Date.now.addingTimeInterval(-26 * 3600))
+        AwayBar(host: host)
         caption("Open in a terminal")
         HeldOutsideBar()
       }

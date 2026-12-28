@@ -8,6 +8,7 @@ import { create } from 'zustand'
 import {
   avcCodecFromConfig,
   isRemoteDesktopErrorReason,
+  isRemoteDesktopNoticeCode,
   knownRemoteDesktopCapabilities,
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
@@ -37,6 +38,7 @@ import {
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
+import type { RemoteDesktopPrivacy } from '@shared/remote-desktop-privacy'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
@@ -53,6 +55,7 @@ import {
   requestRemoteDesktop,
   subscribeRemoteDesktop,
 } from '@renderer/features/remote-desktop/remote-desktop-client'
+import { togglePrivacy, updatePrivacy } from './remote-desktop-privacy'
 
 export type RemoteDesktopSessionPhase =
   'connecting' | 'p2p' | 'reconnecting' | 'live' | 'paused' | 'closed' | 'error'
@@ -81,6 +84,7 @@ export interface RemoteDesktopSessionSnapshot {
   heldFrame: boolean
   cursorIncluded: boolean
   cursor: WatchedCursor
+  privacy?: RemoteDesktopPrivacy | null
   notice: { code: RemoteDesktopNoticeCode; message: string } | null
   /** Whether the computer shares its clipboard with the device that controls it. */
   sharesClipboard: boolean
@@ -178,6 +182,7 @@ interface ManagedSession {
   captureOffsetUs: number | null
   lastCaptureUs: number
   pingSeq: number
+  privacyTimer?: ReturnType<typeof setTimeout>
   pingTimer: ReturnType<typeof setInterval> | null
   connectTimer: ReturnType<typeof setTimeout> | null
   watchdogTimers: ReturnType<typeof setTimeout>[]
@@ -283,6 +288,7 @@ function createEmptySnapshot(
     heldFrame: false,
     cursorIncluded: true,
     cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },
+    privacy: null,
     notice: null,
     sharesClipboard: false,
     clipboardNotice: null,
@@ -919,6 +925,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
 }
 
 function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): void {
+  clearTimeout(entry.privacyTimer)
   entry.wheel?.stop()
   entry.moves.clear()
   entry.pointer.attach(undefined)
@@ -961,6 +968,7 @@ function comeBack(entry: ManagedSession): void {
     viewerId: null,
     relayConsent: undefined,
     phase: 'reconnecting',
+    ...updatePrivacy(entry, { type: 'reconnecting' }),
     heldFrame: entry.snapshot.hasFirstFrame || entry.snapshot.heldFrame,
     hasFirstFrame: false,
     fps: 0,
@@ -993,6 +1001,7 @@ function connectionFailed(
     viewerError,
     relayConsent: undefined,
     phase: 'error',
+    ...updatePrivacy(entry, { type: 'ended' }),
     pausedAt: null,
     pauseExpiresAt: null,
     fps: 0,
@@ -1012,6 +1021,7 @@ function sessionClosed(entry: ManagedSession, reason: RemoteDesktopCloseReason):
   commitSnapshot(entry, {
     viewerId: null,
     phase: 'closed',
+    ...updatePrivacy(entry, { type: 'ended' }),
     closedReason: reason,
     relayConsent: undefined,
     pausedAt: null,
@@ -1064,6 +1074,7 @@ function startConnection(
     entry,
     {
       phase: options?.automatic ? 'reconnecting' : 'connecting',
+      privacy: options?.automatic ? entry.snapshot.privacy : null,
       relayConsent: undefined,
       mode: requestedMode,
       cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },
@@ -1098,6 +1109,7 @@ function startConnection(
     entry.binary = null
     commitSnapshot(entry, {
       ownLane: false,
+      ...updatePrivacy(entry, { type: 'ended' }),
       ...(fallbackRoute ? { routeKind: fallbackRoute } : {}),
     })
     const openBuffer = new RemoteDesktopOpenEventBuffer()
@@ -1237,6 +1249,7 @@ function startConnection(
           ...(msg.mode ? { mode: msg.mode } : {}),
           codec: msg.codec,
           capabilities: knownRemoteDesktopCapabilities(msg.capabilities),
+          ...updatePrivacy(entry, msg),
           ...(msg.displays.length > 0 ? { displays: msg.displays } : {}),
           activeDisplayIndex: msg.activeDisplayIndex,
           ...(msg.activeController !== undefined ? { activeController: msg.activeController } : {}),
@@ -1268,8 +1281,11 @@ function startConnection(
           activeController: msg.activeController,
         })
         break
+      case 'privacy.changed':
+        if (entry.snapshot.viewerId) commitSnapshot(entry, updatePrivacy(entry, msg))
+        break
       case 'notice':
-        applyNotice(entry, msg.code, msg.message)
+        if (isRemoteDesktopNoticeCode(msg.code)) applyNotice(entry, msg.code, msg.message)
         break
       case 'session.stats':
         if (!entry.metrics.hostDue(transport.monotonicMs())) break
@@ -1608,6 +1624,7 @@ export function disconnectRemoteDesktopSession(
   commitSnapshot(entry, {
     viewerId: null,
     phase: 'closed',
+    ...updatePrivacy(entry, { type: 'ended' }),
     relayConsent: undefined,
     closedReason: reason,
     pausedAt: null,
@@ -1635,6 +1652,11 @@ export function reconnectRemoteDesktopSession(
 ): void {
   const entry = getOrCreateEntry(hostId, hostName ?? '')
   startConnection(entry, { bypassP2pBackoff: true, initialMode: options?.initialMode })
+}
+
+export function toggleRemoteDesktopPrivacy(hostId: string | null): void {
+  const entry = managed.get(remoteDesktopSessionKey(hostId))
+  if (entry) togglePrivacy(entry, (patch) => commitSnapshot(entry, patch))
 }
 
 /** Explicitly switches an active viewer between read-only watch (`view`) and interactive (`control`). */

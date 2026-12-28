@@ -357,6 +357,11 @@ fun YuyuAppRoot(
     // Handle contextual external navigation stacks planned by ExternalNavigationPlanner.
     LaunchedEffect(pendingExternalNav?.id) {
         val cmd = pendingExternalNav ?: return@LaunchedEffect
+        val usage = cmd.stack.singleOrNull() as? AppRoute.Usage
+        if (usage != null && !app.canOpenUsage(usage)) {
+            app.consumePendingExternalNav()
+            return@LaunchedEffect
+        }
         if (ui.phase == AppPhase.Welcome) {
             app.finishWelcome()
         }

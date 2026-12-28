@@ -1276,6 +1276,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
     // 5. Real SessionDetailPage wiring: renders RequestDock with inBotWorkSession=true (and not isBotWork=true)
     //    for a bot_work session, and inBotWorkSession=false for a regular session.
     let capturedDock = null;
+    let capturedWork = null;
     const stubComp = () => {};
     const noopFn = () => '';
     const detailParts = new Proxy({
@@ -1284,6 +1285,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
       ...swarmProtocol,
       ...load('theme/WorkbenchSwarmStrings.ets', parts),
       RequestDock: (props) => { capturedDock = props; },
+      BoardWorkButton: ({ work }) => { capturedWork = work; },
       ThreadPlace: class {
         reset() {}
         restore() {}
@@ -1361,7 +1363,6 @@ test('Bot work session RequestDock states when edit content is missing while sti
     });
     const { SessionDetailPage } = load('pages/SessionDetailPage.ets', detailParts);
     for (const [origin, expectedFlag] of [['bot_work', true], ['user', false]]) {
-      capturedDock = null;
       const detailStore = {
         ...waiting(),
         textSizeIndex: 2,
@@ -1431,6 +1432,9 @@ test('Bot work session RequestDock states when edit content is missing while sti
         effectiveSessionProvider: () => undefined,
         isOfficialDisabled: () => false,
         allHostSessions: () => [],
+        boardWork(id) {
+          return kit.sessionBoardWork(this.allHostSessions(this.activeHost.id), id, this.activeThread, this.isLive(id));
+        },
         browserTabsForSession: () => [],
         surfaceNamesForSession: () => [],
         viewersForSession: () => [],
@@ -1515,10 +1519,22 @@ test('Bot work session RequestDock states when edit content is missing while sti
         palette: { ...palette, app: '#ffffff', desk: '#fafafa', attTint: '#fff7ed' },
         strings: { language: 'zh-CN' },
       });
-      textOn(page);
-      assert.ok(capturedDock, `${origin}: SessionDetailPage must render RequestDock`);
-      assert.equal(capturedDock.inBotWorkSession, expectedFlag, `${origin}: inBotWorkSession`);
-      assert.notEqual(capturedDock.isBotWork, true, `${origin}: SessionDetailPage must not block dock via isBotWork`);
+      const checkDock = (count) => {
+        capturedDock = null;
+        capturedWork = null;
+        textOn(page);
+        assert.ok(capturedDock, `${origin}: SessionDetailPage must render RequestDock`);
+        assert.equal(capturedDock.inBotWorkSession, expectedFlag, `${origin}: inBotWorkSession`);
+        assert.notEqual(capturedDock.isBotWork, true, `${origin}: SessionDetailPage must not block dock via isBotWork`);
+        assert.ok(capturedWork, `${origin}: SessionDetailPage must pass work to BoardWorkButton`);
+        assert.equal(capturedWork.runningCount, count, `${origin}: live work beside the approval`);
+      };
+      checkDock(0);
+      const task = { id: 'task', kind: 'shell', status: 'running' };
+      detailStore.activeThread = { ...detailStore.activeThread, background: [task] };
+      checkDock(1);
+      detailStore.activeThread = { ...detailStore.activeThread, background: [] };
+      checkDock(0);
       page.aboutToDisappear?.();
     }
   } finally {

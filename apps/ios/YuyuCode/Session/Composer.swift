@@ -18,6 +18,7 @@ struct ComposerArea: View {
   var isActiveScreen: Bool = true
   /// Uses a tighter editor line cap on compact-height viewports (e.g. iPhone Duo folded cover or landscape inner display).
   var compactHeight: Bool = false
+  var openBoard: (() -> Void)?
   @State private var focused = false
   @State private var highlighted = 0
   @State private var slashPopover = SlashPopoverState()
@@ -271,7 +272,20 @@ struct ComposerArea: View {
     let slash = activeSlash
     let matches = slash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
     let mention = matches.isEmpty ? self.mention : nil
+    let queueVisible =
+      matches.isEmpty && mention == nil && !(model.replyingInstead && model.dockRequest != nil)
+      && session.computer?.app == nil && !handingOver && !displayedQueue.isEmpty
+    let shared =
+      queueVisible
+      && ComposerQueueStackLayout.showsTopBar(
+        count: displayedQueue.count, open: queueOpen, paused: session.queuePaused)
+    let work = openBoard == nil ? nil : model.boardWork
     return VStack(spacing: 0) {
+      if !shared, let openBoard, let work, work.hasWork {
+        BoardWorkButton(work: work, compact: isKeyboardDocked, open: openBoard)
+          .padding(.horizontal, 10)
+          .padding(.bottom, 5)
+      }
       if let slash, !matches.isEmpty {
         SlashMenu(
           commands: matches, query: slash.query, highlighted: min(highlighted, matches.count - 1),
@@ -388,7 +402,7 @@ struct ComposerArea: View {
             open: $queueOpen,
             composerTopY: trayTop,
             keyboardFocused: isKeyboardDocked,
-            tuckedUnderTray: canTuckUnderTray
+            tuckedUnderTray: canTuckUnderTray, board: shared ? work : nil, openBoard: openBoard
           )
           .zIndex(0)
         }
@@ -990,6 +1004,8 @@ struct ComposerArea: View {
     } else if isBotMainComposer, model.host.isSlow, !handingOver {
       // A Bot's page has no line under a title that could say it.
       TrayConnectionBadge.slow.layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
+    } else if model.draftIsPrefilled {
+      WrittenNotSent().layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
     } else {
       PromptCacheClock(expiry: cacheSnapshot.expiry) { nowMs in
         let cacheAlert = CacheTrayIndicator.showsAlert(snapshot: cacheSnapshot, running: running, nowMs: nowMs)
@@ -1288,9 +1304,9 @@ struct ComposerArea: View {
       return "Message \(bot.name)…"
     }
     if session.origin == .task { return "Reply… the flow moves on when it reports" }
-    // A task this session's workflow card started runs on its own.
-    if SuggestionCards.of(model.host, session: model.id).runningTask != nil {
-      return "Keep chatting; this doesn’t change the task"
+    // A workflow this session's card started runs on its own.
+    if SuggestionCards.of(model.host, session: model.id).runningTask?.status == .running {
+      return LocalizedStringResource("Keep chatting; the workflow is not affected", table: "Yuyu")
     }
     return "Reply…"
   }

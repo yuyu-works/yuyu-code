@@ -126,6 +126,55 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun commandContextInvalidatesAnOldNotificationButPlainCommandsStillWork() {
+        for (legacy in listOf(false, true)) {
+            val context = if (legacy) "" else ""","commandInput":"{\"command\":\"pwd\",\"cwd\":\"/demo\"}" """
+            val entries = """[{"kind":"tool","id":"t","title":"Run","toolKind":"execute","rawInput":"pwd"$context,
+                "permission":{"requestId":"r","options":[{"id":"yes","name":"Allow once","kind":"allow_once"}]}}]"""
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            if (legacy) {
+                channel.fail("sessions.requests", "unknown_method")
+                    .respondJson("sessions.snapshot", """{"session":{},"seq":1,"entries":$entries}""")
+            } else {
+                channel.respondJson("sessions.requests", """{"entries":$entries}""")
+            }
+            answerer(channel).answerPermissionOption("s", "r", "yes", allows = true)
+            assertEquals(legacy, channel.recorded.any { it.method == "permissions.respond" })
+        }
+    }
+
+    @Test
+    fun commandContextMustMatchEvenWithoutAnAuthenticationPrompt() {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        fun at(path: String) = request.copy(tool = request.tool.copy(
+            toolKind = ToolEntry.Kind.EXECUTE,
+            rawInput = "pwd",
+            commandInput = """{"command":"pwd","cwd":"$path"}""",
+        ))
+        val current = at("/demo/sub")
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> true },
+            computerName = { "Test" },
+            currentRequest = { _, _ -> current },
+        )
+        val shown = at("/demo")
+        for (language in listOf("en", "zh-CN")) {
+            YuyuStrings.currentLocale = language
+            val failures = mutableListOf<String>()
+            assertTrue(answers.answer("s", shown, "allow_once", onFailed = { failures += it }))
+            assertEquals(YuyuStrings.t("Couldn't send your answer"), failures.single())
+            assertEquals(failures.single(), answers.of("s").failure(shown))
+            assertFalse(answers.of("s").hides(shown))
+        }
+        assertTrue(channel.recorded.isEmpty())
+        answers.answer("s", current, "allow_once")
+        assertEquals(listOf("permissions.respond"), channel.recorded.map { it.method })
+        assertNull(answers.of("s").failure(current))
+    }
+
+    @Test
     fun batchRechecksEachPermissionBeforeDispatch() = runBlocking {
         val channel = FixtureChannel().respondOk("permissions.respond")
         val current = mutableMapOf<String, ThreadRequest.Permission>()
@@ -154,6 +203,7 @@ class RequestAnswererTest {
         assertEquals(listOf("progress"), result.dispatchedIds)
         assertEquals(1, channel.recorded.size)
         assertFalse(answers.of("changed").hides(request))
+        assertNull(answers.of("changed").failure(request))
         assertFalse(answers.of("gone").hides(request))
         assertTrue(answers.of("progress").hides(request))
     }
@@ -393,6 +443,111 @@ class RequestAnswererTest {
         assertFalse(answers.isSending("s", pending.requestId))
         assertTrue(tap())
         assertEquals(listOf("permissions.respond"), channel.recorded.map { it.method })
+    }
+
+    private fun requestsGainingCommandContext(): List<Pair<ThreadRequest, ThreadRequest>> {
+        val read = request.copy(tool = request.tool.copy(
+            title = "List files", toolKind = ToolEntry.Kind.READ, commandInput = null,
+        ))
+        val search = ThreadRequest.BotWorkRequest(BotWorkRequestEntry(
+            id = "work", permission = permission, toolTitle = "Search for term",
+            toolKind = ToolEntry.Kind.SEARCH, commandInput = null,
+        ))
+        return listOf(
+            read to read.copy(tool = read.tool.copy(commandInput = """{"command":"ls","cwd":"/demo/sub"}""")),
+            search to search.copy(entry = search.entry.copy(
+                commandInput = """{"command":"rg term","cwd":"/demo/sub"}""",
+            )),
+        )
+    }
+
+    @Test
+    fun immediateAnswerRechecksNewCommandContext() {
+        for ((initial, updated) in requestsGainingCommandContext()) {
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            var current = updated
+            val answers = RequestAnswerer(
+                client = HostClient(channel), scope = scope, mayAuthorize = { _, _ -> true },
+                computerName = { "Test" }, currentRequest = { _, _ -> current },
+            )
+            assertTrue(answers.answer("s", initial, "allow_once"))
+            assertTrue(channel.recorded.isEmpty())
+            assertFalse(answers.of("s").hides(updated))
+            assertFalse(answers.isSending("s", initial.answerKey))
+
+            current = initial
+            assertTrue(answers.answer("s", initial, "allow_once"))
+            assertEquals("permissions.respond", channel.recorded.single().method)
+            assertNull(answers.of("s").failure(initial))
+        }
+    }
+
+    @Test
+    fun restrictedFallbackRechecksNewCommandContext() {
+        for ((initial, updated) in requestsGainingCommandContext()) {
+            for (next in listOf(initial, updated)) {
+                var current = initial
+                val primary = FixtureChannel().handle("permissions.respond") {
+                    current = next
+                    throw HostRpcException("restricted", "restricted")
+                }
+                val fallback = FixtureChannel().respondOk("permissions.respond")
+                val answers = RequestAnswerer(
+                    client = HostClient(primary), scope = scope, mayAuthorize = { _, _ -> true },
+                    computerName = { "Test" }, currentRequest = { _, _ -> current },
+                )
+                assertTrue(answers.answerWithFallback(
+                    trackingSessionId = "chat", targetSessionId = "work", request = initial, decision = "allow_once",
+                    fallbackClient = HostClient(fallback), fallbackSessionId = "chat",
+                ))
+                assertEquals(1, primary.recorded.size)
+                assertEquals(if (next == initial) 1 else 0, fallback.recorded.size)
+                assertEquals(next == initial, answers.of("chat").hides(next))
+                assertEquals(next == initial, answers.of("chat").failure(next) == null)
+                assertFalse(answers.isSending("chat", initial.answerKey))
+            }
+        }
+    }
+
+    @Test
+    fun restrictedFallbackRestoresTheCardAndReportsChangedCommand() {
+        val initial = request.copy(tool = request.tool.copy(
+            toolKind = ToolEntry.Kind.READ, commandInput = """{"command":"ls","cwd":"/demo"}""",
+        ))
+        val updated = initial.copy(tool = initial.tool.copy(commandInput = """{"command":"ls","cwd":"/other"}"""))
+        for (language in listOf("en", "zh-CN")) {
+            YuyuStrings.currentLocale = language
+            var current = initial
+            val failures = mutableListOf<String>()
+            val primary = FixtureChannel().handle("permissions.respond") {
+                current = updated
+                throw HostRpcException("restricted", "restricted")
+            }
+            val fallback = FixtureChannel().respondOk("permissions.respond")
+            val answers = RequestAnswerer(
+                client = HostClient(primary), scope = scope, mayAuthorize = { _, _ -> true },
+                computerName = { "Test" }, currentRequest = { _, _ -> current },
+            )
+            fun tap() = answers.answerWithFallback(
+                trackingSessionId = "chat", targetSessionId = "work", request = current, decision = "allow_once",
+                fallbackClient = HostClient(fallback), fallbackSessionId = "chat", onFailed = { failures += it },
+            )
+            assertTrue(tap())
+            assertEquals(1, primary.recorded.size)
+            assertTrue(fallback.recorded.isEmpty())
+            assertFalse(answers.of("chat").hides(updated))
+            assertFalse(answers.isSending("chat", permission.requestId))
+            val expected = if (language == "en") {
+                "This request changed. Review it and confirm again."
+            } else {
+                "请求已变更，请重新核对并确认。"
+            }
+            assertEquals(expected, failures.single())
+            assertEquals(failures.single(), answers.of("chat").failure(updated))
+            assertTrue(tap())
+            assertEquals(1, fallback.recorded.size)
+            assertNull(answers.of("chat").failure(updated))
+        }
     }
 
     @Test
@@ -998,7 +1153,7 @@ class RequestAnswererTest {
     }
 
     @Test
-    fun `notification quick answers only dismiss after acceptance and notify on in-flight conflicts`() = runBlocking {
+    fun `notification quick answers only dismiss after acceptance and notify on in-flight conflicts`(): Unit = runBlocking {
         val inFlight = CompletableDeferred<Unit>()
         val channel = FixtureChannel().handle("permissions.respond") {
             inFlight.await()
@@ -1065,7 +1220,7 @@ class RequestAnswererTest {
     }
 
     @Test
-    fun `notification acceptance runs before synchronous failure notice and handles Deny race after fetch`() = runBlocking {
+    fun `notification acceptance runs before synchronous failure notice and handles Deny race after fetch`(): Unit = runBlocking {
         // 1. Synchronous offline failure must run onAccepted BEFORE onNotSent so dismissal cannot clobber the error notice.
         val offlineChannel = FixtureChannel().fail("permissions.respond", "offline", "Computer offline")
         val offlineHost = HostModel(

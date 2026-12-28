@@ -7,6 +7,7 @@ import type { Locale } from './locale'
 import type { RemoteDesktopIndicatorState } from './remote-desktop'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
+import type { MacPermission } from './yuyu/mac-permissions'
 
 /** Which of the two windows a page is. */
 export type ComputerOverlayPart = 'light' | 'label'
@@ -86,3 +87,34 @@ export const COMPUTER_OVERLAY_CHANNELS = {
   themes: 'computer-overlay:themes',
   themesChanged: 'computer-overlay:themes-changed',
 } as const
+
+export interface PermissionProgress {
+  stage: 'opening' | 'guide' | 'granted' | 'done'
+  permission: MacPermission
+  next?: MacPermission
+  index: number
+  count: number
+}
+
+export interface PermissionPanelState extends PermissionProgress {
+  locale: Locale
+  version: string
+  dark: boolean
+  reduceMotion: boolean
+  remoteDesktop: boolean
+}
+
+export const PERMISSION_CHANNELS = {
+  state: 'permission-panel:state',
+  drag: 'permission-panel:drag',
+  close: 'permission-panel:close',
+  height: 'permission-panel:height',
+} as const
+
+export interface PermissionPanelApi {
+  part: 'permission'
+  onState(listener: (state: PermissionPanelState) => void): () => void
+  drag(): Promise<boolean>
+  close(): void
+  height(value: number): void
+}

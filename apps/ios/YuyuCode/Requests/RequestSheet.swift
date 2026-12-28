@@ -101,7 +101,7 @@ struct NeedDrawer: View {
   /// What agents posted to look at and what runs now, on the page that lists them.
   @ViewBuilder private var foot: some View {
     let posted = app.agentInbox.openMessages().count
-    let running = RunningNowItem.items(in: app).count { $0.group == .running }
+    let running = RunningNowItem.items(in: app).count { $0.group == .running && !$0.host.isCutOff }
     let teamWaiting = app.teams.waiting.count
     if posted > 0 || running > 0 || teamWaiting > 0 {
       Button {

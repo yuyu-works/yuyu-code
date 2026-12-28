@@ -1,6 +1,10 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -116,6 +120,112 @@ class PermissionRequestPresentationTest {
 
     private fun rowTitle(request: ThreadRequest) =
         resolveInboxRowTitle(entry(request), RequestStore.Snapshot()).first
+
+    @Test
+    fun commandContextRequiresReview() {
+        val plain = request(input = "pwd")
+        assertTrue(buildPermissionRequestPresentation(plain).offersAllowOnce)
+        for (input in listOf(
+            """{"command":"pwd","cwd":"/demo/sub"}""",
+            """{"command":"pwd","env":{"NODE_ENV":"demo","API_TOKEN":"sample"}}""",
+            """{"command":"pwd","remote":{"host":"demo"}}""",
+            "{",
+        )) {
+            val encoded = JsonPrimitive(input)
+            val wire = Json.parseToJsonElement(
+                """{"kind":"tool","id":"t","title":"Run","toolKind":"execute","rawInput":"pwd","commandInput":$encoded}""",
+            )
+            val req = plain.copy(tool = (ThreadEntry.fromJson(wire.jsonObject) as ThreadEntry.Tool).entry)
+            val shown = buildPermissionRequestPresentation(req)
+            assertFalse(shown.offersAllowOnce)
+            assertFalse(isInboxEntryBatchEligible(entry(req)))
+            assertNull(widget(null, listOf(req)).allowOptionId)
+            assertNull(permissionApproval(req, "e1", "tester", "s1", 0L).approveOptionId)
+            assertFalse(shown.headline.contains("demo"))
+            assertFalse(shown.inputText.orEmpty().contains("sample"))
+            if (input != "{") assertTrue(shown.inputText.orEmpty().contains("demo"))
+        }
+    }
+
+    @Test
+    fun commandReviewKeepsTheCommandWhenPathsReplaceIt() {
+        for ((kind, paths, target) in listOf(
+            Triple(ToolEntry.Kind.READ, listOf("/demo/file"), "/demo/file"),
+            Triple(ToolEntry.Kind.READ, emptyList(), "cat file"),
+            Triple(ToolEntry.Kind.SEARCH, listOf("/demo/file"), "cat file"),
+        )) {
+            val tool = request(input = "cat file", kind = kind, paths = paths).tool.copy(
+                commandInput = """{"command":"cat file","cwd":"/demo/sub","env":{"DEMO_TOKEN":"sample"}}""",
+            )
+            val shown = buildPermissionRequestPresentation(tool)
+            assertEquals(target, shown.targetText)
+            val detail = requireNotNull(shown.inputText)
+            assertEquals(target != "cat file", detail.contains("cat file"))
+            assertTrue(detail.contains("/demo/sub"))
+            assertFalse(detail.contains("sample"))
+            assertFalse(shown.offersAllowOnce)
+            assertEquals(AllowStep.SHOW, allowStep(shown, inOwnSession = true, folded = true))
+            assertEquals(AllowStep.ANSWER, allowStep(shown, inOwnSession = true))
+        }
+    }
+
+    @Test
+    fun selfContainedCommandsStillRequireFullReview() {
+        for ((kind, command, paths) in listOf(
+            Triple(ToolEntry.Kind.READ, "\"cat file\"", listOf("/demo/file")),
+            Triple(ToolEntry.Kind.SEARCH, "\"rg word\"", emptyList()),
+            Triple(ToolEntry.Kind.READ, """["ls","a b"]""", emptyList()),
+        )) {
+            val plain = request(input = null, kind = kind, paths = paths)
+            val input = """{"command":$command,"cwd":"/demo/sub","env":{"DEMO_TOKEN":"sample"}}"""
+            val req = plain.copy(tool = plain.tool.copy(commandInput = input))
+            val shown = buildPermissionRequestPresentation(req)
+            assertFalse(shown.textMissing)
+            assertFalse(shown.inputCut)
+            assertTrue(shown.inputText.orEmpty().contains(command))
+            assertTrue(shown.inputText.orEmpty().contains("/demo/sub"))
+            assertFalse(shown.inputText.orEmpty().contains("sample"))
+            assertFalse(shown.headline.contains("/demo/sub"))
+            assertFalse(shown.offersAllowOnce)
+            assertFalse(isInboxEntryBatchEligible(entry(req)))
+            assertEquals(AllowStep.SHOW, allowStep(shown, inOwnSession = true, folded = true))
+        }
+    }
+
+    @Test
+    fun missingCommandFieldsAndReferencesCannotUseTheTitle() {
+        val full = """{"command":"ls","cwd":"/demo"}"""
+        val plain = request(input = null, kind = ToolEntry.Kind.READ, title = "ls")
+        for (input in listOf(
+            """{"cwd":"/demo"}""", """{"command":"ls"}""", """{"command":[" "],"cwd":"/demo"}""",
+            """{"command":"ls","cwd":" "}""", """{"command":["ls",2],"cwd":"/demo"}""",
+            """{"command":"ls","cwd":"/token=sample"}""",
+            """{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}""",
+            """{"command":{"lengths":[2]},"cwd":"/demo"}""", full + "\n{\"env\":\"sample\n…",
+        )) {
+            val shown = buildPermissionRequestPresentation(plain.tool.copy(commandInput = input))
+            assertFalse(shown.inputText.orEmpty().contains("sample"))
+            assertEquals(AllowStep.OPEN, allowStep(shown, inOwnSession = true))
+        }
+        val inconsistent = plain.tool.copy(
+            rawInput = "ls", commandInput = """{"command":{"lengths":[1,1]},"cwd":"/demo"}""",
+        )
+        assertTrue(buildPermissionRequestPresentation(inconsistent).incompleteContext)
+        val digested = plain.tool.copy(commandInput = full, rawInputDigest = ToolInputDigest(size = 100, lines = 2))
+        assertTrue(buildPermissionRequestPresentation(digested).incompleteContext)
+    }
+
+    @Test
+    fun commandContextExpandsStoredArgumentsAndHidesClippedTails() {
+        val plain = request(input = "echo a b")
+        fun shown(input: String) = buildPermissionRequestPresentation(plain.copy(tool = plain.tool.copy(commandInput = input)))
+        val args = shown("""{"command":{"lengths":[4,3]},"cwd":"/demo"}""")
+        assertTrue(args.inputText.orEmpty().contains("""["echo","a b"]"""))
+        val wrapped = shown("""{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}""" + "\n{\"env\":\"sample\n…")
+        assertTrue(wrapped.inputText.orEmpty().contains("sh -c echo a b"))
+        assertFalse(wrapped.inputText.orEmpty().contains("sample"))
+        assertEquals(AllowStep.OPEN, allowStep(wrapped, inOwnSession = true))
+    }
 
     @Test
     fun fileRequestsKeepAllTargetsForReview() {
@@ -284,6 +394,35 @@ class PermissionRequestPresentationTest {
             assertFalse(isInboxEntryBatchEligible(entry(request(input = input))), input)
             assertFalse(buildPermissionRequestPresentation(request(input = input)).offersAllowOnce, input)
         }
+    }
+
+    @Test
+    fun commandPrivacy() {
+        val file = java.io.File("../../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/command-privacy.json")
+        val fixture = Json.parseToJsonElement(file.readText()).jsonObject
+        for (group in listOf("visible", "hidden")) {
+            val env = fixture.getValue(group).jsonObject
+            val tool = request(input = "pwd").tool.copy(commandInput = """{"command":"pwd","env":$env}""")
+            val review = requireNotNull(buildPermissionRequestPresentation(tool).inputText)
+            env.keys.forEach { assertTrue("\"$it\"" in review) }
+            assertFalse("hidden" in review)
+            if (group == "visible") env.values.forEach { assertTrue(it.toString() in review) }
+            assertEquals(group == "hidden", "<redacted>" in review)
+        }
+        val command = (fixture.getValue("command") as JsonPrimitive).content
+        val preview = fixture.getValue("preview") as JsonPrimitive
+        val original = request(input = command)
+        val req = original.copy(permission = Json.decodeFromString<PendingPermission>(
+            """{"requestId":"r1","commandPreview":$preview,"options":[{"id":"allow","kind":"allow_once","name":"Allow"}]}""",
+        ))
+        assertEquals(command, buildPermissionRequestPresentation(req).targetText)
+        val standalone = request(input = null).tool.copy(commandInput = """{"command":"API_TOKEN=sample pwd","cwd":"/demo"}""")
+        assertTrue("API_TOKEN=sample pwd" in buildPermissionRequestPresentation(standalone).inputText.orEmpty())
+        val shown = widget(null, listOf(req))
+        assertEquals(preview.content, shown.summary)
+        assertNull(shown.allowOptionId)
+        val live = LivePendingApproval(summary = "Run", denyRequestId = "r1").heldTo(listOf(req))
+        assertEquals(preview.content, live.summary)
     }
 
     private fun widget(

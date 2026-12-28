@@ -24,7 +24,7 @@ import {
 } from './sidebar-view'
 import { hasMultiHostHeadings, pinsUnderHostHeadings } from './sidebar-pins'
 import type { TaskSummary } from './workflow'
-import { allTaskStepSessionIds } from './workflow-step-rows'
+import { allTaskStepSessionIds, placeWorkflows, workflowInHistory } from './workflow-step-rows'
 
 /** Number of top-level rows shown per project group before "Show N more". */
 export const SIDEBAR_ROWS_SHOWN = 5
@@ -200,11 +200,6 @@ function isSessionInArchivedProject(
   return owner !== undefined && isProjectArchived(owner)
 }
 
-function isTaskInArchivedProject(task: TaskSummary, projects: readonly Project[]): boolean {
-  const owner = findProjectForPath(projects, task.projectPath)
-  return owner !== undefined && isProjectArchived(owner)
-}
-
 function findTaskForStepSession(
   tasks: Readonly<Record<string, TaskSummary>>,
   sessionId: string,
@@ -215,18 +210,6 @@ function findTaskForStepSession(
     if (allTaskStepSessionIds(task).includes(sessionId)) return task
   }
   return undefined
-}
-
-function findAdoptingTask(
-  tasks: readonly TaskSummary[],
-  rootSessionId: string,
-): TaskSummary | undefined {
-  let latest: TaskSummary | undefined
-  for (const task of tasks) {
-    if (task.from?.sessionId !== rootSessionId) continue
-    if (!latest || task.createdAt > latest.createdAt) latest = task
-  }
-  return latest
 }
 
 function listedTasksForProject(
@@ -240,19 +223,6 @@ function listedTasksForProject(
       !task.pinnedAt &&
       pathBelongsToProject(task.projectPath, project, allProjects),
   )
-}
-
-function visiblePinnedTasks(
-  tasks: Readonly<Record<string, TaskSummary>>,
-  projects: readonly Project[],
-  hosts: readonly (string | null)[] | null | undefined,
-  hostOfPath: (path: string) => string | null,
-): TaskSummary[] {
-  return Object.values(tasks).filter((task) => {
-    if (task.archivedAt != null || !task.pinnedAt) return false
-    if (hosts != null && !hosts.includes(hostOfPath(task.projectPath))) return false
-    return !isTaskInArchivedProject(task, projects)
-  })
 }
 
 type ResolvedRevealContext =
@@ -274,7 +244,6 @@ type ResolvedRevealContext =
       resolvedViaParent: boolean
       hostId: string | null
       rootSession: SessionSummary
-      adoptingTask: TaskSummary | undefined
       ancestorSessionIds: string[]
     }
   | {
@@ -294,7 +263,6 @@ type ResolvedRevealContext =
       hostId: string | null
       rootSession: SessionSummary
       project: Project
-      adoptingTask: TaskSummary | undefined
       ancestorSessionIds: string[]
     }
 
@@ -404,10 +372,6 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
     if (isSessionInArchivedProject(rootSession, projects)) {
       return { ok: false, reason: 'archived-project' }
     }
-    const adoptingTask = findAdoptingTask(
-      visiblePinnedTasks(tasks, projects, hosts, hostOfPath),
-      rootSession.id,
-    )
     return {
       ok: true,
       kind: 'pinned-session',
@@ -415,7 +379,6 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
       resolvedViaParent,
       hostId,
       rootSession,
-      adoptingTask,
       ancestorSessionIds,
     }
   }
@@ -446,10 +409,6 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
   if (!project) return { ok: false, reason: 'unlisted' }
   if (isProjectArchived(project)) return { ok: false, reason: 'archived-project' }
 
-  const adoptingTask = findAdoptingTask(
-    listedTasksForProject(tasks, project, projects),
-    rootSession.id,
-  )
   return {
     ok: true,
     kind: 'project-session',
@@ -458,7 +417,6 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
     hostId,
     rootSession,
     project,
-    adoptingTask,
     ancestorSessionIds,
   }
 }
@@ -514,6 +472,7 @@ function prioritizeDraftSortableRows(
 }
 
 interface ProjectRevealRows {
+  groupTasks: TaskSummary[]
   rows: SortableSidebarRow[]
   draftedRowIds: Set<string>
   /** The id of the folded row of a Bot's work that lists a session's row, by the session's id. */
@@ -549,19 +508,9 @@ function projectRevealRows(params: {
   const latestAt = latestActivityOf(indexChildren(listed))
 
   const groupTasks = listedTasksForProject(tasks, project, allProjects)
-  const origins = new Map<string, SessionSummary>()
-  const taken = new Set<string>()
-  for (const task of [...groupTasks].sort((a, b) => b.createdAt - a.createdAt)) {
-    const originId = task.from?.sessionId
-    const origin = originId ? roots.get(originId) : undefined
-    if (!origin || taken.has(origin.id)) continue
-    origins.set(task.id, origin)
-    taken.add(origin.id)
-  }
-
   const draftedRoots = collectDraftedRootIds(sessionsById, draftedIds)
   const draftedRowIds = new Set<string>()
-  const sessions = [...roots.values()].filter((summary) => !taken.has(summary.id))
+  const sessions = [...roots.values()]
   const groups = botWorkGroups(sessions, botWorkBotId)
   const botWorkRowOf = new Map<string, string>()
   const groupRows = new Map<string, SortableSidebarRow>()
@@ -603,25 +552,20 @@ function projectRevealRows(params: {
     })
   }
   for (const task of groupTasks) {
-    const origin = origins.get(task.id)
-    if (
-      (origin !== undefined && draftedRoots.has(origin.id)) ||
-      (draftedIds !== undefined &&
-        draftedIds.size > 0 &&
-        allTaskStepSessionIds(task).some((id) => draftedIds.has(id)))
-    ) {
+    if (workflowInHistory(task, task.from ? sessionsById[task.from.sessionId] : undefined)) continue
+    if (draftedIds?.size && allTaskStepSessionIds(task).some((id) => draftedIds.has(id))) {
       draftedRowIds.add(task.id)
     }
     rows.push({
       id: task.id,
       projectPinned: false,
       pinnedAt: task.pinnedAt ?? 0,
-      updatedAt: Math.max(task.updatedAt, origin ? latestAt(origin) : 0),
+      updatedAt: task.updatedAt,
       createdAt: task.createdAt,
       title: task.title?.trim() || task.id,
     })
   }
-  return { rows, draftedRowIds, botWorkRowOf }
+  return { rows, draftedRowIds, botWorkRowOf, groupTasks }
 }
 
 function isTopRowTruncatedInProject(params: {
@@ -637,8 +581,11 @@ function isTopRowTruncatedInProject(params: {
   // Rows holding unsent drafts stay in sight past `rowsShown` via `rowInSight`.
   if (draftedRowIds.has(topRowId) || rows.length < rowsShown + SIDEBAR_MIN_HIDDEN_ROWS) return false
   const sortMode = project.sessionSort ?? 'activity'
+  const sorted = [...rows].sort(
+    compareSortableSidebarRows(sortMode, project.sessionOrder, 'top', locale),
+  )
   const ordered = prioritizeDraftSortableRows(
-    [...rows].sort(compareSortableSidebarRows(sortMode, project.sessionOrder, 'top', locale)),
+    sortMode === 'custom' ? sorted : placeWorkflows(sorted, revealRows.groupTasks),
     draftedRowIds,
     sortMode,
   )
@@ -793,12 +740,8 @@ function matchesRevealStatusFilters(
   if (!filters || filters.length === 0) return true
   const away = resolved.hostId !== null && Boolean(input.away?.includes(resolved.hostId))
   if (resolved.kind === 'task-step') {
-    const originId = resolved.task.from?.sessionId
-    const origin = originId
-      ? (buildRevealSessionNode(input.sessionsById, originId, input.childrenOf) ?? undefined)
-      : undefined
     return matchesSidebarStatusFilters(
-      { kind: 'task', id: resolved.task.id, task: resolved.task, origin },
+      { kind: 'task', id: resolved.task.id, task: resolved.task },
       filters,
       { away },
     )
@@ -809,13 +752,6 @@ function matchesRevealStatusFilters(
     input.childrenOf,
   )
   if (!rootNode) return false
-  if ('adoptingTask' in resolved && resolved.adoptingTask) {
-    return matchesSidebarStatusFilters(
-      { kind: 'task', id: resolved.adoptingTask.id, task: resolved.adoptingTask, origin: rootNode },
-      filters,
-      { away },
-    )
-  }
   return matchesSidebarStatusFilters(
     { kind: 'session', id: rootNode.summary.id, node: rootNode },
     filters,
@@ -925,7 +861,6 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     }
     case 'pinned-session': {
       openPins(resolved.hostId)
-      if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
       break
     }
@@ -956,7 +891,6 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     }
     case 'project-session': {
       expandProjectFolder(resolved.project, resolved.hostId)
-      if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
       const revealRows = projectRevealRows({
         project: resolved.project,
@@ -970,7 +904,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       // A Bot's work folded into its row shows once that row opens, and the row stands for it.
       const botWorkRow = revealRows.botWorkRowOf.get(resolved.rootSession.id)
       if (botWorkRow !== undefined) pushUnique(expandParentIds, botWorkRow)
-      const topRowId = resolved.adoptingTask?.id ?? botWorkRow ?? resolved.rootSession.id
+      const topRowId = botWorkRow ?? resolved.rootSession.id
       if (
         !bypassLimit &&
         isTopRowTruncatedInProject({
