@@ -60,7 +60,7 @@ export struct WorkflowWhoMark {
   @Prop isDark: boolean = false;
 
   build() {
-    // The gray is lost on a node that is see-through as well.
+    // A filter is as see-through as its node and those above it: the mark fades inside the gray.
     Stack() {
       Stack({ alignContent: Alignment.Center }) {
         if (this.who === 'you') {
@@ -76,11 +76,11 @@ export struct WorkflowWhoMark {
       }
       .width('100%')
       .height('100%')
-      .grayscale(this.faded ? 1 : 0);
+      .opacity(this.faded ? this.fadedTo : 1);
     }
     .width(this.markSize)
     .height(this.markSize)
-    .opacity(this.faded ? this.fadedTo : 1)
+    .grayscale(this.faded ? 1 : 0)
     .accessibilityLevel('no');
   }
 }
