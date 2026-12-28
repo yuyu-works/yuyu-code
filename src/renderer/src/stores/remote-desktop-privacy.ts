@@ -27,7 +27,8 @@ export function togglePrivacy(entry: Viewer, commit: (patch: PrivacyPatch) => vo
   const { binary, snapshot } = entry
   // A returning picture can go live before the new session.ready confirms support.
   if (!binary || !snapshot.viewerId) return
-  const request = pressPrivacy(snapshot.privacy ?? null, snapshot.phase === 'live')
+  const isWeb = window.kettu.client === 'web'
+  const request = pressPrivacy(snapshot.privacy ?? null, snapshot.phase === 'live', isWeb)
   if (!request) return
   entry.privacyTimer = setTimeout(() => {
     if (entry.snapshot.privacy === request.privacy)
