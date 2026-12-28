@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -28,6 +28,52 @@ async function fixture() {
   )
   return { dir, store }
 }
+
+it('cleans only abandoned private conversions and keeps the last good copy', async () => {
+  const { dir, store } = await fixture()
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  const uuid = '10000000-1234-4321-a123-123456789123'
+  const live = '.cover-' + process.pid + '-' + uuid + '.jpg'
+  const dead = '.cover-2147483647-' + uuid + '.jpg'
+  const old = '.' + uuid + '.jpg'
+  const keep = [
+    live,
+    'cover-123.jpg',
+    '.unrelated.jpg',
+    '.cover-12-temp.jpg',
+    '.' + uuid.replace('1000', '2000') + '.jpg',
+  ]
+  for (const name of [...keep, dead, old]) await writeFile(join(dir, name), 'fixture')
+  await utimes(join(dir, old), 1, 1)
+  await store.cleanup()
+  expect((await readdir(dir)).sort()).toEqual(keep.sort())
+})
+
+it('aborts a pending conversion on shutdown without publishing it', async () => {
+  const { dir, store } = await fixture()
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  await store.replace('old')
+  const before = await store.current()
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const pending = new PrivacyPictures(
+    dir,
+    async (_, file, signal) => {
+      await writeFile(file, 'half')
+      started.resolve()
+      await finish.promise
+      expect(signal.aborted).toBe(true)
+    },
+    async () => 'new',
+  )
+  const result = pending.replace('new')
+  await started.promise
+  pending.stop()
+  finish.resolve()
+  await expect(result).rejects.toThrow('Cannot open picture')
+  expect(await store.current()).toEqual(before)
+  expect(await readdir(dir)).toHaveLength(1)
+})
 
 it('keeps only the new copy after a successful replacement, even after a clock rollback', async () => {
   const { dir, store } = await fixture()

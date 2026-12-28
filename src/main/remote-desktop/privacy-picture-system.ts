@@ -29,19 +29,25 @@ async function loadThumbnail(path: string, edge: number): Promise<Electron.Nativ
   }
 }
 
-async function convertWindowsPicture(source: string, target: string): Promise<void> {
+async function convertWindowsPicture(
+  source: string,
+  target: string,
+  signal: AbortSignal,
+): Promise<void> {
   const original = await pictureSize(source)
+  signal.throwIfAborted()
   const image = await loadThumbnail(
     source,
     Math.min(LIMIT, Math.max(original.width, original.height)),
   )
+  signal.throwIfAborted()
   const actual = image.getSize()
   const size = windowsPictureSize(original, actual)
   const fitted =
     size.width === actual.width && size.height === actual.height
       ? image
       : image.resize({ ...size, quality: 'best' })
-  await writeFile(target, fitted.toJPEG(88), { flag: 'wx' })
+  await writeFile(target, fitted.toJPEG(88), { flag: 'wx', signal })
 }
 
 const WIDTH = 224
@@ -67,14 +73,20 @@ async function thumbnail(path: string): Promise<string> {
   return thumb.toDataURL()
 }
 
+const mac = process.platform === 'darwin'
+const store = new PrivacyPictures(
+  join(app.getPath('userData'), 'privacy-screen'),
+  mac ? convertMacPicture : convertWindowsPicture,
+  thumbnail,
+)
+app.once('will-quit', () => store.stop())
+
+export function cleanPrivacyPictures() {
+  return store.cleanup()
+}
+
 export function localPictures() {
-  const mac = process.platform === 'darwin'
   const extensions = ['png', 'jpg', 'jpeg', 'webp', ...(mac ? ['heic', 'heif', 'tiff'] : ['bmp'])]
-  const store = new PrivacyPictures(
-    join(app.getPath('userData'), 'privacy-screen'),
-    mac ? convertMacPicture : convertWindowsPicture,
-    thumbnail,
-  )
   return {
     locale: locale(),
     hint: (locale() === 'zh-CN' ? zh : en).remoteDesktop.privacy.hint,

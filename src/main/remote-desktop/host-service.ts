@@ -166,6 +166,7 @@ export interface RemoteDesktopHostServiceDeps {
   inspectDisplayState?: DisplayStateInspector
   /** Session-scoped assertion preventing idle display sleep while viewers are actively streaming. */
   displaySleepBlocker?: DisplaySleepBlocker
+  cleanPrivacyPictures?(): Promise<void>
   /** Retry intervals (ms) between `rd.probe` polls after waking a sleeping macOS display. */
   wakeRetryDelaysMs?: readonly number[]
   /** Injectable plugin bridge (defaults to `LocalRemoteDesktopPluginBridge`). */
@@ -440,6 +441,7 @@ export class RemoteDesktopHostService {
     },
     () => this.deps.getSettings(),
     async () => (await import('./privacy-picture-system')).localPictures(),
+    (message) => this.log.warn(message),
   )
   private readonly ownsBridge: boolean
   private readonly lockScreen: ScreenLocker
@@ -555,6 +557,7 @@ export class RemoteDesktopHostService {
 
   /** Reads the permissions and displays once at the start, when Remote Desktop is on. */
   async start(): Promise<void> {
+    if (this.deps.supported) void this.deps.cleanPrivacyPictures?.().catch(() => {})
     await this.ensureInitialStatusProbed()
     this.broadcastStatus()
   }

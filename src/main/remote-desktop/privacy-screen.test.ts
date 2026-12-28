@@ -18,11 +18,17 @@ const ok = { ok: true, displays: [3], inputBlocked: true, imageFailed: false }
 function setup(privacyLook: PrivacyLook = 'clock') {
   vi.useFakeTimers()
   vi.setSystemTime(new Date(2026, 11, 28, 12, 46))
-  const set = vi.fn<(request: CoverRequest) => Promise<CoverResult>>().mockResolvedValue(ok)
+  const released = { ...ok, displays: [], inputBlocked: false }
+  const terminate = vi.fn()
+  const warn = vi.fn()
+  const set = vi.fn<(request: CoverRequest) => Promise<CoverResult>>(async (r) =>
+    r.on ? ok : released,
+  )
   const input = new Set<(kind: 'move' | 'press') => void>()
   const states = new Set<(state: CoverState | null) => void>()
   const cover: ScreenCover = {
     set,
+    terminate,
     onLocalInput(fn) {
       input.add(fn)
       return () => input.delete(fn)
@@ -48,9 +54,13 @@ function setup(privacyLook: PrivacyLook = 'clock') {
     ready,
     () => settings,
     async () => ({ current, choose, locale: 'zh-CN', hint: 'preview' }),
+    warn,
   )
   return {
     screen,
+    warn,
+    terminate,
+    released,
     set,
     current,
     ready,
@@ -104,6 +114,55 @@ it('starts five seconds at acknowledgement, ignoring movement and repeat starts'
   expect([input.size, states.size]).toEqual([0, 0])
 })
 
+it.each([{ displays: [1] }, { inputBlocked: true }])(
+  'keeps listening and retries an incomplete release %o',
+  async (remaining) => {
+    const { screen, set, input, states, released, terminate } = setup()
+    set.mockResolvedValueOnce(ok).mockResolvedValueOnce({ ...released, ...remaining })
+    const done = screen.preview()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect([input.size, states.size]).toEqual([1, 1])
+    await vi.advanceTimersByTimeAsync(999)
+    expect(set).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    await done
+    expect(set.mock.calls.map(([r]) => r.on)).toEqual([true, false, false])
+    expect(terminate).not.toHaveBeenCalled()
+    expect([input.size, states.size]).toEqual([0, 0])
+  },
+)
+
+it('ends the helper after bounded failed releases without ever requesting a lock', async () => {
+  const { screen, set, terminate, warn } = setup()
+  set.mockResolvedValue(ok)
+  const done = screen.preview()
+  await vi.advanceTimersByTimeAsync(65000)
+  expect(terminate).toHaveBeenCalledOnce()
+  expect(await done).toBeUndefined()
+  expect(warn).toHaveBeenCalledOnce()
+  expect(set.mock.calls.map(([r]) => (r.on ? r.lockIfHostGone : r.on))).toEqual([
+    false,
+    false,
+    false,
+    false,
+  ])
+})
+
+it('retries a write failure after one second and logs without failing the preview', async () => {
+  const { screen, set, warn, terminate, emit } = setup()
+  set.mockResolvedValueOnce(ok).mockRejectedValueOnce(new Error('private'))
+  const done = screen.preview()
+  await vi.advanceTimersByTimeAsync(0)
+  emit('press')
+  await vi.advanceTimersByTimeAsync(999)
+  expect(set).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
+  await expect(done).resolves.toBeUndefined()
+  expect(warn).toHaveBeenCalledOnce()
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('private')
+  expect(terminate).not.toHaveBeenCalled()
+})
+
 it('ends on press even before the first reply and never covers again on a late image failure', async () => {
   const { screen, set, emit } = setup('picture')
   const start = Promise.withResolvers<CoverResult>()
@@ -142,6 +201,35 @@ it('uses the clock for a corrupt copy and removes even a partial cover', async (
   await expect(screen.preview()).rejects.toThrow()
   expect(set.mock.calls[0]![0]).toMatchObject({ clock: { time: '12:46' } })
   expect(set).toHaveBeenLastCalledWith({ on: false })
+})
+
+it('queues a replacement behind preview release and coalesces repeat requests', async () => {
+  const { screen, choose, emit } = setup('picture')
+  const done = screen.preview()
+  const picked = screen.choose()
+  expect(screen.choose()).toBe(picked)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(choose).not.toHaveBeenCalled()
+  emit('press')
+  await done
+  expect(await picked).toBe('data:new')
+  expect(choose).toHaveBeenCalledOnce()
+})
+
+it('waits for a pending replacement even when it fails', async () => {
+  const { screen, choose, current, emit } = setup('picture')
+  const pending = Promise.withResolvers<string>()
+  choose.mockReturnValueOnce(pending.promise)
+  const picked = screen.choose()
+  const done = screen.preview()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(current).not.toHaveBeenCalled()
+  pending.reject(new Error())
+  await expect(picked).rejects.toThrow()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(current).toHaveBeenCalledOnce()
+  emit('press')
+  await done
 })
 
 it('ends immediately if the program exits during preview', async () => {

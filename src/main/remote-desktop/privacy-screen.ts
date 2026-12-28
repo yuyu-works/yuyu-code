@@ -34,6 +34,7 @@ export class PrivacyScreen {
     private readonly ready: () => Promise<ScreenCover | undefined>,
     private readonly settings: () => RemoteDesktopSettings,
     private readonly pictures: () => Promise<LocalPictures>,
+    private readonly warn: (message: string) => void = () => {},
   ) {}
 
   async info() {
@@ -43,12 +44,13 @@ export class PrivacyScreen {
   }
 
   choose(): Promise<string | null> {
-    return (this.choosing ??= this.pick().finally(() => {
+    return (this.choosing ??= this.pick(this.previewing).finally(() => {
       this.choosing = null
     }))
   }
 
-  private async pick(): Promise<string | null> {
+  private async pick(preview: Promise<void> | null): Promise<string | null> {
+    await preview?.catch(() => {})
     try {
       if (!(await this.ready())) throw new Error()
       const pictures = await this.pictures()
@@ -60,12 +62,13 @@ export class PrivacyScreen {
   }
 
   preview(): Promise<void> {
-    return (this.previewing ??= this.run().finally(() => {
+    return (this.previewing ??= this.run(this.choosing).finally(() => {
       this.previewing = null
     }))
   }
 
-  private async run(): Promise<void> {
+  private async run(choosing: Promise<string | null> | null): Promise<void> {
+    await choosing?.catch(() => {})
     const cover = await this.ready()
     if (!cover) throw new Error('Screen cover unavailable')
     const { locale, hint, current } = await this.pictures()
@@ -74,18 +77,21 @@ export class PrivacyScreen {
     if (!enabled || !privacyScreen) throw new Error('Privacy screen disabled')
     const request = { on: true, hint, lockIfHostGone: false } as const
     const content = privacyContent(privacyLook, picture?.path ?? null, new Date(), locale)
-    const done = Promise.withResolvers<void>()
+    const done = Promise.withResolvers<boolean>()
     let ended = false
     let gone = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const finish = (failed = false) => {
       if (ended) return
       ended = true
-      if (failed) done.reject(new Error('Could not cover the screen'))
-      else done.resolve()
+      done.resolve(failed)
     }
     const offState = cover.onState((state) => {
-      gone = state === null
+      if (state === null) {
+        gone = true
+        // A running helper can withdraw support while it still owns the input block.
+        cover.terminate()
+      }
       if (!state?.ok) finish(true)
     })
     const offInput = cover.onLocalInput((kind) => {
@@ -105,12 +111,29 @@ export class PrivacyScreen {
     try {
       // A press can precede the reply, even while the picture fallback is pending.
       void start().catch(() => finish(true))
-      await done.promise
-    } finally {
+      const failed = await done.promise
       clearTimeout(timer)
+      let released = false
+      let attempts = 0
+      while (!gone && !released && attempts < 3) {
+        if (attempts) await new Promise((resolve) => setTimeout(resolve, 1000))
+        if (gone) break
+        attempts++
+        const state = await cover.set({ on: false }).catch(() => null)
+        released = !!state && !state.inputBlocked && state.displays.length === 0
+      }
+      if (!gone && !released) cover.terminate()
+      if (attempts > 1 || (attempts && !released)) {
+        this.warn(
+          released
+            ? 'Privacy preview release needed a retry'
+            : 'Privacy preview ended with the helper',
+        )
+      }
+      if (failed) throw new Error('Could not cover the screen')
+    } finally {
       offState()
       offInput()
-      if (!gone) await cover.set({ on: false })
     }
   }
 }

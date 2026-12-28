@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, readdir, rename, unlink } from 'node:fs/promises'
+import { mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { iconSize, iconType } from '@shared/image-header'
@@ -12,12 +12,47 @@ type Picture = { path: string; thumbnail: string }
 
 export class PrivacyPictures {
   private saving = false
+  private readonly shutdown = new AbortController()
 
   constructor(
     private readonly directory: string,
-    private readonly convert: (source: string, target: string) => Promise<void>,
+    private readonly convert: (
+      source: string,
+      target: string,
+      signal: AbortSignal,
+    ) => Promise<void>,
     private readonly thumbnail: (file: string) => Promise<string>,
   ) {}
+
+  stop(): void {
+    this.shutdown.abort()
+  }
+
+  async cleanup(): Promise<void> {
+    const entries = await readdir(this.directory, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      const match =
+        /^\.(?:cover-([1-9]\d{0,9})-)?[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.jpg$/.exec(
+          entry.name,
+        )
+      if (!match) continue
+      const path = join(this.directory, entry.name)
+      if (match[1]) {
+        try {
+          process.kill(Number(match[1]), 0)
+          continue
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue
+        }
+      } else {
+        // Older copies had no owner PID. Allow both conversion and thumbnail timeouts.
+        const info = await stat(path).catch(() => null)
+        if (!info || Date.now() - info.mtimeMs < TIMEOUT * 4) continue
+      }
+      await unlink(path).catch(() => {})
+    }
+  }
 
   private async copies(): Promise<number[]> {
     const entries = await readdir(this.directory, { withFileTypes: true })
@@ -46,17 +81,20 @@ export class PrivacyPictures {
   }
 
   async replace(source: string): Promise<string> {
-    if (this.saving) throw new Error('Cannot open picture')
+    const { signal } = this.shutdown
+    if (this.saving || signal.aborted) throw new Error('Cannot open picture')
     this.saving = true
-    const temp = join(this.directory, `.${randomUUID()}.jpg`)
+    const temp = join(this.directory, `.cover-${process.pid}-${randomUUID()}.jpg`)
     try {
       await mkdir(this.directory, { recursive: true, mode: 0o700 })
       const old = await this.copies()
       const timestamp = Math.max(Date.now(), (old[0] ?? 0) + 1)
       if (!Number.isSafeInteger(timestamp)) throw new Error()
-      await this.convert(source, temp)
+      signal.throwIfAborted()
+      await this.convert(source, temp, signal)
+      signal.throwIfAborted()
       const thumbnail = await this.thumbnail(temp)
-      if (!thumbnail) throw new Error()
+      if (!thumbnail || signal.aborted) throw new Error()
       await rename(temp, this.path(timestamp))
       await Promise.all(old.map((time) => unlink(this.path(time)).catch(() => {})))
       return thumbnail
@@ -91,11 +129,15 @@ function run(argv) {
 }
 `
 
-export async function convertMacPicture(source: string, target: string): Promise<void> {
+export async function convertMacPicture(
+  source: string,
+  target: string,
+  signal?: AbortSignal,
+): Promise<void> {
   await promisify(execFile)(
     '/usr/bin/osascript',
     ['-l', 'JavaScript', '-e', CONVERT, '--', source, target, String(LIMIT)],
-    { timeout: TIMEOUT, killSignal: 'SIGKILL' },
+    { timeout: TIMEOUT, killSignal: 'SIGKILL', signal },
   )
 }
 

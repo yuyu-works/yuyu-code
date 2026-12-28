@@ -97,7 +97,9 @@ export type CoverResult = CoverState & { imageFailed: boolean }
 
 export interface ScreenCover {
   set(request: CoverRequest): Promise<CoverResult>
-  /** Null when the program owning the cover is gone. */
+  /** Stop only the process that owns this channel if input cannot be released. */
+  terminate(): void
+  /** Null when the program exits or withdraws cover support. */
   onState(listener: (state: CoverState | null) => void): () => void
   onLocalInput(listener: (kind: 'move' | 'press') => void): () => void
 }
@@ -413,7 +415,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   private starting: Promise<RemoteDesktopPluginState> | null = null
   private startedBinary: string | null = null
   private currentCover?: ScreenCover
-  private sentPicture = false
+  private readonly picturePaths = new Set<string>()
   private nextRequestId = 1
   private nextLocalStreamId = 1
   private readonly pendingStdio = new Map<number, PendingStdioRequest>()
@@ -465,10 +467,18 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   }
 
   private enableCover(): void {
+    const owner = this.proc
     const channel: ScreenCover = {
+      terminate: () => {
+        if (owner && this.proc === owner && (!this.currentCover || this.currentCover === channel))
+          owner.kill('SIGKILL')
+      },
       set: async (request) => {
         if (this.currentCover !== channel) throw new Error('Screen cover unavailable')
-        if (request.on && request.image) this.sentPicture = true
+        if (request.on && request.image) {
+          this.picturePaths.add(request.image)
+          this.picturePaths.add(JSON.stringify(request.image).slice(1, -1))
+        }
         const reply = await this.sendStdioRequest('rd.cover', request)
         const state = coverState(reply)
         if (!state || typeof reply.imageFailed !== 'boolean') throw new Error('Invalid cover reply')
@@ -493,6 +503,12 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   private clearCover(): void {
     if (!this.currentCover) return
     this.currentCover = undefined
+    for (const [id, pending] of this.pendingStdio) {
+      if (pending.type !== 'rd.cover') continue
+      clearTimeout(pending.timer)
+      this.pendingStdio.delete(id)
+      pending.reject(new Error('Screen cover unavailable'))
+    }
     this.events.emit('coverState', null)
     this.events.removeAllListeners('coverState')
     this.events.removeAllListeners('localInput')
@@ -842,7 +858,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       throw new PortRequestError({ code: 'unavailable', message: detail })
     }
 
-    this.sentPicture = false
+    this.picturePaths.clear()
     this.proc = child
     this.startedBinary = binaryPath
 
@@ -881,11 +897,14 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       if (this.proc === child) this.handleStdoutLine(line)
     })
     child.onStdout((chunk) => splitter.push(chunk))
+    // A path may span chunks or appear again after a replacement.
+    const stderr = new StdioLineSplitter((line) => {
+      let text = line.trim()
+      for (const path of this.picturePaths) text = text.replaceAll(path, '[picture]')
+      if (text) this.log.warn(`[remote-desktop] ${text}`)
+    })
     child.onStderr((text) => {
-      // The helper may echo the private path, even across stderr chunks.
-      if (this.proc !== child || this.sentPicture) return
-      const trimmed = text.trim()
-      if (trimmed) this.log.warn(`[remote-desktop] ${trimmed}`)
+      if (this.proc === child) stderr.push(Buffer.from(text))
     })
     child.onExit((code, signal) => {
       this.exitedProcs.add(child)
@@ -893,6 +912,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         this.stoppingResolve?.()
       }
       if (this.proc !== child) return
+      stderr.push(Buffer.from('\n'))
       this.proc = null
       this.startedBinary = null
       const currentBinding = this.binding
@@ -948,9 +968,9 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
     const msg = parsed.message
     if (msg.type === 'rd.ready') {
-      if (!this.readyResolve) return
-      if (Array.isArray(msg.capabilities) && msg.capabilities.includes('screen.cover'))
-        this.enableCover()
+      if (Array.isArray(msg.capabilities) && msg.capabilities.includes('screen.cover')) {
+        if (!this.currentCover) this.enableCover()
+      } else this.clearCover()
       // Only `rd.ready` names them. A plugin without the field has none, whatever ran before it.
       this.applyStateFields(msg, knownRemoteDesktopCapabilities(msg.capabilities))
       this.readyResolve?.(this.state)
