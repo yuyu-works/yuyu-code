@@ -16,6 +16,7 @@ import {
   evaluateAgyPermission,
   isCoreProjectPath,
   isInTempDir,
+  sensitiveReadGlob,
   isSensitiveReadPath,
   isSensitiveWritePath,
   matchesCommandGrant,
@@ -1937,4 +1938,10 @@ describe('agy-auto-policy: network commands and folder changes (#7031, #8481)', 
       ASKS,
     )
   })
+})
+
+it('checks credential globs for read-only step approvals', () => {
+  for (const g of ['~/.s*/id_*', 'id_*', '.*', '*.pem', '*.env*', '.a?s', '*.key'])
+    expect(sensitiveReadGlob(g), g).toBe(true)
+  for (const g of ['src/*.ts', '*', '**', '**/*.js']) expect(sensitiveReadGlob(g), g).toBe(false)
 })

@@ -634,6 +634,18 @@ describe('a request on the island', () => {
       answers: ['deny', 'allow_once'],
     })
 
+    expect(
+      card(
+        { rawInput: 'git status' },
+        {
+          ...withSessionFullAccess,
+          options: withSessionFullAccess.options.map((o) =>
+            o.kind === 'allow_always' ? { ...o, id: '__kettu_allow_read_only__' } : o,
+          ),
+        },
+      ).answers,
+    ).toEqual(['deny', 'allow_once'])
+
     const withBypassId: PendingPermission = {
       requestId: 'r1',
       options: [

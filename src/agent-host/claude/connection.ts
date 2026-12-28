@@ -4549,6 +4549,13 @@ export class ClaudeConnection implements AgentConnection {
             toolEntryId: entryId,
             output,
             options,
+            ...(toolName === 'Grep' ? { toolName } : {}),
+            ...(toolName === 'Grep' && typeof input.glob === 'string'
+              ? { searchGlob: input.glob }
+              : {}),
+            ...(toolName === 'Glob' && typeof input.pattern === 'string'
+              ? { searchGlob: input.pattern }
+              : {}),
             ...(plan ? { plan: typeof input.plan === 'string' ? input.plan : '' } : {}),
             ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
             ...(mcpOrigin && mcpOrigin.direct

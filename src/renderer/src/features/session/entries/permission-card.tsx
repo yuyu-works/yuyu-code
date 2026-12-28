@@ -1,3 +1,4 @@
+import { templateText } from '@shared/template-text'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
@@ -19,6 +20,7 @@ import { isFullAccessMode } from '@shared/agents'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
+  KETTU_ALLOW_READ_ONLY_OPTION_ID,
   resolveSessionAlwaysAllowAction,
 } from '@shared/permission-modes'
 import { routineApprovalContext } from '@shared/routine-hold'
@@ -468,6 +470,8 @@ export function PermissionEntry({
   const allowWords = (s: PermissionScope): string => {
     const option = answers.allows[s]
     if (!option) return t('permission.card.allowOnce')
+    if (option.kind === 'allow_always' && option.id === KETTU_ALLOW_READ_ONLY_OPTION_ID)
+      return optionName(option)
     if (isSessionAllowOption(option)) return sessionAllowLabel
     if (isBotMcpAllowOption(option)) return t('permission.card.allowBotMcp')
     const alike = answers.scopes.filter((x) => answers.allows[x]?.kind === option.kind).length
@@ -538,6 +542,12 @@ export function PermissionEntry({
       return {
         headline: t('permission.answer.withdrawn'),
         note: t('permission.card.note.withdrawn', { agent: agentName }),
+      }
+    }
+    if (result.kind === 'allow_always' && result.optionId === KETTU_ALLOW_READ_ONLY_OPTION_ID) {
+      return {
+        headline: templateText({ key: 'permission.allowReadOnly' }, currentLocale())!,
+        note: templateText({ key: 'permission.allowReadOnlyDescription' }, currentLocale())!,
       }
     }
     const isSessionAllow =

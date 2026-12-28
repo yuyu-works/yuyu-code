@@ -11807,6 +11807,37 @@ steps:
     options:
       permission: read-only
 `
+  it('sends only the original starter metadata for remote read-only steps', async () => {
+    const calls: HostBridgeCall[] = []
+    const h = await harness({
+      workflows: {
+        audit: audit.replace(
+          '      permission:',
+          '      host: mac-mini\n      project: repo\n      permission:',
+        ),
+      },
+      remote: makeRemoteBridge(() => [{ path: '/remote/repo', name: 'repo' }], calls),
+    })
+    await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.audit!,
+      text: 'Review',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+      permissionMode: 'full-access',
+    })
+    await h.settle()
+    const sent = calls.find((c) => c.kind === 'create_session')
+    if (!sent || sent.kind !== 'create_session') throw new Error('Missing remote session')
+    expect(sent.params.permissionMode).toBe('ask')
+    expect(sent.params.options).toMatchObject({ mode: 'read-only' })
+    expect(sent.params.remoteStartedBy).toEqual({
+      hostId: 'host-local',
+      hostName: 'Local',
+      sessionId: expect.any(String),
+    })
+  })
+
   it('provides sandbox facts for read-only step grant decisions', async () => {
     const h = await harness({
       workflows: { audit },

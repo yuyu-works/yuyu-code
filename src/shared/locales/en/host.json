@@ -1231,6 +1231,8 @@
     },
     "allowEdit": "Allow this edit",
     "acceptEdits": "Allow all edits in this session",
+    "allowReadOnly": "Don't ask again for read-only actions in this step",
+    "allowReadOnlyDescription": "Includes files outside the working folder. Commands that change things, file edits, and key or password files still ask",
     "allowSession": "Always allow in this session",
     "allowSessionMode": "Switch this session to {{mode}}",
     "allowSessionDescription": "Allow tool requests for the rest of this session",

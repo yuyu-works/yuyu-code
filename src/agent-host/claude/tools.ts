@@ -206,7 +206,9 @@ export function toolView(name: string, raw: unknown, cwd: string): ToolView {
       })
     }
     case 'Grep':
-      return view(grepTitle(input), 'search')
+      return view(grepTitle(input), 'search', {
+        locations: text(input.path) ? [{ path: String(input.path) }] : [],
+      })
     case 'WebFetch':
       return view(text(input.url) ? `Fetch ${String(input.url)}` : 'Fetch', 'fetch', {
         content: text(input.prompt) ? [markdown(String(input.prompt))] : [],

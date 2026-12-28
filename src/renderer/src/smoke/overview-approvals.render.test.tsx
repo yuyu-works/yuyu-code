@@ -1986,3 +1986,26 @@ describe('Bot work request omitted edit changes notice', () => {
     expect(relativePath('/etc/hosts', '/Users/me/code/web-shop')).toBe('/etc/hosts')
   })
 })
+
+it.each([
+  ['en', "Don't ask again for read-only actions in this step"],
+  ['zh-CN', '这一步里只看不改的不再问'],
+] as const)('labels read-only step approvals in %s', async (lang, label) => {
+  await applyLanguage(lang)
+  const options = [
+    { id: 'once', name: 'Once', kind: 'allow_once' as const },
+    {
+      id: '__kettu_allow_read_only__',
+      name: 'Host fallback',
+      kind: 'allow_always' as const,
+      nameTemplate: { key: 'permission.allowReadOnly' as const },
+    },
+    { id: 'deny', name: 'Deny', kind: 'reject_once' as const },
+  ]
+
+  const { container } = renderBlocking(
+    makeToolItem({ id: 'readonly', rawInput: 'git status', risk: 'safe', options }),
+  )
+  await settle()
+  expect(queryOne(container, '.k-ov-inline-extra button')?.textContent).toContain(label)
+})

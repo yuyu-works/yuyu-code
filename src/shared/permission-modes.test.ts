@@ -13,6 +13,7 @@ import {
   normalizeModeAlias,
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
+  stripReservedPermissionOptions,
   resolveStepPermissionPolicy,
   resolveWorkflowStepPermission,
 } from './permission-modes'
@@ -1132,4 +1133,10 @@ describe.each(['qoder', 'qoder-cn'] as const)('Qoder permissions for %s', (targe
       })
     },
   )
+})
+
+it('strips forged read-only step approvals', () => {
+  expect(
+    stripReservedPermissionOptions([{ id: '__kettu_allow_read_only__' }, { id: 'once' }]),
+  ).toEqual([{ id: 'once' }])
 })

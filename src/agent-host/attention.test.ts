@@ -189,6 +189,17 @@ describe('a request in a notification', () => {
     ...changes,
   })
   const run = (rawInput: string) => tool({ rawInput })
+  it('excludes read-only step approvals from quick replies', () => {
+    expect(
+      liveQuickOptions(
+        run('git status'),
+        options.map((o) => (o.id === 'always' ? { ...o, id: '__kettu_allow_read_only__' } : o)),
+        undefined,
+        false,
+        FOLDER,
+      ),
+    ).toEqual({ actionKind: 'execute' })
+  })
   const files = (toolKind: ToolEntry['toolKind'], ...paths: string[]) =>
     tool({ toolKind, locations: paths.map((path) => ({ path })) })
   /** Its text, and whether the notification and the quick options offer to allow it. */
