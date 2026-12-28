@@ -3,6 +3,7 @@
 
 import { activeWorkflow, workflowSourceId } from '@yuyu/kit';
 import type { TaskSummary, TaskViewSummary } from '@yuyu/kit';
+import { SYSTEM_REDUCE_MOTION_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -10,6 +11,7 @@ import { scaledFont } from '../theme/Typography';
 import { fill, returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { workflowDoing } from '../yuyu/YuyuWorkflowWords';
 import { Scrim } from './Scrim';
+import { TurnDots } from './TurnDots';
 import { WorkflowTextButton } from './WorkflowCardParts';
 
 @Component
@@ -19,9 +21,22 @@ export struct WorkflowStopDialog {
   @Prop taskId: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
+  @StorageProp(SYSTEM_REDUCE_MOTION_KEY) private still: boolean = false;
+  /** The conversation, once its computer said it is there though none of the lists here hold it. */
+  @State private found: string = '';
+  @State private stopping: boolean = false;
+  private gone: boolean = false;
   onClose: () => void = () => {};
   /** Back to the conversation. Asked from there, closing this is all it takes. */
   onReturn: (sourceId: string) => void = () => {};
+
+  aboutToAppear(): void {
+    void this.lookUp();
+  }
+
+  aboutToDisappear(): void {
+    this.gone = true;
+  }
 
   private task(): TaskSummary | undefined {
     return this.store.tasks.find((task: TaskSummary): boolean =>
@@ -32,11 +47,18 @@ export struct WorkflowStopDialog {
     return this.store.taskViewFor(this.hostId, this.taskId);
   }
 
+  private async lookUp(): Promise<void> {
+    const task = this.task();
+    const id = task === undefined ? undefined : workflowSourceId(task);
+    if (id === undefined || this.store.findSession(id) !== undefined) return;
+    if (await this.store.resolveWorkflowSource(this.hostId, task!.from!.sessionId)) this.found = id;
+  }
+
   /** The conversation to go back to, while it is known to be there. */
   private source(): string {
     const task = this.task();
     const id = task === undefined ? '' : workflowSourceId(task) ?? '';
-    return this.store.findSession(id) === undefined ? '' : id;
+    return id === this.found || this.store.findSession(id) !== undefined ? id : '';
   }
 
   private words(): string {
@@ -49,50 +71,66 @@ export struct WorkflowStopDialog {
     return fill(text, 'step', workflowDoing(task, this.view(), this.lang));
   }
 
+  /** Stays open until the computer has stopped it. Closed or left before that, it goes nowhere. */
   private async stop(): Promise<void> {
     const task = this.task();
-    const source = this.source();
-    const store = this.store;
-    const goBack = this.onReturn;
-    // This is gone as soon as it closes.
-    this.onClose();
-    if (task === undefined || !activeWorkflow(task)) return;
-    try {
-      await store.cancelTask(task.hostId, task.id);
-    } catch (e) {
-      store.showToast((e as Error).message, '', undefined, 'alert');
+    if (this.stopping) return;
+    if (task === undefined || !activeWorkflow(task)) {
+      this.onClose();
       return;
     }
-    if (source.length > 0) goBack(source);
+    this.stopping = true;
+    try {
+      await this.store.cancelTask(task.hostId, task.id);
+    } catch (e) {
+      this.stopping = false;
+      this.store.showToast((e as Error).message, '', undefined, 'alert');
+      return;
+    }
+    if (!this.gone) this.leave();
   }
 
   private leave(): void {
     const source = this.source();
     const goBack = this.onReturn;
+    // This is gone as soon as it closes.
     this.onClose();
-    goBack(source);
+    if (source.length > 0) goBack(source);
   }
 
   @Builder
   private Choice(label: string, stops: boolean) {
-    Text(label)
-      .maxFontSize(scaledFont(15.5, this.store.textSizeIndex))
-      .minFontSize(12)
-      .maxLines(1)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
-      .fontWeight(stops ? 600 : FontWeight.Medium)
-      .fontColor(stops ? this.palette.danger : this.palette.ink)
-      .textAlign(TextAlign.Center)
-      .layoutWeight(1)
-      .height(42)
-      .padding({ left: 8, right: 8 })
-      .borderRadius(21)
-      .backgroundColor(stops ? this.palette.dangerTint : this.palette.subtle)
-      .accessibilityRole(AccessibilityRoleType.BUTTON)
-      .onClick((): void => {
-        if (stops) void this.stop();
-        else this.onClose();
-      });
+    Row({ space: 7 }) {
+      if (stops && this.stopping) {
+        TurnDots({
+          phase: 'chase', color: this.palette.danger, dotGridSize: 14,
+          reduceMotion: this.store.reduceMotion || this.still,
+        });
+      }
+      Text(label)
+        .maxFontSize(scaledFont(15.5, this.store.textSizeIndex))
+        .minFontSize(12)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .fontWeight(stops ? 600 : FontWeight.Medium)
+        .fontColor(stops ? this.palette.danger : this.palette.ink)
+        .flexShrink(1);
+    }
+    .layoutWeight(1)
+    .height(42)
+    .justifyContent(FlexAlign.Center)
+    .padding({ left: 8, right: 8 })
+    .borderRadius(21)
+    .backgroundColor(stops ? this.palette.dangerTint : this.palette.subtle)
+    .opacity(this.stopping && !stops ? 0.45 : 1)
+    .enabled(!this.stopping)
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityGroup(true)
+    .accessibilityText(label)
+    .onClick((): void => {
+      if (stops) void this.stop();
+      else this.onClose();
+    });
   }
 
   build() {
@@ -120,7 +158,8 @@ export struct WorkflowStopDialog {
           .margin({ top: 18 });
           if (this.source().length > 0) {
             WorkflowTextButton({
-              label: returnCopy(this.lang).justGoBack, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+              label: returnCopy(this.lang).justGoBack, usable: !this.stopping, palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
               onTap: (): void => this.leave(),
             })
               .margin({ top: 5 });

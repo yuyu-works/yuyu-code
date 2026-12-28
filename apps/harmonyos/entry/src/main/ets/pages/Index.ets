@@ -236,6 +236,7 @@ import { NewSubSessionPage } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
 import type { CarriedDocument, CarriedWork, SessionRoleDraft, SessionTrial } from '../state/SessionRoles';
 import type { ReadingPlace } from '../state/ThreadPlace';
+import { resolveThreadRefBotChat } from '../state/ThreadRefDirectory';
 import { OverviewDetailPage } from './OverviewDetailPage';
 import { OverviewPage } from './OverviewPage';
 import { PairingSheet } from './PairingSheet';
@@ -1160,8 +1161,9 @@ struct Index {
   }
 
   private openTask(hostId: string, taskId: string, left?: ReadingPlace): void {
+    const top = this.topRoute()?.kind;
     const below = this.routeBelow();
-    if (this.topRoute()?.kind === 'session' && below?.kind === 'task_detail' && below.hostId === hostId &&
+    if ((top === 'session' || top === 'bot_chat') && below?.kind === 'task_detail' && below.hostId === hostId &&
       below.taskId === taskId) {
       below.left = left;
       this.popRoute();
@@ -1174,11 +1176,23 @@ struct Index {
     return this.navStack.length > 1 ? this.navStack[this.navStack.length - 2] : undefined;
   }
 
-  /** From a workflow back to the conversation it came from, which is often the page under it. */
+  /**
+   * From a workflow back to the conversation it came from, which is often the page under it. A Bot's
+   * conversation is its chat.
+   */
   private returnToSource(sessionId: string): void {
     const below = this.routeBelow();
-    if (below?.kind === 'session' && below.sessionId === sessionId) {
+    const session = this.store.findSession(sessionId);
+    const chat = session === undefined ? undefined : resolveThreadRefBotChat(this.store, session);
+    if (below !== undefined && (chat === undefined
+      ? below.kind === 'session' && below.sessionId === sessionId
+      : below.kind === 'bot_chat' && below.hostId === chat.hostId && below.botId === chat.botId &&
+        below.chatId === chat.chatId)) {
       this.popRoute();
+      return;
+    }
+    if (chat !== undefined) {
+      this.openBotChat(chat.hostId, chat.botId, chat.chatId);
       return;
     }
     this.leftPlace = this.topRoute()?.left;
@@ -3482,6 +3496,7 @@ struct Index {
           this.popRoute();
         },
         onOpenSession: (sessionId: string): void => this.openSessionInStack(sessionId),
+        onReturn: (sessionId: string): void => this.returnToSource(sessionId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
@@ -3782,6 +3797,9 @@ struct Index {
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
         onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+        onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
+        onOpenTaskDocument: (hId: string, artId: string, ver: number, title: string): void =>
+          this.openTaskDocument(hId, '', artId, ver, title, ''),
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),

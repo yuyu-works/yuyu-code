@@ -3,6 +3,7 @@ import type { MarketplaceInstalledItem, MarketplaceInstalledSummary } from '../.
 import type { ParsedSkillUpdateInfo } from '../../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
 import { startedTaskSteps, workflowLocaleName, workflowStepName } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 import type { PullRequestRef, TaskNeedSummary, TaskSummary, TaskViewSummary } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
+import { currentWorkflowStep } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowReturn';
 
 export type LibraryArea = 'tasks' | 'artifacts' | 'market';
 export type LibraryLoad = 'loading' | 'failed' | 'ready' | 'unsupported';
@@ -167,8 +168,7 @@ function taskLine(host: HostSummary, task: TaskSummary, view: TaskViewSummary | 
   const online = connection(host) === 'results';
   const stop = stoppedNeed(view);
   const failed = task.error ? task.steps.find(s => s.state === 'error') : undefined;
-  const step = task.steps.find(s => s.id === stop?.stepId) ?? failed ??
-    task.steps.find(s => s.state === 'running' || s.state === 'needs_you') ?? task.steps.find(s => s.state === 'waiting');
+  const step = task.steps.find(s => s.id === stop?.stepId) ?? failed ?? currentWorkflowStep(task);
   const stand: TaskStand = task.status !== 'running' ? 'finished' :
     stop || failed ? 'stopped' : task.needsYou ? 'needsYou' : 'running';
   // TaskDock offers a retry for blocked and stuck steps. Merge problems open the task.

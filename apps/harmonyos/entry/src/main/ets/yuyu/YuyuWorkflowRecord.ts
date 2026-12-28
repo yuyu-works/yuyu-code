@@ -1,7 +1,9 @@
 // A project's record: the workflows that were stopped or gave their result back, out of the list
 // but never lost.
 
-import { homeProjectFoldKey, workflowRecord, WorkflowSources } from '../../../../../yuyu_kit/src/main/ets/index';
+import {
+  homeProjectFoldKey, workflowRecord, WorkflowSources, workflowStepAt,
+} from '../../../../../yuyu_kit/src/main/ets/index';
 import type { SessionSummary, TaskSummary } from '../../../../../yuyu_kit/src/main/ets/index';
 import { fill, returnCopy } from './YuyuWorkflowReturnText';
 import { workflowMoment } from './YuyuWorkflowWords';
@@ -89,10 +91,17 @@ export function recordLine(run: RecordedWorkflow, now: number, language: string)
   const copy = returnCopy(language);
   const task = run.task;
   const end = task.status === 'done' ? copy.done
-    : task.status === 'dropped' ? copy.cutShort : fill(copy.cutAt, 'at', String(task.at ?? 1));
+    : task.status === 'dropped' ? copy.cutShort : fill(copy.cutAt, 'at', String(workflowStepAt(task)));
   const parts = [end, workflowMoment(task.endedAt ?? task.updatedAt, now, language)];
   if (run.source !== undefined) parts.push(fill(copy.startedFrom, 'name', run.source.title));
   return parts.join(' · ');
+}
+
+/** What a search finds in a record: by a workflow's name or its branch, as in the list. */
+export function searchRecord(record: ReadonlyArray<RecordedWorkflow>, query: string): RecordedWorkflow[] {
+  const needle = query.trim().toLowerCase();
+  return needle.length === 0 ? [] : record.filter((run: RecordedWorkflow): boolean =>
+    [run.task.title, run.task.branch ?? ''].some((text: string): boolean => text.toLowerCase().includes(needle)));
 }
 
 export function recordLabel(count: number, language: string): string {

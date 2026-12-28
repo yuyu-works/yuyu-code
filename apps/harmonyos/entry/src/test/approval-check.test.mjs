@@ -371,6 +371,30 @@ for (const [kind, method] of [['review', 'tasks.review'], ['person', 'tasks.answ
   });
 }
 
+test('what is typed with an approval reaches the computer when there is no document too', async () => {
+  const { screen, press, sent } = await taskAnswer('review');
+  assert.equal(screen.taskView().needs[0].artifactId, undefined);
+  press();
+  await settle();
+  assert.deepEqual(sent.map(({ request }) => [request.params.approve, request.params.note]), [[true, 'my note']]);
+});
+
+test('a line for a step is sent only while that step can take it, also when it waits for an answer', async () => {
+  const task = { id: 't', title: 'Task', status: 'running', from: { sessionId: 'source' }, needs: [], rounds: [] };
+  const steps = state => [{ id: 'build', name: 'Build', state, sessionId: 'build', rounds: 1 }];
+  for (const [state, more, taken] of [
+    ['running', {}, true], ['needs_you', {}, true], ['done', {}, false], ['error', {}, false],
+    ['running', { status: 'cancelled' }, false], ['running', { from: { sessionId: 'build' } }, false],
+  ]) {
+    const { store, sent } = await connected(true, { ...task, steps: steps(state), ...more });
+    assert.equal(await store.queueStepMessage('h1', 't', 'build', 'Check'), taken, state + JSON.stringify(more));
+    assert.deepEqual(sent.filter(({ request }) => request.method === 'sessions.queue')
+      .map(({ request }) => request.params.sessionId), taken ? ['build'] : []);
+    // What the computer said meanwhile is on the page.
+    assert.equal(store.taskViewFor('h1', 't')?.summary.steps[0].state, state);
+  }
+});
+
 test('a late task receipt leaves the note on the next round alone', async () => {
   const { page, press, sent } = await taskAnswer('review');
   press();

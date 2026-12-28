@@ -52,6 +52,58 @@ export struct WorkflowRecordPill {
   }
 }
 
+/** One workflow of a record. */
+@Component
+export struct WorkflowRecordRow {
+  @Prop run: RecordedWorkflow;
+  /** Its computer is out of reach. */
+  @Prop faint: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+  @Prop textSizeIndex: number = 2;
+  @Prop reduceMotion: boolean = false;
+  @StorageProp(SYSTEM_REDUCE_MOTION_KEY) private still: boolean = false;
+  onOpen: () => void = () => {};
+
+  build() {
+    Row({ space: 12 }) {
+      WorkflowTile({
+        side: 40, markSize: 23, states: workflowRingStates(this.run.task, false), ended: this.run.task.status !== 'done',
+        palette: this.palette, isDark: this.isDark, reduceMotion: this.reduceMotion || this.still,
+      });
+      Column({ space: 2 }) {
+        Text(this.run.task.title)
+          .fontSize(scaledFont(16, this.textSizeIndex))
+          .lineHeight(scaledFont(21, this.textSizeIndex))
+          .fontColor(this.palette.ink)
+          .maxLines(this.textSizeIndex > 2 ? 2 : 1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Text(recordLine(this.run, Date.now(), this.language))
+          .fontSize(scaledFont(13.5, this.textSizeIndex))
+          .lineHeight(scaledFont(18, this.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .fontFeature("'tnum' 1")
+          .maxLines(this.textSizeIndex > 2 ? 3 : 1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+      YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 66 })
+    .padding({ left: 13, right: 16, top: 10, bottom: 10 })
+    .borderRadius(18)
+    .backgroundColor(this.palette.card)
+    .outline({ width: 0.5, color: this.palette.lineSubtle, radius: 18 })
+    .opacity(this.faint ? 0.56 : 1)
+    .accessibilityGroup(true)
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+    .onClick((): void => this.onOpen());
+  }
+}
+
 /** What a project's record holds, the last to end first. Each opens its own page. */
 @Component
 export struct WorkflowRecordList {
@@ -64,7 +116,6 @@ export struct WorkflowRecordList {
   @Prop textSizeIndex: number = 2;
   @Prop reduceMotion: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) private bottomInset: number = 0;
-  @StorageProp(SYSTEM_REDUCE_MOTION_KEY) private still: boolean = false;
   onOpen: (taskId: string) => void = () => {};
   onClose: () => void = () => {};
 
@@ -78,40 +129,11 @@ export struct WorkflowRecordList {
       Scroll() {
         Column({ space: 8 }) {
           ForEach(this.runs, (run: RecordedWorkflow) => {
-            Row({ space: 12 }) {
-              WorkflowTile({
-                side: 40, markSize: 23, states: workflowRingStates(run.task, false), ended: run.task.status !== 'done',
-                palette: this.palette, isDark: this.isDark, reduceMotion: this.reduceMotion || this.still,
-              });
-              Column({ space: 2 }) {
-                Text(run.task.title)
-                  .fontSize(scaledFont(16, this.textSizeIndex))
-                  .lineHeight(scaledFont(21, this.textSizeIndex))
-                  .fontColor(this.palette.ink)
-                  .maxLines(this.textSizeIndex > 2 ? 2 : 1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-                Text(recordLine(run, Date.now(), this.language))
-                  .fontSize(scaledFont(13.5, this.textSizeIndex))
-                  .lineHeight(scaledFont(18, this.textSizeIndex))
-                  .fontColor(this.palette.ink3)
-                  .fontFeature("'tnum' 1")
-                  .maxLines(this.textSizeIndex > 2 ? 3 : 1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start);
-              YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
-            }
-            .width('100%')
-            .constraintSize({ minHeight: 66 })
-            .padding({ left: 13, right: 16, top: 10, bottom: 10 })
-            .borderRadius(18)
-            .backgroundColor(this.palette.card)
-            .outline({ width: 0.5, color: this.palette.lineSubtle, radius: 18 })
-            .opacity(this.faint ? 0.56 : 1)
-            .accessibilityGroup(true)
-            .accessibilityRole(AccessibilityRoleType.BUTTON)
-            .onClick((): void => this.onOpen(run.task.id));
+            WorkflowRecordRow({
+              run, faint: this.faint, palette: this.palette, language: this.language, isDark: this.isDark,
+              textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,
+              onOpen: (): void => this.onOpen(run.task.id),
+            });
           }, (run: RecordedWorkflow): string => run.task.id + recordLine(run, Date.now(), this.language));
         }
         .width('100%')

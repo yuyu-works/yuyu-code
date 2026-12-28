@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as requestStore from '../main/ets/state/RequestStore.ts';
@@ -359,6 +359,36 @@ test('ProjectPage active Bots pill renders same-ID Bots from two hosts without k
     third.avatars.map((a) => `${a.botHostId}:${a.fallbackName}`),
     [`${HOST_B}:Mini Impostor`, `${HOST_A}:Studio Renamed`],
   );
+  } finally {
+    page.aboutToDisappear?.();
+  }
+});
+
+test('ProjectPage search also finds workflows in the record', () => {
+  const store = makeStore({ withRemoteStatus: false });
+  const chat = { id: `${HOST_B}/notes`, hostId: HOST_B, title: 'Notes', agentId: 'codex', projectPath: '/repo',
+    projectName: 'repo', phase: 'idle', origin: 'user', updatedAt: 4000, createdAt: 1000, pendingRequestCount: 0 };
+  const stopped = (id, title) => ({ id, hostId: HOST_B, title, status: 'cancelled', at: 1, agents: [], projectPath: '/repo',
+    projectName: 'repo', steps: [{ id: 'one', name: 'Outline', rounds: 1, state: 'not_reached', startedAt: 1, endedAt: 2 }],
+    from: { sessionId: 'notes' }, createdAt: 1000, updatedAt: 3000, endedAt: 3000 });
+  store.sessions = [chat];
+  store.botSessions = [];
+  store.tasks = [stopped('export', 'Export'), stopped('rename', 'Rename')];
+  const opened = [];
+  const { ProjectPage } = load('pages/ProjectPage.ets',
+    { ...projectParts, terminalPageText: () => ({}), ...load('components/WorkflowRecord.ets', projectParts) });
+  const page = open(ProjectPage, { store, hostId: HOST_B, initialPath: '/repo', palette: {}, strings: { language: 'en' },
+    onOpenTask: (...args) => opened.push(args) });
+  try {
+    const record = projectParts.returnCopy('en').record;
+    assert.doesNotMatch(textOn(page), /Export|Rename/);
+    all(page, 'TextInput')[0].onChange[0]('export');
+    assert.ok(textOn(page).includes(record + ' 1'));
+    assert.doesNotMatch(textOn(page), /Rename/);
+    controls(page).find(c => c.label.includes('Export')).press();
+    assert.deepEqual(opened, [[HOST_B, 'export']]);
+    all(page, 'TextInput')[0].onChange[0]('notes');
+    assert.ok(!textOn(page).includes(record));
   } finally {
     page.aboutToDisappear?.();
   }

@@ -103,6 +103,8 @@ export struct OverviewPage {
   @Prop @Watch('selectFirstWhenWide') isWide: boolean = false;
   onBack: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
+  /** Back to the conversation a workflow came from. */
+  onReturn: (sessionId: string) => void = () => {};
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenBot?: (hostId: string, botId: string) => void;
   onOpenArtifact?: (art: ArtifactSummary) => void;
@@ -506,7 +508,7 @@ export struct OverviewPage {
           palette: this.palette,
           lang: this.lang(),
           onClose: (): void => { this.stopTaskId = ''; },
-          onReturn: (sourceId: string): void => this.onOpenSession(sourceId),
+          onReturn: (sourceId: string): void => this.onReturn(sourceId),
         });
       }
     }

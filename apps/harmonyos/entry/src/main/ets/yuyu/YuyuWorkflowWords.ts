@@ -8,6 +8,7 @@ import {
   latestWorkflowRound,
   workflowSourceId,
   workflowStepAgent,
+  workflowStepAt,
   workflowStepName,
   workflowStepPurpose,
   yuyuActivityTitle,
@@ -92,7 +93,7 @@ export function workflowRingStates(task: TaskSummary, away: boolean): string {
 
 /** How far it is, such as "2/4". */
 export function workflowPlace(task: TaskSummary): string {
-  return task.steps.length > 0 ? (task.at ?? 1) + '/' + task.steps.length : '';
+  return task.steps.length > 0 ? workflowStepAt(task) + '/' + task.steps.length : '';
 }
 
 /** The step a workflow is at or stopped at, by name; its title when it has none yet. */
@@ -105,7 +106,7 @@ export function workflowTabText(task: TaskSummary, language: string): string {
   const copy = returnCopy(language);
   if (task.status === 'cancelled' || task.status === 'dropped') return copy.tabStopped;
   if (task.status !== 'running' || task.steps.length === 0) return copy.workflow;
-  return fill(copy.tabAt, 'at', String(task.at ?? 1), 'total', String(task.steps.length));
+  return fill(copy.tabAt, 'at', String(workflowStepAt(task)), 'total', String(task.steps.length));
 }
 
 /** The switch's label read out, with what its ring only shows. */

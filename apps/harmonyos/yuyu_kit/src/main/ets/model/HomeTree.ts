@@ -254,19 +254,44 @@ function buildHostTree(
   agentsMap.forEach((list: SessionSummary[]): void => { list.sort(oldestFirst); });
 
   const liveTasks: TaskSummary[] = [];
-  const stepSessions: Set<string> = new Set();
+  const liveTaskIds: Set<string> = new Set();
+  // The sessions of the steps, and whether their workflow has a row.
+  const stepSessions: Map<string, boolean> = new Map();
   for (let i = 0; i < hostTasks.length; i++) {
     const t = hostTasks[i];
+    const listed = t.archivedAt === undefined && !sources.recorded(t);
     for (let j = 0; j < t.steps.length; j++) {
       const sid = t.steps[j].sessionId;
       if (sid !== undefined && sid.length > 0) {
-        stepSessions.add(stripHostPrefix(hostId, sid));
+        stepSessions.set(stripHostPrefix(hostId, sid), listed);
       }
     }
-    if (t.archivedAt === undefined && !sources.recorded(t)) {
+    if (listed) {
       liveTasks.push(t);
+      liveTaskIds.add(t.id);
     }
   }
+
+  /**
+   * Whether a session shows in another row: below the one that started it or, started by a step's
+   * agent, below that step for as long as its workflow has a row. After that it has one of its own.
+   */
+  const showsBelow = (session: SessionSummary): boolean => {
+    const parentId = rawParentId(session);
+    const seen: Set<string> = new Set([rawSessionId(session)]);
+    let id = parentId;
+    while (id !== undefined && !seen.has(id)) {
+      seen.add(id);
+      const listed = stepSessions.get(id);
+      if (listed !== undefined) return listed;
+      const above = byRawId.get(id);
+      // An earlier round of a step had a session of its own.
+      if (above?.origin === 'task' && above.task !== undefined) return liveTaskIds.has(above.task.taskId);
+      if (above?.origin !== 'subagent') break;
+      id = rawParentId(above);
+    }
+    return parentId !== undefined && byRawId.has(parentId);
+  };
 
   // Each session or step owns its agents, including agents they dispatch in turn.
   const homeRowsUnder = (
@@ -301,10 +326,7 @@ function buildHostTree(
   // Top-level user sessions.
   byRawId.forEach((summary: SessionSummary, rawId: string): void => {
     if (!isUserOrigin(summary) || isArchived(rawId)) return;
-    const pId = rawParentId(summary);
-    if (pId !== undefined && (byRawId.has(pId) || stepSessions.has(pId))) {
-      return;
-    }
+    if (showsBelow(summary)) return;
     const seen: Set<string> = new Set([rawId]);
     const subagents: SessionSummary[] = [];
     const children = homeRowsUnder(rawId, 1, seen, subagents);

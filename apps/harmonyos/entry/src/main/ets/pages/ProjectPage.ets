@@ -65,9 +65,11 @@ import { NewSubSessionPage } from './NewSubSessionPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
-import { WorkflowMovedNotice, WorkflowRecordList } from '../components/WorkflowRecord';
+import { WorkflowMovedNotice, WorkflowRecordList, WorkflowRecordRow } from '../components/WorkflowRecord';
 import { backSteps } from '../state/BackSteps';
-import { movedNotice, recordLabel, RECORD_SINCE_KEY, WorkflowRecords } from '../yuyu/YuyuWorkflowRecord';
+import {
+  movedNotice, recordLabel, recordLine, RECORD_SINCE_KEY, searchRecord, WorkflowRecords,
+} from '../yuyu/YuyuWorkflowRecord';
 import type { RecordedWorkflow } from '../yuyu/YuyuWorkflowRecord';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { asksToStart } from '../yuyu/YuyuWorkflowSuggestion';
@@ -269,6 +271,10 @@ export struct ProjectPage {
   private recorded(): RecordedWorkflow[] {
     return this.records.read(this.store.tasks, this.store.archivedSessions, this.store.botSessions,
       this.store.subSessions, this.store.sessions).of(this.hostId, this.activePath);
+  }
+
+  private foundInRecord(): RecordedWorkflow[] {
+    return searchRecord(this.recorded(), this.searchQuery);
   }
 
   private movedLines(): string[] {
@@ -1138,7 +1144,7 @@ export struct ProjectPage {
             }
             .padding({ left: 16, right: 16, top: 4, bottom: 4 });
           }
-          if (this.sessionGroups().length === 0) {
+          if (this.sessionGroups().length === 0 && this.foundInRecord().length === 0) {
             ListItem() {
               Column({ space: 8 }) {
                 ProjectIconMark({
@@ -1239,7 +1245,32 @@ export struct ProjectPage {
           }
 
           // Workflows that were stopped or gave their result back
-          if (this.recorded().length > 0) {
+          if (this.foundInRecord().length > 0) {
+            ListItem() {
+              Row({ space: 6 }) {
+                Text(returnCopy(this.lang()).record)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3);
+                Text(String(this.foundInRecord().length))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.faint);
+              }
+              .width('100%')
+              .padding({ left: 20, right: 20, top: 10, bottom: 4 })
+              .alignItems(VerticalAlign.Center);
+            }
+            ForEach(this.foundInRecord(), (run: RecordedWorkflow) => {
+              ListItem() {
+                WorkflowRecordRow({
+                  run, faint: !this.hostOnline(), palette: this.palette, language: this.lang(), isDark: this.isDark,
+                  textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
+                  onOpen: (): void => { this.onOpenTask?.(this.hostId, run.task.id); },
+                });
+              }
+              .padding({ left: 16, right: 16, bottom: 4 });
+            }, (run: RecordedWorkflow): string => run.task.id + recordLine(run, this.nowMs, this.lang()));
+          } else if (this.recorded().length > 0 && this.searchQuery.trim().length === 0) {
             ListItem() {
               Row({ space: 10 }) {
                 YuyuIcon({ icon: 'flowchart', iconSize: 16, tint: this.palette.ink3 });

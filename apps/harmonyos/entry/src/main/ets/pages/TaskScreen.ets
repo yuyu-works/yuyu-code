@@ -2,7 +2,7 @@
 // cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  archivedRoot, currentWorkflowStep, workflowLocaleName, workflowSourceId, workflowStepDisplayName,
+  archivedRoot, currentWorkflowStep, workflowLocaleName, workflowNoteSession, workflowSourceId, workflowStepDisplayName,
 } from '@yuyu/kit';
 import type {
   RoundView,
@@ -433,16 +433,25 @@ export struct TaskScreen {
   private async checkAgain(): Promise<void> {
     if (this.mending) return;
     this.mending = true;
-    await this.askForSource();
-    this.mending = false;
+    try {
+      await this.askForSource();
+    } finally {
+      this.mending = false;
+    }
   }
 
   private async restore(): Promise<void> {
     const root = this.archivedRootId();
     if (this.mending || root.length === 0) return;
+    let restored = false;
     this.mending = true;
-    const restored = await this.store.unarchiveSession(root);
-    this.mending = false;
+    try {
+      restored = await this.store.unarchiveSession(root);
+    } catch {
+      // Said below, as any other failure.
+    } finally {
+      this.mending = false;
+    }
     if (restored) this.onReturn(this.sourceId());
     else this.store.showToast(pendingErrorMessage(undefined, false, this.lang), '', undefined, 'alert');
   }
@@ -489,16 +498,15 @@ export struct TaskScreen {
 
   // MARK: A line to the step at work
 
-  /** The session of the step at work, by its id on its own computer. */
+  /** The session it goes to, by its id on its own computer. Empty while the workflow itself keeps it. */
   private stepId(): string {
     const run = this.summary();
-    if (!run || !run.from) return '';
-    const id = currentWorkflowStep(run)?.sessionId ?? '';
-    return id !== run.from.sessionId ? id : '';
+    return run === undefined ? '' : workflowNoteSession(run) ?? '';
   }
 
+  /** One for the whole workflow, so that what is half typed stays when the step moves on. */
   private draftKey(): string {
-    return this.hostId + '/' + this.taskId + '/' + this.stepId();
+    return this.hostId + '/' + this.taskId;
   }
 
   private draft(): string {
@@ -521,13 +529,17 @@ export struct TaskScreen {
   private async sendNote(): Promise<void> {
     const text = this.draft().trim();
     const key = this.draftKey();
+    const session = this.stepId();
     const run = this.summary();
     const step = run === undefined ? undefined : currentWorkflowStep(run);
     if (!text || !this.hostOnline()) return;
     await this.runAction(async (): Promise<void> => {
-      if (this.sourceId()) {
-        if (!await this.store.queueStepMessage(this.hostId, this.taskId, this.stepId(), text)) return;
-      } else await this.store.addTaskNote(this.hostId, this.taskId, text);
+      if (session.length === 0) {
+        await this.store.addTaskNote(this.hostId, this.taskId, text);
+      } else if (!await this.store.queueStepMessage(this.hostId, this.taskId, session, text)) {
+        this.store.showToast(returnCopy(this.lang).stepMovedOn, '', undefined, 'alert');
+        return;
+      }
       if (this.store.workflowDrafts.get(key)?.trim() === text) {
         this.store.workflowDrafts.delete(key);
         this.draftRevision++;
@@ -542,10 +554,14 @@ export struct TaskScreen {
 
   // MARK: Actions
 
+  private pickAgent(id: string): void {
+    this.pickingStep = this.taskView()?.fullWorkflow?.steps.find((one: WorkflowStep): boolean => one.id === id);
+  }
+
   private tapStep(id: string): void {
     const row = this.row(id);
     if (row.tap === 'pick') {
-      this.pickingStep = this.taskView()?.fullWorkflow?.steps.find((one: WorkflowStep): boolean => one.id === id);
+      this.pickAgent(id);
       return;
     }
     if (row.tap !== 'unfold') return;
@@ -943,6 +959,7 @@ export struct TaskScreen {
                 await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note);
               });
             },
+            onPickAgent: (stepId: string): void => this.pickAgent(stepId),
             onCancelTask: (): void => { this.stopping = true; },
             onOpenSession: (sessionId: string): void => this.openSession(sessionId),
             onOpenDocument: (artifactId: string, version: number, title: string, reviewRoundId?: string): void =>
@@ -954,12 +971,10 @@ export struct TaskScreen {
       } else if (this.talks()) {
         WorkflowNoteBar({
           text: this.draft(),
-          placeholder: this.source().kind === 'none' ? returnCopy(this.lang).addNoteOn
+          placeholder: this.stepId().length === 0 ? returnCopy(this.lang).addNoteOn
             : fill(returnCopy(this.lang).addNote, 'step', this.stepName()),
-          hint: this.source().kind === 'none' ? returnCopy(this.lang).noteKept
+          hint: this.stepId().length === 0 ? returnCopy(this.lang).noteKept
             : fill(returnCopy(this.lang).noteOnly, 'step', this.stepName()),
-          // Before a step's session is there, nobody could take what is meant for that step alone.
-          usable: this.sourceId().length === 0 || this.stepId().length > 0,
           busy: this.actionBusy,
           returnToSend: this.store.returnToSend,
           bottomInset: this.bottomInset,

@@ -144,6 +144,7 @@ export interface WorkflowReturnCopy {
   changes: string;
   unfold: string;
   choose: string;
+  chooseWho: string;
   cut: string;
   before: string;
   autoAgent: string;
@@ -161,6 +162,7 @@ export interface WorkflowReturnCopy {
   addNoteOn: string;
   noteOnly: string;
   noteKept: string;
+  stepMovedOn: string;
   sendNote: string;
   made: string;
   stopWorkflow: string;
@@ -325,6 +327,7 @@ const english: WorkflowReturnCopy = {
   changes: 'Changes so far',
   unfold: 'Shows more of this step',
   choose: 'Chooses who does it',
+  chooseWho: 'Choose who does it',
   cut: 'Stopped before it was done',
   before: 'Before it went offline: {doing}',
   autoAgent: 'Agent picked for it',
@@ -342,6 +345,7 @@ const english: WorkflowReturnCopy = {
   addNoteOn: 'Add to this step and the ones after…',
   noteOnly: 'Only sent to “{step}”, never to the original conversation',
   noteKept: 'Adding doesn’t move the workflow on',
+  stepMovedOn: 'That step just ended, so this was not sent',
   sendNote: 'Send to this step',
   made: 'What it made',
   stopWorkflow: 'Stop workflow',
@@ -506,6 +510,7 @@ const chinese: WorkflowReturnCopy = {
   changes: '做到一半的改动',
   unfold: '展开这一步',
   choose: '选谁来做',
+  chooseWho: '选谁来做',
   cut: '没做完就停了',
   before: '离线前：{doing}',
   autoAgent: '自动选智能体',
@@ -523,6 +528,7 @@ const chinese: WorkflowReturnCopy = {
   addNoteOn: '给这一步和后面的步骤补一句…',
   noteOnly: '只发给「{step}」，不会发到原会话',
   noteKept: '补一句不会让流程往前走',
+  stepMovedOn: '这一步刚结束，这句话没有发出去',
   sendNote: '发给这一步',
   made: '做好的东西',
   stopWorkflow: '停止工作流',

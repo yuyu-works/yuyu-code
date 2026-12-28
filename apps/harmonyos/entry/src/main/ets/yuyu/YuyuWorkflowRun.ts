@@ -2,7 +2,7 @@
 // itself, or, once that is gone, from the entry its result left in the conversation.
 
 import {
-  currentWorkflowStep, firstLine, workflowConclusion, workflowStepName,
+  currentWorkflowStep, firstLine, workflowConclusion, workflowStepAt, workflowStepName,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   TaskDeliverable, TaskDeliveryEntry, TaskSummary, TaskViewSummary,
@@ -17,6 +17,8 @@ export interface WorkflowRun {
   states: string;
   /** The step it is at or ended at, by number and by name when that is known. */
   at: number;
+  /** The furthest step that began. */
+  reached: number;
   total: number;
   step: string;
   need?: 'wait' | 'stuck';
@@ -47,7 +49,8 @@ export function workflowRun(
       : task.status === 'cancelled' ? 'stopped' : 'running',
     title: task.title,
     states: workflowRingStates(task, away),
-    at: task.at ?? 1,
+    at: workflowStepAt(task),
+    reached: task.at ?? 1,
     total: task.steps.length,
     step: step === undefined ? '' : workflowStepName(view, step, language),
     need: away ? undefined : workflowNeed(task),
@@ -70,6 +73,7 @@ function deliveredRun(delivery: TaskDeliveryEntry): WorkflowRun {
     title: delivery.title,
     states: new Array<string>(steps).fill(done ? 'done' : 'waiting').join(','),
     at: steps,
+    reached: steps,
     total: steps,
     step: '',
     took: delivery.durationMs,
@@ -81,9 +85,13 @@ function deliveredRun(delivery: TaskDeliveryEntry): WorkflowRun {
   };
 }
 
+/** After this long a workflow may have changed files without handing anything in. */
+const TOO_SHORT_FOR_WORK = 120_000;
+
 /** It was stopped before anything came of it. */
 export function leftNothing(run: WorkflowRun): boolean {
-  return run.standing === 'stopped' && run.at <= 1 && run.outputs !== undefined && run.outputs.length === 0;
+  return run.standing === 'stopped' && run.reached <= 1 && run.outputs !== undefined && run.outputs.length === 0 &&
+    run.took !== undefined && run.took < TOO_SHORT_FOR_WORK;
 }
 
 /** Where it ended and when: "Stopped at step 2, "Implement" · Today 8:45". */

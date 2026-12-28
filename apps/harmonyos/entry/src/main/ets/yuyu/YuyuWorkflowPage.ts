@@ -6,6 +6,7 @@ import {
   workflowLocaleName,
   workflowOutcomeName,
   workflowRounds,
+  workflowStepAt,
   workflowStepLook,
   workflowStepName,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -70,7 +71,7 @@ export function workflowStand(
 ): WorkflowStand {
   const copy = returnCopy(language);
   const total = String(task.steps.length);
-  const at = fill(copy.stepOf, 'at', String(task.at ?? 1), 'total', total);
+  const at = fill(copy.stepOf, 'at', String(workflowStepAt(task)), 'total', total);
   const joined = (place: string, note: string): string => note.length > 0 ? place + ' · ' + note : place;
   const ended = task.endedAt ?? lastEnd(view);
   const moment = ended === undefined ? '' : workflowMoment(ended, now, language);
@@ -268,7 +269,10 @@ export function workflowTyped(thread: SessionThread | undefined): string[] {
     .map((entry: ThreadEntry): string => (entry.text ?? '').trim());
 }
 
-/** What the user told a step: sending a review back, as a note while it ran, and in its session. */
+/**
+ * What the user told a step: sending a review back, as a note while it ran, and in its session. A
+ * note from between two steps goes with the one that began after it.
+ */
 export function workflowStepSaid(
   view: TaskViewSummary | undefined,
   stepId: string,
@@ -278,9 +282,11 @@ export function workflowStepSaid(
   if (rounds.length === 0) return typed.filter((text: string): boolean => text.length > 0);
   const start = rounds[0].startedAt ?? Number.MAX_VALUE;
   const end = rounds[rounds.length - 1].endedAt ?? Number.MAX_VALUE;
+  const since = workflowRounds(view).reduce((last: number, round: RoundView): number =>
+    round.endedAt !== undefined && round.endedAt <= start ? Math.max(last, round.endedAt) : last, 0);
   const said = rounds.map((round: RoundView): string =>
     round.sentBack?.by === 'person' ? (round.sentBack.note ?? '').trim() : '');
-  said.push(...(view?.notes ?? []).filter((note: TaskNote): boolean => note.at >= start && note.at <= end)
+  said.push(...(view?.notes ?? []).filter((note: TaskNote): boolean => note.at >= since && note.at <= end)
     .map((note: TaskNote): string => note.text.trim()));
   said.push(...typed);
   return said.filter((text: string): boolean => text.length > 0);

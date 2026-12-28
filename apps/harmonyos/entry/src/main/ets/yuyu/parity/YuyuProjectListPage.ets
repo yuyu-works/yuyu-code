@@ -1,7 +1,7 @@
 import type { BotView } from '@yuyu/kit';
 import { sessionReasonText } from '../../components/RequestCopy';
 import { SwarmMemberMark } from '../../components/SwarmMarks';
-import { WorkflowMovedNotice, WorkflowRecordList } from '../../components/WorkflowRecord';
+import { WorkflowMovedNotice, WorkflowRecordList, WorkflowRecordRow } from '../../components/WorkflowRecord';
 import { backSteps } from '../../state/BackSteps';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import { YuyuIcon } from '../../components/YuyuIcon';
@@ -11,7 +11,8 @@ import type { ThemePalette } from '../../theme/Palette';
 import { formatMonthHeading, projectStrings } from '../../theme/ProjectStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
-import { movedNotice, recordLabel, RECORD_SINCE_KEY } from '../YuyuWorkflowRecord';
+import { movedNotice, recordLabel, recordLine, RECORD_SINCE_KEY } from '../YuyuWorkflowRecord';
+import type { RecordedWorkflow } from '../YuyuWorkflowRecord';
 import { returnCopy } from '../YuyuWorkflowReturnText';
 import { sourceRowLine } from '../YuyuWorkflowWords';
 import { homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
@@ -136,6 +137,7 @@ export struct YuyuSessionList {
   @Prop away: string | undefined = undefined;
   onOpenArchived: () => void = () => {};
   onOpenRecord: () => void = () => {};
+  onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onQuery: (value: string) => void = () => {};
   onRetry: () => void = () => {};
   onOpen: (row: ListRow) => void = () => {};
@@ -200,7 +202,7 @@ export struct YuyuSessionList {
     if (this.view.state === 'offline') return projectStrings(this.language).computerOffline;
     if (this.view.state === 'reading') return projectStrings(this.language).readingDots;
     if (this.view.state === 'empty') return this.emptyLabel || words.empty;
-    return this.sections.length === 0 ? words.noResults : '';
+    return this.sections.length === 0 && !this.view.record?.length ? words.noResults : '';
   }
 
   @Builder
@@ -500,6 +502,16 @@ export struct YuyuSessionList {
         ListItem() {
           this.Record();
         }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
+      } else if (this.view.record?.length) {
+        ForEach(this.view.record ?? [], (run: RecordedWorkflow) => {
+          ListItem() {
+            WorkflowRecordRow({
+              run, faint: this.away !== undefined, palette: this.palette, language: this.language, isDark: this.isDark,
+              textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,
+              onOpen: (): void => this.onOpenTask(run.task.hostId, run.task.id),
+            });
+          }.padding({ left: 12, right: 12, bottom: 8 }).backgroundColor(this.palette.desk);
+        }, (run: RecordedWorkflow): string => run.task.id + recordLine(run, this.nowMs, this.language))
       }
       if (this.archivedCount && !this.query.trim()) {
         ListItem() {
@@ -698,6 +710,7 @@ export struct YuyuProjectListPage {
         archivedCount: listArchiveCount(this.input.archivedCount, this.input.missing),
         onOpenArchived: (): void => this.onOpenArchived(this.input.hostId, this.input.path),
         onOpenRecord: (): void => { this.recordShown = true; },
+        onOpenTask: (hostId: string, taskId: string): void => this.onOpenTask(hostId, taskId),
         onQuery: (query: string): void => { this.query = query; this.update(); },
         onRetry: (): void => this.onRetry(this.input.hostId),
         onOpenSession: this.onOpenSession, onOpenSwarm: this.onOpenSwarm,

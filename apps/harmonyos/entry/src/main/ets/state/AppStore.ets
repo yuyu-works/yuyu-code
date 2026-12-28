@@ -1,6 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
-import { currentWorkflowStep, activeWorkflow, canStopWorkflowImmediately } from '@yuyu/kit';
+import { activeWorkflow, canStopWorkflowImmediately, workflowNoteSession } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
@@ -4332,12 +4332,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return true;
   }
 
+  /** Tells the step at work something in its own session. False once the workflow is past that step. */
   async queueStepMessage(hostId: string, taskId: string, stepId: string, text: string): Promise<boolean> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return false;
     const view = (await client.call(client.wire.getTask(taskId))).taskView;
-    if (!view || !activeWorkflow(view.summary) || this.clients.get(hostId) !== client || !stepId ||
-      currentWorkflowStep(view.summary)?.sessionId !== stepId || stepId === view.from?.sessionId) return false;
+    if (!view || this.clients.get(hostId) !== client) return false;
+    this.upsertTaskView(hostId, view);
+    if (!activeWorkflow(view.summary) || workflowNoteSession(view.summary) !== stepId) return false;
     await client.call(client.wire.queueText(stepId, text));
     return true;
   }

@@ -160,10 +160,51 @@ export class WorkflowPairs<T> {
   }
 }
 
-/** The step a workflow is at: the one at work or waiting, else the furthest that started. */
+/** Whether a step began and never finished: its workflow, or an earlier step begun again, cut it. */
+function wasCut(step: TaskStepSummary): boolean {
+  return step.state !== 'done' && step.startedAt !== undefined;
+}
+
+/**
+ * The step a workflow is at, by its place from 0: the one at work or waiting for someone, else the
+ * one about to start. For one that stopped it is the step cut last, since a review may have sent it
+ * back to an earlier step than the furthest it reached, which is all that `at` tells.
+ */
+function currentStepIndex(task: TaskSummary): number {
+  const steps = task.steps;
+  const open = steps.findIndex((step: TaskStepSummary): boolean =>
+    step.state === 'running' || step.state === 'needs_you' || step.state === 'error');
+  if (open >= 0) return open;
+  let index = -1;
+  if (task.status === 'running') {
+    index = steps.findIndex((step: TaskStepSummary): boolean => step.state === 'waiting');
+  } else if (task.status === 'cancelled' || task.status === 'dropped') {
+    for (let i = 0; i < steps.length; i++) {
+      if (!wasCut(steps[i])) continue;
+      if (index < 0 || (steps[i].endedAt ?? 0) > (steps[index].endedAt ?? 0)) index = i;
+    }
+  }
+  return index >= 0 ? index : (task.at ?? 1) - 1;
+}
+
+/** The step a workflow is at, or stopped at. */
 export function currentWorkflowStep(task: TaskSummary): TaskStepSummary | undefined {
-  return task.steps.find((step: TaskStepSummary): boolean =>
-    step.state === 'running' || step.state === 'needs_you' || step.state === 'error') ?? task.steps[(task.at ?? 1) - 1];
+  return task.steps[currentStepIndex(task)];
+}
+
+/** The place of that step, from 1. */
+export function workflowStepAt(task: TaskSummary): number {
+  return currentStepIndex(task) + 1;
+}
+
+/**
+ * The session a line for the current step goes to: that of a step at work or waiting for an answer,
+ * never the conversation the workflow came from. Without one, the workflow keeps the line.
+ */
+export function workflowNoteSession(task: TaskSummary): string | undefined {
+  const step = currentWorkflowStep(task);
+  if (!task.from || step === undefined || (step.state !== 'running' && step.state !== 'needs_you')) return undefined;
+  return step.sessionId && step.sessionId !== task.from.sessionId ? step.sessionId : undefined;
 }
 
 /**
@@ -185,11 +226,7 @@ export type WorkflowStepLook = 'done' | 'now' | 'wait' | 'stuck' | 'unseen' | 'c
 
 export function workflowStepLook(task: TaskSummary, step: TaskStepSummary, away: boolean): WorkflowStepLook {
   if (step.state === 'done') return 'done';
-  if (task.status !== 'running') {
-    return task.status !== 'done' && step.startedAt !== undefined && currentWorkflowStep(task)?.id === step.id
-      ? 'cut'
-      : 'ahead';
-  }
+  if (task.status !== 'running') return task.status !== 'done' && wasCut(step) ? 'cut' : 'ahead';
   if (step.state === 'waiting' || step.state === 'not_reached' || step.state === 'unknown') return 'ahead';
   if (away) return 'unseen';
   return step.state === 'needs_you' ? 'wait' : step.state === 'error' ? 'stuck' : 'now';

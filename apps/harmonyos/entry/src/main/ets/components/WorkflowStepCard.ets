@@ -338,7 +338,7 @@ export struct WorkflowStepCard {
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .accessibilityDescription(this.hint())
       .onClick((): void => this.onTap());
-      if (this.unfolded) {
+      if (this.unfolded && !this.ahead()) {
         WorkflowStepDetails({
           store: this.store, hostId: this.hostId, taskId: this.taskId, stepId: this.row.id, stamp: this.stamp(),
           palette: this.palette, lang: this.lang,

@@ -1,3 +1,4 @@
+import { workflowStepAt } from '@yuyu/kit';
 import type { BotAvatar, BotChannelView, ProjectIcon, TaskSummary } from '@yuyu/kit';
 import { AgentBubble, agentMarkMedia } from '../../components/AgentMark';
 import { BotAvatarView } from '../../components/BotAvatarView';
@@ -93,7 +94,7 @@ export function workflowCard(data: HomeCardData, task: TaskSummary, away: string
   data.states = workflowRingStates(task, away !== undefined);
   data.ended = task.status === 'cancelled' || task.status === 'dropped';
   data.line = line;
-  data.unfold = unfolds && line.place ? fill(returnCopy(language).stepOf, 'at', String(task.at ?? 1),
+  data.unfold = unfolds && line.place ? fill(returnCopy(language).stepOf, 'at', String(workflowStepAt(task)),
     'total', String(task.steps.length)) : undefined;
   if (task.status !== 'running' || away !== undefined) {
     data.waiting = 0;

@@ -13,6 +13,7 @@ import {
   waitingOnBackgroundText,
   workflowLocaleName,
   workflowSourceId,
+  workflowStepAt,
   workflowStepName,
 } from '@yuyu/kit';
 import type {
@@ -561,7 +562,7 @@ export struct HomeTaskNodeCard {
   }
 
   private placeLabel(): string {
-    return fill(returnCopy(this.strings.language).stepOf, 'at', String(this.task().at ?? 1),
+    return fill(returnCopy(this.strings.language).stepOf, 'at', String(workflowStepAt(this.task())),
       'total', String(this.task().steps.length));
   }
 

@@ -3,7 +3,7 @@ import {
   orderProjectTreeNodes, WorkflowSources,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { BotView, HomeNode, SessionSummary, TaskSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
-import { workflowRecords } from '../YuyuWorkflowRecord';
+import { searchRecord, workflowRecords } from '../YuyuWorkflowRecord';
 import type { RecordedWorkflow } from '../YuyuWorkflowRecord';
 import { attachListChildren, isProjectListed, workflowPairs } from './YuyuHomeModel';
 import type { HomeInput, HomeLine } from './YuyuHomeModel';
@@ -290,8 +290,9 @@ export function projectListView(input: ProjectListInput, query: string, nowMs: n
   const empty = !nodes.length && !sent?.sessions.length;
   const record = workflowRecords(home.tasks ?? [], new WorkflowSources(sessions, others))
     .get(homeProjectFoldKey(input.hostId, input.path));
+  const found = query.trim() ? searchRecord(record ?? [], query) : undefined;
   return {
-    groups, total, record, tasks: home.tasks, workflowAsks: home.workflowAsks,
+    groups, total, record: found ?? record, tasks: home.tasks, workflowAsks: home.workflowAsks,
     state: input.phase === 'ready' && empty ? 'empty' : input.phase,
   };
 }

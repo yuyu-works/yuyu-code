@@ -14,8 +14,6 @@ export struct WorkflowNoteBar {
   @Prop placeholder: string = '';
   /** Whom it reaches, for someone who does not see the page around it. */
   @Prop hint: string = '';
-  /** Somebody is there to take it. */
-  @Prop usable: boolean = true;
   @Prop busy: boolean = false;
   @Prop returnToSend: boolean = false;
   @Prop bottomInset: number = 0;
@@ -27,7 +25,7 @@ export struct WorkflowNoteBar {
   onSend: () => void = () => {};
 
   private ready(): boolean {
-    return this.usable && !this.busy && this.text.trim().length > 0;
+    return !this.busy && this.text.trim().length > 0;
   }
 
   build() {
@@ -44,7 +42,6 @@ export struct WorkflowNoteBar {
           .constraintSize({ minHeight: 54, maxHeight: 150 })
           .layoutWeight(1)
           .enterKeyType(this.returnToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
-          .enabled(this.usable)
           .accessibilityDescription(this.hint)
           .onChange((text: string): void => this.onEdit(text))
           .onSubmit((): void => {

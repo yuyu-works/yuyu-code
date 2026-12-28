@@ -436,6 +436,34 @@ test('workflow progress expands in the same card, and only steps with sessions c
   }
 });
 
+test('a search in a project also finds workflows in its record', () => {
+  const task = (id, title, extra) => ({
+    id, hostId: 'a', projectName: 'Site', projectPath: '/work', title, status: 'cancelled', at: 1, agents: [],
+    steps: [{ id: 'one', name: 'Outline', rounds: 1, state: 'not_reached', startedAt: now - day, endedAt: now }],
+    from: { sessionId: 'Notes' }, createdAt: now - day, updatedAt: now, endedAt: now, ...extra,
+  });
+  const input = projectInput({ home: snapshot([session('Notes')], [],
+    { tasks: [task('export', 'Export', { branch: 'reports' }), task('rename', 'Rename')] }) });
+  for (const display of displays) {
+    const opened = [];
+    const page = open(scope.YuyuProjectListPage,
+      { ...display, nowMs: now, input, onOpenTask: (...args) => opened.push(args) });
+    const search = text => all(page, 'TextInput')[0].onChange[0](text);
+    // Without a search it is one row that opens the record.
+    assert.doesNotMatch(textOn(page), /Export|Rename/);
+    search('export');
+    assert.doesNotMatch(textOn(page), /Rename/);
+    press(page, 'Export');
+    search('REPORTS');
+    assert.match(textOn(page), /Export/);
+    search('notes');
+    assert.doesNotMatch(textOn(page), /Export|Rename/);
+    search('nothing like it');
+    assert.match(textOn(page), new RegExp(scope.sessionListWords(display.language).noResults));
+    assert.deepEqual(opened, [['a', 'export']]);
+  }
+});
+
 test('sub-sessions, subagents and swarm members keep their own targets after updates', () => {
   const chosen = [];
   const page = open(scope.YuyuProjectListPage, {
