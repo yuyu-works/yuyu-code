@@ -16629,7 +16629,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         }
 
         // 1. OAuth error event while connections is null.
-        const errRun = actionsMod.connectServer(remoteScope, server, 'all')
+        const errRun = actionsMod.connectServer(remoteScope, server, [])
         await flushMicrotasks()
         expect(remoteSettingsStore.getState().settings.marketplace.mcp).toHaveLength(1)
 
@@ -16650,6 +16650,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         })
         const failedFlow = remoteMarketStore.getState().connecting[server.id] ?? null
         expect(failedFlow).toMatchObject({ phase: 'failed', error: 'Access denied', fresh: false })
+        expect(failedFlow?.agents).toEqual([])
         expect(dialogStateMod.resolveMcpInstallOAuthView(failedFlow)).toBe('failed')
         expect(
           dialogStateMod.resolveMcpInstallEffectiveStage({

@@ -136,7 +136,7 @@ function McpInstallSteps({
 
   const connect = () => {
     setStage('oauth')
-    void connectServer(scope, server, kept?.agents ?? 'all', {
+    void connectServer(scope, server, kept?.agents ?? flow?.agents ?? 'all', {
       silentToast: () => shown.current,
     }).then((ok) => {
       if (ok || shown.current) return

@@ -902,6 +902,7 @@ function failConnect(scope: HostScope, flow: ConnectFlow, error: string): void {
   setConnectFlow(scope.useMarketplaceStore, serverId, {
     serverId,
     fresh: false,
+    agents: flow.agents,
     phase: 'failed',
     start: null,
     error,
