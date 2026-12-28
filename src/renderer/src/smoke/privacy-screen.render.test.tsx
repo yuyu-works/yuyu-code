@@ -1,0 +1,110 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { useRemoteDesktopRows } from '@renderer/features/remote-desktop/settings-rows'
+import { Row } from '@renderer/features/settings/rows'
+import { applyLanguage } from '@renderer/lib/i18n'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { openSettings } from '@renderer/stores/view'
+
+vi.mock('@shared/yuyu/features', async (original) => ({
+  ...(await original<typeof import('@shared/yuyu/features')>()),
+  PRIVACY_SCREEN: true,
+}))
+
+const original = window.kettu
+afterEach(() => {
+  cleanup()
+  Object.defineProperty(window, 'kettu', { value: original, configurable: true })
+})
+
+function PrivacyRow() {
+  const row = useRemoteDesktopRows(true).find((item) => item.id === 'remote-desktop-privacy')
+  return row ? <Row row={row} /> : null
+}
+
+async function mount({
+  on = true,
+  thumbnail = null,
+  supported = true,
+}: { on?: boolean; thumbnail?: string | null; supported?: boolean } = {}) {
+  applyLanguage('en')
+  openSettings('remote')
+  const settings = structuredClone(DEFAULT_SETTINGS)
+  Object.assign(settings.remoteDesktop, {
+    enabled: true,
+    privacyScreen: on,
+    privacyLook: thumbnail ? 'picture' : 'clock',
+  })
+  useSettingsStore.setState({ loaded: true, settings })
+  const update = vi.fn(async ({ remoteDesktop }) => {
+    useSettingsStore.setState(({ settings: file }) => ({
+      settings: { ...file, remoteDesktop: { ...file.remoteDesktop, ...remoteDesktop } },
+    }))
+  })
+  const choose = vi.fn(async () => 'data:image/jpeg;base64,AA==')
+  const preview = vi.fn(async () => {})
+  const request = vi.fn(async (method: string) => {
+    if (method === 'remoteDesktop.privacyInfo') return { supported, thumbnail }
+    if (method === 'remoteDesktop.choosePrivacyPicture') return choose()
+    if (method === 'remoteDesktop.previewPrivacy') return preview()
+    return { installed: true, permissionsReady: true }
+  })
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(original, {
+      get(target, key) {
+        if (key === 'remoteDesktop') return { request, onEvent: () => () => {} }
+        if (key === 'settings') return { update }
+        return Reflect.get(target, key)
+      },
+    }),
+  })
+  const view = render(<PrivacyRow />)
+  await act(async () => {})
+  expect(request).toHaveBeenCalledWith('remoteDesktop.privacyInfo', {})
+  return { view, choose, preview, update }
+}
+
+it('starts without a picture, selects a pick, and restores focus after each local action', async () => {
+  const { preview, update } = await mount()
+  expect(screen.queryByText('Your picture')).toBeNull()
+  const pick = screen.getByRole('button', { name: 'Choose…' })
+  await act(async () => {
+    fireEvent.click(pick)
+  })
+  expect(update).toHaveBeenCalledWith({ remoteDesktop: { privacyLook: 'picture' } })
+  expect(document.activeElement).toBe(pick)
+  expect(screen.getByRole('button', { name: 'Your picture', pressed: true })).toBeTruthy()
+  const button = screen.getByRole('button', { name: 'Preview' })
+  await act(async () => {
+    fireEvent.click(button)
+  })
+  expect(preview).toHaveBeenCalledOnce()
+  expect(document.activeElement).toBe(button)
+})
+
+it('keeps the picture when switching to black and on a failed replacement', async () => {
+  const { choose } = await mount({ thumbnail: 'data:image/jpeg;base64,AA==' })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Black' }))
+  })
+  choose.mockRejectedValueOnce(new Error('unreadable'))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Replace…' }))
+  })
+  expect(screen.getByRole('alert')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Black', pressed: true })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Your picture', pressed: false })).toBeTruthy()
+})
+
+it('shows just the switch while off', async () => {
+  await mount({ on: false })
+  expect(screen.getByRole('switch', { name: 'Privacy screen', checked: false })).toBeTruthy()
+  expect(screen.queryByRole('button')).toBeNull()
+})
+
+it('hides the whole row when the helper reports no support', async () => {
+  const { view } = await mount({ supported: false })
+  expect(view.container.childElementCount).toBe(0)
+})
