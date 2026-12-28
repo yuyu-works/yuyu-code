@@ -1,6 +1,6 @@
 // Cloud Sync management page (`g11-computers`) — 1:1 parity with mobile hi-fi & iOS PR #222.
-// Displays E2EE sync status, Sync Now (TurnDots), 6-digit SAS key transfer verification,
-// executable config approvals, encrypted vault storage bar & fingerprint, and the synced domains (including Memory).
+// Displays E2EE sync status, Sync Now (TurnDots), what waits for an answer on the computer (key transfers, held
+// executable config, conflicts), encrypted vault storage bar & fingerprint, and the synced domains.
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import type {
@@ -14,7 +14,6 @@ import type {
 } from '@yuyu/kit';
 import {
   formatDiskBytes,
-  SYNC_APPROVALS_FEATURE,
   SYNC_CORE_DOMAIN_KEYS,
   SYNC_OPTIONAL_DOMAIN_KEYS,
   syncActiveHandoff,
@@ -24,12 +23,12 @@ import {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
+import { formatCount } from '../state/CountWords';
 import {
-  answerCloudSyncKeyHandoff,
   fetchCloudSyncStatus,
   isSyncRpcRestrictedError,
   requestCloudSyncHandoff,
-  resolveCloudSyncGateItems,
   SyncRpcCaller,
   triggerCloudSyncNow,
 } from '../state/RemoteFilesSyncProtocol';
@@ -83,15 +82,8 @@ export struct CloudSyncPage {
   @State loadError: string = '';
   @State syncState: HostConfigSyncState | null = null;
 
-  // Executable approval sheet
-  @State execSheetOpen: boolean = false;
-  @State selectedGateIds: string[] = [];
-  @State busyApproval: boolean = false;
-
   @State issuesSheetOpen: boolean = false;
 
-  // SAS key transfer sheet
-  @State sasSheetOpen: boolean = false;
   // The computer asked for the key, empty when the host picks one.
   @State requestingFrom: string | null = null;
 
@@ -110,11 +102,6 @@ export struct CloudSyncPage {
     return this.store.isHostConnected(this.hostId);
   }
 
-  /** Whether this computer takes approvals from a phone. Without it they are confirmed on the computer. */
-  private canApprove(): boolean {
-    return this.store.hostWelcomeFeatures(this.hostId).includes(SYNC_APPROVALS_FEATURE);
-  }
-
   private rpc(): SyncRpcCaller {
     return (method: string, params: Object | null): Promise<Object | null> =>
       this.store.requestHost(this.hostId, method, params);
@@ -127,7 +114,7 @@ export struct CloudSyncPage {
     try {
       this.syncState = await fetchCloudSyncStatus(this.rpc());
     } catch (err) {
-      this.loadError = (err as Error).message;
+      this.loadError = friendlyErrorWords(err, this.lang);
     } finally {
       this.loading = false;
     }
@@ -139,7 +126,7 @@ export struct CloudSyncPage {
     try {
       this.syncState = await triggerCloudSyncNow(this.rpc());
     } catch (err) {
-      this.store.showToast((err as Error).message, '', undefined, 'alert');
+      this.store.showToast(friendlyErrorWords(err, this.lang), '', undefined, 'alert');
     } finally {
       this.syncingNow = false;
     }
@@ -153,32 +140,13 @@ export struct CloudSyncPage {
     } catch (err) {
       const msg = (err as Error).message;
       this.store.showToast(
-        isSyncRpcRestrictedError(msg) ? providersThemesStrings(this.lang).syncLocalOnlyHint : msg,
+        isSyncRpcRestrictedError(msg) ? providersThemesStrings(this.lang).syncLocalOnlyHint : friendlyErrorWords(err, this.lang),
         '',
         undefined,
         'alert',
       );
     } finally {
       this.requestingFrom = null;
-    }
-  }
-
-  private async answerHandoff(h: HostSyncKeyHandoffRequest, approve: boolean): Promise<void> {
-    if (this.busyApproval) return;
-    this.busyApproval = true;
-    try {
-      this.syncState = await answerCloudSyncKeyHandoff(this.rpc(), h.requestId, approve);
-      this.sasSheetOpen = false;
-    } catch (err) {
-      const msg = (err as Error).message;
-      this.store.showToast(
-        isSyncRpcRestrictedError(msg) ? providersThemesStrings(this.lang).syncLocalOnlyHint : msg,
-        '',
-        undefined,
-        'alert',
-      );
-    } finally {
-      this.busyApproval = false;
     }
   }
 
@@ -194,57 +162,6 @@ export struct CloudSyncPage {
   /** Whether this computer asked for the key, so that the other one confirms. */
   private confirmsThere(): boolean {
     return this.handoff()?.direction === 'outgoing';
-  }
-
-  private openKeyTransfer(): void {
-    if (this.canApprove() && !this.confirmsThere()) this.sasSheetOpen = true;
-  }
-
-  private confirmsHere(): boolean {
-    return this.syncState !== null && (syncPendingApprovals(this.syncState).length > 0 ||
-      (this.handoff() !== undefined && !this.confirmsThere()));
-  }
-
-  private openExecutableReview(): void {
-    if (this.syncState === null || !this.canApprove()) return;
-    const items = syncPendingApprovals(this.syncState);
-    const ids: string[] = [];
-    for (let i = 0; i < items.length; i++) ids.push(items[i].id);
-    this.selectedGateIds = ids;
-    this.execSheetOpen = true;
-  }
-
-  private toggleGateId(id: string): void {
-    if (this.selectedGateIds.includes(id)) {
-      this.selectedGateIds = this.selectedGateIds.filter((x: string) => x !== id);
-    } else {
-      const next = this.selectedGateIds.slice();
-      next.push(id);
-      this.selectedGateIds = next;
-    }
-  }
-
-  private async resolveGate(approve: boolean): Promise<void> {
-    if (this.busyApproval || this.selectedGateIds.length === 0) return;
-    this.busyApproval = true;
-    try {
-      this.syncState = await resolveCloudSyncGateItems(
-        this.rpc(),
-        approve ? this.selectedGateIds : [],
-        approve ? [] : this.selectedGateIds,
-      );
-      this.execSheetOpen = false;
-    } catch (err) {
-      const msg = (err as Error).message;
-      this.store.showToast(
-        isSyncRpcRestrictedError(msg) ? providersThemesStrings(this.lang).syncLocalOnlyHint : msg,
-        '',
-        undefined,
-        'alert',
-      );
-    } finally {
-      this.busyApproval = false;
-    }
   }
 
   /** Undefined when the host did not say. */
@@ -318,179 +235,6 @@ export struct CloudSyncPage {
     } catch {
       // Ignore clipboard failures.
     }
-  }
-
-  @Builder
-  private ExecutableReviewSheet() {
-    Column({ space: 14 }) {
-      Text(providersThemesStrings(this.lang).syncExecutableReviewTitle)
-        .fontSize(scaledFont(17, this.textScaleIndex))
-        .fontWeight(600)
-        .fontColor(this.palette.ink)
-        .width('100%')
-
-      Text(providersThemesStrings(this.lang).syncExecutableReviewBody)
-        .fontSize(scaledFont(13.5, this.textScaleIndex))
-        .fontColor(this.palette.ink2)
-        .width('100%')
-
-      if (this.syncState !== null) {
-        Scroll() {
-          Column({ space: 10 }) {
-            ForEach(syncPendingApprovals(this.syncState), (item: HostSyncPendingApproval) => {
-              Column({ space: 6 }) {
-                Row({ space: 10 }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    if (this.selectedGateIds.includes(item.id)) {
-                      YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' })
-                    }
-                  }
-                  .width(20)
-                  .height(20)
-                  .borderRadius(6)
-                  .backgroundColor(this.selectedGateIds.includes(item.id) ? this.palette.switchOn : this.palette.card)
-                  .border({
-                    width: 1,
-                    color: this.selectedGateIds.includes(item.id) ? this.palette.switchOn : this.palette.lineStrong,
-                  })
-                  .onClick(() => this.toggleGateId(item.id))
-
-                  Column({ space: 2 }) {
-                    Text(syncApprovalName(item, this.lang))
-                      .fontSize(scaledFont(14.5, this.textScaleIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.ink)
-                    Text(`${syncDomainName(item.domain, this.lang)}${item.sourceDevice !== undefined ? ` · ${item.sourceDevice}` : ''}`)
-                      .fontSize(scaledFont(12, this.textScaleIndex))
-                      .fontColor(this.palette.ink3)
-                  }
-                  .alignItems(HorizontalAlign.Start)
-                  .layoutWeight(1)
-                }
-                .width('100%')
-
-                if (syncFullCommandLine(item).length > 0) {
-                  Text(syncFullCommandLine(item))
-                    .fontSize(scaledFont(12, this.textScaleIndex))
-                    .fontFamily(MONO_FONT_FAMILY)
-                    .fontColor(this.palette.ink)
-                    .width('100%')
-                    .padding(8)
-                    .borderRadius(8)
-                    .backgroundColor(this.palette.subtle)
-                }
-              }
-              .width('100%')
-              .padding(12)
-              .borderRadius(12)
-              .backgroundColor(this.palette.desk)
-            }, (item: HostSyncPendingApproval) => item.id)
-          }
-          .width('100%')
-        }
-        .constraintSize({ maxHeight: 280 })
-      }
-
-      Row({ space: 10 }) {
-        Button(providersThemesStrings(this.lang).syncRejectSelected)
-          .layoutWeight(1)
-          .height(42)
-          .borderRadius(12)
-          .fontColor(this.palette.danger)
-          .backgroundColor(this.palette.dangerTint)
-          .enabled(this.selectedGateIds.length > 0 && !this.busyApproval)
-          .onClick(() => { void this.resolveGate(false); })
-
-        Button() {
-          if (this.busyApproval) {
-            TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 14 })
-          } else {
-            Text(providersThemesStrings(this.lang).syncApproveSelected)
-              .fontSize(scaledFont(14.5, this.textScaleIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
-          }
-        }
-        .layoutWeight(1)
-        .height(42)
-        .borderRadius(12)
-        .backgroundColor(this.palette.control)
-        .enabled(this.selectedGateIds.length > 0 && !this.busyApproval)
-        .onClick(() => { void this.resolveGate(true); })
-      }
-      .width('100%')
-    }
-    .width('100%')
-    .padding({ left: 20, right: 20, top: 20, bottom: Math.max(24, this.bottomInset + 16) })
-    .backgroundColor(this.palette.card)
-  }
-
-  @Builder
-  private SasVerificationSheet() {
-    Column({ space: 16 }) {
-      if (this.syncState !== null && syncActiveHandoff(this.syncState) !== undefined) {
-        Text(providersThemesStrings(this.lang).syncSasTitle)
-          .fontSize(scaledFont(17, this.textScaleIndex))
-          .fontWeight(600)
-          .fontColor(this.palette.ink)
-          .width('100%')
-
-        Text(providersThemesStrings(this.lang).syncSasBody
-          .replace('{device}', this.handoffDevice()))
-          .fontSize(scaledFont(14, this.textScaleIndex))
-          .fontColor(this.palette.ink2)
-          .width('100%')
-
-        Text(this.formatSasCode((syncActiveHandoff(this.syncState) as HostSyncKeyHandoffRequest).sasCode))
-          .fontSize(32)
-          .fontWeight(FontWeight.Bold)
-          .fontFamily(MONO_FONT_FAMILY)
-          .fontColor(this.palette.control)
-          .letterSpacing(4)
-          .width('100%')
-          .textAlign(TextAlign.Center)
-          .padding({ top: 18, bottom: 18 })
-          .borderRadius(14)
-          .backgroundColor(this.palette.primaryBg)
-
-        Row({ space: 10 }) {
-          Button(providersThemesStrings(this.lang).syncSasReject)
-            .layoutWeight(1)
-            .height(44)
-            .borderRadius(12)
-            .fontColor(this.palette.danger)
-            .backgroundColor(this.palette.dangerTint)
-            .enabled(!this.busyApproval)
-            .onClick(() => {
-              const h = this.syncState !== null ? syncActiveHandoff(this.syncState) : undefined;
-              if (h !== undefined) void this.answerHandoff(h, false);
-            })
-          Button() {
-            if (this.busyApproval) {
-              TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 14 })
-            } else {
-              Text(providersThemesStrings(this.lang).syncSasApprove)
-                .fontSize(scaledFont(15, this.textScaleIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-            }
-          }
-          .layoutWeight(1)
-          .height(44)
-          .borderRadius(12)
-          .backgroundColor(this.palette.control)
-          .enabled(!this.busyApproval)
-          .onClick(() => {
-            const h = this.syncState !== null ? syncActiveHandoff(this.syncState) : undefined;
-            if (h !== undefined) void this.answerHandoff(h, true);
-          })
-        }
-        .width('100%')
-      }
-    }
-    .width('100%')
-    .padding({ left: 20, right: 20, top: 20, bottom: Math.max(24, this.bottomInset + 16) })
-    .backgroundColor(this.palette.card)
   }
 
   @Builder
@@ -779,7 +523,7 @@ export struct CloudSyncPage {
                         .fontColor(this.palette.ink)
                       Text(this.confirmsThere()
                         ? syncConfirmThereText(this.handoffDevice(), this.lang)
-                        : this.handoffDevice())
+                        : providersThemesStrings(this.lang).syncSasIncoming.replace('{device}', this.handoffDevice()))
                         .fontSize(scaledFont(12.5, this.textScaleIndex))
                         .fontColor(this.palette.ink2)
                     }
@@ -796,47 +540,44 @@ export struct CloudSyncPage {
                   .padding(14)
                   .borderRadius(14)
                   .backgroundColor(this.palette.primaryBg)
-                  .onClick(() => this.openKeyTransfer())
                 }
 
                 if (syncPendingApprovals(this.syncState).length > 0) {
-                  Row({ space: 10 }) {
-                    YuyuIcon({ icon: 'shield', iconSize: 18, tint: this.palette.fox })
-                    Column({ space: 2 }) {
+                  Column({ space: 8 }) {
+                    Row({ space: 10 }) {
+                      YuyuIcon({ icon: 'shield', iconSize: 18, tint: this.palette.fox })
                       Text(`${providersThemesStrings(this.lang).syncExecutableReviewTitle} (${syncPendingApprovals(this.syncState).length})`)
                         .fontSize(scaledFont(14.5, this.textScaleIndex))
                         .fontWeight(600)
                         .fontColor(this.palette.ink)
-                      Text(providersThemesStrings(this.lang).syncExecutableReviewBody)
-                        .fontSize(scaledFont(12.5, this.textScaleIndex))
-                        .fontColor(this.palette.ink2)
-                        .maxLines(2)
-                      ForEach(syncPendingApprovals(this.syncState), (item: HostSyncPendingApproval) => {
-                        Text(syncApprovalName(item, this.lang))
+                        .layoutWeight(1)
+                    }
+                    .width('100%')
+                    Text(providersThemesStrings(this.lang).syncExecutableReviewBody)
+                      .fontSize(scaledFont(12.5, this.textScaleIndex))
+                      .fontColor(this.palette.ink2)
+                    ForEach(syncPendingApprovals(this.syncState), (item: HostSyncPendingApproval) => {
+                      Column({ space: 4 }) {
+                        Text(`${syncDomainName(item.domain, this.lang)}${item.sourceDevice !== undefined ? ` · ${item.sourceDevice}` : ''}`)
                           .fontSize(scaledFont(12, this.textScaleIndex))
                           .fontColor(this.palette.ink3)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      }, (item: HostSyncPendingApproval) => item.id)
-                    }
-                    .alignItems(HorizontalAlign.Start)
-                    .layoutWeight(1)
-                    if (this.canApprove()) {
-                      YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 })
-                    }
+                        Text(syncApprovalName(item, this.lang))
+                          .fontSize(scaledFont(13, this.textScaleIndex))
+                          .fontColor(this.palette.ink)
+                        Text(syncFullCommandLine(item))
+                          .fontSize(scaledFont(12, this.textScaleIndex))
+                          .fontFamily(MONO_FONT_FAMILY)
+                          .fontColor(this.palette.ink)
+                      }
+                      .width('100%')
+                      .alignItems(HorizontalAlign.Start)
+                    }, (item: HostSyncPendingApproval) => `${item.id}:${this.lang}:${JSON.stringify(item)}`)
                   }
                   .width('100%')
+                  .alignItems(HorizontalAlign.Start)
                   .padding(14)
                   .borderRadius(14)
                   .backgroundColor(this.palette.attTint)
-                  .onClick(() => this.openExecutableReview())
-                }
-
-                if (!this.canApprove() && this.confirmsHere()) {
-                  Text(providersThemesStrings(this.lang).syncLocalOnlyHint)
-                    .fontSize(scaledFont(12.5, this.textScaleIndex))
-                    .fontColor(this.palette.ink2)
-                    .padding({ left: 4 })
                 }
 
                 if (this.syncState.conflicts.length > 0) {
@@ -845,8 +586,11 @@ export struct CloudSyncPage {
                       .fontSize(scaledFont(14, this.textScaleIndex))
                       .fontWeight(600)
                       .fontColor(this.palette.warning)
-                    Text(providersThemesStrings(this.lang).syncConflictsBody
-                      .replace('{n}', `${this.syncState.conflicts.length}`))
+                    Text(formatCount(
+                      this.syncState.conflicts.length,
+                      providersThemesStrings(this.lang).syncConflictsBodyOne,
+                      providersThemesStrings(this.lang).syncConflictsBody,
+                    ))
                       .fontSize(scaledFont(12.5, this.textScaleIndex))
                       .fontColor(this.palette.ink2)
                     ForEach(this.syncState.conflicts, (c: HostSyncConflict) => {
@@ -1017,18 +761,6 @@ export struct CloudSyncPage {
       .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
 
-      Column().width(0).height(0).bindSheet($$this.execSheetOpen, this.ExecutableReviewSheet, {
-        height: SheetSize.MEDIUM,
-        dragBar: true,
-        backgroundColor: this.palette.card,
-        showClose: false,
-      })
-      Column().width(0).height(0).bindSheet($$this.sasSheetOpen, this.SasVerificationSheet, {
-        height: SheetSize.MEDIUM,
-        dragBar: true,
-        backgroundColor: this.palette.card,
-        showClose: false,
-      })
       Column().width(0).height(0).bindSheet($$this.issuesSheetOpen, this.IssuesSheet, {
         height: SheetSize.MEDIUM,
         dragBar: true,

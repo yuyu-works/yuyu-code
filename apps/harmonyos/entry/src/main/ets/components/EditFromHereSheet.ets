@@ -23,6 +23,7 @@ export struct EditFromHereSheet {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  @Prop clockOffset: number = 0;
   onConfirm: () => void = () => {};
   onCancel: () => void = () => {};
 
@@ -60,7 +61,7 @@ export struct EditFromHereSheet {
     if (this.cache === undefined || kept === null || kept <= 0) return '';
     const expiry = resolveCacheExpiry(this.agentId, this.cache, this.modelName.length > 0 ? this.modelName : null, null);
     if (expiry === null) return '';
-    const phase = cachePhase(expiry, Date.now());
+    const phase = cachePhase(expiry, Date.now() - this.clockOffset);
     if (phase === null) return '';
     if (phase === 'warm' || phase === 'ending') return copy.editFromHereCacheWarm;
     return copy.editFromHereCacheExpired.replace('{tokens}', UsageFormat.count(kept, this.language));

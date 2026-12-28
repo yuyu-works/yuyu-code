@@ -118,6 +118,7 @@ test('account discovery deduplicates own relays and never batches a stale or pri
 });
 
 import { computersWords } from '../main/ets/yuyu/parity/YuyuComputersText.ts';
+import { yuyuAppText } from '../main/ets/yuyu/YuyuAppText.ts';
 import { devicePreviewText } from '../main/ets/yuyu/YuyuDeviceText.ts';
 import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
@@ -130,7 +131,7 @@ import { computerWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
 const { stringsFor } = load('theme/Strings.ets');
 const metrics = load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } });
 const parts = {
-  ...kit, ...model, ...metrics, computersWords, devicePreviewText, hostFilesCopy, yuyuInstanceCopy, pairingText,
+  ...kit, ...model, ...metrics, computersWords, yuyuAppText, devicePreviewText, hostFilesCopy, yuyuInstanceCopy, pairingText,
   partsWords, terminalPageText, roleText, computerWaitingCount, scaledFont: (n, index) => n * index / 2,
   emptyAccountComputers: () => ({ status: 'signedOut', computers: [] }),
   emptyOwnRelayComputers: () => ({ status: 'idle', computers: [] }),
@@ -192,6 +193,19 @@ test('the disabled page draws nothing, and both languages build empty, full and 
     page.instance.policy = { ...policy, allowOfficialWebsiteLinks: false };
     assert.ok(!textOn(page).includes(w.send));
     assert.ok(!textOn(page).includes(yuyuInstanceCopy(lang).serverSwitcherTitle));
+  }
+});
+
+test('the rename menu item has a localized label and targets the current computer', () => {
+  for (const [lang, label] of [['en', 'Rename'], ['zh-CN', '重命名']]) {
+    const page = mount(store([host('a')]), lang);
+    const calls = [];
+    page.onHost = (id, action) => calls.push([id, action]);
+    page.showMenu('a', 'computer-more');
+    const rename = page.entries().find(entry => entry.name === label);
+    assert.ok(rename, label);
+    rename.action();
+    assert.deepEqual(calls, [['a', 'rename']]);
   }
 });
 

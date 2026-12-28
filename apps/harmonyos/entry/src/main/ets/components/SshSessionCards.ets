@@ -1,5 +1,6 @@
 
 import {
+  AnswerPause,
   sshAccessHasProduction,
   sshExecCountNodes,
   sshExecNodePreview,
@@ -32,8 +33,10 @@ import type {
   SshRolloutDecision,
   ThreadEntry,
 } from '@yuyu/kit';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
 import { resolveProtectedPalette } from '../theme/Palette';
+import { ownAnswers } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -48,6 +51,7 @@ import {
 } from '../theme/SshSessionStrings';
 import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { ANSWER_WAIT_OPACITY } from './AnswerSwitch';
 import { copyPlainText } from './BotV2Parts';
 import { YuyuIcon } from './YuyuIcon';
 import { ExpandableCode } from './PermissionTargetBox';
@@ -805,6 +809,7 @@ export struct SshAccessCard {
         if (this.answersInDock) {
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt,
+            clockOffset: this.store.onPhoneClock(this.hostId, 0),
             closes: true,
             palette: this.approvalPalette(),
             lang: this.lang,
@@ -843,6 +848,7 @@ export struct SshExecCard {
   }
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  @Prop clockOffset: number = 0;
 
   @State useCanary: boolean = false;
   @State canaryAlias: string = '';
@@ -851,10 +857,24 @@ export struct SshExecCard {
   @State openedCommand: string = '';
   @State busy: boolean = false;
   @State actionError: string = '';
+  @State answersWait: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
   private lastEntryKey: string = '';
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+  });
 
   aboutToAppear(): void {
+    this.pause.setActive(this.hostForeground);
     this.syncFromEntry();
+  }
+
+  aboutToDisappear(): void {
+    this.pause.dispose();
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
   }
 
   onEntryChanged(): void {
@@ -882,7 +902,9 @@ export struct SshExecCard {
   }
 
   private setCommandOpen(open: boolean): void {
+    const wasOpen = this.commandOpen();
     this.openedCommand = open ? this.entry.command : '';
+    if (open && !wasOpen) this.pause.reveal();
   }
 
   /** Run is offered only while the whole command can be read. */
@@ -970,7 +992,7 @@ export struct SshExecCard {
   }
 
   private async submitExec(decision: SshExecDecision): Promise<void> {
-    if (this.busy || !this.online) return;
+    if (this.busy || this.answersWait || !this.online) return;
     this.busy = true;
     this.actionError = '';
     try {
@@ -991,7 +1013,7 @@ export struct SshExecCard {
   }
 
   private async submitRollout(decision: SshRolloutDecision): Promise<void> {
-    if (this.busy || !this.online) return;
+    if (this.busy || this.answersWait || !this.online) return;
     this.busy = true;
     this.actionError = '';
     try {
@@ -1230,14 +1252,18 @@ export struct SshExecCard {
                 .fontColor(this.isHighRisk() ? '#FFFFFF' : this.approvalPalette().primaryInk)
                 .backgroundColor(this.isHighRisk() ? this.approvalPalette().danger : this.approvalPalette().primaryBg)
                 .borderRadius(11)
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.busy && !this.answersWait)
                 .onClick((): void => {
+                  if (this.answersWait) return;
                   const targetsHidden = listHasHidden(this.entry.targets.length, EXEC_COLLAPSED_TARGETS, this.targetsExpanded);
                   if (foldedAllowStep(this.commandShownWhole() ? 'now' : 'open', targetsHidden) === 'now') {
                     void this.submitExec('run');
                   } else {
                     if (!this.commandShownWhole()) this.setCommandOpen(true);
-                    if (targetsHidden) this.targetsExpanded = true;
+                    if (targetsHidden) {
+                      this.targetsExpanded = true;
+                      this.pause.reveal();
+                    }
                   }
                 });
 
@@ -1250,10 +1276,15 @@ export struct SshExecCard {
                 .backgroundColor(this.approvalPalette().card)
                 .border({ width: 0.5, color: this.approvalPalette().line })
                 .borderRadius(10)
-                .enabled(this.online && !this.busy)
-                .onClick((): void => { void this.submitExec('deny'); });
+                .enabled(this.online && !this.busy && !this.answersWait)
+                .onClick((): void => {
+                  if (this.answersWait) return;
+                  void this.submitExec('deny');
+                });
             }
-            .width('100%');
+            .width('100%')
+            .enabled(!this.answersWait)
+            .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1);
           }
         }
         .width('100%')
@@ -1263,6 +1294,7 @@ export struct SshExecCard {
         if (this.answersInDock) {
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt ?? 0,
+            clockOffset: this.clockOffset,
             closes: true,
             palette: this.approvalPalette(),
             lang: this.lang,
@@ -1442,7 +1474,7 @@ export struct SshExecCard {
                   .height(40)
                   .backgroundColor(this.approvalPalette().danger)
                   .borderRadius(11)
-                  .enabled(this.online && !this.busy)
+                  .enabled(this.online && !this.busy && !this.answersWait)
                   .onClick((): void => { void this.submitRollout('stop'); });
 
                 Button() {
@@ -1460,7 +1492,7 @@ export struct SshExecCard {
                   .backgroundColor(this.approvalPalette().dangerTint)
                   .border({ width: 0.75, color: this.approvalPalette().dangerBorder })
                   .borderRadius(10)
-                  .enabled(this.online && !this.busy)
+                  .enabled(this.online && !this.busy && !this.answersWait)
                   .onClick((): void => { void this.submitRollout('continue'); });
               } else {
                 Button(sshCanaryContinueText(sshExecRemainingCount(this.entry), false, this.lang))
@@ -1471,7 +1503,7 @@ export struct SshExecCard {
                   .fontColor(this.approvalPalette().primaryInk)
                   .backgroundColor(this.approvalPalette().primaryBg)
                   .borderRadius(11)
-                  .enabled(this.online && !this.busy)
+                  .enabled(this.online && !this.busy && !this.answersWait)
                   .onClick((): void => { void this.submitRollout('continue'); });
 
                 Button(sshCanaryAbortText(sshExecRemainingCount(this.entry), this.lang))
@@ -1483,11 +1515,13 @@ export struct SshExecCard {
                   .backgroundColor(this.approvalPalette().card)
                   .border({ width: 0.5, color: this.approvalPalette().line })
                   .borderRadius(10)
-                  .enabled(this.online && !this.busy)
+                  .enabled(this.online && !this.busy && !this.answersWait)
                   .onClick((): void => { void this.submitRollout('stop'); });
               }
             }
-            .width('100%');
+            .width('100%')
+            .enabled(!this.answersWait)
+            .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1);
           }
         }
         .width('100%')
@@ -1497,6 +1531,7 @@ export struct SshExecCard {
         if (this.answersInDock) {
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt ?? 0,
+            clockOffset: this.clockOffset,
             closes: true,
             palette: this.approvalPalette(),
             lang: this.lang,
@@ -1975,6 +2010,7 @@ export struct SshExecDock {
   }
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  onReveal: () => void = () => {};
   onSubmit: (decision: SshExecDecision, canary?: boolean, canaryAlias?: string) => void = () => {};
 
   @State useCanary: boolean = false;
@@ -2005,7 +2041,9 @@ export struct SshExecDock {
   }
 
   private setCommandOpen(open: boolean): void {
+    const wasOpen = this.commandOpen();
     this.openedCommand = open ? this.entry.command : '';
+    if (open && !wasOpen) this.onReveal();
   }
 
   private runs(): boolean {
@@ -2222,7 +2260,10 @@ export struct SshExecDock {
         .onClick((): void => {
           if (!this.runs()) {
             if (sshDockStep(this.entry, this.commandOpen(), this.inSheet) !== 'now') this.setCommandOpen(true);
-            if (listHasHidden(this.entry.targets.length, EXEC_COLLAPSED_TARGETS, this.targetsExpanded)) this.targetsExpanded = true;
+            if (listHasHidden(this.entry.targets.length, EXEC_COLLAPSED_TARGETS, this.targetsExpanded)) {
+              this.targetsExpanded = true;
+              this.onReveal();
+            }
             return;
           }
           this.onSubmit(
@@ -2264,6 +2305,7 @@ export struct SshRolloutDock {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @State openedCommand: string = '';
+  onReveal: () => void = () => {};
   onSubmit: (decision: SshRolloutDecision) => void = () => {};
 
   private commandOpen(): boolean {
@@ -2271,7 +2313,9 @@ export struct SshRolloutDock {
   }
 
   private setCommandOpen(open: boolean): void {
+    const wasOpen = this.commandOpen();
     this.openedCommand = open ? this.entry.command : '';
+    if (open && !wasOpen) this.onReveal();
   }
 
   private runs(): boolean {

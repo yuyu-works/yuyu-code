@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { computePageTitleBarInsets } from '../main/ets/state/PageTitleBarLayout.ts';
 import { backSteps } from '../main/ets/state/BackSteps.ts';
 import { emptySecuritySnapshot } from '../main/ets/state/SecurityLockModel.ts';
 import * as instanceText from '../main/ets/yuyu/YuyuInstanceText.ts';
@@ -48,10 +49,10 @@ export class Pages {
     };
     const stop = (timer) => this.timers.delete(timer);
     this.parts = {
-      ...kit, ...instanceText, ...teamText, ...pageText, TeamFlows, TeamInviteFlow, TeamJoinFlow, TeamLetInFlow,
+      ...kit, computePageTitleBarInsets, ...instanceText, ...teamText, ...pageText, TeamFlows, TeamInviteFlow, TeamJoinFlow, TeamLetInFlow,
       ...leaveText, emptySecuritySnapshot, TeamRevokeFlow, teamJoinCard, teamStepText, projectWaitingCount,
       takeTeamInvite: () => null, canScanQr: () => false, backSteps,
-      TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
+      LengthMetrics: { vp: (n) => n }, TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
       setTimeout: after, setInterval: (run, ms) => after(run, ms, ms), clearTimeout: stop, clearInterval: stop,
       Date: class extends Date { static now = () => app?.now ?? Date.now(); },
       getAppVersionName: () => '1.2.0', accountMessage: ({ error }) => `error ${error}`, teamDesk: () => app?.desk ?? null,

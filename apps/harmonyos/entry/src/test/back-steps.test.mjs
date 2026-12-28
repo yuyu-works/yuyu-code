@@ -3,7 +3,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const { BackSteps } = await import('../main/ets/state/BackSteps.ts');
-const { settingsBack, settingsForward } = await import('../main/ets/state/SettingsTrail.ts');
+const settingsTrail = await import('../main/ets/state/SettingsTrail.ts');
+const { settingsBack, settingsForward } = settingsTrail;
+const titleBarLayout = await import('../main/ets/state/PageTitleBarLayout.ts').catch(() => null);
 
 /** The app around the steps: pages by the number they were opened with. */
 function app() {
@@ -125,4 +127,68 @@ test('every dimmed layer a tap closes is a Scrim, so the system back closes it t
     if (/\.backgroundColor\((?:'#55000000'|this\.palette\.scrim)\)\s*\.onClick\(/.test(source)) byHand.push(file);
   }
   assert.deepEqual(byHand, []);
+});
+
+test('wide Settings split keeps Settings sidebar active when opening a computer and switches cleanly', () => {
+  assert.equal(typeof settingsTrail.settingsRouteIndex, 'function');
+  assert.equal(typeof settingsTrail.replaceAfterSettingsRoute, 'function');
+  assert.equal(typeof settingsTrail.truncateToSettingsRoute, 'function');
+  assert.equal(typeof settingsTrail.closeFromSettingsRoute, 'function');
+
+  let stack = [{ id: 1, kind: 'settings' }];
+  assert.equal(settingsTrail.settingsRouteIndex(stack), 0);
+
+  // Opening a computer from Settings sidebar pushes on top of settings while keeping settings in stack.
+  stack = settingsTrail.replaceAfterSettingsRoute(stack, { id: 2, kind: 'host_view', hostId: 'h1' });
+  assert.deepEqual(stack.map((r) => `${r.kind}:${r.hostId ?? ''}`), ['settings:', 'host_view:h1']);
+  assert.equal(settingsTrail.settingsRouteIndex(stack), 0);
+
+  // Drilling deeper into the computer keeps settings beneath it.
+  stack = stack.concat([{ id: 3, kind: 'host_general', hostId: 'h1' }]);
+  assert.equal(settingsTrail.settingsRouteIndex(stack), 0);
+
+  // Tapping another computer in the Settings sidebar replaces everything above settings.
+  stack = settingsTrail.replaceAfterSettingsRoute(stack, { id: 4, kind: 'host_view', hostId: 'h2' });
+  assert.deepEqual(stack.map((r) => `${r.kind}:${r.hostId ?? ''}`), ['settings:', 'host_view:h2']);
+
+  // Tapping a You sub-page in the Settings sidebar truncates back to settings so detail shows it.
+  stack = settingsTrail.truncateToSettingsRoute(stack);
+  assert.deepEqual(stack.map((r) => r.kind), ['settings']);
+
+  // Tapping Back on the Settings sidebar closes settings and everything opened from it.
+  stack = settingsTrail.replaceAfterSettingsRoute(stack, { id: 5, kind: 'host_view', hostId: 'h2' });
+  assert.deepEqual(settingsTrail.closeFromSettingsRoute(stack), []);
+});
+
+test('PageTitleBar reserves responsive HdsNavigation button margins across phone, medium, and wide panes', () => {
+  assert.ok(titleBarLayout !== null, 'PageTitleBarLayout.ts must exist');
+  const { computePageTitleBarInsets } = titleBarLayout;
+
+  // Wide tablet pane (like 998vp detail column): HdsNavigation uses 32vp outer margin + 40vp back button = 72vp.
+  const wideTwo = computePageTitleBarInsets(998, true, 2);
+  assert.equal(wideTwo.edge, 32);
+  assert.equal(wideTwo.leftAligned, true);
+  assert.ok(wideTwo.left >= 32 + 40 + 12, `wide left ${wideTwo.left} must clear 72vp back button`);
+  assert.ok(wideTwo.right >= 32 + 40 + 8 + 40 + 12, `wide right ${wideTwo.right} must clear 2 trailing buttons`);
+
+  const wideThree = computePageTitleBarInsets(998, true, 3);
+  assert.ok(wideThree.right >= 32 + 40 * 3 + 8 * 2 + 12, `wide 3-button right ${wideThree.right}`);
+
+  // Medium foldable pane (600..<840vp): 24vp outer margin + 40vp button = 64vp.
+  const medTwo = computePageTitleBarInsets(700, true, 2);
+  assert.equal(medTwo.edge, 24);
+  assert.ok(medTwo.left >= 24 + 40 + 12);
+  assert.ok(medTwo.right >= 24 + 40 + 8 + 40 + 12);
+
+  // Compact phone pane (<600vp): 16vp outer margin + 40vp button = 56vp.
+  const phoneTwo = computePageTitleBarInsets(390, true, 2);
+  assert.equal(phoneTwo.edge, 16);
+  assert.ok(phoneTwo.left >= 16 + 40 + 12);
+  assert.ok(phoneTwo.right >= 16 + 40 + 8 + 40 + 12);
+
+  // Centered title with 0 or 1 trailing actions stays symmetric and clears the back button on wide screens.
+  const wideZero = computePageTitleBarInsets(998, true, 0);
+  assert.equal(wideZero.leftAligned, false);
+  assert.equal(wideZero.left, wideZero.right);
+  assert.ok(wideZero.left >= 32 + 40 + 12);
 });

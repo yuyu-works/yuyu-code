@@ -5,6 +5,7 @@ import { all, controls, load, mountedComponent, open, textOn } from '../../../yu
 import * as drafts from '../main/ets/state/FileDrafts.ts';
 import * as protocol from '../main/ets/state/GitFilesProtocol.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { HostFilesState } from '../main/ets/state/HostFilesState.ts';
 import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
@@ -17,7 +18,7 @@ const pasteboard = {
   getSystemPasteboard: () => ({ setData: async text => copied.push(text) }),
 };
 const parts = {
-  emptySecuritySnapshot: () => ({ locked: false }), pasteboard, HostCallError, projectFilesText, ...load('state/AppearancePrefs.ets'),
+  emptySecuritySnapshot: () => ({ locked: false }), pasteboard, HostCallError, friendlyErrorWords, projectFilesText, ...load('state/AppearancePrefs.ets'),
   ...kit, ...protocol, ...drafts, hostFilesCopy, ...load('theme/GitFilesStrings.ets'),
   scaledFont: n => n, MONO_FONT_FAMILY: 'mono',
 };
@@ -450,7 +451,7 @@ test('an interrupted project read retries without replacing the saved baseline',
   const f = await project();
   f.readError = true;
   await f.mount();
-  assert.equal(f.preview?.errorText, 'offline');
+  assert.equal(f.preview?.errorText, friendlyErrorWords(new Error('offline'), 'en'));
   assert.equal(f.editor, undefined);
   f.readError = false;
   f.content = { ...f.content, text: 'C', version: 'v3' };

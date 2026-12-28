@@ -1,3 +1,7 @@
+import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
+import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { PendingActionTracker } from '../../../entry/src/main/ets/yuyu/YuyuPendingActions.ts';
+import * as requestFeedback from '../../../entry/src/main/ets/state/RequestAnswerFeedback.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -9,17 +13,10 @@ import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendin
 import { extractPendingAsk } from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
 
-const noopTracker = class {
-  isGroupPending() { return false; }
-  isShowingSpinner() { return false; }
-  pendingKeyForGroup() { return ''; }
-  dispose() {}
-  async run(_k, fn, opts) { try { await fn(); } catch (err) { opts?.onError?.(err, false); } }
-};
-
 const baseParts = {
   ...kit,
-  ...serverCopy,
+  ...serverCopy, ...botFeedback,
+  ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
   formatFileCount, yuyuUiCopy,
   botAsksText,
   pendingErrorMessage,
@@ -33,7 +30,7 @@ const baseParts = {
     control: '#2563eb', controlTint: '#eff6ff', att: '#b45309', attDot: '#d97706', attRing: '#f59e0b',
     planPaper: '#fafafa', tray: '#ffffff',
   }),
-  PendingActionTracker: noopTracker,
+  ownAnswers, PendingActionTracker, ...requestFeedback,
   showAppToast: () => {},
   openGuardedExternalLink: () => {},
   formatReportSubmitError: () => 'Report failed',
@@ -87,11 +84,12 @@ const mockStore = () => ({
   agentNameForHost: (_h, id) => id || 'Codex',
   botPendingAsks: {},
   answered: [],
+  async runBotAction(_key, _lead, _lang, action) { await action(); },
   async answerBotTargetAccess(...args) { this.answered.push(['target', ...args]); },
   async answerBotSshAccess(...args) { this.answered.push(['ssh', ...args]); },
-  async answerSettingsChange(...args) { this.answered.push(['settings', ...args]); },
+  async answerSettingsChange(...args) { this.answered.push(['settings', ...args]); return {}; },
   async answerBotChange(...args) { this.answered.push(['bot_change', ...args]); },
-  async answerMemory(...args) { this.answered.push(['memory', ...args]); },
+  async answerMemory(...args) { this.answered.push(['memory', ...args]); return {}; },
   async answerPendingBotAsk(ask, approve, overrideOptionId, check) {
     await kit.sendAnswer(ask.requestId, check, async () => {
       this.answered.push(['pending_bot_ask', ask.requestId, approve, overrideOptionId]);
@@ -306,7 +304,8 @@ test('RequestDock inSheet previews settings, bot_change, and memory, and falls b
   assert.ok(emptyLabels.some((l) => l.includes('Don')), 'refusal stays available');
 });
 
-test('BotNeedsApprovalCard and BotWorkApprovalDock forbid direct approve for bot_target_access/bot_change and enforce SecondTap + AnswerCheck', async () => {
+test('BotNeedsApprovalCard and BotWorkApprovalDock forbid direct approve for bot_target_access/bot_change and enforce SecondTap + AnswerCheck', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 20_000 });
   const item = {
     id: 'mac/s-bot', botId: 'b1', botName: 'OpsBot', homeHostId: 'mac', targetHostId: 'mac',
     fullSessionId: 'mac/s-bot', title: 'Setup access', projectName: 'repo', hostName: 'Mac',
@@ -323,6 +322,7 @@ test('BotNeedsApprovalCard and BotWorkApprovalDock forbid direct approve for bot
     };
     for (const Comp of [BotNeedsApprovalCard, BotWorkApprovalDock]) {
       const view = open(Comp, { store, items: [item], palette: {}, lang: 'en' });
+      t.mock.timers.tick(kit.OPEN_PAUSE_MS);
       const labels = controls(view).map((c) => c.label);
       assert.ok(labels.some((l) => l.includes('Review')), `${Comp.name} must require review for ${kind}: ${labels}`);
       assert.ok(!labels.some((l) => l.includes('Approve') && !l.includes('Review')), `${Comp.name} must not offer one-tap approve for ${kind}: ${labels}`);
@@ -347,29 +347,27 @@ test('BotNeedsApprovalCard and BotWorkApprovalDock forbid direct approve for bot
     declineOptionId: 'deny',
   });
   store.botPendingAsks = { 'mac/s-bot': makePermAsk('r1', 'ls') };
-  const realNow = Date.now;
-  let clock = 20_000;
-  Date.now = () => clock;
-  try {
-    const dock = open(BotWorkApprovalDock, { store, items: [item], palette: {}, lang: 'en' });
-    textOn(dock);
-    // Replace ask automatically (no user paging).
-    store.botPendingAsks = { 'mac/s-bot': makePermAsk('r2', 'npm publish') };
-    dock.onItemsChanged?.();
-    textOn(dock);
-    assert.ok(!controls(dock).some((c) => c.label.includes('Allow once')), 'Allow once must be disabled during SecondTap cooldown');
-    assert.ok(controls(dock).some((c) => c.label.includes('Decline')), 'Decline stays enabled during cooldown');
-    clock += kit.SECOND_TAP_MS + 10;
-    await press(dock, 'Allow once');
-    assert.equal(store.answered.length, 1);
-    assert.equal(store.answered[0][1], 'r2');
-    dock.aboutToDisappear?.();
-  } finally {
-    Date.now = realNow;
-  }
+  const dock = open(BotWorkApprovalDock, { store, items: [item], palette: {}, lang: 'en' });
+  textOn(dock);
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+  dock.getUIContext = () => ({});
+  // Replace ask automatically (no user paging).
+  store.botPendingAsks = { 'mac/s-bot': makePermAsk('r2', 'npm publish') };
+  dock.onItemsChanged?.();
+  textOn(dock);
+  assert.ok(!controls(dock).some((c) => c.label.includes('Allow once')), 'Allow once must be disabled during SecondTap cooldown');
+  assert.equal(dock.answersWait, true, 'a request replacement blocks both choices');
+  t.mock.timers.tick(kit.ANSWER_PAUSE_MS);
+  assert.ok(controls(dock).some((c) => c.label.includes('Decline')), 'Decline returns as soon as the new request settles');
+  t.mock.timers.tick(kit.SECOND_TAP_MS + 10);
+  await press(dock, 'Allow once');
+  assert.equal(store.answered.length, 1);
+  assert.equal(store.answered[0][1], 'r2');
+  dock.aboutToDisappear?.();
 });
 
-test('extractPendingAsk and Bot approval bars block one-tap approve for edit diffs (including 40-line diffs) and bare edits', () => {
+test('extractPendingAsk and Bot approval bars block one-tap approve for edit diffs (including 40-line diffs) and bare edits', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 20_000 });
   const lines = Array.from({ length: 40 }, (_, i) => ({ kind: 'add', text: `line ${i + 1}` }));
   const diffPerm = {
     requestId: 'r-diff-40',
@@ -406,6 +404,7 @@ test('extractPendingAsk and Bot approval bars block one-tap approve for edit dif
   store.botPendingAsks = { 'mac/s-bot': ask };
   for (const Comp of [BotNeedsApprovalCard, BotWorkApprovalDock]) {
     const view = open(Comp, { store, items: [item], palette: {}, lang: 'en' });
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS);
     const labels = controls(view).map((c) => c.label);
     assert.ok(labels.some((l) => l.includes('Review')), `${Comp.name} must require review for diff edit: ${labels}`);
     assert.ok(!labels.some((l) => l.includes('Allow once')), `${Comp.name} must hide Allow once for diff edit: ${labels}`);
@@ -454,87 +453,92 @@ test('BotTargetAccessCard shows full requestedProjectPath and both V2 cards rese
 });
 
 
-test('First popup pauses Allow in RequestDock(inSheet:false) and BotWorkApprovalDock while Deny stays immediate', async () => {
-  const realNow = Date.now;
-  let clock = 90_000;
-  Date.now = () => clock;
-  try {
-    // 1. RequestDock popping up in a session (inSheet: false)
-    const allowed = [];
-    const dockStore = {
-      textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
-      async resolvePermission(_s, rid, oid) { allowed.push([rid, oid]); },
-    };
-    const perm = {
-      requestId: 'r-pop-1', sessionId: 's1', actionKind: 'execute', toolKind: 'execute',
-      title: 'ls', command: 'ls', summary: '',
-      options: [
-        { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
-        { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
-      ],
-    };
-    const req = {
-      id: 'e-pop-1', entryId: 'e-pop-1', kind: 'permission', calm: false, answeredInline: false, closesOnExpire: false,
-      entry: { id: 'e-pop-1', kind: 'permission', createdAt: 1, permission: perm },
-    };
-    const dock = open(RequestDock, {
-      store: dockStore, sessionId: 'mac/s1', hostId: 'mac', hostName: 'Mac',
-      requests: [req], online: true, palette: {}, lang: 'en', inSheet: false,
-    });
-    textOn(dock);
-    assert.ok(!controls(dock).some((c) => c.label.includes('Allow once')), 'first auto-appearing card in session dock must disable Allow during cooldown');
-    await press(dock, 'Deny');
-    assert.deepEqual(allowed, [['r-pop-1', 'deny']], 'Deny must never be blocked by cooldown');
-    clock += kit.SECOND_TAP_MS + 10;
-    await press(dock, 'Allow once');
-    assert.deepEqual(allowed, [['r-pop-1', 'deny'], ['r-pop-1', 'once']]);
-    dock.aboutToDisappear?.();
+test('First popup pauses answers in RequestDock and BotWorkApprovalDock, then only Allow has a second-tap guard', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 20_000 });
+  // 1. RequestDock popping up in a session (inSheet: false)
+  const allowed = [];
+  const dockStore = {
+    textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
+    async resolvePermission(_s, rid, oid) { allowed.push([rid, oid]); return {}; },
+  };
+  const perm = {
+    requestId: 'r-pop-1', sessionId: 's1', actionKind: 'execute', toolKind: 'execute',
+    title: 'ls', command: 'ls', summary: '',
+    options: [
+      { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+      { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+    ],
+  };
+  const req = {
+    id: 'e-pop-1', entryId: 'e-pop-1', kind: 'permission', calm: false, answeredInline: false, closesOnExpire: false,
+    entry: { id: 'e-pop-1', kind: 'permission', createdAt: 1, permission: perm },
+  };
+  const dock = open(RequestDock, {
+    store: dockStore, sessionId: 'mac/s1', hostId: 'mac', hostName: 'Mac',
+    requests: [req], online: true, palette: {}, lang: 'en', inSheet: false,
+  });
+  textOn(dock);
+  assert.ok(!controls(dock).some((c) => c.label.includes('Allow once')), 'first auto-appearing card in session dock must disable Allow during cooldown');
+  assert.equal(dock.answersWait, true);
+  assert.ok(dock.isDockCooling(req));
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+  // Once the whole panel has settled, a second-tap guard alone must never block refusal.
+  dock.armCooldown(kit.requestAnswerId(req));
+  assert.ok(!controls(dock).some((c) => c.label.includes('Allow once')));
+  await press(dock, 'Deny');
+  assert.deepEqual(allowed, [['r-pop-1', 'deny']], 'Deny must never be blocked by cooldown');
+  t.mock.timers.tick(kit.SECOND_TAP_MS + 10);
+  await press(dock, 'Allow once');
+  assert.deepEqual(allowed, [['r-pop-1', 'deny'], ['r-pop-1', 'once']]);
+  dock.aboutToDisappear?.();
 
-    // 2. RequestDock opened by user (inSheet: true) allows immediately on first card
-    const sheetAllowed = [];
-    const sheetStore = {
-      textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
-      async resolvePermission(_s, rid, oid) { sheetAllowed.push([rid, oid]); },
-    };
-    const sheetDock = open(RequestDock, {
-      store: sheetStore, sessionId: 'mac/s1', hostId: 'mac', hostName: 'Mac',
-      requests: [req], online: true, palette: {}, lang: 'en', inSheet: true,
-    });
-    textOn(sheetDock);
-    await press(sheetDock, 'Allow once');
-    assert.deepEqual(sheetAllowed, [['r-pop-1', 'once']], 'user-opened sheet allows immediately');
+  // 2. RequestDock opened by user (inSheet: true) allows immediately on first card
+  const sheetAllowed = [];
+  const sheetStore = {
+    textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
+    async resolvePermission(_s, rid, oid) { sheetAllowed.push([rid, oid]); return {}; },
+  };
+  const sheetDock = open(RequestDock, {
+    store: sheetStore, sessionId: 'mac/s1', hostId: 'mac', hostName: 'Mac',
+    requests: [req], online: true, palette: {}, lang: 'en', inSheet: true,
+  });
+  textOn(sheetDock);
+  await press(sheetDock, 'Allow once');
+  assert.deepEqual(sheetAllowed, [['r-pop-1', 'once']], 'user-opened sheet allows immediately');
 
-    // 3. BotWorkApprovalDock first popup pauses Allow while Deny stays immediate
-    const botStore = mockStore();
-    const item = {
-      id: 'mac/s-first', botId: 'b1', botName: 'OpsBot', homeHostId: 'mac', targetHostId: 'mac',
-      fullSessionId: 'mac/s-first', title: 'Run ls', projectName: 'repo', hostName: 'Mac',
-      sourceKind: 'main', updatedAt: 1,
-    };
-    botStore.botPendingAsks = {
-      'mac/s-first': {
-        kind: 'permission', hostId: 'mac', sessionId: 's-first', fullSessionId: 'mac/s-first',
-        headline: 'ls', requestId: 'r-bot-first',
-        permission: { ...perm, requestId: 'r-bot-first' },
-        approveOptionId: 'once',
-        approve: { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
-        declineOptionId: 'deny',
-      },
-    };
-    const botDock = open(BotWorkApprovalDock, { store: botStore, items: [item], palette: {}, lang: 'en' });
-    textOn(botDock);
-    assert.ok(!controls(botDock).some((c) => c.label.includes('Allow once')), 'first popup in BotWorkApprovalDock must disable Approve during cooldown');
-    await press(botDock, 'Decline');
-    assert.equal(botStore.answered.length, 1);
-    assert.equal(botStore.answered[0][2], false, 'Decline must pass immediately');
-    clock += kit.SECOND_TAP_MS + 10;
-    await press(botDock, 'Allow once');
-    assert.equal(botStore.answered.length, 2);
-    assert.equal(botStore.answered[1][2], true);
-    botDock.aboutToDisappear?.();
-  } finally {
-    Date.now = realNow;
-  }
+  // 3. BotWorkApprovalDock first popup pauses Allow while Deny stays immediate
+  const botStore = mockStore();
+  const item = {
+    id: 'mac/s-first', botId: 'b1', botName: 'OpsBot', homeHostId: 'mac', targetHostId: 'mac',
+    fullSessionId: 'mac/s-first', title: 'Run ls', projectName: 'repo', hostName: 'Mac',
+    sourceKind: 'main', updatedAt: 1,
+  };
+  botStore.botPendingAsks = {
+    'mac/s-first': {
+      kind: 'permission', hostId: 'mac', sessionId: 's-first', fullSessionId: 'mac/s-first',
+      headline: 'ls', requestId: 'r-bot-first',
+      permission: { ...perm, requestId: 'r-bot-first' },
+      approveOptionId: 'once',
+      approve: { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+      declineOptionId: 'deny',
+    },
+  };
+  const botDock = open(BotWorkApprovalDock, { store: botStore, items: [item], palette: {}, lang: 'en' });
+  textOn(botDock);
+  assert.ok(!controls(botDock).some((c) => c.label.includes('Allow once')), 'first popup in BotWorkApprovalDock must disable Approve during cooldown');
+  assert.equal(botDock.answersWait, true);
+  assert.ok(botDock.secondTap.isCooling(botDock.lastAskId, Date.now()));
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+  botDock.secondTap.appear(botDock.lastAskId, Date.now());
+  assert.ok(!controls(botDock).some((c) => c.label.includes('Allow once')));
+  await press(botDock, 'Decline');
+  assert.equal(botStore.answered.length, 1);
+  assert.equal(botStore.answered[0][2], false, 'Decline must pass immediately');
+  t.mock.timers.tick(kit.SECOND_TAP_MS + 10);
+  await press(botDock, 'Allow once');
+  assert.equal(botStore.answered.length, 2);
+  assert.equal(botStore.answered[1][2], true);
+  botDock.aboutToDisappear?.();
 });
 
 
@@ -546,7 +550,7 @@ test('RequestDock SecondTap keys on requestAnswerId so a swapped request under t
     const allowed = [];
     const store = {
       textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
-      async resolvePermission(_s, rid, oid) { allowed.push([rid, oid]); },
+      async resolvePermission(_s, rid, oid) { allowed.push([rid, oid]); return {}; },
     };
     const makeReq = (requestId, cmd) => ({
       id: 'entry-same', entryId: 'entry-same', kind: 'permission', calm: false, answeredInline: false, closesOnExpire: false,

@@ -147,7 +147,7 @@ test('buildHomeProjectsForHost and buildHomeProjectsSnapshot keep No project fir
     [':none', '/work/gamma', '/work/beta', '/work/alpha', '/work/delta'],
   );
 
-  // Multi-host flat list in Custom sort still places No project first and pinned before unpinned.
+  // Multi-host flat list moves pinned projects into top Pinned (pinnedAt asc) and keeps No project first in flatItems.
   const host2 = makeHost('h2', 'Linux');
   const projects2 = [
     makeProject('/srv/api', 'API', { pinnedAt: 150 }),
@@ -169,16 +169,34 @@ test('buildHomeProjectsForHost and buildHomeProjectsSnapshot keep No project fir
     { h1: { pinnedProjectOrder: ['/work/beta', '/work/gamma'] } },
   );
   assert.deepEqual(
+    snap.pinned.projects.map((p) => p.row.id),
+    ['h1//work/gamma', 'h2//srv/api', 'h1//work/beta'],
+  );
+  assert.deepEqual(
     snap.flatItems.map((r) => r.id),
     [
       'h1/:none',
-      'h2//srv/api',
-      'h1//work/beta',
-      'h1//work/gamma',
       'h2//srv/web',
       'h1//work/alpha',
       'h1//work/delta',
     ],
+  );
+  // By-computer keeps pinnedProjectOrder under the host's pinnedProjects band.
+  const groupedSnap = buildHomeProjectsSnapshot(
+    [host, host2],
+    { h1: projects, h2: projects2 },
+    nodes.concat(nodes2),
+    true,
+    'computer',
+    'custom',
+    true,
+    [],
+    { h1: { pinnedProjectOrder: ['/work/beta', '/work/gamma'] } },
+  );
+  const g1 = groupedSnap.groups.find((g) => g.host.id === 'h1');
+  assert.deepEqual(
+    g1.pinnedProjects.map((r) => r.project?.path),
+    ['/work/beta', '/work/gamma'],
   );
 });
 

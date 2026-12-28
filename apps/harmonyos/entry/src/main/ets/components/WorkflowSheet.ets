@@ -327,8 +327,10 @@ export struct TaskStepsCard {
                   Text(this.actorLabel(step))
                     .fontSize(12.5)
                     .fontColor(this.effectivePick(step) !== undefined ? this.palette.control : this.palette.ink3)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    .maxLines(2)
+                    .textAlign(TextAlign.End)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: '60%' });
                   if (step.by !== 'you') {
                     YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.faint });
                   }

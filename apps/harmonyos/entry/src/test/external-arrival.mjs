@@ -1,7 +1,9 @@
+import { settingsRouteIndex } from '../main/ets/state/SettingsTrail.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
 import { RECORD_SINCE_KEY, RECORD_SINCE_UNSET } from '../main/ets/yuyu/YuyuWorkflowRecord.ts';
 
@@ -42,7 +44,7 @@ export function launch(parts = {}, abilityParts = {}) {
     onHostEvent() {}, loadAppearance() {}, loadOfflineBotShares() {}, syncNotificationsNow() {},
   };
   const { Index } = load('pages/Index.ets', {
-    ...kit, ...copy, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
+    ...kit, ...copy, SettingsScroll, settingsRouteIndex, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
     emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: false }),
     notificationController: {}, updateSessionCard() {},
     closedShareSheet: () => ({}), deviceCache: () => null, botAvatarImageStore: {}, artifactTitles: {},

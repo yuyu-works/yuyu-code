@@ -22,6 +22,8 @@ import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { ChoiceMenu } from './ChoiceMenu';
+import type { ChoiceMenuItem } from './ChoiceMenu';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -174,6 +176,20 @@ export struct ArtifactCommentsSheet {
     }
   }
 
+  private sendTargetMenuItems(): ChoiceMenuItem[] {
+    return this.sendTargets().slice(0, 8).map((s: SessionSummary): ChoiceMenuItem => ({
+      key: `st-${s.id}`,
+      label: s.title,
+      selected: s.id === this.selectedSessionId,
+      action: (): void => { this.selectedSessionId = s.id; },
+    }));
+  }
+
+  @Builder
+  private SendTargetMenu() {
+    ChoiceMenu({ items: this.sendTargetMenuItems(), lang: this.language });
+  }
+
   build() {
     Column({ space: 0 }) {
       Row({ space: 10 }) {
@@ -299,10 +315,7 @@ export struct ArtifactCommentsSheet {
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             .alignItems(HorizontalAlign.Start).layoutWeight(1)
-            .bindMenu(this.sendTargets().slice(0, 8).map((s: SessionSummary): MenuElement => ({
-              value: (s.id === this.selectedSessionId ? '✓ ' : '') + s.title,
-              action: (): void => { this.selectedSessionId = s.id; },
-            })));
+            .bindMenu(this.SendTargetMenu);
             Button(`${this.copy().send} (${this.pendingUnsentThreads().length})`)
               .height(36).fontSize(13.5).fontWeight(600)
               .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)

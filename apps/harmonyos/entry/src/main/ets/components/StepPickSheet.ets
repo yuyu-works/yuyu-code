@@ -3,9 +3,10 @@
 // respecting AgentStartOptions.noLevels, reviewOf conflict warning, and optional
 // workflow-wide "Use for every task" pin toggle.
 
-import { showingConfigOptions } from '@yuyu/kit';
+import { modelLine, originText, showingConfigOptions } from '@yuyu/kit';
 import type {
   ConfigChoice,
+  NamedModelChoice,
   SessionConfig,
   StepPick,
 } from '@yuyu/kit';
@@ -66,12 +67,6 @@ export struct StepPickSheet {
       if (mCfg !== undefined) picks.set(mCfg.id, model);
     }
     return showingConfigOptions(entry.config, picks, entry.levels ?? {}, entry.noLevels ?? []);
-  }
-
-  private modelChoicesFor(agentId: string): ConfigChoice[] {
-    const cfgs = this.configsFor(agentId, '');
-    const mCfg = cfgs.find((c: SessionConfig): boolean => c.category === 'model');
-    return mCfg !== undefined ? mCfg.choices : [];
   }
 
   private effortChoicesFor(agentId: string, model: string): ConfigChoice[] {
@@ -201,12 +196,20 @@ export struct StepPickSheet {
                   .alignItems(VerticalAlign.Center)
                   .onClick((): void => this.pickAgent(ag.id, ''));
 
-                  if (this.modelChoicesFor(ag.id).length > 0) {
+                  if (this.store.startModelWords(this.hostId, ag.id).length > 0) {
                     Flex({ wrap: FlexWrap.Wrap }) {
                       ForEach(
-                        this.modelChoicesFor(ag.id),
-                        (mc: ConfigChoice) => {
-                          Text(mc.name)
+                        this.store.startModelWords(this.hostId, ag.id),
+                        (mc: NamedModelChoice) => {
+                          Text() {
+                            if (originText(mc.words).length > 0) {
+                              Span(`${originText(mc.words)}  `)
+                                .fontWeight(FontWeight.Regular)
+                                .fontColor(this.selectedAgentId === ag.id && this.selectedModel === mc.value
+                                  ? '#CCFFFFFF' : this.palette.ink3);
+                            }
+                            Span(mc.words.name);
+                          }
                             .fontSize(12.5)
                             .fontWeight(this.selectedAgentId === ag.id && this.selectedModel === mc.value
                               ? 600 : 500)
@@ -221,7 +224,7 @@ export struct StepPickSheet {
                               : this.palette.subtle)
                             .onClick((): void => this.pickAgent(ag.id, mc.value));
                         },
-                        (mc: ConfigChoice): string => `${ag.id}:${mc.value}`,
+                        (mc: NamedModelChoice): string => `${ag.id}:${mc.value}:${modelLine(mc.words)}`,
                       );
                     }
                     .width('100%');

@@ -40,6 +40,7 @@ import { hostStorageStrings } from '../yuyu/HostStorageStrings';
 import type { LiveProject } from '../state/LiveSessions';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import { roleText } from '../yuyu/YuyuRoleText';
+import { SettingsScroll } from '../state/SettingsScroll';
 import {
   emptyRelaySnapshot,
   RELAY_REGION_STATE_KEY,
@@ -104,6 +105,10 @@ export struct HostViewPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop @Watch('probeFiles') hostId: string = '';
+  /** The page is built anew when the one opened from it closes, so its place is kept outside it. */
+  routeId: number = 0;
+  scroll: SettingsScroll<number> = new SettingsScroll<number>();
+  private readonly scroller: Scroller = new Scroller();
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -545,7 +550,7 @@ export struct HostViewPage {
             {
               content: {
                 icon: $r('sys.symbol.pencil_line'),
-                label: hostAdminStrings(this.strings.language).renameHost,
+                label: this.strings.raHostNameEditTitle,
                 action: () => {
                   this.openRename();
                 },
@@ -574,7 +579,7 @@ export struct HostViewPage {
         onBack: (): void => this.onBack(),
       });
 
-      Scroll() {
+      Scroll(this.scroller) {
         Column({ space: 16 }) {
           if (this.host() !== undefined) {
             // Diagnostics active banners (recording / debug mode)
@@ -627,7 +632,7 @@ export struct HostViewPage {
               .layoutWeight(1);
 
               if (this.online()) {
-                Button(hostAdminStrings(this.strings.language).renameHost)
+                Button(this.strings.raHostNameEditTitle)
                   .height(30)
                   .padding({ left: 10, right: 10 })
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -1164,7 +1169,9 @@ export struct HostViewPage {
       }
       .align(Alignment.Top)
       .layoutWeight(1)
-      .scrollBar(BarState.Off);
+      .scrollBar(BarState.Off)
+      .initialOffset({ xOffset: 0, yOffset: this.scroll.offsetOf(this.routeId) })
+      .onDidScroll((): void => this.scroll.moved(this.routeId, this.scroller.currentOffset().yOffset));
 
       // Separate zero-size sheet anchors so ArkUI binds each modal independently.
       Column().width(0).height(0).bindSheet($$this.showRenameSheet, this.RenameSheet, {
@@ -1182,6 +1189,7 @@ export struct HostViewPage {
       Column().width(0).height(0).bindSheet($$this.showIconPicker, this.IconPickerModal, {
         height: SheetSize.LARGE,
         dragBar: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
         onDisappear: (): void => {
           this.showIconPicker = false;

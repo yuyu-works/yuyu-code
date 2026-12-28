@@ -22,7 +22,7 @@ for (const width of [390, 1200]) {
       page.instanceState.gate = '';
       Object.assign(page.store, {
         hosts: [{ id: 'host' }], workflowOwner: () => 'owner', activeSessionId: null, overviewReadyCount: () => 0,
-        pairing: { active: false }, pairingReviews: [], newlyPairedHostId: '', frontPairingRequest: null,
+        subagentListSessionId: '', pairing: { active: false }, pairingReviews: [], newlyPairedHostId: '', frontPairingRequest: null,
       });
       if (kind === 'create') page.openNewSession('host', '/project');
       else page.openSubSessionPage('host/parent', kind);

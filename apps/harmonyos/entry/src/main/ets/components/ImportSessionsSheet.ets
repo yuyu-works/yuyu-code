@@ -71,7 +71,8 @@ export struct ImportSessionsSheet {
 
   private cacheExpiresAtMs(item: ImportableSession): number | undefined {
     const expiry = resolveCacheExpiry(this.selectedAgentId, item.cache, null, null);
-    return expiry !== null && expiry.expiresAt !== null ? expiry.expiresAt : undefined;
+    return expiry !== null && expiry.expiresAt !== null
+      ? this.store.onPhoneClock(this.hostId, expiry.expiresAt) : undefined;
   }
 
   private selectableItems(): ImportableSession[] {

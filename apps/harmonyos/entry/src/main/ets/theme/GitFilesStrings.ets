@@ -279,7 +279,7 @@ const ZH: GitFilesCopy = {
   draftedFromCommits: '根据分支上的提交起草',
   selectAll: '全选',
   discardEllipsis: '放弃…',
-  discard: '丢弃',
+  discard: '放弃',
   discardWarning: '这些文件会回到上一次提交时的样子，新文件会被删除。这一步无法撤销。',
   createPr: '创建拉取请求',
   createPrEllipsis: '创建拉取请求…',

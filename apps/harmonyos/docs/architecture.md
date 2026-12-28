@@ -19,4 +19,8 @@ Remote Desktop nodes; hardware decoding, input and clipboard are still being ver
 physical devices), and has no Huawei Push Kit integration. Relay policies and the push
 envelope format are part of the shared protocol.
 
+The system follows the app's chosen color mode. Approval controls pause as the keyboard moves,
+and a one-line approval requires a complete, single-step request within 60 width units.
+Terminal replay and subsequent output share [one ordered stream](terminals.md).
+
 See [development](development.md) for builds, tests and pairing.

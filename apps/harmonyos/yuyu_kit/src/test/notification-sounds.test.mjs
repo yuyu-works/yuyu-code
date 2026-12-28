@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { PublishedNotices } from '../../../entry/src/main/ets/state/PublishedNotices.ts';
 import * as kit from '../main/ets/index.ts';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
@@ -35,7 +36,7 @@ function controller({ themed = [], refuse = () => false, dates = false } = {}) {
     flush: async () => {},
   }) };
   const parts = {
-    ...kit, ...subscriptionAlerts, SUBSCRIPTION_DATES: dates, preferences, canIUse: () => true, hilog: { warn() {} },
+    ...kit, ...subscriptionAlerts, PublishedNotices, SUBSCRIPTION_DATES: dates, preferences, canIUse: () => true, hilog: { warn() {} },
     AppStorage: { setOrCreate() {} }, ...noticeAnswers, notificationPermissionOption, waitingNotification,
     util: { generateRandomUUID: () => `button-${ids++}` },
     wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async (info) => info },

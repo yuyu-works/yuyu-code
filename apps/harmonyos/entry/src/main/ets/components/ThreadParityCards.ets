@@ -8,18 +8,20 @@
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
-  elapsed,
   formatEffortChoiceLabel,
   formatModelChoiceLabel,
   formatProviderChoicesInText,
   formatToolShortName,
   wordedText,
+  modelLine,
+  originText,
 } from '@yuyu/kit';
 import type {
   FromYuyuEvent,
   HostModelProvider,
   HostSummary,
   ModelChoiceOptionEntry,
+  ModelWords,
   RemoteDelegationEntry,
   SessionSummary,
   SessionViewer,
@@ -796,10 +798,18 @@ export struct UnknownEntryCard {
 // 5. StepCheckCard: workflow report_step / pick_step_agents (NO left stripe!)
 // ============================================================================
 
+/** Who a pick of a step check names: its agent and, when it has one of its own, the model. */
+export interface StepPickName {
+  agent: string;
+  model?: ModelWords;
+}
+
 @Component
 export struct StepCheckCard {
   @Prop toolTitle: string = '';
   @Prop checkData: StepCheckData;
+  /** The names for each of its picks, in their order. */
+  @Prop pickNames: StepPickName[] = [];
   @Prop durationLabel: string = '';
   @Prop agentOptions: ModelChoiceOptionEntry[] = [];
   @Prop providers: HostModelProvider[] = [];
@@ -810,6 +820,11 @@ export struct StepCheckCard {
 
   @State private open: boolean = true;
   @State private showAnswer: boolean = false;
+
+  private pickLine(at: number): string {
+    const name = this.pickNames[at];
+    return name === undefined ? '' : [name.agent, name.model !== undefined ? modelLine(name.model) : ''].join(' · ');
+  }
 
   private cardTitle(): string {
     const s = sessionStrings(this.lang);
@@ -826,7 +841,7 @@ export struct StepCheckCard {
     return steps.length > 0 ? `${s.stepCheckPickTitle} · ${steps.join(', ')}` : s.stepCheckPickTitle;
   }
 
-  private pickHeading(item: StepCheckPickItem): string {
+  private pickHeading(item: StepCheckPickItem, index: number): string {
     let agentLabel = item.agentId;
     for (let i = 0; i < this.hostAgents.length; i++) {
       if (this.hostAgents[i].id === item.agentId && this.hostAgents[i].name.length > 0) {
@@ -848,8 +863,11 @@ export struct StepCheckCard {
       this.agentOptions,
       this.providers,
     );
-    const parts: string[] = [agentLabel];
-    if (modelLabel !== null) parts.push(modelLabel);
+    const pick = this.pickNames[index];
+    const parts: string[] = [pick?.agent || agentLabel];
+    if (pick?.model !== undefined && originText(pick.model).length > 0) parts.push(modelLine(pick.model));
+    else if (modelLabel !== null) parts.push(modelLabel);
+    else if (pick?.model !== undefined) parts.push(pick.model.name);
     if (effortLabel !== null) parts.push(effortLabel);
     parts.push(item.step);
     return parts.join(' · ');
@@ -971,7 +989,7 @@ export struct StepCheckCard {
           if (this.checkData.picks.length > 0) {
             ForEach(this.checkData.picks, (item: StepCheckPickItem, idx: number) => {
               Column({ space: 4 }) {
-                Text(this.pickHeading(item))
+                Text(this.pickHeading(item, idx))
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.threadInk);
@@ -988,7 +1006,7 @@ export struct StepCheckCard {
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start);
-            }, (item: StepCheckPickItem, idx: number): string => `pick:${idx}:${item.step}`);
+            }, (item: StepCheckPickItem, idx: number): string => `pick:${idx}:${item.step}:${this.pickLine(idx)}`);
           }
 
           if (this.checkData.lines.length > 0) {

@@ -39,7 +39,7 @@ async function picker(t, features = ['browser-select-tab'], firstRead) {
     const result = method === 'browser.tabs' ? await (env.read ?? { tabs: env.tabs }) : await env.reply;
     return client.wire.receive({ type: 'response', id, result });
   };
-  const parts = { ...kit, ...browser, browserTabsText, securityLock, ...load('theme/TerminalDevicesStrings.ets') };
+  const parts = { ...kit, ...browser, scaledFont: n => n, browserTabsText, securityLock, ...load('theme/TerminalDevicesStrings.ets') };
   const { BrowserLivePage } = load('pages/BrowserLivePage.ets', {
     ...parts, ...load('components/LiveSurfaceParts.ets', parts), CancelButtonStyle: { INPUT: 'input' },
   });
@@ -572,14 +572,18 @@ test('a different computer never loads this session and stale menus cannot refer
 function preview() {
   const parts = { ...kit, ...browser, ...load('theme/TerminalDevicesStrings.ets') };
   const { BrowserLivePage } = load('pages/BrowserLivePage.ets', {
-    ...parts, ...load('components/LiveSurfaceParts.ets', parts), CancelButtonStyle: { INPUT: 'input' },
+    ...parts, ...load('components/LiveSurfaceParts.ets', parts), scaledFont: n => n, CancelButtonStyle: { INPUT: 'input' },
   });
   const tab = { id: 't', by: 'user', title: 'Example', url: 'https://example.org/path', allowed: true };
   const calls = [];
   const page = Object.assign(new BrowserLivePage.struct(), {
-    hostId: 'mac', sessionId: 'mac/s', palette: {}, tabRefresh: 'ready',
+    hostId: 'mac', sessionId: 'mac/s', palette: {}, tabRefresh: 'ready', visible: true, generation: 1,
     tabs: [tab], selectedTabId: 't', addressDraft: tab.url,
-    store: { hostById: () => undefined, findSession: () => undefined, hostWelcomeFeatures: () => [kit.BROWSER_CONTROL_FEATURE] },
+    store: {
+      hostOnline: () => true, hostById: () => undefined, findSession: () => undefined,
+      hostWelcomeFeatures: () => [kit.BROWSER_CONTROL_FEATURE], hostConnectionGeneration: () => 1,
+      browserTabsForSession: () => page.tabs,
+    },
     runBrowserRpc: async (...args) => { calls.push(args); },
   });
   return { page, tab, calls };
@@ -631,4 +635,14 @@ test('only a current user grant can be revoked, including when the agent is idle
   page.sessionId = 'mac/other';
   menu.action();
   assert.equal(calls.length, 1);
+});
+
+test('browser controls from a previous server cannot revoke access on the new one', () => {
+  const { page, tab, calls } = preview();
+  page.openedScope = page.store.hostViewScope = 'original server';
+  const revoke = page.tabMenu(tab).find(item => item.value === 'Stop Agent using it');
+  page.store.hostViewScope = 'another server';
+  revoke.action();
+  assert.deepEqual(calls, []);
+  assert.equal(page.canControl(), false);
 });

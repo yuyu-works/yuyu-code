@@ -1,3 +1,4 @@
+import { formatBotActionFailure } from '../main/ets/state/BotActionFeedback.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
@@ -10,7 +11,7 @@ import { botCreationRefused } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 const parts = {
   ...kit,
   ...load('theme/BotStrings.ets', kit),
-  botCreationRefused,
+  botCreationRefused, formatBotActionFailure, LengthMetrics: { vp: n => n },
   scaledFont: size => size,
   YuyuType: { button: { size: 14 }, buttonSmall: { size: 12 } },
 };

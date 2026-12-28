@@ -1,4 +1,5 @@
 import type { BotView, Project, SessionSummary } from '../../../../../yuyu_kit/src/main/ets/index';
+import { activeProjectOwnerByPath, projectGroupPath } from '../../../../../yuyu_kit/src/main/ets/model/ProjectSessionOrder';
 import type { CardStatus } from './SessionSnapshot';
 import { validCardId } from './SessionSnapshot';
 import { cardKey, homeSnapshot, trimOverview, visibleRow } from './HomeSnapshot';
@@ -13,6 +14,7 @@ export function projectOrder(a: RankedProject, b: RankedProject): number {
 
 export function projectItems(host: string, folders: Project[], sessions: SessionSummary[], details: boolean,
   paths: Map<string, string>, statusOf: (session: SessionSummary) => CardStatus): RankedProject[] {
+  const owners = activeProjectOwnerByPath(folders);
   const indexed: Map<string, RankedProject> = new Map();
   for (const folder of folders) {
     if (folder.missing || folder.archivedAt !== undefined) continue;
@@ -23,9 +25,11 @@ export function projectItems(host: string, folders: Project[], sessions: Session
   }
   const order = ['waiting', 'running', 'done'];
   for (const session of sessions) {
-    if (session.hostId !== host || session.parentId || session.scratch || session.origin === 'bot_main' ||
+    if (session.hostId !== host || session.parentId || session.origin === 'bot_main' ||
       session.origin === 'bot_work' || session.origin === 'subagent') continue;
-    const item = indexed.get(session.projectPath);
+    const path = projectGroupPath(owners, session.projectPath, session.scratch);
+    if (path === null) continue;
+    const item = indexed.get(path);
     if (!item) continue;
     item.updatedAt = Math.max(item.updatedAt, session.updatedAt);
     const status = statusOf(session);

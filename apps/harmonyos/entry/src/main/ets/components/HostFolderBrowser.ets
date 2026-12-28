@@ -19,6 +19,7 @@ import {
 } from '@yuyu/kit';
 import type { HostFolderCrumb, HostFolderPlatform, HostFolderShortcut } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { LiveProject } from '../state/LiveSessions';
 import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
@@ -142,7 +143,7 @@ export struct HostFolderBrowser {
         this.drivesSupported = false;
         void this.load(previous || '~');
       } else {
-        this.failure = message || this.strings.nsFolderFailed;
+        this.failure = friendlyErrorWords(error, this.strings.language, this.strings.nsFolderFailed);
       }
     } finally {
       if (token === this.generation) this.reading = false;
@@ -211,8 +212,7 @@ export struct HostFolderBrowser {
       await this.load(this.path);
       this.picked = createdPath;
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      this.newFolderError = msg.length > 0 ? msg : hs.couldNotCreateFolder;
+      this.newFolderError = friendlyErrorWords(error, this.strings.language, hs.couldNotCreateFolder);
     } finally {
       this.creatingFolder = false;
     }

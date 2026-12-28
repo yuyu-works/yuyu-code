@@ -235,6 +235,7 @@ export interface LiveHostCallbacks {
   onReceive: (rawJson: string) => void;
   expectsResponse?: (id: number) => boolean;
   onResponseFailure?: (id: number, cause: ResponseFailure) => void;
+  onAnswering?: (requestId: number) => void;
   onDisconnect: (error: Error) => void;
   onVerificationCode: (code: string) => void;
   /** Reports a round trip measured while no PathPings times the path, as on a standby. */
@@ -510,6 +511,7 @@ export class HostConnection {
   private routeTimers: ReturnType<typeof setTimeout>[] = [];
   private rejectRoutes: ((error: Error) => void) | null = null;
   private dialCancel: CancelController = new CancelController();
+  private attemptTimedOut: boolean = false;
   private heartbeat: ReturnType<typeof setTimeout> | undefined;
   private earlyCompareTimer: ReturnType<typeof setTimeout> | undefined;
   private ackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1029,6 +1031,12 @@ export class HostConnection {
     return !upload.cancelled;
   }
 
+  timeoutAttempt(error: Error): void {
+    if (this.ended !== null) return;
+    this.attemptTimedOut = true;
+    this.disconnect(error);
+  }
+
   disconnect(error: Error = new Error('Disconnected')): void {
     if (this.ended !== null) return;
     this.ended = error;
@@ -1510,6 +1518,7 @@ export class HostConnection {
             ? (origin: string): boolean => this.pathTimes!.isCoolingDown(`relay ${origin}`)
             : undefined,
           signal: race.signal,
+          timedOut: (): boolean => this.attemptTimedOut,
           credentialRefused: check?.refused,
           open: (target: RelayEndpoint, attemptSignal: CancelSignal): Promise<FrameTransport> => {
             // Strict zero-token-leakage invariant: own relays NEVER receive Kettu tokens.
@@ -1748,6 +1757,7 @@ export class HostConnection {
         ? (origin: string): boolean => this.pathTimes!.isCoolingDown(`relay ${origin}`)
         : undefined,
       signal,
+      timedOut: (): boolean => this.attemptTimedOut,
       open: (endpoint: RelayEndpoint, attemptSignal: CancelSignal): Promise<FrameTransport> => {
         const route = byOrigin.get(endpoint.origin);
         if (route === undefined) return Promise.reject(new Error('Unknown relay route'));
@@ -2241,6 +2251,7 @@ export class HostConnection {
         this.downloads.rejectStream(stream);
         this.callbacks.onResponseFailure?.(value.id, 'invalid_message');
       } else {
+        this.callbacks.onAnswering?.(value.id);
         this.downloads.beginResponse(value.id, stream, size, encoding === 'deflate');
       }
     } else if (value.type === 'response' && typeof value.id === 'number' && placeholders.length > 0) {

@@ -4,6 +4,7 @@
 // invokes agents.install, and supports Re-detect via agents.detectedPrograms.
 
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { LiveAgentStatus } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -41,7 +42,7 @@ export struct AgentGuide {
       await this.store.installHostAgent(this.hostId, agent.id);
       this.onChanged();
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.installingId = '';
     }
@@ -55,7 +56,7 @@ export struct AgentGuide {
       await this.store.redetectHostAgents(this.hostId);
       this.onChanged();
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.redetecting = false;
     }

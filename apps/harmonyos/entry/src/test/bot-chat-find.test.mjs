@@ -1,3 +1,4 @@
+import { ownAnswers } from '../main/ets/state/HostSessions.ts';
 // Find in session inside a Bot chat: opens from the existing chat switcher menu,
 // reuses SessionDetailPage's find bar and search/jump logic on this chat's session (#1279).
 
@@ -31,7 +32,7 @@ function loadHarness() {
   let lastSessionProps = null;
   const parts = {
     ...kit,
-    ...botHelpers,
+    ...botHelpers, ownAnswers, LengthMetrics: { vp: n => n },
     firstMessageDraftId,
     joinDraftText,
     ThreadPlace,
@@ -75,7 +76,6 @@ function loadHarness() {
     prStateColor: () => '#666',
     signalColor: () => '#0a0',
     codexSignInText: () => ({}),
-    YuyuIcon: noop,
     TurnDots: noop,
     BotAvatarView: noop,
     BotSourceBadge: noop,

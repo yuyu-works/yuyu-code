@@ -2564,3 +2564,111 @@ test('a trial rejects a welcome before hello even when its host is authenticated
   assert.equal(candidate.failure?.message, 'Unexpected message before hello');
   assert.equal(candidate.resumeCursor, undefined);
 });
+
+test('a path that is not clearly faster leaves the link connected where it is, and requests go on', { timeout: 30000 }, async t => {
+  const f = await clocked(t, { [RELAY_URL]: [100], direct: [90] });
+  // Finish the first handshake ping before advancing the same clock for the direct probe.
+  await f.settled();
+  const relay = f.current;
+  f.direct = true;
+  f.link.networkChanged(false);
+  await f.until(() => f.rounds.some(round => round.path === 'direct'));
+  await f.until(() => !f.link.comparing);
+  assert.ok(f.rounds.every(round => round === relay || round.closed), JSON.stringify(f.rounds.map(r => [r.path, r.closed, r.hello?.standby])));
+  assert.equal(f.current, relay);
+  assert.equal(relay.closed, false);
+  assert.deepEqual(f.states, ['connecting', 'connected']);
+  const pending = f.request(2);
+  await f.until(() => f.read.length === 2);
+  await f.publish({ type: 'response', id: 2, result: null });
+  await pending;
+  assert.equal(f.received.length, 2);
+  assert.deepEqual(f.received[1], { type: 'response', id: 2, result: null });
+});
+
+test('HostLink outer attempt deadline cools down started silent relays, while user close and background report nothing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 200000 });
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const key = await crypto.generateX25519KeyPair();
+  const id = encodeBase64Url(hostKey.publicKey);
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const sg = 'https://sg.yuyu-code-relay.anzhiyu.com';
+  const ownOrigin = 'https://own.example:7443';
+  const hostRelay = { id: 'bbbbbbbbbbbbbbbbbbbbbbbbbb', urls: [hk, sg], own: { url: ownOrigin } };
+
+  const runSilentDial = async (mode) => {
+    const attempted = [];
+    const failed = [];
+    const dialed = [];
+    const link = new HostLink({
+      async dialDirect() { throw new Error('no LAN'); },
+      async dialRelay(origin, _id, _tok, _onDrain, _pin, opts) {
+        dialed.push(origin);
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.onCancel(() => reject(new Error('cancelled')));
+        });
+      },
+    }, {
+      appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+      isOfficialRelayAllowed: () => true,
+      prepareRelayToken: async () => 'scoped-token',
+      resolveRelayTargets: () => [
+        { origin: hk, pin: null, sendsToken: true, penaltyMs: 0 },
+        { origin: ownOrigin, pin: null, sendsToken: false, penaltyMs: 0 },
+        { origin: sg, pin: null, sendsToken: true, penaltyMs: 0 },
+      ],
+      onRelayAttempted: (origin, outcome) => attempted.push([origin, outcome]),
+      onRelayFailed: origin => failed.push(origin),
+    }, {
+      onState() {},
+      onReceive() {},
+      onConnected() {},
+    });
+    t.after(() => link.close());
+    link.start({ id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
+      addresses: [], relay: hostRelay }, key);
+    await until(() => dialed.length > 0);
+    t.mock.timers.tick(2000);
+    await until(() => dialed.length > 1);
+    t.mock.timers.tick(2000);
+    await until(() => dialed.length > 2);
+    assert.deepEqual(dialed, [hk, ownOrigin, sg]);
+
+    if (mode === 'timeout') {
+      // 3 relays => outer attemptTimeoutMs = 10000 + 2 * 2000 = 14000ms (already ticked 4000ms).
+      t.mock.timers.tick(10000);
+      await Promise.resolve();
+      await Promise.resolve();
+    } else if (mode === 'close') {
+      link.close();
+      await Promise.resolve();
+    } else if (mode === 'background') {
+      link.setForeground(false);
+      await Promise.resolve();
+    }
+    return { link, attempted, failed };
+  };
+
+  // Outer attempt timer firing must record every started silent relay once and cool them down.
+  const timed = await runSilentDial('timeout');
+  assert.deepEqual(timed.attempted, [[hk, 'unreachable'], [sg, 'unreachable']]);
+  assert.deepEqual(timed.failed, [ownOrigin]);
+  assert.equal(timed.link.times.isCoolingDown(`relay ${hk}`), true);
+  assert.equal(timed.link.times.isCoolingDown(`relay ${ownOrigin}`), true);
+  assert.equal(timed.link.times.isCoolingDown(`relay ${sg}`), true);
+  timed.link.close();
+
+  // User-initiated close during dial must report nothing.
+  const closed = await runSilentDial('close');
+  assert.deepEqual(closed.attempted, []);
+  assert.deepEqual(closed.failed, []);
+  assert.equal(closed.link.times.isCoolingDown(`relay ${hk}`), false);
+
+  // Moving app to background during dial must report nothing.
+  const bg = await runSilentDial('background');
+  assert.deepEqual(bg.attempted, []);
+  assert.deepEqual(bg.failed, []);
+  assert.equal(bg.link.times.isCoolingDown(`relay ${hk}`), false);
+  bg.link.close();
+});

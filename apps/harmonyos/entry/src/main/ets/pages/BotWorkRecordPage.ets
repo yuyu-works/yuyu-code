@@ -16,6 +16,7 @@ import type {
   BotView,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatBotCount } from '../state/BotCountText';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import {
@@ -162,7 +163,11 @@ export struct BotWorkRecordPage {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
           if (this.earlierFor(req).length > 0) {
-            Text(botV2Strings(this.lang()).retriesCount.replace('{n}', String(this.earlierFor(req).length)))
+            Text(formatBotCount(
+              this.earlierFor(req).length,
+              botV2Strings(this.lang()).retryCount,
+              botV2Strings(this.lang()).retriesCount,
+            ))
               .fontSize(scaledFont(11, this.store.textSizeIndex))
               .fontColor(this.palette.ink3);
           }

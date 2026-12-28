@@ -37,6 +37,7 @@ import {
   teamInUse,
   SavedInstanceRecord,
   yuyuShownName,
+  resolveThemeColorModePolicy,
 } from '@yuyu/kit';
 import type {
   AdaptiveLayoutMetrics,
@@ -65,6 +66,7 @@ import type {
   SwarmPendingApproval,
   TeamUnsupportedTarget,
   ThemeMode,
+  OverviewReviewFilter,
 } from '@yuyu/kit';
 import { ACCOUNT_STATE_KEY, accountScopeKey, accountSession, signInAccount } from '../state/AccountState';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
@@ -101,7 +103,13 @@ import {
   DEMO_HERO_SESSION_ID,
   DEMO_MAC_HOST_ID,
   DEMO_PROJECT_HARMONY,
+  DEMO_SUBAGENT_GATEWAY_ID,
+  DEMO_SUBAGENT_MANY_ID,
+  DEMO_SUBAGENT_PARENT_ID,
   DEMO_SWARM_DONE_SESSION_ID,
+  PIN_DEMO_LEGACY_SESSION_ID,
+  PIN_DEMO_MAC_ID,
+  PIN_DEMO_RELEASE_SESSION_ID,
 } from '../state/DemoHostResponder';
 import type { SessionCardLink } from '../form/SessionCardFeed';
 import { cardEditor, cardOptions, chooseCard, readCardUsage, sessionCardFeed, updateSessionCard } from '../form/SessionWidget';
@@ -121,6 +129,8 @@ import type { NeedItem } from '../state/RequestStore';
 import { backToMyComputers, openTeam, showComputers, takeTeamInvite, teamDesk, TEAM_INVITE_ARRIVAL_KEY, TEAM_STATE_KEY } from '../state/TeamState';
 import { noticedRequest, noticeQuestionChoiceAnswer, resolvePendingPressEnvelope } from '../state/NotificationAnswers';
 import type { NoticePress } from '../state/NotificationAnswers';
+import { systemColorMode } from '../state/SystemColorMode';
+import type { PublishedNotice, WaitingPlace } from '../state/PublishedNotices';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
 import { pairingText } from '../yuyu/YuyuPairingText';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
@@ -186,7 +196,13 @@ import { PairingRequestSheet } from '../components/PairingRequestSheet';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { appUpdateStore } from '../state/AppUpdateStore';
 import { SettingsScroll } from '../state/SettingsScroll';
-import { settingsBack } from '../state/SettingsTrail';
+import {
+  closeFromSettingsRoute,
+  replaceAfterSettingsRoute,
+  settingsBack,
+  settingsRouteIndex,
+  truncateToSettingsRoute,
+} from '../state/SettingsTrail';
 import { backSteps } from '../state/BackSteps';
 import { ArchivedSessionsPage } from './ArchivedSessionsPage';
 import { ArtifactsTabView } from './ArtifactsTabView';
@@ -232,6 +248,7 @@ import { ModelProvidersPage } from './ModelProvidersPage';
 import { NewBotPage } from './NewBotPage';
 import { NewRoutinePage } from './NewRoutinePage';
 import { SubSessionsPage } from '../components/SubagentViews';
+import { SubagentsListOverlay } from '../components/SubagentRows';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
 import type { CarriedDocument, CarriedWork, SessionRoleDraft, SessionTrial } from '../state/SessionRoles';
@@ -393,6 +410,8 @@ interface NavRoute extends ReportRoute {
   reviewRoundId?: string;
   workflowId?: string;
   overviewRowId?: string;
+  /** On `overview` the filter picked there; on `overview_detail` the one its arrows keep to. */
+  overviewFilter?: OverviewReviewFilter;
   agentId?: string;
   recordedFrom?: number;
   recordedTo?: number;
@@ -420,6 +439,9 @@ interface DockTab {
 const DOCK_HEIGHT: number = BOTTOM_DOCK_HEIGHT;
 const TAB_TOP_BAR_HEIGHT: number = 54;
 
+/** Later than this after a tap on a notification, nobody expects an answer to it any more. */
+const NOTICE_ANSWER_MS: number = 60000;
+
 @Entry
 @Component
 struct Index {
@@ -443,12 +465,17 @@ struct Index {
   @StorageLink(HOST_NETWORK_COST_KEY) @Watch('syncHostNetworkCost') hostNetworkCost: string = 'unknown';
   @StorageLink(PENDING_PAIRING_LINK_KEY) @Watch('consumePairingLink') pendingPairingLink: string = '';
   @StorageLink(PENDING_DEEP_LINK_KEY) @Watch('consumeDeepLink') pendingDeepLink: string = '';
+  /** The request a button of a notification was for, until it is known whether it still waits. */
+  private noticeSessionId: string = '';
+  private noticeRequestId: string = '';
+  private noticeAt: number = 0;
   @StorageLink(PENDING_NOTIFICATION_ACTION_KEY) @Watch('consumeNotificationAction') pendingNotificationAction: string = '';
   @StorageLink(PENDING_SYSTEM_SHARE_KEY) @Watch('consumeSystemShare') pendingSystemShare: string = '';
   @StorageLink(DEMO_LAUNCH_KEY) @Watch('applyDemoLaunch') demoLaunchJson: string = '';
   @StorageLink(SECURITY_LOCK_STATE_KEY) @Watch('onSecurityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State @Watch('syncStatusBar') store: AppStore = new AppStore();
   @State demoOnboardingStep: string = '';
+  @State demoPinSessionId: string = '';
   @State demoParts: boolean = false;
   // Animated launch splash covering the live app beneath until it flies out.
   @State @Watch('syncActiveMainTab') splashActive: boolean = true;
@@ -462,10 +489,12 @@ struct Index {
   @State private editOptions: CardOption[] = [];
   @State @Watch('onMainTabChanged') currentTab: number = 0;
   @State tabScrolled: boolean = false;
+  /** Where waiting requests show now; empty on a page without them. */
+  private requestPlace: string = 'home:0';
   @State computerPickerOpen: boolean = false;
   @State usageRefresh: number = 0;
   @State usageBusy: boolean = false;
-  @State @Watch('newSessionRoutesChanged') navStack: NavRoute[] = [];
+  @State @Watch('onNavStackChanged') navStack: NavRoute[] = [];
   /** The workflow in front shows that the conversation it came from is gone. */
   @State private showsLostSource: boolean = false;
   private trialRoutes: Map<number, SessionTrial> = new Map();
@@ -512,6 +541,8 @@ struct Index {
   @State settingsTrail: YouSubPage[] = [];
   @State settingsNotifHostId: string = '';
   private readonly settingsScroll: SettingsScroll<YouSubPage> = new SettingsScroll<YouSubPage>();
+  /** Where each opened computer's page was left, by its route. */
+  private readonly hostViewScroll: SettingsScroll<number> = new SettingsScroll<number>();
   @State hostsRemoteAccessHostId: string = '';
   @State private certOverlayOpen: boolean = false;
   @State private certOverlayOrigin: string = '';
@@ -524,11 +555,14 @@ struct Index {
   private sessionActionSeq: number = 1;
   private themeEventUnsub: HostEventUnsubscribe | null = null;
 
-  private isDark(): boolean {
-    const pinned: ThemeMode | null = this.themePinnedMode === 'light' || this.themePinnedMode === 'dark'
+  private pinnedMode(): ThemeMode | null {
+    return this.themePinnedMode === 'light' || this.themePinnedMode === 'dark'
       ? this.themePinnedMode as ThemeMode
       : null;
-    return resolvedColorModeIsDark(this.store.themePreference, this.systemDark, pinned);
+  }
+
+  private isDark(): boolean {
+    return resolvedColorModeIsDark(this.store.themePreference, this.systemDark, this.pinnedMode());
   }
 
   private palette(): ThemePalette {
@@ -821,6 +855,7 @@ struct Index {
 
   private clearRoutes(): void {
     this.navStack = [];
+    this.hostViewScroll.clear();
     this.store.closeSession();
     this.activeBotHostId = '';
     this.activeBotId = '';
@@ -880,6 +915,7 @@ struct Index {
   private statusBarRevision: number = 0;
 
   syncStatusBar(): void {
+    systemColorMode.show(resolveThemeColorModePolicy(this.store.themePreference, this.pinnedMode()).effectiveOverride);
     const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
     if (win === undefined) return;
     const dark = this.isDark();
@@ -1036,10 +1072,40 @@ struct Index {
     }
   }
 
+  private isSettingsSplitActive(): boolean {
+    return settingsRouteIndex(this.navStack) >= 0;
+  }
+
+  private openFromSettingsSidebar(route: NavRoute): void {
+    const top = this.topRoute();
+    if (route.kind === 'host_view' && top?.kind === 'host_view' && top.hostId === route.hostId) {
+      return;
+    }
+    this.navStack = replaceAfterSettingsRoute(this.navStack, route);
+  }
+
+  private returnToSettingsSubPage(): void {
+    if (this.topRoute()?.kind !== 'settings') {
+      this.hostsRemoteAccessHostId = '';
+      this.navStack = truncateToSettingsRoute(this.navStack);
+    }
+  }
+
+  private closeSettingsFromSidebar(): void {
+    this.settingsSubPage = 'none';
+    this.settingsTrail = [];
+    this.hostsRemoteAccessHostId = '';
+    this.navStack = closeFromSettingsRoute(this.navStack);
+  }
+
   private openSettings(subPage: YouSubPage = 'none'): void {
     this.settingsSubPage = subPage;
     this.settingsTrail = [];
     this.settingsScroll.clear();
+    if (this.isSettingsSplitActive()) {
+      this.navStack = truncateToSettingsRoute(this.navStack);
+      return;
+    }
     this.pushRoute({ id: this.nextRouteId(), kind: 'settings' });
   }
 
@@ -1418,8 +1484,10 @@ struct Index {
     this.pushRoute({ id: this.nextRouteId(), kind: 'workflow_detail', hostId, workflowId });
   }
 
-  private openOverviewDetail(rowId: string, hostId: string): void {
-    this.pushRoute({ id: this.nextRouteId(), kind: 'overview_detail', overviewRowId: rowId, hostId });
+  private openOverviewDetail(rowId: string, hostId: string, filter: OverviewReviewFilter): void {
+    this.pushRoute({
+      id: this.nextRouteId(), kind: 'overview_detail', overviewRowId: rowId, hostId, overviewFilter: filter,
+    });
   }
 
   private openHostView(hostId: string): void {
@@ -1983,7 +2051,9 @@ struct Index {
       activeSessionId: string | null,
     ): void => {
       const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
-      void notificationController.syncWaitingItems(items, pendingPairingCount, foreground, lang, activeSessionId);
+      void notificationController.syncWaitingItems(items, pendingPairingCount, foreground, lang, activeSessionId,
+        (notice: PublishedNotice): boolean => this.store.waitsKnown(notice, items));
+      this.tellGoneRequest();
       void notificationController.syncPairingRequestNotification(pairingSummary, foreground, lang);
     };
     this.store.onTurnCompleted = (
@@ -2019,6 +2089,7 @@ struct Index {
         supportsPersonalAgent: ev.supportsPersonalAgent,
         sessionOrigin: ev.sessionOrigin,
         parentId: ev.parentId,
+        soundScenario: ev.soundScenario,
         routineId: ev.routineId,
       }, lang);
     };
@@ -2074,10 +2145,13 @@ struct Index {
     this.syncActiveMainTab();
     this.syncHostNetwork();
     this.syncHostAccount();
+    if (this.hasActiveDemoLaunch()) {
+      this.applyDemoLaunch();
+      return;
+    }
     // Before the computers connect, or the first to come online would find nothing to send.
     this.store.loadOfflineBotShares();
     void this.restoreHostsForLinks();
-    this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
     this.consumeTeamInvite();
@@ -2091,6 +2165,32 @@ struct Index {
     setTimeout(() => {
       this.shellReady = true;
     }, 80);
+  }
+
+  private hasActiveDemoLaunch(): boolean {
+    if (this.demoLaunchJson.length === 0) return false;
+    try {
+      const cfg = JSON.parse(this.demoLaunchJson) as DemoLaunchConfig;
+      return cfg !== null && cfg.enabled === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private switchToDetachedDemoStore(): AppStore {
+    if (this.themeEventUnsub !== null) {
+      this.themeEventUnsub();
+      this.themeEventUnsub = null;
+    }
+    this.store.onHostConnected = null;
+    this.store.onNotificationStateChanged = null;
+    this.store.onTurnCompleted = null;
+    this.store.closeConnections();
+    const demoStore = new AppStore();
+    demoStore.demoOnly = true;
+    demoStore.deviceCache = null;
+    this.store = demoStore;
+    return demoStore;
   }
 
   aboutToDisappear(): void {
@@ -2133,6 +2233,11 @@ struct Index {
     this.syncActiveMainTab();
   }
 
+  onNavStackChanged(): void {
+    this.newSessionRoutesChanged();
+    this.syncRequestPlace();
+  }
+
   cancelWaitingCard(): void {
     if (this.waitingCardLink && this.pendingDeepLink === this.waitingCardLink) this.pendingDeepLink = '';
     this.waitingCardLink = '';
@@ -2141,6 +2246,18 @@ struct Index {
   syncActiveMainTab(): void {
     const active = (!this.splashActive && !this.security.locked) ? this.currentTab : -1;
     AppStorage.setOrCreate<number>(BOT_AVATAR_ACTIVE_TAB_KEY, active);
+    this.syncRequestPlace();
+  }
+
+  /** Home, a project, Overview or an item of it came up, also on the way back: what waits is read again. */
+  syncRequestPlace(): void {
+    const top = this.topRoute();
+    const kind: string = top !== undefined ? top.kind : (this.currentTab === 0 ? 'home' : '');
+    const shows = kind === 'home' || kind === 'project' || kind === 'overview' || kind === 'overview_detail';
+    const place = shows ? `${kind}:${top?.id ?? 0}` : '';
+    if (place === this.requestPlace) return;
+    this.requestPlace = place;
+    if (place.length > 0) this.store.requestsCameUp();
   }
 
   syncHostNetwork(): void {
@@ -2265,24 +2382,45 @@ struct Index {
     this.splashActive = false;
     this.shellReady = true;
 
+    const demoStore = this.switchToDetachedDemoStore();
     if (cfg.lang === 'zh-CN' || cfg.lang === 'en') {
-      this.store.setLanguagePreference(cfg.lang);
+      demoStore.setLanguagePreference(cfg.lang);
     }
     if (cfg.theme === 'light' || cfg.theme === 'dark') {
-      this.store.setThemePreference(cfg.theme);
+      demoStore.setThemePreference(cfg.theme);
+    }
+    if (cfg.textSize !== undefined && cfg.textSize >= 0 && cfg.textSize <= 6) {
+      demoStore.pinTextSize(cfg.textSize);
     }
     if (cfg.onboarding !== undefined && cfg.onboarding.length > 0) {
       this.clearRoutes();
-      this.store.resetForDemoOnboarding();
+      demoStore.resetForDemoOnboarding();
       this.demoOnboardingStep = cfg.onboarding;
       this.syncStatusBar();
       return;
     }
 
     this.demoOnboardingStep = '';
-    this.store.loadDemoHosts();
+    this.demoPinSessionId = '';
     const targetRoute = cfg.route ?? '';
     const targetThemeId = cfg.themeId ?? '';
+
+    if (targetRoute.startsWith('pin_')) {
+      demoStore.loadGlobalPinDemoHosts();
+      if (targetThemeId.length > 0) {
+        setTimeout((): void => {
+          themeStore.selectTheme(targetThemeId);
+          this.syncStatusBar();
+        }, 150);
+      }
+      setTimeout((): void => {
+        this.navigateToDemoRoute(targetRoute);
+      }, 320);
+      this.syncStatusBar();
+      return;
+    }
+
+    demoStore.loadDemoHosts();
 
     if (targetThemeId.length > 0) {
       setTimeout((): void => {
@@ -2303,6 +2441,60 @@ struct Index {
     if (IOS_PARITY_UI) {
       this.demoParts = route === 'parity-parts';
       if (this.demoParts) return;
+    }
+    if (route === 'pin_by_computer') {
+      this.store.pickComputer(null);
+      this.store.setHomeProjectLayout('computer');
+      this.store.setHomeProjectStyle('drilldown');
+      this.demoPinSessionId = '';
+      this.switchToTab(0);
+      return;
+    }
+    if (route === 'pin_flat') {
+      this.store.pickComputer(null);
+      this.store.setHomeProjectLayout('flat');
+      this.store.setHomeProjectStyle('drilldown');
+      this.demoPinSessionId = '';
+      this.switchToTab(0);
+      return;
+    }
+    if (route === 'pin_one') {
+      this.store.pickComputer(PIN_DEMO_MAC_ID);
+      this.store.setHomeProjectLayout('computer');
+      this.store.setHomeProjectStyle('drilldown');
+      this.demoPinSessionId = '';
+      this.switchToTab(0);
+      return;
+    }
+    if (route === 'pin_tree') {
+      this.store.pickComputer(null);
+      this.store.setHomeProjectLayout('computer');
+      this.store.setHomeProjectStyle('tree');
+      this.demoPinSessionId = '';
+      this.switchToTab(0);
+      return;
+    }
+    if (route === 'pin_menu_modern') {
+      this.store.pickComputer(null);
+      this.store.setHomeProjectLayout('computer');
+      this.store.setHomeProjectStyle('drilldown');
+      this.switchToTab(0);
+      setTimeout((): void => { this.demoPinSessionId = PIN_DEMO_RELEASE_SESSION_ID; }, 160);
+      return;
+    }
+    if (route === 'pin_menu_legacy') {
+      this.store.pickComputer(null);
+      this.store.setHomeProjectLayout('computer');
+      this.store.setHomeProjectStyle('drilldown');
+      this.switchToTab(0);
+      setTimeout((): void => { this.demoPinSessionId = PIN_DEMO_LEGACY_SESSION_ID; }, 160);
+      return;
+    }
+    if (route === 'pin_session') {
+      this.store.pickComputer(null);
+      this.store.setHomeProjectLayout('computer');
+      this.openSessionInStack(PIN_DEMO_RELEASE_SESSION_ID);
+      return;
     }
     if (route === 'home') {
       this.switchToTab(0);
@@ -2414,6 +2606,93 @@ struct Index {
     }
     if (route === 'overview') {
       this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+      return;
+    }
+    if (route === 'sub_home_tree') {
+      this.store.pickComputer(null);
+      this.store.setHomeProjectLayout('computer');
+      this.store.setHomeProjectStyle('tree');
+      this.store.ensureHomeProjectExpanded(DEMO_MAC_HOST_ID, DEMO_PROJECT_HARMONY);
+      this.switchToTab(0);
+      return;
+    }
+    if (route === 'sub_home_list') {
+      this.store.pickComputer(null);
+      this.store.setHomeProjectLayout('computer');
+      this.store.setHomeProjectStyle('tree');
+      this.store.ensureHomeProjectExpanded(DEMO_MAC_HOST_ID, DEMO_PROJECT_HARMONY);
+      this.switchToTab(0);
+      setTimeout((): void => { this.store.openSubagentList(DEMO_SUBAGENT_PARENT_ID); }, 280);
+      return;
+    }
+    if (route === 'sub_home_list_finished') {
+      this.store.pickComputer(null);
+      this.store.setHomeProjectLayout('computer');
+      this.store.setHomeProjectStyle('tree');
+      this.store.ensureHomeProjectExpanded(DEMO_MAC_HOST_ID, DEMO_PROJECT_HARMONY);
+      this.store.setShowFinishedSubagents(true);
+      this.switchToTab(0);
+      setTimeout((): void => { this.store.openSubagentList(DEMO_SUBAGENT_PARENT_ID); }, 280);
+      return;
+    }
+    if (route === 'sub_home_list_40') {
+      this.store.pickComputer(null);
+      this.store.setHomeProjectLayout('computer');
+      this.store.setHomeProjectStyle('tree');
+      this.store.setShowFinishedSubagents(true);
+      this.switchToTab(0);
+      setTimeout((): void => { this.store.openSubagentList(DEMO_SUBAGENT_MANY_ID); }, 280);
+      return;
+    }
+    if (route === 'sub_thread') {
+      this.openSessionInStack(DEMO_SUBAGENT_PARENT_ID);
+      return;
+    }
+    if (route === 'sub_page') {
+      this.openSessionInStack(`${DEMO_MAC_HOST_ID}/sub-plan-search`);
+      return;
+    }
+    if (route === 'sub_page_info') {
+      this.openSessionInStack(`${DEMO_MAC_HOST_ID}/sub-plan-search`);
+      setTimeout((): void => this.triggerSessionAction('sessionInfo'), 320);
+      return;
+    }
+    if (route === 'sub_page_waiting') {
+      this.openSessionInStack(`${DEMO_MAC_HOST_ID}/sub-check-readme`);
+      return;
+    }
+    if (route === 'sub_page_done') {
+      this.openSessionInStack(`${DEMO_MAC_HOST_ID}/sub-compare-api`);
+      return;
+    }
+    if (route === 'sub_page_first_reply') {
+      this.openSessionInStack(`${DEMO_MAC_HOST_ID}/sub-just-started`);
+      return;
+    }
+    if (route === 'sub_page_no_model') {
+      this.openSessionInStack(`${DEMO_MAC_HOST_ID}/sub-no-model`);
+      return;
+    }
+    if (route === 'sub_page_full') {
+      this.openSessionInStack(`${DEMO_MAC_HOST_ID}/sub-review-utils`);
+      return;
+    }
+    if (route === 'sub_page_gateway') {
+      this.openSessionInStack(`${DEMO_MAC_HOST_ID}/sub-gw-opencode`);
+      return;
+    }
+    if (route === 'sub_gateway_thread') {
+      this.openSessionInStack(DEMO_SUBAGENT_GATEWAY_ID);
+      return;
+    }
+    if (route === 'sub_subs') {
+      this.openSessionInStack(DEMO_SUBAGENT_PARENT_ID);
+      setTimeout((): void => this.openSubSessionPage(DEMO_SUBAGENT_PARENT_ID, 'subSessions'), 260);
+      return;
+    }
+    if (route === 'sub_board') {
+      this.openSessionInStack(DEMO_SUBAGENT_PARENT_ID);
+      setTimeout((): void => this.openSessionWorkbenchTarget({ kind: 'board' }), 260);
       return;
     }
     if (route === 'team_unsupported') {
@@ -2808,7 +3087,7 @@ struct Index {
     }
     if (press.action === 'mute') {
       if (this.store.isHostConnected(sessionId.split('/')[0]) &&
-        await this.store.setSessionMuted(sessionId, true)) {
+        await this.store.toggleSessionMutedAction(sessionId, true, this.strings().language)) {
         return;
       }
       this.openSessionWithExternalPlan(sessionId, press.entryId);
@@ -2816,6 +3095,9 @@ struct Index {
     }
     const items = this.store.globalNeedItems();
     const target = noticedRequest(items, sessionId, press.requestId);
+    if (target === undefined && (press.action === 'allow' || press.action === 'deny' || press.action === 'reply')) {
+      this.tellIfGone(sessionId, press.requestId);
+    }
     const asked = target?.hostOnline === true ? (target.request?.asks ?? target.request) : undefined;
     const entry = asked?.entry;
     if (press.action === 'allow' || press.action === 'deny') {
@@ -2830,14 +3112,19 @@ struct Index {
       ));
       if (perm !== undefined && chosen !== undefined && noticeAllows) {
         try {
-          await this.store.resolvePermission(sessionId, perm.requestId, chosen.optionId);
-          return;
+          const result = await this.store.resolvePermissionOutcome(sessionId, perm.requestId, chosen.optionId);
+          if (result.status === 'answered' || result.status === 'already_answered') return;
+          if (result.error) this.store.showToast(result.error, '', undefined, 'alert', 4.5);
         } catch {
           // Fall through to open the session so the user can retry interactively.
         }
       }
     }
-    if (press.action === 'reply' && entry?.question !== undefined) {
+    if (press.action === 'reply' && press.optionIndex !== undefined && asked !== undefined &&
+      (asked.kind !== 'questions' || entry?.question === undefined)) {
+      this.store.showToast(systemTabletStrings(this.strings().language).notifChoiceChanged, '', undefined, 'alert');
+    }
+    if (press.action === 'reply' && asked?.kind === 'questions' && entry?.question !== undefined) {
       if (press.replyText.length > 0) {
         try {
           if (await this.store.submitTypedReply(sessionId, entry.question.requestId, press.replyText)) {
@@ -2850,11 +3137,12 @@ struct Index {
         const choiceAnswer = noticeQuestionChoiceAnswer(press, entry.question);
         if (choiceAnswer !== undefined) {
           try {
-            await this.store.submitQuestion(sessionId, entry.question.requestId, [choiceAnswer]);
-            return;
+            if (await this.store.submitNoticeAnswer(sessionId, entry.question.requestId, [choiceAnswer])) return;
           } catch {
             // Fall through to open the session so the user can retry interactively.
           }
+        } else {
+          this.store.showToast(systemTabletStrings(this.strings().language).notifChoiceChanged, '', undefined, 'alert');
         }
       }
     }
@@ -2863,6 +3151,31 @@ struct Index {
       const draft = this.store.draftText(sessionId);
       this.store.setDraft(sessionId, draft.length > 0 ? `${draft}\n${press.replyText}` : press.replyText);
     }
+  }
+
+  /** A button of a notification found its request gone, or the app has only just started and does not know yet. */
+  private tellIfGone(sessionId: string, requestId: string): void {
+    if (requestId.length === 0) return;
+    this.noticeSessionId = sessionId;
+    this.noticeRequestId = requestId;
+    this.noticeAt = Date.now();
+    this.tellGoneRequest();
+  }
+
+  private tellGoneRequest(): void {
+    if (this.noticeRequestId.length === 0 || this.security.locked) return;
+    const items = this.store.globalNeedItems();
+    const waits = noticedRequest(items, this.noticeSessionId, this.noticeRequestId) !== undefined;
+    if (!waits && Date.now() - this.noticeAt < NOTICE_ANSWER_MS) {
+      const place: WaitingPlace = {
+        hostIds: [this.noticeSessionId.substring(0, this.noticeSessionId.indexOf('/'))],
+        sessionId: this.noticeSessionId,
+      };
+      if (!this.store.waitsKnown(place, items)) return;
+      const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
+      this.store.showToast(systemTabletStrings(lang).notifRequestGone, '', undefined, 'alert');
+    }
+    this.noticeRequestId = '';
   }
 
   private stepAdjacentSession(delta: number): void {
@@ -3026,6 +3339,7 @@ struct Index {
         palette: this.palette(),
         language: this.strings().language,
         isDark: this.isDark(),
+        ownToasts: false,
         initialSheet: route.artifactInitialSheet ?? '',
         initialPlace: route.artifactInitialPlace ?? '',
         openLatest: route.artifactOpenLatest === true,
@@ -3213,6 +3527,8 @@ struct Index {
         store: this.store,
         roleConnection: this.roleConnection(route.hostId ?? ''),
         hostId: route.hostId ?? '',
+        routeId: route.id,
+        scroll: this.hostViewScroll,
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
@@ -3506,8 +3822,10 @@ struct Index {
         onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
         onOpenDocument: (hId: string, artId: string, title: string, ver?: number): void =>
           this.openTaskDocument(hId, '', artId, ver ?? 1, title, ''),
-        onOpenDetail: (rowId: string, hId: string): void => {
-          this.openOverviewDetail(rowId, hId);
+        reviewFilter: route.overviewFilter ?? 'all',
+        onPickFilter: (filter: OverviewReviewFilter): void => { route.overviewFilter = filter; },
+        onOpenDetail: (rowId: string, hId: string, filter: OverviewReviewFilter): void => {
+          this.openOverviewDetail(rowId, hId, filter);
         },
         onOpenTeam: (teamId: string): void => this.openTeamPage(teamId, 'members'),
         onOpenWaiting: (teamId: string, requestId: string): void => this.openWaitingDevice(teamId, requestId),
@@ -3530,6 +3848,7 @@ struct Index {
         store: this.store,
         rowId: route.overviewRowId ?? '',
         hostId: route.hostId ?? '',
+        filter: route.overviewFilter ?? 'all',
         hostScope: this.store.selectedHostId,
         topInset: 0,
         bottomInset: this.bottomInset,
@@ -4008,7 +4327,7 @@ struct Index {
           AdaptiveShellLayout({
             viewportWidth: this.effectiveViewportWidth(),
             viewportHeight: this.effectiveViewportHeight(),
-            showingYou: this.topRoute()?.kind === 'settings',
+            showingYou: this.isSettingsSplitActive(),
             sidebarOpenWide: this.sidebarOpenWide,
             sidebarOpenCompact: this.sidebarOpenCompact,
             workbenchOpen: this.workbenchOpen,
@@ -4142,6 +4461,20 @@ struct Index {
           });
         }
 
+        // Floating sub-agents list behind any Home/Project sub-agent count badge
+        if (this.store.subagentListSessionId.length > 0) {
+          SubagentsListOverlay({
+            store: this.store,
+            palette: this.palette(),
+            strings: this.strings(),
+            isDark: this.isDark(),
+            onOpenSession: (fullSessionId: string): void => {
+              this.openSessionInStack(fullSessionId);
+              this.dismissDrawerIfCompactSplit();
+            },
+          });
+        }
+
         // Modal Pairing Sheet scrim + drawer (protected surface: always built-in Kettu palette)
         if (this.store.pairing.active) {
           Stack({ alignContent: Alignment.Bottom }) {
@@ -4236,6 +4569,7 @@ struct Index {
           palette: this.palette(),
           textSizeIndex: this.store.textSizeIndex,
           bottomOffset: this.toastBottomOffset(),
+          language: this.strings().language,
         });
 
         WorktreeRemovalHost({
@@ -4481,7 +4815,7 @@ struct Index {
 
   @Builder
   private SplitSidebarSlot() {
-    if (this.topRoute()?.kind === 'settings' && this.showsDockedSidebarNow()) {
+    if (this.isSettingsSplitActive() && this.showsDockedSidebarNow()) {
       SettingsPage({
         isDark: this.isDark(),
         store: this.store,
@@ -4492,16 +4826,34 @@ struct Index {
         notifHostId: $settingsNotifHostId,
         scroll: this.settingsScroll,
         splitRole: 'sidebar',
-        onBack: (): void => { this.popRoute(); },
-        onOpenHosts: (): void => { this.openHosts(); },
-        onOpenHost: (hId: string): void => { this.openHostView(hId); },
+        onBack: (): void => { this.closeSettingsFromSidebar(); },
+        onSelectSubPage: (): void => { this.returnToSettingsSubPage(); },
+        onOpenHosts: (): void => {
+          this.hostsRemoteAccessHostId = '';
+          this.openFromSettingsSidebar({ id: this.nextRouteId(), kind: 'hosts' });
+        },
+        onOpenHost: (hId: string): void => {
+          this.openFromSettingsSidebar({ id: this.nextRouteId(), kind: 'host_view', hostId: hId });
+        },
         onAddComputer: (): void => { this.store.openPairingSheet(); },
         onOpenHome: (): void => this.selectSectionFromSidebar(0),
         onOpenUpdates: (): void => this.openUpdates(),
-        onOpenBots: (): void => { this.openBotsList(); },
-        onOpenWorkflows: (): void => { this.openWorkflowLibrary(); },
-        onOpenMarketplace: (space: MarketplaceSpace, category: MarketplaceCategory): void =>
-          this.openMarketplace(space, category),
+        onOpenBots: (): void => {
+          this.openFromSettingsSidebar({ id: this.nextRouteId(), kind: 'bots_list' });
+        },
+        onOpenWorkflows: (): void => {
+          this.openFromSettingsSidebar({ id: this.nextRouteId(), kind: 'workflow_library', hostId: '' });
+        },
+        onOpenMarketplace: (space: MarketplaceSpace, category: MarketplaceCategory): void => {
+          const resolvedHostId = this.store.selectedHostId ?? this.store.hosts[0]?.id ?? '';
+          this.openFromSettingsSidebar({
+            id: this.nextRouteId(),
+            kind: 'market',
+            hostId: resolvedHostId,
+            marketSpace: space,
+            marketCategory: category,
+          });
+        },
       });
     } else {
       Stack({ alignContent: Alignment.Top }) {
@@ -5174,6 +5526,7 @@ struct Index {
                 topSpace: TAB_TOP_BAR_HEIGHT,
                 bottomSpace: this.dockSpace(true),
                 scopeHostId: this.store.selectedHostId ?? '',
+                demoPinSessionId: this.demoPinSessionId,
                 onSelectSession: (sessionId: string): void => this.openSessionInStack(sessionId),
                 onOpenTask: (hostId: string, taskId: string): void => this.openTask(hostId, taskId),
                 onOpenProject: (hostId: string, projectPath: string | null): void => this.openProject(hostId, projectPath),

@@ -199,9 +199,9 @@ export struct RecentlyDeletedArtifactsPage {
                   Text(art.title)
                     .fontSize(14.5).fontWeight(FontWeight.Medium).fontColor(this.palette.ink3)
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-                  Text(`${this.kindLabel(art.kind)} · v${art.version} · ${artifactDaysLeftInTrash(art.deletedAt)} ${this.zh() ? '天后清除' : 'days left'}`)
+                  Text(`${this.kindLabel(art.kind)} · v${art.version} · ${artifactDaysLeftInTrash(art.deletedAt, this.store.hostClockNow(art.hostId))} ${this.zh() ? '天后清除' : 'days left'}`)
                     .fontSize(12)
-                    .fontColor(artifactDaysLeftInTrash(art.deletedAt) <= 3 ? this.palette.warning : this.palette.ink3);
+                    .fontColor(artifactDaysLeftInTrash(art.deletedAt, this.store.hostClockNow(art.hostId)) <= 3 ? this.palette.warning : this.palette.ink3);
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1);
 
                 Button(this.copy().restore)

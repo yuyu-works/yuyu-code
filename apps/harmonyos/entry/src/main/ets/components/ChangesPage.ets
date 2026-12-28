@@ -28,6 +28,7 @@ import type {
   GitToolsInfo,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { GitFileDiffResult } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -111,7 +112,14 @@ export struct ChangesPage {
   @State private discardConfirmOpen: boolean = false;
   onHandoffToComposer?: (prompt: string) => void;
 
+  private openedScope?: string;
+
+  private sameServer(): boolean {
+    return this.openedScope === this.store.hostViewScope;
+  }
+
   aboutToAppear(): void {
+    this.openedScope = this.store.hostViewScope;
     this.targetChanged();
   }
 
@@ -276,7 +284,7 @@ export struct ChangesPage {
   }
 
   async reloadAll(): Promise<void> {
-    if (this.busy) return;
+    if (!this.sameServer() || this.busy) return;
     const version = ++this.version;
     this.loadingCommitOid = '';
     this.closeSheets();
@@ -335,7 +343,7 @@ export struct ChangesPage {
 
   private async runGitAction(task: (current: () => boolean) => Promise<GitRepoStatus>,
     successMsg: string, version: number = this.version): Promise<void> {
-    if (this.busy || !this.ready(version)) return;
+    if (!this.sameServer() || this.busy || !this.ready(version)) return;
     const current = this.listGuard();
     this.busy = true;
     this.errorText = '';
@@ -361,7 +369,7 @@ export struct ChangesPage {
       this.version++;
       this.store.showToast(successMsg);
     } catch (err) {
-      if (current()) this.errorText = err instanceof Error ? err.message : String(err);
+      if (current()) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       if (this.owns(version)) this.busy = false;
     }
@@ -459,7 +467,7 @@ export struct ChangesPage {
         this.putCommitDetails(commit.oid, details);
       }
     } catch (err) {
-      if (current()) this.errorText = err instanceof Error ? err.message : String(err);
+      if (current()) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       if (current() && this.loadingCommitOid === commit.oid) {
         this.loadingCommitOid = '';
@@ -621,7 +629,7 @@ export struct ChangesPage {
   private DiscardPrompt(version: number) {
     Column({ space: 14 }) {
       Text(this.discardTargets.length === 1
-        ? (this.zh() ? `丢弃 ${this.discardTargets[0]} 的更改？` : `Discard the changes to ${this.discardTargets[0]}?`)
+        ? (this.zh() ? `放弃 ${this.discardTargets[0]} 的更改？` : `Discard the changes to ${this.discardTargets[0]}?`)
         : (this.zh() ? `放弃 ${this.discardTargets.length} 个文件的更改？` : `Discard the changes to ${this.discardTargets.length} files?`))
         .fontSize(17).fontWeight(600).fontColor(this.palette.ink).width('100%');
       Text(this.copy().discardWarning).fontSize(13.5).fontColor(this.palette.ink2).width('100%');
@@ -1026,7 +1034,9 @@ export struct ChangesPage {
   @Builder
   private Contents(version: number) {
     Column({ space: 0 }) {
-      if (this.loading) {
+      if (!this.sameServer()) {
+        Text(yuyuUiCopy(this.language).githubOffline).fontSize(14).fontColor(this.palette.ink2);
+      } else if (this.loading) {
         Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
           .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
       } else if (this.selectedDiff !== null) {
@@ -1310,30 +1320,32 @@ export struct ChangesPage {
         // Sticky NextStepDock
         this.NextStepDock(version, this.status);
       }
-      Column().width(0).height(0).bindSheet($$this.commitSheetOpen, this.CommitSheetBuilder, {
-        onWillAppear: (): void => backSteps.notifyCover(),
-        height: SheetSize.LARGE, showClose: false,
-      });
-      Column().width(0).height(0).bindSheet($$this.prSheetOpen, this.CreatePrSheetBuilder, {
-        onWillAppear: (): void => backSteps.notifyCover(),
-        height: SheetSize.LARGE, showClose: false,
-      });
-      Column().width(0).height(0).bindSheet($$this.prInspectOpen, this.PrInspectSheetBuilder, {
-        onWillAppear: (): void => backSteps.notifyCover(),
-        height: SheetSize.LARGE, showClose: false,
-      });
-      Column().width(0).height(0).bindSheet($$this.branchSheetOpen, this.BranchSheetBuilder, {
-        onWillAppear: (): void => backSteps.notifyCover(),
-        height: SheetSize.LARGE, showClose: false,
-      });
-      Column().width(0).height(0).bindSheet($$this.publishRepoOpen, this.PublishRepoSheetBuilder, {
-        onWillAppear: (): void => backSteps.notifyCover(),
-        height: SheetSize.MEDIUM, showClose: false,
-      });
-      Column().width(0).height(0).bindSheet($$this.discardConfirmOpen, this.DiscardConfirmSheet, {
-        onWillAppear: (): void => backSteps.notifyCover(),
-        height: SheetSize.MEDIUM, showClose: false,
-      });
+      if (this.sameServer()) {
+        Column().width(0).height(0).bindSheet($$this.commitSheetOpen, this.CommitSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
+          height: SheetSize.LARGE, showClose: false,
+        });
+        Column().width(0).height(0).bindSheet($$this.prSheetOpen, this.CreatePrSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
+          height: SheetSize.LARGE, showClose: false,
+        });
+        Column().width(0).height(0).bindSheet($$this.prInspectOpen, this.PrInspectSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
+          height: SheetSize.LARGE, showClose: false,
+        });
+        Column().width(0).height(0).bindSheet($$this.branchSheetOpen, this.BranchSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
+          height: SheetSize.LARGE, showClose: false,
+        });
+        Column().width(0).height(0).bindSheet($$this.publishRepoOpen, this.PublishRepoSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
+          height: SheetSize.MEDIUM, showClose: false,
+        });
+        Column().width(0).height(0).bindSheet($$this.discardConfirmOpen, this.DiscardConfirmSheet, {
+          onWillAppear: (): void => backSteps.notifyCover(),
+          height: SheetSize.FIT_CONTENT, showClose: false,
+        });
+      }
     }
     .width('100%').height('100%');
   }

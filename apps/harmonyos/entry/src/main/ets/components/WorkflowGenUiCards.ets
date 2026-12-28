@@ -214,6 +214,7 @@ export struct GenUiCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+  @Prop fieldAnchorPrefix: string = '';
   @State stateJson: string = '{}';
   @State activeTabByNode: Record<string, number> = {};
   @State private pendingTick: number = 0;
@@ -229,6 +230,14 @@ export struct GenUiCard {
   onSubmitAction: (entryId: string, action: string, state: GenUiStateMap, label?: string, summary?: string) => Promise<void> = async () => {};
   onDismiss: (entryId: string) => Promise<void> = async () => {};
   onPromote: (entryId: string) => Promise<string | undefined> = async () => undefined;
+  onFieldFocus: (fieldId: string) => void = () => {};
+  onFieldBlur: (fieldId: string) => void = () => {};
+
+  private genUiFieldId(node: GenUiNode): string {
+    if (this.fieldAnchorPrefix.length === 0) return '';
+    const key = node.id ?? node.bind ?? node.label ?? node.type;
+    return `${this.fieldAnchorPrefix}:genui:${key}`;
+  }
 
   aboutToAppear(): void {
     this.stateJson = this.entry.stateJson;
@@ -988,6 +997,7 @@ export struct GenUiCard {
             text: this.readString(node.bind, node.value ?? ''),
             placeholder: node.placeholder ?? '',
           })
+            .id(this.genUiFieldId(node))
             .placeholderColor(this.palette.faint)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink)
@@ -995,6 +1005,18 @@ export struct GenUiCard {
             .borderRadius(10)
             .constraintSize({ minHeight: 56, maxHeight: 140 })
             .enabled(this.online && !this.isSettled() && node.disabled !== true)
+            .onFocus((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldFocus(id);
+            })
+            .onBlur((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldBlur(id);
+            })
+            .onDisAppear((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldBlur(id);
+            })
             .onChange((val: string): void => {
               if (node.bind !== undefined) this.writeKey(node.bind, val);
             });
@@ -1003,6 +1025,7 @@ export struct GenUiCard {
             text: this.readString(node.bind, node.value ?? ''),
             placeholder: node.placeholder ?? '',
           })
+            .id(this.genUiFieldId(node))
             .placeholderColor(this.palette.faint)
             .type(node.type === 'number_input' ? InputType.NUMBER_DECIMAL : InputType.Normal)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
@@ -1010,6 +1033,18 @@ export struct GenUiCard {
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .enabled(this.online && !this.isSettled() && node.disabled !== true)
+            .onFocus((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldFocus(id);
+            })
+            .onBlur((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldBlur(id);
+            })
+            .onDisAppear((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldBlur(id);
+            })
             .onChange((val: string): void => {
               if (node.bind !== undefined) {
                 if (node.type === 'number_input') {
@@ -1036,6 +1071,7 @@ export struct GenUiCard {
           text: this.readString(node.bind, node.value ?? ''),
           placeholder: node.placeholder ?? '',
         })
+          .id(this.genUiFieldId(node))
           .placeholderColor(this.palette.faint)
           .fontSize(scaledFont(13.5, this.textSizeIndex))
           .fontColor(this.palette.ink)
@@ -1043,6 +1079,18 @@ export struct GenUiCard {
           .borderRadius(10)
           .constraintSize({ minHeight: 56, maxHeight: 140 })
           .enabled(this.online && !this.isSettled() && node.disabled !== true)
+          .onFocus((): void => {
+            const id = this.genUiFieldId(node);
+            if (id.length > 0) this.onFieldFocus(id);
+          })
+          .onBlur((): void => {
+            const id = this.genUiFieldId(node);
+            if (id.length > 0) this.onFieldBlur(id);
+          })
+          .onDisAppear((): void => {
+            const id = this.genUiFieldId(node);
+            if (id.length > 0) this.onFieldBlur(id);
+          })
           .onChange((val: string): void => {
             if (node.bind !== undefined) this.writeKey(node.bind, val);
           });
