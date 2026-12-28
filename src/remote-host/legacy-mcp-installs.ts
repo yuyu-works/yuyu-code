@@ -81,6 +81,7 @@ function mcpOnly(params: unknown): SettingsPatch['marketplace'] {
 export class LegacyMcpInstalls {
   private known?: MarketServer[]
   private readonly fresh = new Map<string, Install>()
+  private lateCleanup?: string[]
 
   constructor(
     private readonly connections: () => Promise<MarketConnections>,
@@ -93,13 +94,13 @@ export class LegacyMcpInstalls {
     if (isDeepStrictEqual(servers, this.known)) return
     this.known = servers
     for (const [id, install] of this.fresh) {
-      if (!servers.some((server) => server.id === id)) {
-        if (!install.saving) this.fresh.delete(id)
+      if (!install.saving && !servers.some((server) => server.id === id)) {
+        this.fresh.delete(id)
         continue
       }
       const lists = install.cleanupLists
       if (!lists) continue
-      // Keep the install reply and recent settings events that can cross the takeover.
+      // Events before publication can already have replaced the phone's cache.
       const key = listKey(servers.filter((server) => server.id !== id))
       if (lists.at(-1) === key) continue
       if (lists.length === 32) lists.splice(1, 1)
@@ -126,7 +127,12 @@ export class LegacyMcpInstalls {
 
       // Dismissing the sheet can send a cached list before the install has a reply
       // or a login. Never forward that list, even if the install failed.
-      if (install.saving) await install.saving
+      if (install.saving) {
+        // The late save reply can cause a second drop after the first removal
+        // has already retired this install. Remember only its list fingerprints.
+        this.lateCleanup = install.cleanupLists
+        await install.saving
+      }
       const failure = login?.phase === 'failed' ? login : undefined
       const replaced = () =>
         failure?.superseded || install.claim?.replaced || this.fresh.get(id) !== install
@@ -156,6 +162,10 @@ export class LegacyMcpInstalls {
       }
       const message = failure?.message ?? 'The MCP server is no longer part of this install.'
       return { error: { code: 'conflict', message } }
+    }
+    if (market.mcp && this.lateCleanup?.includes(key ?? listKey(market.mcp))) {
+      delete this.lateCleanup
+      return run('settings.get', undefined)
     }
   }
 
@@ -191,7 +201,9 @@ export class LegacyMcpInstalls {
       const mcpEdit = { put: [put], installId: install.installId }
       let saved = false
       try {
-        install.saving = run(method, { patch: { marketplace: { mcpEdit } } })
+        install.saving = Promise.resolve().then(() =>
+          run(method, { patch: { marketplace: { mcpEdit } } }),
+        )
         const answer = await install.saving
         if ('error' in answer) return answer
         const result = answer.result as HostSettingsPart
@@ -218,7 +230,8 @@ export class LegacyMcpInstalls {
     const call = params as MarketConnectParams | null
     if (typeof request !== 'number' || typeof call?.serverId !== 'string') return
     const install = this.fresh.get(call.serverId)
-    const first = !install?.login && !install?.saving && call.installId === undefined
+    const first =
+      !install?.login && !install?.claim && !install?.saving && call.installId === undefined
     const listClaim = claim(call.serverId, !!install?.cleanupLists && first)
     if (!install) return
     // A retry cannot inherit the first attempt's right to remove the server.
