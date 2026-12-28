@@ -7,6 +7,7 @@ import {
   threadFromSnapshot,
   type BotWorkRequestEntry,
   type PendingPermission,
+  type ThreadEntry,
   type ToolEntry,
 } from '@shared/thread'
 import { fromAgy, unwrapAgyMcpTool } from '../agent-host/acp/agy-tools'
@@ -21,6 +22,7 @@ import { newTurnScope, type MapperContext, type MapperOutput } from '../agent-ho
 import { COALESCE_MS, IslandBridge, type HelperProcess } from './island/bridge'
 import {
   ISLAND_PROTOCOL,
+  MAX_ID_CHARS,
   WHOLE_TEXT_FEATURE,
   type IslandRequest,
   type IslandToMain,
@@ -802,12 +804,60 @@ describe('a request on the island', () => {
     expect(may('deny', {})).toBe(true)
   })
 
-  it('passes on a denial but no allowing the card did not offer', async () => {
-    const island = await running({})
+  it('refuses every old option for an identical replacement permission', () => {
+    const tool = { rawInput: 'ls' }
+    const { card, sent } = build(pending(tool), true)
+    const next = pending(tool, { ...permission, requestId: 'r2' })
+    expect(card.options.map((o) => o.style)).toEqual(ALL)
+    for (const option of card.options) {
+      expect(mayStillAnswer(sent, option.id, next, card.whole)).toBe(false)
+    }
+  })
+
+  it('keeps a legacy question choice with the request that offered it', () => {
+    const question = (requestId: string) =>
+      build(
+        pending(
+          {},
+          {
+            requestId,
+            options: [],
+            questions: [
+              {
+                header: 'Color',
+                question: 'Which color?',
+                options: [{ label: 'Blue' }],
+                multiSelect: false,
+                allowsText: false,
+                secret: false,
+              },
+            ],
+          },
+        ),
+      )
+    const first = question('r1').card.options[0]!.id
+    const next = question('r2')
+    expect(next.sent.answers.has(first)).toBe(false)
+    expect(next.sent.answers.get(next.card.options[0]!.id)).toMatchObject({
+      params: { requestId: 'r2', answers: [{ question: 0, choices: [0] }] },
+    })
+  })
+
+  it('leaves a permission without a usable host request ID to the window', () => {
+    const { card, sent } = build(pending({ rawInput: 'ls' }, { ...permission, requestId: '' }))
+    expect(card).toMatchObject({ kind: 'kettu', options: [] })
+    expect(sent.answers.size).toBe(0)
+  })
+
+  it('only accepts the denial offered on the card', async () => {
+    const island = await running({}, ['denyDuringRefresh'])
     expect(island.card().options.map((option) => option.style)).toEqual(['deny'])
-    for (const option of ['p1', 'p2']) expect(await island.answer(option)).toBe('failed')
+    const { card: complete } = build(pending({ rawInput: 'ls' }), true)
+    for (const option of complete.options.filter((o) => o.style !== 'deny')) {
+      expect(await island.answer(option.id, complete.whole)).toBe('failed')
+    }
     expect(island.responded).not.toHaveBeenCalled()
-    expect(await island.answer('p0')).toBe('answered')
+    expect(await island.answer(island.card().options[0]!.id)).toBe('answered')
     expect(island.responded).toHaveBeenCalledWith({
       sessionId: 's1',
       requestId: 'r1',
@@ -859,13 +909,15 @@ describe('a request for a helper that draws whole texts', () => {
 
   it('is allowed only with word that this very text was seen', () => {
     const { card: drawn, sent } = whole({ rawInput: LONG })
-    const may = (option: string, seen?: string, rawInput = LONG) =>
-      mayStillAnswer(sent, option, pending({ rawInput }), seen)
-    expect(may('p1', drawn.whole)).toBe(true)
-    expect(may('p1')).toBe(false)
-    expect(may('p1', whole({ rawInput: `${LONG}\nrm a` }).card.whole)).toBe(false)
-    expect(may('p1', drawn.whole, `${LONG}\nrm a`)).toBe(false)
-    expect(may('p0')).toBe(true)
+    const may = (style: string, seen?: string, rawInput = LONG) => {
+      const option = drawn.options.find((o) => o.style === style)!.id
+      return mayStillAnswer(sent, option, pending({ rawInput }), seen)
+    }
+    expect(may('allow_once', drawn.whole)).toBe(true)
+    expect(may('allow_once')).toBe(false)
+    expect(may('allow_once', whole({ rawInput: `${LONG}\nrm a` }).card.whole)).toBe(false)
+    expect(may('allow_once', drawn.whole, `${LONG}\nrm a`)).toBe(false)
+    expect(may('deny')).toBe(true)
   })
 })
 
@@ -886,15 +938,30 @@ describe('what a helper says it can do', () => {
     expect(drawn.title).toBe('Wants to run \u00b7 not all of it shows here')
     expect(drawn.lines).toHaveLength(6)
     expect(drawn.options.map((option) => option.style)).toEqual(['deny'])
-    for (const option of ['p1', 'p2']) {
-      expect(await island.answer(option, 'x')).toBe('failed')
+    const { card: complete } = build(pending({ rawInput: LONG }), true)
+    for (const option of complete.options.filter((o) => o.style !== 'deny')) {
+      expect(await island.answer(option.id, 'x')).toBe('failed')
     }
     expect(island.responded).not.toHaveBeenCalled()
     island.quit()
   })
 
+  it('accepts one grant from a helper without denyDuringRefresh', async () => {
+    const island = await running({ rawInput: 'ls' }, [WHOLE_TEXT_FEATURE])
+    const { options, whole } = island.card()
+    expect(options.map((option) => option.style)).toEqual(ALL)
+    const once = options.find((option) => option.style === 'allow_once')!
+    expect(await island.answer(once.id, whole)).toBe('answered')
+    expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 's1',
+      requestId: 'r1',
+      optionId: 'once',
+    })
+    island.quit()
+  })
+
   it('lets one that draws whole texts allow what it showed all of', async () => {
-    const island = await running({ rawInput: LONG }, ['later', WHOLE_TEXT_FEATURE])
+    const island = await running({ rawInput: LONG }, ['denyDuringRefresh', WHOLE_TEXT_FEATURE])
     const { whole, options } = island.card()
     const once = options.find((option) => option.style === 'allow_once')!.id
     expect(await island.answer(once)).toBe('failed')
@@ -980,18 +1047,20 @@ describe('fresh re-verification before allowing on the island', () => {
   })
 
   async function runningMutable(
-    initialTool: Partial<PendingTool> | (() => ToolEntry | BotWorkRequestEntry),
-    features?: unknown,
+    initialTool: Partial<PendingTool> | (() => ThreadEntry),
+    extra: readonly string[] = [],
   ) {
     vi.useFakeTimers()
     let listen: (chunk: Uint8Array) => void = () => {}
     const sent: MainToIsland[] = []
+    const features = ['denyDuringRefresh', ...extra]
+    let exit = () => {}
     const helper: HelperProcess = {
       write: (line) => void sent.push(JSON.parse(line) as MainToIsland),
       unread: () => 0,
       onStdout: (listener) => void (listen = listener),
       onStderr: () => {},
-      onExit: () => {},
+      onExit: (cb) => (exit = () => cb(1, null)),
       kill: () => {},
     }
     const emit = (message: IslandToMain | Record<string, unknown>) =>
@@ -1012,7 +1081,7 @@ describe('fresh re-verification before allowing on the island', () => {
     let requestsCalls = 0
     let customRequestsHandler:
       (() => Promise<{ entries: ToolEntry[]; askedAt: Record<string, number> }>) | null = null
-    const responded = vi.fn()
+    const responded = vi.fn<(params: unknown) => Promise<void>>().mockResolvedValue(undefined)
     const bridge = new IslandBridge({
       enabled: () => true,
       allowed: () => true,
@@ -1021,7 +1090,7 @@ describe('fresh re-verification before allowing on the island', () => {
       version: '0.1.105',
       locale: () => 'en',
       strings: () => ({}),
-      spawn: async () => helper,
+      spawn: async () => ({ ...helper }),
       connectLocal: () => ({ request: async () => [] as never, close: () => {} }),
       callRemote: async (_hostId, method, params) => {
         if (method === 'sessions.list') return [session]
@@ -1034,7 +1103,10 @@ describe('fresh re-verification before allowing on the island', () => {
             askedAt: { e1: NOW },
           }
         }
-        if (method === 'permissions.respond') responded(params)
+        if (method === 'permissions.respond') return responded(params)
+        if (method === 'browser.answerOrigin' || method === 'computer.answerApp') {
+          return responded({ method, params })
+        }
         return []
       },
       openRemotes: () => ['mac'],
@@ -1054,6 +1126,14 @@ describe('fresh re-verification before allowing on the island', () => {
     const key = 'mac/s1#e1'
     return {
       responded,
+      disconnect: () => bridge.remoteClosed('mac'),
+      restart: async () => {
+        exit()
+        await vi.advanceTimersByTimeAsync(1_000)
+        emit({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '1.0.0', features })
+        emit({ type: 'expanded' })
+        await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+      },
       entry: () => currentEntry,
       summary: (permissionCount: number) =>
         bridge.remoteEvent('mac', {
@@ -1077,9 +1157,9 @@ describe('fresh re-verification before allowing on the island', () => {
         sent
           .flatMap((m) => (m.type === 'view' || m.type === 'change' ? m.requests : []))
           .findLast((request) => request.key === key)!,
-      answerRaw: async (id: string, option: string, seen?: string, advanceMs = 0) => {
-        emit({ type: 'answer', id, request: key, option, seen })
-        await vi.advanceTimersByTimeAsync(advanceMs)
+      answerRaw: async (id: string, option: string, seen?: string, requestId?: unknown) => {
+        emit({ type: 'answer', id, request: key, option, seen, requestId })
+        await vi.advanceTimersByTimeAsync(0)
         return sent.findLast(
           (m): m is MainToIsland & { type: 'answered' } => m.type === 'answered' && m.id === id,
         )
@@ -1542,6 +1622,348 @@ describe('fresh re-verification before allowing on the island', () => {
       .flatMap((m) => (m.type === 'view' || m.type === 'change' ? m.requests : []))
       .at(-1)
     expect(latest?.key).toBe('mac/s1#e2')
+    island.quit()
+  })
+
+  async function holdAllow() {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+    const { options } = island.card()
+    const once = options.find((o) => o.style === 'allow_once')!.id
+    const deny = options.find((o) => o.style === 'deny')!.id
+    const refresh = Promise.withResolvers<void>()
+    const entry = island.entry()
+    const reads = island.requestsCalls()
+    island.setRequestsHandler(async () => {
+      await refresh.promise
+      return { entries: [entry], askedAt: {} }
+    })
+    expect(await island.answerRaw('allow', once)).toBeUndefined()
+    expect(island.requestsCalls()).toBe(reads + 1)
+    expect(island.responded).not.toHaveBeenCalled()
+    return { island, deny, refresh }
+  }
+
+  async function replacePermission(island: Awaited<ReturnType<typeof runningMutable>>) {
+    island.summary(0)
+    island.setRequestsHandler(null)
+    island.setEntry({ rawInput: 'ls', permission: { ...permission, requestId: 'r2' } })
+    island.summary(1)
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    const next = island.card()
+    expect(next.lines).toEqual(['ls'])
+    return next.options.find((o) => o.style === 'deny')!.id
+  }
+
+  it('sends a change when only the permission request ID changes', async () => {
+    const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' }, [
+      WHOLE_TEXT_FEATURE,
+    ])
+    island.emit({ type: 'resync' })
+    const { options, ...first } = island.card()
+    expect(island.sent.at(-1)).toMatchObject({ type: 'view', requests: [{ requestId: 'r1' }] })
+    island.emit({ type: 'collapsed' })
+    await replacePermission(island)
+    expect(island.sent.at(-1)).toMatchObject({
+      type: 'change',
+      requests: [
+        {
+          ...first,
+          requestId: 'r2',
+          options: options.map(({ label, style }) => ({ label, style })),
+        },
+      ],
+      removedRequests: [],
+    })
+    island.quit()
+  })
+
+  it.each([
+    ['deny', undefined, 'no'],
+    ['allow_once', undefined, 'once'],
+    ['allow_always', [WHOLE_TEXT_FEATURE], 'always'],
+  ] as const)(
+    'rejects a late legacy %s after sending an identical replacement',
+    async (style, features, optionId) => {
+      const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' }, features)
+      const first = island.card()
+      const old = first.options.find((o) => o.style === style)!.id
+      await replacePermission(island)
+      const next = island.card()
+      expect(next.requestId).toBe('r2')
+      expect(next.whole).toBe(first.whole)
+      const reads = island.requestsCalls()
+      expect(await island.answerRaw('late', old, first.whole)).toMatchObject({
+        result: 'failed',
+        message: 'Answer in Yuyu Code',
+      })
+      expect(island.requestsCalls()).toBe(reads)
+      expect(island.responded).not.toHaveBeenCalled()
+      const current = next.options.find((o) => o.style === style)!.id
+      expect(await island.answerRaw('current', current, next.whole)).toMatchObject({
+        result: 'answered',
+      })
+      expect(island.responded.mock.calls).toEqual([
+        [{ sessionId: 's1', requestId: 'r2', optionId }],
+      ])
+      island.quit()
+    },
+  )
+
+  it.each(['deny', 'allow_once'])('binds %s to the echoed permission request ID', async (style) => {
+    const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' }, [
+      WHOLE_TEXT_FEATURE,
+    ])
+    const first = island.card()
+    const old = first.options.find((o) => o.style === style)!.id
+    await replacePermission(island)
+    const { whole, options } = island.card()
+    const option = options.find((o) => o.style === style)!.id
+    const reads = island.requestsCalls()
+    expect(await island.answerRaw('old', old, first.whole, 'r1')).toMatchObject({
+      result: 'failed',
+    })
+    expect(await island.answerRaw('mixed', option, whole, 'r1')).toMatchObject({ result: 'failed' })
+    expect(island.requestsCalls()).toBe(reads)
+    expect(island.responded).not.toHaveBeenCalled()
+    expect(await island.answerRaw('new', option, whole, 'r2')).toMatchObject({ result: 'answered' })
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r2', optionId: style === 'deny' ? 'no' : 'once' }],
+    ])
+    island.quit()
+  })
+
+  it('rejects old buttons when the cache changes before the next card is sent', async () => {
+    const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' })
+    const { options } = island.card()
+    island.summary(0)
+    island.setEntry({ permission: { ...permission, requestId: 'r2' } })
+    island.summary(1)
+    await vi.advanceTimersByTimeAsync(0)
+    const reads = island.requestsCalls()
+    const deny = options.find((o) => o.style === 'deny')!.id
+    const once = options.find((o) => o.style === 'allow_once')!.id
+    expect(await island.answerRaw('legacy', deny)).toMatchObject({
+      result: 'failed',
+      message: 'Answer in Yuyu Code',
+    })
+    expect(await island.answerRaw('deny', deny, undefined, 'r1')).toMatchObject({
+      result: 'failed',
+    })
+    expect(await island.answerRaw('allow', once, undefined, 'r1')).toMatchObject({
+      result: 'failed',
+    })
+    expect(island.requestsCalls()).toBe(reads)
+    expect(island.responded).not.toHaveBeenCalled()
+    island.quit()
+  })
+
+  it('keeps the grant refreshing after a stale or malformed denial', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    for (const [i, id] of ['old', null, 42, '', 'x'.repeat(MAX_ID_CHARS + 1)].entries()) {
+      expect(await island.answerRaw(`bad-${i}`, deny, undefined, id)).toMatchObject({
+        result: 'failed',
+      })
+    }
+    expect(island.responded).not.toHaveBeenCalled()
+    expect(await island.answerRaw('deny', deny, undefined, 'r1')).toMatchObject({
+      result: 'answered',
+    })
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'no' }],
+    ])
+    expect(island.sent).toContainEqual({ type: 'answered', id: 'allow', result: 'elsewhere' })
+    island.quit()
+  })
+
+  it('denies a new permission on the same entry during the previous allow refresh', async () => {
+    const { island, refresh } = await holdAllow()
+    const deny = await replacePermission(island)
+    expect(await island.answerRaw('deny', deny)).toMatchObject({ result: 'answered' })
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r2', optionId: 'no' }],
+    ])
+    expect(island.sent.filter((m) => m.type === 'answered' && m.id === 'allow')).toHaveLength(1)
+    island.quit()
+  })
+
+  it('keeps a new denial pending when the previous permission receipt arrives late', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'ls' })
+    const once = island.card().options.find((o) => o.style === 'allow_once')!.id
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    expect(
+      await island.answerRaw('allow', once, undefined, island.card().requestId),
+    ).toBeUndefined()
+    expect(island.responded).toHaveBeenCalledTimes(1)
+    const deny = await replacePermission(island)
+    expect(await island.answerRaw('deny', deny, undefined, island.card().requestId)).toBeUndefined()
+    first.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await island.answerRaw('again', deny)).toMatchObject({ result: 'failed' })
+    second.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'once' }],
+      [{ sessionId: 's1', requestId: 'r2', optionId: 'no' }],
+    ])
+    expect(island.sent.filter((m) => m.type === 'answered')).toEqual([
+      { type: 'answered', id: 'allow', result: 'answered' },
+      expect.objectContaining({ id: 'again', result: 'failed' }),
+      { type: 'answered', id: 'deny', result: 'answered' },
+    ])
+    island.quit()
+  })
+
+  it('drops an unsent grant when its host disconnects during the refresh', async () => {
+    const { island, refresh } = await holdAllow()
+    island.disconnect()
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    expect(island.responded).not.toHaveBeenCalled()
+    expect(island.sent).toContainEqual(expect.objectContaining({ id: 'allow', result: 'failed' }))
+    island.quit()
+  })
+
+  it('never delivers a receipt to a restarted helper reusing the submission ID', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+    const receipt = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(receipt.promise)
+    const once = island.card().options.find((option) => option.style === 'allow_once')!
+    expect(await island.answerRaw('a1', once.id)).toBeUndefined()
+    expect(island.responded).toHaveBeenCalledOnce()
+    await island.restart()
+    const deny = await replacePermission(island)
+    const second = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(second.promise)
+    expect(await island.answerRaw('a1', deny)).toBeUndefined()
+    receipt.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.sent.filter((m) => m.type === 'answered')).toEqual([])
+    second.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.sent.filter((m) => m.type === 'answered')).toHaveLength(1)
+    island.quit()
+  })
+
+  it('sends only the denial when it arrives during an allow refresh', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    const reads = island.requestsCalls()
+    expect(await island.answerRaw('deny', deny)).toMatchObject({ result: 'answered' })
+    expect(island.requestsCalls()).toBe(reads)
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'no' }],
+    ])
+    expect(island.sent.filter((m) => m.type === 'answered' && m.id === 'allow')).toEqual([
+      { type: 'answered', id: 'allow', result: 'elsewhere' },
+    ])
+    island.quit()
+  })
+
+  it('keeps a denial in flight when the superseded refresh finishes', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    const receipt = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(receipt.promise)
+    expect(await island.answerRaw('deny', deny)).toBeUndefined()
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await island.answerRaw('again', deny)).toMatchObject({ result: 'failed' })
+    receipt.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'no' }],
+    ])
+    expect(island.sent).toContainEqual({ type: 'answered', id: 'deny', result: 'answered' })
+    island.quit()
+  })
+
+  it('never resumes the allow if sending the denial fails', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    island.responded.mockRejectedValueOnce(new Error('unavailable'))
+    expect(await island.answerRaw('deny', deny)).toMatchObject({
+      result: 'failed',
+      message: 'unavailable',
+    })
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'no' }],
+    ])
+    expect(await island.answerRaw('retry', deny)).toMatchObject({ result: 'answered' })
+    island.quit()
+  })
+
+  it.each<[string, PendingPermission]>([
+    ['a replacement permission', { ...permission, requestId: 'next' }],
+    ['a removed option', { ...permission, options: permission.options.slice(0, 2) }],
+    [
+      'a repurposed option',
+      { ...permission, options: [{ id: 'no', name: 'Allow', kind: 'allow_once' }] },
+    ],
+  ])('does not send a stale denial for %s during refresh', async (_label, next) => {
+    const { island, deny, refresh } = await holdAllow()
+    island.summary(0)
+    expect(await island.answerRaw('settled', deny)).toMatchObject({ result: 'elsewhere' })
+    island.setRequestsHandler(null)
+    island.setEntry({ permission: next })
+    island.summary(1)
+    // The cache has changed, but the helper still has the old buttons until the next flush.
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await island.answerRaw('stale', deny)).toMatchObject({ result: 'failed' })
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    expect(island.responded).not.toHaveBeenCalled()
+    island.quit()
+  })
+
+  it.each(['browser.answerOrigin', 'computer.answerApp'])(
+    'sends only the denial for %s during refresh',
+    async (method) => {
+      const base = { id: 'e1', requestId: 1, after: null, decision: null }
+      const island = await runningMutable(() =>
+        method === 'browser.answerOrigin'
+          ? { ...base, kind: 'browser_origin', origin: 'https://example.org' }
+          : { ...base, kind: 'computer_app', appId: 'example', appName: 'Example' },
+      )
+      expect(island.card()).not.toHaveProperty('requestId')
+      expect(await island.answerRaw('wrong', 'deny', undefined, 'r1')).toMatchObject({
+        result: 'failed',
+      })
+      expect(island.responded).not.toHaveBeenCalled()
+      island.setRequestsHandler(() => new Promise(() => {}))
+      expect(await island.answerRaw('allow', 'session')).toBeUndefined()
+      expect(await island.answerRaw('deny', 'deny')).toMatchObject({ result: 'answered' })
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(island.responded.mock.calls).toEqual([
+        [{ method, params: { sessionId: 's1', entryId: 'e1', decision: 'deny' } }],
+      ])
+      island.quit()
+    },
+  )
+
+  it('ignores invalid replies during refresh and a denial after the allow was sent', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    expect(await island.answerRaw('invalid', 'unknown')).toMatchObject({ result: 'failed' })
+    const receipt = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(receipt.promise)
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded).toHaveBeenCalledWith({
+      sessionId: 's1',
+      requestId: 'r1',
+      optionId: 'once',
+    })
+    expect(await island.answerRaw('late', deny)).toMatchObject({ result: 'failed' })
+    receipt.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded).toHaveBeenCalledTimes(1)
+    expect(island.sent).toContainEqual({ type: 'answered', id: 'allow', result: 'answered' })
     island.quit()
   })
 
