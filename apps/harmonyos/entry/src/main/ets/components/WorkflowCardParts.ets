@@ -208,6 +208,8 @@ export interface WorkflowLabel {
 @Component
 export struct WorkflowPill {
   @Prop label: WorkflowLabel;
+  /** Nothing stands beside it that needs room as well. */
+  @Prop alone: boolean = false;
   @Prop palette: ThemePalette;
   @Prop textSizeIndex: number = 2;
   @Prop reduceMotion: boolean = false;
@@ -236,7 +238,7 @@ export struct WorkflowPill {
           .fontFeature("'tnum' 1").maxLines(1);
       }.flexShrink(1);
     }
-    .constraintSize({ minHeight: 26, maxWidth: 170 })
+    .constraintSize({ minHeight: 26, maxWidth: this.alone ? '100%' : '45%' })
     .padding({ left: 9, right: 9 })
     .borderRadius(9)
     .backgroundColor(this.palette.subtle);
@@ -260,45 +262,63 @@ export struct WorkflowCardHead {
   @Prop reduceMotion: boolean = false;
   onMore: () => void = () => {};
 
+  private large(): boolean {
+    return this.textSizeIndex > 4;
+  }
+
+  @Builder
+  private Label() {
+    WorkflowPill({
+      label: this.label!, alone: this.large(), palette: this.palette, textSizeIndex: this.textSizeIndex,
+      reduceMotion: this.reduceMotion,
+    });
+  }
+
   build() {
-    Row({ space: 10 }) {
-      WorkflowTile({
-        icon: this.icon, states: this.states, ended: this.ended, markSize: this.icon.length > 0 ? 18 : 19,
-        tint: this.palette.ink, palette: this.palette, reduceMotion: this.reduceMotion,
-      });
-      Column({ space: 1 }) {
-        Text(this.title)
-          .fontSize(scaledFont(16, this.textSizeIndex)).lineHeight(scaledFont(20, this.textSizeIndex))
-          .fontWeight(600).fontColor(this.palette.ink)
-          .maxLines(this.lines).textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (this.detail.length > 0) {
-          Text(this.detail)
-            .fontSize(scaledFont(13.5, this.textSizeIndex)).lineHeight(scaledFont(18, this.textSizeIndex))
-            .fontColor(this.palette.ink3).fontFeature("'tnum' 1")
-            .maxLines(this.lines).textOverflow({ overflow: TextOverflow.Ellipsis });
-        }
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start);
-      if (this.label !== undefined) {
-        WorkflowPill({
-          label: this.label!, palette: this.palette, textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,
+    Column({ space: 8 }) {
+      Row({ space: 10 }) {
+        WorkflowTile({
+          icon: this.icon, states: this.states, ended: this.ended, markSize: this.icon.length > 0 ? 18 : 19,
+          tint: this.palette.ink, palette: this.palette, reduceMotion: this.reduceMotion,
         });
-      }
-      if (this.more.length > 0) {
-        Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink3 });
+        Column({ space: 1 }) {
+          Text(this.title)
+            .fontSize(scaledFont(16, this.textSizeIndex)).lineHeight(scaledFont(20, this.textSizeIndex))
+            .fontWeight(600).fontColor(this.palette.ink)
+            .maxLines(this.large() ? 3 : this.lines).textOverflow({ overflow: TextOverflow.Ellipsis });
+          if (this.detail.length > 0) {
+            Text(this.detail)
+              .fontSize(scaledFont(13.5, this.textSizeIndex)).lineHeight(scaledFont(18, this.textSizeIndex))
+              .fontColor(this.palette.ink3).fontFeature("'tnum' 1")
+              .maxLines(this.large() ? 3 : this.lines).textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
         }
-        .width(30)
-        .height(30)
-        .responseRegion({ x: -7, y: -7, width: 44, height: 44 })
-        .accessibilityText(this.more)
-        .accessibilityRole(AccessibilityRoleType.BUTTON)
-        .onClick((): void => this.onMore());
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start);
+        if (this.label !== undefined && !this.large()) {
+          this.Label();
+        }
+        if (this.more.length > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink3 });
+          }
+          .width(30)
+          .height(30)
+          .responseRegion({ x: -7, y: -7, width: 44, height: 44 })
+          .accessibilityText(this.more)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => this.onMore());
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+      // Large words leave no room for it beside them.
+      if (this.label !== undefined && this.large()) {
+        this.Label();
       }
     }
     .width('100%')
-    .alignItems(VerticalAlign.Center);
+    .alignItems(HorizontalAlign.Start);
   }
 }
 

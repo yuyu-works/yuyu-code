@@ -213,7 +213,8 @@ export struct WorkflowReturnCard {
     WorkflowCardHead({
       states: run.states, ended: true,
       title: run.standing === 'dropped' ? returnCopy(this.lang).ended : returnCopy(this.lang).stopped,
-      detail: endedLine(run, this.now, this.lang), palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+      detail: endedLine(run, this.now, this.lang), lines: 2, palette: this.palette,
+      textSizeIndex: this.store.textSizeIndex,
     });
     if (leftNothing(run)) {
       if (this.cardId.length > 0) {
@@ -313,7 +314,7 @@ export struct WorkflowReturnCard {
             // Its result waits for the conversation to be taken out of the archive.
             WorkflowCardHead({
               states: run.states, title: returnCopy(this.lang).finished, detail: returnCopy(this.lang).restoreToGet,
-              palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+              lines: 2, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
             });
           } else {
             this.Returned(run);

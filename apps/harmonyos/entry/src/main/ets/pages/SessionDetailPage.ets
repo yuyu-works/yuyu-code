@@ -1433,9 +1433,16 @@ export struct SessionDetailPage {
     return this.recalledText() || this.store.activeDraft.text;
   }
 
-  /** The start of what to say after a workflow came back. It never takes the place of the user's words. */
+  /** The start of what to say after a workflow came back. Words of the user's stay, to go on with. */
   private continueWorkflow(): void {
-    if (this.composerText().trim().length > 0) return;
+    if (this.composerText().trim().length > 0) {
+      try {
+        this.getUIContext().getFocusController().requestFocus('session-reply');
+      } catch {
+        // There is no field to go on in.
+      }
+      return;
+    }
     this.written = returnCopy(this.strings.language).nextDraft;
     this.editComposer(this.written, false);
   }

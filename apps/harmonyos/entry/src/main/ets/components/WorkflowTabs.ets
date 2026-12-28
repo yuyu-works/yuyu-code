@@ -13,6 +13,11 @@ import { YuyuIcon } from './YuyuIcon';
 
 export type WorkflowHalf = 'source' | 'workflow';
 
+/** The mark, the gap after it and the room at both ends of a half. */
+const BESIDE_WORDS = 16 + 6 + 22;
+/** How much of the switch the workflow's half may take. */
+const WORKFLOW_MOST = 0.7;
+
 @Component
 export struct WorkflowTabs {
   /** The half that is open. */
@@ -72,12 +77,30 @@ export struct WorkflowTabs {
     this.onGo();
   }
 
+  private wordSize(): number {
+    return Math.min(18, scaledFont(15, this.textSizeIndex));
+  }
+
+  /** A half with all of its words. */
+  private widthOf(words: string): number {
+    const ui = this.getUIContext();
+    return ui.px2vp(Number(ui.getMeasureUtils().measureTextSize({
+      textContent: words, fontSize: `${this.wordSize()}fp`, fontWeight: 600, maxLines: 1,
+    }).width)) + BESIDE_WORDS;
+  }
+
+  /** The count, which the ring shows too, gives way once less than four characters or so of the name would be left. */
+  private workflow(): string {
+    if (this.wide <= 0 || this.wide - this.widthOf(this.label) >= Math.min(this.widthOf(this.name), 104)) return this.label;
+    return returnCopy(this.language).workflow;
+  }
+
   /** Both weights take the same room, so the halves stay where they are as the pill slides. */
   @Builder
   private Words(half: WorkflowHalf) {
     Stack({ alignContent: Alignment.Start }) {
-      Text(half === 'source' ? this.name : this.label)
-        .fontSize(Math.min(18, scaledFont(15, this.textSizeIndex)))
+      Text(half === 'source' ? this.name : this.workflow())
+        .fontSize(this.wordSize())
         .maxFontScale(1.2)
         .fontWeight(600)
         .fontFeature("'tnum' 1")
@@ -85,8 +108,8 @@ export struct WorkflowTabs {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .visibility(this.pill === half ? Visibility.Visible : Visibility.Hidden)
         .fontColor(this.palette.ink);
-      Text(half === 'source' ? this.name : this.label)
-        .fontSize(Math.min(18, scaledFont(15, this.textSizeIndex)))
+      Text(half === 'source' ? this.name : this.workflow())
+        .fontSize(this.wordSize())
         .maxFontScale(1.2)
         .fontWeight(FontWeight.Medium)
         .fontFeature("'tnum' 1")
@@ -95,6 +118,9 @@ export struct WorkflowTabs {
         .visibility(this.pill === half ? Visibility.Hidden : Visibility.Visible)
         .fontColor(this.palette.ink2);
     }
+    .constraintSize({
+      maxWidth: half === 'workflow' && this.wide > 0 ? this.wide * WORKFLOW_MOST - BESIDE_WORDS : '100%',
+    })
     .flexShrink(1);
   }
 
@@ -147,7 +173,7 @@ export struct WorkflowTabs {
         .flexGrow(1)
         .flexShrink(0)
         .height(36)
-        .constraintSize({ maxWidth: '70%' })
+        .constraintSize({ maxWidth: this.wide > 0 ? this.wide * WORKFLOW_MOST : '70%' })
         .padding({ left: 11, right: 11 })
         .justifyContent(FlexAlign.Center)
         .accessibilityGroup(true)

@@ -123,7 +123,7 @@ export struct WorkflowRecordList {
     Column() {
       DrawerBar({
         title: returnCopy(this.language).record, closeLabel: partsWords(this.language).closeDrawer,
-        palette: this.palette, isDark: this.isDark, textSizeIndex: this.textSizeIndex,
+        palette: this.palette, isDark: this.isDark, textSizeIndex: this.textSizeIndex, beside: 46,
         onClose: (): void => this.onClose(),
       });
       Scroll() {

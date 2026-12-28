@@ -157,6 +157,22 @@ test('the page of a conversation that is gone has a ground of its own, and a clo
   assert.deepEqual(told, [true, false, true, false]);
 });
 
+test('on a narrow screen the switch drops its count before the name of the conversation is gone', () => {
+  const { WorkflowTabs } = load('components/WorkflowTabs.ets', parts);
+  const ui = { px2vp: n => n, getMeasureUtils: () => ({ measureTextSize: ({ textContent }) => ({ width: textContent.length * 10 }) }) };
+  const tabs = open(WorkflowTabs, { name: 'Slow order export', agentId: 'codex', label: 'Workflow 2/4', states: 'done,running',
+    palette: {}, getUIContext: () => ui });
+  const words = width => {
+    all(tabs, 'Flex')[0].onSizeChange[0]({}, { width });
+    return textOn(tabs);
+  };
+  assert.match(words(344), /Workflow 2\/4/);
+  assert.match(words(212), /Slow order export.*Workflow(?! 2)/);
+  // A short name leaves room for both.
+  tabs.name = 'Plan';
+  assert.match(words(250), /Workflow 2\/4/);
+});
+
 test('each sentence about a conversation that is gone starts a line, in both languages', () => {
   assert.equal(parts.sentenceLines('它不在了。结果还在这里。'), '它不在了。\n结果还在这里。');
   assert.equal(parts.sentenceLines('It is gone. Version 1.2 is still here.'), 'It is gone.\nVersion 1.2 is still here.');
@@ -499,6 +515,23 @@ test('a workflow stopped after a while kept what it did, though it handed nothin
     assert.ok(!text.includes(copy.nothingMade));
     for (const part of [copy.stoppedKept, copy.openRecord, copy.again]) assert.ok(text.includes(part), part);
   }
+});
+
+test('going on in the conversation starts a line, or leads to the words already typed', () => {
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', { returnCopy: parts.returnCopy });
+  const asked = [];
+  const store = { activeSessionId: 'a/source', activeThread: { sessionId: 'a/source' }, activeDraft: { text: '' },
+    setDraft(_, text) { this.activeDraft = { text }; } };
+  const page = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    store, sessionId: 'a/source', strings: { language: 'en' },
+    getUIContext: () => ({ getFocusController: () => ({ requestFocus: id => asked.push(id) }) }),
+  });
+  page.continueWorkflow();
+  assert.equal(store.activeDraft.text, parts.returnCopy('en').nextDraft);
+  store.activeDraft = { text: 'Also the totals' };
+  page.continueWorkflow();
+  assert.equal(store.activeDraft.text, 'Also the totals');
+  assert.deepEqual(asked, ['session-reply']);
 });
 
 test('a stopped proposal can return to editing without starting work', async () => {

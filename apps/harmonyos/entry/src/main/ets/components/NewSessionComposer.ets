@@ -485,7 +485,8 @@ export struct NewSessionComposer {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink2)
           .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1);
         YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.faint });
       }
       .layoutWeight(1)
