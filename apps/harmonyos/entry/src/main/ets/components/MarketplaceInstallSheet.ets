@@ -463,6 +463,10 @@ export struct MarketplaceInstallSheet {
     this.stage = 'form';
     try {
       if (login?.loginId) await this.store.cancelConnectMcp(change.hostId, login.loginId).catch((): void => {});
+      if (change.previous === null && change.verified && this.store.hasMcpInstall(change)) {
+        const name = this.displayTitle();
+        this.store.showToast(this.lang === 'zh-CN' ? `已添加 ${name}，还没登录` : `Added ${name}. Not signed in yet.`);
+      }
       await this.store.rollbackDiscoverMcpServer(change);
       if (gen !== this.prepareGen) return;
       this.change = null;

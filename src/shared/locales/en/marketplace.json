@@ -116,6 +116,7 @@
     "skillFailed": "Couldn’t add the skill: {{error}}",
     "connected": "Connected to {{name}}; every chosen agent can use it",
     "disconnected": "Disconnected from {{name}}",
+    "addedNotSignedIn": "Added {{name}}. Not signed in yet.",
     "disconnectFailed": "Couldn’t disconnect {{name}}: {{error}}",
     "updated": "{{name}} updated to {{version}}",
     "updateFailed": "Couldn’t update {{name}}: {{error}}",
