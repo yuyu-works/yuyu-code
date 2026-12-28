@@ -26,6 +26,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { Button } from '@renderer/components/ui/button'
 import { DialogLedger, DialogSub } from '@renderer/components/ui/dialog-parts'
 import { InputGroup, InputGroupTextarea } from '@renderer/components/ui/input-group'
@@ -40,6 +41,8 @@ import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { isAway, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
 import { openBot, openBotManage } from '@renderer/stores/view'
 import { canManageBot, useBotHostOnline } from './bot-page-model'
+
+const PendingMoveBanner = lazyPart(() => import('./pending-move-banner'))
 
 function buildTakeoverFallback(bot: BotView): ConfigSyncBotTakeoverFallback {
   const safeAvatar =
@@ -187,6 +190,17 @@ export function BotStateBanner({
           </Button>
         )}
       </div>
+    )
+  }
+
+  if (bot.pendingMove) {
+    return (
+      <PendingMoveBanner
+        key={bot.pendingMove.moveId}
+        bot={bot}
+        move={bot.pendingMove}
+        homeId={homeId}
+      />
     )
   }
 

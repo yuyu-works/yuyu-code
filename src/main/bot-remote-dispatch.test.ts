@@ -1609,7 +1609,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         case 'sessions.create':
           return { id: 'remote-work-1', branch: 'bot/fix' }
         case 'bots.list':
-          return { requests: [{ botId: 'a' }, { botId: 'b' }] }
+          return { bots: [{ id: 'bot-1' }], requests: [{ botId: 'a' }, { botId: 'b' }] }
         case 'bots.checkFolder':
           return { ok: true, path: '/srv/api', name: 'api' }
         case 'sessions.checkSend':
@@ -1716,6 +1716,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         botId: 'bot-1',
         requestId: 'req-1',
       },
+      has_bot: { kind: 'has_bot', hostId: HOST_ID, botId: 'bot-1' },
       count_bot_requests: { kind: 'count_bot_requests', hostId: HOST_ID },
       move_bot: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
       work_delivery: { kind: 'work_delivery', hostId: HOST_ID, sessionId: 'work-1', op: 'read' },
@@ -1735,6 +1736,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       expect(results[kind].ok, `kind=${kind} should succeed`).toBe(true)
     }
 
+    expect(results.has_bot).toEqual({ ok: true, data: true })
     expect(results.count_bot_requests).toEqual({ ok: true, data: 2 })
     expect(results.check_send).toEqual({ ok: true, data: { delivered: 'queued', arrived: true } })
     expect(rpcCalls.filter((c) => c.method === 'sessions.checkSend')).toEqual([
@@ -2034,6 +2036,19 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       `Update ${PRODUCT_NAME} on ${hostDisplayName(host)} to 0.1.43`,
     )
     expect(callHost.mock.calls.map(([, method]) => method)).toEqual(['sessions.toolSend'])
+  })
+
+  it('marks a Bot move as unsent when its destination is offline before dispatch', async () => {
+    const callHost = vi.fn()
+    const answer = await handleBotRemoteCall({
+      call: { kind: 'move_bot', hostId: OFFLINE_HOST_ID, bundle: sampleMoveBundle },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(answer).toMatchObject({ ok: false, code: 'offline', unsent: true })
+    expect(callHost).not.toHaveBeenCalled()
   })
 
   it('目标主机离线时返回 offline，并准确映射纯对象 PortError 避免出现 [object Object] 或误报离线', async () => {

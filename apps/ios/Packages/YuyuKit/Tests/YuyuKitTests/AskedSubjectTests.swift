@@ -291,6 +291,35 @@ struct AskedSubjectTests {
     #expect(!AskedSubject.fitsLine(String(repeating: "👩‍👩‍👧", count: 31)))
   }
 
+  @Test func decodesClippedDetailsFromCurrentAndOlderHosts() throws {
+    let samples: [[String]?] = [nil, [], ["content"], ["locations", "future"]]
+    for fields in samples {
+      var entry = json(raw: "pwd")
+      var permission = try #require(entry["permission"]?.objectValue)
+      if let fields { permission["clippedDetails"] = .array(fields.map { .string($0) }) }
+      entry["permission"] = .object(permission)
+      let decoded = try tool(entry)
+      let request = try #require(decoded.permission)
+      #expect(request.clippedDetails == fields)
+    }
+  }
+
+  @Test func hostMarksTakePrecedenceForDetailsButNotRawInput() throws {
+    let cut = String(repeating: "a", count: AskedSubject.computerInputLimit) + "\n…"
+    var edit = try tool(json(kind: "edit", raw: nil, paths: [cut]))
+    #expect(AskedSubject(edit).isCut)
+    edit.permission?.clippedDetails = []
+    #expect(!AskedSubject(edit).isCut)
+    edit.rawInput = cut
+    #expect(AskedSubject(edit).isCut)
+
+    var command = try tool(json(raw: "pwd"))
+    command.content = [.markdown(cut + "more\n…")]
+    #expect(!AskedSubject(command).isCut)
+    command.permission?.clippedDetails = ["content"]
+    #expect(AskedSubject(command).isCut)
+  }
+
   @Test func aHostCutInputIsMarkedIncompleteAndBlockedFromOneStepAllow() throws {
     let exactCut = String(repeating: "a", count: AskedSubject.computerInputLimit) + "\n…"
     let cutTool = try tool(json(raw: exactCut))

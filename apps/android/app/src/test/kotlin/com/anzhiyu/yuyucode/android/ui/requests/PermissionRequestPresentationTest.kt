@@ -609,6 +609,20 @@ class PermissionRequestPresentationTest {
     }
 
     @Test
+    fun `empty clipping marks cover details without hiding truncated raw input`() {
+        val cut = "a".repeat(64 * 1024) + "\n…"
+        val edit = request(kind = ToolEntry.Kind.EDIT, paths = listOf(cut), input = null)
+        assertTrue(buildPermissionRequestPresentation(edit).inputCut)
+        val complete = edit.copy(permission = edit.permission.copy(clippedDetails = emptyList()))
+        assertFalse(buildPermissionRequestPresentation(complete).inputCut)
+        val rawCut = complete.copy(tool = complete.tool.copy(rawInput = cut))
+        assertTrue(buildPermissionRequestPresentation(rawCut).inputCut)
+        val command = request()
+        val marked = command.copy(permission = command.permission.copy(clippedDetails = listOf("content")))
+        assertTrue(buildPermissionRequestPresentation(marked).inputCut)
+    }
+
+    @Test
     fun `a host-truncated input over 64 KiB ending in newline ellipsis is treated as unseen`() {
         val cut = "a".repeat(64 * 1024) + "\n\u2026"
         val req = request(input = cut)

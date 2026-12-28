@@ -793,6 +793,8 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public var commandPreview: String?
   public var requestId: String
   public var options: [Option]
+  /// Absent on older hosts. An empty list confirms that all details arrived in full.
+  public var clippedDetails: [String]?
   /// An ask's questions, answered together; `options` then holds the first question's choices for
   /// a client that does not know them.
   public var questions: [PendingQuestion]?
@@ -809,10 +811,11 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public init(
     requestId: String, options: [Option], questions: [PendingQuestion]? = nil, plan: Plan? = nil,
     elicitation: PendingElicitation? = nil, risky: Bool? = nil, risk: PermissionRisk? = nil,
-    reason: String? = nil
+    reason: String? = nil, clippedDetails: [String]? = nil
   ) {
     self.requestId = requestId
     self.options = options
+    self.clippedDetails = clippedDetails
     self.questions = questions
     self.plan = plan
     self.elicitation = elicitation
