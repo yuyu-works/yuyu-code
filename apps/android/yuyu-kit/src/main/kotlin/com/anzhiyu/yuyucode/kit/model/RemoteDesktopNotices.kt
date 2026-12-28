@@ -28,6 +28,7 @@ const val UNKNOWN_REMOTE_DESKTOP_NOTICE_MS = 10_000L
 fun remoteDesktopNoticeEndsWithPicture(code: String?): Boolean = code == "display_waiting"
 
 fun remoteDesktopNoticeEffect(shown: String?, code: String, message: String): RemoteDesktopNoticeEffect {
+    if (code == "privacy_covered" || code == "privacy_uncovered") return RemoteDesktopNoticeEffect.KEEP
     NOTICE_ENDS[code]?.let { ended ->
         return if (shown in ended) RemoteDesktopNoticeEffect.CLEAR else RemoteDesktopNoticeEffect.KEEP
     }

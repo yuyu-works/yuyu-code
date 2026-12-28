@@ -2110,3 +2110,91 @@ test('release sends a held mouse up during a paste on plugins without releaseAll
   assert.deepEqual(f.sent('input').map(p => p.event.kind), ['mouseButton', 'mouseButton', 'text', 'key']);
   assert.equal(f.sent('releaseAll').length, 0);
 });
+
+const privacyReady = { mode: 'view', activeDisplayIndex: 0, displays, capabilities: ['privacy.screen', 1] };
+const privacyMessages = f => f.messages.filter(m => m.type === 'session.setPrivacy');
+
+test('privacy requires a binary ready and strict control fields', async t => {
+  const legacy = fixture(t);
+  legacy.answers.open = () => ({ ...opened, ...privacyReady });
+  await legacy.start();
+  legacy.viewer.togglePrivacy();
+  assert.equal(legacy.state.privacy.visible, false);
+  assert.deepEqual(legacy.sent('setPrivacy'), []);
+  const f = await binary(t);
+  for (const capabilities of [undefined, 'privacy.screen', [true], ['other']]) {
+    f.control('session.ready', { ...privacyReady, capabilities });
+    f.control('privacy.changed', { state: 'on', removable: true });
+    f.viewer.togglePrivacy();
+    assert.equal(f.state.privacy.visible, false);
+  }
+  assert.deepEqual(privacyMessages(f), []);
+  f.control('session.ready', privacyReady);
+  for (const removable of [undefined, 'true', 1, null, false]) {
+    f.control('privacy.changed', { state: 'on', removable });
+    f.viewer.togglePrivacy();
+    assert.ok(f.state.privacy.selected && !f.state.privacy.enabled);
+  }
+  assert.deepEqual(privacyMessages(f), []);
+  for (const state of ['future', true, null, undefined, 'off']) {
+    f.control('privacy.changed', { state });
+    assert.ok(!f.state.privacy.selected && !f.state.privacy.warns && f.state.privacy.enabled);
+  }
+  f.control(false, { state: 'on', removable: true });
+  assert.equal(f.state.privacy.selected, false);
+});
+
+test('privacy in view mode times out after five seconds and accepts a late reply', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.control('session.ready', privacyReady);
+  f.video(1);
+  f.presented();
+  f.viewer.togglePrivacy();
+  f.viewer.togglePrivacy();
+  f.control('privacy.changed', { state: 'failed' });
+  t.mock.timers.tick(1000);
+  f.viewer.togglePrivacy();
+  t.mock.timers.tick(4999);
+  assert.ok(f.state.privacy.selected && !f.state.privacy.enabled && f.state.privacy.warns);
+  t.mock.timers.tick(1);
+  assert.ok(!f.state.privacy.selected && f.state.privacy.enabled && f.state.privacy.warns);
+  f.control('privacy.changed', { state: 'on', removable: true });
+  assert.ok(f.state.privacy.selected && !f.state.privacy.warns);
+  f.viewer.togglePrivacy();
+  assert.deepEqual(privacyMessages(f), [true, true, false].map(on => ({ type: 'session.setPrivacy', on })));
+  f.control('session.closed', { reason: 'host_disconnected' });
+  assert.equal(f.state.privacy.visible, false);
+});
+
+test('privacy survives a route change without replaying a request', async t => {
+  const first = await binary(t);
+  first.control('session.ready', privacyReady);
+  first.control('privacy.changed', { state: 'on', removable: true });
+  first.viewer.togglePrivacy();
+  first.viewer.disconnected('cut');
+  assert.ok(first.state.privacy.selected && !first.state.privacy.enabled);
+  const next = await binary(t, first.choices, true, undefined, 'direct');
+  assert.ok(next.state.privacy.selected && !next.state.privacy.enabled);
+  next.viewer.togglePrivacy();
+  next.control('session.ready', privacyReady);
+  assert.ok(next.state.privacy.selected && next.state.privacy.enabled);
+  assert.deepEqual(privacyMessages(next), []);
+  next.viewer.close('paused');
+  next.choices.openedByUser();
+  const fresh = await binary(t, next.choices);
+  fresh.control('session.ready', privacyReady);
+  assert.equal(fresh.state.privacy.selected, false);
+});
+
+test('legacy privacy notices never show or displace another notice', async t => {
+  const f = await binary(t);
+  f.ready();
+  for (const prior of ['', 'uipi_blocked']) {
+    if (prior) f.control('notice', { code: prior });
+    for (const code of ['privacy_uncovered', 'privacy_covered']) {
+      f.control('notice', { code, message: 'warning' });
+      assert.equal(f.state.notice, prior);
+    }
+  }
+});
