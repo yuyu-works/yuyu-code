@@ -304,13 +304,18 @@ export class BotRecordsDb {
       case 'saveRequests': {
         const { put, remove, deletions } = call.params
         transaction(db, () => {
-          for (const id of remove) sql.removeRequest.run(id)
+          for (const id of remove) {
+            // The fallback may still contain this request until after commit.
+            sql.putListRow.run('request_deletion', '', id, 0, '{}')
+            sql.removeRequest.run(id)
+          }
           for (const row of deletions ?? []) {
             sql.putListRow.run('handoff_deletion', row.requestId, row.id, row.at, row.json)
           }
           for (const row of put) {
             // Work brought back under the same id supersedes any unacknowledged deletion.
             sql.removeList.run('handoff_deletion', row.id)
+            sql.removeListRow.run('request_deletion', '', row.id)
             sql.putRequest.run(...requestValues(row))
           }
         })
