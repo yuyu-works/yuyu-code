@@ -56,6 +56,11 @@ export function loadSides(sessionId: string): Promise<SideSetup | null> {
   const running = loading.get(sessionId)
   if (running) return running
   const read = async (): Promise<SideSetup | null> => {
+    const legacy = (): SideSetup => {
+      const setup: SideSetup = { way: 'old', readOnly: false, rereads: null }
+      setSideWindow(sessionId, { setup, shown: null })
+      return setup
+    }
     let result: SideSessions
     try {
       result = await host('sessions.sides', { sessionId })
@@ -67,10 +72,10 @@ export function loadSides(sessionId: string): Promise<SideSetup | null> {
         }
         throw error
       }
-      const setup: SideSetup = { way: 'old', readOnly: false, rereads: null }
-      setSideWindow(sessionId, { setup, shown: null })
-      return setup
+      return legacy()
     }
+    // Bot main chats ask on the original thread and never open a child session.
+    if (useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main') return legacy()
     const { sides, ...setup } = result
     useSessionsStore.getState().upsertMany(sides)
     const before = sideWindowOf(sessionId)

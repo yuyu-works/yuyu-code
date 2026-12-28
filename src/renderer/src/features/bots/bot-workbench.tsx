@@ -241,6 +241,11 @@ function currentWindowWidth(): number {
 }
 
 const BotSettings = lazyPart(() => import('./bot-settings'))
+const BotSideButton = lazyPart(() =>
+  import('@renderer/features/side-window/side-window').then((module) => ({
+    default: module.BotSideButton,
+  })),
+)
 const TerminalBottomDock = lazyPart(() =>
   import('@renderer/features/terminal/terminal-bottom-dock').then((module) => ({
     default: module.TerminalBottomDock,
@@ -1180,6 +1185,7 @@ export function BotTopBar({
               />
             )}
             {own && chatSessionId && <BotTopBarFamilyMenu sessionId={chatSessionId} />}
+            {own && chatSessionId && <BotSideButton sessionId={chatSessionId} />}
             {own && !isWeb && chatSessionId && onToggleBrowser && (
               <BotTopBarBrowserButton
                 sessionId={chatSessionId}

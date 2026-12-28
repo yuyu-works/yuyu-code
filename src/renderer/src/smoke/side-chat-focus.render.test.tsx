@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, within } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AgentId, SideChatEntry } from '@shared/thread'
@@ -20,6 +20,7 @@ import SideWindow from '@renderer/features/side-window/side-window'
 import { useLoadedSides } from '@renderer/features/side-window/use-sides'
 import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
 import { draftAttachments, setDraftAttachments } from '@renderer/stores/attachments'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSideChat, sideDraft, useSideChatStore } from '@renderer/stores/side-chat'
@@ -77,6 +78,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   Object.assign(window.kettu, { agents })
+  forgetSessionHost('bot-main')
   forgetSessionHost('pinned')
   forgetSessionHost('side-draft')
   setDraftAttachments('side-draft', [])
@@ -209,6 +211,77 @@ it("lets the user's own shortcuts through in the side chat's input, not in anoth
   expect(press(true)).toBe(true)
   expect(shown).toHaveBeenCalled()
   stop()
+})
+
+it('keeps a Bot main chat side question and answer when reopened with the shortcut', async ({
+  onTestFinished,
+}) => {
+  const { BotTopBar } = await import('@renderer/features/bots/bot-workbench')
+  const { SessionView } = await import('@renderer/features/session/session-view')
+  const bot = useBotsStore.getState().byId['release-bot']!
+  const sessionId = 'bot-main'
+  markSessionLocal(sessionId)
+  const { main } = useViewStore.getState()
+  onTestFinished(() => useViewStore.setState({ main }))
+  useViewStore.setState({ main: { kind: 'bot', botId: bot.id } })
+  const showEntries = (entries: SideChatEntry[]) => {
+    const replica = thread(sessionId, entries)
+    replica.state.session.origin = 'bot_main'
+    useThreadsStore.setState({ replicas: { [sessionId]: replica } as never })
+  }
+  showEntries([])
+  const request = vi.fn(async (method: string, params: { sessionId: string; question: string }) => {
+    if (method === 'sessions.sides')
+      return { way: 'none', readOnly: true, rereads: null, sides: [] }
+    if (method !== 'sessions.sideAsk') return new Promise(() => {})
+    showEntries([
+      {
+        id: 'reply',
+        question: params.question,
+        quote: null,
+        agentId: AGENT,
+        route: 'codex',
+        status: 'answered',
+        answer: 'The release is ready.',
+        steps: [],
+        saw: null,
+        error: null,
+        askedAt: 1,
+        answeredAt: 2,
+      },
+    ])
+    return { outcome: 'started' }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  renderHook(() => useKeyboardShortcuts())
+  const view = render(
+    <TooltipProvider>
+      <SessionView
+        sessionId={sessionId}
+        header={<BotTopBar bot={bot} chatSessionId={sessionId} />}
+      />
+    </TooltipProvider>,
+  )
+  const toggle = await view.findByRole('button', { name: 'Side chat' })
+  fireEvent.click(toggle)
+  await vi.waitFor(() => expect(sideInput()).not.toBeNull())
+  fireEvent.change(sideInput()!, { target: { value: 'Is it ready?' } })
+  const side = view.getByRole('region', { name: 'Side chat' })
+  fireEvent.click(within(side).getByRole('button', { name: 'Send' }))
+  expect(await view.findByText('The release is ready.')).toBeTruthy()
+  fireEvent.click(toggle)
+  expect(view.queryByText('The release is ready.')).toBeNull()
+  const mac = window.kettu.platform === 'darwin'
+  fireEvent.keyDown(document.body, { key: 'j', code: 'KeyJ', ctrlKey: !mac, metaKey: mac })
+  expect(await view.findByText('The release is ready.')).toBeTruthy()
+  expect(view.getByText('Is it ready?')).toBeTruthy()
+  expect(
+    request.mock.calls.filter(
+      ([method]) => method.startsWith('sessions.side') && method !== 'sessions.sides',
+    ),
+  ).toEqual([
+    ['sessions.sideAsk', expect.objectContaining({ sessionId, question: 'Is it ready?' })],
+  ])
 })
 
 it('does not switch to the legacy protocol when access is denied', async () => {

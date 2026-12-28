@@ -248,6 +248,26 @@ function compiledShortcutsFor(
   return cached
 }
 
+function sideChatSession(view: ReturnType<typeof useViewStore.getState>): string | null {
+  if (view.main.kind === 'session') return view.main.sessionId
+  if (view.main.kind !== 'bot') return null
+  const { botId } = view.main
+  const bots = useBotsStore.getState()
+  const bot = bots.byId[botId]
+  const panel = useBotPanelStore.getState()
+  if (
+    !bot ||
+    bot.external ||
+    botId in bots.startingChat ||
+    view.botManage?.botId === botId ||
+    panel.memoryDoc?.botId === botId ||
+    panel.record === botId ||
+    panel.diffPreview?.botId === botId
+  )
+    return null
+  return resolveShownBotChatSession(bot, bots.chatShown)
+}
+
 /**
  * 全局应用快捷键分发器：
  * - 核心 16 项操作基于 `@shared/shortcuts` 可覆写注册表动态解析并执行严格焦点隔离；
@@ -535,9 +555,9 @@ export function useKeyboardShortcuts(): void {
       }
 
       // 12. 可自定义：侧聊小窗开关。
-      if (matchCustom('sideChat') && view.main.kind === 'session' && !view.settings.open) {
-        const { sessionId } = view.main
-        if (hasSideChats(useSessionsStore.getState().byId[sessionId])) {
+      if (matchCustom('sideChat') && !view.settings.open) {
+        const sessionId = sideChatSession(view)
+        if (sessionId && hasSideChats(useSessionsStore.getState().byId[sessionId])) {
           const side = sideWindowOf(sessionId)
           if (
             side.open &&

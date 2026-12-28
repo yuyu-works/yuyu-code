@@ -7,7 +7,7 @@ import type { SideSessions, SideWay } from '@shared/side-sessions'
 import { isSummaryBotWorkReadOnly } from './bots'
 import { useSessionsStore } from './sessions'
 
-/** How a new side chat of a session would answer; `old` when its host knows no side chats yet. */
+/** How a new side chat would answer. Bot main chats and older hosts use side questions. */
 export interface SideSetup extends Pick<SideSessions, 'readOnly' | 'rereads'> {
   way: SideWay | 'old'
 }
@@ -104,14 +104,13 @@ export function clearSideWindow(sessionId: string): void {
   })
 }
 
-/** Whether a session's page has side chats; a Bot's chat and a subagent have none. */
+/** Whether the session page offers a side chat window. */
 export function hasSideChats(summary: SessionSummary | undefined): boolean {
   return (
     summary !== undefined &&
     !summary.side &&
     !summary.archivedAt &&
     summary.origin !== 'subagent' &&
-    summary.origin !== 'bot_main' &&
     !isSummaryBotWorkReadOnly(summary)
   )
 }

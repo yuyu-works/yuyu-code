@@ -67,13 +67,33 @@ import {
   pickSide,
   sideName,
   sumUpSide,
+  toggleSide,
 } from './side-actions'
 import { SideChatContext } from './side-context'
 import { EDGES, useSideFrame } from './use-side-frame'
-import { useAskedSides } from './use-sides'
+import { useAskedSides, useSideTool } from './use-sides'
 import './side-window.css'
 
 const LegacySideChat = lazyPart(() => import('./legacy-side'))
+
+export function BotSideButton({ sessionId }: { sessionId: string }) {
+  const side = useSideTool(sessionId)
+  if (!side) return null
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      className="kbw-bar-btn"
+      aria-label={side.label}
+      title={side.label}
+      aria-pressed={side.open}
+      onClick={() => toggleSide(sessionId)}
+    >
+      <Glyph icon={BubbleChatQuestionIcon} size={15} />
+    </Button>
+  )
+}
 
 /**
  * The window of a session's side chats: it comes out of the bottom right corner over whatever is

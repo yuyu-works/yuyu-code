@@ -748,9 +748,13 @@ function SessionBody({
   const boardHost = !embedded && summary.origin !== 'subagent' && summary.origin !== 'bot_main'
   const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, sessionId, phone))
   const showFloatingBoard = boardHost && floatingBoardOpen
-  // A page that holds the session, such as a Bot's, has no side chats yet.
+  // Built-in Bot chats supply their own header. External chats also replace the composer.
   const sides =
-    !embedded && header === undefined && !isSubagent && !isBotMain && !isBotWork && !archived
+    !embedded &&
+    (isBotMain ? !hasCustomComposer : header === undefined) &&
+    !isSubagent &&
+    !isBotWork &&
+    !archived
 
   return (
     <LinkSessionContext value={sessionId}>
