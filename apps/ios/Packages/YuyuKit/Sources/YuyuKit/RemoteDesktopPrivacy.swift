@@ -12,6 +12,7 @@ public struct RemoteDesktopPrivacy: Equatable, Sendable {
 
   public var selected: Bool { pending ?? (state == .on) }
   public var enabled: Bool { connected && pending == nil && (state != .on || removable) }
+  public var removalRestricted: Bool { connected && pending == nil && state == .on && !removable }
   public var warns: Bool { connected && state == .failed }
 
   public mutating func ready(_ capabilities: RemoteDesktopCapabilities) {

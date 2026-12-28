@@ -81,10 +81,22 @@ struct RemoteDesktopPanel: View {
       }
   }
 
+  private var privacyRestriction: Text {
+    Text("Only the device in control can uncover the screen", tableName: "Yuyu")
+  }
+
   private var content: some View {
     VStack(spacing: 12) {
       status
-      tiles
+      VStack(alignment: .leading, spacing: 8) {
+        tiles
+        if stream.privacy.removalRestricted {
+          privacyRestriction
+            .font(.desktop(12.5))
+            .foregroundStyle(.white.opacity(0.6))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
       RemoteDesktopChoices(
         selection: $touchMode,
         choices: [
@@ -250,6 +262,8 @@ struct RemoteDesktopPanel: View {
               .buttonStyle(RemoteDesktopPressStyle())
               .disabled(!tile.works)
               .accessibilityAddTraits(tile.isOn ? .isSelected : [])
+              .accessibilityHint(
+                tile.id == .privacy && stream.privacy.removalRestricted ? privacyRestriction : Text(verbatim: ""))
           }
         }
       }

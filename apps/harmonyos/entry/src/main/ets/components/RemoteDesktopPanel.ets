@@ -37,6 +37,7 @@ struct DesktopTile {
   @Prop label: string;
   @Prop active: boolean = false;
   @Prop works: boolean = true;
+  @Prop hint: string = '';
   @Prop leaves: boolean = false;
   onTap: () => void = () => {};
 
@@ -64,6 +65,7 @@ struct DesktopTile {
     .enabled(this.works)
     .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) }, disabled: { .opacity(0.4) } })
     .accessibilityGroup(true).accessibilityText(this.label).accessibilitySelected(this.active)
+    .accessibilityDescription(this.hint)
     .onClick((): void => this.onTap());
   }
 }
@@ -122,6 +124,7 @@ export struct RemoteDesktopPanel {
   @Prop privacyVisible: boolean = false;
   @Prop privacySelected: boolean = false;
   @Prop privacyEnabled: boolean = false;
+  @Prop removalRestricted: boolean = false;
   onPrivacy: () => void = () => {};
   @Prop pointer: boolean;
   @Prop pointerSpeed: number;
@@ -279,6 +282,7 @@ export struct RemoteDesktopPanel {
         if (this.privacyVisible) {
           DesktopTile({
             palette: this.palette, wide: this.tileWidth(), icon: 'privacy-screen', label: this.copy().privacyScreen,
+            hint: this.removalRestricted ? this.copy().privacyScreenRestricted : '',
             active: this.privacySelected, works: this.privacyEnabled, onTap: (): void => this.onPrivacy(),
           });
         }
@@ -455,6 +459,10 @@ export struct RemoteDesktopPanel {
           }.width('100%').padding({ left: DESKTOP_PANEL_SIDE, right: DESKTOP_PANEL_SIDE });
           this.Tiles();
           Column() {
+            if (this.removalRestricted) {
+              Text(this.copy().privacyScreenRestricted).fontSize(13).maxFontScale(1.3).fontColor(this.palette.ink2)
+                .width('100%').margin({ top: 8 });
+            }
             if (this.live && this.showNodes && this.nodes.length > 0) {
               this.Nodes();
             }

@@ -19,6 +19,7 @@ import Testing
     privacy.ready(supported)
     #expect(privacy == ready())
     #expect(privacy.visible && privacy.enabled && !privacy.selected && !privacy.removable)
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func nextReadyKeepsReportButCancelsRequest() {
@@ -26,6 +27,7 @@ import Testing
     _ = privacy.press()
     privacy.ready(supported)
     #expect(privacy == ready(.on, removable: true))
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func unsupportedReady() {
@@ -34,6 +36,7 @@ import Testing
     privacy.ready(.init())
     #expect(privacy == Privacy())
     #expect(!privacy.visible && !privacy.enabled)
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func ignoresUnadvertisedChanges() {
@@ -41,6 +44,7 @@ import Testing
     privacy.changed(.on, removable: true)
     let request = privacy.press()
     #expect(request == nil && privacy == Privacy())
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func replySettlesRequestAndPermissionCanChangeAlone() {
@@ -48,8 +52,10 @@ import Testing
     _ = privacy.press()
     privacy.changed(.on, removable: false)
     #expect(privacy.selected && !privacy.enabled)
+    #expect(privacy.removalRestricted)
     privacy.changed(.on, removable: true)
     #expect(privacy.enabled)
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func coverAndRetryKeepWarningUntilReply() {
@@ -58,22 +64,31 @@ import Testing
     #expect(cover == true && privacy.selected && !privacy.enabled)
     privacy.changed(.failed, removable: false)
     #expect(privacy.warns && !privacy.selected)
+    #expect(!privacy.removalRestricted)
     let retry = privacy.press()
     #expect(retry == true && privacy.selected && privacy.warns)
+    #expect(!privacy.removalRestricted)
     privacy.changed(.on, removable: true)
     #expect(!privacy.warns && privacy.selected)
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func remove() {
     var privacy = ready(.on, removable: true)
     let request = privacy.press()
     #expect(request == false && !privacy.selected && !privacy.enabled)
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func cannotRemove() {
     var privacy = ready(.on)
     let request = privacy.press()
     #expect(request == nil && privacy == ready(.on))
+    #expect(privacy.removalRestricted)
+    privacy.reconnecting()
+    #expect(!privacy.removalRestricted)
+    privacy.ready(supported)
+    #expect(privacy.removalRestricted)
   }
 
   @Test func noSecondPress() {
@@ -81,6 +96,7 @@ import Testing
     _ = privacy.press()
     let again = privacy.press()
     #expect(again == nil && privacy.selected && !privacy.enabled)
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func timeoutThenLateReply() {
@@ -90,6 +106,7 @@ import Testing
     #expect(privacy == ready(.on, removable: true))
     privacy.changed(.off, removable: false)
     #expect(privacy == ready())
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func reconnectingKeepsReport() {
@@ -100,12 +117,14 @@ import Testing
     #expect(privacy.visible && !privacy.enabled && !privacy.warns && !privacy.selected && request == nil)
     privacy.ready(supported)
     #expect(privacy == ready(.failed))
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func endForgetsReport() {
     var privacy = ready(.on, removable: true)
     privacy.end()
     #expect(privacy == Privacy())
+    #expect(!privacy.removalRestricted)
   }
 
   @Test func wireAndNoReplayOnAnotherRoute() {

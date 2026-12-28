@@ -278,6 +278,7 @@ export interface DesktopControlsStrings {
   rotate: string;
   viewOnly: string;
   privacyScreen: string;
+  privacyScreenRestricted: string;
   voice: string;
   voicePreview: string;
   voiceRetry: string;
@@ -333,6 +334,7 @@ const EN_CONTROLS: DesktopControlsStrings = {
   rotate: 'Rotate screen',
   viewOnly: 'View only',
   privacyScreen: 'Privacy screen',
+  privacyScreenRestricted: 'Only the device in control can uncover the screen',
   voice: 'Voice input',
   voicePreview: 'Preview before sending to computer',
   voiceRetry: 'Retry',
@@ -389,6 +391,7 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   rotate: '旋转屏幕',
   viewOnly: '仅观看',
   privacyScreen: '隐私屏',
+  privacyScreenRestricted: '正在控制的那台设备才能撤掉隐私屏',
   voice: '说话',
   voicePreview: '发送到电脑前预览',
   voiceRetry: '重录',

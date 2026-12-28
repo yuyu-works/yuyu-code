@@ -1065,6 +1065,7 @@ struct DesktopStage {
         this.onRotate();
       },
       privacyVisible: this.info.privacy.visible, privacySelected: this.info.privacy.selected,
+      removalRestricted: this.info.privacy.removalRestricted,
       privacyEnabled: this.info.privacy.enabled, onPrivacy: (): void => this.viewer?.togglePrivacy(),
       onControl: (): void => {
         if (this.info.control) this.viewer?.setMode('view');

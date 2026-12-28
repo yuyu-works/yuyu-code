@@ -20,16 +20,21 @@ class RemoteDesktopPrivacyTest {
     @Test
     fun firstReady() {
         assertTrue(off.visible && off.enabled && !off.selected && !off.removable)
+        assertFalse(off.removalRestricted)
     }
 
     @Test
     fun nextReadyKeepsReportButCancelsRequest() {
-        assertEquals(covered, covered.press()!!.ready(supported))
+        val restored = covered.press()!!.ready(supported)
+        assertEquals(covered, restored)
+        assertFalse(restored.removalRestricted)
     }
 
     @Test
     fun unsupportedReady() {
-        assertEquals(RemoteDesktopPrivacy(), failed.press()!!.ready(emptyList()))
+        val gone = failed.press()!!.ready(emptyList())
+        assertEquals(RemoteDesktopPrivacy(), gone)
+        assertFalse(gone.removalRestricted)
     }
 
     @Test
@@ -37,6 +42,7 @@ class RemoteDesktopPrivacyTest {
         val hidden = RemoteDesktopPrivacy().changed(State.ON, true)
         assertEquals(RemoteDesktopPrivacy(), hidden)
         assertNull(hidden.press())
+        assertFalse(hidden.removalRestricted)
     }
 
     @Test
@@ -44,6 +50,8 @@ class RemoteDesktopPrivacyTest {
         val locked = off.press()!!.changed(State.ON, false)
         assertTrue(locked.selected && !locked.enabled)
         assertEquals(covered, locked.changed(State.ON, true))
+        assertTrue(locked.removalRestricted)
+        assertFalse(locked.changed(State.ON, true).removalRestricted)
     }
 
     @Test
@@ -55,22 +63,31 @@ class RemoteDesktopPrivacyTest {
         val retry = failed.press()!!
         assertTrue(retry.warns && retry.selected)
         assertFalse(retry.changed(State.ON, true).warns)
+        assertFalse(retry.removalRestricted)
+        assertFalse(failed.removalRestricted)
     }
 
     @Test
     fun remove() {
         val removing = covered.press()!!
         assertFalse(removing.selected || removing.enabled)
+        assertFalse(removing.removalRestricted)
     }
 
     @Test
     fun cannotRemove() {
-        assertNull(off.changed(State.ON, false).press())
+        val locked = off.changed(State.ON, false)
+        assertNull(locked.press())
+        assertTrue(locked.removalRestricted)
+        assertFalse(locked.reconnecting().removalRestricted)
+        assertTrue(locked.reconnecting().ready(supported).removalRestricted)
     }
 
     @Test
     fun noSecondPress() {
-        assertNull(off.press()!!.press())
+        val waiting = off.press()!!
+        assertNull(waiting.press())
+        assertFalse(waiting.removalRestricted)
     }
 
     @Test
@@ -78,6 +95,7 @@ class RemoteDesktopPrivacyTest {
         val expired = covered.press()!!.timeout()
         assertEquals(covered, expired)
         assertEquals(off, expired.changed(State.OFF, false))
+        assertFalse(expired.removalRestricted)
     }
 
     @Test
@@ -86,11 +104,14 @@ class RemoteDesktopPrivacyTest {
         assertTrue(waiting.visible && !waiting.warns && !waiting.selected)
         assertNull(waiting.press())
         assertEquals(failed, waiting.ready(supported))
+        assertFalse(waiting.removalRestricted)
     }
 
     @Test
     fun endForgetsReport() {
-        assertEquals(RemoteDesktopPrivacy(), covered.end())
+        val ended = covered.end()
+        assertEquals(RemoteDesktopPrivacy(), ended)
+        assertFalse(ended.removalRestricted)
     }
 
     private fun decode(json: String) = RemoteDesktopHostToViewerControl.fromJson(Json.parseToJsonElement(json).jsonObject)

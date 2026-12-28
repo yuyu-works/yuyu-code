@@ -8643,6 +8643,17 @@
         }
       }
     },
+    "Only the device in control can uncover the screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在控制的那台设备才能撤掉隐私屏"
+          }
+        }
+      }
+    },
     "Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.": {
       "extractionState": "manual",
       "localizations": {

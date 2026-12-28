@@ -6,6 +6,7 @@ export class RemoteDesktopPrivacy {
   readonly removable: boolean;
   readonly selected: boolean;
   readonly enabled: boolean;
+  readonly removalRestricted: boolean;
   readonly warns: boolean;
   private readonly state: PrivacyState;
   private readonly connected: boolean;
@@ -17,6 +18,7 @@ export class RemoteDesktopPrivacy {
     this.removable = removable;
     this.selected = pending ?? (state === 'on');
     this.enabled = connected && pending === undefined && (state !== 'on' || removable);
+    this.removalRestricted = connected && pending === undefined && state === 'on' && !removable;
     this.warns = connected && state === 'failed';
   }
 

@@ -12,6 +12,7 @@ data class RemoteDesktopPrivacy(
 
     val selected: Boolean get() = pending ?: (state == State.ON)
     val enabled: Boolean get() = connected && pending == null && (state != State.ON || removable)
+    val removalRestricted: Boolean get() = connected && pending == null && state == State.ON && !removable
     val warns: Boolean get() = connected && state == State.FAILED
 
     fun ready(capabilities: List<String>): RemoteDesktopPrivacy =
