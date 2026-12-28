@@ -6,6 +6,8 @@ import {
   BOT_MOVE_MAX_BYTES,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
+  botPersonalBotId,
+  botRoutingMode,
   hostSupportsVerifiedBotMove,
   settleBotGrantHolds,
   type Bot,
@@ -16,6 +18,7 @@ import {
   type BotMoveFile,
   type BotMoveInResult,
   type BotMoveVerification,
+  type BotRelocationInfo,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
@@ -32,6 +35,7 @@ import { HostError, invalidParams, notFound } from '../errors'
 import type { AwayBotWork } from '../sessions/moved-bot-chats'
 import { t, tYuyu } from '../i18n'
 import { avatarFiles } from './avatar-files'
+import { saveBotPatch } from './bot-write'
 import type { BotChannelManager } from './channels/manager'
 import { botExportName, botExportZip } from './export'
 import {
@@ -152,6 +156,8 @@ export interface BotMovesHost {
   load(): Promise<void>
   writeBot(botId: string, write: () => Promise<void>): Promise<void>
   refreshRole(botId: string, options?: { forceRead?: boolean }): Promise<BotRoleSnapshot>
+  scheduleDrainForBots(botIds: Iterable<string>): void
+  returnAssistantCards(bot: Bot): Promise<void>
   pendingWebhooks(botId: string): number
   openChatSessions(bot: Bot): string[]
   emitBotChanged(bot: Bot, options?: { refreshRole?: boolean }): Promise<BotView>
@@ -182,7 +188,49 @@ export class BotMoves {
     return path.join(this.host.storage.botDir(botId), 'move-out.json')
   }
 
-  async clearPendingAfterRelocation(botId: string): Promise<void> {
+  async applySyncedRelocation(
+    current: Bot,
+    incomingRelocation: BotRelocationInfo,
+    now: number,
+  ): Promise<{ status: 'updated' | 'skipped' }> {
+    let savedRelocated: Bot | null = null
+    await this.host.writeBot(current.id, async () => {
+      const latest = this.host.bots.get(current.id)
+      if (!latest) return
+      const next: Bot = {
+        ...latest,
+        paused: true,
+        unread: false,
+        relocatedTo: incomingRelocation,
+        updatedAt: now,
+      }
+      savedRelocated = await saveBotPatch(this.host.bots, this.host.storage, latest, next)
+      if (savedRelocated) await this.clearPendingAfterRelocation(current.id)
+    })
+    if (!savedRelocated) return { status: 'skipped' }
+    await this.host.channels.syncAll()
+    const relocated = this.host.bots.get(current.id) ?? savedRelocated
+    if (botPersonalBotId(this.host.deps.settings().bots) === current.id) {
+      await this.host.deps
+        .updateBotGlobalSettings?.({ personalBotId: null })
+        .catch((error: unknown) => {
+          this.host.deps.log(
+            'warn',
+            `Could not clear personalBotId for relocated Bot ${current.id}: ${(error as Error).message}`,
+          )
+        })
+      this.host.deps.emit({
+        type: 'bot.personalChanged',
+        personalBotId: null,
+        routingMode: botRoutingMode(this.host.deps.settings().bots),
+      })
+      await this.host.returnAssistantCards(relocated)
+    }
+    await this.host.emitBotChanged(this.host.bots.get(current.id) ?? relocated)
+    return { status: 'updated' }
+  }
+
+  private async clearPendingAfterRelocation(botId: string): Promise<void> {
     if (this.isMoving(botId)) return
     await rm(this.pendingFile(botId), { force: true })
   }
@@ -204,7 +252,13 @@ export class BotMoves {
     if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
   }
 
-  async keepHere(
+  async keepHere(botId: string, moveId: string, confirmOffline: boolean) {
+    const result = await this.tryKeepHere(botId, moveId, confirmOffline)
+    if (!result && !this.host.bots.get(botId)?.paused) this.host.scheduleDrainForBots([botId])
+    return result
+  }
+
+  private async tryKeepHere(
     botId: string,
     moveId: string,
     confirmOffline: boolean,
