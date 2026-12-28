@@ -201,7 +201,7 @@ describe('a request in a notification', () => {
   it.each([
     'API_TOKEN=hidden pwd',
     "env PKG_AUTH='hidden 中文' pwd",
-    'export SIGNING_KEY="hidden\\\" hidden二"',
+    'export SIGNING_KEY="hidden\\" hidden二"',
     'env "RARE_NAME=hidden 中文" pwd',
     "ODD='hidden\nhidden二' pwd",
     "PATH='Bearer hidden' pwd",
@@ -212,7 +212,7 @@ describe('a request in a notification', () => {
     'env X=hidden --token "hidden 二" curl https://u:hidden@demo.test',
     'sh -c "env RARE=hidden pwd"',
     'curl --token=hidden --password "hidden 中文"',
-    'curl https://demo:hidden@site.test \\n --password=hidden',
+    'curl https://demo:hidden@site.test \n --password=hidden',
     "curl -H 'Authorization: Bearer hidden'",
     'curl https://demo:hidden@site.test',
     'echo ok && env UNUSUAL=hidden pwd',
