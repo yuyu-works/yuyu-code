@@ -48,6 +48,8 @@ data class WaitingDiscoveryRequest(
     val hostId: String,
     val requestId: Int,
     val confirm: DiscoveryConfirm,
+    /** When it ends on this phone's clock, in milliseconds. */
+    val endsAt: Double,
 ) {
     val key: String get() = "$hostId:$requestId"
 }
@@ -64,7 +66,8 @@ data class PairingRequestCard(
     val id: String get() = group?.id ?: requests.first().key
     val device: PairingRequest get() = requests.first().confirm.device
     val startedAt: Double get() = requests.minOf { it.confirm.startedAt }
-    val expiresAt: Double get() = requests.minOf { it.confirm.expiresAt }
+    /** When the first of them ends on this phone's clock. */
+    val endsAt: Double get() = requests.minOf { it.endsAt }
     val confirmed: Boolean get() = requests.all { it.confirm.deviceConfirmed }
     /** Six-digit verification code grouped as `XXX XXX` for banners and sheets. */
     val formattedCode: String get() = if (code.length == 6) "${code.take(3)} ${code.takeLast(3)}" else code
@@ -89,7 +92,7 @@ sealed class PairingAnswerResult {
  * Coordinates incoming same-account discovery pairing requests across all connected hosts,
  * matching iOS `PairingRequests` and desktop host-admin discovery semantics:
  * - Fetches `remote.pendingDiscovery` whenever a host connects and listens to `remote.discovery` events;
- * - Drops pending requests on disconnect and expires requests past `expiresAt`;
+ * - Drops pending requests on disconnect and expires requests once they end on this phone's clock;
  * - Groups multi-host `PairGroup` batches when every host in the group is connected and waiting;
  * - Prioritizes a host's card when brought forward from a push notification;
  * - Submits `remote.answerDiscovery`, suppresses duplicate joined toasts for local approvals, and surfaces errors.
@@ -183,20 +186,20 @@ class PairingRequestsController(
         publishState()
     }
 
-    /** Expires waiting requests whose `expiresAt` deadline has passed. */
+    /** Expires waiting requests whose end on this phone's clock has passed. */
     fun expire(now: Long = nowMs()) {
         pruneFinished(now)
-        val expired = waitingList.filter { it.confirm.expiresAt <= now.toDouble() }
+        val expired = waitingList.filter { it.endsAt <= now.toDouble() }
         if (expired.isEmpty()) {
             scheduleExpiration()
             return
         }
-        waitingList.removeAll { it.confirm.expiresAt <= now.toDouble() }
+        waitingList.removeAll { it.endsAt <= now.toDouble() }
         for (req in expired) {
             answered.remove(req.key)
             notifiedAddedKeys.remove(req.key)
             dismissed.remove(req.key)
-            markFinished(req.key, expiresAtMs = req.confirm.expiresAt.toLong(), now = now)
+            markFinished(req.key, endsAtMs = req.endsAt.toLong(), now = now)
             onCancelDiscoveryNotice?.invoke(req.hostId, req.requestId)
         }
         if (forwardHostId != null && waitingList.none { it.hostId == forwardHostId }) {
@@ -261,7 +264,7 @@ class PairingRequestsController(
     private fun scheduleExpiration() {
         expirationJob?.cancel()
         expirationJob = null
-        val soonest = waitingList.minOfOrNull { it.confirm.expiresAt } ?: return
+        val soonest = waitingList.minOfOrNull { it.endsAt } ?: return
         val startNow = nowMs()
         val delayMs = (soonest.toLong() - startNow).coerceAtLeast(0L) + 200L
         expirationJob = scope.launch {
@@ -323,7 +326,7 @@ class PairingRequestsController(
                     answered.remove(req.key)
                     if (addedEntry != null) added.remove(addedEntry)
                 }
-                markFinished(req.key, expiresAtMs = req.confirm.expiresAt.toLong())
+                markFinished(req.key, endsAtMs = req.endsAt.toLong())
                 if (notifiedAddedKeys.remove(req.key)) {
                     alreadyNotifiedAdded = true
                 }
@@ -375,13 +378,15 @@ class PairingRequestsController(
                 val now = nowMs()
                 pruneFinished(now)
                 val confirm = state.confirm
-                if (confirm.expiresAt <= now.toDouble()) return
+                val endsAt = confirm.endsAt(arrivedMs = now)
+                if (endsAt <= now.toDouble()) return
                 val finishedUntil = finished[key]
                 if (finishedUntil != null && finishedUntil > now) return
                 val next = WaitingDiscoveryRequest(
                     hostId = host.id,
                     requestId = event.requestId,
                     confirm = confirm,
+                    endsAt = endsAt,
                 )
                 val idx = waitingList.indexOfFirst { it.key == key }
                 val isNew = idx < 0
@@ -405,7 +410,7 @@ class PairingRequestsController(
                 dismissed.remove(key)
                 val idx = waitingList.indexOfFirst { it.key == key }
                 val closed = if (idx >= 0) waitingList.removeAt(idx) else null
-                markFinished(key, expiresAtMs = closed?.confirm?.expiresAt?.toLong())
+                markFinished(key, endsAtMs = closed?.endsAt?.toLong())
                 if (closed == null) return
                 onCancelDiscoveryNotice?.invoke(closed.hostId, closed.requestId)
                 val mine = answered.remove(key)
@@ -494,9 +499,9 @@ class PairingRequestsController(
         finished.entries.removeAll { it.value <= now }
     }
 
-    private fun markFinished(key: String, expiresAtMs: Long? = null, now: Long = nowMs()) {
+    private fun markFinished(key: String, endsAtMs: Long? = null, now: Long = nowMs()) {
         pruneFinished(now)
-        val deadline = maxOf(expiresAtMs ?: 0L, now + FINISHED_TOMBSTONE_TTL_MS)
+        val deadline = maxOf(endsAtMs ?: 0L, now + FINISHED_TOMBSTONE_TTL_MS)
         val existing = finished[key] ?: 0L
         if (deadline > existing) {
             finished[key] = deadline

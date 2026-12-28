@@ -65,6 +65,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.failureWords
+import com.anzhiyu.yuyucode.android.system.copySensitiveText
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -2090,8 +2091,7 @@ private fun SessionMcpSignInSheet(
                                 style = YuyuButtonStyle.Subtle,
                                 compact = true,
                                 onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("code", device.userCode))
+                                    copySensitiveText(context, "code", device.userCode)
                                     host.app?.showToast(YuyuStrings.t("Device code copied"))
                                 },
                             )

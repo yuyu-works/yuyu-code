@@ -148,6 +148,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AttentionCountBadge
+import com.anzhiyu.yuyucode.android.ui.common.secretFieldKeyboardOptions
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -205,6 +206,7 @@ internal fun HostPageTopBar(
     subtitle: String? = null,
     titlePlatform: String? = null,
     subtitlePlatform: String? = null,
+    subtitleOnClick: (() -> Unit)? = null,
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -218,8 +220,8 @@ internal fun HostPageTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 12.dp),
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -260,20 +262,47 @@ internal fun HostPageTopBar(
                     )
                 }
                 if (!subtitle.isNullOrBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (!subtitlePlatform.isNullOrBlank()) {
-                            HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink3)
+                    if (subtitleOnClick != null) {
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.card)
+                                .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                                .clickable(onClick = subtitleOnClick)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (!subtitlePlatform.isNullOrBlank()) {
+                                HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink2)
+                            }
+                            Text(
+                                text = subtitle,
+                                style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            YuyuIconView(icon = YuyuIcon.ChevronDown, size = 11.dp, tint = colors.ink3)
                         }
-                        Text(
-                            text = subtitle,
-                            style = YuyuType.tag,
-                            color = colors.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (!subtitlePlatform.isNullOrBlank()) {
+                                HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink3)
+                            }
+                            Text(
+                                text = subtitle,
+                                style = YuyuType.tag,
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -442,6 +471,7 @@ internal fun HostTextField(
             textStyle = textStyle,
             cursorBrush = SolidColor(colors.control),
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = secretFieldKeyboardOptions(secret),
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -3049,6 +3079,17 @@ private fun localizedClosingReason(reason: ClosingReason): String = when (reason
 // 3. PairingScreen：CameraX + ZXing 离线二维码扫描器 + 粘贴配对链接双模式
 // ============================================================================
 
+/**
+ * Pure decision gate for [PairingScreen] auto-start: external links wait for
+ * explicit confirmation, whereas in-app QR scans and manual paste start immediately once unlocked.
+ */
+internal fun shouldAutoStartPairingLink(
+    initialLink: String?,
+    locked: Boolean,
+    confirmExternalLink: Boolean,
+    confirmed: Boolean,
+): Boolean = !initialLink.isNullOrBlank() && !locked && (!confirmExternalLink || confirmed)
+
 private enum class PairingTabMode { Scan, Paste }
 
 @Composable
@@ -3231,7 +3272,10 @@ fun PairingScreen(
     // Only the onboarding form can submit a manually entered code here.
     var startedSubmission by remember(submittedCode) { mutableStateOf(false) }
     LaunchedEffect(submittedCode, locked) {
-        if (startedSubmission || locked || submittedCode.isNullOrBlank()) return@LaunchedEffect
+        if (startedSubmission || submittedCode == null) return@LaunchedEffect
+        if (!shouldAutoStartPairingLink(submittedCode, locked, confirmExternalLink = false, confirmed = false)) {
+            return@LaunchedEffect
+        }
         startedSubmission = true
         startPairing(submittedCode)
     }

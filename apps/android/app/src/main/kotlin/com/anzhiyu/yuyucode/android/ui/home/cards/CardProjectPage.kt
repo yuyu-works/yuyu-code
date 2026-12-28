@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
 import com.anzhiyu.yuyucode.android.ui.projects.*
 import com.anzhiyu.yuyucode.kit.client.gitStatus
 import com.anzhiyu.yuyucode.kit.model.*
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.launch
 
 @Composable
@@ -86,7 +87,7 @@ internal fun ProjectListRoute(
     }
 }
 
-private enum class ProjectMenu { More, Sort, Filter, Bots, Switch, Import, Edit, Archive, Remove, BatchArchive }
+private enum class ProjectMenu { More, Sort, Filter, Bots, Pin, Switch, Import, Edit, Archive, Remove, BatchArchive }
 internal enum class RowFilter(val label: String) {
     All("All"), Waiting("Needs you"), Running("Running"), Unread("Unread"), Worktrees("Worktrees");
 
@@ -112,7 +113,13 @@ private fun CardProjectPage(
 ) {
     val language = LocalLanguageVersion.current
     val scope = rememberCoroutineScope()
+    // A delayed removal must not close a different project after an in-place switch.
+    val screenActive = remember(host, path) { AtomicBoolean(true) }
+    DisposableEffect(screenActive) {
+        onDispose { screenActive.set(false) }
+    }
     val hosts by app.state.collectSliceAsState { it.hosts }
+    val showComputerPlace by app.state.collectSliceAsState { it.showsComputerPinPlace() }
     val state by host.state.collectAsState()
     val questions = dispatch.questions
     val online = state.effectiveLinkVisual() == HostLinkVisual.Online
@@ -120,6 +127,18 @@ private fun CardProjectPage(
     val project = path?.let { p -> state.projects.find { it.path == p } }
     val item = projects.find { it.project?.path == path } ?: HomeProject(host, state, project, emptyList())
     val missing = path != null && (project == null || project.missing)
+    val pinSpec = remember(path, project, state.noProject, showComputerPlace, state.supportsSidebarPins) {
+        if (project == null && path != null) null else buildPinMenuSpec(
+            kind = if (path == null) PinTargetKind.NO_PROJECT else PinTargetKind.PROJECT,
+            isPinned = item.isPinned, rawScope = item.pinScope,
+            showComputerPlace = showComputerPlace, hostSupportsSidebarPins = state.supportsSidebarPins,
+        )
+    }
+    fun pinProject(place: PinPlace?) {
+        if (pinSpec != null && host.isOnline) {
+            PinActionRunner.pinProject(app, host, path, place, showComputerPlace, alwaysShowToast = true)
+        }
+    }
     val now = listClock()
     var git by remember { mutableStateOf<GitStatus?>(null) }
     LaunchedEffect(online, path) {
@@ -271,14 +290,12 @@ private fun CardProjectPage(
                             if (item.panelSession != null) {
                                 ListMenuItem(YuyuStrings.t("Artifacts"), online) { menu = null; panel(SessionPanelKind.Artifacts) }
                             }
+                            if (pinSpec != null) PinMenuDropdownEntry(
+                                spec = pinSpec, enabled = online, onDismissParent = { menu = null },
+                                onOpenPlaces = { menu = ProjectMenu.Pin },
+                                onPickPlace = ::pinProject, onUnpin = { pinProject(null) },
+                            )
                             if (project != null) {
-                                ListMenuItem(YuyuStrings.t(if (item.isPinned) "Unpin project" else "Pin project"), online) {
-                                    menu = null
-                                    scope.launch {
-                                        ProjectRpcActions.pinProject(host, path, !item.isPinned)
-                                            .onFailure { host.reportActionError(it.message) }
-                                    }
-                                }
                                 ListMenuItem(YuyuStrings.t("Import sessions…"), online && !missing) { menu = ProjectMenu.Import }
                                 if (git?.repo != null || project.isRepository) {
                                     ListMenuItem(YuyuStrings.t("Worktree settings…"), online) {
@@ -298,6 +315,12 @@ private fun CardProjectPage(
                             }
                         }
                     }
+                }
+                if (menu == ProjectMenu.Pin && online && pinSpec is PinMenuSpec.Places) {
+                    PinPlacesDropdownMenu(
+                        expanded = true, spec = pinSpec, hostName = state.name, onDismiss = { menu = null },
+                        onPickPlace = ::pinProject, onUnpin = { pinProject(null) },
+                    )
                 }
             }
         }
@@ -348,7 +371,7 @@ private fun CardProjectPage(
                 if (entry != null && owner != null && entry.batch.isNotEmpty()) {
                     CardListInset { WorkBatchRow(owner, entry, now) { onBatch(owner) } }
                 } else CardSessionRow(
-                    app, node, questions.forNode(node), now, onNavigate, swipe, bot = owner?.bot,
+                    app, node, questions.forNode(node), now, onNavigate, swipe, showComputerPlace, bot = owner?.bot,
                     chosen = if (selecting) id in selected else null,
                     onSelect = { selected = if (id in selected) selected - id else selected + id },
                 )
@@ -393,11 +416,17 @@ private fun CardProjectPage(
             host = host, project = project, onDismiss = dismiss,
             onImported = { app.showToast(YuyuStrings.tf("Imported %d sessions", it)) },
         )
-        ProjectMenu.Edit -> EditProjectSheet(host = host, project = project, onDismiss = dismiss, onRemoved = onBack)
+        ProjectMenu.Edit -> EditProjectSheet(
+            host = host, project = project, onDismiss = dismiss,
+            isParentPageStillShowing = screenActive::get, onRemoved = onBack,
+        )
         ProjectMenu.Archive -> ArchiveProjectConfirmDialog(
             app = app, host = host, project = project, onDismiss = dismiss, onArchived = onBack,
         )
-        ProjectMenu.Remove -> ProjectRemovalDialog(host = host, project = project, onDismiss = dismiss, onRemoved = onBack)
+        ProjectMenu.Remove -> ProjectRemovalDialog(
+            host = host, project = project, onDismiss = dismiss,
+            isOriginStillShowing = screenActive::get, onRemoved = onBack,
+        )
         else -> Unit
     }
     if (menu == ProjectMenu.BatchArchive) {
@@ -408,13 +437,15 @@ private fun CardProjectPage(
         ) {
             val targets = chosen
             targets.forEach { node ->
-                node.session?.let { host.archiveSession(it.id, cascadeChildren = true) }
-                node.task?.let { host.archiveTask(it.id) }
+                node.session?.let { host.archiveSession(it.id, cascadeChildren = true, showUndoToast = false) }
+                node.task?.let { host.archiveTask(it.id, showUndoToast = false) }
             }
             app.showToast(YuyuStrings.t("Archived"), actionLabel = YuyuStrings.t("Undo"), onAction = {
                 targets.forEach { node ->
-                    node.session?.let { host.unarchiveSession(it.id) }
-                    node.task?.let { host.archiveTask(it.id, false) }
+                    val restoreScope = if (node.pinnedAt == null) null
+                        else node.session?.pinScope ?: node.task?.pinScope ?: PinScope.GLOBAL
+                    node.session?.let { host.unarchiveSession(it.id, restorePinScope = restoreScope, scratch = it.scratch) }
+                    node.task?.let { host.unarchiveTask(it.id, restorePinScope = restoreScope) }
                 }
             })
             select(false)

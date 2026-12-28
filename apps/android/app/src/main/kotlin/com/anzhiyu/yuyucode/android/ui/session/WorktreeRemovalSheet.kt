@@ -56,6 +56,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuDialogTextField
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.client.gitChanges
@@ -390,6 +391,7 @@ private fun Others(count: Int, stop: Boolean, onStop: (Boolean) -> Unit, removab
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .kettuSwitchRow(checked = stop, onCheckedChange = onStop)
             .padding(start = 28.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -402,7 +404,7 @@ private fun Others(count: Int, stop: Boolean, onStop: (Boolean) -> Unit, removab
             color = colors.ink,
             modifier = Modifier.weight(1f),
         )
-        YuyuSwitch(checked = stop, onCheckedChange = onStop)
+        YuyuSwitch(checked = stop, onCheckedChange = onStop, decorative = true)
     }
 }
 

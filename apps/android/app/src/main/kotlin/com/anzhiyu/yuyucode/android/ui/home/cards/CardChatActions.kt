@@ -121,9 +121,9 @@ internal fun BotListChatRow(
     val interactive = enabled && chosen == null
     HomeCardSwipe(
         key = chat.id, opened = swipe, horizontalInset = 12.dp,
-        leading = if (interactive && session != null && !chat.archived) listOf(
+        leading = if (interactive && session != null && !chat.archived) listOfNotNull(
             SwipeRowAction(if (unread) YuyuIcon.MailOpen else YuyuIcon.Mail, readLabel, colors.control, onClick = { onChange(readChange) }),
-            SwipeRowAction(
+            if (session.parentId != null || session.isBotWork) null else SwipeRowAction(
                 if (session.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
                 YuyuStrings.t(if (session.isPinned) "Unpin" else "Pin"), colors.info,
                 onClick = { if (owner.host.isOnline) owner.host.togglePinSession(session.id, !session.isPinned) },

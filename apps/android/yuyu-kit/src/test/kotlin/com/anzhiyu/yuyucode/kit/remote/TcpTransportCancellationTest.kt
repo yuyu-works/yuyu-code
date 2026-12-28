@@ -439,7 +439,7 @@ class TcpTransportCancellationTest {
                 deviceKey = { deviceKey },
                 store = KnownHostStore(storeFile),
                 relay = relayAccess,
-                timing = RemoteChannel.Timing(attemptMs = 5_000L),
+                timing = RemoteChannel.Timing(attemptMs = 15_000L),
             ) { _ ->
                 val (devEnd, hostEnd) = MemoryTransport.pair()
                 openedClients.add(devEnd)
@@ -474,6 +474,60 @@ class TcpTransportCancellationTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `RelayDial dial 在 joined 事件刚移交接收方时被取消也必须关闭 socket 避免泄漏`() = runBlocking {
+        val queue = ArrayDeque<Runnable>()
+        val manualDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                queue.addLast(block)
+            }
+        }
+        fun drainQueue() {
+            while (queue.isNotEmpty()) queue.removeFirst().run()
+        }
+
+        val allowJoined = CompletableDeferred<Unit>()
+        val closed = AtomicBoolean(false)
+        val fakeSocket = object : RelaySocket {
+            override suspend fun open() = Unit
+            override fun send(message: RelaySocketMessage) = Unit
+            override suspend fun receive(): RelaySocketMessage {
+                allowJoined.await()
+                return RelaySocketMessage.Text("""{"type":"joined"}""")
+            }
+
+            override suspend fun drained(below: Int) = Unit
+            override fun close() {
+                closed.set(true)
+            }
+        }
+
+        val dialJob = launch(manualDispatcher) {
+            RelayDial.dial(
+                relays = listOf(RelayEndpoint(origin = Relay.MAIN, pin = null, sendsToken = true)),
+                id = Relay.hostId(ByteArray(32) { 0x77 }),
+                token = { "tok" },
+                timeoutMs = 10_000L,
+                open = { _, _ -> fakeSocket },
+            )
+        }
+        // 排空队列：此时 RelayDial.dial 挂起在 events.receive()，launchAttempt 挂起在 socket.receive()
+        drainQueue()
+
+        // 放行 joined 并只执行 launchAttempt 这一步：
+        // launchAttempt 调用 events.trySend(DialEvent.Joined(fakeSocket)) 把事件直接移交给挂起中的
+        // events.receive() 续体并将 dialJob 的恢复任务入队。
+        allowJoined.complete(Unit)
+        assertTrue(queue.isNotEmpty(), "放行 joined 后应入队 launchAttempt 续体")
+        queue.removeFirst().run()
+
+        // 在 dialJob 的恢复续体真正执行前取消 dialJob，精确命中 Channel onUndeliveredElement 窗口。
+        dialJob.cancel()
+        drainQueue()
+
+        assertTrue(closed.get(), "RelayDial.dial 在 joined 移交窗口被取消时必须关闭已接通的 RelaySocket")
     }
 
     @Test

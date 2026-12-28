@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +58,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.kit.model.DEFAULT_SWARM_CHANNEL
 import com.anzhiyu.yuyucode.kit.model.SwarmBoardMessage
 import com.anzhiyu.yuyucode.kit.model.SwarmBoardMessageKind
+import com.anzhiyu.yuyucode.kit.model.SubagentNames
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneAgent
 import com.anzhiyu.yuyucode.kit.model.SwarmMemberColorKey
 import com.anzhiyu.yuyucode.kit.model.swarmMemberColorOf
@@ -80,7 +82,7 @@ internal fun SwarmBoardSection(
     app: AppModel,
     agents: List<SwarmLaneAgent>,
     messages: List<SwarmBoardMessage>,
-    modelByMember: Map<String, String>,
+    modelByMember: Map<String, SubagentNames>,
     focusedAgentId: String?,
     live: Boolean,
     onSelectFocus: (String?) -> Unit,
@@ -195,7 +197,7 @@ internal fun SwarmBoardSection(
                             message = msg,
                             replyTarget = replyTarget,
                             colorMap = colorMap,
-                            senderModel = modelByMember[msg.from.lowercase(Locale.ROOT)],
+                            senderModel = modelByMember[swarmMemberKey(msg.from)]?.text,
                             expanded = expanded,
                             flashed = flashed,
                             tokens = tokens,
@@ -538,12 +540,11 @@ private fun SwarmBoardMessageCard(
 
         // Expanded metadata facts (`Post #seq`, optional `Channel`, optional `Model`)
         if (expanded) {
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "${YuyuStrings.t("Post (swarm)")} #${message.seq}",
@@ -557,14 +558,11 @@ private fun SwarmBoardMessageCard(
                         color = colors.faint,
                     )
                 }
-                val shortModel = senderModel?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-                if (shortModel != null) {
+                if (senderModel != null) {
                     Text(
-                        text = "${YuyuStrings.t("Model")} $shortModel",
+                        text = "${YuyuStrings.t("Model")} $senderModel",
                         style = YuyuType.tag.copy(fontSize = 11.sp),
                         color = colors.faint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

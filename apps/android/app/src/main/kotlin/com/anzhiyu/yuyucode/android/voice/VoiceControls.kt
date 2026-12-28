@@ -55,6 +55,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YouSubPage
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
@@ -356,7 +357,9 @@ internal fun RecordingContent(
                 Text(
                     String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60),
                     style = YuyuType.code, color = colors.ink2,
-                    modifier = Modifier.semantics { contentDescription = label("Elapsed $seconds seconds", "已录制 $seconds 秒") },
+                    modifier = Modifier.semantics {
+                        contentDescription = label(CountForms.english("Elapsed %d {second|seconds}", seconds), "已录制 $seconds 秒")
+                    },
                 )
             }
             IconButton(onClick = { finish(false) }, enabled = recording, modifier = button) {

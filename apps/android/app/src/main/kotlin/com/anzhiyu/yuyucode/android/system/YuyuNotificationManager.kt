@@ -12,7 +12,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
@@ -20,6 +22,7 @@ import androidx.core.content.ContextCompat
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.YuyuApplication
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.SavedAnswer
 import com.anzhiyu.yuyucode.android.app.MainActivity
 import com.anzhiyu.yuyucode.android.theme.ThemeSoundManager
 import com.anzhiyu.yuyucode.kit.model.PushPrimaryDeliverable
@@ -163,8 +166,15 @@ class YuyuNotificationManager(
         const val EXTRA_OPTION_ID = "option_id"
         const val EXTRA_CHOICE_INDEX = "choice_index"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
+        const val EXTRA_TYPED_ANSWER = "typed_answer"
+        const val EXTRA_TYPED_ANSWER_TOKEN = "typed_answer_token"
+        const val ACTION_DISMISS_ANSWER = "${YuyuBrand.APPLICATION_ID}.action.DISMISS_ANSWER"
         const val EXTRA_DISCOVERY_HOST_ID = "discovery_host_id"
         const val EXTRA_DISCOVERY_REQUEST_ID = "discovery_request_id"
+
+        internal const val PREFS_NAME = "kettu_notify_prefs"
+        internal const val KEY_SHOW_LOCK_SCREEN_DETAILS = "showLockScreenDetails"
+        internal const val KEY_THEMED_CHANNEL_GEN = "themedChannelGen"
 
         private const val LIVE_NOTIFICATION_ID = 90001
 
@@ -177,9 +187,28 @@ class YuyuNotificationManager(
             else -> null
         }
 
+        /** Reads the lock-screen detail visibility setting from the live manager or persisted preferences. */
+        fun readsLockScreenDetails(context: Context): Boolean {
+            val live = (context.applicationContext as? YuyuApplication)?.appModel?.notifications
+            if (live != null) return live.showLockScreenDetails
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SHOW_LOCK_SCREEN_DETAILS, true)
+        }
+
         /** 计算指定会话独立通知的稳定 ID，便于快捷操作后精准撤回。 */
         fun sessionNotificationId(hostId: String, sessionId: String): Int =
             "$hostId:$sessionId".hashCode()
+
+        /** Stable notification ID for the per-host summary grouping caught-up Bot replies. */
+        fun botRepliesSummaryNotificationId(hostId: String): Int =
+            "bot_replies_summary:$hostId".hashCode()
+
+        /**
+         * The id of the notification that keeps an answer typed for a request. It is not the
+         * session's own, so nothing that shows or withdraws that one takes the text away.
+         */
+        fun typedAnswerNotificationId(hostId: String, sessionId: String, requestId: String): Int =
+            "typed:$hostId:$sessionId:$requestId".hashCode()
 
         /** 构造通知栏 / 流体云展开卡上的「允许一次 / 拒绝」广播 PendingIntent。 */
         fun quickActionPendingIntent(
@@ -284,17 +313,34 @@ class YuyuNotificationManager(
             }
     }
 
+    /**
+     * Metadata for a posted question notification whose request ID was not yet cached when the
+     * host `attention` event arrived, so it can be re-posted silently with choices and Reply once
+     * `sessions.requests` finishes reading.
+     */
+    data class PendingQuestionNotice(
+        val attention: HostAttention,
+        val hostName: String,
+        val sessionTitle: String,
+        val summary: String,
+        val details: Boolean,
+        val agentName: String?,
+        val soundScenario: YuyuNotificationSoundScenario,
+    )
+
     private class Shown(
         val kind: HostAttention.Kind,
         var applied: Boolean = false,
         /** The request it shows, for one that waits. */
         val requestId: String? = null,
+        /** Unresolved question notice waiting for its request ID and structured options. */
+        val pendingQuestion: PendingQuestionNotice? = null,
     ) {
         /** Shows it again without its background tasks, once the last one ended. */
         @Volatile var settle: (() -> Unit)? = null
     }
 
-    private val prefs = context.getSharedPreferences("kettu_notify_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val shown = ConcurrentHashMap<String, Shown>()
     private var waitingSince = 0L
 
@@ -320,8 +366,8 @@ class YuyuNotificationManager(
         }
 
     var showLockScreenDetails: Boolean
-        get() = prefs.getBoolean("showLockScreenDetails", true)
-        set(value) = prefs.edit().putBoolean("showLockScreenDetails", value).apply()
+        get() = prefs.getBoolean(KEY_SHOW_LOCK_SCREEN_DETAILS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_LOCK_SCREEN_DETAILS, value).apply()
 
     var liveUpdatesEnabled: Boolean
         get() = prefs.getBoolean("liveUpdatesEnabled", true)
@@ -400,6 +446,9 @@ class YuyuNotificationManager(
     /**
      * Resolves the notification channel ID for [scenario], creating a themed sound channel when
      * the active theme supplies a custom audio cue and falling back to [defaultChannelId] otherwise.
+     * Preserves user-configured mute, custom sound, importance, vibration, and badge settings from
+     * both the base channel and any previous themed channel for this scenario, and cleans up stale
+     * themed channels when rotating or returning to default sounds.
      */
     private fun resolveChannelForScenario(
         defaultChannelId: String,
@@ -408,39 +457,152 @@ class YuyuNotificationManager(
         importance: Int,
         scenario: YuyuNotificationSoundScenario,
     ): String {
-        val soundInfo = soundManager?.notificationSoundFor(scenario) ?: return defaultChannelId
-        val (soundUri, tag) = soundInfo
         val nm = context.getSystemService(NotificationManager::class.java) ?: return defaultChannelId
-        val themedChannelId = "${defaultChannelId}_$tag"
-        val existing = nm.getNotificationChannel(themedChannelId)
-        if (existing == null) {
-            // Prune outdated themed channels for this base channel + scenario without disturbing sibling scenarios.
-            val prefix = "${defaultChannelId}_kettu-theme-${scenario.wireValue}-"
-            runCatching {
-                nm.notificationChannels
-                    .filter { it.id.startsWith(prefix) && it.id != themedChannelId }
-                    .forEach { nm.deleteNotificationChannel(it.id) }
+        val prefix = "${defaultChannelId}_kettu-theme-${scenario.wireValue}-"
+        val defaultSystemSoundUri = runCatching { Settings.System.DEFAULT_NOTIFICATION_URI?.toString() }
+            .getOrNull() ?: DEFAULT_SYSTEM_NOTIFICATION_SOUND_URI
+        val allScenarioChannels = runCatching {
+            nm.notificationChannels.filter { it.id.startsWith(prefix) }
+        }.getOrDefault(emptyList())
+        val baseChannelObj = runCatching { nm.getNotificationChannel(defaultChannelId) }.getOrNull()
+        val baseSnapshot = baseChannelObj?.toSettingsSnapshot(
+            isThemedChannel = false,
+            defaultSystemSoundUri = defaultSystemSoundUri,
+        )
+
+        val soundInfo = soundManager?.notificationSoundFor(scenario)
+        if (soundInfo == null) {
+            if (allScenarioChannels.isEmpty()) return defaultChannelId
+            val outdatedSnapshots = allScenarioChannels.map {
+                it.toSettingsSnapshot(isThemedChannel = true, defaultSystemSoundUri = defaultSystemSoundUri)
             }
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            val channel = NotificationChannel(themedChannelId, channelTitle, importance).apply {
-                description = channelDescription
-                setSound(soundUri, attrs)
-                if (importance >= NotificationManager.IMPORTANCE_HIGH) {
-                    enableVibration(true)
-                }
+            val noThemePlan = resolveNoThemedSoundPlan(
+                defaultChannelId = defaultChannelId,
+                baseChannel = baseSnapshot,
+                outdatedThemedChannels = outdatedSnapshots,
+            )
+            if (noThemePlan.deleteChannelIds.isNotEmpty()) {
+                runCatching { noThemePlan.deleteChannelIds.forEach { nm.deleteNotificationChannel(it) } }
             }
-            runCatching { nm.createNotificationChannel(channel) }.onFailure {
-                return defaultChannelId
-            }
-        } else if (existing.name?.toString() != channelTitle || existing.description != channelDescription) {
-            existing.name = channelTitle
-            existing.description = channelDescription
-            runCatching { nm.createNotificationChannel(existing) }
+            return noThemePlan.channelId
         }
-        return themedChannelId
+
+        val (soundUri, tag) = soundInfo
+        val (matchingCurrent, outdatedRaw) = allScenarioChannels.partition {
+            matchesThemedChannelTag(it.id, defaultChannelId, tag)
+        }
+        val existingObj = matchingCurrent.maxByOrNull { themedChannelGeneration(it.id) }
+        val extraCurrentDuplicates = matchingCurrent.filter { it.id != existingObj?.id }
+        val outdatedChannels = outdatedRaw + extraCurrentDuplicates
+
+        val existingSnapshot = existingObj?.toSettingsSnapshot(
+            isThemedChannel = true,
+            defaultSystemSoundUri = defaultSystemSoundUri,
+        )
+        val outdatedSnapshots = outdatedChannels.map {
+            it.toSettingsSnapshot(isThemedChannel = true, defaultSystemSoundUri = defaultSystemSoundUri)
+        }
+
+        val nextGen = prefs.getInt(KEY_THEMED_CHANNEL_GEN, 0) + 1
+        val candidateChannelId = "${defaultChannelId}_${tag}_g$nextGen"
+
+        val plan = resolveThemedChannelPlan(
+            defaultChannelId = defaultChannelId,
+            themedChannelId = candidateChannelId,
+            defaultImportance = importance,
+            defaultVibrate = importance >= NotificationManager.IMPORTANCE_HIGH,
+            baseChannel = baseSnapshot,
+            existingThemedChannel = existingSnapshot,
+            outdatedThemedChannels = outdatedSnapshots,
+        )
+
+        return when (plan) {
+            is ThemedChannelPlan.UseExisting -> {
+                if (existingObj != null && existingObj.id == plan.channelId &&
+                    (existingObj.name?.toString() != channelTitle || existingObj.description != channelDescription)
+                ) {
+                    existingObj.name = channelTitle
+                    existingObj.description = channelDescription
+                    runCatching { nm.createNotificationChannel(existingObj) }
+                }
+                if (plan.deleteChannelIds.isNotEmpty()) {
+                    runCatching { plan.deleteChannelIds.forEach { nm.deleteNotificationChannel(it) } }
+                }
+                plan.channelId
+            }
+            is ThemedChannelPlan.Create -> {
+                val defaultAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val channel = NotificationChannel(plan.channelId, channelTitle, plan.importance).apply {
+                    description = channelDescription
+                    when (val soundPlan = plan.sound) {
+                        ThemedChannelSound.ThemeCue -> setSound(soundUri, defaultAttrs)
+                        ThemedChannelSound.Muted -> setSound(null, null)
+                        is ThemedChannelSound.UserCustom -> {
+                            val sourceChannel = (outdatedChannels + listOfNotNull(existingObj, baseChannelObj))
+                                .firstOrNull { it.sound?.toString() == soundPlan.soundUri }
+                            val preservedUri = sourceChannel?.sound
+                                ?: runCatching { Uri.parse(soundPlan.soundUri) }.getOrNull()
+                            if (preservedUri != null) {
+                                setSound(preservedUri, sourceChannel?.audioAttributes ?: defaultAttrs)
+                            } else {
+                                setSound(soundUri, defaultAttrs)
+                            }
+                        }
+                    }
+                    enableVibration(plan.shouldVibrate)
+                    if (plan.shouldVibrate && plan.vibrationPattern != null) {
+                        vibrationPattern = plan.vibrationPattern
+                    }
+                    setShowBadge(plan.canShowBadge)
+                    if (plan.lockscreenVisibility != CHANNEL_VISIBILITY_UNSET) {
+                        lockscreenVisibility = plan.lockscreenVisibility
+                    }
+                    enableLights(plan.shouldShowLights)
+                    if (plan.shouldShowLights && plan.lightColor != 0) {
+                        lightColor = plan.lightColor
+                    }
+                }
+                val created = runCatching { nm.createNotificationChannel(channel) }.isSuccess
+                if (!created) return defaultChannelId
+                prefs.edit().putInt(KEY_THEMED_CHANNEL_GEN, nextGen).apply()
+                if (plan.deleteChannelIds.isNotEmpty()) {
+                    runCatching { plan.deleteChannelIds.forEach { nm.deleteNotificationChannel(it) } }
+                }
+                plan.channelId
+            }
+        }
+    }
+
+    private fun NotificationChannel.toSettingsSnapshot(
+        isThemedChannel: Boolean,
+        defaultSystemSoundUri: String?,
+    ): ChannelSettingsSnapshot {
+        val userSetSound = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            hasUserSetSound()
+        } else {
+            null
+        }
+        val soundState = classifyChannelSound(
+            isThemedChannel = isThemedChannel,
+            soundUri = sound?.toString(),
+            hasUserSetSound = userSetSound,
+            defaultSystemSoundUri = defaultSystemSoundUri,
+        )
+        return ChannelSettingsSnapshot(
+            id = id,
+            importance = importance,
+            soundMuted = soundState.soundMuted,
+            shouldVibrate = shouldVibrate(),
+            canShowBadge = canShowBadge(),
+            userCustomSoundUri = soundState.userCustomSoundUri,
+            lockscreenVisibility = lockscreenVisibility,
+            shouldShowLights = shouldShowLights(),
+            lightColor = lightColor,
+            vibrationPattern = vibrationPattern,
+        )
     }
 
     /** Returns true on Android 16 (API 36) and later where Promoted Live Updates are supported. */
@@ -496,6 +658,7 @@ class YuyuNotificationManager(
         sentText: String = summary,
         requestLoaded: Boolean = false,
         appLockEnabled: Boolean = false,
+        pendingQuestion: PendingQuestionNotice? = null,
     ) {
         val showsDetails = details && showLockScreenDetails
         val content = resolveApprovalNotificationContent(
@@ -541,6 +704,7 @@ class YuyuNotificationManager(
             importance = NotificationManager.IMPORTANCE_HIGH,
             scenario = soundScenario,
         )
+        val alertConfig = resolveNotificationAlertConfig(silent)
         val builder = NotificationCompat.Builder(context, attentionChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(title)
@@ -551,7 +715,8 @@ class YuyuNotificationManager(
             .setContentIntent(contentPi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(attentionChannelId, hostName, waiting, contentPi))
-            .setSilent(silent)
+            .setSilent(alertConfig.silent)
+            .setOnlyAlertOnce(alertConfig.onlyAlertOnce)
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
         val effectiveQuestion = questionSpec ?: if (!isDestructive && allowOnce == null) {
@@ -603,12 +768,24 @@ class YuyuNotificationManager(
             }
         }
 
-        post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build(), resolvedDenyId)
+        post(
+            hostId = hostId,
+            sessionId = sessionId,
+            kind = HostAttention.Kind.PERMISSION,
+            notification = builder.build(),
+            requestId = resolvedDenyId,
+            pendingQuestion = if (effectiveQuestion == null) pendingQuestion else null,
+            preserveApplied = alertConfig.preserveApplied,
+        )
     }
 
     /** The request a session's posted notification shows; null when there is none, or it was put away. */
     fun shownRequestId(hostId: String, sessionId: String): String? =
         shown[key(hostId, sessionId)]?.requestId?.takeIf { isPosted(notificationId(hostId, sessionId)) }
+
+    /** The unresolved question notice still posted for a session; null once updated, withdrawn, or dismissed. */
+    internal fun pendingQuestionNotice(hostId: String, sessionId: String): PendingQuestionNotice? =
+        shown[key(hostId, sessionId)]?.pendingQuestion?.takeIf { isPosted(notificationId(hostId, sessionId)) }
 
     /**
      * Posts a question notification with concise option-name buttons and an inline `RemoteInput`
@@ -708,18 +885,98 @@ class YuyuNotificationManager(
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
         val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
+        val display = resolveAnswerNoticeDisplay(
+            title = YuyuStrings.t("Your answer wasn't sent"),
+            detailBody = text,
+            showLockScreenDetails = showLockScreenDetails,
+        )
         val notification = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_notification_icon)
-            .setContentTitle(YuyuStrings.t("Your answer wasn't sent"))
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentTitle(display.title)
+            .setContentText(display.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(display.body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(contentPi)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(display.visibility)
+            .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, display.publicTitle, display.publicBody, contentPi))
             .build()
         post(hostId, sessionId, HostAttention.Kind.PERMISSION, notification)
     }
+
+    internal fun showTypedAnswerUnused(saved: SavedAnswer) {
+        val (token, hostId, sessionId, requestId, answer) = saved
+        if (answer.owner == null) return
+        if (!enabled || !hasPermission()) return
+        ensureChannels()
+        val notifId = typedAnswerNotificationId(hostId, sessionId, requestId)
+        val contentPi = openAppPendingIntent(
+            context,
+            notifId,
+            sessionIntent(context, hostId, sessionId)
+                .putExtra(EXTRA_REQUEST_ID, requestId)
+                .setAction("typed-answer:$token")
+                .putExtra(EXTRA_TYPED_ANSWER_TOKEN, token),
+        )
+        val dismiss = PendingIntent.getBroadcast(
+            context, token.hashCode(),
+            Intent(context, NotificationActionReceiver::class.java)
+                .setAction(ACTION_DISMISS_ANSWER)
+                .putExtra(EXTRA_TYPED_ANSWER_TOKEN, token),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val display = resolveAnswerNoticeDisplay(
+            title = answer.title,
+            detailBody = answer.body,
+            showLockScreenDetails = showLockScreenDetails,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+            .setSmallIcon(R.drawable.ic_notification_icon)
+            .setContentTitle(display.title)
+            .setContentText(display.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(display.body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDeleteIntent(dismiss)
+            .addExtras(android.os.Bundle().apply { putString(EXTRA_TYPED_ANSWER_TOKEN, token) })
+            // Opening it withdraws it only once the text is in the composer.
+            .setAutoCancel(false)
+            .setContentIntent(contentPi)
+            .setVisibility(display.visibility)
+            .setPublicVersion(
+                lockScreenVersion(CHANNEL_ATTENTION, display.publicTitle, display.publicBody, contentPi),
+            )
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(notifId, notification) }
+    }
+
+    /** Older inline failures had no token and were the only persistent, actionless attention text. */
+    internal fun retainTypedAnswers(allowed: Set<String>): Set<String> {
+        val manager = NotificationManagerCompat.from(context)
+        val kept = mutableSetOf<String>()
+        val active = runCatching { manager.activeNotifications }.getOrElse { return kept }
+        for (posted in active) {
+            val notice = posted.notification
+            if (notice.channelId != CHANNEL_ATTENTION) continue
+            val token = notice.extras.getString(EXTRA_TYPED_ANSWER_TOKEN)
+            val legacy = notice.flags and (Notification.FLAG_AUTO_CANCEL or Notification.FLAG_ONGOING_EVENT) == 0 &&
+                notice.actions.isNullOrEmpty() && notice.extras.containsKey(Notification.EXTRA_BIG_TEXT)
+            when {
+                token != null && token in allowed -> kept.add(token)
+                token != null || legacy -> manager.cancel(posted.id)
+            }
+        }
+        return kept
+    }
+
+    internal fun keepsTypedAnswer(saved: SavedAnswer): Boolean = runCatching {
+        val id = typedAnswerNotificationId(saved.hostId, saved.sessionId, saved.requestId)
+        NotificationManagerCompat.from(context).activeNotifications.any {
+            it.id == id && it.notification.extras.getString(EXTRA_TYPED_ANSWER_TOKEN) == saved.token
+        }
+    }.getOrDefault(false)
+
+    fun cancelTypedAnswer(hostId: String, sessionId: String, requestId: String) =
+        NotificationManagerCompat.from(context).cancel(typedAnswerNotificationId(hostId, sessionId, requestId))
 
     /** A session's turn that finished or failed. */
     fun showSessionNotification(
@@ -734,6 +991,8 @@ class YuyuNotificationManager(
         soundScenario: YuyuNotificationSoundScenario = ThemeSoundManager.scenarioFor(kind),
         backgroundTasks: Int = 0,
         silent: Boolean = false,
+        groupKey: String? = null,
+        groupAlertBehavior: Int? = null,
     ) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
@@ -751,6 +1010,7 @@ class YuyuNotificationManager(
             importance = NotificationManager.IMPORTANCE_DEFAULT,
             scenario = soundScenario,
         )
+        val alertConfig = resolveNotificationAlertConfig(silent)
         val notif = NotificationCompat.Builder(context, updatesChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(finalTitle)
@@ -760,14 +1020,34 @@ class YuyuNotificationManager(
             .setContentIntent(pi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(updatesChannelId, hostName, activity, pi))
-            .setSilent(silent)
-            .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
+            .setSilent(alertConfig.silent)
+            .setOnlyAlertOnce(alertConfig.onlyAlertOnce)
+            .apply {
+                if (!subText.isNullOrBlank()) setSubText(subText)
+                if (!groupKey.isNullOrBlank()) {
+                    setGroup(groupKey)
+                    if (groupAlertBehavior != null) {
+                        setGroupAlertBehavior(groupAlertBehavior)
+                    }
+                }
+            }
             .build()
-        post(hostId, sessionId, kind, notif)
+        post(hostId, sessionId, kind, notif, preserveApplied = alertConfig.preserveApplied)
         if (backgroundTasks > 0) {
             shown[key(hostId, sessionId)]?.settle = {
                 showSessionNotification(
-                    hostId, hostName, sessionId, title, body, kind, details, agentName, soundScenario, silent = true,
+                    hostId = hostId,
+                    hostName = hostName,
+                    sessionId = sessionId,
+                    title = title,
+                    body = body,
+                    kind = kind,
+                    details = details,
+                    agentName = agentName,
+                    soundScenario = soundScenario,
+                    silent = true,
+                    groupKey = groupKey,
+                    groupAlertBehavior = groupAlertBehavior,
                 )
             }
         }
@@ -806,11 +1086,10 @@ class YuyuNotificationManager(
             deliverableHostId = primaryDeliverable?.hostId,
             openArtifactDirectly = false,
         )
-        val contentPi = PendingIntent.getActivity(
+        val contentPi = openAppPendingIntent(
             context,
             notifId,
             openCardIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val showsDetails = details && showLockScreenDetails
         val activity = YuyuStrings.t("Activity on your computer")
@@ -845,7 +1124,7 @@ class YuyuNotificationManager(
 
         val artifactId = primaryDeliverable?.takeIf { it.isArtifact }?.artifactId
         if (showsDetails && artifactId != null) {
-            val viewArtifactPi = PendingIntent.getActivity(
+            val viewArtifactPi = openAppPendingIntent(
                 context,
                 notifId * 31 + 7,
                 botDeliveryIntent(
@@ -858,11 +1137,111 @@ class YuyuNotificationManager(
                     deliverableHostId = primaryDeliverable.hostId,
                     openArtifactDirectly = true,
                 ),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             builder.addAction(0, YuyuStrings.t("View deliverable"), viewArtifactPi)
         }
         post(hostId, sessionId, HostAttention.Kind.TURN_ENDED, builder.build())
+    }
+
+    /**
+     * Posts one or grouped catch-up notifications for unseen Bot replies that arrived while
+     * disconnected. Multiple replies alert once via a per-host group summary with silent children,
+     * and every notification opens its exact Bot conversation and respects lock-screen privacy.
+     */
+    internal fun showCaughtUpBotReplies(
+        hostId: String,
+        hostName: String,
+        plan: BotReplyNotificationPlan,
+        details: Boolean = true,
+        agentNamesBySession: Map<String, String> = emptyMap(),
+    ) {
+        if (!enabled || !hasPermission()) return
+        ensureChannels()
+        when (plan) {
+            is BotReplyNotificationPlan.Single -> {
+                val item = plan.item
+                showSessionNotification(
+                    hostId = hostId,
+                    hostName = hostName,
+                    sessionId = item.sessionId,
+                    title = item.title,
+                    body = item.body,
+                    kind = HostAttention.Kind.TURN_ENDED,
+                    details = details,
+                    agentName = agentNamesBySession[item.sessionId],
+                    soundScenario = YuyuNotificationSoundScenario.BOT,
+                    backgroundTasks = item.backgroundTasks,
+                    silent = false,
+                )
+            }
+            is BotReplyNotificationPlan.Grouped -> {
+                for (child in plan.children) {
+                    showSessionNotification(
+                        hostId = hostId,
+                        hostName = hostName,
+                        sessionId = child.sessionId,
+                        title = child.title,
+                        body = child.body,
+                        kind = HostAttention.Kind.TURN_ENDED,
+                        details = details,
+                        agentName = agentNamesBySession[child.sessionId],
+                        soundScenario = YuyuNotificationSoundScenario.BOT,
+                        backgroundTasks = child.backgroundTasks,
+                        silent = true,
+                        groupKey = plan.groupKey,
+                        groupAlertBehavior = NotificationCompat.GROUP_ALERT_SUMMARY,
+                    )
+                }
+                val showsDetails = details && showLockScreenDetails
+                val summaryId = botRepliesSummaryNotificationId(hostId)
+                val latestChild = plan.children.last()
+                val summaryPi = openAppPendingIntent(
+                    context,
+                    summaryId,
+                    sessionIntent(context, hostId, latestChild.sessionId),
+                )
+                val updatesChannelId = resolveChannelForScenario(
+                    defaultChannelId = CHANNEL_UPDATES,
+                    channelTitle = YuyuStrings.t("Session updates"),
+                    channelDescription = YuyuStrings.t("Finished turns and errors"),
+                    importance = NotificationManager.IMPORTANCE_DEFAULT,
+                    scenario = YuyuNotificationSoundScenario.BOT,
+                )
+                val title = if (showsDetails) plan.summaryTitle else plan.redactedTitle
+                val body = if (showsDetails) plan.summaryBody else plan.redactedBody
+                val style: NotificationCompat.Style = if (showsDetails && plan.summaryLines.isNotEmpty()) {
+                    NotificationCompat.InboxStyle()
+                        .setBigContentTitle(title)
+                        .also { inbox -> plan.summaryLines.forEach { line -> inbox.addLine(line) } }
+                } else {
+                    NotificationCompat.BigTextStyle().bigText(body)
+                }
+                val summaryNotification = NotificationCompat.Builder(context, updatesChannelId)
+                    .setSmallIcon(R.drawable.ic_notification_icon)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(style)
+                    .setAutoCancel(true)
+                    .setContentIntent(summaryPi)
+                    .setGroup(plan.groupKey)
+                    .setGroupSummary(true)
+                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setPublicVersion(
+                        lockScreenVersion(
+                            channel = updatesChannelId,
+                            title = plan.redactedTitle,
+                            body = plan.redactedBody,
+                            contentIntent = summaryPi,
+                        ),
+                    )
+                    .apply {
+                        if (showsDetails && hostName.isNotBlank()) setSubText(hostName)
+                    }
+                    .build()
+                runCatching { NotificationManagerCompat.from(context).notify(summaryId, summaryNotification) }
+            }
+        }
     }
 
     /**
@@ -905,7 +1284,26 @@ class YuyuNotificationManager(
     fun cancelForSession(hostId: String, sessionId: String) {
         shown.remove(key(hostId, sessionId))
         PendingWidgetApprovalCache.remove(hostId, sessionId)
-        NotificationManagerCompat.from(context).cancel(notificationId(hostId, sessionId))
+        val nm = NotificationManagerCompat.from(context)
+        val childId = notificationId(hostId, sessionId)
+        nm.cancel(childId)
+        // Withdraw the per-host Bot replies group summary once no child notifications remain in that group.
+        val groupKey = BotReplyCatchUpTracker.groupKeyForHost(hostId)
+        val summaryId = botRepliesSummaryNotificationId(hostId)
+        runCatching {
+            val active = nm.activeNotifications
+            val hasSummary = active.any { it.id == summaryId }
+            if (hasSummary) {
+                val hasRemainingChildren = active.any { sbn ->
+                    sbn.id != summaryId &&
+                        sbn.id != childId &&
+                        sbn.notification.group == groupKey
+                }
+                if (!hasRemainingChildren) {
+                    nm.cancel(summaryId)
+                }
+            }
+        }
     }
 
     /** A tagged notification cannot replace or withdraw a session's untagged notification. */
@@ -1112,8 +1510,17 @@ class YuyuNotificationManager(
         kind: HostAttention.Kind,
         notification: Notification,
         requestId: String? = null,
+        pendingQuestion: PendingQuestionNotice? = null,
+        preserveApplied: Boolean = false,
     ) {
-        shown[key(hostId, sessionId)] = Shown(kind, requestId = requestId)
+        val entryKey = key(hostId, sessionId)
+        val keptApplied = preserveApplied && shown[entryKey]?.let { it.kind == kind && it.applied } == true
+        shown[entryKey] = Shown(
+            kind = kind,
+            applied = keptApplied,
+            requestId = requestId,
+            pendingQuestion = pendingQuestion,
+        )
         runCatching { NotificationManagerCompat.from(context).notify(notificationId(hostId, sessionId), notification) }
     }
 
@@ -1260,6 +1667,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == YuyuNotificationManager.ACTION_DISMISS_ANSWER) {
+            val token = intent.getStringExtra(YuyuNotificationManager.EXTRA_TYPED_ANSWER_TOKEN) ?: return
+            (context.applicationContext as? YuyuApplication)?.appModel?.typedAnswers?.dismiss(token)
+            return
+        }
         if (intent.action == LiveUpdatesController.ACTION_LIVE_UPDATE_DISMISSED) {
             // Detach keep-alive and cancel the card immediately so "Got it" always clears the card.
             YuyuKeepAliveService.detachIfUsing(LiveUpdatesController.LIVE_PROMOTED_NOTIFICATION_ID)
@@ -1318,8 +1730,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
         when (resolveNotificationActionDisposition(intent.action, appLockOn, confirmApprovalsOn)) {
             NotificationActionDisposition.OPEN_APP -> {
                 context.startActivity(
-                    YuyuNotificationManager.sessionIntent(context, hostId, sessionId)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    InternalIntentAuth.sign(
+                        context,
+                        YuyuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    ),
                 )
                 return
             }
@@ -1350,12 +1764,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
 
         val allow = intent.action == YuyuNotificationManager.ACTION_ALLOW_ONCE
+        if (shouldBlockExternalAllow(allow, AppLockController.requiresUnlockToAllowExternally(appContext))) {
+            val notifier = (appContext as? YuyuApplication)?.appModel?.notifications
+                ?: YuyuNotificationManager(appContext)
+            notifier.showAnswerNotSent(hostId, sessionId, YuyuStrings.t("Open Kettu to allow this request."))
+            return
+        }
         // Android 12 and later unlock the phone before an allow is sent; earlier versions open the session.
         if (allow && Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
             context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
         ) {
             context.startActivity(
-                YuyuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                InternalIntentAuth.sign(
+                    context,
+                    YuyuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                ),
             )
             return
         }
@@ -1423,6 +1846,400 @@ class NotificationActionReceiver : BroadcastReceiver() {
 }
 
 internal enum class NoticeStep { KEEP, WITHDRAW, WAIT }
+
+/** Resolved visibility and text for answer-delivery notifications so lock-screen privacy always applies. */
+internal data class AnswerNoticeDisplay(
+    val title: String,
+    val body: String,
+    val publicTitle: String,
+    val publicBody: String,
+    val visibility: Int,
+)
+
+internal fun resolveAnswerNoticeDisplay(
+    title: String,
+    detailBody: String,
+    showLockScreenDetails: Boolean,
+    redactedBody: String = YuyuStrings.t("Activity on your computer"),
+): AnswerNoticeDisplay = AnswerNoticeDisplay(
+    title = title,
+    body = if (showLockScreenDetails) detailBody else redactedBody,
+    publicTitle = title,
+    publicBody = redactedBody,
+    visibility = NotificationCompat.VISIBILITY_PRIVATE,
+)
+
+/** Returns true when an external allow broadcast must be held back because app lock or approval verification is on. */
+internal fun shouldBlockExternalAllow(
+    allow: Boolean,
+    requiresUnlockToAllowExternally: Boolean,
+): Boolean = allow && requiresUnlockToAllowExternally
+
+/** Alert and state-preservation flags applied when posting or silently updating a notification. */
+internal data class NotificationAlertConfig(
+    val silent: Boolean,
+    val onlyAlertOnce: Boolean,
+    val preserveApplied: Boolean,
+)
+
+internal fun resolveNotificationAlertConfig(silent: Boolean): NotificationAlertConfig =
+    NotificationAlertConfig(
+        silent = silent,
+        onlyAlertOnce = silent,
+        preserveApplied = silent,
+    )
+
+/** Sentinel matching Android's default unset `NotificationChannel.lockscreenVisibility`. */
+internal const val CHANNEL_VISIBILITY_UNSET = -1000
+
+/** Default Android notification sound URI string used when classifying channels on API 26-29. */
+internal const val DEFAULT_SYSTEM_NOTIFICATION_SOUND_URI = "content://settings/system/notification_sound"
+
+/** User-visible sound state read from an existing Android notification channel. */
+internal data class ChannelSoundState(
+    val soundMuted: Boolean,
+    val userCustomSoundUri: String? = null,
+)
+
+/**
+ * Classifies an Android notification channel's sound setting so user mutes and custom system
+ * ringtones are never overwritten when rotating themed sound channels.
+ */
+internal fun classifyChannelSound(
+    isThemedChannel: Boolean,
+    soundUri: String?,
+    hasUserSetSound: Boolean? = null,
+    defaultSystemSoundUri: String? = DEFAULT_SYSTEM_NOTIFICATION_SOUND_URI,
+): ChannelSoundState {
+    val trimmed = soundUri?.trim().orEmpty()
+    if (trimmed.isEmpty()) {
+        return ChannelSoundState(soundMuted = true, userCustomSoundUri = null)
+    }
+    val userSelected = if (isThemedChannel) {
+        hasUserSetSound == true || !isKettuThemedSoundUri(trimmed)
+    } else {
+        when (hasUserSetSound) {
+            true -> true
+            false -> false
+            null -> !defaultSystemSoundUri.isNullOrBlank() && trimmed != defaultSystemSoundUri
+        }
+    }
+    return ChannelSoundState(
+        soundMuted = false,
+        userCustomSoundUri = if (userSelected) trimmed else null,
+    )
+}
+
+/** Returns true when [soundUri] points to a staged Kettu theme audio file. */
+internal fun isKettuThemedSoundUri(soundUri: String): Boolean {
+    val lastSegment = soundUri.substringBefore('?').substringBefore('#').substringAfterLast('/')
+    return lastSegment.startsWith("kettu-theme-")
+}
+
+/**
+ * Returns true when [channelId] belongs to [defaultChannelId] + [tag], matching both legacy
+ * IDs (`base_tag`) and generation-suffixed IDs (`base_tag_gN`).
+ */
+internal fun matchesThemedChannelTag(
+    channelId: String,
+    defaultChannelId: String,
+    tag: String,
+): Boolean {
+    val exact = "${defaultChannelId}_$tag"
+    return channelId == exact || channelId.startsWith("${exact}_g")
+}
+
+internal fun themedChannelGeneration(channelId: String): Int =
+    channelId.substringAfterLast("_g", missingDelimiterValue = "").toIntOrNull() ?: 0
+
+/** Snapshot of user-editable Android notification channel settings used when rotating themed sound channels. */
+internal data class ChannelSettingsSnapshot(
+    val id: String,
+    val importance: Int,
+    val soundMuted: Boolean,
+    val shouldVibrate: Boolean,
+    val canShowBadge: Boolean,
+    val userCustomSoundUri: String? = null,
+    val lockscreenVisibility: Int = CHANNEL_VISIBILITY_UNSET,
+    val shouldShowLights: Boolean = false,
+    val lightColor: Int = 0,
+    val vibrationPattern: LongArray? = null,
+) {
+    val isSilenced: Boolean
+        get() = importance <= NotificationManager.IMPORTANCE_LOW || soundMuted
+
+    val hasUserCustomSound: Boolean
+        get() = !soundMuted && !userCustomSoundUri.isNullOrBlank()
+}
+
+/** Sound configuration to apply when creating a new themed notification channel. */
+internal sealed interface ThemedChannelSound {
+    /** Use the active theme's custom audio cue. */
+    data object ThemeCue : ThemedChannelSound
+    /** Keep the channel silent (sound disabled). */
+    data object Muted : ThemedChannelSound
+    /** Preserve a user-chosen ringtone/sound URI from an existing channel. */
+    data class UserCustom(val soundUri: String) : ThemedChannelSound
+}
+
+/** Resolution plan for selecting or creating a themed notification sound channel without overriding user settings. */
+internal sealed interface ThemedChannelPlan {
+    data class UseExisting(
+        val channelId: String,
+        val deleteChannelIds: List<String> = emptyList(),
+    ) : ThemedChannelPlan
+
+    data class Create(
+        val channelId: String,
+        val importance: Int,
+        val sound: ThemedChannelSound,
+        val shouldVibrate: Boolean,
+        val canShowBadge: Boolean,
+        val lockscreenVisibility: Int = CHANNEL_VISIBILITY_UNSET,
+        val shouldShowLights: Boolean = false,
+        val lightColor: Int = 0,
+        val vibrationPattern: LongArray? = null,
+        val deleteChannelIds: List<String> = emptyList(),
+    ) : ThemedChannelPlan {
+        val useCustomSound: Boolean
+            get() = sound == ThemedChannelSound.ThemeCue
+    }
+}
+
+/**
+ * Computes which notification channel to use when the active theme provides no custom sound for a
+ * scenario. Cleans up stale themed channels unless an outdated themed channel holds a stricter
+ * user mute/block or user-chosen ringtone that the base channel does not already enforce.
+ */
+internal fun resolveNoThemedSoundPlan(
+    defaultChannelId: String,
+    baseChannel: ChannelSettingsSnapshot?,
+    outdatedThemedChannels: List<ChannelSettingsSnapshot>,
+): ThemedChannelPlan.UseExisting {
+    if (outdatedThemedChannels.isEmpty()) {
+        return ThemedChannelPlan.UseExisting(channelId = defaultChannelId)
+    }
+    val outdatedIds = outdatedThemedChannels.map { it.id }
+
+    if (baseChannel != null && baseChannel.importance == NotificationManager.IMPORTANCE_NONE) {
+        return ThemedChannelPlan.UseExisting(
+            channelId = defaultChannelId,
+            deleteChannelIds = outdatedIds,
+        )
+    }
+
+    val strictestMutedOrBlocked = outdatedThemedChannels
+        .filter { it.importance == NotificationManager.IMPORTANCE_NONE || it.isSilenced }
+        .minWithOrNull(compareBy<ChannelSettingsSnapshot> { it.importance }.thenBy { !it.soundMuted })
+
+    if (strictestMutedOrBlocked != null) {
+        val baseAlreadyAtLeastAsStrict = baseChannel != null &&
+            baseChannel.isSilenced &&
+            baseChannel.importance <= strictestMutedOrBlocked.importance
+        if (!baseAlreadyAtLeastAsStrict) {
+            return ThemedChannelPlan.UseExisting(
+                channelId = strictestMutedOrBlocked.id,
+                deleteChannelIds = outdatedIds.filter { it != strictestMutedOrBlocked.id },
+            )
+        }
+    }
+
+    val customSoundOutdated = outdatedThemedChannels.firstOrNull { it.hasUserCustomSound }
+    if (customSoundOutdated != null &&
+        (baseChannel == null || (!baseChannel.isSilenced && !baseChannel.hasUserCustomSound && customSoundOutdated.importance <= baseChannel.importance))
+    ) {
+        return ThemedChannelPlan.UseExisting(
+            channelId = customSoundOutdated.id,
+            deleteChannelIds = outdatedIds.filter { it != customSoundOutdated.id },
+        )
+    }
+
+    return ThemedChannelPlan.UseExisting(
+        channelId = defaultChannelId,
+        deleteChannelIds = outdatedIds,
+    )
+}
+
+/**
+ * Computes which notification channel to post to for a themed sound cue while preserving any
+ * mute, custom sound, importance, vibration, or badge changes the user made on the base channel
+ * or on an outdated themed channel for the same scenario.
+ */
+internal fun resolveThemedChannelPlan(
+    defaultChannelId: String,
+    themedChannelId: String,
+    defaultImportance: Int,
+    defaultVibrate: Boolean,
+    baseChannel: ChannelSettingsSnapshot?,
+    existingThemedChannel: ChannelSettingsSnapshot?,
+    outdatedThemedChannels: List<ChannelSettingsSnapshot>,
+): ThemedChannelPlan {
+    val outdatedIds = outdatedThemedChannels.map { it.id }
+
+    if (existingThemedChannel != null) {
+        if (baseChannel != null) {
+            val baseBlockedWhileThemedActive =
+                baseChannel.importance == NotificationManager.IMPORTANCE_NONE &&
+                    existingThemedChannel.importance > NotificationManager.IMPORTANCE_NONE
+            val baseSilencedWhileThemedAudible =
+                baseChannel.isSilenced && !existingThemedChannel.isSilenced
+            val baseLoweredBelowDefaultAndThemed =
+                baseChannel.importance < defaultImportance &&
+                    baseChannel.importance < existingThemedChannel.importance
+            val baseCustomSoundWhileThemedUsesTheme =
+                baseChannel.hasUserCustomSound &&
+                    !existingThemedChannel.isSilenced &&
+                    existingThemedChannel.importance > NotificationManager.IMPORTANCE_NONE &&
+                    !existingThemedChannel.hasUserCustomSound &&
+                    baseChannel.importance <= existingThemedChannel.importance
+            if (baseBlockedWhileThemedActive ||
+                baseSilencedWhileThemedAudible ||
+                baseLoweredBelowDefaultAndThemed ||
+                baseCustomSoundWhileThemedUsesTheme
+            ) {
+                return ThemedChannelPlan.UseExisting(
+                    channelId = defaultChannelId,
+                    deleteChannelIds = (outdatedIds + existingThemedChannel.id).distinct(),
+                )
+            }
+            val baseDisabledVibrate =
+                defaultVibrate && !baseChannel.shouldVibrate && existingThemedChannel.shouldVibrate
+            val baseDisabledBadge =
+                !baseChannel.canShowBadge && existingThemedChannel.canShowBadge
+            if (!existingThemedChannel.isSilenced &&
+                existingThemedChannel.importance > NotificationManager.IMPORTANCE_NONE &&
+                (baseDisabledVibrate || baseDisabledBadge)
+            ) {
+                val rotatedSound = when {
+                    existingThemedChannel.hasUserCustomSound ->
+                        ThemedChannelSound.UserCustom(existingThemedChannel.userCustomSoundUri!!)
+                    existingThemedChannel.importance < NotificationManager.IMPORTANCE_DEFAULT ->
+                        ThemedChannelSound.Muted
+                    else -> ThemedChannelSound.ThemeCue
+                }
+                return ThemedChannelPlan.Create(
+                    channelId = themedChannelId,
+                    importance = existingThemedChannel.importance,
+                    sound = rotatedSound,
+                    shouldVibrate = existingThemedChannel.shouldVibrate && baseChannel.shouldVibrate,
+                    canShowBadge = existingThemedChannel.canShowBadge && baseChannel.canShowBadge,
+                    lockscreenVisibility = existingThemedChannel.lockscreenVisibility,
+                    shouldShowLights = existingThemedChannel.shouldShowLights,
+                    lightColor = existingThemedChannel.lightColor,
+                    vibrationPattern = existingThemedChannel.vibrationPattern,
+                    deleteChannelIds = (outdatedIds + existingThemedChannel.id).distinct(),
+                )
+            }
+        }
+        return ThemedChannelPlan.UseExisting(
+            channelId = existingThemedChannel.id,
+            deleteChannelIds = outdatedIds,
+        )
+    }
+
+    val sources = buildList {
+        if (baseChannel != null) add(baseChannel)
+        addAll(outdatedThemedChannels)
+    }
+
+    if (sources.isEmpty()) {
+        return ThemedChannelPlan.Create(
+            channelId = themedChannelId,
+            importance = defaultImportance,
+            sound = if (defaultImportance >= NotificationManager.IMPORTANCE_DEFAULT) {
+                ThemedChannelSound.ThemeCue
+            } else {
+                ThemedChannelSound.Muted
+            },
+            shouldVibrate = defaultVibrate,
+            canShowBadge = true,
+            deleteChannelIds = outdatedIds,
+        )
+    }
+
+    val inheritedImportance: Int
+    val inheritedSoundMuted: Boolean
+    val inheritedVibrate: Boolean
+    val inheritedBadge: Boolean
+    val preferredExtras: ChannelSettingsSnapshot
+
+    if (sources.size == 1) {
+        val only = sources.single()
+        inheritedImportance = only.importance
+        inheritedSoundMuted = only.soundMuted
+        inheritedVibrate = only.shouldVibrate
+        inheritedBadge = only.canShowBadge
+        preferredExtras = only
+    } else {
+        val minImp = sources.minOf { it.importance }
+        val maxImp = sources.maxOf { it.importance }
+        inheritedImportance = when {
+            minImp < defaultImportance -> minImp
+            maxImp > defaultImportance -> maxImp
+            else -> defaultImportance
+        }
+        inheritedSoundMuted = sources.any { it.soundMuted }
+        inheritedVibrate = when {
+            inheritedImportance <= NotificationManager.IMPORTANCE_LOW -> false
+            defaultVibrate -> sources.all { it.shouldVibrate }
+            else -> sources.any { it.shouldVibrate }
+        }
+        inheritedBadge = sources.all { it.canShowBadge }
+        preferredExtras = outdatedThemedChannels.firstOrNull() ?: baseChannel ?: sources.first()
+    }
+
+    val preservedUserSoundUri = outdatedThemedChannels
+        .firstOrNull { it.hasUserCustomSound }
+        ?.userCustomSoundUri
+        ?: baseChannel?.takeIf { it.hasUserCustomSound }?.userCustomSoundUri
+
+    val inheritedSound = when {
+        inheritedSoundMuted || inheritedImportance < NotificationManager.IMPORTANCE_DEFAULT ->
+            ThemedChannelSound.Muted
+        preservedUserSoundUri != null ->
+            ThemedChannelSound.UserCustom(preservedUserSoundUri)
+        else ->
+            ThemedChannelSound.ThemeCue
+    }
+
+    // If the base channel itself is already silenced and no outdated themed channel is even
+    // stricter, post straight to the base channel instead of spawning a redundant muted channel.
+    if (baseChannel != null && baseChannel.isSilenced && baseChannel.importance <= inheritedImportance) {
+        return ThemedChannelPlan.UseExisting(
+            channelId = defaultChannelId,
+            deleteChannelIds = outdatedIds,
+        )
+    }
+
+    // If the user chose a custom system sound on the base channel and no outdated themed channel
+    // imposes stricter settings or its own custom sound, keep posting directly to the base channel.
+    if (baseChannel != null &&
+        baseChannel.hasUserCustomSound &&
+        !inheritedSoundMuted &&
+        baseChannel.importance <= inheritedImportance &&
+        outdatedThemedChannels.none { it.hasUserCustomSound } &&
+        (!baseChannel.shouldVibrate || inheritedVibrate) &&
+        (!baseChannel.canShowBadge || inheritedBadge)
+    ) {
+        return ThemedChannelPlan.UseExisting(
+            channelId = defaultChannelId,
+            deleteChannelIds = outdatedIds,
+        )
+    }
+
+    return ThemedChannelPlan.Create(
+        channelId = themedChannelId,
+        importance = inheritedImportance,
+        sound = inheritedSound,
+        shouldVibrate = inheritedVibrate,
+        canShowBadge = inheritedBadge,
+        lockscreenVisibility = preferredExtras.lockscreenVisibility,
+        shouldShowLights = preferredExtras.shouldShowLights,
+        lightColor = preferredExtras.lightColor,
+        vibrationPattern = preferredExtras.vibrationPattern,
+        deleteChannelIds = outdatedIds,
+    )
+}
 
 /**
  * What a change of its session means for a notification of [kind], null when this run of the app

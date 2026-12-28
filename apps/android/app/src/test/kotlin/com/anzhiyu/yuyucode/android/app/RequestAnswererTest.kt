@@ -37,6 +37,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessDecision
@@ -91,6 +92,108 @@ class RequestAnswererTest {
     fun restore() {
         YuyuStrings.currentLocale = locale
         scope.cancel()
+    }
+
+    @Test
+    fun `handoff allows only the displayed job once with no project access`() = runBlocking {
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val client = HostClient(channel)
+        val reason = "题\n\n" + "甲".repeat(496)
+        val ask = BotTargetAccessEntry.HandoffAsk(botId = "b2", text = reason + "🐟尾\n\n附注")
+        val entry = BotTargetAccessEntry(id = "e", botId = "b1", level = BotGrantLevel.READ, reason = reason, handoff = ask)
+        val card = ThreadRequest.BotTargetAccess(entry)
+        val payload = requireNotNull(entry.afterHandoffDraw())
+        assertNull(answerCall("s", card, "allow_once", emptyMap()))
+        assertNull(answerCall("s", card, "allow_permanent", payload))
+        val project = ThreadRequest.BotTargetAccess(entry.copy(handoff = null, requestedProjectPath = "/one"))
+        assertNull(answerCall("s", project, "allow_once", payload - "handoff"))
+        assertNull(answerCall("s", card, "allow_once", payload + ("projectPaths" to listOf("/other"))))
+        assertNull(answerCall("s", card, "allow_once", payload + ("level" to BotGrantLevel.FULL)))
+        assertNull(answerCall("s", card, "allow_once", payload + ("registerProject" to true)))
+        assertNull(entry.copy(requestedProjectPath = "/other").afterHandoffDraw())
+        assertNull(entry.copy(handoff = ask.copy(botId = "")).afterHandoffDraw())
+        assertNull(entry.copy(handoff = ask.copy(text = "题")).afterHandoffDraw())
+        val incomplete = ThreadRequest.BotTargetAccess(entry.copy(handoff = ask.copy(text = "")))
+        assertNull(incomplete.entry.afterHandoffDraw())
+        assertNull(answerCall("s", incomplete, "allow_once", payload))
+
+        requireNotNull(answerCall("s", card, "allow_once", payload))(client)
+        val params = channel.recorded.single().params
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"sessionId":"s","entryId":"e","decision":"allow_once","projectMode":"selected_projects","projectPaths":[],"level":"read","shown":["handoff"]}""",
+            ),
+            params,
+        )
+        requireNotNull(answerCall("s", incomplete, "decline", payload))(client)
+        assertEquals(Json.parseToJsonElement("""{"sessionId":"s","entryId":"e","decision":"decline"}"""), channel.lastRequest!!.params)
+    }
+
+    @Test
+    fun `restricted handoffs give the timeline and dock the same safe failure`() {
+        fun checkFailure(entry: BotTargetAccessEntry, error: HostRpcException, expected: String) {
+            val card = ThreadRequest.BotTargetAccess(entry)
+            val payload = if (entry.handoff != null) {
+                requireNotNull(entry.afterHandoffDraw())
+            } else {
+                mapOf("projectMode" to BotHostProjectMode.ALL_PROJECTS, "level" to entry.requestedLevel)
+            }
+            val channel = FixtureChannel().handle("sessions.answerBotTargetAccess") { throw error }
+            var timeline: String? = null
+            var dock = SessionAnswers()
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = scope,
+                mayAuthorize = { _, full -> !full },
+                computerName = { "Studio" },
+                currentRequest = { _, _ -> card },
+                changed = { _, state -> dock = state },
+            )
+            assertTrue(answers.answer("s", card, "allow_once", payload, onFailed = { timeline = it }))
+            assertEquals(1, channel.recorded.size)
+            assertEquals(expected, timeline)
+            assertFalse(dock.hides(card))
+            assertEquals(expected, dock.failure(card))
+        }
+
+        val ask = BotTargetAccessEntry.HandoffAsk(botId = "target", text = "a".repeat(501))
+        val handoff = BotTargetAccessEntry(id = "e", level = BotGrantLevel.READ, reason = ask.text.take(500), handoff = ask)
+        val restricted = HostRpcException("restricted", "Raw host detail")
+        checkFailure(handoff, restricted, "Failed to hand off to Bot. Check the full task description again.")
+        checkFailure(
+            handoff, ClientDataLane.officialRelayRestrictedError(), YuyuServiceText.desktopRestriction(chinese = false),
+        )
+        checkFailure(handoff, HostRpcException("timeout", "Timeout"), "Studio took too long to answer. Try again.")
+        checkFailure(handoff.copy(handoff = null), restricted, failureWords(restricted, "Studio"))
+
+        YuyuStrings.currentLocale = "zh-CN"
+        checkFailure(handoff.copy(handoff = ask.copy(textLength = 501)), restricted, "转交给 Bot 失败。请重新核对任务全文。")
+    }
+
+    @Test
+    fun `replacing handoff text under the same id while verifying cancels the approval`() {
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val ask = BotTargetAccessEntry.HandoffAsk(botId = "b2", text = "First")
+        val entry = BotTargetAccessEntry(id = "e", level = BotGrantLevel.READ, handoff = ask)
+        val card = ThreadRequest.BotTargetAccess(entry)
+        var current = card
+        val gate = CompletableDeferred<Boolean>()
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> gate.await() },
+            computerName = { "Studio" },
+            currentRequest = { _, _ -> current },
+        )
+        val payload = requireNotNull(entry.afterHandoffDraw())
+        assertFalse(answers.answer("s", card, "allow_once", payload, skipVerification = true))
+        assertTrue(answers.answer("s", card, "allow_once", payload))
+        current = ThreadRequest.BotTargetAccess(entry.copy(handoff = ask.copy(text = "Changed")))
+        gate.complete(true)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(current))
+        assertTrue(answers.answer("s", current, "allow_once", requireNotNull(current.entry.afterHandoffDraw())))
+        assertEquals(1, channel.recorded.size)
     }
 
     private fun answerer(

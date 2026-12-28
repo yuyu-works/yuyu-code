@@ -9,7 +9,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
@@ -80,6 +82,10 @@ class FixtureChannel(
     fun handle(method: String, block: suspend (JsonObject) -> JsonElement?): FixtureChannel = apply {
         synchronized(handlers) { handlers[method] = block }
     }
+
+    /** What answers [method] now. */
+    internal fun handler(method: String): (suspend (JsonObject) -> JsonElement?)? =
+        synchronized(handlers) { handlers[method] }
 
     /** 为指定方法注册模拟 RPC 错误。 */
     fun fail(method: String, code: String, message: String = code): FixtureChannel = apply {
@@ -290,26 +296,81 @@ class FixtureChannel(
             )
 
             var demoProjectIcon: JsonElement = JsonNull
-            channel.handle("projects.list") {
-                val primary = buildJsonObject {
-                    put("path", projectPath)
-                    put("name", "YuyuApp")
-                    put("missing", false)
-                    put("lastOpenedAt", nowMs)
-                    if (demoProjectIcon !is JsonNull) {
-                        put("icon", demoProjectIcon)
-                    }
-                }
-                if (includeInboxSamples) {
-                    val secondary = buildJsonObject {
-                        put("path", "/Users/demo/Projects/kettu-relay")
-                        put("name", "kettu-relay")
+            val projectPinState = LinkedHashMap<String, Pair<Double, String?>>()
+            var noProjectPinState: Pair<Double, String?>? = null
+            val sessionPinOverrides = LinkedHashMap<String, Pair<Double?, String?>>()
+            val archivedSessionState = LinkedHashMap<String, Double?>()
+            if (includeInboxSamples) {
+                projectPinState[projectPath] = (nowMs - 2_400_000.0) to "sidebar"
+                projectPinState["/Users/demo/Projects/design-notes"] = (nowMs - 3_000_000.0) to null
+                sessionPinOverrides["sess-demo-perm"] = (nowMs - 1_200_000.0) to "sidebar"
+                sessionPinOverrides["sess-demo-plan"] = (nowMs - 900_000.0) to "project"
+            }
+
+            fun currentProjectsJson(): JsonArray {
+                fun buildProject(path: String, name: String, lastOpenedAt: Double, includeIcon: Boolean): JsonObject =
+                    buildJsonObject {
+                        put("path", path)
+                        put("name", name)
                         put("missing", false)
-                        put("lastOpenedAt", nowMs - 1_800_000.0)
+                        put("lastOpenedAt", lastOpenedAt)
+                        if (includeIcon && demoProjectIcon !is JsonNull) {
+                            put("icon", demoProjectIcon)
+                        }
+                        projectPinState[path]?.let { (pinnedAt, scope) ->
+                            put("pinnedAt", pinnedAt)
+                            scope?.let { put("pinScope", it) }
+                        }
                     }
-                    JsonArray(listOf(primary, secondary))
+
+                val primary = buildProject(projectPath, "YuyuApp", nowMs, includeIcon = true)
+                return if (includeInboxSamples) {
+                    val secondary = buildProject(
+                        "/Users/demo/Projects/kettu-relay",
+                        "kettu-relay",
+                        nowMs - 1_800_000.0,
+                        includeIcon = false,
+                    )
+                    val notes = buildProject(
+                        "/Users/demo/Projects/design-notes",
+                        "design-notes",
+                        nowMs - 3_600_000.0,
+                        includeIcon = false,
+                    )
+                    JsonArray(listOf(primary, secondary, notes))
                 } else {
                     JsonArray(listOf(primary))
+                }
+            }
+
+            channel.handle("projects.list") { currentProjectsJson() }
+            if (includeInboxSamples) {
+                channel.handle("projects.noProject") {
+                    buildJsonObject {
+                        put("sidebarPins", true)
+                        noProjectPinState?.let { (pinnedAt, scope) ->
+                            put("pinnedAt", pinnedAt)
+                            scope?.let { put("pinScope", it) }
+                        }
+                    }
+                }
+                channel.handle("projects.pin") { params ->
+                    val targetPath = params.str("path")
+                    val pinned = params["pinned"]?.jsonPrimitive?.booleanOrNull == true
+                    val scope = params.str("scope")?.takeIf { it == "sidebar" }
+                    val now = System.currentTimeMillis().toDouble()
+                    if (targetPath == null) {
+                        noProjectPinState = if (pinned) now to scope else null
+                    } else if (pinned) {
+                        projectPinState[targetPath] = now to scope
+                    } else {
+                        projectPinState.remove(targetPath)
+                    }
+                    channel.tryEmitEvent(
+                        "projects.changed",
+                        buildJsonObject { put("projects", currentProjectsJson()) },
+                    )
+                    JsonNull
                 }
             }
             channel.handle("projects.update") { params ->
@@ -325,6 +386,10 @@ class FixtureChannel(
                     put("lastOpenedAt", nowMs)
                     if (demoProjectIcon !is JsonNull) {
                         put("icon", demoProjectIcon)
+                    }
+                    projectPinState[targetPath]?.let { (pinnedAt, scope) ->
+                        put("pinnedAt", pinnedAt)
+                        scope?.let { put("pinScope", it) }
                     }
                 }
                 channel.tryEmitEvent(
@@ -767,13 +832,43 @@ class FixtureChannel(
                 ) as JsonObject
             }
 
+            fun applySessionMutations(obj: JsonObject): JsonObject {
+                val sid = obj.str("id") ?: return obj
+                var cur = obj
+                if (sid in sessionPinOverrides) {
+                    val (pinnedAt, scope) = sessionPinOverrides[sid]!!
+                    val next = LinkedHashMap(cur)
+                    if (pinnedAt != null) {
+                        next["pinnedAt"] = JsonPrimitive(pinnedAt)
+                        if (scope != null) next["pinScope"] = JsonPrimitive(scope) else next.remove("pinScope")
+                    } else {
+                        next.remove("pinnedAt")
+                        next.remove("pinScope")
+                    }
+                    cur = JsonObject(next)
+                }
+                if (sid in archivedSessionState) {
+                    val archivedAt = archivedSessionState[sid]
+                    val next = LinkedHashMap(cur)
+                    if (archivedAt != null) {
+                        next["archivedAt"] = JsonPrimitive(archivedAt)
+                        next.remove("pinnedAt")
+                        next.remove("pinScope")
+                    } else {
+                        next.remove("archivedAt")
+                    }
+                    cur = JsonObject(next)
+                }
+                return cur
+            }
+
             fun currentSessionsList(): JsonArray = synchronized(inboxLock) {
-                val base = baseSessions.map { it as JsonObject }
+                val base = baseSessions.map { applySessionMutations(it as JsonObject) }
                 val dynamicInbox = inboxSessions.map { obj ->
                     val sid = obj.str("id") ?: ""
                     val hadRequests = sid in inboxRequestsBySession
                     val remaining = inboxRequestsBySession[sid]?.size ?: 0
-                    if (!hadRequests) {
+                    val withStatus = if (!hadRequests) {
                         obj
                     } else if (remaining > 0) {
                         JsonObject(
@@ -793,11 +888,57 @@ class FixtureChannel(
                             ),
                         )
                     }
+                    applySessionMutations(withStatus)
                 }
                 val combined = if (bench) listOf(BenchThread.summary(nowMs)) + base else dynamicInbox + base
                 JsonArray(combined)
             }
             channel.handle("sessions.list") { currentSessionsList() }
+            if (includeInboxSamples) {
+                channel.handle("sessions.pin") { params ->
+                    val sid = params.str("sessionId") ?: ""
+                    val pinned = params["pinned"]?.jsonPrimitive?.booleanOrNull == true
+                    val scope = params.str("scope")
+                    var updated: JsonObject? = null
+                    synchronized(inboxLock) {
+                        sessionPinOverrides[sid] = if (pinned) {
+                            System.currentTimeMillis().toDouble() to scope
+                        } else {
+                            null to null
+                        }
+                        updated = currentSessionsList().firstOrNull { (it as? JsonObject)?.str("id") == sid } as? JsonObject
+                    }
+                    updated?.let { summaryObj ->
+                        channel.tryEmitEvent("session.summary", buildJsonObject { put("summary", summaryObj) })
+                    }
+                    JsonNull
+                }
+                channel.handle("sessions.archive") { params ->
+                    val sid = params.str("sessionId") ?: ""
+                    var updated: JsonObject? = null
+                    synchronized(inboxLock) {
+                        archivedSessionState[sid] = System.currentTimeMillis().toDouble()
+                        sessionPinOverrides[sid] = null to null
+                        updated = currentSessionsList().firstOrNull { (it as? JsonObject)?.str("id") == sid } as? JsonObject
+                    }
+                    updated?.let { summaryObj ->
+                        channel.tryEmitEvent("session.summary", buildJsonObject { put("summary", summaryObj) })
+                    }
+                    JsonNull
+                }
+                channel.handle("sessions.unarchive") { params ->
+                    val sid = params.str("sessionId") ?: ""
+                    var updated: JsonObject? = null
+                    synchronized(inboxLock) {
+                        archivedSessionState[sid] = null
+                        updated = currentSessionsList().firstOrNull { (it as? JsonObject)?.str("id") == sid } as? JsonObject
+                    }
+                    updated?.let { summaryObj ->
+                        channel.tryEmitEvent("session.summary", buildJsonObject { put("summary", summaryObj) })
+                    }
+                    JsonNull
+                }
+            }
 
             val snapshotJson = buildJsonObject {
                 put("session", buildJsonObject {
@@ -1266,6 +1407,8 @@ class FixtureChannel(
                     nowMs = nowMs,
                     chinese = chinese,
                 )
+                registerSubagentDemo(channel, nowMs)
+                registerWorkflowDemo(channel, nowMs)
             }
             return channel
         }

@@ -6,9 +6,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -552,6 +554,40 @@ internal fun registerRichDemoFixtures(
             put("bot", botPersonal)
         }
     }
+    val demoBotPins = ConcurrentHashMap<String, Pair<Double, String?>>().apply {
+        put("bot-release-pilot", (nowMs - 3_600_000.0) to "sidebar")
+    }
+    fun currentBotGroupsJson(): JsonObject = buildJsonObject {
+        put("groups", JsonArray(emptyList()))
+        put(
+            "pins",
+            buildJsonObject {
+                for ((bid, pin) in demoBotPins) {
+                    put(
+                        bid,
+                        buildJsonObject {
+                            put("pinnedAt", pin.first)
+                            pin.second?.let { put("pinScope", it) }
+                        },
+                    )
+                }
+            },
+        )
+    }
+    channel.handle("bots.groups") { currentBotGroupsJson() }
+    channel.handle("bots.pin") { params ->
+        val bid = params.str("botId") ?: ""
+        val pinned = params["pinned"]?.jsonPrimitive?.booleanOrNull == true
+        val scope = params.str("scope")?.takeIf { it == "sidebar" }
+        if (pinned) {
+            demoBotPins[bid] = System.currentTimeMillis().toDouble() to scope
+        } else {
+            demoBotPins.remove(bid)
+        }
+        val state = currentBotGroupsJson()
+        channel.tryEmitEvent("bot.groupsChanged", state)
+        state
+    }
     channel.respondOk("bots.show")
     channel.respondJson("bots.channelsList", "[]")
     channel.respondJson(
@@ -667,8 +703,21 @@ internal fun registerRichDemoFixtures(
         """{ "backendId": "builtin", "state": "ready", "healthy": true }""",
     )
 
-    // 2. Artifacts (3 rich items across Page, Document, Canvas, plus the assistant's two deliverables;
-    // return empty for deleted trash query)
+    // 2. Artifacts (4 rich items across Diagram, Page, Document, Canvas; return empty for deleted trash query)
+    val demoDiagramJson = buildDemoDiagramJson()
+    val demoDiagramBytes = demoDiagramJson.toByteArray(Charsets.UTF_8)
+    val demoDocMd = """
+        # Noise_IKpsk1 Protocol Spec
+
+        End-to-end encrypted transport between Yuyu Code mobile clients and paired desktop hosts.
+
+        - Forward-secret ephemeral handshake
+        - Binary frame multiplexing over direct LAN or Yuyu Relay
+    """.trimIndent()
+    val demoHtml = """
+        <!doctype html><html><body style="font-family:system-ui;padding:24px;">
+        <h2>Android Hi-Fi Visual Audit</h2><p>Interactive demo artifact.</p></body></html>
+    """.trimIndent()
     val quoteArtifactTitle = demoQuoteArtifactTitle(chinese)
     val liveArtifactsJson = YuyuJson.parseToJsonElement(
         """
@@ -693,6 +742,17 @@ internal fun registerRichDemoFixtures(
             "pages": 1,
             "size": 18420,
             "updatedAt": ${nowMs - 1_026_000.0}
+          },
+          {
+            "id": "art-demo-4",
+            "title": "Buying a book",
+            "project": "$projectPath",
+            "sessionId": "$sessionId",
+            "version": 2,
+            "pages": 3,
+            "size": ${demoDiagramBytes.size},
+            "type": "diagram",
+            "updatedAt": ${nowMs - 60_000.0}
           },
           {
             "id": "art-demo-1",
@@ -790,6 +850,10 @@ internal fun registerRichDemoFixtures(
             demoPricingRows.joinToString("") { row -> row.joinToString("", "<tr>", "</tr>") { "<td>$it</td>" } } +
             "</table></body></html>"
     val demoArtifacts = mapOf(
+        "art-demo-4" to DemoArtifact("Buying a book", 2, "diagram", "diagram.json", "application/json", demoDiagramJson),
+        "art-demo-2" to DemoArtifact("Noise_IKpsk1 Protocol Spec", 2, "document", "document.md", "text/markdown", demoDocMd),
+        "art-demo-1" to DemoArtifact("Android Hi-Fi Visual Audit Dashboard", 3, null, "index.html", "text/html", demoHtml),
+        "art-demo-3" to DemoArtifact("Tablet 3-Column Layout Explorations", 4, null, "index.html", "text/html", demoHtml),
         DEMO_QUOTE_ARTIFACT_ID to
             DemoArtifact(quoteArtifactTitle, 2, "document", "document.md", "text/markdown", demoQuoteMarkdown),
         DEMO_PRICING_ARTIFACT_ID to
@@ -802,7 +866,7 @@ internal fun registerRichDemoFixtures(
         buildJsonObject {
             put("title", artifact.title)
             put("version", artifact.version)
-            put("html", if (artifact.type == null) artifact.text else "")
+            put("html", if (artifact.type == null && artifact.path == "index.html") artifact.text else "")
             putJsonArray("files") {
                 addJsonObject {
                     put("path", artifact.path)
@@ -820,18 +884,22 @@ internal fun registerRichDemoFixtures(
     }
     channel.handle("artifacts.file") { params ->
         val artifact = demoArtifact(params)
+        if (params.str("path") != artifact.path) throw HostRpcException("not_found", "File not found.")
         buildJsonObject {
             put("type", artifact.mimeType)
             put("bytes", Base64.getEncoder().encodeToString(artifact.bytes))
         }
     }
     channel.handle("artifacts.versions") { params ->
-        val latest = demoArtifact(params).version
+        val artifact = demoArtifact(params)
+        val latest = artifact.version
         buildJsonArray {
             for (version in latest downTo 1) {
                 addJsonObject {
                     put("version", version)
                     put("createdAt", nowMs - 415_000.0 - (latest - version) * 480_000.0)
+                    put("size", artifact.bytes.size)
+                    put("author", sessionId)
                 }
             }
         }
@@ -1184,7 +1252,9 @@ internal fun registerRichDemoFixtures(
         "settings.get",
         """
         {
-          "general": { "sessionTitles": true },
+          "general": { "sessionTitles": true, "promptSuggestions": true, "defaultAgent": "claude-code" },
+          "terminal": { "shellPath": "/bin/zsh" },
+          "git": { "backgroundFetch": true, "worktreeRoot": "/Users/demo/Worktrees" },
           "remote": {
             "enabled": true,
             "name": "MacBook Pro",
@@ -1694,37 +1764,111 @@ internal fun createDemoLinuxChannel(nowMs: Double): FixtureChannel {
         """.trimIndent(),
     )
     channel.respondJson("agents.options", "[]")
-    channel.respondJson(
-        "projects.list",
-        """
-        [
-          { "path": "$projectPath", "name": "kettu-relay", "missing": false, "lastOpenedAt": ${nowMs - 600_000.0} }
-        ]
-        """.trimIndent(),
-    )
-    channel.respondJson(
-        "sessions.list",
-        """
-        [
-          {
-            "id": "$sessionId",
-            "agentId": "codex",
-            "projectPath": "$projectPath",
-            "scratch": false,
-            "title": "Benchmark QUIC relay throughput",
-            "status": "ready",
-            "attention": "none",
-            "permissionCount": 0,
-            "createdAt": ${nowMs - 7_200_000.0},
-            "updatedAt": ${nowMs - 900_000.0},
-            "origin": "user",
-            "branch": "perf/quic-zero-copy",
-            "model": "gpt-5.3-codex",
-            "lastTurn": { "reason": "end_turn", "endedAt": ${nowMs - 900_000.0} }
-          }
-        ]
-        """.trimIndent(),
-    )
+    val projectPinLock = Any()
+    var linuxProjectPinnedAt: Double? = null
+    val linuxSessionPins = LinkedHashMap<String, Pair<Double?, String?>>().apply {
+        put(sessionId, (nowMs - 1_500_000.0) to null)
+    }
+    fun linuxProjectsJson(): JsonArray = synchronized(projectPinLock) {
+        JsonArray(
+            listOf(
+                buildJsonObject {
+                    put("path", projectPath)
+                    put("name", "kettu-relay")
+                    put("missing", false)
+                    put("lastOpenedAt", nowMs - 600_000.0)
+                    linuxProjectPinnedAt?.let { put("pinnedAt", it) }
+                },
+            ),
+        )
+    }
+    fun linuxSessionsJson(): JsonArray = synchronized(projectPinLock) {
+        fun buildSession(
+            id: String,
+            title: String,
+            branch: String,
+            createdAt: Double,
+            updatedAt: Double,
+        ): JsonObject = buildJsonObject {
+            put("id", id)
+            put("agentId", "codex")
+            put("projectPath", projectPath)
+            put("scratch", false)
+            put("title", title)
+            put("status", "ready")
+            put("attention", "none")
+            put("permissionCount", 0)
+            put("createdAt", createdAt)
+            put("updatedAt", updatedAt)
+            put("origin", "user")
+            put("branch", branch)
+            put("model", "gpt-5.3-codex")
+            put("lastTurn", buildJsonObject {
+                put("reason", "end_turn")
+                put("endedAt", updatedAt)
+            })
+            linuxSessionPins[id]?.let { (pinnedAt, scope) ->
+                if (pinnedAt != null) {
+                    put("pinnedAt", pinnedAt)
+                    scope?.let { put("pinScope", it) }
+                }
+            }
+        }
+        JsonArray(
+            listOf(
+                buildSession(
+                    id = sessionId,
+                    title = "Benchmark QUIC relay throughput",
+                    branch = "perf/quic-zero-copy",
+                    createdAt = nowMs - 7_200_000.0,
+                    updatedAt = nowMs - 900_000.0,
+                ),
+                buildSession(
+                    id = "sess-linux-2",
+                    title = "Audit TLS cipher suites",
+                    branch = "security/tls-13",
+                    createdAt = nowMs - 14_400_000.0,
+                    updatedAt = nowMs - 2_400_000.0,
+                ),
+            ),
+        )
+    }
+    channel.handle("projects.list") { linuxProjectsJson() }
+    // Older host fixture: omits `sidebarPins` so clients disable Pin globally with "Update Ubuntu Workstation first".
+    channel.respondJson("projects.noProject", "{}")
+    channel.handle("projects.pin") { params ->
+        if (params.containsKey("scope")) {
+            throw HostRpcException("invalid_params", "Older host does not accept project pin scope")
+        }
+        val pinned = params["pinned"]?.jsonPrimitive?.booleanOrNull == true
+        synchronized(projectPinLock) {
+            linuxProjectPinnedAt = if (pinned) System.currentTimeMillis().toDouble() else null
+        }
+        channel.tryEmitEvent("projects.changed", buildJsonObject { put("projects", linuxProjectsJson()) })
+        JsonNull
+    }
+    channel.handle("sessions.list") { linuxSessionsJson() }
+    channel.handle("sessions.pin") { params ->
+        val sid = params.str("sessionId") ?: ""
+        val pinned = params["pinned"]?.jsonPrimitive?.booleanOrNull == true
+        val scope = params.str("scope")
+        if (scope == "sidebar") {
+            throw HostRpcException("invalid_params", "Older host does not support sidebar pin scope")
+        }
+        var updated: JsonObject? = null
+        synchronized(projectPinLock) {
+            linuxSessionPins[sid] = if (pinned) {
+                System.currentTimeMillis().toDouble() to scope
+            } else {
+                null to null
+            }
+            updated = linuxSessionsJson().firstOrNull { (it as? JsonObject)?.str("id") == sid } as? JsonObject
+        }
+        updated?.let { summaryObj ->
+            channel.tryEmitEvent("session.summary", buildJsonObject { put("summary", summaryObj) })
+        }
+        JsonNull
+    }
     val snap = YuyuJson.parseToJsonElement(
         """
         {
@@ -1772,6 +1916,27 @@ internal fun createDemoLinuxChannel(nowMs: Double): FixtureChannel {
     channel.respondJson("files.list", """{ "paths": ["Cargo.toml", "src/main.rs"], "truncated": false }""")
     channel.respondJson("host.load.watch", """{ "load": { "at": $nowMs, "cpu": { "percent": 11.2, "cores": 16.0 }, "memory": { "used": 8589934592.0, "total": 34359738368.0, "state": "plenty" } } }""")
     channel.respondOk("host.load.unwatch")
+    channel.respondJson(
+        "settings.get",
+        """
+        {
+          "general": { "sessionTitles": false, "promptSuggestions": false, "defaultAgent": "codex" },
+          "terminal": { "shellPath": "/bin/bash" },
+          "git": { "backgroundFetch": false, "worktreeRoot": "/home/demo/worktrees" },
+          "remote": {
+            "enabled": true,
+            "name": "Ubuntu Workstation",
+            "direct": { "enabled": true, "web": false, "port": 42420, "addresses": [{ "host": "192.168.1.88", "port": 42420 }] },
+            "terminal": true,
+            "relay": true,
+            "discoverable": true
+          },
+          "cloud": { "enabled": true }
+        }
+        """.trimIndent(),
+    )
+    channel.respondJson("git.tools", """{ "git": true, "gh": false }""")
+    channel.respondJson("diagnostics.status", """{ "recording": false, "debugLogs": false }""")
     return channel
 }
 
@@ -2068,4 +2233,131 @@ private fun registerProviders(channel: FixtureChannel, first: JsonArray) {
         )
         config(agentId)
     }
+}
+
+/** Builds a 3-page offline demo `diagram.json` covering swimlanes, multi-shape architecture, and a 240-node graph. */
+private fun buildDemoDiagramJson(): String {
+    val largeNodes = StringBuilder()
+    val largeEdges = StringBuilder()
+    val cols = 12
+    val rows = 20
+    val colors = arrayOf("gray", "blue", "green", "amber", "violet", "red")
+    var idx = 0
+    for (r in 0 until rows) {
+        for (c in 0 until cols) {
+            if (idx > 0) largeNodes.append(',')
+            val x = c * 196
+            val y = r * 92
+            val shape = when {
+                c == 0 -> "start-end"
+                c == cols - 1 -> "data"
+                (r + c) % 7 == 0 -> "decision"
+                else -> "step"
+            }
+            val color = colors[(r + c) % colors.size]
+            largeNodes.append(
+                """{"id":"g_${r}_$c","shape":"$shape","text":"Stage ${r + 1}.${c + 1}","color":"$color","x":$x,"y":$y,"w":148,"h":56}""",
+            )
+            idx++
+        }
+    }
+    var edgeCount = 0
+    for (r in 0 until rows) {
+        for (c in 0 until cols - 1) {
+            if (edgeCount > 0) largeEdges.append(',')
+            largeEdges.append("""{"from":"g_${r}_$c","to":"g_${r}_${c + 1}"}""")
+            edgeCount++
+        }
+        if (r + 1 < rows) {
+            for (c in intArrayOf(2, 5, 8, 10)) {
+                largeEdges.append(',')
+                largeEdges.append("""{"from":"g_${r}_$c","to":"g_${r + 1}_$c","dashed":true}""")
+                edgeCount++
+            }
+        }
+    }
+    return """
+    {
+      "title": "Buying a book",
+      "pages": [
+        {
+          "id": "flow",
+          "name": "Buying a book",
+          "nodes": [
+            { "id": "desk", "shape": "lane", "text": "前台" },
+            { "id": "buying", "shape": "lane", "text": "采购与编目" },
+            { "id": "stock", "shape": "lane", "text": "库房" },
+            { "id": "supplier", "shape": "lane", "text": "Supplier" },
+            { "id": "ask", "shape": "start-end", "text": "收到荐购单", "lane": "desk", "color": "gray" },
+            { "id": "check", "shape": "step", "text": "核对书名和版本", "lane": "desk" },
+            { "id": "complete", "shape": "decision", "text": "信息齐全？", "lane": "desk" },
+            { "id": "contact", "shape": "step", "text": "联系读者", "lane": "desk", "color": "red" },
+            { "id": "search", "shape": "step", "text": "查询 ISBN", "lane": "buying" },
+            { "id": "missing", "shape": "decision", "text": "馆里还没有？", "lane": "buying" },
+            { "id": "list", "shape": "step", "text": "排入采购单", "lane": "buying", "color": "violet" },
+            { "id": "number", "shape": "step", "text": "生成订单编号", "lane": "stock", "color": "blue" },
+            { "id": "budget", "shape": "decision", "text": "预算够用？", "lane": "stock" },
+            { "id": "send", "shape": "step", "text": "发出订单", "lane": "stock", "color": "green" },
+            { "id": "confirm", "shape": "step", "text": "书商确认库存", "lane": "supplier" },
+            { "id": "arrived", "shape": "decision", "text": "10 天内到齐了？", "lane": "supplier", "color": "amber" },
+            { "id": "shelve", "shape": "step", "text": "入库上架", "lane": "stock" },
+            { "id": "done", "shape": "start-end", "text": "通知读者取书", "lane": "buying" }
+          ],
+          "edges": [
+            { "from": "ask", "to": "check" },
+            { "from": "check", "to": "complete" },
+            { "from": "complete", "to": "search", "text": "是" },
+            { "from": "complete", "to": "contact", "text": "否" },
+            { "from": "contact", "to": "check" },
+            { "from": "search", "to": "missing" },
+            { "from": "missing", "to": "list", "text": "没有" },
+            { "from": "missing", "to": "contact", "text": "已有", "dashed": true },
+            { "from": "list", "to": "number" },
+            { "from": "number", "to": "budget" },
+            { "from": "budget", "to": "send", "text": "够" },
+            { "from": "send", "to": "confirm" },
+            { "from": "confirm", "to": "arrived" },
+            { "from": "arrived", "to": "shelve", "text": "是" },
+            { "from": "arrived", "to": "list", "text": "补订", "dashed": true },
+            { "from": "shelve", "to": "done" }
+          ]
+        },
+        {
+          "id": "services",
+          "name": "Service architecture",
+          "direction": "down",
+          "nodes": [
+            { "id": "gw", "shape": "step", "text": "Gateway", "color": "blue" },
+            { "id": "auth", "shape": "step", "text": "Accounts" },
+            { "id": "pay", "shape": "step", "text": "Payments" },
+            { "id": "search", "shape": "step", "text": "Search" },
+            { "id": "files", "shape": "step", "text": "Files" },
+            { "id": "db", "shape": "data", "text": "Main database" },
+            { "id": "idx", "shape": "data", "text": "Index" },
+            { "id": "blob", "shape": "data", "text": "Storage" },
+            { "id": "mail", "shape": "step", "text": "Mail" }
+          ],
+          "edges": [
+            { "from": "gw", "to": "auth" },
+            { "from": "gw", "to": "pay" },
+            { "from": "gw", "to": "search" },
+            { "from": "gw", "to": "files" },
+            { "from": "auth", "to": "db" },
+            { "from": "pay", "to": "db" },
+            { "from": "search", "to": "idx" },
+            { "from": "files", "to": "blob" },
+            { "from": "pay", "to": "mail", "dashed": true },
+            { "from": "auth", "to": "mail", "dashed": true }
+          ]
+        },
+        {
+          "id": "large",
+          "name": "Large graph (240 nodes)",
+          "direction": "right",
+          "nodes": [$largeNodes],
+          "edges": [$largeEdges]
+        }
+      ]
+    }
+    """.trimIndent()
 }

@@ -44,9 +44,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -57,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -77,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import com.anzhiyu.yuyucode.android.app.HandoffReview
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.sshTargets
@@ -98,11 +102,13 @@ import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
+import com.anzhiyu.yuyucode.android.ui.common.secretFieldKeyboardOptions
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LocalAnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.answerPauseAlpha
@@ -158,6 +164,7 @@ import com.anzhiyu.yuyucode.kit.model.PlanLine
 import com.anzhiyu.yuyucode.kit.model.ProblemReportEntry
 import com.anzhiyu.yuyucode.kit.model.ProjectHooksEntry
 import com.anzhiyu.yuyucode.kit.model.ProjectMcpEntry
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.SettingsChangeEntry
 import com.anzhiyu.yuyucode.kit.model.SurfaceAccessEntry
@@ -222,7 +229,11 @@ internal fun RequestDock(
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     pause.show(
-        item = AnswerableItem(current.answerKey) {
+        item = AnswerableItem(
+            id = current.answerKey,
+            // Answering one request here opens the way only to the next of the session's own requests.
+            mayFollowAnswer = current !is ThreadRequest.BotWorkRequest && current !is ThreadRequest.Decision,
+        ) {
             host != null && sessionId != null && host.answers.answeredHere(sessionId, current)
         },
         waiting = requests.map { it.answerKey },
@@ -253,7 +264,7 @@ internal fun RequestDock(
             preferredMaxHeight
         }
         val bodyScrollState = rememberScrollState()
-        LaunchedEffect(current.answerKey) {
+        LaunchedEffect(current.answerKey, (current as? ThreadRequest.BotTargetAccess)?.entry?.handoff) {
             bodyScrollState.scrollTo(0)
         }
 
@@ -319,10 +330,10 @@ internal fun RequestDock(
                             },
                         )
                     } else {
-                        val expires = requestExpiresAt(current)
+                        val expires = requestEndsAt(current, hostState)
                         if (expires != null) {
                             RequestCountdownChip(
-                                expiresAtMs = expires,
+                                endsAtMs = expires,
                                 isSettings = current is ThreadRequest.SettingsChange ||
                                     current is ThreadRequest.RoutineChange ||
                                     current is ThreadRequest.BotChange ||
@@ -355,7 +366,7 @@ internal fun RequestDock(
 
                 // Secondary row for countdown / Reply instead when pager occupies the header's trailing slot.
                 if (requests.size > 1) {
-                    val expires = requestExpiresAt(current)
+                    val expires = requestEndsAt(current, hostState)
                     val showReplyToggle = allowReplyInstead && supportsReplyInstead(current)
                     if (expires != null || showReplyToggle) {
                         Row(
@@ -365,7 +376,7 @@ internal fun RequestDock(
                         ) {
                             if (expires != null) {
                                 RequestCountdownChip(
-                                    expiresAtMs = expires,
+                                    endsAtMs = expires,
                                     isSettings = current is ThreadRequest.SettingsChange ||
                                         current is ThreadRequest.RoutineChange ||
                                         current is ThreadRequest.BotChange ||
@@ -416,7 +427,10 @@ internal fun RequestDock(
                             RequestInteractiveContent(
                                 request = req,
                                 compact = false,
-                                onAnswer = { decision, payload -> onAnswer(req, decision, payload) },
+                                onAnswer = { decision, payload ->
+                                    // AnimatedContent can still hold the outgoing card.
+                                    if ("handoff" !in payload || req == current) onAnswer(req, decision, payload)
+                                },
                                 onOpenSession = (req as? ThreadRequest.BotWorkRequest)?.entry
                                     ?.takeIf { it.workSessionId.isNotBlank() && botWorkPermission(it) != null }
                                     ?.let { work ->
@@ -458,6 +472,7 @@ internal fun requestFoldBlocksDecision(
     payload: Map<String, Any?> = emptyMap(),
 ): Boolean =
     answerAllows(request, decision, payload) ||
+        (request is ThreadRequest.BotDelivery && decision != "discard") ||
         (request is ThreadRequest.MemoryProposal && decision == "remember") ||
         (request is ThreadRequest.WorkflowProposal &&
             (decision == WorkflowSuggestion.Reply.START.rawValue ||
@@ -549,7 +564,9 @@ internal fun RequestInteractiveContent(
             hostState = hostState,
             host = host,
         )
-        is ThreadRequest.BotTargetAccess -> BotTargetAccessRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.BotTargetAccess -> key(host?.id ?: hostState?.id, sessionId) {
+            BotTargetAccessRequestBody(request, compact, hapticOnAnswer)
+        }
         is ThreadRequest.BotSshAccess -> BotSshAccessRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.BotChannelReply -> BotChannelReplyRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.BotWorkRequest -> BotWorkRequestBody(request, compact, hapticOnAnswer, onOpenSession)
@@ -829,7 +846,7 @@ private fun PermissionRequestBody(
                         }
                         PermissionActionCardButton(
                             label = optLabel,
-                            description = opt.shownDescription,
+                            description = opt.shownDescription?.let(::visibleRequestText),
                             role = ordered.role,
                             iconOverride = optIcon,
                             onClick = {
@@ -998,7 +1015,8 @@ internal fun QuestionsRequestBody(
                 },
                 placeholder = YuyuStrings.t("Your answer"),
                 singleLine = q.secret,
-                secret = q.secret && !showSecret,
+                secret = q.secret,
+                revealSecret = showSecret,
                 trailing = if (q.secret) {
                     {
                         YuyuIconView(
@@ -1274,8 +1292,8 @@ private fun PlanApprovalRequestBody(
                     buildModes.forEach { mode ->
                         val (cleanLabel, labelRecommended) = splitRecommendedOptionLabel(mode.wordedName ?: mode.name)
                         SelectableOptionCard(
-                            title = cleanLabel,
-                            description = mode.shownDescription,
+                            title = visibleRequestSingleLine(cleanLabel),
+                            description = mode.shownDescription?.let(::visibleRequestText),
                             selected = mode.id == selectedModeId,
                             multiSelect = false,
                             recommended = labelRecommended || mode.preferred == true,
@@ -1454,6 +1472,7 @@ private fun ElicitationRequestBody(
                                         YuyuSwitch(
                                             checked = boolValues[field.key] == true,
                                             onCheckedChange = { boolValues[field.key] = it },
+                                            label = field.title,
                                         )
                                     }
                                 }
@@ -2658,16 +2677,16 @@ internal fun RequestPagerBar(
 }
 
 @Composable
-private fun RequestCountdownChip(expiresAtMs: Double, isSettings: Boolean) {
+private fun RequestCountdownChip(endsAtMs: Double, isSettings: Boolean) {
     val colors = Palette.colors
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(expiresAtMs) {
-        while (nowMs < expiresAtMs) {
+    LaunchedEffect(endsAtMs) {
+        while (nowMs < endsAtMs) {
             delay(1000L)
             nowMs = System.currentTimeMillis()
         }
     }
-    val remainSec = ceil(((expiresAtMs - nowMs) / 1000.0).coerceAtLeast(0.0)).toInt()
+    val remainSec = requestSecondsLeft(endsAtMs, nowMs)
     val formatted = String.format("%d:%02d", remainSec / 60, remainSec % 60)
     Text(
         text = if (isSettings) {
@@ -3112,7 +3131,8 @@ private fun RequestResourceRow(
             tint = colors.ink2,
             modifier = Modifier.padding(top = 2.dp),
         )
-        SelectableAsSent(title, modifier = Modifier.weight(1f)) {
+        val visibleTexts = listOfNotNull(title, subtitle).toTypedArray()
+        SelectableAsSent(*visibleTexts, modifier = Modifier.weight(1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = visibleRequestText(title),
@@ -3122,7 +3142,7 @@ private fun RequestResourceRow(
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
-                        text = subtitle,
+                        text = visibleRequestText(subtitle),
                         style = YuyuType.tag,
                         color = colors.ink3,
                         softWrap = true,
@@ -3229,13 +3249,24 @@ private fun AllowUnseenDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val pause = remember { AnswerPause() }
+    pause.show(AnswerableItem("allow-unseen", mayFollowAnswer = false), listOf("allow-unseen"))
+    val pauseView = pause.view()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(YuyuStrings.t("Allow without seeing it?"), style = YuyuType.navTitle, color = colors.ink) },
         text = { Text(allowUnseenMessage(presentation), style = YuyuType.body, color = colors.ink2) },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(YuyuStrings.t("Allow anyway"), color = colors.dangerStrong)
+            AnswerPauseScope(pauseView) {
+                TextButton(
+                    onClick = { if (!pause.active) onConfirm() },
+                    enabled = !answersPaused(),
+                    modifier = Modifier
+                        .dropsPausedTaps(pause)
+                        .alpha(answerPauseAlpha()),
+                ) {
+                    Text(YuyuStrings.t("Allow anyway"), color = colors.dangerStrong)
+                }
             }
         },
         dismissButton = {
@@ -3328,12 +3359,18 @@ internal fun ExpandableRequestText(
     offersCopy: Boolean = true,
     openHeight: Dp = Dp.Unspecified,
     countInFolds: Boolean = true,
+    preserveWhitespace: Boolean = false,
+    handoffReview: HandoffReview? = null,
     onExpand: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
-    val shown = remember(text) { visibleRequestText(text.trim()) }
-    val marked = shown != text.trim()
-    var expanded by remember(shown) { mutableStateOf(false) }
+    val source = if (preserveWhitespace) text else text.trim()
+    val shown = remember(source) { visibleRequestText(source) }
+    val marked = shown != source
+    var expanded by remember(shown, handoffReview) { mutableStateOf(false) }
+    if (handoffReview != null) {
+        DisposableEffect(handoffReview) { onDispose { handoffReview.clear() } }
+    }
     // The estimate can miss a cut with large text or a narrow box, so the layout has the last word.
     var cut by remember(shown, maxLines) { mutableStateOf(false) }
     val expandable = cut || remember(shown, maxLines, charsPerLine) {
@@ -3356,10 +3393,21 @@ internal fun ExpandableRequestText(
                 style = style,
                 color = color,
                 softWrap = true,
-                onTextLayout = { if (!expanded && it.hasVisualOverflow) cut = true },
+                onTextLayout = { layout ->
+                    if (!expanded && layout.hasVisualOverflow) cut = true
+                    handoffReview?.layout(
+                        source,
+                        complete = !layout.hasVisualOverflow && layout.layoutInput.text.text == shown &&
+                            layout.lineCount > 0 && !layout.isLineEllipsized(layout.lineCount - 1) &&
+                            layout.getLineEnd(layout.lineCount - 1) == shown.length,
+                    )
+                },
                 maxLines = if (expanded) Int.MAX_VALUE else maxLines,
                 overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = if (handoffReview == null) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().drawWithContent {
+                    drawContent()
+                    handoffReview.drawn(folded = expandable && !expanded)
+                },
             )
         }
         // A selection would take the marks along, so marked text is copied whole and as sent.
@@ -3370,7 +3418,9 @@ internal fun ExpandableRequestText(
                     if (scrolls) Modifier.heightIn(max = openHeight).verticalScroll(rememberScrollState()) else Modifier,
                 ),
         ) {
-            if (marked) body() else SelectionContainer { body() }
+            key(handoffReview) {
+                if (marked) body() else SelectionContainer { body() }
+            }
         }
         if (marked && offersCopy) {
             val clipboard = LocalClipboardManager.current
@@ -3389,6 +3439,7 @@ internal fun ExpandableRequestText(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable {
+                        if (expanded) handoffReview?.clear()
                         if (!expanded && onExpand != null) onExpand() else expanded = !expanded
                     }
                     .padding(horizontal = 4.dp, vertical = 2.dp),
@@ -3411,7 +3462,7 @@ internal fun ExpandableRequestText(
 }
 
 @Composable
-internal fun RequestReasonQuote(reason: String) {
+internal fun RequestReasonQuote(reason: String, countInFolds: Boolean = false) {
     val colors = Palette.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -3430,7 +3481,7 @@ internal fun RequestReasonQuote(reason: String) {
                 style = YuyuType.facts,
                 color = colors.threadMuted,
                 charsPerLine = 38,
-                countInFolds = false,
+                countInFolds = countInFolds,
             )
         }
     }
@@ -3631,6 +3682,7 @@ private fun RequestTextInputBox(
     placeholder: String,
     singleLine: Boolean,
     secret: Boolean = false,
+    revealSecret: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -3661,8 +3713,8 @@ private fun RequestTextInputBox(
                 singleLine = singleLine,
                 maxLines = if (singleLine) 1 else 5,
                 cursorBrush = SolidColor(colors.control),
-                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                visualTransformation = if (secret && !revealSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = secretFieldKeyboardOptions(secret, fallbackType = keyboardType),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -3762,7 +3814,15 @@ private fun supportsReplyInstead(request: ThreadRequest): Boolean = when (reques
     -> false
 }
 
-internal fun requestExpiresAt(request: ThreadRequest): Double? = when (request) {
+/** When [request] ends by this phone's clock, for one of [hostState]'s computer. */
+internal fun requestEndsAt(request: ThreadRequest, hostState: HostUiState?): Double? =
+    requestExpiresAt(request)?.let { hostState?.phoneTime(it) ?: it }
+
+/** Whole seconds until [endsAtMs], and none once it is over. */
+internal fun requestSecondsLeft(endsAtMs: Double, nowMs: Long): Int =
+    ceil(((endsAtMs - nowMs) / 1000.0).coerceAtLeast(0.0)).toInt()
+
+private fun requestExpiresAt(request: ThreadRequest): Double? = when (request) {
     is ThreadRequest.DeviceAccess -> request.entry.expiresAt
     is ThreadRequest.HostAccess -> request.entry.expiresAt
     is ThreadRequest.SettingsChange -> request.entry.expiresAt
@@ -3981,8 +4041,9 @@ private fun localizedPermissionFallback(key: String, zhFallback: String): String
 }
 
 internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String {
-    option.wordedName?.let { return it }
-    val trimmed = option.name.trim()
+    option.wordedName?.let { return visibleRequestSingleLine(it) }
+    // Trim only standard ASCII whitespace so control characters like U+0008 stay visible as marks.
+    val trimmed = option.name.trim { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
     val lowered = trimmed.lowercase(java.util.Locale.US)
     val kindDefault = YuyuStrings.t(permissionKindLabelKey(option.kind))
     val genericNames = setOf(
@@ -4000,19 +4061,12 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
             option.id == "allow_permissions_turn" ->
                 localizedPermissionFallback("Allow for this turn", "这一轮内都允许")
             option.id == "exit-plan-default" -> YuyuStrings.t("Ask before edits")
-            option.id == "allow-once" || option.id == "allow_once" -> {
-                if (lowered == "allow this edit" || lowered == "allow edit" || trimmed == "允许这次修改") {
-                    localizedPermissionFallback("Allow this edit", "允许这次修改")
-                } else {
-                    kindDefault
-                }
-            }
             lowered == "allow this edit" || lowered == "allow edit" || trimmed == "允许这次修改" ->
                 localizedPermissionFallback("Allow this edit", "允许这次修改")
             lowered == "allow for this turn" ->
                 localizedPermissionFallback("Allow for this turn", "这一轮内都允许")
             lowered in genericNames -> kindDefault
-            else -> trimmed
+            else -> visibleRequestSingleLine(trimmed)
         }
         PermissionKind.ALLOW_ALWAYS -> when {
             option.id == KETTU_ALLOW_BOT_MCP_OPTION_ID -> YuyuStrings.t("Always allow for this Bot")
@@ -4028,7 +4082,7 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
             lowered in genericNames ||
                 lowered == "allow this edit" || lowered == "allow edit" ||
                 trimmed == "允许这次修改" || trimmed == "允许一次" -> kindDefault
-            else -> trimmed
+            else -> visibleRequestSingleLine(trimmed)
         }
         PermissionKind.REJECT_ONCE -> when {
             option.id == "reject_permissions" -> kindDefault
@@ -4045,7 +4099,7 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
                     trimmed == "拒绝，并说明该怎么做" ->
                     localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
                 lowered in genericNames || trimmed == "拒绝" -> kindDefault
-                else -> trimmed
+                else -> visibleRequestSingleLine(trimmed)
             }
             lowered == "keep planning" || lowered == "no, keep planning" ||
                 trimmed == "继续规划" || trimmed == "否，继续规划" ->
@@ -4058,11 +4112,11 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
                 localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
             lowered == "something else" -> YuyuStrings.t("Something else")
             lowered in genericNames || trimmed == "拒绝" -> kindDefault
-            else -> trimmed
+            else -> visibleRequestSingleLine(trimmed)
         }
         PermissionKind.REJECT_ALWAYS -> when {
             option.id == "reject_permissions" || lowered in genericNames || trimmed == "拒绝" -> kindDefault
-            else -> trimmed
+            else -> visibleRequestSingleLine(trimmed)
         }
     }
 }
@@ -4085,11 +4139,13 @@ private fun BotTargetAccessRequestBody(
     val entry = request.entry
     val summary = remember(entry) { buildBotTargetAccessCardSummary(entry) }
     if (summary.isHandoff) {
+        val review = remember(entry) { HandoffReview(entry) }
+        val folds = LocalRequestFolds.current
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             RequestResourceRow(
                 icon = YuyuIcon.Bot,
                 title = summary.title,
-                subtitle = summary.scopeLabel,
+                subtitle = "${summary.scopeLabel} · ${summary.levelLabel}",
             )
             summary.handoffText?.let { handoffBody ->
                 Box(
@@ -4101,14 +4157,20 @@ private fun BotTargetAccessRequestBody(
                 ) {
                     ExpandableRequestText(
                         text = handoffBody,
+                        preserveWhitespace = true,
                         maxLines = if (compact) 4 else 6,
                         style = YuyuType.facts,
                         color = colors.ink,
                         countInFolds = true,
+                        handoffReview = review,
+                        onExpand = folds?.let { it::openAll },
                     )
                 }
             }
-            val showingAll = LocalRequestFolds.current?.any == true
+            if (review.incomplete) {
+                Text(YuyuStrings.t("Preview truncated"), style = YuyuType.tag, color = colors.dangerStrong)
+            }
+            val showingAll = folds?.any == true
             AnswerRow {
                 YuyuButton(
                     text = YuyuStrings.t("Decline"),
@@ -4120,7 +4182,11 @@ private fun BotTargetAccessRequestBody(
                 YuyuButton(
                     text = if (showingAll) YuyuStrings.t("Show all") else YuyuStrings.t("Allow once"),
                     icon = if (showingAll) YuyuIcon.ChevronDown else YuyuIcon.Check,
-                    onClick = { onAnswer("allow_once", emptyMap()) },
+                    enabled = showingAll || review.canAllow,
+                    onClick = {
+                        if (showingAll) folds?.openAll()
+                        else review.payloadFor(entry)?.let { onAnswer("allow_once", it) }
+                    },
                     style = YuyuButtonStyle.Primary,
                     modifier = Modifier.mainAnswer().weight(1.3f),
                     compact = compact,
@@ -4461,12 +4527,15 @@ private fun BotWorkRequestBody(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BotDeliveryRequestBody(
+internal fun BotDeliveryRequestBody(
     request: ThreadRequest.BotDelivery,
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
+    showResourceRow: Boolean = true,
 ) {
+    val colors = Palette.colors
     val entry = request.entry
     val delivery = entry.delivery
     var confirmDiscard by remember(entry.id) { mutableStateOf(false) }
@@ -4477,12 +4546,60 @@ private fun BotDeliveryRequestBody(
         )
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        RequestResourceRow(
-            icon = YuyuIcon.Bot,
-            title = entry.title.ifBlank { entry.projectName },
-            subtitle = entry.branch,
-        )
-        if (delivery.summary.isNotBlank()) RequestReasonQuote(delivery.summary)
+        if (showResourceRow) {
+            RequestResourceRow(
+                icon = YuyuIcon.Bot,
+                title = entry.title.ifBlank { entry.projectName },
+                subtitle = entry.branch,
+            )
+        }
+        val showBranchTag = !showResourceRow && !entry.branch.isNullOrBlank()
+        val hasStats = showBranchTag ||
+            (delivery.files ?: 0) > 0 ||
+            (delivery.added ?: 0) > 0 ||
+            (delivery.removed ?: 0) > 0
+        if (hasStats) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (showBranchTag) {
+                    val branchLabel = if (!delivery.base.isNullOrBlank()) {
+                        "${entry.branch} → ${delivery.base}"
+                    } else {
+                        entry.branch!!
+                    }
+                    com.anzhiyu.yuyucode.android.ui.bots.BotMiniTag(
+                        text = branchLabel,
+                        fg = colors.ink2,
+                        bg = colors.subtle,
+                    )
+                }
+                delivery.files?.takeIf { it > 0 }?.let { f ->
+                    com.anzhiyu.yuyucode.android.ui.bots.BotMiniTag(
+                        text = com.anzhiyu.yuyucode.android.ui.common.filesText(f),
+                        fg = colors.ink2,
+                        bg = colors.subtle,
+                    )
+                }
+                delivery.added?.takeIf { it > 0 }?.let { a ->
+                    com.anzhiyu.yuyucode.android.ui.bots.BotMiniTag(
+                        text = "+$a",
+                        fg = colors.success,
+                        bg = colors.successTint,
+                    )
+                }
+                delivery.removed?.takeIf { it > 0 }?.let { r ->
+                    com.anzhiyu.yuyucode.android.ui.bots.BotMiniTag(
+                        text = "-$r",
+                        fg = colors.dangerStrong,
+                        bg = colors.dangerTint,
+                    )
+                }
+            }
+        }
+        val summary = remember(delivery.summary) { ReplyCard.plain(delivery.summary) }
+        if (summary.isNotBlank()) RequestReasonQuote(summary, countInFolds = true)
         AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Discard"),
@@ -4987,7 +5104,10 @@ private fun BotChangeRequestBody(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.subtle)
-                    .clickable { keepSessions = !keepSessions }
+                    .kettuSwitchRow(
+                        checked = keepSessions,
+                        onCheckedChange = { keepSessions = it },
+                    )
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -5001,6 +5121,7 @@ private fun BotChangeRequestBody(
                 YuyuSwitch(
                     checked = keepSessions,
                     onCheckedChange = { keepSessions = it },
+                    decorative = true,
                 )
             }
         }

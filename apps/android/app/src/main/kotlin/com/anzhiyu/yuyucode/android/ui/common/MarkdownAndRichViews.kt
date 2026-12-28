@@ -10,9 +10,11 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,10 +25,13 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -39,6 +44,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
@@ -57,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -86,7 +93,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -105,6 +114,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -129,12 +139,15 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.files.highlightCodeBlock
 import com.anzhiyu.yuyucode.kit.highlight.CodeLanguage
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.ThreadRefMark
 import com.anzhiyu.yuyucode.kit.model.isBareThreadRefLabel
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 import com.anzhiyu.yuyucode.kit.terminal.ShellBlock
 import java.io.File
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -151,6 +164,7 @@ sealed interface MdBlock {
         val code: String,
         val closed: Boolean = true,
         val title: String? = null,
+        val fromReplyCard: Boolean = false,
     ) : MdBlock
     data class MathBlock(val latex: String) : MdBlock
     data class Quote(
@@ -170,6 +184,22 @@ sealed interface MdBlock {
         val alignments: List<TableAlign?> = emptyList(),
     ) : MdBlock
     data object Rule : MdBlock
+
+    /** What a card of a reply adds under its table, in small text. */
+    data class CardNote(val text: String) : MdBlock
+
+    /** Stands for the page of an `app` card, which only the computer can open. */
+    data object CardOnComputer : MdBlock
+}
+
+/** A card of a reply as its title over its table. */
+private fun replyCardBlocks(card: ReplyCard): List<MdBlock> = buildList {
+    // A code sample inside a reply card must never become a terminal command or a live preview.
+    parseMarkdownBlocks(card.markdown(withNote = false)).forEach { block ->
+        add(if (block is MdBlock.CodeBlock) block.copy(fromReplyCard = true) else block)
+    }
+    if (card.type == "app") add(MdBlock.CardOnComputer)
+    card.note?.let { add(MdBlock.CardNote(it)) }
 }
 
 /** Splits Markdown text into structured blocks, keeping streaming output stable without flicker. */
@@ -358,14 +388,22 @@ private fun parseMarkdownTail(text: String, startOffset: Int, streaming: Boolean
             val closed = i < lines.size
             val closingSpan = if (closed) spans[i] else null
             if (closed) i++
-            out.add(
-                MdBlock.CodeBlock(
-                    language = fenceInfo.language,
-                    code = buf.toString(),
-                    closed = closed,
-                    title = fenceInfo.title,
-                ),
-            )
+            if (fenceInfo.card != null) {
+                val done = closed || !streaming
+                // ReplyCard removes one trailing newline, then defers the unfinished last line.
+                // Preserve an empty tail when a stream pauses just after a complete row.
+                if (!done && buf.endsWith("\n")) buf.append('\n')
+                out.addAll(replyCardBlocks(ReplyCard.parse(fenceInfo.card, buf.toString(), done)))
+            } else {
+                out.add(
+                    MdBlock.CodeBlock(
+                        language = fenceInfo.language,
+                        code = buf.toString(),
+                        closed = closed,
+                        title = fenceInfo.title,
+                    ),
+                )
+            }
             if (closed && closingSpan != null && closingSpan.hasNewline) {
                 commitUpTo(closingSpan.nextLineStart)
             } else {
@@ -813,9 +851,22 @@ fun YuyuMarkdown(
                     is MdBlock.MathBlock -> {
                         RichRenderCard(kind = "math", source = block.latex, modifier = blockModifier)
                     }
+                    is MdBlock.CardNote -> {
+                        Text(text = block.text, modifier = blockModifier, style = YuyuType.facts, color = colors.ink3)
+                    }
+                    is MdBlock.CardOnComputer -> {
+                        Text(
+                            text = YuyuStrings.t("Open on your computer to use this."),
+                            modifier = blockModifier,
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                        )
+                    }
                     is MdBlock.CodeBlock -> {
                         val langLower = block.language.lowercase()
-                        if (langLower == "mermaid" || langLower == "svg" || (langLower == "math" && block.code.isNotBlank())) {
+                        val rich = langLower == "mermaid" || langLower == "svg" ||
+                            (langLower == "math" && block.code.isNotBlank())
+                        if (rich && !block.fromReplyCard) {
                             RichRenderCard(kind = langLower, source = block.code, closed = block.closed, modifier = blockModifier)
                         } else {
                             MarkdownCodeCard(
@@ -824,7 +875,7 @@ fun YuyuMarkdown(
                                 modifier = blockModifier,
                                 closed = block.closed,
                                 title = block.title,
-                                onShellCommand = onShellCommand,
+                                onShellCommand = if (block.fromReplyCard) null else onShellCommand,
                             )
                         }
                     }
@@ -881,6 +932,218 @@ private fun containsInlineMath(nodes: List<InlineMdNode>): Boolean {
     return false
 }
 
+/**
+ * Converts a target inline formula dimension in dp into the `sp` value expected by Compose's
+ * `PlaceholderSpan`, which multiplies `TextUnit.Sp` linearly by `density * fontScale` even on
+ * Android 14+ where `Density.toSp()` applies a non-linear `FontScaleConverter`.
+ */
+internal fun inlineMathPlaceholderSp(dp: Float, fontScale: Float): TextUnit {
+    val safeScale = fontScale.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val safeDp = dp.takeIf { it.isFinite() && it > 0f } ?: 1f
+    return (safeDp / safeScale).sp
+}
+
+/**
+ * Computes the maximum inline formula width in dp from the enclosing container's actual bounded
+ * width (nested bullet lists, blockquotes, 120dp table cells) with a fallback to screen width.
+ */
+internal fun computeMaxInlineMathWidthDp(
+    containerMaxWidthDp: Float?,
+    screenWidthDp: Int,
+): Float {
+    val bounded = containerMaxWidthDp?.takeIf { it.isFinite() && it > 0f }
+    if (bounded != null) {
+        return (bounded - 4f).coerceAtLeast(48f)
+    }
+    return (screenWidthDp - 48).coerceAtLeast(160).toFloat()
+}
+
+/**
+ * Builds a collision-resistant, content-derived inline placeholder id so streaming recompositions
+ * and `LazyColumn` recycling never alias distinct formulas, sizes, colors, or themes onto the same
+ * `InlineTextContent` slot id.
+ */
+internal fun inlineMathContentId(key: RichRenderKey, occurrence: Int): String {
+    val sourceHash = sha256HexPrefix(key.source, byteCount = 16)
+    val darkFlag = if (key.dark) 1 else 0
+    return "math_${key.kind.ordinal}_d${darkFlag}_${sourceHash}_${key.colorHex}_${key.fontSizeCss}_${key.densityBucket}_$occurrence"
+}
+
+/**
+ * Encodes [value] as a double-quoted JS string literal safe for embedding directly inside an
+ * inline HTML `<script>` element (`<`, `>`, `&`, and `/` are escaped so `</script>` cannot break out).
+ */
+internal fun toSafeInlineScriptJsonLiteral(value: String): String = buildString(value.length + 2) {
+    append('"')
+    for (ch in value) {
+        when (ch) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '<' -> append("\\u003c")
+            '>' -> append("\\u003e")
+            '&' -> append("\\u0026")
+            '/' -> append("\\/")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            '\b' -> append("\\b")
+            '\u000C' -> append("\\f")
+            '\u2028' -> append("\\u2028")
+            '\u2029' -> append("\\u2029")
+            else -> if (ch.code < 0x20) {
+                append(String.format(java.util.Locale.US, "\\u%04x", ch.code))
+            } else {
+                append(ch)
+            }
+        }
+    }
+    append('"')
+}
+
+internal const val FULLSCREEN_SVG_SANDBOX_HOST = "kettu-svg-preview.local"
+internal const val FULLSCREEN_SVG_SANDBOX_URL = "https://$FULLSCREEN_SVG_SANDBOX_HOST/svg.html"
+
+internal const val FULLSCREEN_SVG_CSP =
+    "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; " +
+        "img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; " +
+        "object-src 'none'; form-action 'none'; base-uri 'none'"
+
+/** Sandbox configuration policy for the full-screen math/Mermaid/SVG viewer. */
+internal data class FullScreenRenderWebViewPolicy(
+    val javaScriptEnabled: Boolean,
+    val allowFileAccess: Boolean,
+    val allowFileAccessFromFileURLs: Boolean,
+    val blockNetworkLoads: Boolean,
+    val domStorageEnabled: Boolean,
+)
+
+/** Interception decision for [RenderBundleWebView]. */
+internal enum class FullScreenRenderInterceptDecision {
+    SERVE_SVG_DOCUMENT,
+    PASS_THROUGH,
+    BLOCK,
+}
+
+/** Returns the sandbox settings profile for a full-screen render block of [kind]. */
+internal fun fullScreenRenderWebViewPolicy(kind: String): FullScreenRenderWebViewPolicy =
+    if (kind == "svg") {
+        FullScreenRenderWebViewPolicy(
+            javaScriptEnabled = false,
+            allowFileAccess = false,
+            allowFileAccessFromFileURLs = false,
+            blockNetworkLoads = true,
+            domStorageEnabled = false,
+        )
+    } else {
+        FullScreenRenderWebViewPolicy(
+            javaScriptEnabled = true,
+            allowFileAccess = true,
+            allowFileAccessFromFileURLs = true,
+            blockNetworkLoads = true,
+            domStorageEnabled = false,
+        )
+    }
+
+/** Classifies a request from [RenderBundleWebView] according to [kind]. */
+internal fun planFullScreenRenderIntercept(
+    kind: String,
+    scheme: String?,
+    host: String?,
+    port: Int,
+    encodedPath: String?,
+    rawUrl: String?,
+): FullScreenRenderInterceptDecision {
+    if (kind == "svg") {
+        val lowerScheme = scheme?.lowercase(Locale.ROOT)
+        if (
+            lowerScheme == "https" &&
+            host.equals(FULLSCREEN_SVG_SANDBOX_HOST, ignoreCase = true) &&
+            (port == -1 || port == 443) &&
+            encodedPath == "/svg.html"
+        ) {
+            return FullScreenRenderInterceptDecision.SERVE_SVG_DOCUMENT
+        }
+        return if (lowerScheme == "about" || lowerScheme == "data") {
+            FullScreenRenderInterceptDecision.PASS_THROUGH
+        } else {
+            FullScreenRenderInterceptDecision.BLOCK
+        }
+    }
+    return if (isAllowedRenderAssetUrl(rawUrl)) {
+        FullScreenRenderInterceptDecision.PASS_THROUGH
+    } else {
+        FullScreenRenderInterceptDecision.BLOCK
+    }
+}
+
+/** Builds sandboxed offline HTML for the full-screen math/Mermaid/SVG viewer with strict CSP. */
+internal fun buildFullScreenRenderHtml(
+    kind: String,
+    source: String,
+    isDark: Boolean,
+    svgPaper: Boolean = false,
+): String {
+    val bgHex = when {
+        kind == "svg" && svgPaper -> "#ECECEF"
+        isDark -> "#141416"
+        else -> "#FFFFFF"
+    }
+    val fgHex = if (isDark) "#E9E9EA" else "#1F1F1F"
+    val safeSourceLiteral = toSafeInlineScriptJsonLiteral(source)
+    val mermaidVarsJson = diagramThemeVariables(isDark).entries.joinToString(prefix = "{", postfix = "}") { (k, v) ->
+        "${toSafeInlineScriptJsonLiteral(k)}:${toSafeInlineScriptJsonLiteral(v)}"
+    }
+    val csp =
+        "default-src 'none'; script-src file: 'unsafe-inline' 'unsafe-eval'; style-src file: 'unsafe-inline'; " +
+            "font-src file:; img-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'"
+    return when (kind) {
+        "svg" -> """
+            <!doctype html><html><head>
+            <meta charset="utf-8"/>
+            <meta http-equiv="Content-Security-Policy" content="$FULLSCREEN_SVG_CSP"/>
+            <meta http-equiv="x-dns-prefetch-control" content="off"/>
+            <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=yes"/>
+            <style>
+            html,body{margin:0;padding:0;width:100%;min-height:100vh;background:$bgHex;}
+            body{padding:16px;display:flex;justify-content:center;align-items:center;box-sizing:border-box;}
+            .svg-stage{width:100%;display:flex;justify-content:center;align-items:center;}
+            .svg-stage>svg{max-width:100%;height:auto;display:block;}
+            .svg-stage>svg:not([width]){width:100%;}
+            </style></head><body><div id="s" class="svg-stage">$source</div></body></html>
+        """.trimIndent()
+        "math" -> """
+            <!doctype html><html><head>
+            <meta charset="utf-8"/>
+            <meta http-equiv="Content-Security-Policy" content="$csp"/>
+            <meta name="viewport" content="width=device-width,initial-scale=1"/>
+            <link rel="stylesheet" href="file:///android_asset/render/katex/katex.min.css"/>
+            <script src="file:///android_asset/render/katex/katex.min.js"></script>
+            <style>body{margin:0;padding:16px;background:$bgHex;color:$fgHex;display:flex;align-items:center;justify-content:center;min-height:100vh;box-sizing:border-box;}</style>
+            </head><body><div id="m"></div><script>
+            (function(){var src=$safeSourceLiteral;var el=document.getElementById('m');
+            try{katex.render(src,el,{displayMode:true,throwOnError:false,trust:false,strict:'ignore',output:'html',maxSize:20,maxExpand:1000});}
+            catch(e){el.textContent=src;}})();
+            </script></body></html>
+        """.trimIndent()
+        else -> """
+            <!doctype html><html><head>
+            <meta charset="utf-8"/>
+            <meta http-equiv="Content-Security-Policy" content="$csp"/>
+            <meta name="viewport" content="width=device-width,initial-scale=1"/>
+            <script src="file:///android_asset/render/mermaid.min.js"></script>
+            <style>body{margin:0;padding:16px;background:$bgHex;color:$fgHex;display:flex;justify-content:center;align-items:center;min-height:100vh;box-sizing:border-box;}
+            svg{max-width:100%;height:auto;}</style>
+            </head><body><div id="g"></div><script>
+            (async()=>{var src=$safeSourceLiteral;var el=document.getElementById('g');try{
+              mermaid.initialize({startOnLoad:false,htmlLabels:false,theme:'base',themeVariables:$mermaidVarsJson,themeCSS:'.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',flowchart:{htmlLabels:false,padding:14,useMaxWidth:false},securityLevel:'strict',suppressErrorRendering:true});
+              const r=await mermaid.render('kettu-m',src);
+              el.innerHTML=r.svg;
+            }catch(e){el.textContent=src;}})();
+            </script></body></html>
+        """.trimIndent()
+    }
+}
+
 @Composable
 private fun InlineMarkdownText(
     text: String,
@@ -911,7 +1174,7 @@ private fun InlineMarkdownText(
     val refTexts by remember(refViews) { derivedStateOf { refViews.value.mapValues { it.value.text } } }
     val hasMath = remember(nodes) { containsInlineMath(nodes) }
     val artifactTitles = artifactTitlesFor(nodes)
-    val fontSizeDp = (style.fontSize.value * density.fontScale).coerceAtLeast(10f)
+    val fontSizeDp = with(density) { style.fontSize.toDp() }.value.coerceAtLeast(10f)
     val fontSizeCss = fontSizeDp.roundToInt().coerceIn(10, 48)
     val densityBucket = (density.density * 100f).roundToInt()
     val mathColorHex = remember(hasMath, color, colors.isDark) {
@@ -920,13 +1183,25 @@ private fun InlineMarkdownText(
     val boldMathColorHex = remember(hasMath, colors.threadInk, colors.isDark) {
         if (hasMath) colorToRgbHex(colors.threadInk, colors.isDark) else ""
     }
+    val strikeMathColorHex = remember(hasMath, colors.ink3, colors.isDark) {
+        if (hasMath) colorToRgbHex(colors.ink3, colors.isDark) else ""
+    }
 
-    val inlineMathKeys = remember(hasMath, nodes, colors.isDark, mathColorHex, boldMathColorHex, fontSizeCss, densityBucket) {
+    val inlineMathKeys = remember(
+        hasMath,
+        nodes,
+        colors.isDark,
+        mathColorHex,
+        boldMathColorHex,
+        strikeMathColorHex,
+        fontSizeCss,
+        densityBucket,
+    ) {
         if (!hasMath) {
             emptyList()
         } else {
             val keys = LinkedHashSet<RichRenderKey>()
-            fun collect(list: List<InlineMdNode>, inBold: Boolean) {
+            fun collect(list: List<InlineMdNode>, inBold: Boolean, inStrike: Boolean) {
                 for (node in list) {
                     when (node) {
                         is InlineMdNode.Math -> keys.add(
@@ -934,19 +1209,23 @@ private fun InlineMarkdownText(
                                 kind = RichRenderKind.INLINE_MATH,
                                 source = node.latex,
                                 dark = colors.isDark,
-                                colorHex = if (inBold) boldMathColorHex else mathColorHex,
+                                colorHex = when {
+                                    inStrike -> strikeMathColorHex
+                                    inBold -> boldMathColorHex
+                                    else -> mathColorHex
+                                },
                                 fontSizeCss = fontSizeCss,
                                 densityBucket = densityBucket,
                             ),
                         )
-                        is InlineMdNode.Bold -> collect(node.children, inBold = true)
-                        is InlineMdNode.Italic -> collect(node.children, inBold = inBold)
-                        is InlineMdNode.Strike -> collect(node.children, inBold = inBold)
+                        is InlineMdNode.Bold -> collect(node.children, inBold = true, inStrike = inStrike)
+                        is InlineMdNode.Italic -> collect(node.children, inBold = inBold, inStrike = inStrike)
+                        is InlineMdNode.Strike -> collect(node.children, inBold = inBold, inStrike = true)
                         else -> Unit
                     }
                 }
             }
-            collect(nodes, inBold = false)
+            collect(nodes, inBold = false, inStrike = false)
             keys.toList()
         }
     }
@@ -978,252 +1257,279 @@ private fun InlineMarkdownText(
             }
         }
     }
-    val maxInlineWidthDp = (screenWidthDp - 48).coerceAtLeast(160).toFloat()
     val codeFontFamily = YuyuType.code.fontFamily ?: YuyuMonoFont
 
-    val (annotated, inlineContent) = remember(
-        nodes,
-        renderedMath,
-        colors,
-        style,
-        codeFontFamily,
-        color,
-        highlightQuery,
-        maxInlineWidthDp,
-        fontSizeDp,
-        density,
-        hasLinkClick,
-        mathColorHex,
-        boldMathColorHex,
-        fontSizeCss,
-        densityBucket,
-        artifactTitles,
-        refTargets,
-        refTexts,
-    ) {
-        val inlineMap = if (hasMath || refTexts.isNotEmpty()) {
-            HashMap<String, InlineTextContent>()
-        } else {
-            emptyMap<String, InlineTextContent>()
-        }
-        val mutableInlineMap = inlineMap as? HashMap<String, InlineTextContent>
-        var mathIndex = 0
-        var refIndex = 0
-        val built = buildAnnotatedString {
-            /** Appends the reference [node] stands for; false when it is not one the app lists. */
-            fun appendRef(node: InlineMdNode, words: String?): Boolean {
-                val refs = threadRefs ?: return false
-                val target = refTargets[node] ?: return false
-                val text = refTexts[target] ?: return false
-                val id = "ref_${refIndex++}"
-                val markSize = (style.fontSize.value * 0.875f).sp
-                appendThreadRef(
-                    id = id,
-                    target = target,
-                    label = words ?: inlineRefTitle(text.title),
-                    suffix = text.hostName,
-                    look = ThreadRefLook.reply(colors, dim = text.dim),
-                    onOpen = { refs.open(target) },
-                )
-                mutableInlineMap?.put(
-                    id,
-                    threadRefInlineContent(markSize) { size ->
-                        ThreadRefMarkView(mark = refViews.value[target]?.mark ?: ThreadRefMark.IDLE, size = size)
-                    },
-                )
-                return true
+    val renderText: @Composable (Modifier, Float) -> Unit = { textContainerModifier, maxInlineWidthDp ->
+        val (annotated, inlineContent) = remember(
+            nodes,
+            renderedMath,
+            colors,
+            style,
+            codeFontFamily,
+            color,
+            highlightQuery,
+            maxInlineWidthDp,
+            fontSizeDp,
+            density,
+            hasLinkClick,
+            mathColorHex,
+            boldMathColorHex,
+            strikeMathColorHex,
+            fontSizeCss,
+            densityBucket,
+            artifactTitles,
+            refTargets,
+            refTexts,
+        ) {
+            val inlineMap = if (hasMath || refTexts.isNotEmpty()) {
+                HashMap<String, InlineTextContent>()
+            } else {
+                emptyMap<String, InlineTextContent>()
             }
+            val mutableInlineMap = inlineMap as? HashMap<String, InlineTextContent>
+            val mathOccurrences = if (hasMath) HashMap<RichRenderKey, Int>() else null
+            var refIndex = 0
+            val built = buildAnnotatedString {
+                /** Appends the reference [node] stands for; false when it is not one the app lists. */
+                fun appendRef(node: InlineMdNode, words: String?): Boolean {
+                    val refs = threadRefs ?: return false
+                    val target = refTargets[node] ?: return false
+                    val text = refTexts[target] ?: return false
+                    val id = "ref_${refIndex++}"
+                    val markSize = (style.fontSize.value * 0.875f).sp
+                    appendThreadRef(
+                        id = id,
+                        target = target,
+                        label = words ?: inlineRefTitle(text.title),
+                        suffix = text.hostName,
+                        look = ThreadRefLook.reply(colors, dim = text.dim),
+                        onOpen = { refs.open(target) },
+                    )
+                    mutableInlineMap?.put(
+                        id,
+                        threadRefInlineContent(markSize) { size ->
+                            ThreadRefMarkView(mark = refViews.value[target]?.mark ?: ThreadRefMark.IDLE, size = size)
+                        },
+                    )
+                    return true
+                }
 
-            fun appendNodes(list: List<InlineMdNode>, inBold: Boolean) {
-                for (node in list) {
-                    when (node) {
-                        is InlineMdNode.Text -> append(node.text)
-                        is InlineMdNode.Code -> if (!appendRef(node, words = null)) {
-                            append("\u2009")
-                            val codeStart = length
-                            pushStringAnnotation("INLINE_CODE", "1")
-                            withStyle(
-                                SpanStyle(
-                                    fontFamily = codeFontFamily,
-                                    fontSize = (style.fontSize.value - 1.7f).coerceAtLeast(12f).sp,
-                                    color = colors.codeInline,
-                                ),
-                            ) {
-                                append("\u2009${node.code}\u2009")
-                            }
-                            pop()
-                            if (length > codeStart) {
+                fun appendNodes(list: List<InlineMdNode>, inBold: Boolean, inStrike: Boolean) {
+                    for (node in list) {
+                        when (node) {
+                            is InlineMdNode.Text -> append(node.text)
+                            is InlineMdNode.Code -> if (!appendRef(node, words = null)) {
                                 append("\u2009")
-                            }
-                        }
-                        is InlineMdNode.Math -> {
-                            val key = RichRenderKey(
-                                kind = RichRenderKind.INLINE_MATH,
-                                source = node.latex,
-                                dark = colors.isDark,
-                                colorHex = if (inBold) boldMathColorHex else mathColorHex,
-                                fontSizeCss = fontSizeCss,
-                                densityBucket = densityBucket,
-                            )
-                            val result = renderedMath[key]
-                            if (result is RichRenderResult.Drawn) {
-                                val id = "math_${mathIndex++}"
-                                val fitScale = if (result.widthDp > maxInlineWidthDp) {
-                                    maxInlineWidthDp / result.widthDp
-                                } else {
-                                    1f
-                                }
-                                val displayW = (result.widthDp * fitScale).coerceAtLeast(4f)
-                                val displayH = (result.heightDp * fitScale).coerceAtLeast(8f)
-                                val displayBaseline = result.baselineDp * fitScale
-                                val shiftDp = computeInlineMathVerticalShiftDp(
-                                    heightDp = displayH,
-                                    baselineDp = displayBaseline,
-                                    fontSizeDp = fontSizeDp,
-                                )
-                                val shiftPx = with(density) { shiftDp.dp.toPx() }
-                                appendInlineContent(id = id, alternateText = node.latex)
-                                mutableInlineMap?.put(
-                                    id,
-                                    InlineTextContent(
-                                        placeholder = Placeholder(
-                                            width = with(density) { displayW.dp.toSp() },
-                                            height = with(density) { displayH.dp.toSp() },
-                                            placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
-                                        ),
-                                    ) {
-                                        Image(
-                                            bitmap = result.bitmap,
-                                            contentDescription = node.latex,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer {
-                                                    translationY = shiftPx
-                                                },
-                                        )
-                                    },
-                                )
-                            } else if (result is RichRenderResult.Failed) {
-                                val (fine, wrong) = splitMathErrorSource(node.latex, result.errorStart)
-                                val monoStyle = SpanStyle(
-                                    fontFamily = YuyuMonoFont,
-                                    fontSize = (style.fontSize.value - 1.5f).coerceAtLeast(12f).sp,
-                                )
-                                if (fine.isNotEmpty()) {
-                                    withStyle(monoStyle.copy(color = colors.ink)) { append(fine) }
-                                }
-                                if (wrong.isNotEmpty()) {
-                                    withStyle(monoStyle.copy(color = colors.dangerStrong)) { append(wrong) }
-                                }
-                            } else {
-                                // Pending off-screen KaTeX render: show faint mono source until ready.
+                                val codeStart = length
+                                pushStringAnnotation("INLINE_CODE", "1")
                                 withStyle(
                                     SpanStyle(
-                                        fontFamily = YuyuMonoFont,
-                                        fontSize = (style.fontSize.value - 1.5f).coerceAtLeast(12f).sp,
-                                        color = colors.ink3,
+                                        fontFamily = codeFontFamily,
+                                        fontSize = (style.fontSize.value - 1.7f).coerceAtLeast(12f).sp,
+                                        color = colors.codeInline,
                                     ),
                                 ) {
-                                    append(node.latex)
+                                    append("\u2009${node.code}\u2009")
                                 }
-                            }
-                        }
-                        is InlineMdNode.Bold -> {
-                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.threadInk)) {
-                                appendNodes(node.children, inBold = true)
-                            }
-                        }
-                        is InlineMdNode.Italic -> {
-                            withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                                appendNodes(node.children, inBold = inBold)
-                            }
-                        }
-                        is InlineMdNode.Strike -> {
-                            withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = colors.ink3)) {
-                                appendNodes(node.children, inBold = inBold)
-                            }
-                        }
-                        is InlineMdNode.Link -> {
-                            val refTarget = refTargets[node]
-                            if (refTarget != null && threadRefs != null) {
-                                val bareLabel = isBareThreadRefLabel(node.label, refTarget)
-                                if (!appendRef(node, words = node.label.takeUnless { bareLabel })) {
-                                    appendUnlistedThreadRef(
-                                        label = node.label.ifBlank { refTarget.id },
-                                        color = colors.ink3,
-                                        onOpen = { threadRefs.open(refTarget) },
-                                    )
-                                }
-                                continue
-                            }
-                            val isBare = node.artifactId == null && node.label == node.url
-                            val linkColor = if (isBare) colors.control else colors.ink
-                            val linkSpanStyle = SpanStyle(color = linkColor)
-                            if (hasLinkClick) {
-                                val link = LinkAnnotation.Url(
-                                    url = node.url,
-                                    styles = TextLinkStyles(style = linkSpanStyle),
-                                    linkInteractionListener = { latestOnLinkClick?.invoke(node.url) },
-                                )
-                                pushLink(link)
-                                appendLinkText(node, artifactTitles)
                                 pop()
-                            } else {
-                                withStyle(linkSpanStyle) {
+                                if (length > codeStart) {
+                                    append("\u2009")
+                                }
+                            }
+                            is InlineMdNode.Math -> {
+                                val key = RichRenderKey(
+                                    kind = RichRenderKind.INLINE_MATH,
+                                    source = node.latex,
+                                    dark = colors.isDark,
+                                    colorHex = when {
+                                        inStrike -> strikeMathColorHex
+                                        inBold -> boldMathColorHex
+                                        else -> mathColorHex
+                                    },
+                                    fontSizeCss = fontSizeCss,
+                                    densityBucket = densityBucket,
+                                )
+                                val result = renderedMath[key]
+                                if (result is RichRenderResult.Drawn) {
+                                    val occ = mathOccurrences?.let { map ->
+                                        val next = (map[key] ?: 0)
+                                        map[key] = next + 1
+                                        next
+                                    } ?: 0
+                                    val id = inlineMathContentId(key, occ)
+                                    val fitScale = if (result.widthDp > maxInlineWidthDp) {
+                                        maxInlineWidthDp / result.widthDp
+                                    } else {
+                                        1f
+                                    }
+                                    val displayW = (result.widthDp * fitScale).coerceAtLeast(4f)
+                                    val displayH = (result.heightDp * fitScale).coerceAtLeast(8f)
+                                    val displayBaseline = result.baselineDp * fitScale
+                                    val shiftDp = computeInlineMathVerticalShiftDp(
+                                        heightDp = displayH,
+                                        baselineDp = displayBaseline,
+                                        fontSizeDp = fontSizeDp,
+                                    )
+                                    val shiftPx = with(density) { shiftDp.dp.toPx() }
+                                    appendInlineContent(id = id, alternateText = node.latex)
+                                    mutableInlineMap?.put(
+                                        id,
+                                        InlineTextContent(
+                                            placeholder = Placeholder(
+                                                width = inlineMathPlaceholderSp(displayW, density.fontScale),
+                                                height = inlineMathPlaceholderSp(displayH, density.fontScale),
+                                                placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                                            ),
+                                        ) {
+                                            key(key, result.bitmap) {
+                                                Image(
+                                                    bitmap = result.bitmap,
+                                                    contentDescription = node.latex,
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .graphicsLayer {
+                                                            translationY = shiftPx
+                                                        },
+                                                )
+                                            }
+                                        },
+                                    )
+                                } else if (result is RichRenderResult.Failed) {
+                                    val monoStyle = SpanStyle(
+                                        fontFamily = YuyuMonoFont,
+                                        fontSize = (style.fontSize.value - 1.5f).coerceAtLeast(12f).sp,
+                                    )
+                                    if (result.isSyntaxError) {
+                                        val (fine, wrong) = splitMathErrorSource(node.latex, result.errorStart)
+                                        if (fine.isNotEmpty()) {
+                                            withStyle(monoStyle.copy(color = colors.ink)) { append(fine) }
+                                        }
+                                        if (wrong.isNotEmpty()) {
+                                            withStyle(monoStyle.copy(color = colors.dangerStrong)) { append(wrong) }
+                                        }
+                                    } else {
+                                        withStyle(monoStyle.copy(color = colors.ink)) { append(node.latex) }
+                                    }
+                                } else {
+                                    // Pending off-screen KaTeX render: show faint mono source until ready.
+                                    withStyle(
+                                        SpanStyle(
+                                            fontFamily = YuyuMonoFont,
+                                            fontSize = (style.fontSize.value - 1.5f).coerceAtLeast(12f).sp,
+                                            color = colors.ink3,
+                                        ),
+                                    ) {
+                                        append(node.latex)
+                                    }
+                                }
+                            }
+                            is InlineMdNode.Bold -> {
+                                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.threadInk)) {
+                                    appendNodes(node.children, inBold = true, inStrike = inStrike)
+                                }
+                            }
+                            is InlineMdNode.Italic -> {
+                                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                                    appendNodes(node.children, inBold = inBold, inStrike = inStrike)
+                                }
+                            }
+                            is InlineMdNode.Strike -> {
+                                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = colors.ink3)) {
+                                    appendNodes(node.children, inBold = inBold, inStrike = true)
+                                }
+                            }
+                            is InlineMdNode.Link -> {
+                                val refTarget = refTargets[node]
+                                if (refTarget != null && threadRefs != null) {
+                                    val bareLabel = isBareThreadRefLabel(node.label, refTarget)
+                                    if (!appendRef(node, words = node.label.takeUnless { bareLabel })) {
+                                        appendUnlistedThreadRef(
+                                            label = node.label.ifBlank { refTarget.id },
+                                            color = colors.ink3,
+                                            onOpen = { threadRefs.open(refTarget) },
+                                        )
+                                    }
+                                    continue
+                                }
+                                val isBare = node.artifactId == null && node.label == node.url
+                                val linkColor = if (isBare) colors.control else colors.ink
+                                val linkSpanStyle = SpanStyle(color = linkColor)
+                                if (hasLinkClick) {
+                                    val link = LinkAnnotation.Url(
+                                        url = node.url,
+                                        styles = TextLinkStyles(style = linkSpanStyle),
+                                        linkInteractionListener = { latestOnLinkClick?.invoke(node.url) },
+                                    )
+                                    pushLink(link)
                                     appendLinkText(node, artifactTitles)
+                                    pop()
+                                } else {
+                                    withStyle(linkSpanStyle) {
+                                        appendLinkText(node, artifactTitles)
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            appendNodes(nodes, inBold = false)
+                appendNodes(nodes, inBold = false, inStrike = false)
 
-            if (highlightQuery.length >= 2) {
-                val plain = toString()
-                val lowerPlain = plain.lowercase()
-                val lowerQuery = highlightQuery.lowercase()
-                var idx = lowerPlain.indexOf(lowerQuery)
-                while (idx >= 0) {
-                    addStyle(SpanStyle(background = colors.searchMark), idx, idx + lowerQuery.length)
-                    idx = lowerPlain.indexOf(lowerQuery, idx + lowerQuery.length)
+                if (highlightQuery.length >= 2) {
+                    addCaseInsensitiveMatchStyle(
+                        needles = listOf(highlightQuery),
+                        style = SpanStyle(background = colors.searchMark),
+                        locale = Locale.getDefault(),
+                    )
                 }
             }
+            built to inlineMap
         }
-        built to inlineMap
+
+        val codeRanges = remember(annotated) {
+            annotated.getStringAnnotations("INLINE_CODE", 0, annotated.length).map { TextRange(it.start, it.end) }
+        }
+        val needsLayout = codeRanges.isNotEmpty() || refTexts.isNotEmpty()
+        var textLayoutResult by remember(annotated, needsLayout) { mutableStateOf<TextLayoutResult?>(null) }
+
+        val body: @Composable (Modifier) -> Unit = { textModifier ->
+            Text(
+                text = annotated,
+                inlineContent = inlineContent + artifactIconContent(colors.ink),
+                style = style,
+                color = color,
+                modifier = textModifier.inlinePills(codeRanges, codeBg, codeBorder) { textLayoutResult },
+                onTextLayout = if (needsLayout) {
+                    { textLayoutResult = it }
+                } else {
+                    {}
+                },
+            )
+        }
+        if (threadRefs == null || refTexts.isEmpty()) {
+            body(textContainerModifier)
+        } else {
+            ThreadRefPressArea(
+                refs = threadRefs,
+                layoutResult = { textLayoutResult },
+                modifier = textContainerModifier,
+            ) {
+                body(Modifier.threadRefSemantics(threadRefs) { refViews.value })
+            }
+        }
     }
 
-    val codeRanges = remember(annotated) {
-        annotated.getStringAnnotations("INLINE_CODE", 0, annotated.length).map { TextRange(it.start, it.end) }
-    }
-    val needsLayout = codeRanges.isNotEmpty() || refTexts.isNotEmpty()
-    var textLayoutResult by remember(annotated, needsLayout) { mutableStateOf<TextLayoutResult?>(null) }
-
-    val body: @Composable (Modifier) -> Unit = { textModifier ->
-        Text(
-            text = annotated,
-            inlineContent = inlineContent + artifactIconContent(colors.ink),
-            style = style,
-            color = color,
-            modifier = textModifier.inlinePills(codeRanges, codeBg, codeBorder) { textLayoutResult },
-            onTextLayout = if (needsLayout) {
-                { textLayoutResult = it }
-            } else {
-                {}
-            },
-        )
-    }
-    if (threadRefs == null || refTexts.isEmpty()) {
-        body(modifier)
+    if (hasMath) {
+        BoxWithConstraints(modifier = modifier) {
+            val maxInlineWidthDp = computeMaxInlineMathWidthDp(
+                containerMaxWidthDp = if (constraints.hasBoundedWidth) maxWidth.value else null,
+                screenWidthDp = screenWidthDp,
+            )
+            val innerModifier = if (constraints.hasFixedWidth) Modifier.fillMaxWidth() else Modifier
+            renderText(innerModifier, maxInlineWidthDp)
+        }
     } else {
-        ThreadRefPressArea(
-            refs = threadRefs,
-            layoutResult = { textLayoutResult },
-            modifier = modifier,
-        ) {
-            body(Modifier.threadRefSemantics(threadRefs) { refViews.value })
-        }
+        renderText(modifier, computeMaxInlineMathWidthDp(containerMaxWidthDp = null, screenWidthDp = screenWidthDp))
     }
 }
 
@@ -1269,16 +1575,36 @@ internal fun BareIconAction(
     contentDescription: String,
     tint: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconAlignment: Alignment = Alignment.Center,
+    iconPadding: PaddingValues = PaddingValues(0.dp),
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
-        modifier = Modifier
-            .size(30.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .semantics { this.contentDescription = contentDescription },
-        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = contentDescription
+                this.role = Role.Button
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = iconAlignment,
     ) {
-        YuyuIconView(icon = icon, size = 15.dp, tint = tint)
+        Box(
+            modifier = Modifier
+                .padding(iconPadding)
+                .size(30.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .indication(interactionSource, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) {
+            YuyuIconView(icon = icon, size = 15.dp, tint = tint)
+        }
     }
 }
 
@@ -1330,14 +1656,14 @@ fun MarkdownCodeCard(
                 .clip(shape)
                 .background(colors.codeBlock)
                 .then(ringModifier)
-                .padding(start = 13.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 13.dp),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = 3.dp),
+                    .padding(vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 lines.forEach { line ->
@@ -1379,7 +1705,6 @@ fun MarkdownCodeCard(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 BareIconAction(
                     icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
@@ -1391,16 +1716,29 @@ fun MarkdownCodeCard(
                     },
                 )
                 runnableShellCommand(command, closed)?.let { run ->
-                    Text(
-                        text = YuyuStrings.t("Run"),
-                        style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                        color = colors.primaryInk,
+                    val runInteraction = remember { MutableInteractionSource() }
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(colors.primaryBg)
-                            .clickable { onShellCommand?.invoke(run, ShellCommandAction.RUN) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clickable(
+                                interactionSource = runInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = { onShellCommand?.invoke(run, ShellCommandAction.RUN) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = YuyuStrings.t("Run"),
+                            style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                            color = colors.primaryInk,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.primaryBg)
+                                .indication(runInteraction, LocalIndication.current)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                     BareIconAction(
                         icon = YuyuIcon.Terminal,
                         contentDescription = YuyuStrings.t("Put in terminal"),
@@ -1413,130 +1751,265 @@ fun MarkdownCodeCard(
         return
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(shape)
             .background(colors.codeBlock)
             .then(ringModifier),
     ) {
-        if (!isCompact) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = headerLabel,
-                    style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
-                    color = colors.threadMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                BareIconAction(
-                    icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
-                    contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
-                    tint = if (copied) colors.ok else colors.threadMuted,
-                    onClick = {
-                        clipboard.setText(AnnotatedString(code))
-                        copied = true
-                    },
-                )
-            }
-        }
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (isCollapsed) Modifier.heightIn(max = 160.dp).clipToBounds() else Modifier)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(
-                        start = 12.dp,
-                        end = if (isCompact) 38.dp else 12.dp,
-                        top = if (isCompact) 10.dp else 4.dp,
-                        bottom = if (isCollapsed) 26.dp else 10.dp,
-                    ),
-            ) {
-                Text(
-                    text = highlightedCode,
-                    style = YuyuType.code.copy(lineHeight = 19.sp),
-                    color = colors.ink,
-                )
-            }
-            if (isCollapsed) {
-                Box(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (!isCompact) {
+                Row(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(52.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    colors.codeBlock.copy(alpha = 0f),
-                                    colors.codeBlock.copy(alpha = 0.92f),
-                                    colors.codeBlock,
-                                ),
-                            ),
-                        ),
-                )
-            }
-            if (isCompact) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = 4.dp),
+                        .heightIn(min = 34.dp)
+                        .padding(start = 12.dp, end = 48.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BareIconAction(
-                        icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
-                        contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
-                        tint = if (copied) colors.ok else colors.threadMuted,
-                        onClick = {
-                            clipboard.setText(AnnotatedString(code))
-                            copied = true
-                        },
+                    Text(
+                        text = headerLabel,
+                        style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
+                        color = colors.threadMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
-        }
-        if (canCollapse) {
-            val remaining = (lineCount - CODE_COLLAPSED_PREVIEW_LINES).coerceAtLeast(1)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(colors.card.copy(alpha = 0.85f))
-                        .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(999.dp))
-                        .clickable { expanded = !expanded }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .fillMaxWidth()
+                        .then(if (isCollapsed) Modifier.heightIn(max = 160.dp).clipToBounds() else Modifier)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(
+                            start = 12.dp,
+                            end = if (isCompact) 48.dp else 12.dp,
+                            top = if (isCompact) 10.dp else 4.dp,
+                            bottom = if (isCollapsed) 26.dp else 10.dp,
+                        ),
                 ) {
                     Text(
-                        text = if (expanded) {
-                            YuyuStrings.t("Show less")
+                        text = highlightedCode,
+                        style = YuyuType.code.copy(lineHeight = 19.sp),
+                        color = colors.ink,
+                    )
+                }
+                if (isCollapsed) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        colors.codeBlock.copy(alpha = 0f),
+                                        colors.codeBlock.copy(alpha = 0.92f),
+                                        colors.codeBlock,
+                                    ),
+                                ),
+                            ),
+                    )
+                }
+            }
+            if (canCollapse) {
+                val remaining = (lineCount - CODE_COLLAPSED_PREVIEW_LINES).coerceAtLeast(1)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.card.copy(alpha = 0.85f))
+                            .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(999.dp))
+                            .clickable { expanded = !expanded }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = if (expanded) {
+                                YuyuStrings.t("Show less")
+                            } else {
+                                YuyuStrings.tf("Show ^[%lld more line](inflect: true)", remaining)
+                            },
+                            style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink2,
+                        )
+                        YuyuIconView(
+                            icon = if (expanded) YuyuIcon.ChevronUp else YuyuIcon.ChevronDown,
+                            size = 12.dp,
+                            tint = colors.ink3,
+                        )
+                    }
+                }
+            }
+        }
+        BareIconAction(
+            icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
+            contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
+            tint = if (copied) colors.ok else colors.threadMuted,
+            onClick = {
+                clipboard.setText(AnnotatedString(code))
+                copied = true
+            },
+            modifier = Modifier.align(Alignment.TopEnd),
+            iconAlignment = Alignment.TopEnd,
+            iconPadding = PaddingValues(top = 4.dp, end = 4.dp),
+        )
+    }
+}
+
+private const val TABLE_MIN_COLUMN_WIDTH_DP = 88f
+private const val TABLE_MAX_COLUMN_WIDTH_DP = 240f
+private const val TABLE_COLUMN_GAP_DP = 16f
+
+/**
+ * Estimates per-column widths in dp for a horizontally scrollable Markdown table so wide inline
+ * formulas keep natural legibility instead of being squeezed into 120dp cells, while short columns
+ * stay compact and long prose still wraps cleanly.
+ */
+internal fun computeTableColumnWidthsDp(
+    table: MdBlock.Table,
+    fontScale: Float = 1f,
+): List<Float> {
+    val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
+    if (colCount == 0) return emptyList()
+    val safeScale = fontScale.takeIf { it.isFinite() && it > 0f }?.coerceIn(1f, 2f) ?: 1f
+    val minWidth = TABLE_MIN_COLUMN_WIDTH_DP
+    val maxWidth = (TABLE_MAX_COLUMN_WIDTH_DP * safeScale).coerceAtMost(300f)
+
+    return List(colCount) { col ->
+        var maxLineDp = 0f
+        table.headers.getOrNull(col)?.let { header ->
+            maxLineDp = maxOf(maxLineDp, estimateTableCellMaxLineDp(header) * 0.96f)
+        }
+        for (row in table.rows) {
+            val cell = row.getOrNull(col) ?: continue
+            maxLineDp = maxOf(maxLineDp, estimateTableCellMaxLineDp(cell))
+        }
+        ((maxLineDp + 16f) * safeScale).coerceIn(minWidth, maxWidth)
+    }
+}
+
+private fun estimateTableCellMaxLineDp(cell: String): Float {
+    if (cell.isBlank()) return 0f
+    val nodes = parseInlineMarkdown(cell)
+    var bestLine = 0f
+    var currentLine = 0f
+
+    fun finishLine() {
+        if (currentLine > bestLine) bestLine = currentLine
+        currentLine = 0f
+    }
+
+    fun walk(list: List<InlineMdNode>) {
+        for (node in list) {
+            when (node) {
+                is InlineMdNode.Text -> {
+                    for (ch in node.text) {
+                        if (ch == '\n') {
+                            finishLine()
                         } else {
-                            YuyuStrings.tf("Show ^[%lld more line](inflect: true)", remaining)
-                        },
-                        style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                        color = colors.ink2,
-                    )
-                    YuyuIconView(
-                        icon = if (expanded) YuyuIcon.ChevronUp else YuyuIcon.ChevronDown,
-                        size = 12.dp,
-                        tint = colors.ink3,
-                    )
+                            currentLine += estimateTableCharDp(ch)
+                        }
+                    }
+                }
+                is InlineMdNode.Code -> {
+                    currentLine += 12f + node.code.sumOf { ch ->
+                        if (ch.code >= 0x1100) 13.0 else 7.8
+                    }.toFloat()
+                }
+                is InlineMdNode.Math -> {
+                    currentLine += estimateInlineMathWidthDp(node.latex)
+                }
+                is InlineMdNode.Bold -> walk(node.children)
+                is InlineMdNode.Italic -> walk(node.children)
+                is InlineMdNode.Strike -> walk(node.children)
+                is InlineMdNode.Link -> {
+                    for (ch in node.label) {
+                        currentLine += estimateTableCharDp(ch)
+                    }
                 }
             }
         }
     }
+    walk(nodes)
+    finishLine()
+    return bestLine
+}
+
+private fun estimateTableCharDp(ch: Char): Float = when {
+    ch.isWhitespace() -> 4.2f
+    ch.code >= 0x1100 -> 13.5f
+    ch in "MW@#%&" -> 9.5f
+    ch in "il1.,:;'|!()" -> 4.8f
+    else -> 7.6f
+}
+
+private fun estimateInlineMathWidthDp(latex: String): Float {
+    var width = 10f
+    var i = 0
+    val len = latex.length
+    while (i < len) {
+        val ch = latex[i]
+        when {
+            ch == '\\' && i + 1 < len -> {
+                val next = latex[i + 1]
+                if (next.isLetter()) {
+                    var end = i + 2
+                    while (end < len && latex[end].isLetter()) end++
+                    val cmd = latex.substring(i + 1, end)
+                    width += when (cmd) {
+                        "log", "sin", "cos", "tan", "min", "max", "lim", "exp", "det", "gcd" -> cmd.length * 7.2f + 2f
+                        "cdot", "times", "pm", "mp", "le", "leq", "ge", "geq", "neq", "approx", "equiv" -> 12f
+                        "to", "rightarrow", "leftarrow", "implies", "iff" -> 16f
+                        "quad" -> 14f
+                        "qquad" -> 24f
+                        "mathrm", "mathbf", "mathit", "mathbb", "mathcal", "text", "operatorname", "left", "right" -> 0f
+                        "frac" -> 4f
+                        else -> 10f
+                    }
+                    i = end
+                } else {
+                    width += when (next) {
+                        ',', ';', ':', ' ' -> 5f
+                        '!' -> 0f
+                        else -> 8f
+                    }
+                    i += 2
+                }
+            }
+            ch == '{' || ch == '}' -> i += 1
+            ch == '^' || ch == '_' -> {
+                width += 1.5f
+                i += 1
+            }
+            ch in "=+-<>*/" -> {
+                width += 13f
+                i += 1
+            }
+            ch.isWhitespace() -> {
+                width += 2.5f
+                i += 1
+            }
+            ch.code >= 0x1100 -> {
+                width += 13.5f
+                i += 1
+            }
+            else -> {
+                width += 8.2f
+                i += 1
+            }
+        }
+    }
+    return width
 }
 
 @Composable
@@ -1547,8 +2020,17 @@ private fun MarkdownTableView(
     onLinkClick: ((String) -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val density = LocalDensity.current
     val clipboard = LocalClipboardManager.current
     var copied by remember(table) { mutableStateOf(false) }
+
+    val columnWidthsDp = remember(table, density.fontScale) {
+        computeTableColumnWidthsDp(table, fontScale = density.fontScale)
+    }
+    val totalTableWidthDp = remember(columnWidthsDp) {
+        val gaps = TABLE_COLUMN_GAP_DP * (columnWidthsDp.size - 1).coerceAtLeast(0)
+        (columnWidthsDp.sum() + gaps).dp
+    }
 
     val numericColumns = remember(table) {
         if (table.rows.isEmpty()) {
@@ -1575,50 +2057,67 @@ private fun MarkdownTableView(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            Row(
-                modifier = Modifier.padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val dividerWidth = if (maxWidth > totalTableWidthDp) maxWidth else totalTableWidthDp
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
             ) {
-                table.headers.forEachIndexed { col, header ->
-                    val align = resolveTableColumnAlign(table.alignments.getOrNull(col), col in numericColumns)
-                    InlineMarkdownText(
-                        text = header,
-                        style = YuyuType.facts.copy(
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = align,
-                        ),
-                        color = colors.ink3,
-                        highlightQuery = highlightQuery,
-                        onLinkClick = onLinkClick,
-                        modifier = Modifier.width(120.dp),
-                    )
-                }
-            }
-            HorizontalDivider(color = colors.line, thickness = 1.dp)
-            table.rows.forEachIndexed { rowIdx, row ->
-                if (rowIdx > 0) {
-                    HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                }
                 Row(
                     modifier = Modifier.padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(TABLE_COLUMN_GAP_DP.dp),
                 ) {
-                    row.forEachIndexed { col, cell ->
+                    table.headers.forEachIndexed { col, header ->
                         val align = resolveTableColumnAlign(table.alignments.getOrNull(col), col in numericColumns)
+                        val colWidth = columnWidthsDp.getOrElse(col) { 120f }.dp
                         InlineMarkdownText(
-                            text = cell,
-                            style = YuyuType.facts.copy(textAlign = align),
-                            color = colors.prose,
+                            text = header,
+                            style = YuyuType.facts.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = align,
+                            ),
+                            color = colors.ink3,
                             highlightQuery = highlightQuery,
                             onLinkClick = onLinkClick,
-                            modifier = Modifier.width(120.dp),
+                            modifier = Modifier
+                                .width(colWidth)
+                                .clipToBounds(),
                         )
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.width(dividerWidth),
+                    color = colors.line,
+                    thickness = 1.dp,
+                )
+                table.rows.forEachIndexed { rowIdx, row ->
+                    if (rowIdx > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.width(dividerWidth),
+                            color = colors.lineSubtle,
+                            thickness = 0.5.dp,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(TABLE_COLUMN_GAP_DP.dp),
+                    ) {
+                        row.forEachIndexed { col, cell ->
+                            val align = resolveTableColumnAlign(table.alignments.getOrNull(col), col in numericColumns)
+                            val colWidth = columnWidthsDp.getOrElse(col) { 120f }.dp
+                            InlineMarkdownText(
+                                text = cell,
+                                style = YuyuType.facts.copy(textAlign = align),
+                                color = colors.prose,
+                                highlightQuery = highlightQuery,
+                                onLinkClick = onLinkClick,
+                                modifier = Modifier
+                                    .width(colWidth)
+                                    .clipToBounds(),
+                            )
+                        }
                     }
                 }
             }
@@ -1640,6 +2139,7 @@ private fun MarkdownTableView(
                     clipboard.setText(AnnotatedString("| $escapedHeaders |\n| $sep |\n$body"))
                     copied = true
                 },
+                iconAlignment = Alignment.TopEnd,
             )
         }
     }
@@ -1796,35 +2296,59 @@ fun RichRenderCard(
         } else {
             Modifier
         }
-        Column(
+        Box(
             modifier = modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .clip(shape)
                 .background(colors.codeBlock)
                 .then(ringModifier),
         ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 34.dp)
+                        .padding(start = 12.dp, end = 96.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = when (kind) {
+                            "mermaid" -> "mermaid"
+                            "svg" -> "svg"
+                            else -> "latex"
+                        },
+                        style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
+                        color = colors.threadMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+                ) {
+                    Text(
+                        text = source,
+                        style = YuyuType.code,
+                        color = colors.ink,
+                    )
+                }
+            }
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.align(Alignment.TopEnd),
+                verticalAlignment = Alignment.Top,
             ) {
-                Text(
-                    text = when (kind) {
-                        "mermaid" -> "mermaid"
-                        "svg" -> "svg"
-                        else -> "latex"
-                    },
-                    style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
-                    color = colors.threadMuted,
-                    modifier = Modifier.weight(1f),
-                )
                 BareIconAction(
                     icon = YuyuIcon.Image,
                     contentDescription = YuyuStrings.t("Preview"),
                     tint = colors.threadMuted,
                     onClick = { showSource = false },
+                    iconAlignment = Alignment.TopCenter,
+                    iconPadding = PaddingValues(top = 4.dp),
                 )
                 BareIconAction(
                     icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
@@ -1834,18 +2358,8 @@ fun RichRenderCard(
                         clipboard.setText(AnnotatedString(source))
                         copied = true
                     },
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
-            ) {
-                Text(
-                    text = source,
-                    style = YuyuType.code,
-                    color = colors.ink,
+                    iconAlignment = Alignment.TopCenter,
+                    iconPadding = PaddingValues(top = 4.dp),
                 )
             }
         }
@@ -1971,22 +2485,23 @@ private fun RichRenderedBlockBody(
                         }
                     }
                     Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 2.dp, end = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.align(Alignment.TopEnd),
                     ) {
                         BareIconAction(
                             icon = YuyuIcon.SourceCode,
                             contentDescription = YuyuStrings.t("Show the source"),
                             tint = colors.threadFaint,
                             onClick = onToggleSource,
+                            iconAlignment = Alignment.TopCenter,
+                            iconPadding = PaddingValues(top = 2.dp),
                         )
                         BareIconAction(
                             icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
                             contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
                             tint = if (copied) colors.ok else colors.threadFaint,
                             onClick = onCopy,
+                            iconAlignment = Alignment.TopCenter,
+                            iconPadding = PaddingValues(top = 2.dp),
                         )
                     }
                 }
@@ -1996,6 +2511,7 @@ private fun RichRenderedBlockBody(
                 Box(
                     modifier = modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .then(
                             if (useSvgPaper) {
                                 Modifier
@@ -2030,16 +2546,15 @@ private fun RichRenderedBlockBody(
                         )
                     }
                     Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 4.dp, end = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.align(Alignment.TopEnd),
                     ) {
                         BareIconAction(
                             icon = YuyuIcon.Expand,
                             contentDescription = YuyuStrings.t("Expand"),
                             tint = iconTint,
                             onClick = onExpand,
+                            iconAlignment = Alignment.TopCenter,
+                            iconPadding = PaddingValues(top = 4.dp),
                         )
                         if (kind == "svg" && colors.isDark) {
                             BareIconAction(
@@ -2051,6 +2566,8 @@ private fun RichRenderedBlockBody(
                                 },
                                 tint = iconTint,
                                 onClick = onTogglePaper,
+                                iconAlignment = Alignment.TopCenter,
+                                iconPadding = PaddingValues(top = 4.dp),
                             )
                         }
                         BareIconAction(
@@ -2058,12 +2575,16 @@ private fun RichRenderedBlockBody(
                             contentDescription = YuyuStrings.t("Show the source"),
                             tint = iconTint,
                             onClick = onToggleSource,
+                            iconAlignment = Alignment.TopCenter,
+                            iconPadding = PaddingValues(top = 4.dp),
                         )
                         BareIconAction(
                             icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
                             contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
                             tint = if (copied) colors.ok else iconTint,
                             onClick = onCopy,
+                            iconAlignment = Alignment.TopCenter,
+                            iconPadding = PaddingValues(top = 4.dp),
                         )
                     }
                 }
@@ -2072,7 +2593,6 @@ private fun RichRenderedBlockBody(
 
         is RichRenderResult.Failed -> {
             if (kind == "math") {
-                val (fine, wrong) = splitMathErrorSource(source, result.errorStart)
                 Box(
                     modifier = modifier
                         .fillMaxWidth()
@@ -2083,11 +2603,16 @@ private fun RichRenderedBlockBody(
                 ) {
                     Text(
                         text = buildAnnotatedString {
-                            if (fine.isNotEmpty()) {
-                                withStyle(SpanStyle(color = colors.ink)) { append(fine) }
-                            }
-                            if (wrong.isNotEmpty()) {
-                                withStyle(SpanStyle(color = colors.dangerStrong)) { append(wrong) }
+                            if (result.isSyntaxError) {
+                                val (fine, wrong) = splitMathErrorSource(source, result.errorStart)
+                                if (fine.isNotEmpty()) {
+                                    withStyle(SpanStyle(color = colors.ink)) { append(fine) }
+                                }
+                                if (wrong.isNotEmpty()) {
+                                    withStyle(SpanStyle(color = colors.dangerStrong)) { append(wrong) }
+                                }
+                            } else {
+                                withStyle(SpanStyle(color = colors.ink)) { append(source) }
                             }
                         },
                         style = YuyuType.code,
@@ -2111,9 +2636,9 @@ private fun RichRenderedBlockBody(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         YuyuIconView(icon = YuyuIcon.AlertCircle, size = 14.dp, tint = colors.threadFaint)
                         Text(
@@ -2196,85 +2721,82 @@ private fun RenderBundleWebView(
     svgPaper: Boolean = false,
     zoomable: Boolean = false,
 ) {
-    val bgHex = when {
-        kind == "svg" && svgPaper -> "#ECECEF"
-        isDark -> "#141416"
-        else -> "#FFFFFF"
+    val isSvg = kind == "svg"
+    val policy = remember(kind) { fullScreenRenderWebViewPolicy(kind) }
+    val html = remember(kind, source, isDark, svgPaper) {
+        buildFullScreenRenderHtml(kind = kind, source = source, isDark = isDark, svgPaper = svgPaper)
     }
-    val fgHex = if (isDark) "#E9E9EA" else "#1F1F1F"
-    val escaped = remember(source) {
-        source.replace("\\", "\\\\").replace("`", "\\`").replace("\$", "\\\$")
-    }
-    val mermaidVarsJson = remember(isDark) {
-        diagramThemeVariables(isDark).entries.joinToString(prefix = "{", postfix = "}") { (k, v) ->
-            "${toJsStringLiteral(k)}:${toJsStringLiteral(v)}"
-        }
-    }
-    val html = remember(kind, escaped, isDark, svgPaper, mermaidVarsJson) {
-        when (kind) {
-            "svg" -> """
-                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
-                <style>body{margin:0;padding:16px;display:flex;justify-content:center;align-items:center;min-height:100vh;box-sizing:border-box;background:$bgHex;}
-                svg{max-width:100%;height:auto;}</style></head><body>$source</body></html>
-            """.trimIndent()
-            "math" -> """
-                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
-                <link rel="stylesheet" href="file:///android_asset/render/katex/katex.min.css"/>
-                <script src="file:///android_asset/render/katex/katex.min.js"></script>
-                <style>body{margin:0;padding:16px;background:$bgHex;color:$fgHex;display:flex;align-items:center;justify-content:center;min-height:100vh;box-sizing:border-box;}</style>
-                </head><body><div id="m"></div><script>
-                try{katex.render(`$escaped`,document.getElementById('m'),{displayMode:true,throwOnError:false});}
-                catch(e){document.getElementById('m').textContent=`$escaped`;}
-                </script></body></html>
-            """.trimIndent()
-            else -> """
-                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
-                <script src="file:///android_asset/render/mermaid.min.js"></script>
-                <style>body{margin:0;padding:16px;background:$bgHex;color:$fgHex;display:flex;justify-content:center;align-items:center;min-height:100vh;box-sizing:border-box;}
-                svg{max-width:100%;height:auto;}</style>
-                </head><body><div id="g"></div><script>
-                (async()=>{try{
-                  mermaid.initialize({startOnLoad:false,htmlLabels:false,theme:'base',themeVariables:$mermaidVarsJson,themeCSS:'.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',flowchart:{htmlLabels:false,padding:14,useMaxWidth:false},securityLevel:'strict',suppressErrorRendering:true});
-                  const r=await mermaid.render('kettu-m',`$escaped`);
-                  document.getElementById('g').innerHTML=r.svg;
-                }catch(e){document.getElementById('g').textContent=`$escaped`;}})();
-                </script></body></html>
-            """.trimIndent()
-        }
+    val svgHtmlBytesRef = remember { AtomicReference(html.toByteArray(Charsets.UTF_8)) }
+    if (isSvg) {
+        svgHtmlBytesRef.set(html.toByteArray(Charsets.UTF_8))
     }
 
-    var loadedHtml by remember { mutableStateOf<String?>(null) }
+    var loadedHtml by remember(isSvg) { mutableStateOf<String?>(null) }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            ThreadScrollSafeWebView(ctx).apply {
-                allowVerticalScroll = zoomable
-                settings.javaScriptEnabled = true
-                settings.allowFileAccess = true
-                @Suppress("DEPRECATION")
-                settings.allowFileAccessFromFileURLs = true
-                settings.builtInZoomControls = zoomable
-                settings.displayZoomControls = false
-                settings.setSupportZoom(zoomable)
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+    key(isSvg) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                ThreadScrollSafeWebView(ctx).apply {
+                    allowVerticalScroll = zoomable
+                    settings.applyKettuSandboxDefaults(
+                        javaScriptEnabled = policy.javaScriptEnabled,
+                        domStorageEnabled = policy.domStorageEnabled,
+                        blockNetworkLoads = policy.blockNetworkLoads,
+                        allowFileAccess = policy.allowFileAccess,
+                        allowFileAccessFromFileURLs = policy.allowFileAccessFromFileURLs,
+                        supportZoom = zoomable,
+                        builtInZoomControls = zoomable,
+                    )
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): WebResourceResponse? {
+                            val uri = request?.url
+                            return when (
+                                planFullScreenRenderIntercept(
+                                    kind = kind,
+                                    scheme = uri?.scheme,
+                                    host = uri?.host,
+                                    port = uri?.port ?: -1,
+                                    encodedPath = uri?.encodedPath,
+                                    rawUrl = uri?.toString(),
+                                )
+                            ) {
+                                FullScreenRenderInterceptDecision.SERVE_SVG_DOCUMENT ->
+                                    sandboxHtmlResponse(svgHtmlBytesRef.get(), FULLSCREEN_SVG_CSP)
+                                FullScreenRenderInterceptDecision.PASS_THROUGH -> null
+                                FullScreenRenderInterceptDecision.BLOCK -> sandboxForbiddenResponse()
+                            }
+                        }
+                    }
+                    loadedHtml = html
+                    if (isSvg) {
+                        loadUrl(FULLSCREEN_SVG_SANDBOX_URL)
+                    } else {
+                        loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
+                    }
                 }
-                loadedHtml = html
-                loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
-            }
-        },
-        update = { web ->
-            if (loadedHtml != html) {
-                loadedHtml = html
-                web.loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
-            }
-        },
-        onRelease = { web ->
-            web.stopLoading()
-            web.destroy()
-        },
-    )
+            },
+            update = { web ->
+                if (loadedHtml != html) {
+                    loadedHtml = html
+                    if (isSvg) {
+                        web.loadUrl(FULLSCREEN_SVG_SANDBOX_URL)
+                    } else {
+                        web.loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
+                    }
+                }
+            },
+            onRelease = { web ->
+                web.stopLoading()
+                web.destroy()
+            },
+        )
+    }
 }
 
 /**

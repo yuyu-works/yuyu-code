@@ -61,6 +61,8 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.PairingAnswerResult
 import com.anzhiyu.yuyucode.android.app.PairingRequestCard
 import com.anzhiyu.yuyucode.android.app.PairingRequestsController
+import com.anzhiyu.yuyucode.android.system.BiometricAuthOutcome
+import com.anzhiyu.yuyucode.android.system.failureForAuthOutcome
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -207,12 +209,12 @@ internal fun PairingRequestSheet(
     var errorText by remember(card.id) { mutableStateOf<String?>(null) }
     var nowMs by remember(card.id) { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Update the countdown every second and expire the card automatically once past expiresAt.
-    LaunchedEffect(card.id, card.expiresAt) {
+    // Update the countdown every second and expire the card automatically once it ends.
+    LaunchedEffect(card.id, card.endsAt) {
         while (true) {
             val current = System.currentTimeMillis()
             nowMs = current
-            if (current.toDouble() >= card.expiresAt) {
+            if (current.toDouble() >= card.endsAt) {
                 app.pairingRequests.expire(current)
                 break
             }
@@ -224,9 +226,10 @@ internal fun PairingRequestSheet(
     val nameCodePoints = PairingRequestsController.codePointCount(trimmedName)
     val isNameValid = trimmedName.isNotEmpty() && nameCodePoints <= MAX_DEVICE_NAME
     val isBusy = submitting != null || authenticating
-    val canAllow = card.confirmed && isNameValid && !isBusy
+    val canAllow = card.confirmed && isNameValid && !isBusy &&
+        nowMs.toDouble() < card.endsAt && hosts.size == card.requests.size
 
-    val remainingMs = (card.expiresAt.toLong() - nowMs).coerceAtLeast(0L)
+    val remainingMs = (card.endsAt.toLong() - nowMs).coerceAtLeast(0L)
     val countdownText = formatPairingCountdown(remainingMs)
     val subtitleMeta = remember(card.device.model, card.device.platform, card.device.kind) {
         buildList {
@@ -235,9 +238,20 @@ internal fun PairingRequestSheet(
         }.joinToString(" · ")
     }
 
+    // The visible request, host or active account may change while the system prompt is open.
+    fun canStillApprove(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now.toDouble() >= card.endsAt) {
+            app.pairingRequests.expire(now)
+            return false
+        }
+        return !app.lock.locked.value && app.pairingRequests.state.value.frontCard == card &&
+            hosts.size == card.requests.size && hosts.all { app.hostById(it.id) === it }
+    }
+
     fun submitAnswer(add: Boolean) {
         if (isBusy) return
-        if (add && (!card.confirmed || !isNameValid)) return
+        if (add && (!canAllow || !canStillApprove())) return
         errorText = null
         if (!add) {
             submitting = PairingSubmitAction.Decline
@@ -258,19 +272,31 @@ internal fun PairingRequestSheet(
         }
         val authSubtitle = YuyuStrings.t("Verify to allow this device")
         authenticating = true
-        app.lock.confirmSensitiveAction(
+        app.lock.confirmSensitiveActionOutcome(
             activity = activity,
             title = authTitle,
             subtitle = authSubtitle,
-        ) { verified ->
+        ) { outcome ->
             authenticating = false
-            if (!verified) return@confirmSensitiveAction
-            submitting = PairingSubmitAction.Allow
-            scope.launch {
-                val result = app.pairingRequests.answer(card = card, add = true, name = trimmedName)
-                submitting = null
-                if (result is PairingAnswerResult.Failed) {
-                    errorText = result.message
+            when (outcome) {
+                BiometricAuthOutcome.Confirmed -> {
+                    errorText = null
+                    submitting = PairingSubmitAction.Allow
+                    scope.launch {
+                        try {
+                            if (!canStillApprove()) return@launch
+                            val result = app.pairingRequests.answer(card = card, add = true, name = trimmedName)
+                            if (result is PairingAnswerResult.Failed) errorText = result.message
+                        } finally {
+                            submitting = null
+                        }
+                    }
+                }
+                BiometricAuthOutcome.Cancelled -> Unit
+                is BiometricAuthOutcome.Unavailable,
+                is BiometricAuthOutcome.Failed,
+                -> {
+                    errorText = failureForAuthOutcome(outcome)?.message
                 }
             }
         }

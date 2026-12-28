@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.search
+import com.anzhiyu.yuyucode.android.ui.common.findCaseInsensitiveMatchSpans
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.content.Context
@@ -89,6 +90,7 @@ import com.anzhiyu.yuyucode.android.ui.home.cards.homeCardsEnabled
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.android.ui.home.formatRelativeClock
 import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
+import com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindShortName
 import com.anzhiyu.yuyucode.android.ui.home.projectDisplayName
 import com.anzhiyu.yuyucode.android.ui.home.toSegmentStates
 import com.anzhiyu.yuyucode.kit.client.artifacts
@@ -1147,8 +1149,10 @@ private fun SearchArtifactRow(
         ArtifactKind.DOCUMENT -> YuyuIcon.Doc
         ArtifactKind.SLIDES -> YuyuIcon.Slides
         ArtifactKind.SHEET -> YuyuIcon.Table
+        ArtifactKind.DIAGRAM -> YuyuIcon.Flowchart
         ArtifactKind.CANVAS -> YuyuIcon.Layers
-        ArtifactKind.WEB -> YuyuIcon.Artifacts
+        ArtifactKind.WEB -> YuyuIcon.Globe
+        ArtifactKind.UNKNOWN -> YuyuIcon.Artifacts
     }
     Row(
         modifier = Modifier
@@ -1176,6 +1180,7 @@ private fun SearchArtifactRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val sub = buildList {
+                add(artifactKindShortName(item.artifact.kind))
                 if (showHost) add(item.hostName)
                 add("v${item.artifact.version}")
                 if (item.artifact.project.isNotBlank()) add(item.artifact.project.substringAfterLast('/'))
@@ -1343,25 +1348,20 @@ internal fun buildHighlightedText(
 ): AnnotatedString {
     val tokens = query.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
     if (tokens.isEmpty() || text.isEmpty()) return AnnotatedString(text)
-    val lower = text.lowercase()
+    val spans = findCaseInsensitiveMatchSpans(text, tokens, Locale.getDefault())
+    if (spans.isEmpty()) return AnnotatedString(text)
     return buildAnnotatedString {
         append(text)
-        for (token in tokens) {
-            val needle = token.lowercase()
-            var start = 0
-            while (start < lower.length) {
-                val idx = lower.indexOf(needle, start)
-                if (idx < 0) break
-                addStyle(
-                    style = SpanStyle(
-                        background = highlightColor,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    start = idx,
-                    end = idx + needle.length,
-                )
-                start = idx + needle.length
-            }
+        val style = SpanStyle(
+            background = highlightColor,
+            fontWeight = FontWeight.SemiBold,
+        )
+        for (span in spans) {
+            addStyle(
+                style = style,
+                start = span.start,
+                end = span.end,
+            )
         }
     }
 }

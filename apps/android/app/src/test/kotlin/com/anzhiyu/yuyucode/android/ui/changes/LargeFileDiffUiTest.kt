@@ -25,6 +25,7 @@ class LargeFileDiffUiTest {
             fileDiffTooLargeMessage(FileDiffTooLargeReason.FILE_TOO_LARGE),
         )
         assertTrue(fileDiffPartialPatchNotice().contains("1 MB"))
+        assertEquals("Show more (1 line left)", fileDiffShowMoreLinesLabel(1))
         assertEquals("Show more (120 lines left)", fileDiffShowMoreLinesLabel(120))
 
         YuyuStrings.currentLocale = "zh-CN"

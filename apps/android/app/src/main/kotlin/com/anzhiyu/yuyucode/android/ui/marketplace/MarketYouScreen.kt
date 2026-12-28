@@ -731,7 +731,7 @@ private fun YouListingRow(
             add(if (hasPending) YuyuStrings.tf("%@ live", v) else v)
         }
         if (listing.visibility == ListingVisibility.ONLY_ME) {
-            add(YuyuStrings.t("only you"))
+            add(YuyuStrings.t("only you (listing)"))
         } else {
             add(YuyuStrings.tf("%@ installs", formatCompactInstalls(listing.installs.total)))
         }

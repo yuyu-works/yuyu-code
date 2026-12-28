@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.ui.composer
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.SharedAttachmentUpload
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAttachmentStorage
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAttachmentsController
@@ -361,8 +362,8 @@ class ComposerAttachmentPreviewTest {
         try {
             session.attachShared(
                 listOf(
-                    { Triple(sampleThumbBytes, "image/png", "shared.png") },
-                    { Triple(sampleThumbBytes, "image/png", "shared-fail.png") },
+                    SharedAttachmentUpload(load = { Triple(sampleThumbBytes, "image/png", "shared.png") }),
+                    SharedAttachmentUpload(load = { Triple(sampleThumbBytes, "image/png", "shared-fail.png") }),
                 ),
             )
 

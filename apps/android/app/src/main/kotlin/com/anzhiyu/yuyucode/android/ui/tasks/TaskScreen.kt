@@ -33,11 +33,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +46,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,11 +62,14 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
+import com.anzhiyu.yuyucode.android.app.ownListedModels
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
@@ -76,10 +79,16 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
+import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.ModelMenuText
+import com.anzhiyu.yuyucode.android.ui.common.PinActionRunner
+import com.anzhiyu.yuyucode.android.ui.common.PinPlacesDropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -89,12 +98,17 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeWithImePadding
+import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
+import com.anzhiyu.yuyucode.android.ui.common.showsComputerPinPlace
+import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerBottomBackdrop
 import com.anzhiyu.yuyucode.android.ui.home.cards.listClock
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
+import com.anzhiyu.yuyucode.android.ui.session.WorkflowContinueResult
+import com.anzhiyu.yuyucode.android.ui.session.executeWorkflowContinue
 import com.anzhiyu.yuyucode.android.ui.workbench.rememberChangedFilesCount
 import com.anzhiyu.yuyucode.android.ui.workflow.LostSource
 import com.anzhiyu.yuyucode.android.ui.workflow.NoteBar
@@ -123,6 +137,7 @@ import com.anzhiyu.yuyucode.android.ui.workflow.lack
 import com.anzhiyu.yuyucode.android.ui.workflow.rememberOnline
 import com.anzhiyu.yuyucode.android.ui.workflow.rememberReach
 import com.anzhiyu.yuyucode.android.ui.workflow.rememberSource
+import com.anzhiyu.yuyucode.android.ui.workflow.resumesAt
 import com.anzhiyu.yuyucode.android.ui.workflow.session
 import com.anzhiyu.yuyucode.android.ui.workflow.shownName
 import com.anzhiyu.yuyucode.android.ui.workflow.stepRows
@@ -134,6 +149,8 @@ import com.anzhiyu.yuyucode.kit.client.answerStep
 import com.anzhiyu.yuyucode.kit.client.artifactComments
 import com.anzhiyu.yuyucode.kit.client.artifactFile
 import com.anzhiyu.yuyucode.kit.client.deleteTask
+import com.anzhiyu.yuyucode.kit.client.extendCircuitBreaker
+import com.anzhiyu.yuyucode.kit.client.isMethodUnavailable
 import com.anzhiyu.yuyucode.kit.client.pinStep
 import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.retryStep
@@ -141,13 +158,13 @@ import com.anzhiyu.yuyucode.kit.client.reviewRound
 import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.client.updateTask
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
-import com.anzhiyu.yuyucode.kit.model.AgentOptions
-import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.ArtifactTypeName
 import com.anzhiyu.yuyucode.kit.model.CommentThread
-import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.HostEventMessage
 import com.anzhiyu.yuyucode.kit.model.LocalFileLink
+import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.PinPlace
+import com.anzhiyu.yuyucode.kit.model.PinTargetKind
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepLook
 import com.anzhiyu.yuyucode.kit.model.StepPick
@@ -156,8 +173,11 @@ import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.Workflow
+import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
+import com.anzhiyu.yuyucode.kit.model.WorkflowTaskInterruption
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
+import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 import com.anzhiyu.yuyucode.kit.model.latestRound
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.workflowStep
@@ -359,6 +379,15 @@ fun TaskScreen(
         val origin = source.session?.takeIf { it.id == id }
         if (origin != null) openSource(origin) else onNavigate(AppRoute.Session(SessionRef(host.id, id)))
     }
+    fun openStepSession(targetHostId: String?, sessionId: String) {
+        val target = targetHostId?.takeIf { it.isNotBlank() } ?: host.id
+        if (app.hostById(target) == null) {
+            app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+            return
+        }
+        onNavigate(AppRoute.Session(SessionRef(target, sessionId)))
+    }
+
     fun openRound(id: String) = onNavigate(AppRoute.TaskDocument(taskRef, id))
     fun panel(kind: SessionPanelKind) =
         onNavigate(AppRoute.ProjectPanel(host.id, task.worktreePath ?: task.projectPath, kind))
@@ -392,19 +421,17 @@ fun TaskScreen(
         when (what) {
             WorkflowPageAct.Files -> panel(SessionPanelKind.Files)
             WorkflowPageAct.Changes -> panel(SessionPanelKind.Changes)
-            WorkflowPageAct.Pin -> {
-                val pins = task.pinnedAt == null
-                perform(YuyuStrings.t(if (pins) "Pinned" else "Unpinned")) { host.client.updateTask(task.id, pinned = pins) }
-            }
             WorkflowPageAct.Unread ->
                 perform(YuyuStrings.t(if (task.unread) "Marked as read" else "Marked as unread")) {
                     host.client.updateTask(task.id, unread = !task.unread)
                 }
             WorkflowPageAct.Rename -> renaming = task.title
             WorkflowPageAct.Archive -> {
-                val archives = task.archivedAt == null
-                perform(YuyuStrings.t(if (archives) "Archived" else "Restored")) {
-                    host.client.updateTask(task.id, archived = archives)
+                if ((listed ?: task).archivedAt == null) {
+                    host.archiveTask(task.id, showUndoToast = true)
+                } else {
+                    host.unarchiveTask(task.id)
+                    app.showToast(YuyuStrings.t("Restored"))
                 }
             }
             WorkflowPageAct.Stop -> stopping = true
@@ -413,6 +440,86 @@ fun TaskScreen(
     }
 
     val shown = view
+    val showComputerPlace = settings.showsComputerPinPlace()
+    val pinSpec = buildPinMenuSpec(
+        kind = PinTargetKind.TASK, isPinned = (listed ?: task).isPinned, rawScope = (listed ?: task).pinScope,
+        showComputerPlace = showComputerPlace, hostSupportsSidebarPins = state.supportsSidebarPins,
+    )
+    var placesOpen by remember(taskRef) { mutableStateOf(false) }
+    fun pin(place: PinPlace?) {
+        if (busy || !host.isOnline) return
+        PinActionRunner.pinTask(app, host, task.id, place, showComputerPlace, alwaysShowToast = true)
+    }
+
+    val canExtendCircuitBreaker = remember(state.effectiveVersion, state.unsupportedTaskMethods) {
+        WorkflowHostCapabilities.supportsExtendCircuitBreaker(
+            hostVersion = state.effectiveVersion,
+            unsupportedMethods = state.unsupportedTaskMethods,
+        )
+    }
+    val onExtendCircuitBreakerAction: (Int?, Int?, Boolean, String) -> Unit = { addRounds, addDurationMinutes, unlimited, note ->
+        if (shown != null && canExtendCircuitBreaker) {
+            allow(YuyuStrings.t("Continuing workflow")) {
+                val expected = activeTaskNeeds(shown).filterIsInstance<TaskNeed.CircuitBreaker>().singleOrNull()
+                val fresh = host.client.task(shown.id)
+                if (expected == null || fresh.id != shown.id || fresh.summary.updatedAt != shown.summary.updatedAt ||
+                    activeTaskNeeds(fresh).none { it is TaskNeed.CircuitBreaker && it.copy(elapsedMs = expected.elapsedMs) == expected }
+                ) {
+                    show(fresh)
+                    error(YuyuStrings.t("Already continued"))
+                }
+                try {
+                    host.client.extendCircuitBreaker(
+                        taskId = shown.id,
+                        addRounds = addRounds,
+                        addDurationMinutes = addDurationMinutes,
+                        unlimited = if (unlimited) true else null,
+                        note = note.trim().ifEmpty { null },
+                    )
+                } catch (e: HostRpcException) {
+                    if (e.isMethodUnavailable) {
+                        host.markTaskMethodUnsupported(WorkflowHostCapabilities.METHOD_EXTEND_CIRCUIT_BREAKER)
+                        throw IllegalStateException(YuyuStrings.t("Kettu on that computer is too old for this."))
+                    }
+                    throw e
+                }
+            }
+        }
+    }
+
+    val cut = task.resumesAt(shown, state)
+    var resuming by remember(taskRef) { mutableStateOf(false) }
+    var continueError by remember(taskRef, task.status) { mutableStateOf<String?>(null) }
+    fun resumeRun(interruption: WorkflowTaskInterruption) {
+        if (busy || !host.isOnline) return
+        busy = true
+        resuming = true
+        continueError = null
+        scope.launch {
+            try {
+                val result = executeWorkflowContinue(
+                    host, interruption, state.effectiveVersion, workflowLocale, state.unsupportedTaskMethods,
+                )
+                val updated = when (result) {
+                    WorkflowContinueResult.Cancelled -> return@launch
+                    is WorkflowContinueResult.Failed -> {
+                        continueError = result.message
+                        return@launch
+                    }
+                    is WorkflowContinueResult.Updated -> result.view
+                    is WorkflowContinueResult.AlreadyContinued -> result.view
+                }
+                if (updated != null) {
+                    show(updated)
+                    app.stoppedWorkflowBanners.onTaskChanged(host.id, updated.summary)
+                } else read()
+                app.showToast(YuyuStrings.t(if (result is WorkflowContinueResult.Updated) "Continuing workflow" else "Already continued"))
+            } finally {
+                busy = false
+                resuming = false
+            }
+        }
+    }
     val chart = mode == TaskViewMode.Flowchart
     val needs = remember(shown, reach.away) { if (shown == null || reach.away) emptyList() else activeTaskNeeds(shown) }
     LaunchedEffect(shown != null, needs.isEmpty()) {
@@ -480,7 +587,20 @@ fun TaskScreen(
             val away = reach.away
             WorkflowPageBar(
                 onBack, open = menu, onOpen = { menu = it },
-                menu = { WorkflowPageMenu(task, online && !busy, stopping = task.id in stopped, ::act) },
+                menu = {
+                    WorkflowPageMenu(
+                        listed ?: task, online && !busy, stopping = task.id in stopped, pinSpec = pinSpec,
+                        dismiss = { menu = false }, places = { placesOpen = true }, pin = ::pin, act = ::act,
+                    )
+                },
+                places = {
+                    if (placesOpen && pinSpec is PinMenuSpec.Places) {
+                        PinPlacesDropdownMenu(
+                            true, pinSpec, state.name, onDismiss = { placesOpen = false },
+                            onPickPlace = ::pin, onUnpin = { pin(null) },
+                        )
+                    }
+                },
             ) {
                 if (paired) {
                     WorkflowSwitch(
@@ -521,6 +641,8 @@ fun TaskScreen(
                             mend = ::mend,
                             stop = if (task.status == TaskStatus.RUNNING && online) ({ stopping = true }) else null,
                             stopping = task.id in stopped,
+                            resume = cut?.takeIf { online }?.let { at -> { resumeRun(at) } },
+                            resuming = resuming, resumeFailure = continueError,
                             chart = chart,
                             onChart = if (shown == null && !online) null else {
                                 {
@@ -570,7 +692,7 @@ fun TaskScreen(
                                                     StepOutput.Changes -> panel(SessionPanelKind.Changes)
                                                 }
                                             },
-                                        ) { if (shown != null) StepFacts(row, shown, host, ::openSession) }
+                                        ) { if (shown != null) StepFacts(row, shown, host, app::hostById, ::openStepSession) }
                                     }
                                 }
                             }
@@ -602,6 +724,9 @@ fun TaskScreen(
                                     busy = busy || !online, shownKey = dockNeedKey, onShownKeyChange = { dockNeedKey = it },
                                     onFold = if (chart) ({ docked = false }) else null,
                                     onOpenDocument = ::openRound, onOpenSession = ::openSession, onPickStep = { picking = it },
+                                    onOpenRemoteSession = ::openStepSession,
+                                    canExtendCircuitBreaker = canExtendCircuitBreaker,
+                                    onExtendCircuitBreaker = onExtendCircuitBreakerAction,
                                     onReviewRound = ::review, onAnswerStep = ::answer,
                                     onRetryStep = { id, note ->
                                         perform(YuyuStrings.t("Retrying step")) {
@@ -649,9 +774,7 @@ fun TaskScreen(
             StepPickSheet(
                 stepName = shown.workflow.stepName(pickedStep.id, workflowLocale),
                 currentPin = shown.pins[pickedStep.id],
-                agents = state.agents.menuAgents(),
-                agentOptions = state.agentOptions,
-                formatModelLabel = { agentId, model -> state.formatModelChoiceLabel(agentId, model, includeProvider = false) },
+                hostUi = state,
                 onSelect = { pick ->
                     picking = null
                     perform(YuyuStrings.t(if (pick == null) "Set to Auto" else "Step updated")) {
@@ -1060,6 +1183,12 @@ fun TaskDocumentScreen(
 
                 // Bottom review bar (`TaskReviewBar` in iOS `TaskDocumentScreen.swift`)
                 if (isReviewing) {
+                    val reviewPause = remember(taskRef, roundId) { AnswerPause() }
+                    reviewPause.show(
+                        item = AnswerableItem(id = roundId, group = taskRef.taskId, mayFollowAnswer = false),
+                        waiting = listOf(roundId),
+                    )
+                    val reviewPauseView = reviewPause.view()
                     val agentName = taskAgentName(currentRound, hostUi.agents)
                     val nextStepName = taskNextStepAfter(currentView, currentRound, localeKey)
                     val approveLabel = if (nextStepName != null) {
@@ -1141,8 +1270,11 @@ fun TaskDocumentScreen(
                             }
                         }
 
+                        AnswerPauseScope(reviewPauseView) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .dropsPausedTaps(reviewPause),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             YuyuButton(
@@ -1201,6 +1333,7 @@ fun TaskDocumentScreen(
                                 },
                                 modifier = Modifier.weight(1f),
                             )
+                        }
                         }
                     }
                 }
@@ -1270,19 +1403,20 @@ fun TaskDocumentScreen(
     }
 }
 
-/** Who does a step: Auto, or one agent with its model. */
+/** 步骤指派底部面板：选择 Auto 或指派特定 Agent（含可选模型）。 */
 @Composable
 private fun StepPickSheet(
     stepName: String,
     currentPin: StepPick?,
-    agents: List<AgentStatus>,
-    agentOptions: List<AgentOptions>,
-    formatModelLabel: (String, String?) -> String? = { _, raw -> raw },
+    hostUi: HostUiState,
     onSelect: (StepPick?) -> Unit,
 ) {
     val colors = Palette.colors
     var expandedAgentId by remember { mutableStateOf(currentPin?.agentId) }
-    val optionsByAgent = remember(agentOptions) { agentOptions.associateBy { it.agentId } }
+    val agents = remember(hostUi.agents) { hostUi.agents.menuAgents() }
+    val modelsByAgent = remember(hostUi.agents, hostUi.agentOptions) {
+        agents.associate { it.id to hostUi.ownListedModels(it.id) }
+    }
 
     Column(
         modifier = Modifier
@@ -1334,9 +1468,7 @@ private fun StepPickSheet(
         // 各可用 Agent 选项
         agents.forEach { agent ->
             val isPickedAgent = currentPin?.agentId == agent.id
-            val modelChoices = optionsByAgent[agent.id]?.config
-                ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-                ?.choices.orEmpty()
+            val modelChoices = modelsByAgent[agent.id].orEmpty()
 
             Column(
                 modifier = Modifier
@@ -1361,9 +1493,7 @@ private fun StepPickSheet(
                     AgentMark(agentId = agent.id, size = 20.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = agent.name, style = YuyuType.rowTitle, color = colors.ink)
-                        val detail = currentPin?.takeIf { isPickedAgent }?.model?.let {
-                            formatModelLabel(agent.id, it)
-                        }
+                        val detail = currentPin?.takeIf { isPickedAgent }?.let { hostUi.formatModelChoiceLabel(agent.id, it.model) }
                             ?: agent.account?.label
                             ?: agent.version
                         if (!detail.isNullOrBlank()) {
@@ -1409,14 +1539,7 @@ private fun StepPickSheet(
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = choice.name,
-                                style = YuyuType.facts,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                            ModelMenuText(choice, Modifier.weight(1f))
                             if (isPickedAgent && currentPin?.model == choice.value) {
                                 YuyuIconView(icon = YuyuIcon.Check, size = 15.dp, tint = colors.control)
                             }
@@ -1464,5 +1587,22 @@ private fun TaskCenteredState(
                 YuyuButton(text = actionLabel, onClick = onAction, compact = true)
             }
         }
+    }
+}
+
+internal fun formatRoundDuration(
+    startedAt: Double?,
+    endedAt: Double?,
+    clockOffsetMs: Long = 0L,
+    nowMs: Double = System.currentTimeMillis().toDouble(),
+): String {
+    if (startedAt == null || startedAt <= 0.0) return ""
+    val end = endedAt ?: (nowMs - clockOffsetMs)
+    val sec = ((end - startedAt) / 1000.0).toLong().coerceAtLeast(0L)
+    val isZh = YuyuStrings.isChinese()
+    return when {
+        sec < 60L -> if (isZh) "${sec} 秒" else "${sec}s"
+        sec < 3600L -> if (isZh) "${sec / 60L} 分 ${sec % 60L} 秒" else "${sec / 60L}m ${sec % 60L}s"
+        else -> if (isZh) "${sec / 3600L} 小时 ${(sec % 3600L) / 60L} 分钟" else "${sec / 3600L}h ${(sec % 3600L) / 60L}m"
     }
 }

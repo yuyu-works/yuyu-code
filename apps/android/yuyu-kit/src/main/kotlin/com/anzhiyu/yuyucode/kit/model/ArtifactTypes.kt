@@ -48,6 +48,24 @@ enum class ArtifactKind(val rawValue: String) {
     DOCUMENT("document"),
     SLIDES("slides"),
     SHEET("sheet"),
+    DIAGRAM("diagram"),
+    UNKNOWN("unknown");
+
+    companion object {
+        /**
+         * Resolves a wire kind/type string outside the known viewer set as [UNKNOWN].
+         * Missing or blank values fall back to [WEB] for compatibility with older hosts.
+         */
+        fun fromWireKind(raw: String?, isCanvas: Boolean = false): ArtifactKind {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return if (isCanvas) CANVAS else WEB
+            return when (trimmed) {
+                WEB.rawValue -> if (isCanvas) CANVAS else WEB
+                CANVAS.rawValue -> CANVAS
+                else -> ArtifactTypeName.fromRaw(trimmed)?.kind ?: UNKNOWN
+            }
+        }
+    }
 }
 
 /** Office file linked to an artifact when opened from a project document or deck. */
@@ -84,12 +102,17 @@ data class ArtifactSummary(
     val isImported: Boolean get() = sessionId == Artifacts.NO_SESSION
 
     val kind: ArtifactKind
-        get() = when (type) {
-            "document" -> ArtifactKind.DOCUMENT
-            "slides" -> ArtifactKind.SLIDES
-            "sheet" -> ArtifactKind.SHEET
-            else -> if (isCanvas) ArtifactKind.CANVAS else ArtifactKind.WEB
+        get() {
+            val rawType = type?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return if (isCanvas) ArtifactKind.CANVAS else ArtifactKind.WEB
+            return ArtifactTypeName.fromRaw(rawType)?.kind ?: ArtifactKind.UNKNOWN
         }
+
+    /** True when the host named a typed artifact this build does not know how to display. */
+    val isUnknownType: Boolean get() = kind == ArtifactKind.UNKNOWN
+
+    /** Declared type identifier when [isUnknownType] is true; null otherwise. */
+    val unknownTypeName: String? get() = if (isUnknownType) type?.trim()?.takeIf { it.isNotEmpty() } else null
 
     /**
      * Resolves the real filesystem path on the host for "Copy path" (never the artifact title).
@@ -173,6 +196,24 @@ data class ArtifactContent(
 
     /** 是否为多文件画布文档（`canvas.json`）。 */
     val isCanvasDocument: Boolean get() = files.any { it.path == ArtifactPaths.CANVAS }
+
+    /**
+     * Whether this build has no viewer for this version: either its declared type/format is outside
+     * [ArtifactTypeName], or a host omitted the unrecognized type leaving neither `canvas.json`
+     * nor `index.html`. Legacy responses with `type == null` and an empty `files` list stay web.
+     */
+    val isUnknown: Boolean
+        get() {
+            val declared = type
+            if (declared != null) {
+                val known = ArtifactTypeName.fromRaw(declared.name)
+                return known == null || known.format != declared.format
+            }
+            return !isCanvasDocument && !has(ArtifactPaths.ENTRY)
+        }
+
+    /** Declared type identifier when [isUnknown] is true and the host named one. */
+    val unknownTypeName: String? get() = if (isUnknown) type?.name?.trim()?.takeIf { it.isNotEmpty() } else null
 }
 
 /** 主机推送的 Artifact 相关事件。 */
@@ -814,7 +855,8 @@ object ArtifactComments {
 enum class ArtifactTypeName(val rawValue: String) {
     DOCUMENT("document"),
     SLIDES("slides"),
-    SHEET("sheet");
+    SHEET("sheet"),
+    DIAGRAM("diagram");
 
     val format: Int get() = 1
     val entry: String
@@ -822,7 +864,26 @@ enum class ArtifactTypeName(val rawValue: String) {
             DOCUMENT -> "document.md"
             SLIDES -> "slides.json"
             SHEET -> "workbook.json"
+            DIAGRAM -> DiagramLimits.FILE_NAME
         }
+
+    val kind: ArtifactKind
+        get() = when (this) {
+            DOCUMENT -> ArtifactKind.DOCUMENT
+            SLIDES -> ArtifactKind.SLIDES
+            SHEET -> ArtifactKind.SHEET
+            DIAGRAM -> ArtifactKind.DIAGRAM
+        }
+
+    companion object {
+        /** Every typed artifact name this build has a viewer for, advertised to hosts. */
+        val knownRawValues: List<String> = entries.map { it.rawValue }
+
+        fun fromRaw(raw: String?): ArtifactTypeName? {
+            if (raw.isNullOrBlank()) return null
+            return entries.firstOrNull { it.rawValue == raw }
+        }
+    }
 }
 
 /** Slide presentation (`slides.json`). */

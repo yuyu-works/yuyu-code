@@ -1,8 +1,11 @@
 package com.anzhiyu.yuyucode.android.ui.common
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -13,9 +16,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -42,6 +48,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,9 +97,14 @@ import androidx.compose.ui.text.AnnotatedString
 import com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -136,6 +148,13 @@ import kotlin.math.sin
  * Soft-square Kettu switch (`42x26 dp`, `9.dp` track radius, `7.dp` thumb radius, `2.dp` inset):
  * widens its white thumb (`22.dp -> 28.dp`) immediately on pointer down, blends track color
  * continuously while dragging, settles with a spring, and fires semantic toggle haptics.
+ *
+ * Accessibility:
+ * - When placed inside a dedicated toggle row, attach [Modifier.kettuSwitchRow] to the enclosing
+ *   row and pass `decorative = true` so TalkBack focuses the entire row as a single switch node
+ *   without speaking the title twice.
+ * - When used standalone (e.g. inside a card that navigates elsewhere on tap), supply a concise
+ *   [label] so TalkBack announces name, on/off state, disabled state, and double-tap toggle action.
  */
 @Composable
 fun YuyuSwitch(
@@ -143,6 +162,8 @@ fun YuyuSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    label: String? = null,
+    decorative: Boolean = false,
 ) {
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
@@ -187,14 +208,33 @@ fun YuyuSwitch(
     val thumbTravel = trackW - inset * 2 - thumbWidth
     val thumbOffsetX = inset + thumbTravel * clampedProgress
 
+    val accessibilityModifier = if (decorative) {
+        Modifier.clearAndSetSemantics {}
+    } else {
+        Modifier.semantics {
+            role = Role.Switch
+            toggleableState = ToggleableState(checked)
+            if (!label.isNullOrBlank()) {
+                contentDescription = label
+            }
+            if (!enabled) {
+                disabled()
+            } else {
+                onClick {
+                    val next = !currentChecked
+                    haptics.toggle(next)
+                    currentOnCheckedChange(next)
+                    true
+                }
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .size(trackW, trackH)
             .alpha(if (enabled) 1f else 0.45f)
-            .semantics {
-                role = Role.Switch
-                toggleableState = ToggleableState(checked)
-            }
+            .then(accessibilityModifier)
             .then(
                 if (enabled) {
                     Modifier.pointerInput(heldTravelPx, dragThresholdPx) {
@@ -278,6 +318,22 @@ fun YuyuSwitch(
         )
     }
 }
+
+/**
+ * Turns a row holding a label and a decorative [YuyuSwitch] (`decorative = true`) into one merged
+ * TalkBack switch target announcing the row's label, on/off state, disabled state, and toggle
+ * action without repeating the label.
+ */
+fun Modifier.kettuSwitchRow(
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+): Modifier = toggleable(
+    value = checked,
+    enabled = enabled,
+    role = Role.Switch,
+    onValueChange = onCheckedChange,
+)
 
 /** 点阵与呼吸脉冲加载动画的帧率上限（30 fps），避免 120Hz 高刷屏高频重绘耗电。 */
 internal const val DOT_ANIMATION_FPS: Int = 30
@@ -760,6 +816,18 @@ fun ConcentricLimitRings(
     }
 }
 
+/** The color a context has when [share] of it is used. */
+@Composable
+internal fun contextColor(share: Float): Color {
+    val colors = Palette.colors
+    return when {
+        share >= 0.95f -> colors.usageRed
+        share >= 0.80f -> colors.usageOrange
+        share >= 0.50f -> colors.usageBlue
+        else -> colors.usageGreen
+    }
+}
+
 /** 上下文占用四档色饼图（<50% 绿，<80% 蓝，<95% 橙，≥95% 红）。 */
 @Composable
 fun ContextPie(
@@ -767,14 +835,8 @@ fun ContextPie(
     modifier: Modifier = Modifier,
     size: Dp = 14.dp,
 ) {
-    val colors = Palette.colors
     val clamped = fraction.coerceIn(0f, 1f)
-    val fill = when {
-        clamped >= 0.95f -> colors.usageRed
-        clamped >= 0.80f -> colors.usageOrange
-        clamped >= 0.50f -> colors.usageBlue
-        else -> colors.usageGreen
-    }
+    val fill = contextColor(clamped)
     Canvas(modifier = modifier.size(size)) {
         drawCircle(color = fill.copy(alpha = 0.20f))
         if (clamped > 0f) {
@@ -1578,6 +1640,68 @@ fun YuyuTag(
     }
 }
 
+internal const val TOAST_DEFAULT_DURATION_MS: Long = 2_600L
+internal const val TOAST_ACTION_DURATION_MS: Long = 4_500L
+internal const val TOAST_SCREEN_READER_ACTION_MIN_DURATION_MS: Long = 30_000L
+internal const val TOAST_SCREEN_READER_TEXT_MIN_DURATION_MS: Long = 6_000L
+
+/**
+ * Computes how long a toast stays on screen before auto-dismissing.
+ *
+ * - Honors `AccessibilityManager.getRecommendedTimeoutMillis` on Android 10+ when longer than the
+ *   default duration.
+ * - Guarantees at least 30 seconds for actionable toasts (and 6 seconds for plain messages) while
+ *   a screen reader is active, including on Android 8–9 where `getRecommendedTimeoutMillis` is
+ *   unavailable.
+ * - Preserves the 4.5s / 2.6s durations when no screen reader or extended system timeout is set.
+ */
+internal fun resolveToastDurationMs(
+    hasAction: Boolean,
+    screenReaderEnabled: Boolean,
+    recommendedTimeoutMs: Int? = null,
+): Long {
+    val baseMs = if (hasAction) TOAST_ACTION_DURATION_MS else TOAST_DEFAULT_DURATION_MS
+    val systemMs = recommendedTimeoutMs?.toLong()?.takeIf { it > 0L } ?: baseMs
+    val floorMs = when {
+        hasAction && screenReaderEnabled -> TOAST_SCREEN_READER_ACTION_MIN_DURATION_MS
+        screenReaderEnabled -> TOAST_SCREEN_READER_TEXT_MIN_DURATION_MS
+        else -> baseMs
+    }
+    return maxOf(baseMs, systemMs, floorMs)
+}
+
+/** Resolves the auto-dismiss timeout for [toast] using the system [AccessibilityManager]. */
+internal fun resolveToastTimeoutMillis(
+    context: Context,
+    toast: YuyuToast,
+): Long {
+    val hasAction = toast.onAction != null && (toast.actionLabel != null || toast.actsOnTap)
+    val baseMs = if (hasAction) TOAST_ACTION_DURATION_MS else TOAST_DEFAULT_DURATION_MS
+    val am = runCatching { context.getSystemService(AccessibilityManager::class.java) }.getOrNull()
+    val screenReaderEnabled = if (am != null && am.isEnabled) {
+        am.isTouchExplorationEnabled || runCatching {
+            am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_SPOKEN).isNotEmpty()
+        }.getOrDefault(false)
+    } else {
+        false
+    }
+    val recommendedMs = if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val flags = if (hasAction) {
+            AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS
+        } else {
+            AccessibilityManager.FLAG_CONTENT_TEXT
+        }
+        runCatching { am.getRecommendedTimeoutMillis(baseMs.toInt(), flags) }.getOrNull()
+    } else {
+        null
+    }
+    return resolveToastDurationMs(
+        hasAction = hasAction,
+        screenReaderEnabled = screenReaderEnabled,
+        recommendedTimeoutMs = recommendedMs,
+    )
+}
+
 /** 顶部悬浮提示 Toast（支持上滑或轻点快速收起，以及撤销等快捷操作）。 */
 data class YuyuToast(
     val id: Long = System.nanoTime(),
@@ -1599,6 +1723,7 @@ fun YuyuToastBar(
     val colors = Palette.colors
     var upwardDrag by remember(toast.id) { mutableFloatStateOf(0f) }
     var actionTriggered by remember(toast.id) { mutableStateOf(false) }
+    val hasAction = toast.actionLabel != null && toast.onAction != null
     val act: () -> Unit = {
         if (!actionTriggered) {
             actionTriggered = true
@@ -1606,6 +1731,8 @@ fun YuyuToastBar(
             toast.onAction?.invoke()
         }
     }
+    val messageInteractionSource = remember(toast.id) { MutableInteractionSource() }
+    val actionInteractionSource = remember(toast.id) { MutableInteractionSource() }
     val shape = RoundedCornerShape(16.dp)
     Surface(
         modifier = modifier
@@ -1629,38 +1756,92 @@ fun YuyuToastBar(
                     }
                     upwardDrag = 0f
                 },
-            )
-            .clickable(onClick = if (toast.actsOnTap) act else onDismiss),
+            ),
         shape = shape,
         color = colors.toast,
         shadowElevation = 0.dp,
         border = BorderStroke(0.5.dp, colors.toastInk.copy(alpha = 0.14f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SelectionContainer(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = toast.message,
-                    style = YuyuType.buttonSmall,
-                    color = colors.toastInk,
-                    // Two lines cut off which computer has not answered when the text is large.
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            val messageClickLabel = if (toast.actsOnTap && toast.actionLabel != null) {
+                toast.actionLabel
+            } else {
+                YuyuStrings.t("Dismiss")
             }
-            if (toast.actionLabel != null && toast.onAction != null) {
-                Text(
-                    text = toast.actionLabel,
-                    style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.toastInk,
+            val messageAction: () -> Unit = if (toast.actsOnTap) act else onDismiss
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(
+                        interactionSource = messageInteractionSource,
+                        indication = null,
+                        onClickLabel = messageClickLabel,
+                        onClick = messageAction,
+                    )
+                    .clearAndSetSemantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = toast.message
+                        onClick(label = messageClickLabel) {
+                            messageAction()
+                            true
+                        }
+                    }
+                    .padding(
+                        start = 14.dp,
+                        top = 11.dp,
+                        bottom = 11.dp,
+                        end = if (hasAction) 6.dp else 14.dp,
+                    ),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = toast.message,
+                        style = YuyuType.buttonSmall,
+                        color = colors.toastInk,
+                        // Two at the usual text size; the largest needs the others.
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (hasAction) {
+                val actionLabel = toast.actionLabel!!
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = act)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
+                        .padding(end = 6.dp)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clickable(
+                            interactionSource = actionInteractionSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = act,
+                        )
+                        .clearAndSetSemantics {
+                            contentDescription = actionLabel
+                            role = Role.Button
+                            onClick(label = actionLabel) {
+                                act()
+                                true
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .indication(actionInteractionSource, LocalIndication.current)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = actionLabel,
+                            style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.toastInk,
+                        )
+                    }
+                }
             }
         }
     }

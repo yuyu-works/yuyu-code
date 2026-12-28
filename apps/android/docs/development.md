@@ -156,13 +156,22 @@ and writes their names into `ui/bots/BotFigureText.kt`. `bot-felt.mjs` paints th
 `host-messages.mjs` writes the words for what a computer sends into the iPhone kit, from where the
 build of `yuyu-kit` copies them.
 
+The Android sync uses the checked-in Kotlin table, including Yuyu Code's translations.
+Use `node ../../tools/yuyu/android-strings.mjs --check` to check branding and
+`node tools/l10n/check-zh.mjs` to find missing Chinese keys. The upstream generator
+accepts a local iOS source directory and `--check` to compare unbranded output.
+
 ## Texts with a Count
 
-Pass the count to `YuyuStrings.tf`, and give a text that reads differently for one its form in `app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt`. CI refuses a text without one, and a count put into a text by hand:
+Pass the count to `YuyuStrings.tf`, and give a text that reads differently for one its form in `app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt`. Check for missing forms and manually interpolated counts with the following command.
 
 ```sh
 node tools/l10n/check-counts.mjs
 ```
+
+## A Computer's Times
+
+The times a computer sends are its own clock's, which may be minutes off the phone's. `HostUiState.clockOffsetMs` is the difference, read from session snapshots. Read such a time with `phoneTime()` before it is compared with now, or compare it with `hostNow()`. A request to confirm a device says how long it has left instead (`DiscoveryConfirm.endsAt`).
 
 ## Terminals
 

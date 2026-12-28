@@ -60,7 +60,7 @@ private fun CardHomeSection.runsBelowTheirSource(): Map<String, String> {
     val sources = rows.filter { it.node.session != null }.associate { it.node.parentId to it.key }
     return buildMap {
         for (row in rows) {
-            val run = row.node.task?.takeIf { it.isActiveWorkflowTask } ?: continue
+            val run = row.node.task?.takeIf { it.isActiveWorkflowTask && !it.isPinned } ?: continue
             sources[run.from?.sessionId]?.let { put(row.key, it) }
         }
     }

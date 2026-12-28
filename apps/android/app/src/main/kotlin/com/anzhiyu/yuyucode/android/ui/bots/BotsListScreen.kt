@@ -81,7 +81,11 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.PinActionRunner
+import com.anzhiyu.yuyucode.android.ui.common.PinPlacesBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.PinSheetRequest
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
+import com.anzhiyu.yuyucode.android.ui.common.showsComputerPinPlace
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
@@ -89,8 +93,14 @@ import com.anzhiyu.yuyucode.kit.model.BotAvatarPalette
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPreset
 import com.anzhiyu.yuyucode.kit.model.BotChannelView
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotPin
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
+import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.PinPlace
+import com.anzhiyu.yuyucode.kit.model.PinPlaceOption
+import com.anzhiyu.yuyucode.kit.model.PinTargetKind
+import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 
 /** Aggregated Bot item paired with its owning Home Host state, channels, pin state, and activity time. */
 internal data class ScopedBotItem(
@@ -101,6 +111,7 @@ internal data class ScopedBotItem(
     val lastConversationAt: Double? = null,
     val isPinned: Boolean = false,
     val isPersonalAgent: Boolean = false,
+    val hostPin: BotPin? = null,
 ) {
     val stableKey: String get() = botPinKey(host.id, bot.id)
     val displayTimestamp: Double get() = lastConversationAt ?: bot.sortTimestamp
@@ -115,6 +126,7 @@ internal fun buildOrderedScopedBots(
     pinnedBots: Set<String>,
     sortMode: BotSortMode,
 ): List<ScopedBotItem> {
+    val effectivePinnedKeys = HashSet<String>(pinnedBots)
     val entries = scopedHostPairs.flatMap { (host, st) ->
         st.bots.map { bot ->
             val lastConversationAt = resolveBotLastConversationAt(
@@ -122,7 +134,9 @@ internal fun buildOrderedScopedBots(
                 sessions = st.sessions,
                 requests = st.botRequests,
             )
-            val pinned = isBotPinned(pinnedBots, host.id, bot.id)
+            val hostPin = st.botPins[bot.id]
+            val pinned = hostPin != null || isBotPinned(pinnedBots, host.id, bot.id)
+            if (pinned) effectivePinnedKeys.add(botPinKey(host.id, bot.id))
             val isPersonal = st.isPersonalBot(bot.id)
             BotSortEntry(
                 hostId = host.id,
@@ -137,11 +151,12 @@ internal fun buildOrderedScopedBots(
                     lastConversationAt = lastConversationAt,
                     isPinned = pinned,
                     isPersonalAgent = isPersonal,
+                    hostPin = hostPin,
                 ),
             )
         }
     }
-    return orderBots(entries = entries, pinnedBotKeys = pinnedBots, sortMode = sortMode).map { it.payload }
+    return orderBots(entries = entries, pinnedBotKeys = effectivePinnedKeys, sortMode = sortMode).map { it.payload }
 }
 
 /**
@@ -175,6 +190,51 @@ fun BotsListScreen(
     val canCreate = primaryOnlineHost != null
     var actionSheetTarget by remember { mutableStateOf<ScopedBotItem?>(null) }
     var deleteTarget by remember { mutableStateOf<Pair<HostModel, BotView>?>(null) }
+    var pinSheetRequest by remember { mutableStateOf<PinSheetRequest?>(null) }
+    val showComputerPlace = appState.showsComputerPinPlace()
+
+    fun openBotPinPlaces(target: ScopedBotItem) {
+        val spec = buildPinMenuSpec(
+            kind = PinTargetKind.BOT,
+            isPinned = target.isPinned,
+            rawScope = target.hostPin?.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = target.hostState.supportsSidebarPins,
+        )
+        val placesSpec = when (spec) {
+            is PinMenuSpec.Places -> spec
+            is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                showUnpin = spec.isPinned,
+                currentPlace = if (spec.isPinned) spec.targetPlace else null,
+            )
+        }
+        pinSheetRequest = PinSheetRequest(
+            title = target.bot.name,
+            hostName = target.hostState.name,
+            spec = placesSpec,
+            onPickPlace = { place ->
+                PinActionRunner.pinBot(
+                    app = app,
+                    host = target.host,
+                    botId = target.bot.id,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+            onUnpin = {
+                PinActionRunner.pinBot(
+                    app = app,
+                    host = target.host,
+                    botId = target.bot.id,
+                    place = null,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+        )
+    }
 
     fun openNewBot(template: BotStarterTemplate? = null) {
         val host = primaryOnlineHost
@@ -375,7 +435,7 @@ fun BotsListScreen(
                         },
                         onTogglePin = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            app.togglePinBot(item.host.id, item.bot.id)
+                            openBotPinPlaces(item)
                         },
                         onLongPress = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -392,10 +452,28 @@ fun BotsListScreen(
 
     actionSheetTarget?.let { target ->
         val liveItem = botItems.firstOrNull { it.stableKey == target.stableKey } ?: target
+        val botPinSpec = buildPinMenuSpec(
+            kind = PinTargetKind.BOT,
+            isPinned = liveItem.isPinned,
+            rawScope = liveItem.hostPin?.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = liveItem.hostState.supportsSidebarPins,
+        )
         BotActionSheet(
             item = liveItem,
+            pinSpec = botPinSpec,
             onDismiss = { actionSheetTarget = null },
-            onTogglePin = { app.togglePinBot(liveItem.host.id, liveItem.bot.id) },
+            onOpenPinPlaces = { openBotPinPlaces(liveItem) },
+            onPinDirect = { place ->
+                PinActionRunner.pinBot(
+                    app = app,
+                    host = liveItem.host,
+                    botId = liveItem.bot.id,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
             onTogglePersonalAgent = if (liveItem.hostState.supportsPersonalAgent) {
                 {
                     val makePersonal = !liveItem.isPersonalAgent
@@ -427,6 +505,13 @@ fun BotsListScreen(
             },
             onTogglePaused = { liveItem.host.setBotPaused(liveItem.bot.id, !liveItem.bot.paused) },
             onDelete = { deleteTarget = liveItem.host to liveItem.bot },
+        )
+    }
+
+    pinSheetRequest?.let { request ->
+        PinPlacesBottomSheet(
+            request = request,
+            onDismiss = { pinSheetRequest = null },
         )
     }
 
@@ -599,6 +684,7 @@ private fun BotDirectoryCard(
                 checked = !bot.paused,
                 enabled = isOnline,
                 onCheckedChange = { active -> onTogglePaused(!active) },
+                label = bot.name,
             )
         }
 

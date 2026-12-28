@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -73,6 +74,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
@@ -97,6 +99,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowFile
 import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
 import com.anzhiyu.yuyucode.kit.model.WorkflowSource
 import com.anzhiyu.yuyucode.kit.model.WorkflowStep
+import com.anzhiyu.yuyucode.kit.model.modelWords
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -314,9 +317,23 @@ fun WorkflowDetailScreen(
 
                     // 1. 头部概要、启停开关与统计指标
                     item {
+                        val onToggleWorkflow: (Boolean) -> Unit = { on ->
+                            scope.launch {
+                                runCatching {
+                                    val updated = host.client.setWorkflowEnabled(workflowId, on)
+                                    host.marketplaceState.markInstalledDirty()
+                                    file = file?.copy(entry = updated)
+                                }.onFailure { error = it.message }
+                            }
+                        }
                         YuyuCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .kettuSwitchRow(
+                                        checked = entry.enabled,
+                                        onCheckedChange = onToggleWorkflow,
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -334,15 +351,8 @@ fun WorkflowDetailScreen(
                                 )
                                 YuyuSwitch(
                                     checked = entry.enabled,
-                                    onCheckedChange = { on ->
-                                        scope.launch {
-                                            runCatching {
-                                                val updated = host.client.setWorkflowEnabled(workflowId, on)
-                                                host.marketplaceState.markInstalledDirty()
-                                                file = file?.copy(entry = updated)
-                                            }.onFailure { error = it.message }
-                                        }
-                                    },
+                                    onCheckedChange = onToggleWorkflow,
+                                    decorative = true,
                                 )
                             }
                             if (!entry.plugin.isNullOrBlank()) {
@@ -581,9 +591,9 @@ fun WorkflowDetailScreen(
                                         val pin = entry.pins[step.id]
                                         val pinnedName = pin?.let { p ->
                                             val agName = hostUi.agents.firstOrNull { it.id == p.agentId }?.name ?: p.agentId
-                                            val modelLabel = hostUi.formatModelChoiceLabel(p.agentId, p.model, includeProvider = false)
+                                            val modelLabel = hostUi.formatModelChoiceLabel(p.agentId, p.model)
                                             val effortLabel = hostUi.formatEffortChoiceLabel(p.agentId, p.model, p.effort)
-                                            listOfNotNull(agName, modelLabel, effortLabel).joinToString(" · ")
+                                            modelWords(agName, modelLabel, effortLabel)
                                         } ?: YuyuStrings.t("Auto pick")
                                         Row(
                                             modifier = Modifier

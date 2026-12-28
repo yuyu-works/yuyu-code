@@ -135,6 +135,12 @@ class ArtifactExportTest {
         assertNull(resolveArtifactExportRoute(ArtifactKind.DOCUMENT, ArtifactExportFormat.EXCEL))
         assertNull(resolveArtifactExportRoute(ArtifactKind.SLIDES, ArtifactExportFormat.MARKDOWN))
         assertNull(resolveArtifactExportRoute(ArtifactKind.SHEET, ArtifactExportFormat.WORD))
+        assertTrue(exportFormatsForKind(ArtifactKind.DIAGRAM).isEmpty())
+        assertTrue(exportFormatsForKind(ArtifactKind.UNKNOWN).isEmpty())
+        ArtifactExportFormat.entries.forEach { fmt ->
+            assertNull(resolveArtifactExportRoute(ArtifactKind.DIAGRAM, fmt))
+            assertNull(resolveArtifactExportRoute(ArtifactKind.UNKNOWN, fmt))
+        }
     }
 
     @Test
@@ -169,11 +175,13 @@ class ArtifactExportTest {
         assertEquals(1, backend.localWebViewDocuments.size)
 
         val doc = backend.localWebViewDocuments.single()
+        val expectedHost = artifactSandboxHost("", "art-web")
         assertEquals("Q4-Landing", doc.jobName)
         assertEquals(3, doc.version)
         assertFalse(doc.isCanvasComposite)
+        assertEquals(expectedHost, doc.sandboxHost)
         assertEquals("/_kettu/v/3/index.html", doc.mainUrlPath)
-        assertEquals("https://$ARTIFACT_SANDBOX_HOST/_kettu/v/3/index.html", doc.mainUrl)
+        assertEquals("https://$expectedHost/_kettu/v/3/index.html", doc.mainUrl)
         assertTrue(doc.mainHtml.contains("<h1>Landing</h1>"))
         assertTrue(doc.mainHtml.contains("RTCPeerConnection"))
         assertTrue(doc.mainHtml.contains("/_kettu/v1"))
@@ -277,14 +285,16 @@ class ArtifactExportTest {
         assertEquals(1, backend.localWebViewDocuments.size)
 
         val doc = backend.localWebViewDocuments.single()
+        val expectedHost = artifactSandboxHost("", "art-canvas")
         assertTrue(doc.isCanvasComposite)
+        assertEquals(expectedHost, doc.sandboxHost)
         assertEquals("/_kettu/print/5/canvas.html", doc.mainUrlPath)
-        assertEquals("https://$ARTIFACT_SANDBOX_HOST/_kettu/print/5/canvas.html", doc.mainUrl)
+        assertEquals("https://$expectedHost/_kettu/print/5/canvas.html", doc.mainUrl)
         assertEquals(9_000L, doc.loadTimeoutMs)
 
         // Includes non-blank frames, escapes HTML, encodes URL spaces, uses US decimal separator, and skips missing files.
-        assertTrue(doc.mainHtml.contains("https://$ARTIFACT_SANDBOX_HOST/_kettu/v/5/index.html"))
-        assertTrue(doc.mainHtml.contains("https://$ARTIFACT_SANDBOX_HOST/_kettu/v/5/screens/checkout%20screen.html"))
+        assertTrue(doc.mainHtml.contains("https://$expectedHost/_kettu/v/5/index.html"))
+        assertTrue(doc.mainHtml.contains("https://$expectedHost/_kettu/v/5/screens/checkout%20screen.html"))
         assertFalse(doc.mainHtml.contains("missing.html"))
         assertTrue(doc.mainHtml.contains("Flow &lt;A&gt; · Desktop &quot;Home&quot;"))
         assertTrue(doc.mainHtml.contains("Mobile · Checkout"))
@@ -454,92 +464,158 @@ class ArtifactExportTest {
     }
 
     @Test
-    fun unknownContentTypeFallsBackToLocalWebViewPdfInsteadOfTypedOnlyPrintPdf() = runBlocking {
-        val html = "<html><body>Custom future type</body></html>"
+    fun unknownContentTypeRejectsExportInsteadOfPrintingBlankWebViewPdf() {
+        val declaredUnknown = ArtifactContent(
+            title = "Future",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("future.json", 24, "application/json")),
+            type = ArtifactTypeInfo("future_kind", 1),
+        )
+        val newerFormatSlides = ArtifactContent(
+            title = "Deck v2",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("slides.json", 64, "application/json")),
+            type = ArtifactTypeInfo("slides", 2),
+        )
+        val hostStrippedUnknown = ArtifactContent(
+            title = "Flow",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("diagram.json", 64, "application/json")),
+            type = null,
+        )
+        val legacyWeb = ArtifactContent(
+            title = "Legacy",
+            version = 1,
+            html = "<h1>Legacy</h1>",
+            files = emptyList(),
+            type = null,
+        )
+
+        assertEquals(ArtifactKind.UNKNOWN, resolveArtifactKindFromContent(declaredUnknown, ArtifactKind.WEB))
+        assertEquals(ArtifactKind.UNKNOWN, resolveArtifactKindFromContent(newerFormatSlides, ArtifactKind.SLIDES))
+        assertEquals(ArtifactKind.UNKNOWN, resolveArtifactKindFromContent(hostStrippedUnknown, ArtifactKind.WEB))
+        assertEquals(ArtifactKind.WEB, resolveArtifactKindFromContent(legacyWeb, ArtifactKind.WEB))
+
         val backend = RecordingExportBackend(
             contentByKey = mapOf(
-                ("art-future" to 1) to ArtifactContent(
-                    title = "Future",
-                    version = 1,
-                    html = html,
-                    type = ArtifactTypeInfo("diagram", 1),
-                ),
+                ("art-future" to 1) to declaredUnknown,
+                ("art-stripped" to 1) to hostStrippedUnknown,
             ),
         )
 
-        executeArtifactExport(
-            backend = backend,
-            artifactId = "art-future",
-            title = "Future",
-            version = 1,
-            kind = ArtifactKind.WEB,
-            format = ArtifactExportFormat.PDF,
-        )
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                executeArtifactExport(
+                    backend = backend,
+                    artifactId = "art-future",
+                    title = "Future",
+                    version = 1,
+                    kind = ArtifactKind.UNKNOWN,
+                    format = ArtifactExportFormat.PDF,
+                )
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                executeArtifactExport(
+                    backend = backend,
+                    artifactId = "art-future",
+                    title = "Future",
+                    version = 1,
+                    kind = ArtifactKind.WEB,
+                    format = ArtifactExportFormat.PDF,
+                )
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                executeArtifactExport(
+                    backend = backend,
+                    artifactId = "art-stripped",
+                    title = "Flow",
+                    version = 1,
+                    kind = ArtifactKind.WEB,
+                    format = ArtifactExportFormat.PDF,
+                )
+            }
+        }
 
         assertTrue(backend.typedPdfCalls.isEmpty())
-        assertEquals(1, backend.localWebViewDocuments.size)
+        assertTrue(backend.localWebViewDocuments.isEmpty())
+        assertTrue(backend.typedExportCalls.isEmpty())
     }
 
     @Test
     fun printInterceptSandboxEnforcesOriginCdnAllowlistAndPreventsCanvasIndexCollision() {
         val canvasMainPath = buildArtifactPrintCanvasUrlPath(3)
+        val ownHost = artifactSandboxHost("host-1", "art-print")
+        val otherHost = artifactSandboxHost("host-1", "art-other")
 
         // Synthetic canvas wrapper loads as MainDocument while a canvas frame named index.html loads as StaticFile.
         assertEquals(
             ArtifactInterceptPlan.MainDocument,
-            planArtifactPrintIntercept("https", ARTIFACT_SANDBOX_HOST, -1, canvasMainPath, canvasMainPath),
+            planArtifactPrintIntercept("https", ownHost, -1, canvasMainPath, canvasMainPath, ownHost),
         )
         assertEquals(
             ArtifactInterceptPlan.StaticFile(3, "index.html"),
-            planArtifactPrintIntercept("https", ARTIFACT_SANDBOX_HOST, -1, "/_kettu/v/3/index.html", canvasMainPath),
+            planArtifactPrintIntercept("https", ownHost, -1, "/_kettu/v/3/index.html", canvasMainPath, ownHost),
         )
         assertEquals(
             ArtifactInterceptPlan.StaticFile(3, "assets/icon name.svg"),
-            planArtifactPrintIntercept("https", ARTIFACT_SANDBOX_HOST, 443, "/_kettu/v/3/assets/icon%20name.svg", canvasMainPath),
+            planArtifactPrintIntercept("https", ownHost, 443, "/_kettu/v/3/assets/icon%20name.svg", canvasMainPath, ownHost),
         )
 
         // Local missing paths and traversal stay contained on the sandbox origin.
         assertEquals(
             ArtifactInterceptPlan.LocalEmpty(204, "No Content"),
-            planArtifactPrintIntercept("https", ARTIFACT_SANDBOX_HOST, -1, "/favicon.ico", canvasMainPath),
+            planArtifactPrintIntercept("https", ownHost, -1, "/favicon.ico", canvasMainPath, ownHost),
         )
         assertEquals(
             ArtifactInterceptPlan.LocalEmpty(404, "Not Found"),
-            planArtifactPrintIntercept("https", ARTIFACT_SANDBOX_HOST, -1, "/_kettu/v/3/../secret", canvasMainPath),
+            planArtifactPrintIntercept("https", ownHost, -1, "/_kettu/v/3/../secret", canvasMainPath, ownHost),
+        )
+
+        // Another artifact's sandbox host is strictly blocked.
+        assertEquals(
+            ArtifactInterceptPlan.Forbidden,
+            planArtifactPrintIntercept("https", otherHost, -1, "/_kettu/v/3/index.html", canvasMainPath, ownHost),
         )
 
         // Official allowlisted HTTPS CDNs and inline schemes pass through; everything else is forbidden.
         assertEquals(
             ArtifactInterceptPlan.PassThrough,
-            planArtifactPrintIntercept("https", "fonts.googleapis.com", -1, "/css2", canvasMainPath),
+            planArtifactPrintIntercept("https", "fonts.googleapis.com", -1, "/css2", canvasMainPath, ownHost),
         )
         assertEquals(
             ArtifactInterceptPlan.PassThrough,
-            planArtifactPrintIntercept("data", null, -1, null, canvasMainPath),
+            planArtifactPrintIntercept("data", null, -1, null, canvasMainPath, ownHost),
         )
         assertEquals(
             ArtifactInterceptPlan.PassThrough,
-            planArtifactPrintIntercept("blob", null, -1, null, canvasMainPath),
+            planArtifactPrintIntercept("blob", null, -1, null, canvasMainPath, ownHost),
         )
         assertEquals(
             ArtifactInterceptPlan.Forbidden,
-            planArtifactPrintIntercept("https", "evil.example", -1, "/steal", canvasMainPath),
+            planArtifactPrintIntercept("https", "evil.example", -1, "/steal", canvasMainPath, ownHost),
         )
         assertEquals(
             ArtifactInterceptPlan.Forbidden,
-            planArtifactPrintIntercept("http", "fonts.googleapis.com", -1, "/css2", canvasMainPath),
+            planArtifactPrintIntercept("http", "fonts.googleapis.com", -1, "/css2", canvasMainPath, ownHost),
         )
         assertEquals(
             ArtifactInterceptPlan.Forbidden,
-            planArtifactPrintIntercept("https", "fonts.googleapis.com", 8443, "/css2", canvasMainPath),
+            planArtifactPrintIntercept("https", "fonts.googleapis.com", 8443, "/css2", canvasMainPath, ownHost),
         )
         assertEquals(
             ArtifactInterceptPlan.Forbidden,
-            planArtifactPrintIntercept("file", "", -1, "/etc/passwd", canvasMainPath),
+            planArtifactPrintIntercept("file", "", -1, "/etc/passwd", canvasMainPath, ownHost),
         )
         assertEquals(
             ArtifactInterceptPlan.Forbidden,
-            planArtifactPrintIntercept("content", "media", -1, "/1", canvasMainPath),
+            planArtifactPrintIntercept("content", "media", -1, "/1", canvasMainPath, ownHost),
         )
     }
 
@@ -566,6 +642,8 @@ class ArtifactExportTest {
         )
         assertEquals(listOf(ArtifactExportFormat.PDF), forwardFormatsForKind(ArtifactKind.WEB))
         assertEquals(listOf(ArtifactExportFormat.PDF), forwardFormatsForKind(ArtifactKind.CANVAS))
+        assertTrue(forwardFormatsForKind(ArtifactKind.DIAGRAM).isEmpty())
+        assertTrue(forwardFormatsForKind(ArtifactKind.UNKNOWN).isEmpty())
     }
 
     @Test

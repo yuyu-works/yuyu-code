@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuBrandIcon
@@ -30,6 +31,8 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuProtectedSurface
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
+import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 
 /**
  * Centered 64 dp Kettu brand icon badge displayed over the multitasking privacy blur in Android
@@ -75,6 +78,8 @@ fun RecentsPrivacyBlurOverlay(
 fun YuyuLockCoverScreen(
     onUnlock: () -> Unit,
     modifier: Modifier = Modifier,
+    failure: AppLockFailure? = null,
+    onOpenSecuritySettings: (() -> Unit)? = null,
 ) {
     YuyuProtectedSurface {
         val colors = Palette.colors
@@ -99,6 +104,25 @@ fun YuyuLockCoverScreen(
                 style = YuyuType.navTitle,
                 color = colors.ink,
             )
+            if (failure != null) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = failure.message,
+                    style = YuyuType.facts,
+                    color = colors.dangerStrong,
+                    textAlign = TextAlign.Center,
+                )
+                if (failure.needsDeviceSetup && onOpenSecuritySettings != null) {
+                    Spacer(Modifier.height(14.dp))
+                    YuyuButton(
+                        text = YuyuStrings.t("Open security settings"),
+                        icon = YuyuIcon.External,
+                        style = YuyuButtonStyle.Subtle,
+                        compact = true,
+                        onClick = onOpenSecuritySettings,
+                    )
+                }
+            }
             Spacer(Modifier.weight(1f))
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,

@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -67,6 +68,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.composer.PluginMentionGroup
 import com.anzhiyu.yuyucode.android.ui.main.pickerConnection
@@ -165,7 +167,9 @@ internal fun NewSessionComputerSheet(
                 )
             } else {
                 YuyuCard(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .sheetProtectedBody(),
                     cornerRadius = 16.dp,
                     padding = PaddingValues(0.dp),
                 ) {
@@ -309,9 +313,7 @@ internal fun NewSessionProjectSheet(
                 .fillMaxWidth()
                 .imePadding()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
+                .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SheetHeaderRow(
@@ -320,6 +322,15 @@ internal fun NewSessionProjectSheet(
                 onClose = onDismiss,
             )
 
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .sheetProtectedBody()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             PickerSearchField(
                 query = query,
                 onQueryChange = { query = it },
@@ -537,6 +548,7 @@ internal fun NewSessionProjectSheet(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -592,9 +604,7 @@ internal fun NewSessionAgentSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
+                .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SheetHeaderRow(
@@ -603,6 +613,15 @@ internal fun NewSessionAgentSheet(
                 onClose = onDismiss,
             )
 
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .sheetProtectedBody()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             Text(
                 text = YuyuStrings.t("Agents"),
                 style = YuyuType.section.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
@@ -914,6 +933,7 @@ internal fun NewSessionAgentSheet(
                     )
                     YuyuIconView(icon = YuyuIcon.ChevronRight, size = 15.dp, tint = colors.faint)
                 }
+            }
             }
         }
     }

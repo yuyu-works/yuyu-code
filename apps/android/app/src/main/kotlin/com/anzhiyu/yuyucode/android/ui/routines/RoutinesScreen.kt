@@ -1,8 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.routines
 import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
-
 import androidx.compose.animation.AnimatedVisibility
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -81,6 +81,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RoutineRunRef
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -100,6 +101,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarOverlayPadding
 import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarScrollReporter
@@ -130,6 +132,7 @@ import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.ResolvedScheduleZone
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineChange
 import com.anzhiyu.yuyucode.kit.model.RoutineDraft
@@ -140,8 +143,10 @@ import com.anzhiyu.yuyucode.kit.model.RunStatus
 import com.anzhiyu.yuyucode.kit.model.RunTrigger
 import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.model.ScheduleProblem
+import com.anzhiyu.yuyucode.kit.model.ScheduleZoneSource
 import com.anzhiyu.yuyucode.kit.model.ScheduledRun
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.model.resolveScheduleEvaluationZone
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -1278,6 +1283,7 @@ private fun RoutineRowCard(
                 checked = routine.enabled,
                 onCheckedChange = onToggleEnabled,
                 enabled = hostOnline && !switchBusy,
+                label = routine.name,
             )
         }
 
@@ -1681,6 +1687,7 @@ fun RoutineDetailScreen(
     val formState by autoSave.state.collectAsState()
     val routine = formState.routine
     var confirmingAccess by remember(autoSave) { mutableStateOf<Routine?>(null) }
+    var hostTimeZone by remember(host.id) { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
@@ -1743,6 +1750,7 @@ fun RoutineDetailScreen(
         reloading = true
         runCatching { host.client.routines() }
             .onSuccess { list ->
+                hostTimeZone = list.timeZone
                 val found = list.routines.firstOrNull { it.id == routineId }
                 if (found != null) {
                     loadError = null
@@ -1785,6 +1793,7 @@ fun RoutineDetailScreen(
 
         val listResult = runCatching { host.client.routines() }
         listResult.onSuccess { list ->
+            hostTimeZone = list.timeZone
             val found = list.routines.firstOrNull { it.id == routineId }
             if (found != null) {
                 autoSave.onRoutineSnapshot(found, forceSyncForm = true)
@@ -2081,7 +2090,13 @@ fun RoutineDetailScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 // Enabled switch saves immediately
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .kettuSwitchRow(
+                                            checked = editEnabled,
+                                            enabled = host.isOnline,
+                                            onCheckedChange = { next -> autoSave.updateEnabled(next) },
+                                        ),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
@@ -2107,6 +2122,7 @@ fun RoutineDetailScreen(
                                             autoSave.updateEnabled(next)
                                         },
                                         enabled = host.isOnline,
+                                        decorative = true,
                                     )
                                 }
 
@@ -2144,11 +2160,13 @@ fun RoutineDetailScreen(
                         ScheduleEditorCard(
                             schedule = editSchedule,
                             onChange = { nextSchedule ->
-                                autoSave.updateSchedule(nextSchedule, nowMs)
+                                val nextZone = resolveScheduleEvaluationZone(nextSchedule.timeZone, hostTimeZone)
+                                autoSave.updateSchedule(nextSchedule, nowMs, nextZone.zoneId)
                             },
                             nowMs = nowMs,
                             isZh = isZh,
                             hostName = hState.name,
+                            hostTimeZone = hostTimeZone,
                             savedSchedule = routine?.schedule,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
@@ -2222,7 +2240,7 @@ fun RoutineDetailScreen(
                                         ) {
                                             routineModelChoices.forEach { choice ->
                                                 FilterChipPill(
-                                                    label = choice.name,
+                                                    label = hState.formatModelChoiceLabel(editAgentId, choice.value) ?: choice.name,
                                                     selected = choice.value == chosenModelVal,
                                                     onClick = {
                                                         val nextEffort = hState.selectableEffortOption(editAgentId, choice.value)
@@ -2357,7 +2375,7 @@ fun RoutineDetailScreen(
                                         )
                                     }
                                     Text(
-                                        text = formatRelativeFuture(nextScheduledAt, nowMs, isZh),
+                                        text = formatRelativeFuture(hState.phoneTime(nextScheduledAt), nowMs, isZh),
                                         style = YuyuType.facts,
                                         color = colors.ink3,
                                     )
@@ -2849,7 +2867,21 @@ fun NewRoutineScreen(
         }
     }
 
-    val scheduleProblem = remember(schedule, nowMs) { schedule.problem(nowMs) }
+    var hostTimeZone by remember(selectedHost?.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(selectedHost?.id, selectedHostOnline) {
+        val target = selectedHost
+        if (target == null || !selectedHostOnline) return@LaunchedEffect
+        runCatching { target.client.routines().timeZone }
+            .onSuccess { hostTimeZone = it }
+    }
+
+    val resolvedScheduleZone = remember(schedule.timeZone, hostTimeZone) {
+        resolveScheduleEvaluationZone(schedule.timeZone, hostTimeZone)
+    }
+    val scheduleProblem = remember(schedule, nowMs, resolvedScheduleZone.zoneId) {
+        schedule.problem(nowMs, resolvedScheduleZone.zoneId)
+    }
     val canSubmit = selectedHost != null &&
         selectedHostOnline &&
         name.trim().isNotEmpty() &&
@@ -3040,7 +3072,7 @@ fun NewRoutineScreen(
                             ) {
                                 newRoutineModelChoices.forEach { c ->
                                     FilterChipPill(
-                                        label = c.name,
+                                        label = hState.formatModelChoiceLabel(agentId, c.value) ?: c.name,
                                         selected = c.value == pickedVal,
                                         onClick = {
                                             val nextEffort = hState?.selectableEffortOption(agentId, c.value)
@@ -3137,6 +3169,7 @@ fun NewRoutineScreen(
                 nowMs = nowMs,
                 isZh = isZh,
                 hostName = hState?.name,
+                hostTimeZone = hostTimeZone,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
 
@@ -3235,11 +3268,15 @@ private fun ScheduleEditorCard(
     nowMs: Double,
     isZh: Boolean,
     hostName: String? = null,
+    hostTimeZone: String? = null,
     savedSchedule: Schedule? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val zoneId = remember { ZoneId.systemDefault() }
+    val resolvedZone = remember(schedule.timeZone, hostTimeZone) {
+        resolveScheduleEvaluationZone(schedule.timeZone, hostTimeZone)
+    }
+    val zoneId = resolvedZone.zoneId
     val locale = if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
 
     fun inferMode(s: Schedule): ScheduleMode = when (s) {
@@ -3261,8 +3298,8 @@ private fun ScheduleEditorCard(
         }
     }
 
-    val defaultTomorrow = remember {
-        LocalDateTime.now().plusDays(1).withHour(9).withMinute(0)
+    val defaultTomorrow = remember(zoneId) {
+        LocalDateTime.now(zoneId).plusDays(1).withHour(9).withMinute(0)
     }
     var onceDateText by remember {
         mutableStateOf(
@@ -3297,7 +3334,7 @@ private fun ScheduleEditorCard(
     var intervalMinutes by remember {
         mutableIntStateOf((schedule as? Schedule.Every)?.minutes ?: 60)
     }
-    val initialEveryFrom = remember(schedule) {
+    val initialEveryFrom = remember(schedule, zoneId) {
         val fromMs = (schedule as? Schedule.Every)?.from ?: nowMs
         Instant.ofEpochMilli(fromMs.toLong()).atZone(zoneId)
     }
@@ -3320,21 +3357,22 @@ private fun ScheduleEditorCard(
 
     fun emitForMode(targetMode: ScheduleMode) {
         val hhmm = formatHHmm(clockHour, clockMinute)
+        val explicitTz = schedule.timeZone
         val next: Schedule = when (targetMode) {
-            ScheduleMode.ONCE -> Schedule.Once("${onceDateText.trim()}T$hhmm")
-            ScheduleMode.DAILY -> Schedule.Weekly(days = listOf(0, 1, 2, 3, 4, 5, 6), time = hhmm)
-            ScheduleMode.WEEKLY -> Schedule.Weekly(days = weeklyDays.sorted(), time = hhmm)
+            ScheduleMode.ONCE -> Schedule.Once("${onceDateText.trim()}T$hhmm", timeZone = explicitTz)
+            ScheduleMode.DAILY -> Schedule.Weekly(days = listOf(0, 1, 2, 3, 4, 5, 6), time = hhmm, timeZone = explicitTz)
+            ScheduleMode.WEEKLY -> Schedule.Weekly(days = weeklyDays.sorted(), time = hhmm, timeZone = explicitTz)
             ScheduleMode.INTERVAL -> Schedule.Every(
                 minutes = intervalMinutes.coerceIn(Schedule.EVERY_RANGE.first, Schedule.EVERY_RANGE.last),
                 from = everyFromEpochMs(everyFromHour, everyFromMinute),
             )
-            ScheduleMode.CRON -> Schedule.CronExpr(cronText)
+            ScheduleMode.CRON -> Schedule.CronExpr(cronText, timeZone = explicitTz)
         }
         onChange(next)
     }
 
-    val problem = remember(schedule, nowMs) { schedule.problem(nowMs, zoneId) }
-    val nextThree = remember(schedule, nowMs) {
+    val problem = remember(schedule, nowMs, zoneId) { schedule.problem(nowMs, zoneId) }
+    val nextThree = remember(schedule, nowMs, zoneId) {
         if (problem == null) schedule.nextThreeRuns(nowMs, zoneId) else emptyList()
     }
 
@@ -3614,7 +3652,7 @@ private fun ScheduleEditorCard(
                                     )
                                 }
                                 Text(
-                                    text = formatFullDateTime(item.at, isZh),
+                                    text = formatFullDateTime(item.at, isZh, zoneId),
                                     style = YuyuType.facts,
                                     color = colors.ink,
                                     modifier = Modifier.weight(1f),
@@ -3635,11 +3673,7 @@ private fun ScheduleEditorCard(
         }
 
         // Footnote: timezone note + "Not saved..." note when edited schedule is invalid
-        val zoneNote = if (!hostName.isNullOrBlank()) {
-            YuyuStrings.tf("In %@’s time zone.", hostName)
-        } else {
-            YuyuStrings.t("In local time.")
-        }
+        val zoneNote = scheduleZoneFootnote(hostName, resolvedZone)
         val wakeNote = YuyuStrings.t("A run missed while the computer sleeps starts when it wakes.")
         Text(
             text = "$zoneNote $wakeNote",
@@ -3768,14 +3802,20 @@ private fun PermissionScopeSelector(
             onSelect = { onChange(scope.copy(level = it)) },
         )
         if (botFullAccess != null && scope.level == PermissionScope.Level.COMMANDS) {
+            val fullAccessLabel = YuyuStrings.t("Full access")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 YuyuIconView(YuyuIcon.Shield, size = 16.dp, tint = colors.ink2)
-                Text(YuyuStrings.t("Full access"), modifier = Modifier.weight(1f), style = YuyuType.body, color = colors.ink)
-                YuyuSwitch(checked = botFullAccess, onCheckedChange = onFullAccess, enabled = accessEnabled)
+                Text(fullAccessLabel, modifier = Modifier.weight(1f), style = YuyuType.body, color = colors.ink)
+                YuyuSwitch(
+                    checked = botFullAccess,
+                    onCheckedChange = onFullAccess,
+                    enabled = accessEnabled,
+                    label = fullAccessLabel,
+                )
             }
             Text(
                 text = fullAccessDetail(isZh),
@@ -3797,7 +3837,12 @@ private fun PermissionScopeSelector(
             )
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .kettuSwitchRow(
+                    checked = scope.web,
+                    onCheckedChange = { onChange(scope.copy(web = it)) },
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -3809,6 +3854,7 @@ private fun PermissionScopeSelector(
             YuyuSwitch(
                 checked = scope.web,
                 onCheckedChange = { onChange(scope.copy(web = it)) },
+                decorative = true,
             )
         }
     }
@@ -4351,8 +4397,32 @@ private fun formatShortDateTime(atMs: Double, nowMs: Double, isZh: Boolean): Str
     }
 }
 
-private fun formatFullDateTime(atMs: Double, isZh: Boolean): String {
-    val zone = ZoneId.systemDefault()
+internal fun scheduleZoneFootnote(
+    hostName: String?,
+    resolvedZone: ResolvedScheduleZone,
+): String = when (resolvedZone.source) {
+    ScheduleZoneSource.SCHEDULE -> YuyuStrings.tf("In %@ time zone.", resolvedZone.zoneId.id)
+    ScheduleZoneSource.HOST -> if (!hostName.isNullOrBlank()) {
+        YuyuStrings.tf("In %@’s time zone (%@).", hostName, resolvedZone.zoneId.id)
+    } else {
+        YuyuStrings.tf("In %@ time zone.", resolvedZone.zoneId.id)
+    }
+    ScheduleZoneSource.PHONE_FALLBACK -> if (!hostName.isNullOrBlank()) {
+        YuyuStrings.tf(
+            "Preview uses this phone's time zone (%@); %@ didn't report its time zone.",
+            resolvedZone.zoneId.id,
+            hostName,
+        )
+    } else {
+        YuyuStrings.tf("Preview uses this phone's time zone (%@).", resolvedZone.zoneId.id)
+    }
+}
+
+private fun formatFullDateTime(
+    atMs: Double,
+    isZh: Boolean,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
     val target = Instant.ofEpochMilli(atMs.toLong()).atZone(zone)
     val pattern = if (isZh) "M月d日 E HH:mm" else "EEE, MMM d · HH:mm"
     return target.format(DateTimeFormatter.ofPattern(pattern, if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH))

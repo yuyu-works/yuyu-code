@@ -24,6 +24,10 @@ import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionView
+import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
@@ -142,6 +146,80 @@ class HostClockHostModelTest {
         val host = connect(computer)
         try {
             assertEquals(emptyList<JsonObject>(), computer.snapshotsAsked)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `clock difference is read when only a workflow step session is running`() = runTest {
+        val workflowComputer = object : HostChannel {
+            override val events: Flow<HostEvent> = MutableSharedFlow()
+            val snapshotsAsked = mutableListOf<JsonObject>()
+            override fun hasFeature(feature: String): Boolean = false
+            override suspend fun request(method: String, params: JsonObject): JsonElement? = when (method) {
+                "sessions.list" -> buildJsonArray {}
+                "tasks.list" -> YuyuJson.encodeToJsonElement(
+                    listOf(
+                        TaskSummary(
+                            id = "task-1",
+                            projectPath = "/work/app",
+                            title = "Workflow",
+                            workflowId = "wf-1",
+                            workflowName = "Feature",
+                            status = TaskStatus.RUNNING,
+                            steps = listOf(
+                                TaskStepSummary(
+                                    id = "impl",
+                                    name = "Implement",
+                                    state = StepState.RUNNING,
+                                    rounds = 1,
+                                    agentId = "codex",
+                                    sessionId = "sess-step-1",
+                                    startedAt = TURN_STARTED,
+                                ),
+                            ),
+                            createdAt = 1_000.0,
+                            updatedAt = 2_000.0,
+                        ),
+                    ),
+                )
+                "sessions.snapshot" -> {
+                    snapshotsAsked += params
+                    buildJsonObject {
+                        put(
+                            "session",
+                            YuyuJson.encodeToJsonElement(
+                                SessionView(
+                                    id = "sess-step-1",
+                                    agentId = "codex",
+                                    projectPath = "/work/app",
+                                    status = SessionStatus.RUNNING,
+                                    title = "Implement",
+                                    createdAt = 1_000.0,
+                                    updatedAt = 2_000.0,
+                                ),
+                            ),
+                        )
+                        put("entries", buildJsonArray {})
+                        put("seq", 1)
+                        put("hostNow", PHONE_NOW - 300_000.0)
+                    }
+                }
+                else -> JsonNull
+            }
+        }
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 9 }),
+            channel = workflowComputer,
+            deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+            nowMs = { PHONE_NOW },
+        ).also { runCurrent() }
+        try {
+            assertEquals(300_000L, host.state.value.clockOffsetMs)
+            assertEquals(1, workflowComputer.snapshotsAsked.size)
+            assertEquals("\"sess-step-1\"", workflowComputer.snapshotsAsked.single()["sessionId"].toString())
         } finally {
             host.stop()
         }

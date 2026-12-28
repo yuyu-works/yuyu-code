@@ -114,6 +114,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.hosts.AccountPairingModalContent
@@ -2570,6 +2571,7 @@ private fun NotifySwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .kettuSwitchRow(checked = checked, onCheckedChange = onCheckedChange)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2587,7 +2589,7 @@ private fun NotifySwitchRow(
             Text(text = title, style = YuyuType.rowTitle.copy(fontSize = 15.sp), color = colors.ink)
             Text(text = subtitle, style = YuyuType.facts, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        YuyuSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        YuyuSwitch(checked = checked, onCheckedChange = onCheckedChange, decorative = true)
     }
 }
 
