@@ -276,7 +276,15 @@ class PairingAndDiscoveryTest {
     }
 
     @Test
-    fun `AccountPairing 完整同账号发现配对握手与确认流程`() = runBlocking {
+    fun `AccountPairing 完整同账号发现配对握手与确认流程`() = runAccountPairing(confirm = true)
+
+    @Test
+    fun `early welcome leaves the host store empty`() = runAccountPairing(confirm = false)
+
+    @Test
+    fun `early welcome preserves an existing host`() = runAccountPairing(confirm = false, existing = true)
+
+    private fun runAccountPairing(confirm: Boolean, existing: Boolean = false) = runBlocking {
         val dir = Files.createTempDirectory("kettu-acc-pair").toFile()
         val storeFile = File(dir, "known-hosts.json")
         try {
@@ -316,8 +324,7 @@ class PairingAndDiscoveryTest {
 
                 val hello = nextJson()
                 assertEquals("hello", hello.str("type"))
-                val confirm = nextJson()
-                assertEquals("pair-confirm", confirm.str("type"))
+                if (confirm) assertEquals("pair-confirm", nextJson().str("type"))
                 sendJson(
                     jsonObj(
                         "type" to "welcome",
@@ -331,6 +338,11 @@ class PairingAndDiscoveryTest {
                 )
             }
 
+            val store = KnownHostStore(storeFile)
+            if (existing) {
+                store.save(KnownHost(name = "Original", publicKey = hostKey.publicKey, accountId = "acc-1"))
+            }
+            val before = store.hosts.toList()
             val accountHost = AccountHost(
                 relayId = Relay.hostId(ByteArray(32) { 3 }),
                 publicKey = hostKey.publicKey,
@@ -343,7 +355,7 @@ class PairingAndDiscoveryTest {
                 device = PairingDevice("Pixel 9", "Pixel"),
                 client = ClientInfo(version = "0.1.0", platform = "android"),
                 deviceKey = { deviceKey },
-                store = KnownHostStore(storeFile),
+                store = store,
                 accountId = "acc-1",
             ) { deviceEnd to "https://relay.kettu.sh" }
 
@@ -351,7 +363,7 @@ class PairingAndDiscoveryTest {
             val collectJob = launch {
                 pairing.steps().collect { step ->
                     collected.add(step)
-                    if (step is AccountPairing.Step.Compare && !step.matched) {
+                    if (confirm && step is AccountPairing.Step.Compare && !step.matched) {
                         pairing.match(true)
                     }
                     if (step is AccountPairing.Step.Added || step is AccountPairing.Step.Failed) {
@@ -365,6 +377,12 @@ class PairingAndDiscoveryTest {
             assertNotNull(hostDerivedCode)
             assertEquals(AccountPairing.Step.Connecting, collected.first())
             assertTrue(collected.contains(AccountPairing.Step.Compare(hostDerivedCode!!, false)))
+            if (!confirm) {
+                assertEquals(before, store.hosts)
+                assertEquals(before, KnownHostStore(storeFile).hosts)
+                assertEquals(AccountPairing.Step.Failed(AccountPairingFailure.VOID), collected.last())
+                return@runBlocking
+            }
             assertTrue(collected.contains(AccountPairing.Step.Compare(hostDerivedCode!!, true)))
             val added = collected.last() as AccountPairing.Step.Added
             assertEquals("Mac Studio", added.host.name)
@@ -748,7 +766,12 @@ class PairingAndDiscoveryTest {
     }
 
     @Test
-    fun `AccountPairing viaOwnRelay 免账号无令牌拨号且 welcome 缺 relay 时保留 own 与 pin 且 accountId 为 null`() = runBlocking {
+    fun `AccountPairing viaOwnRelay 免账号无令牌拨号且 welcome 缺 relay 时保留 own 与 pin 且 accountId 为 null`() = runOwnRelayPairing(confirm = true)
+
+    @Test
+    fun `early welcome via own relay leaves the host store empty`() = runOwnRelayPairing(confirm = false)
+
+    private fun runOwnRelayPairing(confirm: Boolean) = runBlocking {
         val dir = Files.createTempDirectory("kettu-own-relay-pair").toFile()
         val storeFile = File(dir, "known-hosts.json")
         try {
@@ -787,7 +810,7 @@ class PairingAndDiscoveryTest {
                 sendJson(jsonObj("type" to "pair-nonce", "nonce" to Base64Url.encode(ByteArray(32) { 0x33 })))
                 nextJson() // pair-reveal
                 nextJson() // hello
-                nextJson() // pair-confirm
+                if (confirm) assertEquals("pair-confirm", nextJson().str("type"))
                 // 刻意不携带 welcome.relay，验证 fallback 构造是否完整保留自建中继与证书 Pin
                 sendJson(
                     jsonObj(
@@ -857,7 +880,7 @@ class PairingAndDiscoveryTest {
             val collectJob = launch {
                 pairing.steps().collect { step ->
                     steps.add(step)
-                    if (step is AccountPairing.Step.Compare && !step.matched) {
+                    if (confirm && step is AccountPairing.Step.Compare && !step.matched) {
                         pairing.match(true)
                     }
                     if (step is AccountPairing.Step.Added || step is AccountPairing.Step.Failed) {
@@ -873,6 +896,12 @@ class PairingAndDiscoveryTest {
             assertEquals(Relay.connectMessage(null), connectText.get())
             assertFalse(connectText.get()!!.contains("\"token\""), "自建中继 connect 帧绝不可携带 token 字段")
 
+            if (!confirm) {
+                assertTrue(steps.any { it is AccountPairing.Step.Compare && !it.matched })
+                assertTrue(KnownHostStore(storeFile).hosts.isEmpty())
+                assertEquals(AccountPairing.Step.Failed(AccountPairingFailure.VOID), steps.last())
+                return@runBlocking
+            }
             val added = steps.last() as AccountPairing.Step.Added
             assertNull(added.host.accountId, "自建中继配对保存的主机 accountId 必须为 null")
             assertEquals(ownOrigin, added.host.lastRelay)
