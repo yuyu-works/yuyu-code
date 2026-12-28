@@ -285,6 +285,8 @@ public struct TaskDeliveryEntry: Decodable, Hashable, Sendable {
   /// The steps that ran, and how long the task took from its start.
   public var steps: Int
   public var durationMs: Double
+  public var heldForUser: Bool?
+  public var conclusion: String?
   public var deliverables: [Deliverable]
   public var written: Written?
   /// When the user last asked the session's agent to publish that workflow.

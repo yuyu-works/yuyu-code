@@ -520,6 +520,18 @@ private struct TaskNeedDock: View {
           retry(stepId)
         }
       } others: {
+        if view.workflow.steps.first(where: { $0.id == stepId })?.by == .agent {
+          Button {
+            actions.pick(stepId)
+          } label: {
+            Label {
+              Text("Choose who does it")
+            } icon: {
+              Image(icon: .pin)
+            }
+          }
+          .buttonStyle(.dock(.secondary))
+        }
         if let sessionId = round(roundId)?.sessionId {
           Button {
             actions.openSession(sessionId)

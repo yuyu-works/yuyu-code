@@ -50,7 +50,7 @@ struct HomeView: View {
       if key.activity {
         let live = RunningNowItem.items(in: app)
         return HomeContent(
-          runningCount: live.count { $0.group == .running },
+          runningCount: live.count { $0.group == .running && !$0.host.isCutOff },
           activity: HomeActivity(app, hosts: hosts, live: live))
       }
       return HomeContent.build(
@@ -524,6 +524,7 @@ struct HomeView: View {
       .trackHomeAnchor(item.foldKey, in: app)
       .homeListRow()
       if unfolded {
+        WorkflowMovedNotice(item: item).transition(.identity).zIndex(-1)
         let shortened = app.folds.isShortened(key: item.foldKey)
         let shown = item.visibleRows(app.folds)
         ForEach(shown) { row in

@@ -256,7 +256,10 @@ struct ConversationItemView: View, Equatable {
       SurfaceAccessCard(entry: entry, agentId: model.agentId ?? "", agentName: model.agentName)
     case .elicitation(let tool, let asked): ElicitationLine(tool: tool, asked: asked, model: model)
     case .stepCheck(let tool, let kind): StepCheckCard(tool: tool, kind: kind, model: model)
-    case .taskDelivery(let entry): TaskDeliveryBlock(entry: entry, model: model)
+    case .taskDelivery(let entry):
+      if !model.displaysWorkflowCard(entry.taskId) {
+        WorkflowReturnCard(model: model, taskId: entry.taskId, entry: entry)
+      }
     case .pluginDenial(let entry): PluginDenialLine(entry: entry)
     case .changes(_, let files): ChangesCard(files: files, model: model)
     case .turnFooter(_, let reply, let durationMs): TurnFooter(reply: reply, durationMs: durationMs, model: model)

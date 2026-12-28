@@ -48,7 +48,7 @@ struct PinPickerTarget: Identifiable {
       let node = host.homeTree.first(where: { $0.task?.id == task.id })
       let current = TaskPinTransition.effectiveScope(
         taskScope: currentTask.effectivePinScope,
-        originSessionScope: node?.startedHereSession?.effectivePinScope
+        originSessionScope: nil
       )
       return PinMenuInput(
         kind: .task(scratch: node?.scratch ?? false),
@@ -203,10 +203,9 @@ extension AppModel {
   func pinTask(_ host: HostModel, _ task: TaskSummary, to scope: PinScope?, showToast: Bool = true) {
     let currentTask = host.tasks[task.id] ?? task
     let node = host.homeTree.first(where: { $0.task?.id == task.id })
-    let origin = node?.startedHereSession
     let transition = TaskPinTransition.plan(
       taskScope: currentTask.effectivePinScope,
-      originSessionScope: origin?.effectivePinScope,
+      originSessionScope: nil,
       target: scope
     )
     guard !transition.isNoOp else { return }
@@ -217,7 +216,6 @@ extension AppModel {
       case .global: showsComputerLevel ? .computer(hostId: host.id) : .topPinned
       case .project, nil: .project(hostId: host.id, path: projectPath)
       }
-    let originId = origin?.id
     let noteId =
       showToast
       ? showPinToastIfNeeded(scope: scope, destination: destination) { [weak self] in
@@ -226,7 +224,7 @@ extension AppModel {
           host,
           taskId: task.id,
           taskChange: transition.undoTaskChange,
-          originSessionId: originId,
+          originSessionId: nil,
           originSessionChange: transition.undoOriginSessionChange
         )
       }
@@ -235,7 +233,7 @@ extension AppModel {
       host,
       taskId: task.id,
       taskChange: transition.taskChange,
-      originSessionId: originId,
+      originSessionId: nil,
       originSessionChange: transition.originSessionChange
     ) { [weak self] in
       self?.clearToastIfMatching(noteId)

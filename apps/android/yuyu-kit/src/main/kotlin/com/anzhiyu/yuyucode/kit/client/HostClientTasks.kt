@@ -112,10 +112,12 @@ suspend fun HostClient.removeTaskWorktree(
     put("expected", inspected.expectedJson())
 })
 
-suspend fun HostClient.addTaskNote(taskId: String, text: String): TaskView =
+/** [requestId] is an idempotency key as in `prompt`, which older hosts do not know. */
+suspend fun HostClient.addTaskNote(taskId: String, text: String, requestId: String? = null): TaskView =
     call("tasks.note", buildJsonObject {
         put("taskId", taskId)
         put("text", text)
+        if (requestId != null) put("requestId", requestId)
     })
 
 suspend fun HostClient.pinStep(taskId: String, stepId: String, pick: StepPick?): TaskView =

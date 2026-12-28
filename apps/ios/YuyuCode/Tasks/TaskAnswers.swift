@@ -97,15 +97,28 @@ struct TaskLeftNotes: View {
 
 /// The files and links a round handed in, beside its document and note.
 struct TaskHandedFiles: View {
+  @Environment(AppModel.self) private var app
+  @Environment(\.openURL) private var openURL
+  @State private var openedFile: WorkflowOutput.File?
   let round: RoundView
   let host: HostModel
 
   var body: some View {
     let files = round.handedFiles
     if !files.isEmpty {
-      TaskDeliverableRows(deliverables: files, host: host) { _, _ in }
-        .padding(.horizontal, 11)
-        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      WorkflowOutputRows(outputs: WorkflowOutput.list(files, branch: nil, on: host)) { target in
+        switch target {
+        case .document(let id, _): app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+        case .link(let url): openURL(url)
+        case .file(let file): openedFile = file
+        }
+      }
+      .sheet(item: $openedFile) { DeliveredFileSheet(host: host, path: $0.id) }
+      .task(id: files) {
+        for case .pullRequest(let url) in files {
+          if let reference = URL(string: url).flatMap(GitHubReference.init(link:)) { host.references.read(reference) }
+        }
+      }
     }
   }
 }

@@ -12,26 +12,33 @@ struct TaskActions {
   let removeWorktree: (TaskKeptWorktree) -> Void
 }
 
-/// A workflow task's page: its ring and name over its workflow and step in the bar, which opens its
-/// menu, and its panel at the right; Timeline and Flowchart on a glass switch under the bar,
-/// opening on the Flowchart. What waits for the person is answered in the dock at the bottom: on
-/// the Flowchart it folds into a pill until opened. On the Timeline the composer adds a note to
-/// the task, which moves nothing; an ended task says how it ended there instead.
+/// A workflow's page. Its bar holds the two halves that lead to the conversation it came from and
+/// back, and the menu of both what it works on and what can be done with it; under that is the
+/// page itself, its steps as cards or as a chart. What waits for the person is answered in the
+/// dock at the bottom, which over the chart folds into a pill; else a line there tells the step at
+/// work something, and nothing is there once it ended.
 struct TaskScreen: View {
   @State private var model: TaskPageModel
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.openURL) private var openURL
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var chart = true
-  /// The dock is open over the Flowchart, rather than folded into its pill.
+  @State private var openedFile: WorkflowOutput.File?
+  @State private var onScreen = false
+  @State private var chart = false
+  /// The step whose card is unfolded.
+  @State private var unfolded: String?
+  /// The left half is open on a conversation that is gone.
+  @State private var lost = false
+  /// What helps with a conversation that is not there is under way.
+  @State private var mending = false
+  /// The dock is open over the chart, rather than folded into its pill.
   @State private var docked = false
   @State private var met = false
-  @State private var onScreen = false
   /// What the dock shows when several wait, by its key; nil for the first.
   @State private var dockNeed: String?
-  @State private var menu: TaskBarMenu?
   @State private var renaming = false
-  @State private var cancelling = false
+  @State private var stopping = false
   @State private var deleting = false
   @State private var panel: TaskPanel?
   @State private var picking: PickTarget?
@@ -41,6 +48,8 @@ struct TaskScreen: View {
   @State private var panelSummary = PanelSummary()
   @State private var markedRead = false
   @State private var keyboard = KeyboardInsetObserver()
+  /// The page's width, which leaves the bar's two halves their room.
+  @State private var width: CGFloat = 0
 
   init(host: HostModel, taskId: String) {
     _model = State(initialValue: TaskPageModel(host: host, taskId: taskId))
@@ -50,25 +59,37 @@ struct TaskScreen: View {
 
   var body: some View {
     Group {
-      if let view = model.view {
-        page(view)
-      } else if model.removed {
+      if model.removed, model.view == nil {
         ContentUnavailableView {
-          Label("This task is gone", image: .flowchart)
+          Label {
+            Text("This workflow is gone", tableName: "Yuyu")
+          } icon: {
+            Image(icon: .flowchart)
+          }
         } description: {
           Text("It was deleted, or its computer no longer lists it.")
         }
-      } else if let failure = model.failure {
+      } else if model.view == nil, let failure = model.failure {
         ContentUnavailableView {
-          Label("Couldn't open this task", image: .alert)
+          Label {
+            Text("Couldn’t open this workflow", tableName: "Yuyu")
+          } icon: {
+            Image(icon: .alert)
+          }
         } description: {
           Text(failure)
         } actions: {
           Button("Try again") { Task { await model.read() } }.buttonStyle(.primary)
         }
+      } else if let task = model.summary {
+        page(task, model.view)
       } else if !host.state.isConnected && host.loaded {
         ContentUnavailableView {
-          Label("Couldn't open this task", image: .wifiOff)
+          Label {
+            Text("Couldn’t open this workflow", tableName: "Yuyu")
+          } icon: {
+            Image(icon: .wifiOff)
+          }
         } description: {
           Text("Its computer isn't connected. It shows again once it is.")
         }
@@ -76,61 +97,46 @@ struct TaskScreen: View {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
-    .background(Palette.app)
+    .deskGround()
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.width
+    } action: {
+      width = $0
+    }
     .toolbarVisibility(.hidden, for: .tabBar)
     .toolbarVisibility(.visible, for: .navigationBar)
     .toolbar {
-      if let summary = model.summary {
-        ToolbarItem(placement: .principal) { titleButton(summary) }
+      if let task = model.summary {
+        ToolbarItem(placement: .principal) { title(task) }
         ToolbarItem(placement: .topBarTrailing) {
-          Button {
-            toggle(.panel)
+          PopButton {
+            panelItems + [.line] + menuItems(task)
           } label: {
             PanelButtonLabel(dot: panelSummary.hasNew)
           }
-          .accessibilityLabel("Task panel")
+          .accessibilityLabel("More")
         }
       }
     }
     .navigationBarTitleDisplayMode(.inline)
-    .allowsHitTesting(menu == nil)
-    .overlay {
-      if menu != nil {
-        Color.black.opacity(0.001).ignoresSafeArea()
-          .onTapGesture(perform: closeMenu)
-          .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in closeMenu() })
-          .accessibilityHidden(true)
-      }
-    }
-    .overlay(alignment: .topTrailing) {
-      if menu == .panel {
-        GeometryReader { geometry in
-          let maxHeight = FloatingMenuLayout.maxHeightBelow(
-            containerHeight: geometry.size.height,
-            topOffset: 2
-          )
-          panelMenu(maxHeight: maxHeight)
-            .padding(.trailing, 14)
-            .padding(.top, 2)
-            .frame(maxWidth: .infinity, alignment: .topTrailing)
-        }
-        .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
-      }
-    }
+    .onAppear { onScreen = true }
+    .onDisappear { onScreen = false }
     .navigationDestination(item: $panel) { item in
       TaskPanelPage(panel: item, model: model, session: stepSession)
     }
     .navigationDestination(item: $stepOpened) { opened in
       SessionScreen(model: host.session(opened.id)).environment(\.taskBelow, model.taskId)
     }
-    .onChange(of: panel) { _, next in if next != nil { menu = nil } }
-    .onChange(of: stepOpened) { _, next in if next != nil { menu = nil } }
-    .onAppear { onScreen = true }
-    .onDisappear { (menu, onScreen) = (nil, false) }
+    .sheet(item: $openedFile) { DeliveredFileSheet(host: host, path: $0.id) }
     .drawer(item: $picking) { target in pickSheet(target) }
     .drawer(item: $removal) { WorktreeRemovalSheet(question: $0) }
     .task { await model.start() }
-    .task(id: worktree) {
+    // Deleted while this is open, or only out of the lists: its computer knows which.
+    .task(id: "\(sourceId ?? "")/\(host.state.isConnected)/\(isSourceListed)") {
+      if let sourceId { await host.askForSession(sourceId) }
+    }
+    // The step's session is known only once the workflow has been read, after the worktree.
+    .task(id: [worktree, stepSession?.id]) {
       guard let worktree, let sessionId = stepSession?.id else { return }
       await panelSummary.follow(host, projectPath: worktree, sessionId: sessionId)
     }
@@ -144,21 +150,13 @@ struct TaskScreen: View {
       if removed && model.view != nil { dismiss() }
     }
     .textAlert(
-      "Rename task", isPresented: $renaming, text: model.summary?.title ?? "", placeholder: "Title", confirm: "Rename"
+      "Rename", isPresented: $renaming, text: model.summary?.title ?? "", placeholder: "Title", confirm: "Rename"
     ) { title in
       let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty, trimmed != model.summary?.title else { return }
       Task { await model.update(title: String(trimmed.prefix(120))) }
     }
-    .alert(Text("Cancel \u{201C}\(model.summary?.title ?? "")\u{201D}?"), isPresented: $cancelling) {
-      Button("Cancel task", role: .destructive) { Task { await model.cancel() } }
-      Button("Keep running", role: .cancel) {}
-    } message: {
-      Text(
-        model.summary?.branch == nil
-          ? "The steps at work stop. Their sessions stay, so you can read what was done."
-          : "The steps at work stop. Their sessions, the task's worktree and its branch stay.")
-    }
+    .modifier(WorkflowStop(task: model.summary, host: host, presented: $stopping))
     .alert(Text("Delete \u{201C}\(model.summary?.title ?? "")\u{201D}?"), isPresented: $deleting) {
       Button("Delete", role: .destructive) {
         Task { if await model.delete() { dismiss() } }
@@ -185,7 +183,13 @@ struct TaskScreen: View {
     let hostId = host.id
     let taskRef = TaskRef(hostId: hostId, taskId: model.taskId)
     return TaskActions(
-      openSession: { stepOpened = StepOpened(id: $0) },
+      openSession: { id in
+        if id == sourceId, let session = source.session {
+          app.returnToSource(session, on: host)
+        } else {
+          stepOpened = StepOpened(id: id)
+        }
+      },
       openDocument: { app.openDocument(of: taskRef, roundId: $0, toReview: model.view?.waitsForReview($0) == true) },
       openReview: { openReview($0) },
       pick: { picking = PickTarget(stepId: $0) },
@@ -206,90 +210,147 @@ struct TaskScreen: View {
     }
   }
 
-  @ViewBuilder private func page(_ view: TaskView) -> some View {
-    let needs = TaskDock.needs(view)
-    let open = docked && !needs.isEmpty
-    let focus = open ? needs[TaskDock.index(of: dockNeed, in: needs)].stepId : nil
-    Group {
-      if chart {
-        TaskFlowchart(
-          view: view, host: host, actions: actions, focus: focus, controls: !open
-        ) {
-          if let need = needs.first {
-            TaskWaitPill(title: TaskDockWords.title(need, view: view, host: host)) {
-              withAnimation(.snappy(duration: 0.3)) {
-                dockNeed = nil
-                docked = true
-              }
-            }
-          } else if let kept = view.keptWorktrees, !kept.isEmpty {
-            TaskKeptPill(count: kept.count) { chart = false }
+  // MARK: The conversation it came from
+
+  private var sourceId: String? { model.summary?.from?.sessionId ?? model.view?.from?.sessionId }
+
+  private var isSourceListed: Bool { sourceId.flatMap { host.summary($0) } != nil }
+
+  private var source: WorkflowSource {
+    model.summary.map { host.workflowSource(of: $0, view: model.view) } ?? .checking
+  }
+
+  private func lack(_ task: TaskSummary) -> WorkflowLack? {
+    WorkflowLack(
+      source, task: task, hasOutputs: model.view?.deliverables?.isEmpty == false, computer: host.displayName)
+  }
+
+  /// The left half: to the conversation, or to what became of it.
+  private func goToSource() {
+    let source = source
+    if let session = source.session {
+      app.returnToSource(session, on: host)
+    } else if source.isLost {
+      withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { lost = true }
+    } else if source == .unknown {
+      mend(.retry)
+    }
+  }
+
+  private func mend(_ remedy: WorkflowLack.Remedy) {
+    guard let task = model.summary, !mending else { return }
+    switch remedy {
+    case .restore:
+      guard let session = source.session, let id = host.archivedRoot(of: session.id) else { return }
+      mending = true
+      Task {
+        defer { mending = false }
+        do {
+          try await host.client.unarchive(id)
+          app.returnToSource(session, on: host)
+        } catch {
+          model.actionError = host.words(for: error)
+        }
+      }
+    case .reconnect: host.retry()
+    case .carry: app.carryOn(task, model.view?.deliverables ?? [], on: host)
+    case .start: app.startNewSession(NewSessionTarget(hostId: host.id, projectPath: task.projectPath))
+    case .retry:
+      guard let sourceId else { return }
+      mending = true
+      Task {
+        await host.askForSession(sourceId)
+        mending = false
+      }
+    }
+  }
+
+  // MARK: The page
+
+  @ViewBuilder private func page(_ task: TaskSummary, _ view: TaskView?) -> some View {
+    let needs: [TaskNeed] = host.isCutOff ? [] : view.map(TaskDock.needs) ?? []
+    if lost, source.isLost, let gone = lack(task) {
+      WorkflowLostSource(lack: gone) { mend(gone.remedy) }
+        // It stands where the conversation would, on that page's ground.
+        .background {
+          ZStack {
+            Palette.app
+            ThemeBackgroundLayer(region: .thread, fallbackRegion: .window)
+          }
+          .ignoresSafeArea()
+        }
+    } else {
+      ScrollViewReader { scroll in
+        ScrollView {
+          content(task, view)
+            .padding(.top, 10)
+            .padding(.bottom, 24)
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .onScrollPhaseChange { oldPhase, phase in
+          if oldPhase != .interacting && phase == .interacting { keyboard.dismissKeyboard() }
+          if phase == .idle { keyboard.reconcileIfNeeded() }
+        }
+        .onChange(of: answering(needs)) { _, step in
+          guard let step else { return }
+          withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+            scroll.scrollTo(TaskFlowAnchor(step: step), anchor: .top)
           }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-          VStack(spacing: 0) {
-            TaskLeftNotes(view: view, host: host)
+      }
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        KeyboardSafeBottomBar(observer: keyboard, fill: needs.isEmpty && !talks(task, view) ? nil : Palette.desk) {
+          if let view {
             VStack(spacing: 0) {
-              if open {
-                TaskDock(view: view, model: model, actions: actions, shown: $dockNeed) {
-                  withAnimation(.snappy(duration: 0.3)) { docked = false }
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-              }
+              TaskLeftNotes(view: view, host: host)
+              bottom(view, needs)
+                .modifier(holdsAnswers(view, !chart || docked ? needs : []))
             }
-            .modifier(holdsAnswers(view, open ? needs : []))
-            KeyboardInsetSpacer(observer: keyboard, fill: .clear)
           }
         }
+      }
+      .ownKeyboardRoom()
+      .yuyuScrollEdgeSoftTop()
+      .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
+      // What waits is in front from the start; once put away it stays a pill until tapped.
+      .onAppear {
+        guard !met else { return }
+        met = true
+        docked = !needs.isEmpty
+      }
+      .onChange(of: needs.isEmpty) { _, empty in
+        if empty { docked = false }
+      }
+    }
+  }
+
+  private func content(_ task: TaskSummary, _ view: TaskView?) -> some View {
+    let away = host.isCutOff
+    let source = source
+    let missing = lack(task)
+    let steps = rows(task, view)
+    let clock: (Date) -> Date = { host.clock.hostTime($0) }
+    let stops = task.status == .running && host.state.isConnected
+    return TaskPage(
+      task: task, origin: source.origin(task, view: view), request: source == .none ? view : nil, away: away,
+      lack: missing,
+      mending: mending || away && host.signal.isBusy,
+      stand: WorkflowStand(task, view: view, source: source, away: away), steps: steps,
+      charted: view != nil || host.state.isConnected, chart: $chart, unfolded: $unfolded, clock: clock,
+      stop: stops ? { stopping = true } : nil, stopping: host.stoppingWorkflows.contains(task.id),
+      mend: { if let missing { mend(missing.remedy) } }, pick: actions.pick, open: { open($0) }
+    ) { row in
+      if let view {
+        WorkflowStepDetails(row: row, view: view, host: host, openSession: actions.openSession)
+      }
+    } canvas: {
+      if let view {
+        TaskFlowchart(view: view, steps: steps, source: source, clock: clock, actions: actions)
       } else {
-        TaskTimeline(view: view, model: model, actions: actions, keyboard: keyboard)
-          .safeAreaInset(edge: .bottom, spacing: 0) {
-            KeyboardSafeBottomBar(observer: keyboard) {
-              VStack(spacing: 0) {
-                TaskLeftNotes(view: view, host: host)
-                VStack(spacing: 0) {
-                  if !needs.isEmpty {
-                    TaskDock(view: view, model: model, actions: actions, shown: $dockNeed)
-                  } else if view.status == .running {
-                    TaskComposer(model: model, view: view)
-                  } else {
-                    TaskEndedBar(view: view, host: host)
-                  }
-                }
-                .modifier(holdsAnswers(view, needs))
-              }
-            }
-          }
+        ProgressView().frame(maxWidth: .infinity, minHeight: 220)
       }
-    }
-    .ownKeyboardRoom()
-    .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
-    .yuyuScrollEdgeSoftTop()
-    .yuyuSafeAreaBar(edge: .top) {
-      VStack(spacing: 6) {
-        TaskViewSwitch(chart: $chart)
-        if view.unreadableRecordCount > 0 {
-          Banner(tone: .warn, icon: .alert) {
-            if view.unreadableRecordCount == 1 {
-              Text("One task record couldn’t be read. Check the computer for pending items.", tableName: "Yuyu")
-            } else {
-              Text(
-                "\(view.unreadableRecordCount) task records couldn’t be read. Check the computer for pending items.",
-                tableName: "Yuyu")
-            }
-          }
-          .padding(.horizontal, 16)
-        }
-      }
-      .padding(.top, 6)
-      .padding(.bottom, 8)
-    }
-    // What waits is in front from the start; once put away it stays a pill until tapped.
-    .onAppear {
-      if !met { (met, docked) = (true, !needs.isEmpty) }
-    }
-    .onChange(of: needs.isEmpty) { _, empty in
-      if empty { docked = false }
+    } extra: {
+      if let view { extra(view) }
     }
   }
 
@@ -302,6 +363,110 @@ struct TaskScreen: View {
         page: "\(host.id)/\(model.taskId)", onScreen: onScreen, live: host.state.isConnected,
         writing: keyboard.isVisible, keyboard: keyboard),
       answeredHere: { _ in false }, says: { need.map { TaskDockWords.title($0, view: view, host: host) } })
+  }
+
+  @ViewBuilder private func bottom(_ view: TaskView, _ needs: [TaskNeed]) -> some View {
+    if let first = needs.first {
+      if !chart || docked {
+        TaskDock(view: view, model: model, actions: actions, shown: $dockNeed, fold: chart ? { fold() } : nil)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else {
+        TaskWaitPill(title: TaskDockWords.title(first, view: view, host: host)) {
+          withAnimation(.snappy(duration: 0.3)) {
+            dockNeed = nil
+            docked = true
+          }
+        }
+        .padding(.bottom, 12)
+      }
+    } else if talks(view.summary, view) {
+      WorkflowNoteBar(model: model, view: view) { show(step: $0) }
+    }
+  }
+
+  /// The step the dock answers for, while it is open over the chart.
+  private func answering(_ needs: [TaskNeed]) -> String? {
+    guard chart, docked, !needs.isEmpty else { return nil }
+    return needs[TaskDock.index(of: dockNeed, in: needs)].stepId
+  }
+
+  /// The step at work can be told something.
+  private func talks(_ task: TaskSummary, _ view: TaskView?) -> Bool {
+    task.status == .running && view != nil && host.state.isConnected
+  }
+
+  /// Unfolds a step's card, which shows what was just said to it.
+  private func show(step: String) {
+    withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
+      chart = false
+      unfolded = step
+    }
+  }
+
+  private func fold() {
+    withAnimation(.snappy(duration: 0.3)) { docked = false }
+  }
+
+  private func rows(_ task: TaskSummary, _ view: TaskView?) -> [WorkflowStepRow] {
+    let changed = task.worktreePath != nil && (panelSummary.changedFiles ?? 0) > 0
+    return task.steps.map {
+      WorkflowStepRow($0, of: task, view: view, host: host, away: host.isCutOff, changed: changed)
+    }
+  }
+
+  private func open(_ output: WorkflowStepRow.Output) {
+    switch output {
+    case .document(let round, _): actions.openDocument(round)
+    case .changes: show(.changes)
+    }
+  }
+
+  /// What belongs to no step: what it made besides the steps' documents, and what it left on the
+  /// computer.
+  @ViewBuilder private func extra(_ view: TaskView) -> some View {
+    let shown = Set(view.workflow.steps.compactMap { view.lastRound(of: $0.id)?.document?.artifactId })
+    let made = (view.deliverables ?? []).filter { item in
+      if case .document(let id, _, _) = item { !shown.contains(id) } else { true }
+    }
+    let outputs = WorkflowOutput.list(made, branch: view.status == .running ? nil : view.branch, on: host)
+    if !outputs.isEmpty {
+      SectionTitle(text: Text("What it made", tableName: "Yuyu"), count: nil) {}
+      WorkflowOutputRows(outputs: outputs, raised: true) { target in
+        switch target {
+        case .document(let id, _):
+          if let round = view.rounds.last(where: { $0.document?.artifactId == id }) {
+            actions.openDocument(round.id)
+          } else {
+            app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+          }
+        case .file(let file): openedFile = file
+        case .link(let url): openURL(url)
+        }
+      }
+      .padding(.horizontal, 12)
+      .task(id: made) {
+        for case .pullRequest(let url) in made {
+          if let reference = URL(string: url).flatMap(GitHubReference.init(link:)) { host.references.read(reference) }
+        }
+      }
+    }
+    if let kept = view.keptWorktrees, !kept.isEmpty {
+      SectionTitle(text: TaskWords.kept(kept.count), count: nil) {}
+      TaskKeptWorktrees(kept: kept, connected: host.state.isConnected, remove: actions.removeWorktree)
+    }
+    if view.unreadableRecordCount > 0 {
+      Banner(tone: .warn, icon: .alert) {
+        if view.unreadableRecordCount == 1 {
+          Text("One task record couldn’t be read. Check the computer for pending items.", tableName: "Yuyu")
+        } else {
+          Text(
+            "\(view.unreadableRecordCount) task records couldn’t be read. Check the computer for pending items.",
+            tableName: "Yuyu")
+        }
+      }
+      .padding(.horizontal, 12)
+      .padding(.top, 14)
+    }
   }
 
   // MARK: The picker
@@ -342,62 +507,81 @@ struct TaskScreen: View {
 
   // MARK: The bar
 
-  /// The task's menu under its title: pin, mark unread and rename, then archive, Cancel task while
-  /// it runs and Delete once it ended.
-  private func titleButton(_ summary: TaskSummary) -> some View {
+  /// The two halves; a workflow that came from no conversation has its own name there.
+  @ViewBuilder private func title(_ task: TaskSummary) -> some View {
+    let source = source
+    let room = CGFloat(
+      SessionViewportLayout.titleWidth(
+        containerWidth: width, hasBackButton: true, hasWaitingBadge: false, verticalBarEdge: nil))
+    if source == .none || source == .checking && sourceId == nil {
+      titleButton(task).disabled(!host.state.isConnected)
+    } else if lost, source.isLost {
+      WorkflowTabs(task: task, source: source, away: host.isCutOff, at: .source, leaves: false, room: room) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { lost = false }
+      }
+    } else {
+      WorkflowTabs(
+        task: task, source: source, away: host.isCutOff, at: .workflow, leaves: source.session != nil, room: room,
+        menu: host.state.isConnected ? { menuItems(task) } : nil, go: goToSource)
+    }
+  }
+
+  /// What can be done with the workflow: pin, mark unread and rename, then archive, and Stop
+  /// while it runs or Delete once it ended.
+  private func menuItems(_ task: TaskSummary) -> [PopItem] {
+    let off = !host.state.isConnected
+    let node = host.homeTree.first(where: { $0.task?.id == task.id })
+    let currentPin = TaskPinTransition.effectiveScope(taskScope: task.effectivePinScope, originSessionScope: nil)
+    let pinModel = PinMenuModel.build(
+      PinMenuInput(
+        kind: .task(scratch: node?.scratch ?? false), current: currentPin,
+        showsComputerLevel: app.showsComputerLevel, supportsSidebarPins: host.supportsSidebarPins,
+        computerName: host.displayName))
+    return [
+      PinPopMenuItems.item(
+        model: pinModel, disabled: off,
+        onPick: { app.pinTask(host, task, to: $0) },
+        onUnpin: { app.pinTask(host, task, to: nil) }
+      ),
+      .row(
+        task.unread ? String(localized: "Mark as read") : String(localized: "Mark as unread"),
+        icon: task.unread ? .circle : .mailOpen, disabled: off
+      ) { Task { await model.update(unread: !task.unread) } },
+      .row(String(localized: "Rename…"), icon: .edit, disabled: off) { renaming = true },
+      .line,
+      .row(String(localized: "Archive"), icon: .archive, disabled: off) { archive(task) },
+      task.status == .running
+        ? .row(
+          String(localized: "Stop workflow", table: "Yuyu"), icon: .stopCircle, danger: true,
+          disabled: off || host.stoppingWorkflows.contains(task.id)
+        ) { stopping = true }
+        : .row(String(localized: "Delete…"), icon: .trash, danger: true, disabled: off) { deleting = true },
+    ]
+  }
+
+  private func titleButton(_ task: TaskSummary) -> some View {
     PopButton {
-      let node = host.homeTree.first(where: { $0.task?.id == summary.id })
-      let currentPin = TaskPinTransition.effectiveScope(
-        taskScope: summary.effectivePinScope,
-        originSessionScope: node?.startedHereSession?.effectivePinScope
-      )
-      let pinModel = PinMenuModel.build(
-        PinMenuInput(
-          kind: .task(scratch: node?.scratch ?? false),
-          current: currentPin,
-          showsComputerLevel: app.showsComputerLevel,
-          supportsSidebarPins: host.supportsSidebarPins,
-          computerName: host.displayName
-        )
-      )
-      return [
-        PinPopMenuItems.item(
-          model: pinModel,
-          disabled: !host.state.isConnected,
-          onPick: { app.pinTask(host, summary, to: $0) },
-          onUnpin: { app.pinTask(host, summary, to: nil) }
-        ),
-        .row(
-          summary.unread ? String(localized: "Mark as read") : String(localized: "Mark as unread"),
-          icon: summary.unread ? .circle : .mailOpen
-        ) { Task { await model.update(unread: !summary.unread) } },
-        .row(String(localized: "Rename…"), icon: .edit) { renaming = true },
-        .line,
-        .row(String(localized: "Archive"), icon: .archive) { archive(summary) },
-        summary.status == .running
-          ? .row(String(localized: "Cancel task…"), icon: .stopCircle, danger: true) { cancelling = true }
-          : .row(String(localized: "Delete…"), icon: .trash, danger: true) { deleting = true },
-      ]
+      menuItems(task)
     } label: {
       VStack(spacing: 1) {
         HStack(spacing: 7) {
-          TaskRing(task: summary, size: 16, line: 2.4)
-          Text(summary.title).font(.headline).foregroundStyle(Palette.ink).lineLimit(1)
+          TaskRing(states: task.ringStates(away: host.isCutOff), ended: task.endedEarly, size: 16, line: 2.4)
+          Text(task.title).font(.headline).foregroundStyle(Palette.ink).lineLimit(1)
           Image(icon: .chevronDown)
             .font(Typography.icon(11))
             .foregroundStyle(.secondary)
             .frame(width: Typography.iconSpace(17), height: Typography.iconSpace(17))
             .background(Palette.selected, in: Circle())
         }
-        Text(subtitle(summary)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        Text(subtitle(task)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
       }
-      .modifier(TitleGround())
       .frame(maxWidth: 270)
+      .modifier(TitleGround())
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityLabel(Text(summary.title))
-    .accessibilityValue(Text(subtitle(summary)))
+    .accessibilityLabel(Text(task.title))
+    .accessibilityValue(Text(subtitle(task)))
     .accessibilityHint("Opens the task menu")
   }
 
@@ -405,18 +589,9 @@ struct TaskScreen: View {
   private func subtitle(_ summary: TaskSummary) -> String {
     let progress: String? =
       summary.status == .running
-      ? summary.at.map { String(localized: "\($0) of \(summary.steps.count)") } : TaskWords.ended(summary.status)
+      ? summary.at.map { _ in String(localized: "\(summary.workflowStepAt) of \(summary.steps.count)") }
+      : TaskWords.ended(summary.status)
     return [TaskWords.workflow(model.view, summary), progress].compactMap(\.self).joined(separator: " · ")
-  }
-
-  private func toggle(_ next: TaskBarMenu) {
-    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.82)) {
-      menu = menu == next ? nil : next
-    }
-  }
-
-  private func closeMenu() {
-    withAnimation(.easeOut(duration: 0.15)) { menu = nil }
   }
 
   private func archive(_ summary: TaskSummary) {
@@ -447,176 +622,32 @@ struct TaskScreen: View {
   /// Where the task's steps work: its worktree, else its project.
   private var worktree: String? { model.summary.map { $0.worktreePath ?? $0.projectPath } }
 
-  private var documents: [RoundView] { TaskPanelPage.documents(model.view) }
-
-  private func panelMenu(maxHeight: CGFloat?) -> some View {
-    MenuCard(maxHeight: maxHeight) {
-      ForEach(TaskPanel.allCases) { item in
-        MenuButton(title: Text(item.title)) {
-          menu = nil
-          panel = item
-          panelSummary.opened(item.sessionPanel)
-        } lead: {
-          MenuIcon(item.icon)
-        } trail: {
-          panelValue(item)
-        }
-        .disabled(item != .documents && stepSession == nil)
-      }
-    }
-    .frame(width: 252)
+  private func show(_ item: TaskPanel) {
+    panel = item
+    panelSummary.opened(item.sessionPanel)
   }
 
-  @ViewBuilder private func panelValue(_ item: TaskPanel) -> some View {
+  /// What it works on: the files, the changes in them and the documents handed in.
+  private var panelItems: [PopItem] {
+    TaskPanel.allCases.map { item in
+      .row(
+        String(localized: item.name), icon: item.icon, value: panelValue(item),
+        disabled: item != .documents && stepSession == nil
+      ) { show(item) }
+    }
+  }
+
+  private func panelValue(_ item: TaskPanel) -> String? {
     switch item {
-    case .files:
-      if let worktree {
-        Text(verbatim: SessionLocationInfo.lastPathComponent(worktree)).font(.system(size: 13)).foregroundStyle(
-          .secondary
-        )
-        .lineLimit(1)
-      }
+    case .files: return worktree.map(SessionLocationInfo.lastPathComponent)
     case .changes:
       if panelSummary.insertions + panelSummary.deletions > 0 {
-        HStack(spacing: 5) {
-          Text(verbatim: "+\(panelSummary.insertions)").foregroundStyle(Palette.ok)
-          Text(verbatim: "\u{2212}\(panelSummary.deletions)").foregroundStyle(Palette.dangerStrong)
-        }
-        .font(.system(size: 12.5, weight: .medium, design: .monospaced))
-      } else if panelSummary.changedFiles == 0 {
-        Text("No changes").font(.system(size: 13)).foregroundStyle(.secondary)
+        return "+\(panelSummary.insertions) \u{2212}\(panelSummary.deletions)"
       }
+      return panelSummary.changedFiles == 0 ? String(localized: "No changes") : nil
     case .documents:
-      if !documents.isEmpty {
-        Text(documents.count, format: .number).font(.system(size: 13)).foregroundStyle(.secondary)
-      }
+      let count = TaskPanelPage.documents(model.view).count
+      return count > 0 ? count.formatted() : nil
     }
-  }
-}
-
-/// A menu that opens from the task's bar.
-private enum TaskBarMenu {
-  case panel
-}
-
-/// Timeline or Flowchart, as a glass switch floating under the bar where a session's plan chip
-/// sits; the chosen side slides under the finger's choice.
-private struct TaskViewSwitch: View {
-  @Binding var chart: Bool
-
-  var body: some View {
-    Segmented(selection: $chart, options: [false, true], glass: true) { chart in
-      chart
-        ? Text("\(Image(icon: .flowchart)) \(Text("Flowchart"))") : Text("\(Image(icon: .list)) \(Text("Timeline"))")
-    }
-  }
-}
-
-/// The task's composer: it adds a note for the step at work and every step after it, so it has
-/// no mode or model; the tray names the task's branch and says that adding moves nothing.
-private struct TaskComposer: View {
-  let model: TaskPageModel
-  let view: TaskView
-  @State private var draft = ""
-  @State private var focused = false
-  @State private var sending = false
-  @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
-
-  private var connected: Bool { model.host.state.isConnected }
-  private var canSend: Bool { connected && !sending && draft.noteValue != nil }
-
-  var body: some View {
-    ComposerTray(dimmed: !connected) {
-      VStack(alignment: .leading, spacing: 8) {
-        Group {
-          if connected {
-            PlainTextEditor(
-              placeholder: "Add to the task for the running step and every step after it", text: $draft,
-              lines: 2...6, isFocused: $focused, style: .callout,
-              returnToSend: returnToSend, canSubmit: canSend, onSubmit: send)
-          } else {
-            Text("You can add when \(model.host.displayName) is back")
-              .font(.callout)
-              .foregroundStyle(Palette.faint)
-              .lineLimit(2, reservesSpace: true)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          }
-        }
-        .padding(.horizontal, 8)
-        HStack {
-          Spacer(minLength: 0)
-          Button("Add", action: send)
-            .font(.system(size: 16, weight: .medium))
-            .foregroundStyle(canSend ? Palette.control : Palette.ink2)
-            .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 34)
-            .disabled(!canSend)
-            .accessibilityLabel("Add to the task")
-        }
-        .padding(.trailing, 6)
-      }
-    } row: {
-      if let branch = view.branch {
-        Image(icon: .branch)
-        Text(verbatim: branch).lineLimit(1).truncationMode(.middle).layoutPriority(1)
-      }
-      Spacer(minLength: 6)
-      Text("Adding doesn't advance the flow").foregroundStyle(.tertiary).lineLimit(1).minimumScaleFactor(0.8)
-    }
-    .typing(connected ? $focused : nil)
-  }
-
-  private func send() {
-    guard let note = draft.noteValue, canSend else { return }
-    sending = true
-    Task {
-      if await model.addNote(note) { draft = "" }
-      sending = false
-    }
-  }
-}
-
-/// Where the composer was once the task ended: how it ended, and its branch.
-private struct TaskEndedBar: View {
-  let view: TaskView
-  let host: HostModel
-
-  /// A pull request it delivered that merged.
-  private var merged: Bool {
-    (view.deliverables ?? []).contains { item in
-      guard case .pullRequest(let url) = item, let reference = URL(string: url).flatMap(GitHubReference.init(link:)),
-        case .pull(let pr) = host.references.found[reference.url]
-      else { return false }
-      return pr.state == .merged
-    }
-  }
-
-  var body: some View {
-    let done = view.status == .done
-    HStack(spacing: 8) {
-      Image(icon: done ? .checkCircle : .stopCircle).font(Typography.icon(18))
-        .foregroundStyle(done ? Palette.ok : Palette.ink3)
-      line.lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
-    }
-    .font(.system(size: 15))
-    .foregroundStyle(Palette.ink2)
-    .padding(.horizontal, 18)
-    .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-    .yuyuGlass(in: RoundedRectangle(cornerRadius: 30, style: .continuous), fallback: .tray)
-    .padding(.horizontal, 8)
-    .padding(.bottom, 4)
-  }
-
-  private var line: Text {
-    let title: Text =
-      switch view.status {
-      case .done: Text("Task done")
-      case .cancelled: Text("Task cancelled")
-      default: Text("Task ended as \(TaskWords.ended(view.status))")
-      }
-    let head = title.fontWeight(.medium).foregroundStyle(Palette.ink)
-    guard let branch = view.branch else { return head }
-    let name = Text(verbatim: branch).font(Typography.mono(15, relativeTo: .callout))
-    return merged ? Text("\(head) · \(name) merged") : Text("\(head) · \(name)")
   }
 }

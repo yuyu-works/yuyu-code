@@ -183,8 +183,7 @@ enum OpenRequest: Identifiable, Hashable {
   var answeredInline: Bool {
     switch self {
     case .questions(let tool): tool.permission?.answeredInlineInSession == true
-    case .genui: true
-    case .decision: true
+    case .genui, .decision, .suggestion: true
     default: false
     }
   }

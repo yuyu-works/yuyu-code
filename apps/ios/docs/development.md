@@ -52,6 +52,8 @@ With `-KettuGallery remote-desktop` it opens Remote Desktop on a painted compute
 
 `-KettuGallery refs` opens a thread on made-up computers that names sessions and Bot requests, with every status mark; `-KettuRefPage edges`, `sent`, `long`, `live` or `bot` opens the other cases (`YuyuCode/Session/ReferenceGallery.swift`). On a new simulator add `-localNetworkNoteShown YES`, or the computers wait for the first launch's note.
 
+`-KettuGallery flow` opens Home on a conversation that suggests a workflow; `-KettuFlowTask quick`, `active`, `stopped`, `past` or `done` starts it, and `-KettuFlowOpen source` or `timeline` goes straight to the conversation or to the workflow (`YuyuCode/Workflows/FlowTaskGallery.swift` lists the other states).
+
 `-KettuGallery home-gaps` opens Home on two connected computers of which one sends sessions that cannot be read until Retry, and the other agents that cannot until Retry and a project that never can (`YuyuCode/Home/HomeGallery.swift`). `-KettuGallery home-offline` opens it on two computers that cannot be reached and whose lists this device never had; a try takes two seconds.
 
 ## Icons

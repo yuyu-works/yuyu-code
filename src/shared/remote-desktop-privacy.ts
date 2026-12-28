@@ -62,9 +62,10 @@ export function privacyAfter(
   }
 }
 
-export function privacyButton(privacy: RemoteDesktopPrivacy, live: boolean) {
+export function privacyButton(privacy: RemoteDesktopPrivacy, live: boolean, isWeb: boolean) {
   const covered = privacy.state === 'on'
   return {
+    visible: isWeb === false,
     pressed: privacy.pending ?? covered,
     disabled: !live || privacy.pending !== null || (covered && !privacy.removable),
     warning: live && privacy.state === 'failed',
@@ -74,8 +75,11 @@ export function privacyButton(privacy: RemoteDesktopPrivacy, live: boolean) {
 export function pressPrivacy(
   privacy: RemoteDesktopPrivacy | null,
   live: boolean,
+  isWeb: boolean,
 ): { privacy: RemoteDesktopPrivacy; message: RemoteDesktopSetPrivacy } | null {
-  if (!privacy || privacyButton(privacy, live).disabled) return null
+  if (!privacy) return null
+  const button = privacyButton(privacy, live, isWeb)
+  if (!button.visible || button.disabled) return null
   const on = privacy.state !== 'on'
   return { privacy: { ...privacy, pending: on }, message: { type: 'session.setPrivacy', on } }
 }

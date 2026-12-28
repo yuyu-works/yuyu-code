@@ -61,22 +61,31 @@ private func makeTask(
   updatedAt: Double = 4_000,
   fromSessionId: String? = nil,
   stepSessionId: String? = nil,
-  stepState: StepState = .done
+  stepState: StepState = .done,
+  roundSessionIds: [String]? = nil
 ) throws -> TaskSummary {
   var steps: [JSONValue] = []
   if let stepSessionId {
-    steps.append(
-      .object([
-        "id": "step-1",
-        "name": "Run",
-        "state": .string(stepState.rawValue),
-        "rounds": .int(1),
-        "agentId": "claude-code",
-        "sessionId": .string(stepSessionId),
-        "startedAt": .double(createdAt + 100),
-        "endedAt": status == .running ? .null : .double(updatedAt),
-      ])
-    )
+    var step: JSONObject = [
+      "id": "step-1",
+      "name": "Run",
+      "state": .string(stepState.rawValue),
+      "rounds": .int(max(1, roundSessionIds?.count ?? 1)),
+      "agentId": "claude-code",
+      "sessionId": .string(stepSessionId),
+      "startedAt": .double(createdAt + 100),
+      "endedAt": status == .running ? .null : .double(updatedAt),
+    ]
+    step["roundSessions"] = roundSessionIds.map { ids in
+      .array(
+        ids.enumerated().map { place, id in
+          .object([
+            "roundId": .string("r\(place + 1)"), "n": .int(place + 1), "sessionId": .string(id),
+            "agentId": "claude-code",
+          ])
+        })
+    }
+    steps.append(.object(step))
   }
   var json: JSONObject = [
     "id": .string(id),
@@ -125,6 +134,157 @@ private func makeProject(
 }
 
 @Suite struct HomeTreeScratchTaskTests {
+  @Test func sourceIdentityAndReturnStateDependOnlyOnHostRecords() throws {
+    var source = try makeSession(id: "source", projectPath: "/sample", scratch: false, title: "Notes")
+    var run = try makeTask(
+      id: "first", projectPath: "/sample", title: "Notes", status: .running, fromSessionId: source.id)
+    var next = run
+    next.id = "next"
+    next.createdAt += 100
+    #expect(WorkflowPlacement.latest([run.id: run, next.id: next], source: source.id)?.id == next.id)
+    run.status = .dropped
+    #expect(run.inWorkflowHistory([:]))
+    run.status = .done
+    #expect(!run.inWorkflowHistory([source.id: source]))
+    run.endedAt = 4200
+    #expect(run.inWorkflowHistory([source.id: source]))
+    #expect(!run.inWorkflowHistory([:]))
+    // It ended while the source was in the archive, so its result still waits for the source.
+    source.archivedAt = 4100
+    #expect(!run.inWorkflowHistory([source.id: source]))
+    let atWork = next
+    next.archivedAt = 4500
+    let runs = [run.id: run, next.id: next]
+    #expect(WorkflowPlacement.latest(runs, source: source.id, archivedAt: source.archivedAt)?.id == run.id)
+    // One at work comes before a result that waits.
+    let both = [run.id: run, atWork.id: atWork]
+    #expect(WorkflowPlacement.latest(both, source: source.id, archivedAt: source.archivedAt)?.id == atWork.id)
+    // The result went back before the source was archived: the record keeps it.
+    source.archivedAt = 4300
+    #expect(run.inWorkflowHistory([source.id: source]))
+    #expect(WorkflowPlacement.latest(runs, source: source.id, archivedAt: source.archivedAt) == nil)
+    run.from = nil
+    #expect(!run.inWorkflowHistory([source.id: source]))
+  }
+
+  @Test func twoCancelledRunsDoNotConsumeMatchingConversations() throws {
+    let source = try makeSession(id: "source", projectPath: "/sample", scratch: false, title: "Planning")
+    let other = try makeSession(id: "other", projectPath: "/sample", scratch: false, title: "Take over export")
+    let runs = try ["one", "two"].map {
+      try makeTask(
+        id: $0, projectPath: "/sample", title: "Take over export", status: .cancelled, fromSessionId: source.id)
+    }
+    let tree = HomeTreeBuilder.build(
+      summaries: [source.id: source, other.id: other],
+      tasks: Dictionary(uniqueKeysWithValues: runs.map { ($0.id, $0) }), projects: [])
+    #expect(Set(tree.nodes.map(\.id)) == [source.id, other.id])
+  }
+
+  @Test func whatAStepStartedStaysInHomeAfterItsWorkflowLeftTheList() throws {
+    let source = try makeSession(id: "source", projectPath: "/sample", scratch: false)
+    let step = try makeSession(id: "step", projectPath: "/sample", scratch: false, origin: .task)
+    let helper = try makeSession(
+      id: "helper", projectPath: "/sample", scratch: false, parentId: step.id, origin: .subagent)
+    let own = try makeSession(id: "own", projectPath: "/sample", scratch: false, parentId: step.id)
+    let deeper = try makeSession(id: "deeper", projectPath: "/sample", scratch: false, parentId: helper.id)
+    let below = try makeSession(id: "below", projectPath: "/sample", scratch: false, parentId: own.id)
+    var run = try makeTask(
+      id: "run", projectPath: "/sample", title: "Import", status: .running, running: true, fromSessionId: source.id,
+      stepSessionId: step.id, stepState: .running)
+    // The step's own session is read only once its page was open.
+    for read in [[step, helper], []] {
+      let sessions = Dictionary(uniqueKeysWithValues: ([source, own, deeper, below] + read).map { ($0.id, $0) })
+      func rows() -> Set<String> {
+        Set(HomeTreeBuilder.build(summaries: sessions, tasks: [run.id: run], projects: []).nodes.map(\.id))
+      }
+      run.status = .running
+      #expect(rows() == (read.isEmpty ? [source.id, run.id, deeper.id] : [source.id, run.id]))
+      run.status = .cancelled
+      #expect(rows() == [source.id, own.id, deeper.id])
+    }
+  }
+
+  @Test func whatAnEarlierRoundStartedStaysInHomeOnce() throws {
+    let source = try makeSession(id: "source", projectPath: "/sample", scratch: false)
+    let before = try makeSession(id: "round-1", projectPath: "/sample", scratch: false, origin: .task)
+    let now = try makeSession(id: "round-2", projectPath: "/sample", scratch: false, origin: .task)
+    let own = try makeSession(id: "own", projectPath: "/sample", scratch: false, parentId: before.id)
+    let helper = try makeSession(
+      id: "helper", projectPath: "/sample", scratch: false, parentId: before.id, origin: .subagent)
+    let deeper = try makeSession(id: "deeper", projectPath: "/sample", scratch: false, parentId: helper.id)
+    let late = try makeSession(
+      id: "late", projectPath: "/sample", scratch: false, createdAt: 1_500, parentId: now.id)
+    // What was started from an earlier round has a workflow of its own by now.
+    let next = try makeTask(
+      id: "next", projectPath: "/sample", title: "Export", status: .running, running: true, fromSessionId: own.id)
+    let sessions = Dictionary(
+      uniqueKeysWithValues: [source, before, now, own, helper, deeper, late].map { ($0.id, $0) })
+    // An older host names only the session of the last round, which draws nothing of the first.
+    for rounds in [[before.id, now.id], nil] {
+      var run = try makeTask(
+        id: "run", projectPath: "/sample", title: "Import", status: .running, running: true, fromSessionId: source.id,
+        stepSessionId: now.id, stepState: .running, roundSessionIds: rounds)
+      func shown() -> (top: Set<String>, below: [String]) {
+        let nodes = HomeTreeBuilder.build(summaries: sessions, tasks: [run.id: run, next.id: next], projects: []).nodes
+        return (Set(nodes.map(\.id)), nodes.first { $0.id == run.id }?.children.map(\.id) ?? [])
+      }
+      let list = shown()
+      if rounds == nil {
+        #expect(list.top == [source.id, run.id, next.id, own.id, deeper.id])
+        #expect(list.below == ["step/step-1", late.id])
+      } else {
+        #expect(list.top == [source.id, run.id, next.id])
+        #expect(list.below == ["step/step-1", own.id, deeper.id, late.id])
+      }
+      run.status = .cancelled
+      #expect(shown().top == [source.id, next.id, own.id, deeper.id, late.id])
+    }
+  }
+
+  @Test func runningWorkflowStaysWithItsConversationInEveryGroup() throws {
+    let day = 86_400_000.0
+    let noon = 1_798_200_000_000.0
+    var source = try makeSession(
+      id: "source", projectPath: "/sample", scratch: false, title: "Notes", updatedAt: noon - day)
+    let recent = try makeSession(
+      id: "recent", projectPath: "/sample", scratch: false, title: "Search", updatedAt: noon - 1_000)
+    let older = try makeSession(
+      id: "older", projectPath: "/sample", scratch: false, title: "Export", updatedAt: noon - day - 1_000)
+    var run = try makeTask(
+      id: "run", projectPath: "/sample", title: "Import", status: .running, running: true, createdAt: noon - day,
+      updatedAt: noon, fromSessionId: source.id)
+    func tree() -> [HomeTreeNode] {
+      HomeTreeBuilder.build(
+        summaries: [source.id: source, recent.id: recent, older.id: older], tasks: [run.id: run], projects: []
+      ).nodes
+    }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .gmt
+    let groups = HomeProjectSessionOrder.groups(
+      tree(), sort: .activity, order: nil, pinnedSort: .pin, pinnedOrder: nil,
+      now: Date(timeIntervalSince1970: noon / 1000), calendar: calendar)
+    // The workflow worked a moment ago, but its row follows the conversation's and opens no second "today".
+    #expect(groups.map(\.kind) == [.today, .yesterday])
+    #expect(groups.map { $0.nodes.map(\.id) } == [[recent.id], [source.id, run.id, older.id]])
+
+    // An explicitly project-pinned workflow retains its place even when its source is older.
+    run.pinnedAt = noon
+    run.pinScope = .project
+    let project = makeProject(path: "/sample", name: "Sample")
+    let pinned = HomeProjectGrouping.rows(homeTree: tree(), projects: [project], noProject: nil)
+    #expect(pinned.first?.nodes.map(\.id) == [run.id, recent.id, source.id, older.id])
+    run.pinnedAt = nil
+    run.pinScope = nil
+
+    // Once it ended, the conversation says so until something else happens in it.
+    run.status = .cancelled
+    run.endedAt = noon
+    source.updatedAt = noon + 2_000
+    #expect(tree().first { $0.id == source.id }?.endedWorkflow?.id == run.id)
+    source.updatedAt = noon + 60_000
+    #expect(tree().first { $0.id == source.id }?.endedWorkflow == nil)
+  }
+
   @Test func newSessionProjectsPutHostPinsBeforeRecents() {
     let first = makeProject(path: "/first", name: "First", pinnedAt: 2)
     let second = makeProject(path: "/second", name: "Second", pinnedAt: 1)
@@ -136,7 +296,7 @@ private func makeProject(
     #expect(rows.map(\.path) == [first.path, second.path, recent.path, older.path])
   }
 
-  @Test func completedUnarchivedTaskFromPinnedScratchSessionStaysVisibleSearchableAndPinnedUnderNoProject() throws {
+  @Test func legacyCompletionWithoutEndTimeLeavesSourcePinnedAndTaskSearchable() throws {
     let scratchDir = "/Users/me/Library/Application Support/Kettu/scratch/scratch-2026-12-14-a1b2c3"
     let registered = makeProject(path: "/Users/me/habit-tracker", name: "Habit Tracker")
 
@@ -184,13 +344,13 @@ private func makeProject(
     let tasks = [completedTask.id: completedTask]
     let built = HomeTreeBuilder.build(summaries: summaries, tasks: tasks, projects: [registered])
 
-    // Originating scratch session is nested under the task, not duplicated at top level.
-    #expect(built.nodes.count == 2)
+    // An older host gave no end time, so both rows stay visible.
+    #expect(built.nodes.count == 3)
     let taskNode = try #require(built.nodes.first { $0.id == completedTask.id })
     #expect(taskNode.scratch == true)
-    #expect(taskNode.pinnedAt == 1_500)
-    #expect(taskNode.startedHereSession?.id == origin.id)
-    #expect(!built.nodes.contains { $0.id == origin.id })
+    #expect(taskNode.pinnedAt == nil)
+    #expect(taskNode.children.allSatisfy { $0.session?.id != origin.id })
+    #expect(built.nodes.contains { $0.id == origin.id && $0.pinnedAt == 1_500 })
 
     // Routed into "No project" (nil) and excluded from registered projects.
     let rows = HomeProjectGrouping.rows(
@@ -201,7 +361,7 @@ private func makeProject(
     let noProject = try #require(rows.first { $0.project == nil })
     let projectRow = try #require(rows.first { $0.project?.path == registered.path })
     #expect(noProject.nodes.map(\.id).contains(completedTask.id))
-    #expect(noProject.nodes.count == 2)
+    #expect(noProject.nodes.count == 3)
     #expect(projectRow.nodes.isEmpty)
 
     // Unread counts include both the unread task and its unread originating scratch session.
@@ -209,7 +369,7 @@ private func makeProject(
     #expect(noProject.unreadTasks.map(\.id) == [completedTask.id])
     #expect(noProject.unreadSessions.map(\.id) == [origin.id])
 
-    // Pinned ordering keeps the scratch task in the Pinned section even though only the origin is pinned.
+    // Only the conversation is pinned.
     let groups = HomeProjectSessionOrder.groups(
       noProject.nodes,
       sort: .activity,
@@ -219,11 +379,11 @@ private func makeProject(
       now: Date(timeIntervalSince1970: 7)
     )
     #expect(groups.first?.kind == .pinned)
-    #expect(groups.first?.nodes.map(\.id) == [completedTask.id])
+    #expect(groups.first?.nodes.map(\.id) == [origin.id])
 
-    // In-page search finds the node by either the task title or the originating scratch session title.
+    // Search results match each row independently.
     #expect(taskNode.matches("Architecture summary"))
-    #expect(taskNode.matches("Brainstorm architecture"))
+    #expect(!taskNode.matches("Brainstorm architecture"))
     #expect(taskNode.matches("Draft synthesis"))
     #expect(!taskNode.matches("Unrelated query"))
   }
@@ -263,12 +423,12 @@ private func makeProject(
 
     let rows = HomeProjectGrouping.rows(homeTree: built.nodes, projects: [registered], noProject: nil)
     let noProject = try #require(rows.first { $0.project == nil })
-    #expect(noProject.nodes.map(\.id) == [runningTask.id])
-    #expect(taskNode.matches("Investigate flaky"))
+    #expect(noProject.nodes.map(\.id) == [origin.id, runningTask.id])
+    #expect(!taskNode.matches("Investigate flaky"))
     #expect(taskNode.matches("Flaky test triage"))
   }
 
-  @Test func archivingScratchTaskRestoresOriginatingScratchSessionAtTopLevelOfNoProject() throws {
+  @Test func archivingScratchTaskKeepsSourceAtTopLevel() throws {
     let scratchDir = "/Users/me/Library/Application Support/Kettu/scratch/scratch-2026-12-14-123456"
     let origin = try makeSession(
       id: "s-scratch-origin",
@@ -289,11 +449,11 @@ private func makeProject(
       fromSessionId: origin.id
     )
 
-    // Before archiving: task owns the row under No project.
+    // The source stays visible before and after archiving.
     let before = HomeTreeBuilder.build(summaries: [origin.id: origin], tasks: [task.id: task], projects: [])
     let beforeRows = HomeProjectGrouping.rows(homeTree: before.nodes, projects: [], noProject: nil)
     #expect(beforeRows.first?.project == nil)
-    #expect(beforeRows.first?.nodes.map(\.id) == [task.id])
+    #expect(Set(beforeRows.first?.nodes.map(\.id) ?? []) == [task.id, origin.id])
 
     // After archiving the task: originating scratch session returns as a top-level No project row.
     task.archivedAt = 5_000
@@ -392,12 +552,12 @@ private func makeProject(
     let projectRow = try #require(rows.first)
     #expect(projectRow.project?.path == project.path)
     // Both primary and secondary folder tasks land under the registered project, with zero duplication of `origin`.
-    #expect(projectRow.nodes.map(\.id) == [secondaryFolderTask.id, projectTask.id])
-    #expect(!projectRow.nodes.contains { $0.id == origin.id })
+    #expect(Set(projectRow.nodes.map(\.id)) == [secondaryFolderTask.id, projectTask.id, origin.id])
+    #expect(projectRow.nodes.contains { $0.id == origin.id && $0.pinnedAt == 1_100 })
 
-    // Pinned origin inside the registered-project task preserves pinned grouping there too.
+    // The workflow has no pin of its own.
     let projTaskNode = try #require(projectRow.nodes.first { $0.id == projectTask.id })
-    #expect(projTaskNode.pinnedAt == 1_100)
+    #expect(projTaskNode.pinnedAt == nil)
   }
 
   @Test func multipleTasksFromSameScratchSessionAndArchivedOrDeletedOriginStayClassifiedAsScratch() throws {
@@ -470,19 +630,19 @@ private func makeProject(
     )
 
     let ids = Set(built.nodes.map(\.id))
-    #expect(ids == Set([olderTask.id, newerTask.id, taskWithArchivedOrigin.id, taskWithDeletedOrigin.id]))
+    #expect(ids == Set([origin.id, olderTask.id, newerTask.id, taskWithArchivedOrigin.id, taskWithDeletedOrigin.id]))
     for node in built.nodes {
       #expect(node.scratch == true)
     }
 
     let newerNode = try #require(built.nodes.first { $0.id == newerTask.id })
     let olderNode = try #require(built.nodes.first { $0.id == olderTask.id })
-    #expect(newerNode.startedHereSession?.id == origin.id)
-    #expect(olderNode.startedHereSession == nil)
+    #expect(newerNode.children.allSatisfy { $0.session?.id != origin.id })
+    #expect(olderNode.children.allSatisfy { $0.session?.id != origin.id })
 
     let rows = HomeProjectGrouping.rows(homeTree: built.nodes, projects: [], noProject: nil)
     let noProject = try #require(rows.first { $0.project == nil })
-    #expect(noProject.nodes.count == 4)
+    #expect(noProject.nodes.count == 5)
   }
 
   @Test func incrementalHomeTreeUpdatesPreserveScratchAndReflectOriginPinAndTitleChanges() throws {
@@ -514,8 +674,8 @@ private func makeProject(
     let index = built.index
 
     let initialParentId = try #require(index.parents[origin.id])
-    #expect(initialParentId == task.id)
-    let place = try #require(index.places[task.id])
+    #expect(initialParentId == origin.id)
+    let place = try #require(index.places[origin.id])
     #expect(nodes[place].scratch == true)
     #expect(nodes[place].pinnedAt == nil)
 
@@ -545,7 +705,7 @@ private func makeProject(
       now: Date(timeIntervalSince1970: 10)
     )
     #expect(pinnedGroups.first?.kind == .pinned)
-    #expect(pinnedGroups.first?.nodes.map(\.id) == [task.id])
+    #expect(pinnedGroups.first?.nodes.map(\.id) == [origin.id])
 
     // 2. Unpinning the originating scratch session incrementally removes it from Pinned while keeping scratch == true.
     let pinnedOrigin = origin

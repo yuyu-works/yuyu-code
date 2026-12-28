@@ -21,20 +21,25 @@ struct HomeProjectRow: View {
 
   var body: some View {
     let empty = item.nodes.isEmpty
-    Button {
-      if empty { item.openProjectPage(in: app) } else { toggle() }
-    } label: {
-      HomeFolderTitle(
-        title: item.name, count: item.sessionCount, open: open,
-        counts: HomeTitleCounts(
-          waiting: item.treeWaitingCount, running: item.treeRunningCount, live: host.state.isConnected),
-        pinned: item.isPinned, computer: place
-      ) { icon }
-      .padding(.leading, 12).padding(.trailing, 4)
+    HStack(spacing: 0) {
+      Button {
+        if empty { item.openProjectPage(in: app) } else { toggle() }
+      } label: {
+        HomeFolderTitle(
+          title: item.name, count: item.sessionCount, open: open,
+          counts: HomeTitleCounts(
+            waiting: item.treeWaitingCount, running: item.treeRunningCount, live: host.state.isConnected),
+          pinned: item.isPinned, computer: place
+        ) { icon }
+        .padding(.leading, 12).padding(.trailing, 4)
+      }
+      .buttonStyle(HomeTitlePressStyle(open: open))
+      .accessibilityElement(children: .combine)
+      .accessibilityHint(empty ? Text("") : open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
+      if !item.workflowHistory.isEmpty {
+        WorkflowRecordButton(item: item).padding(.leading, 4).padding(.trailing, 6)
+      }
     }
-    .buttonStyle(HomeTitlePressStyle(open: open))
-    .accessibilityElement(children: .combine)
-    .accessibilityHint(empty ? Text("") : open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
     .homeRowAdd(
       Text("Start a new session in \(item.project?.name ?? String(localized: "No project"))", tableName: "Yuyu"),
       enabled: item.canStartSession

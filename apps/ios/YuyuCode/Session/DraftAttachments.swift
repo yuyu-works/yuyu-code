@@ -376,6 +376,27 @@ final class DraftAttachments {
     surfaces.append((token, ref))
   }
 
+  /// The artifacts that go with the draft, each by its link; they stand beside the files, with no
+  /// word in the text.
+  var documents: [(link: String, title: String)] {
+    surfaces.compactMap { surface in
+      if case .link(let uri, let name) = surface.ref { (uri, name) } else { nil }
+    }
+  }
+
+  static func isDocument(_ ref: ContentRef) -> Bool {
+    if case .link = ref { true } else { false }
+  }
+
+  func attachDocument(_ id: String, title: String) {
+    let link = ArtifactLink.prefix + id
+    attachSurface(.link(uri: link, name: title), token: link)
+  }
+
+  func removeDocument(_ link: String) {
+    surfaces.removeAll { $0.token == link }
+  }
+
   /// How the text mentions a terminal, tab or device, as the desktop writes it: its kind and
   /// enough of its id, since a name with spaces would end the mention.
   static func surfaceToken(kind: String, id: String) -> String {
@@ -502,7 +523,7 @@ final class DraftAttachments {
       guard let token = item.mention, PlainTextEditor.references([token], in: text).isEmpty else { continue }
       remove(item.id)
     }
-    surfaces.removeAll { PlainTextEditor.references([$0.token], in: text).isEmpty }
+    surfaces.removeAll { !Self.isDocument($0.ref) && PlainTextEditor.references([$0.token], in: text).isEmpty }
   }
 
   /// The words of the mentions, as the text holds them.

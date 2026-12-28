@@ -41,6 +41,9 @@ function saysNothing(entry: RawThreadEntry): boolean {
     case 'bot_channel_reply':
       // Kettu's own line about where a reply went, which may come once the next turn has started.
       return true;
+    case 'task_delivery':
+      // A workflow's result, which comes from beside the conversation at any time.
+      return true;
     case 'agent': {
       const markdown = entry['markdown'];
       const attachments = entry['attachments'];
@@ -84,7 +87,7 @@ function emptyReplyPrompt(entries: ReadonlyArray<RawThreadEntry>, at: number): n
     const entry = entries[i];
     if (startsTurn(entry)) break;
     const kind = entry['kind'];
-    if (kind === 'turn_end' || kind === 'git' || kind === 'bot_channel_reply') continue;
+    if (kind === 'turn_end' || kind === 'git' || kind === 'bot_channel_reply' || kind === 'task_delivery') continue;
     if (kind === 'notice' && !isSet(entry, 'backgroundEnded')) continue;
     return -1;
   }

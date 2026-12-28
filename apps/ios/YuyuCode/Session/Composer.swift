@@ -1004,6 +1004,8 @@ struct ComposerArea: View {
     } else if isBotMainComposer, model.host.isSlow, !handingOver {
       // A Bot's page has no line under a title that could say it.
       TrayConnectionBadge.slow.layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
+    } else if model.draftIsPrefilled {
+      WrittenNotSent().layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
     } else {
       PromptCacheClock(expiry: cacheSnapshot.expiry, clock: model.host.clock) { nowMs in
         let cacheAlert = CacheTrayIndicator.showsAlert(snapshot: cacheSnapshot, running: running, nowMs: nowMs)
@@ -1302,9 +1304,9 @@ struct ComposerArea: View {
       return "Message \(bot.name)…"
     }
     if session.origin == .task { return "Reply… the flow moves on when it reports" }
-    // A task this session's workflow card started runs on its own.
-    if SuggestionCards.of(model.host, session: model.id).runningTask != nil {
-      return "Keep chatting; this doesn’t change the task"
+    // A workflow this session's card started runs on its own.
+    if SuggestionCards.of(model.host, session: model.id).runningTask?.status == .running {
+      return LocalizedStringResource("Keep chatting; the workflow is not affected", table: "Yuyu")
     }
     return "Reply…"
   }

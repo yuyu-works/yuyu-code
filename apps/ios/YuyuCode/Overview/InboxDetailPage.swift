@@ -692,8 +692,7 @@ struct InboxDetailPage: View {
       if let task, !task.steps.isEmpty {
         let done = task.steps.count { $0.state == .done }
         if task.status == .running {
-          let at = task.at ?? min(task.steps.count, done + 1)
-          parts.append(String(localized: "Step \(at) of \(task.steps.count)"))
+          parts.append(String(localized: "Step \(task.workflowStepAt) of \(task.steps.count)"))
         } else {
           parts.append(String(localized: "\(done) of \(task.steps.count) steps"))
         }

@@ -203,6 +203,17 @@ final class SessionModel {
   var composing = false
   /// Asks the composer to take the keyboard, with the caret at the end; it clears it once done.
   var focusComposer = false
+  /// What another part of the app wrote into the empty draft, for the user to send or change.
+  private(set) var prefilled: String?
+  /// The draft is that, as it was written.
+  var draftIsPrefilled: Bool { !draft.isEmpty && draft == prefilled }
+
+  func prefill(_ text: String) {
+    prefilled = text
+    draft = text
+    focusComposer = true
+  }
+
   /// Session info's sheet, opened from the tray's place/status items or the title menu.
   var infoOpen = false
   /// The side chat's sheet.

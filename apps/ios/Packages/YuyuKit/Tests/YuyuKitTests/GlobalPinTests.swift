@@ -545,7 +545,7 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
     }
   }
 
-  @Test func taskRowPinnedOnlyThroughStartingSessionShowsItsPlaceAndUnpins() throws {
+  @Test func workflowDoesNotInheritItsStartingSessionPin() throws {
     var cache = try makeTaskFromSession(taskId: "t1", sessionId: "s1", taskPin: nil, sessionPin: .sidebar)
     let nodeBefore = try #require(
       HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
@@ -554,10 +554,10 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
     )
     let current = TaskPinTransition.effectiveScope(
       taskScope: nodeBefore.task?.effectivePinScope,
-      originSessionScope: nodeBefore.startedHereSession?.effectivePinScope
+      originSessionScope: nil
     )
-    #expect(nodeBefore.effectivePinScope == .sidebar)
-    #expect(current == .sidebar)
+    #expect(nodeBefore.effectivePinScope == nil)
+    #expect(current == nil)
 
     let menu = PinMenuModel.build(
       PinMenuInput(
@@ -568,16 +568,16 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
         computerName: "Mac"
       )
     )
-    #expect(menu.canUnpin)
-    #expect(menu.choices.first(where: { $0.scope == .sidebar })?.selected == true)
+    #expect(!menu.canUnpin)
+    #expect(menu.choices.first(where: { $0.scope == .sidebar })?.selected == false)
     #expect(menu.choices.first(where: { $0.scope == .project })?.selected == false)
 
-    // Unpin clears only the starting session pin (no redundant task RPC) and removes the row from Pinned.
-    let unpin = TaskPinTransition.plan(taskScope: nil, originSessionScope: .sidebar, target: nil)
+    // Unpinning an unpinned workflow changes neither row.
+    let unpin = TaskPinTransition.plan(taskScope: nil, originSessionScope: nil, target: nil)
     #expect(unpin.taskChange == .unchanged)
-    #expect(unpin.originSessionChange == .unpin)
+    #expect(unpin.originSessionChange == .unchanged)
     #expect(unpin.undoTaskChange == .unchanged)
-    #expect(unpin.undoOriginSessionChange == .set(.sidebar))
+    #expect(unpin.undoOriginSessionChange == .unchanged)
 
     applyTransition(
       &cache, taskId: "t1", taskChange: unpin.taskChange,
@@ -590,7 +590,7 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
     )
     #expect(nodeAfterUnpin.effectivePinScope == nil)
 
-    // Undo restores the starting session pin so the task row returns to global Pinned.
+    // Undo must also leave the conversation alone.
     applyTransition(
       &cache, taskId: "t1", taskChange: unpin.undoTaskChange,
       sessionId: "s1", sessionChange: unpin.undoOriginSessionChange, at: 400
@@ -600,11 +600,11 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
         $0.task?.id == "t1"
       }
     )
-    #expect(nodeAfterUndo.effectivePinScope == .sidebar)
+    #expect(nodeAfterUndo.effectivePinScope == nil)
     #expect(cache.tasks["t1"]?.effectivePinScope == nil)
 
-    // Moving to .project pins the task itself so it overrides the inherited session pin.
-    let move = TaskPinTransition.plan(taskScope: nil, originSessionScope: .sidebar, target: .project)
+    // Moving the task leaves the conversation in the sidebar.
+    let move = TaskPinTransition.plan(taskScope: nil, originSessionScope: nil, target: .project)
     #expect(move.taskChange == .set(.project))
     #expect(move.originSessionChange == .unchanged)
     #expect(move.undoTaskChange == .unpin)
@@ -618,9 +618,13 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
       }
     )
     #expect(nodeAfterMove.effectivePinScope == .project)
+    #expect(cache.summaries["s1"]?.effectivePinScope == .sidebar)
+    _ = cache.setSessionPin("s1", pinnedAt: nil, pinScope: nil)
+    #expect(cache.summaries["s1"]?.effectivePinScope == nil)
+    #expect(cache.tasks["t1"]?.effectivePinScope == .project)
   }
 
-  @Test func taskRowWithBothTaskAndStartingSessionPinnedUnpinsBothAndUndoesBoth() throws {
+  @Test func unpinAndUndoWorkflowLeaveStartingSessionPinned() throws {
     var cache = try makeTaskFromSession(taskId: "t1", sessionId: "s1", taskPin: .project, sessionPin: .sidebar)
     let nodeBefore = try #require(
       HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
@@ -629,7 +633,7 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
     )
     let current = TaskPinTransition.effectiveScope(
       taskScope: nodeBefore.task?.effectivePinScope,
-      originSessionScope: nodeBefore.startedHereSession?.effectivePinScope
+      originSessionScope: nil
     )
     #expect(nodeBefore.effectivePinScope == .project)
     #expect(current == .project)
@@ -647,12 +651,12 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
     #expect(menu.choices.first(where: { $0.scope == .project })?.selected == true)
     #expect(menu.choices.first(where: { $0.scope == .sidebar })?.selected == false)
 
-    // Unpin clears both task and starting session so the task row does not fall back to Pinned.
-    let unpin = TaskPinTransition.plan(taskScope: .project, originSessionScope: .sidebar, target: nil)
+    // Unpin affects only the workflow.
+    let unpin = TaskPinTransition.plan(taskScope: .project, originSessionScope: nil, target: nil)
     #expect(unpin.taskChange == .unpin)
-    #expect(unpin.originSessionChange == .unpin)
+    #expect(unpin.originSessionChange == .unchanged)
     #expect(unpin.undoTaskChange == .set(.project))
-    #expect(unpin.undoOriginSessionChange == .set(.sidebar))
+    #expect(unpin.undoOriginSessionChange == .unchanged)
 
     applyTransition(
       &cache, taskId: "t1", taskChange: unpin.taskChange,
@@ -665,9 +669,9 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
     )
     #expect(nodeAfterUnpin.effectivePinScope == nil)
     #expect(cache.tasks["t1"]?.effectivePinScope == nil)
-    #expect(cache.summaries["s1"]?.effectivePinScope == nil)
+    #expect(cache.summaries["s1"]?.effectivePinScope == .sidebar)
 
-    // Undo restores both task and starting session pins.
+    // Undo restores the workflow in its own project.
     applyTransition(
       &cache, taskId: "t1", taskChange: unpin.undoTaskChange,
       sessionId: "s1", sessionChange: unpin.undoOriginSessionChange, at: 400
@@ -691,7 +695,7 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
     )
     let current = TaskPinTransition.effectiveScope(
       taskScope: nodeBefore.task?.effectivePinScope,
-      originSessionScope: nodeBefore.startedHereSession?.effectivePinScope
+      originSessionScope: nil
     )
     #expect(nodeBefore.effectivePinScope == .global)
     #expect(current == .global)
