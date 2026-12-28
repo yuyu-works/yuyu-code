@@ -61,10 +61,12 @@ class PlanPoolTextTest {
 
     @Test
     fun `a widget says a plan is full only when every pool is used up`() {
-        fun card(limits: List<PlanLimit>) = resolveWidgetLimitCard(
-            WidgetPlanAccount(name = "Antigravity", windowLabel = "Weekly", percent = 0, limits = limits),
-            PlanLimitDisplayMode.USED,
-            now.toDouble(),
+        fun card(limits: List<PlanLimit>) = checkNotNull(
+            resolveWidgetLimitCard(
+                WidgetPlanAccount(name = "Antigravity", windowLabel = "Weekly", percent = 0, limits = limits),
+                PlanLimitDisplayMode.USED,
+                now.toDouble(),
+            ),
         )
 
         val one = card(pools(claude = 100.0, gemini = 40.0))

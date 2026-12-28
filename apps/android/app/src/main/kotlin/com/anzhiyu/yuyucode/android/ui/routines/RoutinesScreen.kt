@@ -3802,14 +3802,20 @@ private fun PermissionScopeSelector(
             onSelect = { onChange(scope.copy(level = it)) },
         )
         if (botFullAccess != null && scope.level == PermissionScope.Level.COMMANDS) {
+            val fullAccessLabel = YuyuStrings.t("Full access")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 YuyuIconView(YuyuIcon.Shield, size = 16.dp, tint = colors.ink2)
-                Text(YuyuStrings.t("Full access"), modifier = Modifier.weight(1f), style = YuyuType.body, color = colors.ink)
-                YuyuSwitch(checked = botFullAccess, onCheckedChange = onFullAccess, enabled = accessEnabled)
+                Text(fullAccessLabel, modifier = Modifier.weight(1f), style = YuyuType.body, color = colors.ink)
+                YuyuSwitch(
+                    checked = botFullAccess,
+                    onCheckedChange = onFullAccess,
+                    enabled = accessEnabled,
+                    label = fullAccessLabel,
+                )
             }
             Text(
                 text = fullAccessDetail(isZh),

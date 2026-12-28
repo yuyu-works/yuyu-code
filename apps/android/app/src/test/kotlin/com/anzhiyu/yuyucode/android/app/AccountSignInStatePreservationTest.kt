@@ -166,7 +166,7 @@ class AccountSignInStatePreservationTest {
             val signedInStatus = account.signIn { authUrl ->
                 assertTrue(authUrl.contains("Kaison+Pixel") || authUrl.contains("Kaison%20Pixel"))
                 val state = authUrl.substringAfter("state=").substringBefore('&')
-                "com.anzhiyu.yuyucode.android://callback?code=auth_code_1&state=$state"
+                "${service.redirectUri}?code=auth_code_1&state=$state"
             }
             assertTrue(signedInStatus is AccountStatus.SignedIn)
 

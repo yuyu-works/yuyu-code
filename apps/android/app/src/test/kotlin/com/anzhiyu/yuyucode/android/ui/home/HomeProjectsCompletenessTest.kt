@@ -601,7 +601,11 @@ class HomeProjectsCompletenessTest {
                     while (true) {
                         val msg = ch.open(transport.receive()) as? NoiseChannel.Message.Json ?: continue
                         when (msg.value.str("type")) {
-                            "ping" -> sendJson(pongMessage())
+                            "ping" -> {
+                                // Keep the relay slower than LAN for live RTT samples as well as the handshake.
+                                if (!direct) delay(250L)
+                                sendJson(pongMessage())
+                            }
                             "request" -> {
                                 val wireId = msg.value.int("id")!!
                                 val result: JsonElement = when (msg.value.str("method")) {

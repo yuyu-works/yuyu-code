@@ -1719,6 +1719,7 @@ fun BotReassignSheet(
             }
 
             // Remember preference toggle
+            val rememberLabel = YuyuStrings.t("Remember for similar tasks")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1731,7 +1732,7 @@ fun BotReassignSheet(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = YuyuStrings.t("Remember for similar tasks"),
+                        text = rememberLabel,
                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                     )
@@ -1743,6 +1744,7 @@ fun BotReassignSheet(
                 }
                 YuyuSwitch(
                     checked = rememberRule,
+                    label = rememberLabel,
                     enabled = busyTargetKey == null,
                     onCheckedChange = { rememberRule = it },
                 )
