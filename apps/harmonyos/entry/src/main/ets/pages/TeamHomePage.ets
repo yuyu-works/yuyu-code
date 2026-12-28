@@ -18,6 +18,7 @@ import { ACCOUNT_STATE_KEY, accountMessage, accountSession, signInAccount } from
 import type { AppStore } from '../state/AppStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import { backToMyComputers, TEAM_STATE_KEY, teamDesk } from '../state/TeamState';
+import { teamLeaveAction, teamLeavePending } from '../yuyu/YuyuTeamLeave';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
@@ -338,6 +339,22 @@ export struct TeamHomePage {
       }
       .padding({ left: 16, right: 16, top: 6 });
     }
+    if (this.team()?.departure?.projectId) {
+      ListItem() {
+        TeamNote({
+          tone: 'warning',
+          icon: 'lock',
+          title: teamLeaveAction(true, this.lang()),
+          message: teamLeavePending(this.team()?.departure?.confirmed === true, this.lang()),
+          action: this.serverWords().actionTryAgain,
+          isBusy: this.isRefreshing,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onAction: (): void => { void this.refresh(); },
+        });
+      }
+      .padding({ left: 16, right: 16, top: 12 });
+    }
     if (this.asksToSignIn()) {
       ListItem() {
         TeamNote({
@@ -634,7 +651,19 @@ export struct TeamHomePage {
 
   build() {
     Column() {
-      if (this.face() === 'home') {
+      if (this.team()?.departure?.projectId === null) {
+        TeamFullNote({
+          icon: 'lock',
+          title: teamLeaveAction(false, this.lang()),
+          message: teamLeavePending(this.team()?.departure?.confirmed === true, this.lang()),
+          action: this.serverWords().actionTryAgain,
+          topSpace: this.topSpace,
+          bottomInset: this.footSpace(),
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onAction: (): void => { void this.refresh(); },
+        });
+      } else if (this.face() === 'home') {
         this.Home();
       } else if (this.face() === 'removed') {
         TeamFullNote({

@@ -2676,6 +2676,26 @@ describe('history from an earlier agent', () => {
 })
 
 describe('approvals', () => {
+  it('keeps the command on a second prompt with only a reason for the same item', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const reply = Promise.withResolvers<PermissionAnswer>()
+    const t = threadTarget(() => reply.promise)
+    connection.register('thread-1', t.target)
+    const method = 'item/commandExecution/requestApproval'
+    const item = { threadId: 'thread-1', turnId: 'turn-1', itemId: 'exec-1' }
+    const first = server.request(method, { ...item, command: 'echo hello' })
+    await until(() => t.requests.length === 1)
+    const second = server.request(method, { ...item, reason: 'Retry' })
+    await until(() => t.requests.length === 2)
+    const id = t.requests[1]!.request.toolEntryId
+    expect(t.entry(id)).toMatchObject({ rawInput: 'echo hello', description: 'Retry' })
+    expect(t.entry('t:exec-1')).not.toHaveProperty('description')
+    reply.resolve({ optionId: 'decline' })
+    await Promise.all([first.answer, second.answer])
+    expect(t.entry(id)).toMatchObject({ status: 'cancelled' })
+  })
+
   it('asks with the decisions the request lists, and sends the one picked', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
@@ -3771,6 +3791,21 @@ describe("an MCP server's request", () => {
       required: ['team'],
     },
   }
+
+  it('keeps numeric and string request IDs on separate forms', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const reply = Promise.withResolvers<PermissionAnswer>()
+    const t = threadTarget(() => reply.promise)
+    connection.register('thread-1', t.target)
+    const method = 'mcpServer/elicitation/request'
+    const first = server.request(method, form)
+    server.sendRequest(String(first.id), method, form)
+    await until(() => t.requests.length === 2)
+    expect(t.requests[0]!.request.toolEntryId).not.toBe(t.requests[1]!.request.toolEntryId)
+    reply.resolve('cancelled')
+    await first.answer
+  })
 
   it('asks with the form, and sends the values submitted', async () => {
     const { server, connection } = await connect()
