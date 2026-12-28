@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The computers this device could still connect to: the account's, and those on its own relays.
 @MainActor @Observable
@@ -269,7 +269,7 @@ private struct ComputerOverviewRow: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-      if !away { counts }
+      if !away { ComputerOverviewCounts(host: host) }
       Image(icon: .chevronRight).font(Typography.icon(14, .semibold)).foregroundStyle(Palette.faint)
     }
     .contentShape(Rectangle())
@@ -293,10 +293,15 @@ private struct ComputerOverviewRow: View {
     .foregroundStyle(Palette.ink3)
     .fixedSize()
   }
+}
 
-  private var counts: some View {
+/// Keep session totals independent of live CPU and memory readings.
+private struct ComputerOverviewCounts: View {
+  let host: HostModel
+
+  var body: some View {
     let counts = host.homeCounts
-    return VStack(alignment: .trailing, spacing: 5) {
+    VStack(alignment: .trailing, spacing: 5) {
       if counts.needs > 0 {
         HStack(spacing: 6) {
           WaitDot(size: 8, still: true)
