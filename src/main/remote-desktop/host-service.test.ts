@@ -3985,6 +3985,37 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     await noPerm.service.dispose()
   })
 
+  it('uses the same cover-aware helper for full-display agent snapshots', async () => {
+    const h = createAgentHarness()
+    h.settings.privacyScreen = true
+    const set = vi.fn()
+    Object.assign(h.bridge, { cover: { set } })
+    const open = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await open(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle)
+      return handle
+    }
+    try {
+      const result = await h.service.handleAgentCall(
+        'dev-office',
+        AGENT_CALLER,
+        'computer_screen_snapshot',
+        {},
+      )
+      expect(result.content).toContainEqual(
+        expect.objectContaining({ type: 'image', mimeType: 'image/jpeg' }),
+      )
+      const [handle] = h.bridge.viewerHandles.values()
+      expect(handle!.sentControls).toContainEqual(
+        expect.objectContaining({ type: 'video.requestKeyframe' }),
+      )
+      expect(set).not.toHaveBeenCalled()
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
   it('captures on-demand JPEG snapshots with immediate pause, injects actions, blocks dangerous shortcuts, and exposes indicator metadata', async () => {
     const h = createAgentHarness({ allowRemote: true, autoLockOnDisconnect: true })
     const origOpen = h.bridge.openViewerStreams.bind(h.bridge)

@@ -45,6 +45,7 @@ export interface PrivacyHost<V extends PrivacyViewer> {
   idle(): void
   reveal(): void
   changed(): void
+  applied?(): void
   send(viewer: V, message: RemoteDesktopPrivacyChanged): void
   notice(viewer: V, code: RemoteDesktopPrivacyNoticeCode, message: string): void
 }
@@ -105,6 +106,10 @@ export class PrivacyCover<V extends PrivacyViewer> {
   get covered() {
     return this.target !== 'idle' || !!this.withdrawn
   }
+  get handlesLock() {
+    return this.covered || this.locking
+  }
+
   get supported() {
     return !!this.host?.channel()
   }
@@ -303,6 +308,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
   }
 
   private outcome(ok: boolean) {
+    this.host?.applied?.()
     clearTimeout(this.retry)
     if (!ok) clearTimeout(this.minute)
     this.settle(ok ? 'on' : 'failed')
