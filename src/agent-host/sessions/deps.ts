@@ -765,6 +765,7 @@ export interface SessionManagerDeps {
     bot: BotSessionRef,
     received: TurnOrigin | undefined,
   ): Promise<void>
+  reviewBotRole?(sessionId: string, origin: TurnOrigin | undefined): Promise<void> | undefined
   /** Whether this Bot currently holds a persistent MCP tool grant for `(server, tool)`. */
   botHasMcpToolGrant?(botId: string, server: string, tool: string): boolean
   /** Persists a concrete MCP tool grant on this Bot after explicit user approval. */

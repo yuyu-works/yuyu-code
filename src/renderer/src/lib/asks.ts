@@ -95,6 +95,7 @@ const ASKS: ReadonlySet<HostMethod> = new Set<HostMethod>([
   'agentInbox.reopen',
   'agentInbox.archive',
   'bots.answerChange',
+  'bots.answerRoleProposal',
   'bots.answerMemoryProposal',
   'bots.channelReplyAnswer',
   'bots.channelGroupAnswer',

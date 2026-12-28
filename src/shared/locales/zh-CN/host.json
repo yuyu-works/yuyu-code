@@ -1,4 +1,6 @@
 {
+  "settingsReview": "已将对 {{files}} 的直接修改单独保存。草稿放在 {{folder}}。",
+  "roleReview": "有一份 ROLE.md 修改提议，请在这台电脑的 Bot 面板中处理。",
   "session": {
     "status": {
       "starting": "正在启动",

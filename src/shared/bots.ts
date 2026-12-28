@@ -2403,6 +2403,7 @@ export interface BotView extends Bot {
   roleMarkdown: string
   /** ROLE.md 磁盘内容的 SHA-256 十六进制哈希，供客户端与工具写回时进行冲突保护。 */
   roleHash?: string
+  roleProposal?: { id: string; markdown: string }
   /** Computers and projects derived from `grants` for clients that still read the host list. */
   authorizedHosts: BotAuthorizedHost[]
   /** Always 'ask': a missing grant shows a card. */

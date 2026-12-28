@@ -3061,9 +3061,15 @@ export function agentProcessesFile(userDataPath: string, log: LogFn): JsonFile<A
   })
 }
 
-export const routinesFile: lists.OpenList<RoutinesFile> = (userDataPath, log, onDamaged) => {
+export function routinesFile(
+  userDataPath: string,
+  log: LogFn,
+  onDamaged?: lists.ReportDamage,
+  writeFile?: JsonFileOptions<RoutinesFile>['writeFile'],
+): JsonFile<RoutinesFile> {
   return new JsonFile<RoutinesFile>({
     file: path.join(userDataPath, 'state', 'routines.json'),
+    writeFile,
     version: ROUTINES_VERSION,
     migrations: ROUTINES_MIGRATIONS,
     parse: parseRoutinesFile,
