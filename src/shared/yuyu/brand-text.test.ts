@@ -455,11 +455,6 @@ describe('YUYU_STRINGS', () => {
       for (const name of MAC_CONTROL_NAMES[locale]) {
         expect(at(missing, 'viewer.errors.permissions_missing')).toContain(name)
       }
-      // Phone catalogs still use the spaced Chinese spelling.
-      const mobileNames =
-        locale === 'en'
-          ? MAC_CONTROL_NAMES.en
-          : ['辅助功能', '设备控制和数据访问', '系统与 App 保护覆盖']
       const texts = [
         ...shared.map((key) => ios.strings[key]?.localizations[catalog]?.stringUnit.value),
         ...[...shared, 'Mac control permission', 'Accessibility permission'].map((key) =>
@@ -470,7 +465,7 @@ describe('YUYU_STRINGS', () => {
         line(read(`${harmony}yuyu/RemoteDesktopStrings.ets`), "permission: '", i),
       ]
       for (const [index, text] of texts.entries()) {
-        for (const name of mobileNames) {
+        for (const name of MAC_CONTROL_NAMES[locale]) {
           expect(text, `${locale} text ${index}`).toContain(name)
         }
       }
