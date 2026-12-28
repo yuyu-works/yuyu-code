@@ -29,7 +29,7 @@ import type { AgentId } from '@shared/thread'
 import type { StepState, TaskSummary } from '@shared/workflow'
 import { joinBackground, type Background } from '@renderer/features/sidebar/row-status'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import type { SessionNode } from '@renderer/stores/sessions'
+import { subagentsForRow, type SessionNode } from '@renderer/stores/sessions'
 
 /** Active Overview row states pinned ahead of recent history. */
 export const ACTIVE_STATES = OVERVIEW_ACTIVE_STATES
@@ -178,7 +178,7 @@ function buildStandaloneSessionNode(
         ? Object.values(sessionsById).filter((item) => item.parentId === id)
         : []
   const direct = childrenOf(summary.id).filter((item) => !item.archivedAt && !seen.has(item.id))
-  const subagents = direct.filter((item) => item.origin === 'subagent')
+  const subagents = subagentsForRow(summary.id, childrenOf)
   const children = direct
     .filter((item) => item.origin !== 'subagent')
     .map((item) => buildStandaloneSessionNode(item, sessionsById, getChildren, seen))
