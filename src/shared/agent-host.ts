@@ -285,6 +285,7 @@ import type {
   BrowserDeviceCall,
   BrowserOriginAnswer,
   BrowserOriginDecision,
+  BrowserTabSelection,
   SessionBrowserTab,
 } from './browser'
 export type { SessionBrowserTab } from './browser'
@@ -5061,9 +5062,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
     }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
   }
-  // A desktop app's side of the browser calls the host sent its port, as main's is for the host's
-  // own windows: the answer, the call's wait on a new site, and the site's question and its end,
-  // which the session's thread shows. A window is refused them.
+  // Only the desktop app serving a browser call may report its result and site questions.
   'browser.answer': { params: { callId: number; answer: BrowserCallAnswer }; result: void }
   'browser.waiting': { params: { callId: number; waiting: boolean }; result: void }
   'browser.origin': {
@@ -5080,8 +5079,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
   'browser.askSettled': { params: { sessionId: string; outcome: ControlOutcome }; result: void }
   // The user explicitly chose this paired desktop's browser for the session.
   'browser.bind': { params: { sessionId: string }; result: void }
-  // The session's browser tabs reported by a desktop app, for any client to list and reference.
+  // Any client may list tabs. Only a paired phone may request a selection on the bound desktop.
   'browser.tabs': { params: { sessionId: string }; result: { tabs: SessionBrowserTab[] } }
+  'browser.selectTab': { params: { sessionId: string; tabId: string }; result: void }
   // A paired desktop app reports its current browser tabs for one session; empty clears them.
   'browser.reportTabs': { params: { sessionId: string; tabs: SessionBrowserTab[] }; result: void }
   // Any window's or device's Done or Skip on the card of a step an agent asked the user to do,
@@ -6315,6 +6315,7 @@ export const HOST_METHODS = [
   'browser.askSettled',
   'browser.bind',
   'browser.tabs',
+  'browser.selectTab',
   'browser.reportTabs',
   'control.answerAsk',
   'genui.saveState',
@@ -6626,19 +6627,18 @@ export type HostEvent =
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
   | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed
-  // To the port of the desktop app that sent the turn: a call for its main to run on the session's
-  // page, answered by `browser.answer`.
+  // Only the desktop serving the page receives these events. Calls use `browser.answer`.
   | { type: 'browser.call'; call: BrowserDeviceCall }
-  // To that port: the answer a window or device gave its page's new site, for its main to give.
+  | ({ type: 'browser.selectTab' } & BrowserTabSelection)
+  // Consumed by the previous desktop's outbox on rebind, never sent over the connection.
+  | { type: 'browser.cancelTabSelection'; sessionId: string }
   | {
       type: 'browser.originDecided'
       sessionId: string
       requestId: number
       decision: BrowserOriginDecision
     }
-  // To that port: the last running turn that used the session's page ended.
   | { type: 'browser.turnEnded'; sessionId: string }
-  // To that port: Done or Skip on the card of the step the agent asked for on the page.
   | { type: 'browser.askAnswered'; sessionId: string; outcome: ControlOutcome }
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }

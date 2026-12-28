@@ -314,10 +314,11 @@ const TRANSIENT_RATE_LIMIT_RE =
   /\b(?:requests?|tokens?)\s+per\s+(?:sec(?:ond)?|min(?:ute)?)\s*(?:\([a-z]+\)\s*)?(?:limit|exceeded|reached)?\b|\b(?:qps|rps|rpm|tpm)\s+(?:limit|exceeded|reached)\b|\btoo\s+many\s+requests?\s+(?:per\s+(?:sec(?:ond)?|min(?:ute)?)|in\s+a\s+short\s+(?:time|period)|from\s+your\s+ip)\b|\b(?:temporarily|temporary)\s+(?:rate[- ]?limit(?:ed)?|overload(?:ed)?|busy|unavailable)\b|\b(?:server|service|model|upstream)\s+(?:is\s+)?(?:temporarily\s+)?overload(?:ed)?\b|\boverloaded_error\b|请求过于频繁|请求频率(?:过高|超限|限制)|瞬时限流|并发限制/i
 
 const QUOTA_EXHAUSTED_CODE_RE =
-  /^(?:.*_quota_(?:exceeded|exhausted|reached)|quota_(?:exceeded|exhausted|reached)|insufficient_quota|.*_usage_limit_(?:reached|exceeded)|usage_limit_(?:reached|exceeded)|usageLimitExceeded|plan_limit_(?:reached|exceeded)|sessionBudgetExceeded|projectSpendLimitExceeded|organizationSpendLimitExceeded)$/i
+  /^(?:(?:.*_)?quota_(?:exceeded|exhausted|reached)|insufficient_quota|(?:(?:.*_)?usage|plan)_limit_(?:reached|exceeded)|usageLimitExceeded|sessionBudgetExceeded|(?:project|organization)SpendLimitExceeded)$/i
 
-const EXPLICIT_QUOTA_EXHAUSTED_RE =
-  /\b(?:individual|third[- ]party|model|plan|weekly|daily|monthly|5[- ]?hour|usage|api\s*key)?\s*quota\s+(?:reached|exhausted|exceeded|depleted|limit\s+(?:reached|exceeded))\b|\b(?:you(?:'ve| have)\s+)?(?:hit|reached|exceeded)\s+(?:your\s+)?(?:(?:5[- ]?hour|five[- ]?hour|weekly|7[- ]?day|seven[- ]?day|daily|monthly|plan|usage|current)\s+)?(?:usage\s+)?(?:limit|quota)\b|\b(?:5[- ]?hour|five[- ]?hour|weekly|7[- ]?day|seven[- ]?day|daily|monthly|plan|usage)\s+limit\s+(?:(?:has\s+been|is|was)\s+)?(?:reached|exceeded|hit|exhausted)\b|(?:API\s*key|账号|套餐|模型|周期|今日|本周|本月|5\s*小时|五小时)?(?:额度|配额|用量限额|套餐限额)(?:已用完|已耗尽|耗尽|已达上限|达到上限|超限|用尽)|已达(?:到)?(?:套餐|使用|用量|周期|5\s*小时|每周)?限额/i
+// Explicit limits beyond the provider-specific messages recognized by AGY_QUOTA_REACHED_RE.
+const EXTRA_QUOTA_EXHAUSTED_RE =
+  /\b(?:individual|third[- ]party|model|plan|weekly|daily|monthly|5[- ]?hour|usage|api\s*key)?\s*quota\s+(?:reached|exhausted|exceeded|depleted|limit\s+(?:reached|exceeded))\b|\b(?:hit|reached|exceeded)\s+(?:your\s+)?(?:(?:5[- ]?hour|five[- ]?hour|weekly|7[- ]?day|seven[- ]?day|daily|monthly|plan|usage|current)\s+)?(?:usage\s+)?(?:limit|quota)\b|(?:额度|配额|用量限额|套餐限额)(?:已用完|已?耗尽|已达上限|达到上限|超限|用尽)|已达(?:到)?(?:套餐|使用|用量|周期|5\s*小时|每周)?限额/i
 
 const ACCOUNT_DISABLED_CODE_RE =
   /^(?:account_disabled|account_suspended|account_deactivated|account_banned|account_terminated|account_closed|user_disabled|organization_disabled|api_key_disabled)$/i
@@ -337,7 +338,7 @@ const AGY_OUT_OF_CREDIT_RE =
   /ai\s+credits?\s+balance\s+is\s+too\s+low|credit\s+balance\s+is\s+too\s+low|insufficient\s+balance/i
 
 const AGY_QUOTA_REACHED_RE =
-  /\b(?:individual|third[- ]party|model|plan|weekly|daily|5[- ]?hour|usage)?\s*quota\s+(?:reached|exhausted|exceeded|limit\s+(?:reached|exceeded))\b|\b(?:5[- ]?hour|five[- ]?hour|weekly|7[- ]?day|seven[- ]?day|daily|monthly|plan|usage)\s+limit\s+(?:(?:has\s+been|is|was)\s+)?(?:reached|exceeded|hit|exhausted)\b|(?:API\s*key|账号|套餐|模型)?(?:额度|配额)(?:已用完|已耗尽|耗尽|已达上限|达到上限|用尽)/i
+  /\b(?:individual|third[- ]party|model|plan|weekly|daily|5[- ]?hour|usage)?\s*quota\s+(?:reached|exhausted|exceeded|limit\s+(?:reached|exceeded))\b|\b(?:5[- ]?hour|five[- ]?hour|weekly|7[- ]?day|seven[- ]?day|daily|monthly|plan|usage)\s+limit\s+(?:(?:has\s+been|is|was)\s+)?(?:reached|exceeded|hit|exhausted)\b|(?:额度|配额)(?:已用完|已?耗尽|已达上限|达到上限|用尽)/i
 
 const AGY_RESOURCE_EXHAUSTED_RE = /\b(?:RESOURCE_EXHAUSTED|ResourceExhausted)\b/i
 const AGY_HTTP_429_RE = /\b429\b/
@@ -432,6 +433,17 @@ function collectEmbeddedJsonMeta(text: string, out: { codes: string[]; texts: st
   }
 }
 
+/** The quota signals that take precedence over an account or service error in the same reply. */
+export function hasQuotaExhaustion(text: string, codes: readonly string[]): boolean {
+  return (
+    codes.some((code) => QUOTA_EXHAUSTED_CODE_RE.test(code)) ||
+    AGY_QUOTA_REACHED_RE.test(text) ||
+    EXTRA_QUOTA_EXHAUSTED_RE.test(text) ||
+    ((AGY_RESOURCE_EXHAUSTED_RE.test(text) || AGY_HTTP_429_RE.test(text)) &&
+      AGY_EXPLICIT_QUOTA_CUE_RE.test(text))
+  )
+}
+
 /**
  * Classifies a turn/connect error into strict categories so account switching only happens on
  * explicit quota exhaustion or disabled/revoked accounts, and never on content/policy/copyright
@@ -482,16 +494,7 @@ export function classifyTurnError(
   // keeping pay-as-you-go out-of-credit errors on their dedicated flow.
   const isOutOfCreditMessage = combinedText !== '' && AGY_OUT_OF_CREDIT_RE.test(combinedText)
   const isNetworkError = combinedText !== '' && NON_LIMIT_NETWORK_ERROR_RE.test(combinedText)
-  if (
-    !isOutOfCreditMessage &&
-    !isNetworkError &&
-    (meta.codes.some((code) => QUOTA_EXHAUSTED_CODE_RE.test(code)) ||
-      (combinedText !== '' &&
-        (EXPLICIT_QUOTA_EXHAUSTED_RE.test(combinedText) ||
-          (AGY_RESOURCE_EXHAUSTED_RE.test(combinedText) &&
-            AGY_EXPLICIT_QUOTA_CUE_RE.test(combinedText)) ||
-          (AGY_HTTP_429_RE.test(combinedText) && AGY_EXPLICIT_QUOTA_CUE_RE.test(combinedText)))))
-  ) {
+  if (!isOutOfCreditMessage && !isNetworkError && hasQuotaExhaustion(combinedText, meta.codes)) {
     return { kind: 'quota_exhausted', allowAccountSwitch: true }
   }
 
@@ -618,14 +621,24 @@ function hasThrottleCode(data: unknown, include429: boolean, depth = 0): boolean
 }
 
 /** A retry hint can accompany a real plan refusal, but a per-minute quota is a throttle. */
-export function isTransientRateLimit(text: string, data?: unknown): boolean {
-  if (THROTTLE_RE.test(text)) return true
+export function rateLimitHint(text: string): 'throttle' | 'quota' | 'unknown' {
+  if (THROTTLE_RE.test(text)) return 'throttle'
   const explicitQuota = hasExplicitQuotaError(text)
   const delay = retryDelayMs(text)
-  if (!explicitQuota && (RETRY_HINT_RE.test(text) || delay !== null)) return true
+  if (!explicitQuota && (RETRY_HINT_RE.test(text) || delay !== null)) return 'throttle'
   // A 429 can call a short throttle "quota exceeded". Use the provider's one-minute retry window.
-  const include429 = !explicitQuota || (delay !== null && delay <= 60_000)
-  return (include429 && /\b429\b/.test(text)) || hasThrottleCode(data, include429)
+  if (explicitQuota && (delay === null || delay > 60_000)) return 'quota'
+  return AGY_HTTP_429_RE.test(text) ? 'throttle' : 'unknown'
+}
+
+export function isTransientRateLimit(text: string, data?: unknown): boolean {
+  const hint = rateLimitHint(text)
+  return hint === 'throttle' || hasThrottleCode(data, hint === 'unknown')
+}
+
+/** The provider's reason, after checking the full reply for throttling. */
+export function isQuotaRefusal(text: string): boolean {
+  return !OUT_OF_CREDIT_RE.test(text) && hasExplicitQuotaError(text)
 }
 
 const QUOTA_RESET_PHRASE_RE = /\b(?:resets?|reset)\s+(?:in|after)\s+([0-9a-z\s,]+?)(?=[.!\r\n]|$)/i
@@ -794,8 +807,7 @@ export function parseAgentQuotaError(
 ): AgentQuotaError | null {
   if (typeof message !== 'string') return null
   const text = message.trim()
-  if (!text || isNonLimitTurnError(text) || OUT_OF_CREDIT_RE.test(text)) return null
-  if (!hasExplicitQuotaError(text)) return null
+  if (!text || isNonLimitTurnError(text) || !isQuotaRefusal(text)) return null
 
   const durationMs = parseQuotaResetDurationMs(text)
   const resetsAt = durationMs !== null ? now + durationMs : null

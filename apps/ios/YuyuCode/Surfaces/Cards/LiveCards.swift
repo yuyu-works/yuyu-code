@@ -1,8 +1,8 @@
 import ActivityKit
 import AppIntents
-import YuyuKit
 import SwiftUI
 import WidgetKit
+import YuyuKit
 import os
 
 /// A Live Activity's state, opened, with where a tap on it goes.
@@ -35,6 +35,9 @@ struct LiveShown {
     shown = LiveActivityShown(content)
     host = content.flatMap { content in
       AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read()?.host(content.host) }
+    }
+    if !isStale, shown.kind == .running, let host {
+      shown.applyOverview(Glance.sessions(), hostId: host.appId)
     }
     // The host sealed its own time; the app's own cards, above, have this device's already.
     shown.facts.turnStartedAt = shown.facts.turnStartedAt.map { host?.local($0) ?? $0 }

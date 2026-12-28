@@ -343,6 +343,7 @@
     "channelBeta": "Beta",
     "noUpdateOnChannel": "No update is available on {{host}}’s {{channel}} channel",
     "updateUnavailableHost": "Automatic updates aren’t available on {{host}}",
+    "batchStopUnavailable": "Couldn’t safely stop the update on {{host}}. It may continue. Check that computer.",
     "updateManualLinkHost": "{{host}} requires downloading and installing updates manually",
     "taskCommandsTitle_one": "Confirm 1 update command on {{host}}",
     "taskCommandsTitle_other": "Confirm {{count}} update commands on {{host}}",

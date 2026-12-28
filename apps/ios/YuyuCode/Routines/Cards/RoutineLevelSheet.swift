@@ -181,9 +181,8 @@ struct RoutineScopeNote: View {
         "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."
       )
     } else {
-      Text(
-        "A run asks you before anything else. It stops at the time limit, not counting the time it waits for you."
-      )
+      Text("For anything else, the run asks you first.", tableName: "Yuyu")
     }
+    Text("A run stops at its time limit, including time spent waiting for approval.", tableName: "Yuyu")
   }
 }

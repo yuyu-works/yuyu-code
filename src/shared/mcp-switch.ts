@@ -27,6 +27,8 @@ export interface McpSwitches {
  */
 export interface McpRestore {
   serverId: string
+  /** Check the current project scope on both writes without claiming it for Undo. */
+  guardProjects?: true
   before: Partial<McpSwitches>
   after: Partial<McpSwitches>
 }
@@ -57,7 +59,7 @@ export function isSwitchOn(server: MarketServer, target: McpSwitchTarget): boole
 }
 
 /** The server with its parts set to `parts`, an empty project choice or tool list dropped. */
-function withParts(server: MarketServer, parts: Partial<McpSwitches>): MarketServer {
+export function withParts(server: MarketServer, parts: Partial<McpSwitches>): MarketServer {
   const next: MarketServer = { ...server }
   if (parts.on !== undefined) next.on = parts.on
   if (parts.agents !== undefined) next.agents = parts.agents
@@ -183,6 +185,7 @@ export function isMcpRestore(value: unknown): value is McpRestore {
   return (
     isRecord(value) &&
     typeof value.serverId === 'string' &&
+    (value.guardProjects === undefined || value.guardProjects === true) &&
     isParts(value.before) &&
     isParts(value.after)
   )
