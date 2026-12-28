@@ -43,7 +43,10 @@ export function SubagentsMenu({
         <DropdownMenuGroup>
           <DropdownMenuLabel>{t('subagents.title')}</DropdownMenuLabel>
           {listed.map((child) => (
-            <DropdownMenuItem key={child.id} onClick={() => revealSubagent(parent.id, child.id)}>
+            <DropdownMenuItem
+              key={child.id}
+              onClick={() => revealSubagent(child.parentId ?? parent.id, child.id)}
+            >
               <span className="min-w-0 flex-1 truncate">
                 {sessionTitle(child)}
                 {child.description && <span className="text-tertiary"> · {child.description}</span>}

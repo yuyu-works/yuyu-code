@@ -11711,6 +11711,105 @@ describe('SessionManager.usages', () => {
   })
 })
 
+it('keeps one actionable approval per live Codex subagent request across replays', async () => {
+  const server = new FakeAppServer()
+  const connection = new CodexConnection(server.transport, {
+    log,
+    traffic: log,
+    ignored: log,
+    account: log,
+  })
+  const init = await connection.initialize('1.0.0')
+  const notices: string[] = []
+  try {
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Codex',
+          signedIn: log,
+          status: () => ({ capabilities: init.capabilities, limits: [] }),
+          ensureReady: async () => ({ init, connection }),
+        },
+        events: {
+          attention: (_id, kind, _title, _body, request) => {
+            if (kind === 'permission' && request) notices.push(request.id)
+          },
+        },
+      },
+    )
+    await sessions.load()
+    const parent = await sessions.create({
+      agentId: 'codex',
+      projectPath: dir,
+      options: { mode: 'read-only' },
+    })
+    const spawn = async (parentId: string, threadId: string) => {
+      const parentThreadId = (await sessions.open(parentId)).session.acpSessionId
+      server.notify('thread/started', {
+        thread: { ...threadResponse(threadId).thread, parentThreadId },
+      })
+      server.notify('turn/started', { threadId, turn: codexTurn(threadId) })
+      const child = () =>
+        sessions.list().find((s) => s.parentId === parentId && s.origin === 'subagent')
+      await vi.waitFor(() => expect(child()?.status).toBe('running'))
+      return child()!.id
+    }
+    const child = await spawn(parent.id, 'child')
+    const method = 'item/commandExecution/requestApproval'
+    const ask = { threadId: 'child', turnId: 'child', itemId: 'one', command: 'echo test' }
+    const first = server.request(method, ask)
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(sessions.summary(child)).toMatchObject({
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+    })
+    const nested = await spawn(child, 'nested')
+    server.sendRequest(first.id, method, ask)
+    const second = server.request(method, { ...ask, command: 'echo second' })
+    await vi.waitFor(() => expect(sessions.summary(child).permissionCount).toBe(2))
+    const other = server.request(method, { ...ask, threadId: 'nested', turnId: 'nested' })
+    await vi.waitFor(() => expect(sessions.summary(nested).permissionCount).toBe(1))
+    expect(notices).toHaveLength(3)
+    expect(sessions.summary(child).permissionCount).toBe(2)
+    expect(sessions.summary(parent.id).permissionCount).toBe(0)
+    expect((await sessions.requests(child)).entries).toMatchObject([
+      { permission: { requestId: notices[0] }, rawInput: 'echo test' },
+      { permission: { requestId: notices[1] }, rawInput: 'echo second' },
+    ])
+    await sessions.respond(child, notices[1]!, { optionId: 'decline' })
+    expect(await second.answer).toEqual({ decision: 'decline' })
+    expect(sessions.summary(child)).toMatchObject({
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    const reopened = await sessions.open(child)
+    const remaining = [{ permission: { requestId: notices[0] }, rawInput: 'echo test' }]
+    expect(reopened.entries.filter((e) => e.kind === 'tool' && e.permission)).toMatchObject(
+      remaining,
+    )
+    expect((await sessions.requests(child)).entries).toMatchObject(remaining)
+    expect(notices).toHaveLength(3)
+    server.notify('serverRequest/resolved', { threadId: 'child', requestId: first.id })
+    await vi.waitFor(() => expect(sessions.summary(child).permissionCount).toBe(0))
+    server.notify('turn/completed', { threadId: 'child', turn: codexTurn('child', 'completed') })
+    await vi.waitFor(() => expect(sessions.summary(child).status).toBe('ready'))
+    expect(sessions.summary(nested).permissionCount).toBe(1)
+    await sessions.respond(nested, notices[2]!, { optionId: 'decline' })
+    expect(await other.answer).toEqual({ decision: 'decline' })
+    server.notify('turn/completed', { threadId: 'nested', turn: codexTurn('nested', 'completed') })
+    for (const id of [nested, child]) {
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      expect(sessions.summary(id).permissionCount).toBe(0)
+      expect(sessions.summary(id).attention).not.toBe('permission')
+      expect((await sessions.requests(id)).entries).toEqual([])
+    }
+  } finally {
+    connection.close()
+  }
+})
+
 describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
   it('keeps child and native subagent approvals pending when a child or its parent switches to Full access', async () => {
     const server = new FakeAppServer()
