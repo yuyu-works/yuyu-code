@@ -1079,7 +1079,7 @@ const ZH: RequestStrings = {
   computerSetupTitle: '在 {host} 设置桌面控制',
   computerSetupBody: '请在 {host} 上完成以下步骤，以便代理操作桌面应用。',
   setupStepEnable: '在鱼鱼 Code 中开启桌面控制',
-  setupStepAccessibility: '允许辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）',
+  setupStepAccessibility: '允许辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）',
   setupStepScreenRecording: '允许录屏与系统录音',
   siteAllowedSession: '已在本次会话允许访问 {origin}',
   siteAllowedProject: '已在此项目允许访问 {origin}',

@@ -1099,7 +1099,7 @@ const ZH: HostAdminStrings = {
   computerUsePauseOnUseRow: '键鼠操作时自动暂停',
   computerUseStopShortcutRow: '紧急停止快捷键',
   computerUsePermissionsTitle: '系统权限',
-  computerUseAccessibility: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）',
+  computerUseAccessibility: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）',
   computerUseScreenRecording: '录屏与系统录音',
   computerUsePermGranted: '已授权',
   computerUsePermDenied: '未授权',
