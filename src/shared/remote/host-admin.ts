@@ -2,6 +2,7 @@
 // host-level actions of the Settings page. The remote host hands each call to its parent, the
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
+import { PRIVACY_SCREEN } from '../yuyu/features'
 import type { ThemeComponentSource } from '../theme-components/files'
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
@@ -345,7 +346,8 @@ export interface HostSettingsPart {
    */
   computerUse?: SettingsFile['computerUse']
   /** Remote desktop host settings; absent from older hosts or headless daemons without desktop support. */
-  remoteDesktop?: SettingsFile['remoteDesktop']
+  remoteDesktop?: Omit<SettingsFile['remoteDesktop'], 'privacyScreen' | 'privacyLook'> &
+    Partial<Pick<SettingsFile['remoteDesktop'], 'privacyScreen' | 'privacyLook'>>
   /** Host-side notification filtering switches; absent from older hosts (defaults to false). */
   notifications?: Partial<Pick<SettingsFile['notifications'], 'botWork'>>
   /** Local CLI opt-in settings; read-only for paired devices, off by default. */
@@ -384,7 +386,9 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
     const rawValue = file[section]
     const value = rawValue === undefined && section === 'cli' ? DEFAULT_CLI_SETTINGS : rawValue
     if (value === undefined) continue
-    if (keys === 'all') {
+    if (section === 'remoteDesktop' && !PRIVACY_SCREEN) {
+      part[section] = pick(value as object, ['privacyScreen', 'privacyLook'], false)
+    } else if (keys === 'all') {
       part[section] = structuredClone(value)
     } else {
       const picked = structuredClone(pick(value as object, keys, true))
@@ -588,9 +592,10 @@ function remoteDesktopOf(
       typeof part.privacyScreen === 'boolean'
         ? part.privacyScreen
         : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyScreen,
-    privacyLook: PRIVACY_LOOKS.includes(part.privacyLook)
-      ? part.privacyLook
-      : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyLook,
+    privacyLook:
+      part.privacyLook && PRIVACY_LOOKS.includes(part.privacyLook)
+        ? part.privacyLook
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyLook,
     autoLockOnDisconnect:
       typeof part.autoLockOnDisconnect === 'boolean'
         ? part.autoLockOnDisconnect
@@ -628,6 +633,12 @@ export function assertRemoteSettingsPatchAllowed(
       throw new PortRequestError({
         code: 'forbidden',
         message: 'Clipboard sharing can only be enabled locally on the host computer',
+      })
+    }
+    if (!PRIVACY_SCREEN && ('privacyScreen' in rdPatch || 'privacyLook' in rdPatch)) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'Privacy screen settings are unavailable',
       })
     }
     if (rdPatch.privacyScreen === false && current.remoteDesktop.privacyScreen) {

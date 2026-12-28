@@ -30,6 +30,7 @@ it.each([{}, { privacyScreen: 'yes', privacyLook: 'photo' }])(
 )
 
 it('lets a paired device enable privacy but only the host disable it', () => {
+  gate.on = true
   const enable = { remoteDesktop: { privacyScreen: true, privacyLook: 'picture' } }
   const disable = { remoteDesktop: { privacyScreen: false } }
   expect(() => assertRemoteSettingsPatchAllowed(DEFAULT_SETTINGS, enable)).not.toThrow()
