@@ -8,6 +8,12 @@ import android.content.Context
 import androidx.core.app.NotificationCompat
 import com.anzhiyu.yuyucode.android.system.InternalIntentAuth
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -34,6 +40,167 @@ class TypedAnswerNotificationTest {
     fun setup() {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         assertTrue(notices.hasPermission())
+    }
+
+    private val host = KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 })
+    private val target = AppRoute.Session(SessionRef(host.id, "session"))
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun coldStart(test: (AppModel, () -> Unit) -> Unit) {
+        val handler = Thread.getDefaultUncaughtExceptionHandler()
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val model = AppModel(app)
+            model.knownHostStore.save(host)
+            assertEquals(null, model.hostById(host.id))
+            try {
+                test(model) { dispatcher.scheduler.runCurrent() }
+            } finally {
+                model.state.value.hosts.forEach { it.stop() }
+            }
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(handler)
+            Dispatchers.resetMain()
+        }
+    }
+
+    private fun saveAnswer(model: AppModel, text: String = "Monday"): String {
+        model.typedAnswers.capture(host.id, "session", "request")!!.invoke(TypedAnswer(text))
+        val notice = system.activeNotifications.single().notification
+        return requireNotNull(notice.extras.getString(YuyuNotificationManager.EXTRA_TYPED_ANSWER_TOKEN))
+    }
+
+    private fun AppModel.tap(token: String) = openTypedAnswer(host.id, "session", "request", token)
+
+    @Test
+    fun coldTapRestoresAnswerWhenPairedComputersLoad() = coldStart { model, load ->
+        val token = saveAnswer(model)
+        model.tap(token)
+        assertEquals(null, model.pendingExternalNav.value)
+        model.updateActiveNavigationSnapshot(AppSection.entries.associateWith { emptyList() })
+        load()
+
+        val computer = requireNotNull(model.hostById(host.id))
+        assertFalse(computer.isOnline)
+        assertEquals(target, model.pendingExternalNav.value?.stack?.last())
+        val session = computer.sessionModel("session")
+        assertEquals("Monday", session.state.value.draft)
+        assertTrue(system.activeNotifications.isEmpty())
+
+        session.updateDraft("")
+        model.tap(token)
+        assertEquals(target, model.pendingExternalNav.value?.stack?.last())
+        assertEquals("", session.state.value.draft)
+    }
+
+    @Test
+    fun lockedTapsWaitForUnlockAndKeepAnExistingDraft() = coldStart { model, load ->
+        model.lock.setLockApp(true)
+        model.lock.setLockDelaySeconds(0)
+        model.lock.onEnterBackground()
+        model.lock.onEnterForeground()
+        assertTrue(model.lock.locked.value)
+        val token = saveAnswer(model)
+        model.tap(token)
+        model.tap(token)
+        load()
+        assertEquals(null, model.pendingExternalNav.value)
+        val session = requireNotNull(model.hostById(host.id)).sessionModel("session")
+        assertEquals("", session.state.value.draft)
+        session.updateDraft("Existing")
+        model.lock.setLockApp(false)
+        load()
+        assertEquals(target, model.pendingExternalNav.value?.stack?.last())
+        assertEquals("Existing", session.state.value.draft)
+        assertEquals(1, system.activeNotifications.size)
+        session.updateDraft("")
+        model.tap(token)
+        assertEquals("Monday", session.state.value.draft)
+        assertTrue(system.activeNotifications.isEmpty())
+    }
+
+    @Test
+    fun openingAnotherPageSupersedesTheTap() = coldStart { model, load ->
+        model.tap(saveAnswer(model))
+        model.updateActiveNavigationSnapshot(mapOf(AppSection.Sessions to listOf(AppRoute.Overview)))
+        load()
+        assertEquals(null, model.pendingExternalNav.value)
+        assertEquals("", requireNotNull(model.hostById(host.id)).sessionModel("session").state.value.draft)
+        assertEquals(1, system.activeNotifications.size)
+    }
+
+    @Test
+    fun unsentNoticeWaitsForItsComputerBeforeShowingTheSession() = coldStart { model, load ->
+        model.tap(saveAnswer(model))
+        notices.showAnswerNotSent(host.id, "other", "Open the request")
+        val notice = system.activeNotifications.single {
+            it.notification.flags and Notification.FLAG_AUTO_CANCEL != 0
+        }.notification
+        val intent = shadowOf(notice.contentIntent).savedIntent
+        assertTrue(InternalIntentAuth.verify(app, intent))
+        assertFalse(intent.hasExtra(YuyuNotificationManager.EXTRA_TYPED_ANSWER_TOKEN))
+        model.cancelIncomingLink()
+        model.openSessionNotice(
+            requireNotNull(intent.getStringExtra(YuyuNotificationManager.EXTRA_HOST_ID)),
+            requireNotNull(intent.getStringExtra(YuyuNotificationManager.EXTRA_SESSION_ID)),
+        )
+        val other = AppRoute.Session(SessionRef(host.id, "other"))
+        assertEquals(null, model.pendingExternalNav.value)
+        load()
+        assertEquals(other, model.pendingExternalNav.value?.stack?.last())
+        assertEquals("", requireNotNull(model.hostById(host.id)).sessionModel("session").state.value.draft)
+    }
+
+    @Test
+    fun removedComputerEndsTheWaitAndWithdrawsItsNotice() = coldStart { model, load ->
+        model.tap(saveAnswer(model))
+        model.knownHostStore.remove(host.id)
+        load()
+        assertFalse(model.waitingForSessionNotice)
+        assertTrue(model.state.value.toast != null)
+        assertEquals(null, model.pendingExternalNav.value)
+        assertTrue(system.activeNotifications.isEmpty())
+    }
+
+    @Test
+    fun clearingTheAnswerWhileLoadingWithdrawsTheNotice() = coldStart { model, load ->
+        val token = saveAnswer(model)
+        model.tap(token)
+        model.typedAnswers.dismiss(token)
+        load()
+        assertFalse(model.waitingForSessionNotice)
+        assertTrue(model.state.value.toast != null)
+        assertEquals(null, model.pendingExternalNav.value)
+        assertTrue(system.activeNotifications.isEmpty())
+    }
+
+    @Test
+    fun aClearedAnswerCannotConsumeItsReplacement() = coldStart { model, load ->
+        val token = saveAnswer(model)
+        model.tap(token)
+        model.typedAnswers.dismiss(token)
+        val replacement = saveAnswer(model, "Tuesday")
+        load()
+        assertFalse(model.waitingForSessionNotice)
+        assertTrue(model.state.value.toast != null)
+        assertEquals(null, model.pendingExternalNav.value)
+        val session = requireNotNull(model.hostById(host.id)).sessionModel("session")
+        assertEquals("", session.state.value.draft)
+        model.tap(replacement)
+        assertEquals("Tuesday", session.state.value.draft)
+        assertTrue(system.activeNotifications.isEmpty())
+    }
+
+    @Test
+    fun anotherAccountsComputerCannotReceiveThePendingAnswer() = coldStart { model, load ->
+        model.tap(saveAnswer(model))
+        model.knownHostStore.save(host.copy(accountId = "other"))
+        load()
+        assertFalse(model.waitingForSessionNotice)
+        assertTrue(model.state.value.toast != null)
+        assertEquals(null, model.pendingExternalNav.value)
+        assertTrue(system.activeNotifications.isEmpty())
     }
 
     @Test
