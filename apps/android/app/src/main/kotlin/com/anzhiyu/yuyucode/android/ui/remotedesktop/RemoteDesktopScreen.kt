@@ -581,6 +581,7 @@ fun RemoteDesktopScreen(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
             }
+            val banners = bannerBounds(placement, layout, panelOpen)
             Banners(
                 hostName = hostUi.name,
                 session = session,
@@ -599,8 +600,9 @@ fun RemoteDesktopScreen(
                 ),
                 onDismissNotice = { controller.dismissNotice() },
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = besideToolbar.dp)
+                    .align(AbsoluteAlignment.TopLeft)
+                    .absoluteOffset(x = banners.left.dp)
+                    .width(banners.width.dp)
                     .padding(top = if (delayText == null || panelOpen) 0.dp else 48.dp),
             )
 
@@ -1005,10 +1007,8 @@ private fun Banners(
 ) {
     Column(
         modifier = modifier
-            .widthIn(max = 480.dp)
-            .fillMaxWidth()
             .topSafeInsetPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

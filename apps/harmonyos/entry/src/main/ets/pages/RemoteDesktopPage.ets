@@ -30,7 +30,7 @@ import { backSteps } from '../state/BackSteps';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
-import { desktopHeight, desktopLayout, overlaps } from '../state/RemoteDesktopLayout';
+import { desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
 import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../state/RemoteDesktopOrientation';
 import { toolbarIsMac, toolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -942,8 +942,9 @@ struct DesktopStage {
           .backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
       }
     }
-    .width('100%').height('100%').padding({
-      left: this.side + 12, right: this.side + 12,
+    .width(desktopNoticeBounds(this.plan, this.panel).width).height('100%')
+    .position({ x: desktopNoticeBounds(this.plan, this.panel).x, y: 0 })
+    .padding({
       top: this.top + (this.latencyWords() && !this.plan.sideways && this.plan.latency.y === this.top ? 48 : 10),
     })
     .hitTestBehavior(HitTestMode.None);
