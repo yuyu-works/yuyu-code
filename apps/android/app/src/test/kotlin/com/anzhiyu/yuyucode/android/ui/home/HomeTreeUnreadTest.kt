@@ -405,6 +405,42 @@ class HomeTreeUnreadTest {
     }
 
     @Test
+    fun `what an earlier round started stays in Home once`() {
+        val host = testHost(8)
+        try {
+            val started = listOf(
+                session("source"), session("own", parentId = "round-1"), session("later", parentId = "round-2"),
+                session("next", parentId = "own"),
+            )
+            // The step was done again, which gave it another session.
+            val step = TaskStepSummary(
+                "s1", "Build", state = StepState.RUNNING, rounds = 2, sessionId = "round-2", startedAt = 1_000.0,
+                roundSessions = listOf("round-1", "round-2").map { TaskStepSummary.RoundSession(it) },
+            )
+            val run = TaskSummary(
+                id = "run", projectPath = "/work/app", title = "Import", workflowId = "wf-1", workflowName = "Import",
+                status = TaskStatus.RUNNING, running = true, from = TaskFrom("source"), steps = listOf(step),
+            )
+            // The earlier round's own session is known only once its page was open.
+            for (read in listOf(listOf(session("round-1", origin = SessionOrigin.TASK)), emptyList())) {
+                fun rows(step: TaskStepSummary) = buildHostHomeTree(
+                    host, hostState(host, started + read, listOf(run.copy(steps = listOf(step)))),
+                ).associate { node -> node.parentId to node.children.map { it.id } }
+                assertEquals(
+                    mapOf("source" to emptyList<String>(), "run" to listOf("step/s1", "own", "next", "later")), rows(step),
+                )
+                // An older host names only the session of the last round, so the other has no row below.
+                assertEquals(
+                    mapOf("source" to emptyList<String>(), "own" to listOf("next"), "run" to listOf("step/s1", "later")),
+                    rows(step.copy(roundSessions = emptyList())),
+                )
+            }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
     fun `workflow task nodes follow collapsed and expanded unread aggregation rules`() {
         val host = testHost(6)
         try {
