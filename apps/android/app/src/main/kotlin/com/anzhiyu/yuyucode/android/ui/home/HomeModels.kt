@@ -473,7 +473,8 @@ internal data class HomeProject(
                 }
             }
 
-            // While projects.list is loading, keep the record with its conversation's fallback row.
+            // While projects.list is loading, keep the record with its conversation's fallback row. That of an
+            // archived project stays with the project, out of sight, also while no row stands for it.
             val history = state.tasks.filter { it.archivedAt == null && it.inWorkflowHistory(sessions) }
                 .sortedByDescending { it.endedAt ?: it.updatedAt }.groupBy { task ->
                     val source = sessions[task.from?.sessionId]
@@ -481,6 +482,7 @@ internal data class HomeProject(
                     val path = normalizeProjectPathKey(source?.projectPath ?: task.projectPath)
                     val owner = source?.projectOwner?.let(::normalizeProjectPathKey).orEmpty()
                     ownerByNormPath[path] ?: ownerByNormPath[owner] ?: unmatchedByNormKey[owner.ifEmpty { path }]?.first
+                        ?: (archivedByNormPath[path] ?: archivedByNormPath[owner])?.path
                 }
             fun ordered(nodes: List<HomeNode>) = pairedWorkflows(
                 nodes.sortedWith(latestFirst), { it.parentId }, { it.task?.takeIf { task -> task.pinnedAt == null } },

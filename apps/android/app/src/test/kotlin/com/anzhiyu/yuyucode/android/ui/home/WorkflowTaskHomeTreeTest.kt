@@ -199,6 +199,32 @@ class WorkflowTaskHomeTreeTest {
     }
 
     @Test
+    fun `the record of an archived project stays with it instead of moving to No project`() {
+        val host = testHost()
+        try {
+            val open = Project(path = "/work/app", name = "App")
+            val put = Project(path = "/work/old", name = "Old", folders = listOf("/work/old-api"), archivedAt = 3_000.0)
+            val stopped = TaskSummary(
+                id = "run-1", projectPath = put.path, title = "Ship it", workflowId = "wf-1", workflowName = "Feature flow",
+                status = TaskStatus.CANCELLED, createdAt = 1_000.0, updatedAt = 2_000.0,
+            )
+            val state = HostUiState(
+                id = host.id,
+                name = host.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(open, put),
+                tasks = listOf(stopped, stopped.copy(id = "run-2", projectPath = "/work/old-api")),
+                loaded = true,
+            )
+            val row = HomeProject.rowsForHost(host, state).single()
+            assertEquals(open.path, row.project?.path)
+            assertTrue(row.history.isEmpty())
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
     fun `workflow task started from scratch session appears under No project without double counting`() {
         val host = testHost()
         try {
