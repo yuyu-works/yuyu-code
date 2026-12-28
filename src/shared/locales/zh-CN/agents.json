@@ -35,6 +35,14 @@
       "useFound": "改用 PATH 中的"
     }
   },
+  "subscriptionState": {
+    "stopped": "已停",
+    "since": "{{date}}停的",
+    "ends_zero": "今天到期",
+    "ends_other": "{{count}} 天后到期",
+    "estimated_zero": "约在今天到期",
+    "estimated_other": "约 {{count}} 天后到期"
+  },
   "copy": {
     "chosen": "你选的程序",
     "own": "你自己装的",

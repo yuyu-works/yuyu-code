@@ -130,7 +130,7 @@ describe('subscription state in the agent list', () => {
   it('retains the sign-in prompt alongside a confirmed stop', () => {
     flags.notices = true
     const row = renderRow({ signIn: 'required', subscription: { renews: false, stopped } })
-    expect(row).toContain('agentListSubscription.stopped')
+    expect(row).toContain('subscriptionState.stopped')
     expect(row).toContain('agents.needsSignInLine')
     expect(row).toContain('agents.signInPill')
   })
@@ -149,6 +149,14 @@ describe('subscription state in the agent list', () => {
     expect(row).toContain(`aria-label="Codex · ${text}"`)
     expect(row).toContain(`>${text}</span>`)
     expect(row).toContain('k-list-meter')
+  })
+
+  it.each(['exact', 'estimated'] as const)('uses the shared %s subscription label', (source) => {
+    flags.notices = true
+    const row = renderRow({ subscription: { renews: false, date: { ...soon, source } } })
+    expect(row).toContain(
+      source === 'estimated' ? 'subscriptionState.estimated' : 'subscriptionState.ends',
+    )
   })
 
   it('marks an estimated end today in Chinese', async () => {

@@ -126,7 +126,7 @@ function accountIdentity(
 function agentListSubscription(
   status: AgentStatus,
   now: number,
-  t: TFunction<'settings'>,
+  t: TFunction<'agents'>,
 ): ListNotice | null {
   const { subscription } = status
   if (!SUBSCRIPTION_NOTICES || !subscription || !eligibleForExpiry(status)) return null
@@ -134,11 +134,11 @@ function agentListSubscription(
   if (stopped) {
     const { at } = stopped
     return {
-      stopped: true,
-      text: t('components:agentListSubscription.stopped'),
+      subscription: 'stopped',
+      text: t('subscriptionState.stopped'),
       since:
         Number.isFinite(at) && Number.isFinite(new Date(at).getTime())
-          ? t('components:agentListSubscription.since', { date: monthDay(at) })
+          ? t('subscriptionState.since', { date: monthDay(at) })
           : undefined,
     }
   }
@@ -148,11 +148,11 @@ function agentListSubscription(
   // A date without a time parses as UTC, which can put it on the previous local day.
   const count = daysBefore(now, Date.parse(`${date.day}T12:00`))
   return {
-    stopped: false,
+    subscription: 'soon',
     text:
       date.source === 'estimated'
-        ? t('components:agentListSubscription.estimated', { count })
-        : t('components:agentListSubscription.ends', { count }),
+        ? t('subscriptionState.estimated', { count })
+        : t('subscriptionState.ends', { count }),
   }
 }
 
@@ -193,6 +193,7 @@ export function AgentListItem({
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void
 }) {
   const { t } = useTranslation('settings')
+  const { t: tAgents } = useTranslation('agents')
   const { hostId } = useHostScope()
   const sources = useAgentProviderConfig(hostId, status.id)
   const { providers: hostProviders, config: providerConfig } = sources
@@ -233,7 +234,7 @@ export function AgentListItem({
       : [status.plugin && t('agents.fromPlugin', { plugin: pluginName }), identity?.text, plan]
           .filter(Boolean)
           .join(' · ')
-  const notice = onlyProviders ? null : agentListSubscription(status, now, t)
+  const notice = onlyProviders ? null : agentListSubscription(status, now, tAgents)
   const signInHint =
     ready.kind === 'sign-in'
       ? t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')
@@ -241,7 +242,7 @@ export function AgentListItem({
   const secondaryNote =
     !off &&
     !officialDisabled &&
-    !notice?.stopped &&
+    notice?.subscription !== 'stopped' &&
     ready.kind !== 'sign-in' &&
     !limitSummary.primaryReached
       ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)
@@ -254,7 +255,7 @@ export function AgentListItem({
     sources.loaded && usableProviders.length === 0 && !blocked ? (
       <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
     ) : null
-  ) : notice?.stopped ? (
+  ) : notice?.subscription === 'stopped' ? (
     <StoppedSubscriptionInfo since={notice.since} signInHint={signInHint} />
   ) : signInHint ? (
     <Pill tone="attention">{signInHint}</Pill>
@@ -293,7 +294,12 @@ export function AgentListItem({
       item={status.id}
       label={
         notice
-          ? [status.name, notice.text, notice.stopped && notice.since, signInHint]
+          ? [
+              status.name,
+              notice.text,
+              notice.subscription === 'stopped' && notice.since,
+              signInHint,
+            ]
               .filter(Boolean)
               .join(' · ')
           : status.name

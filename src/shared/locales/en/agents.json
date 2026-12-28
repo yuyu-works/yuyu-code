@@ -35,6 +35,16 @@
       "useFound": "Use the one on PATH"
     }
   },
+  "subscriptionState": {
+    "stopped": "Stopped",
+    "since": "Since {{date}}",
+    "ends_zero": "Ends today",
+    "ends_one": "Ends in {{count}} day",
+    "ends_other": "Ends in {{count}} days",
+    "estimated_zero": "Expected to end today",
+    "estimated_one": "Ends in about {{count}} day",
+    "estimated_other": "Ends in about {{count}} days"
+  },
   "copy": {
     "chosen": "The program you chose",
     "own": "Your own",
