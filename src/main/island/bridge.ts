@@ -127,6 +127,8 @@ export interface IslandBridgeDeps {
   reduceMotion?: () => ReduceMotion
   /** Cutout presentation preference (`auto` / `notch` / `pill`); defaults to `'auto'` when omitted. */
   style?: () => IslandStyle
+  /** Whether grant buttons are available on the island. */
+  allowApprovals?: () => boolean
   version: string
   locale(): string
   strings(): Record<string, string>
@@ -309,6 +311,7 @@ export class IslandBridge {
   private reduceMotion: ReduceMotion
   private helloAppearance: { colorMode: ColorMode; reduceMotion: ReduceMotion } | null = null
   private style: IslandStyle
+  private allowApprovals: boolean
   private limitView: LimitView
   private quitting = false
   private readonly snapshot: IslandSnapshotWriter | null
@@ -321,6 +324,7 @@ export class IslandBridge {
     this.colorMode = deps.colorMode()
     this.reduceMotion = deps.reduceMotion?.() ?? 'system'
     this.style = deps.style?.() ?? 'auto'
+    this.allowApprovals = deps.allowApprovals?.() ?? true
     this.limitView = deps.limitView?.() ?? 'used'
     this.snapshot = deps.snapshot ?? null
     this.localPlatform = deps.localPlatform ?? process.platform
@@ -375,7 +379,7 @@ export class IslandBridge {
     }
   }
 
-  /** The settings changed: the switch, the language, the limit view, the style, or the color mode. */
+  /** Refresh the helper when the island's settings change. */
   settingsChanged(): void {
     this.apply()
     this.followLines(true)
@@ -383,6 +387,12 @@ export class IslandBridge {
     const limitView = this.deps.limitView?.() ?? 'used'
     const limitViewChanged = limitView !== this.limitView
     this.limitView = limitView
+    const allowApprovals = this.deps.allowApprovals?.() ?? true
+    const approvalsChanged = allowApprovals !== this.allowApprovals
+    if (approvalsChanged) {
+      this.allowApprovals = allowApprovals
+      if (!allowApprovals) this.cancelRefreshingGrants()
+    }
     const style = this.deps.style?.() ?? 'auto'
     if (style !== this.style) {
       this.style = style
@@ -394,6 +404,8 @@ export class IslandBridge {
         this.send({ type: 'strings', locale, strings: this.deps.strings() })
         this.sendView()
       }
+    } else if (approvalsChanged) {
+      this.flushNow(true)
     } else if (limitViewChanged) {
       this.changed()
     }
@@ -450,8 +462,14 @@ export class IslandBridge {
     if (!host?.host || host.host.offline) return
     host.host = { ...host.host, offline: true }
     // A read from the old connection can finish after this host reconnects.
+    this.cancelRefreshingGrants(host)
+    this.changed()
+  }
+
+  /** Invalidate clicks still waiting on a read, leaving answers already sent alone. */
+  private cancelRefreshingGrants(host?: Host): void {
     for (const [key, attempt] of this.answering) {
-      if (attempt.host !== host || !attempt.refreshing) continue
+      if (!attempt.refreshing || (host && attempt.host !== host)) continue
       this.answering.delete(key)
       this.send({
         type: 'answered',
@@ -460,7 +478,6 @@ export class IslandBridge {
         message: t('island.openToAllow'),
       })
     }
-    this.changed()
   }
 
   /** Another host lost what it kept for this computer, so it is read whole again. */
@@ -1061,6 +1078,10 @@ export class IslandBridge {
     const answerKey = JSON.stringify([requestKey, requestId])
     const active = this.answering.get(answerKey)
     const granting = sent.granting.has(optionId)
+    if (granting && !this.allowApprovals) {
+      stale()
+      return
+    }
     if (
       active
         ? !active.refreshing ||
@@ -1352,6 +1373,7 @@ export class IslandBridge {
         this.lines,
         this.wholeText,
         this.deps.hostOfDevice,
+        this.allowApprovals,
       )
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)

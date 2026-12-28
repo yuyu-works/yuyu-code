@@ -185,6 +185,7 @@ interface Viewer {
   id: string
   mode: RemoteDesktopMode
   asked: RemoteDesktopMode
+  displayIndex: number
   replaces: string | undefined
   control: Stream
   video: Stream | null
@@ -199,6 +200,9 @@ class Host {
   readonly viewers = new Map<string, Viewer>()
   readonly typed: string[] = []
   controller: string | null = null
+  displays = [
+    { id: 1, index: 0, name: 'Main', width: 64, height: 48, scaleFactor: 1, primary: true },
+  ]
   samples: number[] = []
   rate = false
   privacy = false
@@ -210,7 +214,7 @@ class Host {
   open(
     stream: Stream,
     channel: string,
-    meta: { viewerId: string; mode: RemoteDesktopMode; replaces?: string },
+    meta: { viewerId: string; mode: RemoteDesktopMode; replaces?: string; displayIndex?: number },
   ): void {
     const id = meta.viewerId
     if (channel !== REMOTE_DESKTOP_CONTROL_CHANNEL) {
@@ -224,6 +228,7 @@ class Host {
       id,
       mode: 'view',
       asked: meta.mode,
+      displayIndex: meta.displayIndex ?? 0,
       replaces: meta.replaces,
       control: stream,
       video: null,
@@ -252,10 +257,8 @@ class Host {
       type: 'session.ready',
       viewerId: viewer.id,
       mode: viewer.mode,
-      displays: [
-        { id: 1, index: 0, name: 'Main', width: 64, height: 48, scaleFactor: 1, primary: true },
-      ],
-      activeDisplayIndex: 0,
+      displays: this.displays,
+      activeDisplayIndex: viewer.displayIndex,
       codec,
       hardware: true,
       width: 64,
@@ -271,7 +274,7 @@ class Host {
     viewer.video?.send(
       encodeRemoteDesktopVideoFrame({
         kind,
-        displayIndex: 0,
+        displayIndex: viewer.displayIndex,
         cursorIncluded: false,
         hardwareEncoded: true,
         seq: viewer.sent,
@@ -798,6 +801,37 @@ describe('moving a picture from a relay to a better way', () => {
     expect(heard.at(-1)!.codec).toBe('jpeg')
   })
 
+  it('discards old display input queued during handover and preserves releases', async () => {
+    const t = await relayed(3_500)
+    t.line('node')!.delay = 4 * RTT
+    await until(() =>
+      frames(t).some((p) => new TextDecoder().decode(p.payload) === `${t.viewers()[1]?.id} 2`),
+    )
+    const next = t.viewers()[1]!
+    t.type('Enter', 'down')
+    t.type('Enter', 'up')
+    t.session.control({
+      type: 'input',
+      event: { kind: 'mouseButton', button: 'left', action: 'down' },
+    })
+    t.session.control({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'old', paste: true })
+    t.session.control({ type: 'input.releaseAll' })
+    t.session.control({ type: 'session.selectDisplay', displayIndex: 1 })
+    t.host.say(next, { type: 'displays.changed', activeDisplayIndex: 1, displays: [] })
+    await passed(RTT)
+    t.type('KeyB')
+    t.type('KeyC')
+    await passed(2_000)
+    expect(t.host.controller).toBe(next.id)
+    expect(next.read.some((m) => m.type === 'clipboard')).toBe(false)
+    expect(next.read.filter((m) => m.type === 'input' || m.type === 'input.releaseAll')).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'Enter', action: 'up' } },
+      { type: 'input.releaseAll' },
+      { type: 'input', event: { kind: 'key', code: 'KeyB', action: 'press' } },
+      { type: 'input', event: { kind: 'key', code: 'KeyC', action: 'press' } },
+    ])
+  })
+
   async function privacyRelay(but?: 'dark') {
     const t = open({ direct: { failsAt: 50 }, p2p: { at: 3_500, but }, node: { at: 500 } })
     t.host.privacy = true
@@ -949,6 +983,65 @@ describe('moving a picture from a relay to a better way', () => {
     expect(t.of('closed')).toEqual([])
     expect(t.lives()).toHaveLength(2)
     expect(t.host.controller).toBe(t.viewers()[1]!.id)
+  })
+
+  it.each(['same display', 'reused index'])(
+    'opens the moved display on a new way and checks its identity (%s)',
+    async (scenario) => {
+      const t = await relayed(3_500)
+      const node = t.viewers()[0]!
+      const a = t.host.displays[0]!
+      const b = { ...a, id: 2, index: 1 }
+      const c = { ...a, id: 3, index: 1 }
+      t.session.control({ type: 'session.selectDisplay', displayIndex: 1 })
+      const changed = (activeDisplayIndex: number, displays: typeof t.host.displays) =>
+        t.host.say(node, { type: 'displays.changed', activeDisplayIndex, displays })
+      changed(1, [a, b])
+      node.displayIndex = 2
+      const moved = [a, c, { ...b, index: 2 }]
+      changed(2, moved)
+      t.host.frame(node.id, 'key')
+      const replaced = scenario === 'reused index'
+      t.host.displays = replaced ? [a, b, { ...c, index: 2 }] : moved
+      await passed(5_000)
+      const next = t.viewers()[1]!
+      expect.soft(next.displayIndex).toBe(2)
+      expect(next.closed).toBe(replaced)
+      expect(t.host.controller).toBe(replaced ? node.id : next.id)
+      expect(frames(t).at(-1)!.displayIndex).toBe(2)
+      expect(t.lives()).toHaveLength(replaced ? 1 : 2)
+    },
+  )
+
+  it('never replays clicks from another display on a failed handover', async () => {
+    const t = await relayed(3_500)
+    const node = t.viewers()[0]!
+    t.line('node')!.delay = 4 * RTT
+    await until(() => frames(t).length === 4)
+    const next = t.viewers()[1]!
+    const other = { ...t.host.displays[0]!, id: 2 }
+    t.host.say(next, { type: 'displays.changed', activeDisplayIndex: 0, displays: [other] })
+    t.host.frame(next.id, 'key')
+    await passed(RTT)
+    const click = {
+      type: 'input',
+      event: { kind: 'mouseButton', button: 'left', action: 'down' },
+    } as const
+    t.session.control(click)
+    t.session.control({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'other', paste: true })
+    t.line('p2p')!.drop()
+    await passed(5_000)
+    expect.soft(node.read.filter((m) => m.type === 'input' || m.type === 'clipboard')).toEqual([])
+    const reports = t.of('control').map(({ message }) => message.message)
+    expect(reports.findLast((m) => m.type === 'displays.changed')).toMatchObject({
+      activeDisplayIndex: 0,
+      displays: [{ id: 1 }],
+    })
+    t.host.frame(node.id, 'key')
+    await passed(500)
+    t.session.control(click)
+    await passed(500)
+    expect(node.read.filter((m) => m.type === 'input')).toEqual([click])
   })
 
   it('goes back when the new way breaks before it has the control', async () => {

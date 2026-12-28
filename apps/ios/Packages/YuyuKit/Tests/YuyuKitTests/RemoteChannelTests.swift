@@ -1830,11 +1830,12 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let setup = await Setup(addresses: [primary, alt])
     await setup.host.advertise([primary, alt])
     await setup.host.speak(3)
+    // Freeze the path clock between pings. A late dial cannot spend any of the cooldown
+    // between the start of the comparison and the probe we observe.
+    let clock = Mutex(ContinuousClock.now)
     var timing = fastTiming
-    timing.quiet = .milliseconds(30)
-    // Keep answer well below `patience` while leaving ample headroom above delayPong.
-    timing.answer = .milliseconds(500)
-    // 使用 800ms 冷却间隔在单测中验证慢 ping 先延迟、满冷却期后再触发比较
+    timing.now = { clock.withLock { $0 } }
+    timing.quiet = .seconds(60)
     timing.slowCompareGap = .milliseconds(800)
     timing.worseCompareGap = timing.slowCompareGap
     let altProbes = Mutex<[ContinuousClock.Instant]>([])
@@ -1849,16 +1850,23 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
 
-    // 主动比较不占用慢 ping 的冷却：之后出现的慢 ping 立即触发比较
+    // A manual comparison leaves the first slow ping free to compare immediately.
     await channel.comparePaths()
     let before = altProbes.withLock { $0.count }
-    await setup.host.delayPong(.milliseconds(200))
+    await host.onSessionPing { clock.withLock { $0 = $0 + .milliseconds(10) } }
+    await channel.checkConnection()
     try await waitFor { altProbes.withLock { $0.count } > before }
+    try await waitFor { await channel.comparisonWaiters == nil }
 
-    // 再出现的慢 ping 在冷却期间不立即探测，满 800ms 后自动触发比较
+    // Start a new ping after that comparison. Keep it slow against the new median.
+    clock.withLock { $0 = $0 + .milliseconds(1) }
+    await host.onSessionPing { clock.withLock { $0 = $0 + .milliseconds(25) } }
+    await channel.checkConnection()
     try await waitFor { altProbes.withLock { $0.count } > before + 1 }
     let probes = altProbes.withLock { $0 }
-    #expect(probes[before + 1] - probes[before] > .milliseconds(700))
+    let second = try #require(probes.dropFirst(before + 1).first)
+    // The ping and its check use at most 51 ms of the gap. The timer waits out the rest.
+    #expect(second - probes[before] > .milliseconds(700))
     await channel.stop()
   }
 

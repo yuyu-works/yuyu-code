@@ -1,4 +1,13 @@
 {
+  "roleReview": {
+    "full": "View proposed role",
+    "empty": "Empty role",
+    "title": "Review ROLE.md changes",
+    "description": "This role changed during or after an outside task. You or the task may have made the edits. Review the differences below.",
+    "desktop": "Review this change on the Bot’s home computer.",
+    "accept": "Use this version",
+    "reject": "Keep the original"
+  },
   "title": "Bots",
   "newBot": "New Bot",
   "editBot": "Edit Bot",

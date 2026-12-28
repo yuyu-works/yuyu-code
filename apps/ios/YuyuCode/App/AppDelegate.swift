@@ -129,6 +129,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
   }
 
   func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    NotificationsModel.shared.subscriptionTap?.cancel()
     guard let notice = NotificationsModel.notice(of: response.notification.request.content) else { return }
     let action = response.actionIdentifier
     if action == PushNotice.questionReplyAction,

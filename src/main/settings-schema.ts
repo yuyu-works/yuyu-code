@@ -1124,6 +1124,7 @@ const SECTION_FIELDS = {
     toastDuration: oneOf(...IN_APP_TOAST_DURATIONS),
     badge: isBoolean,
     island: isBoolean,
+    islandAllow: isBoolean,
     islandStyle: oneOf(...ISLAND_STYLES),
   },
   git: {

@@ -382,6 +382,19 @@ describe('moving a Bot to another computer', () => {
     }
   })
 
+  it('moves only the approved role while a change awaits review', async () => {
+    const file = path.join(studio.dir, 'bots', BOT, 'ROLE.md')
+    await writeFile(file, 'approved')
+    await studio.bots.roleTurns.begin('chat-topic', 'outside')
+    await writeFile(file, 'proposed')
+    await studio.bots.roleTurns.finish('chat-topic')
+    expect((await studio.bots.get(BOT)).roleProposal?.markdown).toBe('proposed')
+    await studio.bots.moveHome(BOT, 'laptop')
+    const moved = await laptop.bots.get(BOT)
+    expect(moved.roleMarkdown).toBe('approved')
+    expect(moved.roleProposal).toBeUndefined()
+  })
+
   it('keeps every chat on the computer it leaves and starts blank on the other', async () => {
     await studio.bots.moveHome(BOT, 'laptop')
     expect(await has(studio)).toBe(false)

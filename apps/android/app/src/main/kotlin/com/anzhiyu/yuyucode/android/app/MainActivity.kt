@@ -54,7 +54,12 @@ import com.anzhiyu.yuyucode.android.ui.main.BootClock
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
 import com.anzhiyu.yuyucode.kit.model.ExternalShortcutDestination
 import com.anzhiyu.yuyucode.kit.push.PushNotice
+import com.anzhiyu.yuyucode.kit.yuyu.BootGate
 import java.util.Locale
+
+internal fun AppModel.keepSessionNoticeSplash(elapsedMs: Long): Boolean =
+    elapsedMs < BootGate.LIMIT_MS && !lock.locked.value &&
+        (waitingForSessionNotice || pendingExternalNav.value != null)
 
 /**
  * Kettu Android 主 Activity。
@@ -81,7 +86,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Traces.section(Traces.START_ACTIVITY) {
             BootClock.begin()
-            installSplashScreen()
+            val splash = installSplashScreen()
             // The boot screen draws the same icon at the same place: no exit animation between them.
             // The platform's own listener, since the compat one puts the system bars' icons back to
             // the theme's white; before Android 12 there is no animation to leave out.
@@ -104,6 +109,11 @@ class MainActivity : AppCompatActivity() {
                     ?.let { name -> AppSection.entries.firstOrNull { it.name == name } }
                     ?.takeIf { it != appModel.state.value.section }
                     ?.let(appModel::setSection)
+            }
+            if (!BootClock.done && appModel.waitingForSessionNotice) {
+                splash.setKeepOnScreenCondition {
+                    appModel.keepSessionNoticeSplash(BootClock.elapsedMs)
+                }
             }
         }
 
@@ -164,7 +174,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) appModel.externalPairing.clear()
+        if (isFinishing) {
+            appModel.externalPairing.clear()
+            if (appModel.waitingForSessionNotice) appModel.cancelIncomingLink()
+        }
         super.onDestroy()
     }
 
@@ -314,7 +327,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
-            appModel.openExternalSession(hostId, sessionId)
+            appModel.openSessionNotice(hostId, sessionId)
         }
     }
 }

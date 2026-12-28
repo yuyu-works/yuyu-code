@@ -498,6 +498,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'bots.spaceList': HOST_MS,
   'bots.spaceAdd': HOST_MS,
   'bots.memoryProposals': HOST_MS,
+  'bots.answerRoleProposal': HOST_MS,
   'bots.answerMemoryProposal': HOST_MS,
   'plugins.list': HOST_MS,
   'plugins.inspect': NONE,

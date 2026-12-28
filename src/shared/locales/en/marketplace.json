@@ -2556,6 +2556,8 @@
         "notch": "Notch",
         "pill": "Pill"
       },
+      "allowRequests": "Approve requests on the island",
+      "allowRequestsDesc": "When off, you can still deny requests on the island. Open Kettu to approve them.",
       "replaceNotifications": "Replace system notifications while active",
       "replaceNotificationsDesc": "Suppresses duplicate macOS banners while Dynamic Island is running; system notifications resume automatically if turned off or uninstalled.",
       "remoteHosts": "Include paired remote hosts",

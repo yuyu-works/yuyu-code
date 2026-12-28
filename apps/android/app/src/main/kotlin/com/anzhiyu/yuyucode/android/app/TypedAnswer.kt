@@ -114,16 +114,18 @@ internal class TypedAnswerInbox(
         write(read().filterNot { it.token == token })
     }
 
-    fun open(hostId: String, sessionId: String, requestId: String, token: String, fill: (String) -> Boolean) {
-        val owner = ownerOf(hostId) ?: return
+    /** Opening a busy composer succeeds too, but leaves the answer for another tap. */
+    fun open(hostId: String, sessionId: String, requestId: String, token: String, fill: (String) -> Boolean): Boolean {
+        val owner = ownerOf(hostId) ?: return false
         val saved = read().firstOrNull {
             it.token == token && it.hostId == hostId && it.sessionId == sessionId &&
                 it.requestId == requestId && it.answer.owner == owner
-        } ?: return
-        if (!notices.keepsTypedAnswer(saved)) return
+        } ?: return false
+        if (!notices.keepsTypedAnswer(saved)) return false
         if (fill(saved.answer.text)) {
             dismiss(token)
             notices.cancelTypedAnswer(hostId, sessionId, requestId)
         }
+        return true
     }
 }

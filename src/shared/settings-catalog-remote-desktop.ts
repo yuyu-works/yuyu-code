@@ -70,7 +70,7 @@ export const remoteDesktopEntries = (onOff: readonly SettingOption[]) =>
       options: onOff,
       access: 'ask',
       plugins: 'closed',
-      systems: SHARES_SCREEN,
+      systems: ['darwin'],
       on: () => PRIVACY_SCREEN,
       get: (file) => file.remoteDesktop.privacyScreen,
       patch: (value) => ({ remoteDesktop: { privacyScreen: value === true } }),

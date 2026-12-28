@@ -15,7 +15,7 @@ import { cutText } from './whole-text'
 /** Boolean notification toggle keys on `SettingsFile['notifications']`. */
 export type NotificationToggleKey = Exclude<
   keyof SettingsFile['notifications'],
-  'soundTiming' | 'sounds' | 'toastDuration' | 'islandStyle' | 'pluginKinds'
+  'soundTiming' | 'sounds' | 'toastDuration' | 'islandStyle' | 'islandAllow' | 'pluginKinds'
 >
 
 /** The Settings > Notifications switch for each kind. */

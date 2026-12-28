@@ -6,7 +6,7 @@ import { MemoryError } from '../memory/errors'
 import { tempFolder } from '../testing/temp'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MemoryAction } from '@shared/memory'
-import { startTestHost, type TestHost } from '../testing/harness'
+import { startTestHost, TestPort, type TestHost } from '../testing/harness'
 
 let running: TestHost
 afterEach(async () => running?.stop())
@@ -43,6 +43,29 @@ async function setup(userDataPath?: string) {
     phone.request('bots.answerMemoryProposal', { botId, sessionId, entryId, decision, digest })
   return { host, phone, window, botId, sessionId, scope, list, propose, answer }
 }
+
+it('takes role proposal answers only from a desktop window', async () => {
+  const { host, window: socket, phone, botId } = await setup()
+  await host.bots.roleTurns.begin('outside-child', 'outside')
+  await writeFile(path.join(running.dir, 'bots', botId, 'ROLE.md'), 'proposed')
+  await host.bots.roleTurns.finish('outside-child')
+  const proposal = (await host.bots.get(botId)).roleProposal!
+  const params = { botId, proposalId: proposal.id, accept: true }
+  const panel = new TestPort()
+  host.connect(panel, null, ['agent.status'], 2)
+  for (const port of [socket, phone, panel]) {
+    await expect(port.request('bots.answerRoleProposal', params)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+  }
+  const desktop = new TestPort()
+  host.connect(desktop, null, null, 1)
+  await desktop.request('bots.answerRoleProposal', params)
+  expect((await host.bots.get(botId)).roleMarkdown).toBe('proposed')
+  await expect(desktop.request('bots.answerRoleProposal', params)).rejects.toMatchObject({
+    code: 'conflict',
+  })
+})
 
 describe('reviewing Bot memories from a paired device', { timeout: 45000 }, () => {
   it.each([

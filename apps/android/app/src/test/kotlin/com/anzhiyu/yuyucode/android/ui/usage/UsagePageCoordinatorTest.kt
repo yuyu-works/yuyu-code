@@ -10,6 +10,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -137,8 +139,8 @@ class UsagePageCoordinatorTest {
     }
 
     @Test
-    fun `switching time ranges updates snapshot and refreshes stale cached 30d snapshot`(): Unit = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    fun `switching time ranges updates snapshot and refreshes stale cached 30d snapshot`(): Unit = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         try {
             val cache = UsageSessionCacheStore()
             var generation30d = 1
@@ -212,8 +214,8 @@ class UsagePageCoordinatorTest {
     }
 
     @Test
-    fun `loading stays true while refreshing non-empty cached snapshot and while switching ranges`(): Unit = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    fun `loading stays true while refreshing non-empty cached snapshot and while switching ranges`(): Unit = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         try {
             val cache = UsageSessionCacheStore()
             val gate = CompletableDeferred<Unit>()
@@ -382,8 +384,8 @@ class UsagePageCoordinatorTest {
     }
 
     @Test
-    fun `rapid range switches cancel prior fetches promptly without swallowing cancellation and commit latest generation`(): Unit = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    fun `rapid range switches cancel prior fetches promptly without swallowing cancellation and commit latest generation`(): Unit = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         try {
             val cache = UsageSessionCacheStore()
             val started90 = CompletableDeferred<Unit>()

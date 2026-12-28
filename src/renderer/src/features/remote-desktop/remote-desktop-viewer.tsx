@@ -275,6 +275,7 @@ export function RemoteDesktopViewer({
   const notice = session?.notice ?? null
   const noActiveDisplay = phase === 'live' && notice?.code === 'no_active_display'
   const displayAsleep = phase === 'live' && notice?.code === 'display_asleep'
+  const displayWaiting = phase === 'live' && notice?.code === 'display_waiting'
   const locked = phase === 'live' ? (session?.locked ?? null) : null
   // A display that is asleep, or not there, is the nearer reason for having no picture.
   const lockedDark = locked === 'dark' && !displayAsleep && !noActiveDisplay
@@ -304,7 +305,7 @@ export function RemoteDesktopViewer({
   const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
   const { handlers, onPointerDown, blur } = useRemotePointer(
     hostId,
-    phase === 'live' && mode === 'control',
+    phase === 'live' && mode === 'control' && (hasFirstFrame || wakesOnInput),
     canvasRef,
     hostPlatform,
   )
@@ -338,8 +339,7 @@ export function RemoteDesktopViewer({
   const drawFrameToCanvas = useCallback(
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
       const canvas = canvasRef.current
-      if (!canvas) return
-      hasDrawnLiveFrameRef.current = true
+      if (!canvas) return false
       if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
         canvas.width = width
         canvas.height = height
@@ -350,8 +350,10 @@ export function RemoteDesktopViewer({
         ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
         canvasCtxRef.current = ctx
       }
-      if (!ctx) return
+      if (!ctx || ctx.isContextLost?.()) return false
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+      hasDrawnLiveFrameRef.current = true
+      return true
     },
     [],
   )
@@ -507,7 +509,7 @@ export function RemoteDesktopViewer({
   const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
   const showShortcutAccess = useSystemKeys(
     hostId,
-    capturing,
+    capturing && (hasFirstFrame || wakesOnInput),
     phase,
     mode,
     fullscreen.active ? 'fullscreen' : stageRef,
@@ -797,7 +799,9 @@ export function RemoteDesktopViewer({
         ? t('viewer.connectingP2p', { host: displayName })
         : phase === 'connecting'
           ? t('viewer.connecting', { host: displayName })
-          : t('viewer.waitingFrame')
+          : displayWaiting
+            ? t('yuyu:remoteDesktop.displayWaiting')
+            : t('viewer.waitingFrame')
   // Nothing to look at yet, and nothing on screen that says why.
   const waiting =
     ((phase === 'connecting' || phase === 'p2p') && !consent) ||
@@ -1254,7 +1258,7 @@ export function RemoteDesktopViewer({
         )}
         {waiting && heldFrame && (
           <p className="k-rd-reconnecting" role="status">
-            {t('viewer.reconnecting')}
+            {displayWaiting ? connectingMessage : t('viewer.reconnecting')}
           </p>
         )}
         {waiting && !heldFrame && (
