@@ -2297,7 +2297,27 @@ describe('updating a plugin', () => {
     // Pre-v2 persisted accessDigests (missing version: 2) recompute baseline from disk and catch impl.js edits.
     const persisted = structuredClone(h.saved())
     delete persisted.plugins[id]!.accessDigests!.version
+    persisted.plugins[id]!.accessDigests!.servers.helper = createHash('sha256')
+      .update(
+        JSON.stringify({
+          argFiles: [
+            [
+              'server/index.js',
+              createHash('sha256').update(makeFiles()['server/index.js']!).digest('hex'),
+            ],
+          ],
+          args: ['${PLUGIN_ROOT}/server/index.js'],
+          bundled: false,
+          bundledHash: null,
+          command: 'node',
+          cwd: null,
+          env: [],
+          type: 'stdio',
+        }),
+      )
+      .digest('hex')
     const reloaded = await host(persisted)
+    reloaded.market.indexVersion = h.market.indexVersion
     next(
       reloaded,
       '1.0.4',
@@ -2323,6 +2343,7 @@ describe('updating a plugin', () => {
     await writeFile(outside, 'export const outside = true\n')
     await symlink(outside, path.join(pkgDir, 'server', 'link.js'))
     const symlinkHost = await host(symlinked)
+    symlinkHost.market.indexVersion = reloaded.market.indexVersion
     next(
       symlinkHost,
       '1.0.5',
@@ -2342,7 +2363,7 @@ describe('updating a plugin', () => {
     })
   })
 
-  it('holds updates that introduce or change native declarations or binaries, and preserves legacy compatibility', async () => {
+  it('holds updates that introduce or change native declarations or binaries', async () => {
     const h = await host()
     h.market.files = contentPackageFiles()
     const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
@@ -2388,17 +2409,18 @@ describe('updating a plugin', () => {
     )
     const [safe] = await h.plugins.checkUpdates()
     expect(safe).toMatchObject({ revision: '1.1.2', held: null })
+  })
 
-    // Legacy persisted record without accessDigests falls back to reading installed package dir on disk.
+  it('checks the installed package for a legacy record without access digests', async () => {
     const legacyHost = await host()
-    legacyHost.market.files = packageFiles({}, { native: { platforms: ['darwin', 'win32'] } })
+    next(legacyHost, '1.1.2', packageFiles({}, { native: { platforms: ['darwin', 'win32'] } }))
     const { id: legacyId } = await legacyHost.plugins.install(
       (await legacyHost.plugins.inspect(fromMarket)).token,
     )
     const persisted = legacyHost.saved()
     delete persisted.plugins[legacyId]!.accessDigests
     const reloadedHost = await host(persisted)
-    reloadedHost.market.indexVersion = h.market.indexVersion
+    reloadedHost.market.indexVersion = legacyHost.market.indexVersion
     next(
       reloadedHost,
       '1.2.0',
@@ -2409,7 +2431,7 @@ describe('updating a plugin', () => {
     )
     const [heldLegacy] = await reloadedHost.plugins.checkUpdates()
     expect(heldLegacy).toMatchObject({
-      revision: '1.0.0',
+      revision: '1.1.2',
       held: {
         revision: '1.2.0',
         servers: [{ name: 'local', type: 'stdio', change: 'changed' }],
@@ -2419,12 +2441,12 @@ describe('updating a plugin', () => {
 
   it('holds an update that asks for more permissions, with what it adds', async () => {
     const h = await host()
-    h.market.files = packageFiles(main, { ...script, permissions: ['tools'] })
+    h.market.files = contentPackageFiles(main, { ...script, permissions: ['tools'] })
     const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
     next(
       h,
       '1.1.0',
-      packageFiles(
+      contentPackageFiles(
         { ...main, 'skills/review/SKILL.md': '---\nname: review\ndescription: Better.\n---\n' },
         { ...script, permissions: ['tools', 'sessions.content'] },
       ),
