@@ -1580,9 +1580,9 @@ it.each([true, false])(
       agentId: 'codex',
       level: 'soon',
       hostName: 'Studio',
-      title: details ? 'Codex明天到期' : '订阅到期',
+      title: details ? 'Codex 明天到期' : '订阅到期',
       body: details
-        ? '到期后2 个定时任务、1 个 Bot 会停下来。可以先换个账号。'
+        ? '到期后 2 个定时任务、1 个 Bot 会停下来。可以先换个账号。'
         : '有个订阅要你处理',
     })
     expect(JSON.stringify(content)).not.toMatch(
