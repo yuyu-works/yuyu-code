@@ -251,8 +251,8 @@ final class ThreadListScroller {
         !self.hasActiveTouch(list), !list.isScrollAnimating, list.numberOfSections > 0
       else { return }
       let count = list.numberOfItems(inSection: 0)
-      defer { rows = count }
-      guard count > rows else { return }
+      guard count != rows else { return }
+      rows = count
       // UIKit still crossfades cells in a zero-duration SwiftUI insertion. The outgoing
       // status is already absent from visibleCells. Finish only the cell transitions,
       // leaving the scroll indicators and animations inside each message alone.

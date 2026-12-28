@@ -1042,6 +1042,12 @@ ${transaction}
     list.hasUncommittedUpdates = false
     list.update()
     print("swap", status.layer.fading, summary.layer.fading, indicator.layer.fading)
+    // The next streamed attachment replaces two footer rows with one placeholder.
+    list.added -= 1
+    status.layer.fading = true
+    summary.layer.fading = true
+    list.update()
+    print("placeholder", status.layer.fading, summary.layer.fading)
     list.isTracking = true
     list.added += 1
     status.layer.fading = true
@@ -1062,6 +1068,7 @@ Replay().insertedRows()
     'same rows true',
     'batch true',
     'swap false false true',
+    'placeholder false false',
     'touch true',
     'dragging true',
     'reading true',
