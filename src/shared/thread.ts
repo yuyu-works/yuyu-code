@@ -3284,6 +3284,8 @@ export function askedAccessOf(request: {
 
 export interface PendingPermission {
   requestId: string
+  /** Redacted by the host for use outside the app. Never sufficient for inline approval. */
+  commandPreview?: string
   options: PermissionOption[]
   // An ask's questions, answered together. `options` then holds the first question's choices and
   // Something else, for a client that does not know `questions`.

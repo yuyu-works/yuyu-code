@@ -777,6 +777,7 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   /// The host distinguishes the grant target from an identity for display only.
   public var mcpTool: McpTool?
   public var displayMcpTool: McpTool?
+  public var commandPreview: String?
   public var requestId: String
   public var options: [Option]
   /// An ask's questions, answered together; `options` then holds the first question's choices for

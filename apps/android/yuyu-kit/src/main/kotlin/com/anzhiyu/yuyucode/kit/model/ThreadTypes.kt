@@ -1027,6 +1027,7 @@ data class PendingPermission(
     val reason: String? = null,
     val mcpTool: McpTool? = null,
     val displayMcpTool: McpTool? = null,
+    val commandPreview: String? = null,
 ) {
     @Serializable
     data class McpTool(val server: String, val tool: String)

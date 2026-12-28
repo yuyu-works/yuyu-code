@@ -1,4 +1,5 @@
 import type { ExpiryItem } from '@shared/subscription-expiry'
+import { requestMessage, requestParts, requestText } from '../agent-host/attention'
 import { expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostActivitySnapshot } from '@shared/host-control'
@@ -43,6 +44,55 @@ function makeDevice(
 describe('Notifier reminders', () => {
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('only pushes protected command text to notifications and live activities', () => {
+    vi.useFakeTimers()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [makeDevice()],
+      showing: () => false,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+    const permission = {
+      requestId: 'req',
+      options: [{ id: 'once', name: 'Allow', kind: 'allow_once' as const }],
+    }
+    const rawInput = "env PKG_AUTH='hidden 中文' curl --token hidden\npwd"
+    const tool = {
+      id: 't',
+      kind: 'tool',
+      toolKind: 'execute',
+      status: 'pending',
+      title: rawInput,
+      rawInput,
+      locations: [],
+      content: [],
+      permission,
+      permissionResult: null,
+    } satisfies import('@shared/thread').ToolEntry
+    const message = requestMessage(tool, '/repo')
+    const parts = requestParts(tool, '/repo')
+    notifier.attention(
+      parseAttention({
+        kind: 'permission',
+        sessionId: 's',
+        requestId: permission.requestId,
+        title: 'Session',
+        body: requestText(tool, '/repo'),
+        parts,
+        bodyTemplate: typeof message === 'string' ? undefined : message,
+        front: { any: false, local: false, devices: [] },
+      })!,
+    )
+    notifier.setWaiting({ s: ['req'] })
+    vi.advanceTimersByTime(100)
+    for (const type of ['alert', 'activity']) {
+      const sent = jobs.filter((job) => job.type === type)
+      expect(sent.length).toBeGreaterThan(0)
+      expect(JSON.stringify(sent)).not.toContain('hidden')
+    }
   })
 
   it('follows the switch of requests, waits while the user is away long, and goes once handled', () => {

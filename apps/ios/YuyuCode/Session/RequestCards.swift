@@ -8,7 +8,7 @@ struct PermissionCard: View {
   let model: SessionModel
   @State private var answered = 0
   @State private var drafts = RequestDrafts()
-  @State private var askWhole = true
+  @State private var askWhole = false
   @State private var shownSubject: OpenedSubject?
   @State private var foldGate = RequestFoldGate()
   @Environment(\.answersInDock) private var answersInDock
@@ -38,7 +38,7 @@ struct PermissionCard: View {
           showsFirst: {
             let subject = AskedSubject(tool, folder: model.folder)
             let diffs = tool.fileDiffs(folder: model.folder)
-            guard subject.text != nil || !diffs.isEmpty, !askWhole else { return false }
+            guard !askWhole, subject.reviewText != nil || !diffs.isEmpty else { return false }
             shownSubject = OpenedSubject(
               requestKey: request.scrollKey, subject: subject, answered: true, fileDiffs: diffs)
             return true

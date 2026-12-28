@@ -1,0 +1,38 @@
+{
+  "visible": {
+    "PATH": "shown0.",
+    "LD_PRELOAD": "shown1.",
+    "LD_LIBRARY_PATH": "shown2.",
+    "DYLD_INSERT_LIBRARIES": "shown3.",
+    "DYLD_OTHER": "shown4.",
+    "NODE_OPTIONS": "shown5.",
+    "NODE_ENV": "shown6.",
+    "PYTHONPATH": "shown7.",
+    "HOME": "shown8.",
+    "SHELL": "shown9.",
+    "LANG": "shown10.",
+    "LC_ALL": "shown11.",
+    "LC_FOO": "shown12.",
+    "TERM": "shown13.",
+    "TZ": "shown14.",
+    "CI": "shown15.",
+    "DEBUG": "shown16."
+  },
+  "hidden": {
+    "PKG_AUTH": "hidden0.",
+    "SIGNING_KEY": "hidden1.",
+    "MODE": "hidden2.",
+    "ANYTHING": "hidden3.",
+    "path": "hidden4.",
+    "PATH_EXTRA": "hidden5.",
+    "EXTRA_CI": "hidden6.",
+    "DYLD": "hidden7.",
+    "LC": "hidden8.",
+    "LANG": "Bearer hidden中文",
+    "HOME": "https://fake:hiddenURL@demo.test",
+    "DEBUG": "token=hiddenValue",
+    "NODE_OPTIONS": "--token hiddenOption"
+  },
+  "command": "PKG_AUTH='hidden中文' pwd",
+  "preview": "PKG_AUTH=<redacted> pwd"
+}

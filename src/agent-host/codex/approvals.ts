@@ -290,21 +290,21 @@ export function commandApproval(
     input,
     ctx.cwd ?? ctx.thread.session.projectPath,
     ctx.platform,
-    (started && existing?.kind === 'tool' ? existing.rawInput : facts?.rawInput) ?? null,
+    facts?.rawInput ?? (existing?.kind === 'tool' ? existing.rawInput : undefined) ?? null,
   )
   const entryId = mapper.tool(ctx, out, params.itemId, {
-    ...(commandInput || (previous && params.cwd != null) ? { commandInput } : {}),
-    ...(started
-      ? {}
-      : {
-          ...(network
-            ? titled('codex.approval.networkTitle', network)
-            : { title: facts?.title ?? t('codex.tool.runCommand') }),
-          toolKind: facts?.toolKind ?? 'execute',
-          status: 'pending',
-          locations: facts?.locations ?? [],
-          ...(facts?.rawInput !== undefined ? { rawInput: facts.rawInput } : {}),
-        }),
+    ...(commandInput || (previous && (params.cwd != null || params.environmentId != null))
+      ? { commandInput }
+      : {}),
+    ...(facts?.rawInput !== undefined ? { rawInput: facts.rawInput } : {}),
+    ...(!started && {
+      ...(network
+        ? titled('codex.approval.networkTitle', network)
+        : { title: facts?.title ?? t('codex.tool.runCommand') }),
+      toolKind: facts?.toolKind ?? 'execute',
+      status: 'pending',
+      locations: facts?.locations ?? [],
+    }),
     ...(content.length > 0 ? { content } : {}),
     ...(params.reason ? { description: params.reason } : {}),
   })
