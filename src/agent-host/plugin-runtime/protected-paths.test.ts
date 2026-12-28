@@ -65,7 +65,12 @@ const UNNAMED: Readonly<
     >
   >
 > = {
-  profer: ['.profer-cli/.core-owner.json', '.profer/core-connection.json'],
+  profer: [
+    '.profer-cli/.core-owner.json',
+    '.profer/core-connection.json',
+    '.profer-tui/channels.enc.json',
+    '.profer-dev/channels.enc.json',
+  ],
   openclaw: [
     '.openclaw/openclaw.json',
     '.openclaw/state/openclaw.sqlite',
@@ -268,14 +273,19 @@ describe('the keys of agents', () => {
   )
 
   it.each(platforms)(
-    'follows Deep Agents and Kimchi where they were moved on %s',
+    'follows Deep Agents, Profer and Kimchi where they were moved on %s',
     async (platform) => {
       const { join } = platform === 'win32' ? path.win32 : path.posix
       const moved = platform === 'win32' ? 'D:\\moved' : '/moved'
       const { closes } = guard(platform, {
-        env: { DEEPAGENTS_HOME: join(moved, 'deep'), KIMCHI_CODING_AGENT_DIR: '~/moved/kimchi' },
+        env: {
+          PROFER_CONFIG_DIR: join(moved, 'profer'),
+          DEEPAGENTS_HOME: join(moved, 'deep'),
+          KIMCHI_CODING_AGENT_DIR: '~/moved/kimchi',
+        },
       })
       for (const at of [
+        join(moved, 'profer', 'channels.enc.json'),
         join(moved, 'deep', '.env'),
         join(moved, 'deep', 'config.toml'),
         join(moved, 'deep', '.state'),

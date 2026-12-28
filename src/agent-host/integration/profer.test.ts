@@ -1,38 +1,100 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
+import type { HostSettings } from '@shared/settings'
 import { spawnAgent } from '../agent-process'
 import { protocolOf } from '../catalog'
 import { inProcessLauncher, loadFakeAgent, startTestHost } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
+async function startProfer(dir: string) {
+  const other = inProcessLauncher(await loadFakeAgent())
+  return startTestHost({
+    mcpBridgePath: process.execPath,
+    userDataPath: dir,
+    fakeAs: ['profer'],
+    programVersions: { profer: '0.1.4' },
+    launcher: {
+      launch(def, spec, env, output) {
+        if (def.id !== 'profer') return other.launch(def, spec, env, output)
+        expect(protocolOf(def)).toBe('acp')
+        if (def.launch.kind !== 'binary') throw new Error('Expected the standalone CLI')
+        const script = path.resolve('src/agent-host/integration/fixtures/profer.mjs')
+        return spawnAgent(
+          {
+            ...spec,
+            command: process.execPath,
+            args: [script, ...def.launch.args],
+            shell: false,
+          },
+          { platform: process.platform, cwd: dir, env: {}, onStderr: output.stderr },
+        )
+      },
+    },
+  })
+}
+
+it('opens Profer once with user MCP enabled and sends images as links alongside text', async () => {
+  const dir = await tempFolder('profer-mcp-')
+  const host = await startProfer(dir)
+  try {
+    const { settings } = host.host as unknown as { settings: HostSettings }
+    await host.host.updateSettings({
+      ...settings,
+      marketplace: {
+        skills: [],
+        mcp: [
+          {
+            id: 'manual:notes',
+            name: 'notes',
+            title: 'Notes',
+            source: 'manual',
+            version: null,
+            spec: { type: 'stdio', command: process.execPath, args: ['--version'], env: [] },
+            agents: ['profer'],
+            on: true,
+          },
+        ],
+      },
+    })
+    const port = host.connect()
+    const { id: sessionId } = await port.request('sessions.create', {
+      agentId: 'profer',
+      projectPath: host.project,
+    })
+    await port.open(sessionId)
+    await port.untilStatus(sessionId, 'ready')
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    )
+    const attachment = await port.request('attachments.add', {
+      source: { bytes: Uint8Array.from(png).buffer, mimeType: 'image/png', name: 'pixel.png' },
+      thumb: null,
+    })
+    await port.request('sessions.prompt', {
+      sessionId,
+      content: [
+        { type: 'text', text: 'Read the pixel' },
+        { type: 'ref', ref: { kind: 'attachment', attachment } },
+      ],
+    })
+    await port.untilStatus(sessionId, 'awaiting_permission')
+    const log = await readFile(path.join(dir, 'events'), 'utf8')
+    expect(log.match(/^session\/new$/gm)).toHaveLength(1)
+    expect(log).toContain('Read the pixel')
+    expect(log).toContain('resource_link')
+    expect(log).toContain('Profer')
+    expect(log).toContain('Yuyu Code')
+  } finally {
+    await host.stop()
+  }
+}, 60_000)
+
 it('streams Profer over stdio, cancels pending approvals and refuses unsupported resume', async () => {
   const dir = await tempFolder('profer-')
   const events = () => readFile(path.join(dir, 'events'), 'utf8')
-  const other = inProcessLauncher(await loadFakeAgent())
-  const start = () =>
-    startTestHost({
-      userDataPath: dir,
-      fakeAs: ['profer'],
-      programVersions: { profer: '0.1.4' },
-      launcher: {
-        launch(def, spec, env, output) {
-          if (def.id !== 'profer') return other.launch(def, spec, env, output)
-          expect(protocolOf(def)).toBe('acp')
-          if (def.launch.kind !== 'binary') throw new Error('Expected the standalone CLI')
-          const script = path.resolve('src/agent-host/integration/fixtures/profer.mjs')
-          return spawnAgent(
-            {
-              ...spec,
-              command: process.execPath,
-              args: [script, ...def.launch.args],
-              shell: false,
-            },
-            { platform: process.platform, cwd: dir, env: {}, onStderr: output.stderr },
-          )
-        },
-      },
-    })
+  const start = () => startProfer(dir)
   let host = await start()
   try {
     const port = host.connect()
@@ -46,6 +108,7 @@ it('streams Profer over stdio, cancels pending approvals and refuses unsupported
     await expect(
       port.request('sessions.setConfigOption', { sessionId, optionId: 'model', value: 'other' }),
     ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect((await events()).match(/^session\/new$/gm)).toHaveLength(1)
     const prompt = { sessionId, content: [{ type: 'text' as const, text: 'edit' }] }
     const request = async () => {
       await port.request('sessions.prompt', prompt)

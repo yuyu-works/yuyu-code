@@ -848,7 +848,12 @@ import {
   type TurnUsage,
 } from '@shared/turn-usage'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
-import { ownServerRoute, reachesOwnServer, type OwnServerRoute } from '@shared/own-server'
+import {
+  ownServerRoute,
+  reachesOwnServer,
+  rejectsSessionMcp,
+  type OwnServerRoute,
+} from '@shared/own-server'
 import { defaultProviderModel } from '@shared/yuyu/model-order'
 import {
   IDLE_COMPACT_MIN_LEFT_MS,
@@ -12573,10 +12578,9 @@ export class SessionManager {
     }
     const project = await this.projectGate.projectState(sessionId, record)
     const projectHooks = this.projectGate.projectHooksGate(sessionId)
-    const openclaw = harnessOf(record.agentId) === 'openclaw'
-    // OpenClaw's ACP bridge rejects non-empty per-session mcpServers. Keep the session usable by
-    // omitting Kettu and Marketplace MCP entirely and explain the limitation in its guide text.
-    const ownRaw = openclaw ? [] : this.kettuServers(sessionId, record, runtime, freshPrefix)
+    const noSessionMcp = rejectsSessionMcp(record.agentId)
+    // These agents reject session/new with any server, including one from the Marketplace.
+    const ownRaw = noSessionMcp ? [] : this.kettuServers(sessionId, record, runtime, freshPrefix)
     const own =
       ownRaw.length > 0 && harnessOf(record.agentId) === 'pi' && this.deps.mcp?.directTools
         ? await this.withPiDirectTools(sessionId, record, ownRaw)
@@ -12616,7 +12620,7 @@ export class SessionManager {
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const botContext = frozen ? frozen.botContext : await this.botMainContextFor(sessionId, record)
-    const library = openclaw
+    const library = noSessionMcp
       ? []
       : await this.libraryServers(
           sessionId,
@@ -12634,7 +12638,7 @@ export class SessionManager {
       ? frozen && frozen.systemPromptAppend !== undefined
         ? frozen.systemPromptAppend
         : yuyuAhead(
-            reached || openclaw
+            reached || noSessionMcp
               ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record, sessionId) ??
                   null)
               : null,
@@ -12774,7 +12778,7 @@ export class SessionManager {
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
       ...(botContext ? { botContext } : {}),
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
-      ...(!openclaw && workspace.extraRoots.length > 0
+      ...(!noSessionMcp && workspace.extraRoots.length > 0
         ? { additionalDirectories: workspace.extraRoots }
         : {}),
       ...(append ? { systemPromptAppend: append } : {}),
@@ -29212,7 +29216,7 @@ export class SessionManager {
     const runtime = this.deps.agents.runtime(record.agentId)
     const servers = this.kettuServers(live.id, record, runtime)
     const tools = servers.length > 0
-    const openclaw = harnessOf(record.agentId) === 'openclaw'
+    const noSessionMcp = rejectsSessionMcp(record.agentId)
     // What the session's own instructions would hold, the plan paragraph with the guide.
     // The bridge's entry, unlike one over HTTP, does not carry it.
     const carried = record.instructionsAhead && servers.every((server) => server.type !== 'stdio')
@@ -29230,7 +29234,7 @@ export class SessionManager {
     const workspacePrompt = this.workspacePromptFor(record, runtime)
     const botContext = await this.botMainContextFor(live.id, record)
     return yuyuAhead(
-      (tools || openclaw) && this.deps.mcp && text ? text : null,
+      (tools || noSessionMcp) && this.deps.mcp && text ? text : null,
       memory,
       role,
       workspacePrompt,

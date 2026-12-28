@@ -443,6 +443,9 @@
     "heldBack": "现在的版本是 {{version}}，不是 {{next}}：pnpm 要等新版本发布满 {{hours}} 小时才安装。到时会再提示更新。",
     "unchanged": "更新命令没有报错，但现在的版本是 {{version}}，不是 {{next}}。"
   },
+  "agent": {
+    "proferCapabilities": "本会话无法使用鱼鱼 Code 的浏览器、制品、派会话和终端工具。请使用 Profer 自己的工具。"
+  },
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
     "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",

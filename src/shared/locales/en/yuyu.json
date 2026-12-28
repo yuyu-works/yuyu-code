@@ -463,6 +463,9 @@
     "heldBack": "The version is {{version}}, not {{next}}: pnpm installs a version only once it has been out for {{hours}} hours. The update will be offered again then.",
     "unchanged": "The update command reported no error, but the version is {{version}}, not {{next}}."
   },
+  "agent": {
+    "proferCapabilities": "Yuyu Code's browser, artifact, session delegation, and terminal tools are unavailable in this session. Use Profer's own tools."
+  },
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
     "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found.",

@@ -2371,7 +2371,9 @@ describe('Pi and Profer CLI identification', () => {
         expect(args).toEqual(['acp', '--help'])
         if (program === broken) return makeProgramRun({ code: null, error: 'EACCES' })
         if (program === legacy) return makeProgramRun({ code: 1, stdout: 'Unknown command acp' })
-        return makeProgramRun({ stdout: program === cli ? 'Usage: profer acp' : 'Usage: profer' })
+        const help = makeProgramRun()
+        help.output.push(program === cli ? 'Usage: profer acp' : 'Usage: profer')
+        return help
       },
     })
     const detect = (PATH: string, binaryOverride: string | null = null) =>

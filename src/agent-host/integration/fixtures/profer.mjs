@@ -45,14 +45,28 @@ for await (const line of createInterface({ input: process.stdin })) {
       result: {
         protocolVersion: 1,
         agentInfo: { name: 'profer', version: '0.1.4' },
-        agentCapabilities: {},
+        agentCapabilities: { sessionCapabilities: { close: {} } },
         authMethods: [],
       },
     })
   } else if (method === 'session/new') {
+    if (
+      params.mcpServers.length ||
+      params.additionalDirectories?.length ||
+      params.systemPrompt ||
+      params.configOptions?.length
+    ) {
+      send({ id, error: { code: -32602, message: 'Unsupported session options' } })
+      continue
+    }
     sessionId = 'profer-' + process.pid
     send({ id, result: { sessionId } })
   } else if (method === 'session/prompt' && params.sessionId === sessionId) {
+    if (params.prompt.some((block) => !['text', 'resource_link'].includes(block.type))) {
+      send({ id, error: { code: -32602, message: 'Expected text or resource links' } })
+      continue
+    }
+    record(JSON.stringify(params.prompt))
     promptId = id
     chunk('Part ')
     chunk('two')
@@ -62,6 +76,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id: promptId, result: { stopReason: 'cancelled' } })
     chunk('late after cancel')
     ask('late')
+  } else if (method === 'session/close') {
+    send({ id, result: {} })
   } else if (result?.outcome) {
     record(id + '=' + (result.outcome.optionId ?? result.outcome.outcome))
     if (result.outcome.outcome === 'selected') {
