@@ -120,7 +120,14 @@ describe('what the host does for its clients', () => {
       expect.arrayContaining(['agents.setApiKey', 'providers.setKey', 'market.keys']),
     )
     expect(closed('trust')).toEqual(
-      expect.arrayContaining(['workflows.approve', 'market.reportCommunity', 'fileAccess.probe']),
+      expect.arrayContaining([
+        'workflows.approve',
+        'market.reportCommunity',
+        'fileAccess.probe',
+        'cards.installMarketplace',
+        'cards.keep',
+        'cards.drop',
+      ]),
     )
     expect(closed('safety')).toEqual(
       expect.arrayContaining(['plugins.install', 'plugins.setSetting', 'plugins.setEnabled']),

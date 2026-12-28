@@ -660,6 +660,7 @@ export function configLocations(
     case 'profer':
     case 'openclaw':
     case 'plugin':
+    case 'external':
     case 'fake-agent':
       return []
   }

@@ -309,7 +309,12 @@ process.stdout.write(JSON.stringify(plan));
         }),
         session('Isolated', { canonicalConfigDir: lost }),
         session('Unlisted', { canonicalConfigDir: unknown }),
-        session('Unknown harness', { harnessId: 'some-new-tool', nativeSessionId: 'abc' }),
+        session('Unknown harness', {
+          harnessId: 'some-new-tool',
+          nativeSessionId: 'abc',
+          tier: 'C',
+          transcript: [{ role: 'user', text: 'Hi' }],
+        }),
       ],
       bots: [],
       repoInitScripts: [],

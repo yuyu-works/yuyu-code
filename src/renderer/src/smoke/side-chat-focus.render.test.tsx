@@ -1,13 +1,29 @@
-import { act, cleanup, render, renderHook } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, SideChatEntry } from '@shared/thread'
+import { emitAppEvent } from '@renderer/app/events'
 import { useKeyboardShortcuts } from '@renderer/app/shortcuts'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { restoreAttachments } from '@renderer/features/session/composer/attachments'
 import { Composer } from '@renderer/features/session/composer/composer'
-import SideChatPane from '@renderer/features/side-chat/side-chat-rail'
+import {
+  addDraftQuote,
+  draftQuotes,
+  quoteToken,
+  setDraftQuotes,
+} from '@renderer/features/session/composer/draft-quotes'
+import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import LegacySideChat from '@renderer/features/side-window/legacy-side'
+import { hideSide, loadSides, openSide } from '@renderer/features/side-window/side-actions'
+import SideWindow from '@renderer/features/side-window/side-window'
+import { useLoadedSides } from '@renderer/features/side-window/use-sides'
+import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
+import { draftAttachments, setDraftAttachments } from '@renderer/stores/attachments'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openSideChat } from '@renderer/stores/side-chat'
+import { openSideChat, sideDraft, useSideChatStore } from '@renderer/stores/side-chat'
+import { setSideWindow, sideWindowOf, useSidesStore } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
@@ -18,7 +34,7 @@ const AGENT = 'codex' as AgentId
 document.addEventListener('selectionchange', (event) => event.stopImmediatePropagation())
 MotionGlobalConfig.skipAnimations = true
 
-function thread(id: string) {
+function thread(id: string, entries: SideChatEntry[] = []) {
   return {
     status: 'ready',
     older: null,
@@ -39,14 +55,19 @@ function thread(id: string) {
         commands: [],
         config: [],
         queue: [],
-        sideChat: { route: 'codex', answerAgent: null, entries: [] },
+        sideChat: { route: 'codex', answerAgent: null, entries, queue: [], canSteer: false },
       },
     },
   }
 }
 
+const agents = window.kettu.agents
+
 beforeEach(() => {
   seedStores()
+  markSessionLocal('pinned')
+  useSideChatStore.setState(useSideChatStore.getInitialState())
+  useSidesStore.setState(useSidesStore.getInitialState())
   Object.assign(window.kettu, { agents: { request: () => new Promise(() => {}) } })
   useThreadsStore.setState({
     replicas: { pinned: thread('pinned'), finished: thread('finished') } as never,
@@ -55,6 +76,15 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  Object.assign(window.kettu, { agents })
+  forgetSessionHost('pinned')
+  forgetSessionHost('side-draft')
+  setDraftAttachments('side-draft', [])
+  setDraftQuotes('side-draft', [])
+  clearDraft('side-draft')
+  clearDraft('pinned')
+  useSideChatStore.setState(useSideChatStore.getInitialState())
+  useSidesStore.setState(useSidesStore.getInitialState())
   document.body.replaceChildren()
   useSettingsStore.setState((s) => ({
     settings: { ...s.settings, shortcuts: { ...s.settings.shortcuts, overrides: {} } },
@@ -69,19 +99,38 @@ function page(id: string, side = id) {
         <button type="button">row</button>
       </aside>
       <Composer key={id} sessionId={id} agentName="Codex" trayAgentId={AGENT} trayHostId={null} />
-      <SideChatPane key={`side-${side}`} sessionId={side} />
+      <LegacySideChat key={`side-${side}`} sessionId={side} />
     </TooltipProvider>
   )
 }
 
-const sideInput = () => document.querySelector<HTMLElement>('[data-side-chat-input]')
+const sideInput = () => document.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')
 const inComposer = () => document.activeElement?.closest('.cm-content') != null
 
 it('gives a side chat the focus once, and the composer each time a session is switched to', async () => {
   const { rerender } = render(page('pinned'))
   await settle()
   expect(inComposer()).toBe(true)
-  act(() => openSideChat('pinned'))
+  const methods: string[] = []
+  Object.assign(window.kettu, {
+    agents: {
+      request: (method: string) => {
+        if (!method.startsWith('sessions.side')) return new Promise(() => {})
+        methods.push(method)
+        return Promise.reject(Object.assign(new Error('old host'), { code: 'unknown_method' }))
+      },
+    },
+  })
+  await act(async () => {
+    await loadSides('pinned')
+  })
+  expect(sideWindowOf('pinned')).toMatchObject({ open: false, setup: { way: 'old' } })
+  expect(inComposer()).toBe(true)
+  act(() => openSide('pinned', { question: 'question from /btw' }))
+  await settle()
+  expect(methods).toEqual(['sessions.sides', 'sessions.sides'])
+  expect(sideInput()?.value).toBe('question from /btw')
+  expect(useSideChatStore.getState().focus['pinned']).toBeUndefined()
   expect(document.activeElement).toBe(sideInput())
 
   rerender(page('finished', 'pinned'))
@@ -94,6 +143,7 @@ it('gives a side chat the focus once, and the composer each time a session is sw
   expect(inComposer()).toBe(true)
 
   act(() => openSideChat('pinned', 'a passage'))
+  expect(sideDraft('pinned').quote).toBe('a passage')
   expect(document.activeElement).toBe(sideInput())
 })
 
@@ -159,4 +209,299 @@ it("lets the user's own shortcuts through in the side chat's input, not in anoth
   expect(press(true)).toBe(true)
   expect(shown).toHaveBeenCalled()
   stop()
+})
+
+it('does not switch to the legacy protocol when access is denied', async () => {
+  const denied = Object.assign(new Error('denied'), { code: 'forbidden' })
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce(Object.assign(new Error('old host'), { code: 'unknown_method' }))
+    .mockRejectedValue(denied)
+  Object.assign(window.kettu, { agents: { request } })
+  await expect(loadSides('pinned')).resolves.toMatchObject({ way: 'old' })
+  await expect(loadSides('pinned')).rejects.toBe(denied)
+  expect(sideWindowOf('pinned')).toMatchObject({ open: false, setup: null })
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('clears only the submitted draft after a delayed side question arrives (#7078)', async () => {
+  const failed: SideChatEntry = {
+    id: 'failed',
+    question: 'failed question',
+    quote: 'original passage',
+    agentId: AGENT,
+    route: 'codex',
+    status: 'failed',
+    answer: '',
+    steps: [],
+    saw: null,
+    error: null,
+    askedAt: 1,
+    answeredAt: 2,
+  }
+  useThreadsStore.setState({ replicas: { pinned: thread('pinned', [failed]) } as never })
+  const asked: { question: string; quote?: string }[] = []
+  let answer: () => void
+  let fail: (error: Error) => void
+  Object.assign(window.kettu, {
+    agents: {
+      request: (method: string, params: (typeof asked)[number]) =>
+        new Promise((resolve, reject) => {
+          if (method !== 'sessions.sideAsk') return
+          asked.push(params)
+          answer = () => resolve({ outcome: 'started' })
+          fail = reject
+        }),
+    },
+  })
+
+  const view = render(
+    <TooltipProvider>
+      <LegacySideChat sessionId="pinned" />
+    </TooltipProvider>,
+  )
+  const input = sideInput()!
+  const type = (value: string) => fireEvent.change(input, { target: { value } })
+  const send = () => fireEvent.click(view.getByRole('button', { name: 'Send' }))
+  const arrive = async () => {
+    await act(async () => answer())
+  }
+
+  type('first')
+  expect(input.value).toBe('first')
+  send()
+  expect(asked.map((q) => q.question)).toEqual(['first'])
+  type('second')
+  await arrive()
+  expect(asked).toHaveLength(1)
+  expect(input.value).toBe('second')
+  expect(sideDraft('pinned').text).toBe('second')
+
+  type('first')
+  send()
+  expect(asked.map((q) => q.question)).toEqual(['first', 'first'])
+  type('')
+  type('first')
+  await arrive()
+  expect(input.value).toBe('first')
+  expect(sideDraft('pinned').text).toBe('first')
+
+  send()
+  expect(asked.map((q) => q.question)).toEqual(['first', 'first', 'first'])
+  await arrive()
+  expect(input.value).toBe('')
+  expect(useSideChatStore.getState().drafts['pinned']).toBeUndefined()
+
+  type('keep me during retry')
+  fireEvent.click(view.getByRole('button', { name: 'Retry' }))
+  expect(asked).toHaveLength(4)
+  expect(asked[3]).toMatchObject({ question: failed.question, quote: failed.quote })
+  await arrive()
+  expect(input.value).toBe('keep me during retry')
+
+  send()
+  expect(asked[4]?.question).toBe('keep me during retry')
+  await act(async () => fail(new Error('side ask failed')))
+  expect(input.value).toBe('keep me during retry')
+  expect(view.getByRole('alert').textContent).toBe('side ask failed')
+})
+
+it.each([false, true])('sends /btw alone (side draft %s)', async (prior) => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  markSessionLocal(id)
+  const side = {
+    ...useSessionsStore.getState().byId[main]!,
+    id,
+    parentId: main,
+    side: { of: main, access: 'read' as const, readAt: null },
+  }
+  useSessionsStore.getState().upsert(side)
+  useThreadsStore.setState((s) => ({ replicas: { ...s.replicas, [id]: thread(id) as never } }))
+  setSideWindow(main, {
+    open: true,
+    shown: id,
+    setup: { way: 'cached', readOnly: true, rereads: null },
+  })
+  const queued: unknown[] = []
+  const receipt = Promise.withResolvers<void>()
+  Object.assign(window.kettu, {
+    agents: {
+      request: async (method: string, params: unknown) => {
+        if (method === 'sessions.sides') {
+          return { sides: [side], way: 'cached', readOnly: true, rereads: null }
+        }
+        if (method !== 'sessions.queue') return new Promise(() => {})
+        queued.push(params)
+        await receipt.promise
+        return { itemId: 'queued' }
+      },
+    },
+  })
+  const quote = prior ? addDraftQuote(id, '', { text: 'private passage' }) : null
+  const text = quote ? `private draft ${quoteToken(quote.id)}` : ''
+  if (prior) {
+    const attachment = {
+      id: 'memory-file',
+      name: 'memo.txt',
+      type: 'file' as const,
+      size: 3,
+      mimeType: 'text/plain',
+      sent: null,
+      uri: null,
+      thumb: null,
+      blob: null,
+    }
+    restoreAttachments(id, [{ type: 'ref', ref: { kind: 'attachment', attachment } }])
+  }
+  writeDraft(id, text)
+  writeDraft(main, '/btw only this')
+  render(
+    <TooltipProvider>
+      <Composer sessionId={main} agentName="Codex" trayAgentId={AGENT} trayHostId={null} />
+      <SideWindow sessionId={main} />
+    </TooltipProvider>,
+  )
+  await settle()
+  act(() => emitAppEvent({ kind: 'send-composer', sessionId: main, paneId: null }))
+  await settle()
+  expect(queued).toHaveLength(1)
+  expect(queued[0]).toMatchObject({ sessionId: id })
+  expect((queued[0] as { content: unknown }).content).toEqual([{ type: 'text', text: 'only this' }])
+  expect(readDraft(id)).toBe(text)
+  expect(draftAttachments(id).map((item) => item.attachment?.id)).toEqual(
+    prior ? ['memory-file'] : [],
+  )
+  expect(readDraft(main)).toBe('/btw only this')
+  if (prior) {
+    expect(draftQuotes(id)).toEqual([quote])
+    // Deleting and retyping the same command makes it a new edit.
+    writeDraft(main, '')
+    writeDraft(main, '/btw only this')
+  }
+  await act(async () => receipt.resolve())
+  await settle()
+  expect(readDraft(main)).toBe(prior ? '/btw only this' : '')
+})
+
+it.each(['kept', 'denied', 'close', 'separate', 'none', 'open-error', 'side-kept'])(
+  'keeps one /btw draft when the side chat cannot receive it (%s)',
+  async (mode) => {
+    const main = 'pinned'
+    const id = 'side-draft'
+    const raw = '/btw  original\nquestion  '
+    const list = Promise.withResolvers<void>()
+    const methods: string[] = []
+    Object.assign(window.kettu, {
+      agents: {
+        request: async (method: string) => {
+          if (!method.startsWith('sessions.')) return new Promise(() => {})
+          methods.push(method)
+          if (method === 'sessions.sides') {
+            if (mode === 'denied') throw Object.assign(new Error('denied'), { code: 'forbidden' })
+            if (mode === 'close') await list.promise
+            const way = mode === 'none' || mode === 'separate' ? mode : 'cached'
+            return { sides: [], way, readOnly: way === 'cached', rereads: null }
+          }
+          if (method === 'sessions.sideOpen') {
+            if (mode === 'open-error') throw new Error('offline')
+            return {
+              ...useSessionsStore.getState().byId[main],
+              id,
+              side: { of: main, access: 'read', readAt: null },
+            }
+          }
+          return new Promise(() => {})
+        },
+      },
+    })
+    if (mode === 'kept' || mode === 'side-kept') {
+      const key = mode === 'kept' ? main : id
+      useThreadsStore.setState((s) => ({
+        replicas: { ...s.replicas, [key]: { ...thread(key), kept: true } as never },
+      }))
+    }
+    writeDraft(main, raw)
+    const view = render(page(main))
+    await settle()
+    act(() => emitAppEvent({ kind: 'send-composer', sessionId: main, paneId: null }))
+    if (mode === 'close') {
+      act(() => hideSide(main))
+      list.resolve()
+    }
+    await settle()
+    view.rerender(page('finished'))
+    await settle()
+    view.rerender(page(main))
+    await settle()
+    expect(readDraft(main)).toBe(raw)
+    expect(readDraft(id)).toBe('')
+    expect(sideDraft(main).text).toBe('')
+    expect(useSidesStore.getState().arriving?.send).not.toBe(true)
+    expect(methods.includes('sessions.sides')).toBe(mode !== 'kept')
+    expect(methods.includes('sessions.sideOpen')).toBe(
+      mode === 'open-error' || mode === 'side-kept',
+    )
+    expect(methods).not.toContain('sessions.queue')
+    expect(methods).not.toContain('sessions.sideAsk')
+  },
+)
+
+it('reconnects an open legacy draft to one blank side chat without sending', async () => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  const methods: string[] = []
+  const opening = Promise.withResolvers<void>()
+  let upgraded = false
+  Object.assign(window.kettu, {
+    agents: {
+      request: async (method: string) => {
+        methods.push(method)
+        if (method === 'sessions.sides') {
+          if (!upgraded) throw Object.assign(new Error('old'), { code: 'unknown_method' })
+          return { sides: [], way: 'cached', readOnly: true, rereads: null }
+        }
+        if (method === 'sessions.sideOpen') {
+          await opening.promise
+          return {
+            ...useSessionsStore.getState().byId[main],
+            id,
+            parentId: main,
+            side: { of: main, access: 'read', readAt: null },
+          }
+        }
+        return new Promise(() => {})
+      },
+    },
+  })
+  openSide(main, { question: 'unsent legacy text' })
+  await settle()
+  expect(sideWindowOf(main).setup?.way).toBe('old')
+  markSessionLocal(id)
+  const view = render(
+    <TooltipProvider>
+      <SideWindow sessionId={main} />
+    </TooltipProvider>,
+  )
+  await settle()
+  const hook = renderHook((online: boolean) => useLoadedSides(main, online), {
+    initialProps: false,
+  })
+  upgraded = true
+  hook.rerender(true)
+  await settle()
+  expect(methods).toContain('sessions.sideOpen')
+  act(() => openSide(main))
+  await act(async () => opening.resolve())
+  await settle()
+  hook.rerender(false)
+  hook.rerender(true)
+  await settle()
+  expect(sideWindowOf(main)).toMatchObject({ open: true, shown: id, setup: { way: 'cached' } })
+  expect(methods.filter((method) => method === 'sessions.sideOpen')).toHaveLength(1)
+  expect(methods).not.toContain('sessions.queue')
+  expect(methods).not.toContain('sessions.sideAsk')
+  expect(sideDraft(main).text).toBe('unsent legacy text')
+  expect(view.container.querySelector('details')?.textContent).toContain('unsent legacy text')
+  expect(readDraft(id)).toBe('')
 })

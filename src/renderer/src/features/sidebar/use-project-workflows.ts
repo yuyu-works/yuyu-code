@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { normalizeProjectPathKey } from '@shared/project-ownership'
+import { isGloballyPinned } from '@shared/session-pin'
 import { workflowInHistory } from '@shared/workflow-step-rows'
 import type { TaskSummary } from '@shared/workflow'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -31,7 +32,7 @@ export function useProjectWorkflows(folders: string[]): {
     const listed: TaskSummary[] = []
     tasks.forEach((task, index) => {
       if (workflowInHistory(task, sources[index])) record.push(task)
-      else if (!task.pinnedAt) listed.push(task)
+      else if (!isGloballyPinned(task)) listed.push(task)
     })
     record.sort((a, b) => endedAt(b) - endedAt(a))
     return { record, tasks: listed }

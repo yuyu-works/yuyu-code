@@ -60,8 +60,10 @@ import {
   ChangeSshAddress,
   YuyuRow,
   YuyuUpdateFailure,
-  ReconnectNow,
   RemoveSshHost,
+  SshConnectionActions,
+  SshIdleTimeoutRow,
+  SshStartupRow,
 } from './host-ssh-manage'
 import {
   RemoveWslHost,
@@ -224,7 +226,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                     />
                   }
                 >
-                  <ReconnectNow host={sshHost} />
+                  <SshConnectionActions host={sshHost} />
                 </RowFrame>
                 <RowFrame
                   text={
@@ -245,6 +247,8 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <ChangeSshAddress host={sshHost} />
                 </RowFrame>
+                <SshStartupRow host={sshHost} />
+                <SshIdleTimeoutRow host={sshHost} />
                 {version && <YuyuRow host={sshHost} version={version} />}
               </>
             ) : wslHost ? (
