@@ -171,6 +171,12 @@ export const TEAM_TASK_INPUTS: {
   }),
   startRun: record({ ...command, previewId: newId }),
   runs: null,
+  runsForLeave: record({
+    teamId: id,
+    projectId: nullable(id),
+    myAccountId: id,
+    instanceId: text(128, 1),
+  }),
   answerConfirmation: record({
     ...{ ...run, confirmationId: text(128, 1) },
     decision: oneOf<TeamToolConfirmationDecision>(['allow_once', 'reject_once']),
@@ -178,7 +184,7 @@ export const TEAM_TASK_INPUTS: {
   stop: record({ ...ref, attemptId: newId }),
   inspectWorktree: record(run),
   openWorktree: record(run),
-  removeWorktree: record(run),
+  removeWorktree: record({ ...run, expectedDigest: optional(matching(/^[0-9a-f]{64}$/)) }),
 }
 
 /** The two halves of team tasks as the one API that a window has. */
@@ -205,6 +211,7 @@ export function teamTaskCalls(tasks: TeamTasks, runner: TeamTaskRunner): TeamTas
     previewRun: (input) => runner.preview(input),
     startRun: (input) => runner.start(input),
     runs: () => runner.runs(),
+    runsForLeave: (input) => runner.runs(input),
     answerConfirmation: (input) => runner.answerConfirmation(input),
     stop: (input) => runner.stop(input),
     inspectWorktree: (input) => runner.inspectWorktree(input),

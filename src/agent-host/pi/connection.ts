@@ -54,6 +54,7 @@ import {
 } from '../connection'
 import { recheckLaunchCwd } from '../mapped-paths'
 import type { HostedContext } from '../driver'
+import { embeddedTextRef } from '../embedded-text'
 import { named, t } from '../i18n'
 import { pathKey, samePath } from '../paths'
 import {
@@ -544,10 +545,10 @@ export function promptMessage(blocks: readonly PromptBlock[]): {
         if (block.uri) line(fileLink(null, block.uri))
         break
       case 'resource': {
-        const { uri } = block.resource
+        const { uri, name } = embeddedTextRef(block.resource, 'link')
         line(
           'text' in block.resource
-            ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+            ? `${fileLink(name, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
             : fileLink(null, uri),
         )
         break

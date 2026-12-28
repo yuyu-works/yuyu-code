@@ -595,6 +595,8 @@ export interface SessionManagerDeps {
   importDiscovery?: SessionImportDiscoveryService
   /** Active Kettu account id for filtering account-owned artifacts out of session outputs. */
   artifactAccount?(): string | null
+  /** Signed-in host account when a turn pauses, even with remote access off. */
+  limitAccount?(): string | null
   /** 当会话存储历史被删除、截断或重写时通知外部缓存（例如媒体路径授权正缓存）失效。 */
   onThreadHistoryChanged?(sessionId: string): void
   /** Called for live (non-replayed) user or tool thread entries so usage trackers can observe them. */
@@ -789,7 +791,12 @@ export interface SessionManagerDeps {
   botWorkHasUnfinishedRequest?(sessionId: string): boolean
   /** Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts. */
   botWorkSuperseded?(sessionId: string): boolean
-  checkRemoteWorkRetry?(hostId: string, sessionId: string): Promise<boolean>
+  checkRemoteWorkRetry?(
+    hostId: string,
+    sessionId: string,
+    level?: BotGrantLevel,
+    start?: true,
+  ): Promise<boolean>
   /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
   /** Whether a workflow, a Bot, another computer or the inbox still waits on the session. */

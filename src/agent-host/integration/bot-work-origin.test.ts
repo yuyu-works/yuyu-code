@@ -4,11 +4,10 @@
 // hosts here: the Bot lives on one computer, and some of its work runs on another.
 // Antigravity asks for a command that deletes files and then for an ordinary edit, whatever it is
 // told, so each test shows whether the user is still asked about both (#1087).
-import { execFile } from 'node:child_process'
-import { mkdir, realpath } from 'node:fs/promises'
+import { cpSync } from 'node:fs'
+import { mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { promisify } from 'node:util'
 import type { AnyMessage, InitializeResponse } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent, HostMethod, HostParams } from '@shared/agent-host'
@@ -27,6 +26,7 @@ import type {
   ToolEntry,
 } from '@shared/thread'
 import type { TurnOrigin } from '@shared/turn-origin'
+import { TEMPORARY_NAME, writeTemporary } from '../../main/atomic-write'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../../main/bot-remote-dispatch'
 import { handleHostBridgeCall } from '../../main/host-bridge'
 import { SESSION_FLAG_META } from '../acp/agy-access'
@@ -2399,23 +2399,56 @@ it.each([
   },
 )
 
-it("runs without a card after a restart resumes the user's turn", async () => {
-  const h = await setUp({ userDataPath: await tempFolder('kettu-origin-continue-') })
+function copyCrashSnapshot(dir: string, left: string): void {
+  // Keep the in-process host from advancing during the copy. An already pending atomic
+  // rename can still remove its temporary file between the directory read and the copy.
+  cpSync(dir, left, {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter: (file) => !TEMPORARY_NAME.test(file),
+  })
+}
+
+it('keeps only the published Bot runtime in a crash snapshot during an atomic write', async () => {
+  const dir = await tempFolder('kettu-origin-')
+  const state = path.join(dir, 'state')
+  await mkdir(state)
+  const runtime = path.join(state, 'bots-runtime.json')
+  await writeFile(runtime, 'published')
+  await writeFile(path.join(state, 'other.tmp'), 'unrelated')
+  await writeTemporary(runtime, 'pending')
+
+  const left = await tempFolder('kettu-origin-crash-')
+  copyCrashSnapshot(dir, left)
+  const copy = path.join(left, 'state')
+  expect((await readdir(copy)).sort()).toEqual(['bots-runtime.json', 'other.tmp'])
+  expect(await readFile(path.join(copy, 'bots-runtime.json'), 'utf8')).toBe('published')
+})
+
+async function resumeAfterCrash(h: Computers, chat: string): Promise<Computers> {
   const { sessions } = h.home.host
-  const chat = await h.say('/cancel')
   await vi.waitFor(async () => {
     const { entries } = await sessions.snapshot(chat)
     const last = (kind: string) => entries.findLastIndex((entry) => entry.kind === kind)
     expect(last('agent')).toBeGreaterThan(last('user'))
   }, PATIENT)
+  const left = await tempFolder('kettu-origin-crash-')
   await sessions.flush()
-  const left = path.join(await tempFolder('kettu-origin-resume-'), 'data')
-  await promisify(execFile)('cp', ['-R', h.home.dir, left])
+  copyCrashSnapshot(h.home.dir, left)
   const home = await h.startHome(left)
   const again = { ...h, home, window: home.connect() }
+  expect(home.host.sessions.summary(chat).interrupted?.reason).toBe('crash')
   const { resumed } = await again.window.request('sessions.resumeInterrupted', { sessionId: chat })
   expect(resumed).toBe(true)
+  // The tools take no call for a session before its agent is there again.
   await vi.waitFor(() => callTool(home, chat, 'list_sessions', {}), PATIENT)
+  return again
+}
+
+it("runs without a card after a restart resumes the user's turn", async () => {
+  const h = await setUp({ userDataPath: await tempFolder('kettu-origin-continue-') })
+  const chat = await h.say('/cancel')
+  const again = await resumeAfterCrash(h, chat)
   expect(await askedFor(again, await startWork(again, chat, 'next'))).toEqual([])
 })
 
@@ -2576,22 +2609,7 @@ it('asks after a crash about what a turn from outside goes on to send out', asyn
   await h.window.untilStatus(chat, 'ready')
   await h.home.host.sessions.flush()
   await hearFromOutside(h.home, chat, '/cancel')
-  await vi.waitFor(async () => {
-    const { entries } = await h.home.host.sessions.snapshot(chat)
-    const last = (kind: string) => entries.findLastIndex((entry) => entry.kind === kind)
-    expect(last('agent')).toBeGreaterThan(last('user'))
-  }, PATIENT)
-  const left = path.join(await tempFolder('kettu-origin-left-'), 'data')
-  // Let the running-session snapshot finish its atomic rename before copying the directory.
-  await h.home.host.sessions.flush()
-  await promisify(execFile)('cp', ['-R', h.home.dir, left])
-
-  const home = await h.startHome(left)
-  const again = { ...h, home, window: home.connect() }
-  const { resumed } = await again.window.request('sessions.resumeInterrupted', { sessionId: chat })
-  expect(resumed).toBe(true)
-  // The tools take no call for a session before its agent is there again.
-  await vi.waitFor(() => callTool(home, chat, 'list_sessions', {}), PATIENT)
+  const again = await resumeAfterCrash(h, chat)
   expect(await askedFor(again, await startWork(again, chat, 'after'))).toEqual(BOTH)
 })
 

@@ -142,6 +142,8 @@ import {
 } from '@renderer/stores/agent-options'
 import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
+import { withBotStashRestore } from '@renderer/stores/bots'
+import { botStashAccountId } from '@renderer/stores/prompt-stash'
 import {
   draftAttachments,
   setDraftAttachments,
@@ -1420,9 +1422,20 @@ export async function archiveMany(
   return results
 }
 
-export async function unarchiveSession(sessionId: string): Promise<void> {
+export async function unarchiveSession(
+  session: string | SessionSummary,
+  owner = botStashAccountId(),
+): Promise<void> {
+  // Lazy archive rows may have a summary that has not been opened in the session store yet.
+  const summary = typeof session === 'string' ? useSessionsStore.getState().byId[session] : session
+  const sessionId = typeof session === 'string' ? session : session.id
   const targetHost = sessionHost(sessionId)
-  await followSessionChange('unarchive', host('sessions.unarchive', { sessionId }))
+  const restore = () => followSessionChange('unarchive', host('sessions.unarchive', { sessionId }))
+  if (summary?.origin === 'bot_main' && summary.bot && !summary.bot.homeHostId) {
+    await withBotStashRestore(summary.bot.botId, { sessionId }, restore, owner)
+  } else {
+    await restore()
+  }
   scheduleArchivedStatsRefresh(targetHost)
 }
 

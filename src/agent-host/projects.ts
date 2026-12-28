@@ -43,7 +43,7 @@ import {
 import type { Platform } from '@shared/platform'
 import type { LinkFolderAdd } from '@shared/files'
 import type { DamagedRecords } from './damaged-records'
-import { HostError, invalidParams, notFound } from './errors'
+import { HostError, ProjectRegistrationWriteError, invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
 import {
@@ -72,12 +72,19 @@ import { moveClientPath } from '@shared/client-moves'
 import { KeyedTurns, mergeDuplicateProjects } from './project-duplicates'
 import { folderGone } from './project-move/gone'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
-import type { JsonFile, ProjectRecord, ProjectsFile } from './storage'
+import type { CommitWrite, JsonFile, ProjectRecord, ProjectsFile } from './storage'
 
 export const PROJECT_NAME_MAX = 200
 export const MAX_PROJECT_FOLDERS = 50
 
-type BeforeProjectAdd = (project: Pick<Project, 'path' | 'name'>) => Promise<void>
+/** After approval, write the list before replacing the staged grant. */
+export type BeforeProjectAdd = (
+  project: Pick<Project, 'path' | 'name'>,
+  writeRegistration: CommitWrite,
+) => Promise<void>
+
+// A separate turn for the project list, never a canonical directory key.
+const REGISTRATION_WRITE = ''
 
 export interface ProjectsDeps {
   file: JsonFile<ProjectsFile>
@@ -158,6 +165,7 @@ export class Projects {
   private readonly iconDataUrls = new Map<string, string>()
   private readonly inFlightResolve = new Map<string, Promise<string>>()
   private readonly adding = new KeyedTurns()
+  private registrationWrite?: { changed: boolean }
   private readonly activeDeepScans = new Map<
     string,
     { scanId: string; controller: AbortController }
@@ -1082,8 +1090,71 @@ export class Projects {
     )
     this.missing.set(this.key(canonical), false)
     await this.scan([record])
-    this.changed()
+    if (options?.beforeAdd) this.notify()
+    else this.changed()
     return this.toProject(record)
+  }
+
+  /** Publish a Bot registration only after its project list reaches disk. Different folders
+   * share the same file, so serialize these snapshots inside their per-folder turns. */
+  private writeRegistration(
+    record: ProjectRecord,
+    beforeAdd: BeforeProjectAdd,
+    reopen?: (item: ProjectRecord) => void,
+  ): Promise<ProjectRecord> {
+    return this.adding.run(REGISTRATION_WRITE, async () => {
+      // Drain earlier writes with the live list only. Even a temporary project on disk
+      // changes inherited access if the request expires and recovery cannot be saved.
+      const { file } = this.deps
+      if (file.readOnly || !(await file.flushWritten().catch(() => false))) {
+        throw new ProjectRegistrationWriteError()
+      }
+      try {
+        await beforeAdd(record, (publish) => this.persistRegistration(record, publish, reopen))
+      } catch (error) {
+        // Flush any queued recovery or independent edits without masking the refusal.
+        await file.flushWritten().catch(() => false)
+        throw error
+      }
+      return record
+    })
+  }
+
+  private async persistRegistration(
+    record: ProjectRecord,
+    publish: () => Promise<void>,
+    reopen?: (item: ProjectRecord) => void,
+  ): Promise<void> {
+    if (this.deps.file.readOnly || (reopen && !this.records.includes(record))) {
+      throw new ProjectRegistrationWriteError()
+    }
+    const { archivedAt } = record
+    const opened = { ...record }
+    reopen?.(opened)
+    this.save(
+      reopen
+        ? this.records.map((item) => (item === record ? opened : item))
+        : [...this.records, record],
+    )
+    const writing = { changed: false }
+    this.registrationWrite = writing
+    let registered = false
+    try {
+      const written = await this.deps.file.flushWritten().catch(() => false)
+      if (!written) throw new ProjectRegistrationWriteError()
+      if (reopen && !this.records.includes(record)) {
+        throw new HostError('unavailable', 'The project was removed during registration.')
+      }
+      await publish()
+      if (reopen) {
+        if (record.archivedAt === archivedAt) reopen(record)
+      } else this.records.push(record)
+      registered = true
+    } finally {
+      this.registrationWrite = undefined
+      // Supersede the file's automatic retry with the live list, including any other edits.
+      if (!registered || writing.changed) this.save()
+    }
   }
 
   private async openOrCreate(
@@ -1094,32 +1165,36 @@ export class Projects {
     beforeAdd?: BeforeProjectAdd,
   ): Promise<ProjectRecord> {
     const asNew = wantsNew && (await this.lostOwners(canonical)).length > 0
-    const existing = asNew ? undefined : await this.projectToOpen(canonical)
-    if (existing) {
-      if (beforeAdd) await beforeAdd(existing)
-      const wasArchived = existing.archivedAt !== undefined
-      existing.lastOpenedAt = this.now()
-      // Re-opening an archived project restores it to the sidebar while keeping its settings.
-      delete existing.archivedAt
-      if (mappedRoot) {
-        if (samePath(existing.path, canonical, 'win32')) {
-          existing.mappedPath = mappedRoot.anchorDrivePath
-        } else if (existing.mappedPath === undefined) {
-          const derived = toMappedDrivePath(existing.path, mappedRoot)
-          if (derived) existing.mappedPath = derived
+    const current = asNew ? undefined : await this.projectToOpen(canonical)
+    if (current) {
+      const openedAt = this.now()
+      const reopen = (existing: ProjectRecord) => {
+        const wasArchived = existing.archivedAt !== undefined
+        existing.lastOpenedAt = openedAt
+        // Re-opening an archived project restores it to the sidebar while keeping its settings.
+        delete existing.archivedAt
+        if (mappedRoot) {
+          if (samePath(existing.path, canonical, 'win32')) {
+            existing.mappedPath = mappedRoot.anchorDrivePath
+          } else if (existing.mappedPath === undefined) {
+            const derived = toMappedDrivePath(existing.path, mappedRoot)
+            if (derived) existing.mappedPath = derived
+          }
+        }
+        if (wasArchived && trimmedName !== undefined && trimmedName !== '') {
+          const fallback = folderName(existing.path, this.deps.platform)
+          if (trimmedName === fallback) {
+            existing.name = fallback
+            delete existing.customName
+          } else {
+            existing.name = trimmedName
+            existing.customName = true
+          }
         }
       }
-      if (wasArchived && trimmedName !== undefined && trimmedName !== '') {
-        const fallback = folderName(existing.path, this.deps.platform)
-        if (trimmedName === fallback) {
-          existing.name = fallback
-          delete existing.customName
-        } else {
-          existing.name = trimmedName
-          existing.customName = true
-        }
-      }
-      return existing
+      if (beforeAdd) return this.writeRegistration(current, beforeAdd, reopen)
+      reopen(current)
+      return current
     }
     this.deps.checkFolder?.(canonical)
     const now = this.now()
@@ -1136,8 +1211,7 @@ export class Projects {
       // Once the user has an order, a new project goes to its end.
       ...(places.length > 0 ? { order: Math.max(...places) + 1 } : {}),
     }
-    // Keep the new record private until its grant is saved, in the same turn for this path.
-    if (beforeAdd) await beforeAdd(created)
+    if (beforeAdd) return this.writeRegistration(created, beforeAdd)
     this.records.push(created)
     return created
   }
@@ -1815,10 +1889,14 @@ export class Projects {
     this.notify()
   }
 
-  private save(): void {
+  private save(records = this.records): void {
+    if (this.registrationWrite) {
+      this.registrationWrite.changed = true
+      return
+    }
     this.deps.file.save({
       version: 1,
-      projects: this.records.map((record) => ({
+      projects: records.map((record) => ({
         ...record,
         ...(record.icon ? { icon: stripProjectIconDataUrl(record.icon) } : {}),
         ...(record.folders ? { folders: [...record.folders] } : {}),
@@ -1867,12 +1945,14 @@ export class Projects {
     for (const listener of this.listeners) listener(projects, noProject, projectGroups)
   }
 
-  flush(): Promise<void> {
+  async flush(): Promise<void> {
+    if (this.registrationWrite) await this.adding.pending(REGISTRATION_WRITE)
     return this.deps.file.flush()
   }
 
   /** `flush`, resolving to whether the last write reached the disk. */
-  flushWritten(): Promise<boolean> {
+  async flushWritten(): Promise<boolean> {
+    if (this.registrationWrite) await this.adding.pending(REGISTRATION_WRITE)
     return this.deps.file.flushWritten()
   }
 

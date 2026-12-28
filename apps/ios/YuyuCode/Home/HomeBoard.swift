@@ -15,6 +15,7 @@ final class HomeBoard {
   struct Key: Equatable {
     /// The computers themselves: one paired again is another object with the same id.
     let hosts: [ObjectIdentifier]
+    let activity: Bool
     let only: HomeOnly
     let layout: HomeProjectLayout
     let sort: HomeProjectSort
@@ -23,8 +24,9 @@ final class HomeBoard {
     let botOrder: String
     let limits: HomeLimits
 
-    init(_ app: AppModel, hosts: [HostModel], botOrder: String, limits: HomeLimits) {
+    init(_ app: AppModel, hosts: [HostModel], botOrder: String, limits: HomeLimits, activity: Bool) {
       self.hosts = hosts.map(ObjectIdentifier.init)
+      self.activity = activity
       only = app.homeOnly
       layout = app.homeProjectLayout
       sort = app.homeProjectSort

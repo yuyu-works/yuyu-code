@@ -345,6 +345,7 @@ export struct YuyuHomePage {
     if (child.waiting) return w.approve;
     if (child.running) return w.busy;
     if (child.done) return w.done;
+    if (child.step?.state === 'waiting') return homeNewSessionStrings(this.language).botPeekQueued;
     return relativeTimeText(child.session?.updatedAt, this.language, this.nowMs);
   }
 

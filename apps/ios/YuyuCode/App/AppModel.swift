@@ -124,6 +124,8 @@ final class AppModel {
   private(set) var online = true
   /// What Home is narrowed to, until Kettu starts again.
   var homeOnly = HomeOnly.all
+  /// Keep the iPad's list choice when the sidebar becomes a drawer or closes.
+  var showHomeActivity = false
   /// The computer a project is being opened on, over the page in front.
   var addingProject: AddProjectTarget?
   /// 平铺模式下本机保存的跨主机项目自定义拖拽顺序（key 为 `hostId/projectPath` 或 `hostId/:none`）。

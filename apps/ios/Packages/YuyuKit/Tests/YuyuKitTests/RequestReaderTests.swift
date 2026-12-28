@@ -59,6 +59,78 @@ import Testing
 }
 
 @MainActor @Suite struct RequestReaderTests {
+  private typealias Reader = RequestReader<String, [String]>
+
+  /// Pause a real refresh between starting the read and applying its result.
+  private func start(_ reader: Reader, key: String) async throws -> (
+    Task<Void, Never>, CheckedContinuation<[String]?, Never>
+  ) {
+    let (reads, ready) = AsyncStream<CheckedContinuation<[String]?, Never>>.makeStream()
+    let refresh = Task {
+      await reader.refresh(
+        [.init(place: "s", key: key, connected: true)],
+        read: { _ in await withCheckedContinuation { ready.yield($0) } },
+        take: { _, _ in })
+      ready.finish()
+    }
+    var iterator = reads.makeAsyncIterator()
+    let read = await iterator.next()
+    return (refresh, try #require(read))
+  }
+
+  @Test(arguments: [true, false])
+  func keepsButtonsWhileReadingButWaitsForSuccess(success: Bool) async throws {
+    let reader = Reader()
+    await reader.refresh(
+      [.init(place: "s", key: "one", connected: true)], read: { _ in ["request"] }, take: { _, _ in })
+    #expect(reader.isCurrent("s", key: "one"))
+    #expect(!reader.isCurrent("s", key: "two"))
+    let (refresh, reply) = try await start(reader, key: "two")
+    #expect(reader.keepsAnswers("s"))
+    #expect(!reader.isCurrent("s", key: "one"))
+    #expect(!reader.isCurrent("s", key: "two"))
+    let wrongRound = await reader.waitUntilCurrent("s", key: "one")
+    #expect(!wrongRound)
+    Task { reply.resume(returning: success ? ["request"] : nil) }
+    let allowed = await reader.waitUntilCurrent("s", key: "two")
+    await refresh.value
+    #expect(allowed == success)
+    #expect(reader.keepsAnswers("s") == success)
+    #expect(reader.isCurrent("s", key: "two") == success)
+  }
+
+  @Test func lateReadCannotReplaceANewerRoundOrCarryOverATap() async throws {
+    let reader = Reader()
+    let (old, reply) = try await start(reader, key: "one")
+    let newer = Task {
+      await reader.refresh(
+        [.init(place: "s", key: "two", connected: true)], read: { _ in ["request", "suggestion"] },
+        take: { _, _ in })
+    }
+    let allowed = await reader.waitUntilCurrent("s", key: "one")
+    #expect(!allowed)
+    await newer.value
+    reply.resume(returning: ["request"])
+    await old.value
+    #expect(reader.isCurrent("s", key: "two"))
+    #expect(!reader.isCurrent("s", key: "one"))
+  }
+
+  @Test func cancelledAndRemovedReadsCannotAuthorize() async throws {
+    let reader = Reader()
+    let (cancelled, late) = try await start(reader, key: "one")
+    cancelled.cancel()
+    late.resume(returning: ["request"])
+    await cancelled.value
+    #expect(!reader.keepsAnswers("s"))
+    let (removed, reply) = try await start(reader, key: "two")
+    await reader.refresh([], read: { _ in nil }, take: { _, _ in })
+    reply.resume(returning: ["request"])
+    await removed.value
+    #expect(!reader.keepsAnswers("s"))
+    #expect(!reader.isCurrent("s", key: "two"))
+  }
+
   /// Withdrawn and asked anew while another page was open, which no `updatedAt` tells.
   @Test func showsTheRequestThatTookTheOthersPlaceWhileNobodyLooked() async throws {
     let phone = Phone()
@@ -140,11 +212,13 @@ import Testing
     await phone.look()
     #expect(phone.failures == 1)
     #expect(phone.shown["s"] == ["first"])
+    #expect(!phone.reader.keepsAnswers("s"))
     // The next look asks again, though nothing changed since.
     phone.answersCalls = true
     phone.waiting["s"] = ["second"]
     await phone.look()
     #expect(phone.shown["s"] == ["second"])
+    #expect(phone.reader.keepsAnswers("s"))
   }
 
   /// The read began before the answer, so it still holds the request that was answered.
