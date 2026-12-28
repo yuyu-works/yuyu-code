@@ -4,6 +4,7 @@ import test from 'node:test';
 import { fixture, host, helper, project as codeProject } from './home-route-fixture.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { formatCount } from '../main/ets/state/CountWords.ts';
 import * as botModel from '../main/ets/yuyu/parity/YuyuBotChatsModel.ts';
 import * as homeText from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
@@ -13,7 +14,7 @@ import { workflowParts } from './workflow-parts.mjs';
 
 const scope = {
   ...workflowParts({ scaledFont: (size, index) => index === 6 ? size * 1.32 : size }), ...words,
-  popMenuOptions: () => ({}),
+  popMenuOptions: () => ({}), formatCount,
 };
 scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
 const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', scope);
@@ -104,7 +105,7 @@ Object.assign(scope, project, home, homeText, {
   },
 });
 for (const path of ['theme/RequestStrings', 'components/RequestCopy', 'components/WorkflowRecord',
-  'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuProjectListPage']) {
+  'yuyu/parity/YuyuWaitCount', 'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuProjectListPage']) {
   Object.assign(scope, load(path + '.ets', scope));
 }
 const displays = [
@@ -118,6 +119,22 @@ const press = (page, label) => {
   assert.ok(action, label + ' was not found in ' + textOn(page));
   action.press();
 };
+
+test('the back button of a project counts the sessions that wait elsewhere in white on orange', () => {
+  const back = [];
+  const page = open(scope.YuyuProjectListPage, {
+    input: projectInput({ waitingElsewhere: 3 }), palette: LIGHT_PALETTE, nowMs: now, onBack: () => back.push('back'),
+  });
+  const { set } = textNodes(page).find(node => node.text === '3');
+  assert.deepEqual([set.fontColor[0], set.backgroundColor[0]], ['Color.White', LIGHT_PALETTE.attDot]);
+  const button = () => all(page, 'Stack').find(node => node.onClick);
+  assert.equal(button().accessibilityText[0], 'Back, 3 need you');
+  button().onClick[0]();
+  assert.deepEqual(back, ['back']);
+  page.input = projectInput();
+  assert.equal(button().accessibilityText[0], 'Back');
+  assert.ok(!textNodes(page).some(node => node.text === '0'));
+});
 
 test('project renders in both languages and large text, opens older groups in place and routes actions', () => {
   for (const display of displays) {

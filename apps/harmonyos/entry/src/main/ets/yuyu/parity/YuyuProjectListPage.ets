@@ -3,12 +3,14 @@ import { sessionReasonText } from '../../components/RequestCopy';
 import { SwarmMemberMark } from '../../components/SwarmMarks';
 import { WorkflowMovedNotice, WorkflowRecordList, WorkflowRecordRow } from '../../components/WorkflowRecord';
 import { backSteps } from '../../state/BackSteps';
+import { formatCount } from '../../state/CountWords';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { relativeTimeText } from '../../theme/BotV2Strings';
 import { homeNewSessionStrings } from '../../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../../theme/Palette';
 import { formatMonthHeading, projectStrings } from '../../theme/ProjectStrings';
+import { sessionStrings } from '../../theme/SessionStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { movedNotice, recordLabel, recordLine, RECORD_SINCE_KEY } from '../YuyuWorkflowRecord';
@@ -25,6 +27,7 @@ import { listArchiveCount, listCan, listRowAnchor, projectListView, projectPanel
 import type {
   ListAction, ListGroup, ListRow, ListView, ProjectListInput, ProjectPanel,
 } from './YuyuProjectListModel';
+import { YuyuWaitCount } from './YuyuWaitCount';
 
 class GroupRows implements IDataSource {
   private items: ListRow[] = [];
@@ -635,17 +638,25 @@ export struct YuyuProjectListPage {
     else this.onOpenSession(row.hostId, row.id);
   }
 
+  private backLabel(): string {
+    const back = sessionListWords(this.language).back;
+    const waiting = this.input.waitingElsewhere ?? 0;
+    const copy = sessionStrings(this.language);
+    return waiting > 0 ? back + ', ' + formatCount(waiting, copy.needsYouCount, copy.needYouCount) : back;
+  }
+
   @Builder
   private Top() {
     Row({ space: 8 }) {
-      Row() {
-        YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Row() {
+          YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+        }.width(44).height(44).justifyContent(FlexAlign.Center).borderRadius(22).backgroundColor(this.palette.card);
         if (this.input.waitingElsewhere) {
-          Text(String(this.input.waitingElsewhere)).fontColor(this.palette.att).fontSize(scaledFont(12, this.textSizeIndex));
+          YuyuWaitCount({ count: this.input.waitingElsewhere, palette: this.palette, overEdge: true });
         }
-      }.constraintSize({ minWidth: 44, minHeight: 44 }).justifyContent(FlexAlign.Center)
-        .borderRadius(22).backgroundColor(this.palette.card).accessibilityRole(AccessibilityRoleType.BUTTON)
-        .accessibilityText(sessionListWords(this.language).back).onClick((): void => this.onBack());
+      }.accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.backLabel())
+        .onClick((): void => this.onBack());
       Column({ space: 1 }) {
         Text(this.title()).maxFontSize(scaledFont(16, this.textSizeIndex))
           .minFontSize(scaledFont(13, this.textSizeIndex))
