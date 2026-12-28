@@ -1,3 +1,11 @@
+import type { Platform } from './platform'
+import { PRIVACY_SCREEN } from './yuyu/features'
+
+// Windows Task View can show window thumbnails above the cover.
+export function offersPrivacyScreen(platform: Platform): boolean {
+  return PRIVACY_SCREEN && platform === 'darwin'
+}
+
 /** Only the host can advertise this in session.ready, never the capture program. */
 export const REMOTE_DESKTOP_PRIVACY_CAPABILITY = 'privacy.screen'
 
