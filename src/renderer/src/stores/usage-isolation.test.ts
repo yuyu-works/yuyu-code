@@ -45,6 +45,7 @@ import {
   loadUsagePage,
   moveUsageAccount,
   openUsageAccount,
+  readLimitsThrough,
   setUsageFilters,
   useUsageStore,
 } from './usage'
@@ -164,6 +165,19 @@ describe("an account's usage (#9585)", () => {
   const window = windowFrom(start)
   const here: UsagePlace = { hostId: null, agentId: 'codex' }
   const there: UsagePlace = { hostId: 'remote', agentId: 'codex' }
+
+  it('tracks the answering computer and the last failed attempt on fallback', async () => {
+    const attempts: UsagePlace[] = []
+    const record = (way: UsagePlace) => attempts.push(way)
+    hostAt.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined)
+    await readLimitsThrough([there, here], { force: true }, record)
+    expect(attempts).toEqual([there, here])
+
+    attempts.length = 0
+    hostAt.mockRejectedValueOnce(new Error('first')).mockRejectedValueOnce(new Error('proxy'))
+    await expect(readLimitsThrough([here, there], undefined, record)).rejects.toThrow('proxy')
+    expect(attempts).toEqual([here, there])
+  })
 
   beforeEach(() => {
     clockAt('UTC', '2026-12-21T12:00:00Z')

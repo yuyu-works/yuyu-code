@@ -405,7 +405,7 @@
         "rejectOnce": "{{agent}} was told and will not do it",
         "rejectAlways": "{{agent}} will not ask for this again",
         "cancelled": "The turn ended before an answer",
-        "withdrawn": "{{agent}} went on without it"
+        "withdrawn": "Requested by {{agent}}"
       }
     }
   },

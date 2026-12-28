@@ -484,7 +484,9 @@ function SessionBody({
   })
   const [switchingWork, setSwitchingWork] = useState(false)
   const switchAction =
-    summary.origin === 'bot_work' && !lockedBar && !keptPage ? (
+    (summary.origin === 'bot_work' || (isBotMain && !away && !archived)) &&
+    !lockedBar &&
+    !keptPage ? (
       <BotWorkRetryActions
         sessionId={sessionId}
         tray
@@ -525,6 +527,7 @@ function SessionBody({
       />
     ) : session && status === 'failed' && !agentRemoved && agentStatus && programGone ? (
       <ProgramGoneRow
+        switchAction={isBotMain ? switchAction : null}
         status={agentStatus}
         hostId={hostId}
         missing={programGone}
@@ -563,6 +566,7 @@ function SessionBody({
       />
     ) : agentRemoved || agentOff ? (
       <AgentGoneRow
+        switchAction={isBotMain ? switchAction : null}
         agent={name}
         removed={agentRemoved}
         onOpen={() => openAgents(agentRemoved ? null : summary.agentId)}

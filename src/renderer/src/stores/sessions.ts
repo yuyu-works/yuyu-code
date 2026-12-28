@@ -1019,6 +1019,26 @@ export function childSummaries(
   return indexOf(byId as Record<string, SessionSummary>).byParent.get(parentId) ?? EMPTY_SUMMARIES
 }
 
+/** Include the owner of every request counted on this row, even below a finished sub-agent.
+ * Ordinary sub-sessions have their own rows and collect their own requests. */
+export function subagentsForRow(
+  parentId: string,
+  childrenOf: (id: string) => readonly SessionSummary[],
+): SessionSummary[] {
+  const agents: SessionSummary[] = []
+  const seen = new Set([parentId])
+  const visit = (id: string): void => {
+    for (const child of childrenOf(id)) {
+      if (child.origin !== 'subagent' || child.archivedAt != null || seen.has(child.id)) continue
+      seen.add(child.id)
+      if (id === parentId || child.permissionCount > 0) agents.push(child)
+      visit(child.id)
+    }
+  }
+  visit(parentId)
+  return agents
+}
+
 /** O(1) 获取各主机当前运行中（非归档、非子 Agent）的会话计数映射。 */
 export function runningByHostCounts(
   byId: Record<string, SessionSummary>,
@@ -3237,14 +3257,6 @@ function buildTree(
   }
   const kids = (id: string) =>
     (children.get(id) ?? []).slice().sort((a, b) => a.createdAt - b.createdAt)
-  // A sub-agent's requests wait on the row that shows its badge, its own sub-agents' too; their
-  // runs show on the badge, not as the row's.
-  const agentWaits = (id: string): number =>
-    kids(id).reduce(
-      (n, child) =>
-        child.origin === 'subagent' ? n + child.permissionCount + agentWaits(child.id) : n,
-      0,
-    )
   // Sub-sessions at any depth, sub-agents' included, as one level.
   const subSessions = (id: string): SessionSummary[] =>
     kids(id).flatMap((child) =>
@@ -3252,14 +3264,18 @@ function buildTree(
     )
   const latestAt = latestActivityOf<SessionSummary>((id) => children.get(id))
   const row = (summary: SessionSummary, nested: SessionNode[]): SessionNode => {
+    const subagents = subagentsForRow(summary.id, kids)
     const own = {
-      permissionCount: summary.permissionCount + agentWaits(summary.id),
+      permissionCount: subagents.reduce(
+        (n, child) => n + child.permissionCount,
+        summary.permissionCount,
+      ),
       running: isActive(summary),
     }
     return {
       summary,
       children: nested,
-      subagents: kids(summary.id).filter((child) => child.origin === 'subagent'),
+      subagents,
       permissionCount: own.permissionCount + nested.reduce((n, k) => n + k.permissionCount, 0),
       running: own.running || nested.some((k) => k.running),
       own,

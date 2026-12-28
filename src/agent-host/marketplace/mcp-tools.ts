@@ -32,6 +32,7 @@ import type { McpCheck } from '@shared/mcp-discovery'
 import { pluginOfCaller } from '@shared/plugin-caller'
 import { pluginSecretKeys } from '@shared/plugin-secret-refs'
 import { mcpFingerprint } from '@shared/mcp-fingerprint'
+import { mcpProjectRevision, mcpProjectsEdit, type McpSwitchEdit } from '@shared/mcp-server-edit'
 import type { McpCallRecord, McpServerInsight, McpServerLog } from '@shared/mcp-insight'
 import {
   isSwitchOn,
@@ -292,6 +293,8 @@ export interface McpToolsDeps {
   catalogServer(id: string): Promise<CatalogServer | null>
   /** Puts the servers into the library, through the same checks as the Marketplace. */
   put(servers: MarketServer[]): Promise<void>
+  /** A project or tool switch and its Undo must compare all revisions together. */
+  saveProjects(edits: McpSwitchEdit[]): Promise<void>
   /** Additions in a Bot's session, which are for that Bot alone. */
   bots?: BotAdds
   /** Whether this session may apply switches to existing library servers directly with Undo. */
@@ -571,7 +574,33 @@ export class McpTools {
       }
       return restored(server, item)
     })
-    await this.deps.put(put)
+    await this.saveSwitches(servers, put, restore, 'before')
+  }
+
+  private async saveSwitches(
+    servers: readonly MarketServer[],
+    put: MarketServer[],
+    restore: readonly McpRestore[],
+    side: 'before' | 'after',
+  ): Promise<void> {
+    const changesScope = restore.some((item) => item[side].projects !== undefined)
+    const needsScope = (item: McpRestore) => item.guardProjects || item[side].toolsOff !== undefined
+    if (!changesScope && !restore.some(needsScope)) {
+      await this.deps.put(put)
+      return
+    }
+    // One card is one edit. Compare every touched server at the settings owner.
+    const mcpProjects = restore.map((item) => {
+      const server = servers.find((s) => s.id === item.serverId)!
+      const parts = item[side]
+      // Another window may have applied the project switch before approval. Guard the
+      // current scope on both writes without making Undo responsible for restoring it.
+      if (!changesScope && needsScope(item)) {
+        return { ...mcpProjectsEdit(server, server.projects ?? null), ...parts }
+      }
+      return { id: server.id, expected: mcpProjectRevision(server), ...parts }
+    })
+    await this.deps.saveProjects(mcpProjects)
   }
 
   private agentName(agentId: AgentId): string {
@@ -1133,7 +1162,19 @@ export class McpTools {
           )
           return done ? [done] : []
         })
-        if (restore.length > 0) await this.deps.put([...next.values()])
+        if (restore.length > 0) {
+          // A project switch may already be done, leaving only server or agent switches.
+          const guarded = restore.some(
+            ({ after }) => after.projects !== undefined || after.toolsOff !== undefined,
+          )
+          if (!guarded && wanted.some(({ target }) => target.kind === 'project')) {
+            // One scope guards the batch. A plugin owns its own scope.
+            const item =
+              restore.find(({ serverId }) => next.get(serverId)?.source !== 'plugin') ?? restore[0]!
+            item.guardProjects = true
+          }
+          await this.saveSwitches(now, [...next.values()], restore, 'after')
+        }
         const prefix = asked
           ? `The user pressed ${items.every((item) => item.to) ? 'Turn on' : 'Turn off'}: `
           : 'Switched '

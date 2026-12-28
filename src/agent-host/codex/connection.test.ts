@@ -2594,6 +2594,28 @@ describe('a turn', () => {
     }
   })
 
+  it('does not keep one close reaction per completed turn on a shared connection', async () => {
+    const { server, connection } = await connect()
+    const { sessionId } = await connection.newSession('/project')
+    const subscriptions = vi.spyOn(connection.closed, 'then')
+    try {
+      for (let i = 1; i <= 3; i++) {
+        const answer = connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+        await until(() => server.sent('turn/start').length === i)
+        await tick()
+        server.notify('turn/completed', {
+          threadId: sessionId,
+          turn: turn(`turn-${i}`, 'completed'),
+        })
+        await answer
+      }
+      expect(subscriptions).not.toHaveBeenCalled()
+    } finally {
+      subscriptions.mockRestore()
+      server.close()
+    }
+  })
+
   it('rejects the turn of a connection that closed', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
@@ -2676,6 +2698,26 @@ describe('history from an earlier agent', () => {
 })
 
 describe('approvals', () => {
+  it('keeps the command on a second prompt with only a reason for the same item', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const reply = Promise.withResolvers<PermissionAnswer>()
+    const t = threadTarget(() => reply.promise)
+    connection.register('thread-1', t.target)
+    const method = 'item/commandExecution/requestApproval'
+    const item = { threadId: 'thread-1', turnId: 'turn-1', itemId: 'exec-1' }
+    const first = server.request(method, { ...item, command: 'echo hello' })
+    await until(() => t.requests.length === 1)
+    const second = server.request(method, { ...item, reason: 'Retry' })
+    await until(() => t.requests.length === 2)
+    const id = t.requests[1]!.request.toolEntryId
+    expect(t.entry(id)).toMatchObject({ rawInput: 'echo hello', description: 'Retry' })
+    expect(t.entry('t:exec-1')).not.toHaveProperty('description')
+    reply.resolve({ optionId: 'decline' })
+    await Promise.all([first.answer, second.answer])
+    expect(t.entry(id)).toMatchObject({ status: 'cancelled' })
+  })
+
   it('asks with the decisions the request lists, and sends the one picked', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
@@ -3772,6 +3814,21 @@ describe("an MCP server's request", () => {
     },
   }
 
+  it('keeps numeric and string request IDs on separate forms', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const reply = Promise.withResolvers<PermissionAnswer>()
+    const t = threadTarget(() => reply.promise)
+    connection.register('thread-1', t.target)
+    const method = 'mcpServer/elicitation/request'
+    const first = server.request(method, form)
+    server.sendRequest(String(first.id), method, form)
+    await until(() => t.requests.length === 2)
+    expect(t.requests[0]!.request.toolEntryId).not.toBe(t.requests[1]!.request.toolEntryId)
+    reply.resolve('cancelled')
+    await first.answer
+  })
+
   it('asks with the form, and sends the values submitted', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
@@ -4408,6 +4465,56 @@ describe('a replay', () => {
 })
 
 describe('hidden sessions', () => {
+  it('skips local MCP processes only for tool-free background work', async () => {
+    const { server, connection } = await connect()
+    const local = { command: 'npx', args: ['-y', 'example'], env: { KEY: 'private' } }
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: {
+          local,
+          remote: { url: 'https://example.org' },
+          off: { ...local, enabled: false },
+        },
+      },
+      layers: [
+        { name: { type: 'project' }, config: { mcp_servers: { untrusted: local } } },
+        { name: { type: 'user' }, config: { mcp_servers: { local } } },
+      ],
+    }))
+    for (const hidden of ['options', 'limits', 'titles', 'sample'] as const) {
+      await connection.newSession('/project', { hidden })
+      expect(server.sent('thread/start').at(-1), hidden).toHaveProperty('config.mcp_servers', {
+        local: { command: 'npx', enabled: false },
+      })
+    }
+    for (const options of [
+      {},
+      { hidden: 'side' },
+      { hidden: 'suggest' },
+      { hidden: 'context' },
+    ] as const) {
+      await connection.newSession('/project', options)
+      expect(server.sent('thread/start').at(-1)).not.toHaveProperty('config.mcp_servers')
+    }
+    await connection.newSession('/project', {
+      hidden: 'titles',
+      mcpServers: [{ type: 'stdio', name: 'explicit', command: 'notes', args: [], env: [] }],
+    })
+    expect(server.sent('thread/start').at(-1)).toHaveProperty('config.mcp_servers', {
+      explicit: { command: 'notes', args: [] },
+    })
+  })
+
+  it('leaves native tools alone when the optional background config read fails', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32601, 'unsupported')
+    })
+    await connection.newSession('/project', { hidden: 'titles' })
+    expect(server.sent('config/read')).toHaveLength(1)
+    expect(server.sent('thread/start')[0]).not.toHaveProperty('config.mcp_servers')
+  })
+
   it('opens them as ephemeral threads and only unsubscribes from them', async () => {
     const { server, connection } = await connect()
     expect(connection.hiddenSessions).toBe(true)

@@ -2,6 +2,7 @@
   import Foundation
   import SwiftUI
   import Synchronization
+  import UIKit
   import YuyuKit
 
   /// Debug-only fixture host and standalone stage runner for visually inspecting every
@@ -9,7 +10,7 @@
   /// - `-KettuGallery personal-agent` with `-KettuPersonalStage`:
   ///   `home` | `home-asks` | `bots` | `bots-asks` | `chat-empty` | `chat-cards` | `chat-states` |
   ///   `chat-asks` | `chat-results` | `bot-page` | `bot-tasks` | `chat-interrupted` |
-  ///   `tasks-interrupted` | `reassign` | `send-back` | `artifact` |
+  ///   `tasks-interrupted` | `reassign` | `send-back` | `send-back-multi` | `artifact` |
   ///   `settings` | `legacy`
   /// Optional `-KettuPersonalQueue`: shares waiting on this device, `offline` for a computer that is
   /// offline, `failed` for one the computer refused, `several` for a mix.
@@ -20,7 +21,7 @@
     static var isLegacyHost: Bool { stageName == "legacy" }
 
     static var isStandaloneSheet: Bool {
-      isOn && (stageName == "reassign" || stageName == "send-back")
+      isOn && (stageName == "reassign" || stageName == "send-back" || stageName == "send-back-multi")
     }
 
     nonisolated static let hostId = "gallery-personal-mac"
@@ -33,6 +34,7 @@
     nonisolated static let artifactId = "art_q4_summary"
 
     static func hosts() -> [HostModel] {
+      if stageName == "send-back-multi" { return ArtifactsGallery.hosts(shareBatch: true) }
       let now = Date.now.timeIntervalSince1970 * 1000
       let base = ComputersGallery.answers()
       let features: Set<String> = isLegacyHost ? [ByteStreams.feature] : [ByteStreams.feature, personalAgentV1Feature]
@@ -152,6 +154,17 @@
                 selection: .bot(PersonalAgentGallery.analystBotId)
               )
             }
+          } else if stage == "send-back-multi" {
+            BotSendBackSheet(
+              host: host, sessionId: "qa-chat", botId: PersonalAgentGallery.writerBotId, title: "QA Batch",
+              deliverables: [
+                .artifact(
+                  artifactId: "art_qa_canvas", version: 7, title: "QA Canvas", artifactType: .canvas,
+                  hostId: "qa-source", projectPath: ""),
+                .artifact(
+                  artifactId: "art_qa_long", version: 2, title: "QA Long", artifactType: .page,
+                  hostId: nil, projectPath: ""),
+              ], summary: nil)
           } else {
             BotSendBackSheet(
               host: host,
@@ -312,6 +325,17 @@
             "lastOpenedAt": .double(now - 120_000),
           ]
         ]
+      case "artifacts.printPdf":
+        guard params["id"]?.stringValue == PersonalAgentGallery.artifactId, let version = params["version"]?.intValue
+        else { throw HostRequestError(code: "not_found", message: "Unknown sample") }
+        let data = await MainActor.run {
+          UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 390, height: 540)).pdfData { context in
+            context.beginPage()
+            let title = "QA Summary v\(version)" as NSString
+            title.draw(at: CGPoint(x: 30, y: 80), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 24)])
+          }
+        }
+        return .string(data.base64EncodedString())
       case "artifacts.list":
         if params["deleted"]?.boolValue == true { return .array([]) }
         return [
@@ -333,7 +357,7 @@
         return [
           "id": .string(PersonalAgentGallery.artifactId),
           "title": "Q4 Client Summary",
-          "version": 2,
+          "version": params["version"] ?? .int(2),
           "html": "",
           "type": ["name": "document", "format": 1],
           "files": [

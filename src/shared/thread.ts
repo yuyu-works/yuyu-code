@@ -1492,6 +1492,8 @@ export type ThreadEntry =
        * report while reports are paused: the agent's replay never sends it, so the host keeps it.
        */
       shown?: true
+      /** Completion reports shown separately but sent as one turn, in this order. */
+      reportBatch?: { id: string; index: number; size: number }
     }
   | {
       kind: 'agent'
@@ -1529,6 +1531,8 @@ export type ThreadEntry =
         | 'imported_resumable'
         | 'imported_replica'
         | 'workflow_approved'
+      /** Changes even when a retry fails again on the same notice. */
+      retryTurnId?: string
       model?: string // out_of_credit: the session's model when the turn failed
       // workflow_approved: the version an agent in a Full access session approved itself.
       workflow?: ApprovedWorkflowNotice
@@ -3698,30 +3702,60 @@ export interface EndedTurn {
   prompt: Extract<ThreadEntry, { kind: 'user' }>
 }
 
-/** The latest turn, when it ended on a notice of one of `causes`: that notice and its prompt. */
-function turnEndedOn(
-  state: Pick<ThreadState, 'order' | 'byId'>,
-  causes: readonly NonNullable<Notice['cause']>[],
-): EndedTurn | null {
-  let notice: Notice | null = null
+const RETRYABLE_CAUSES: ReadonlySet<NonNullable<Notice['cause']>> = new Set([
+  'out_of_credit',
+  'turn_failed',
+  'protocol_conversion_failed',
+])
+
+const TURN_ENDING_NOTICE_CAUSES: ReadonlySet<NonNullable<Notice['cause']>> = new Set([
+  ...RETRYABLE_CAUSES,
+  'agent_stopped',
+  'update_resume_blocked',
+])
+
+/** Find the same terminal notice for presentation, dismissal and retry, even on a partial page. */
+function trailingTurnNotice(state: Pick<ThreadState, 'order' | 'byId'>) {
+  let planAfter = false
   for (let i = state.order.length - 1; i >= 0; i--) {
     const entry = state.byId[state.order[i]!]
-    if (!entry) continue
-    if (entry.kind === 'user' && !entry.steered) return notice && { notice, prompt: entry }
-    if (notice) continue
-    if (entry.kind === 'notice' && entry.dismissed) continue
-    if (entry.kind === 'notice' && entry.cause && causes.includes(entry.cause)) notice = entry
-    // A retry runs under the same prompt, so work after the notice means it went through.
-    else if (entry.kind !== 'notice' && entry.kind !== 'git') return null
+    if (!entry || entry.kind === 'git') continue
+    // A plan can arrive after a failed turn. A card answer, although hidden, starts new work.
+    if (entry.kind === 'plan') {
+      planAfter = true
+      continue
+    }
+    if (entry.kind !== 'notice') return null
+    if (entry.dismissed || !entry.cause || !TURN_ENDING_NOTICE_CAUSES.has(entry.cause)) continue
+    if (planAfter && entry.cause !== 'turn_failed') return null
+    return { notice: entry, index: i }
   }
   return null
 }
 
-const RETRYABLE_CAUSES = ['out_of_credit', 'turn_failed', 'protocol_conversion_failed'] as const
+/** A missing prompt means the turn may start on an earlier page. Never replay a card answer. */
+function turnEndedOn(
+  state: Pick<ThreadState, 'order' | 'byId'>,
+  includeAgentExit: boolean,
+): EndedTurn | { notice: Notice; prompt: null } | null {
+  const end = trailingTurnNotice(state)
+  if (!end) return null
+  const { notice, index } = end
+  const stopped = includeAgentExit && notice.cause === 'agent_stopped'
+  if (!stopped && (!notice.cause || !RETRYABLE_CAUSES.has(notice.cause))) return null
+  for (let i = index - 1; i >= 0; i--) {
+    const entry = state.byId[state.order[i]!]
+    if (entry?.kind !== 'user') continue
+    if (entry.approval) return null
+    if (!entry.steered && !entry.shown) return { notice, prompt: entry }
+  }
+  return { notice, prompt: null }
+}
 
 /** The latest turn, when its model provider refused it for want of credit: its notice and prompt. */
 export function outOfCreditTurn(state: Pick<ThreadState, 'order' | 'byId'>): EndedTurn | null {
-  return turnEndedOn(state, ['out_of_credit'])
+  const turn = retryableTurn(state)
+  return turn?.notice.cause === 'out_of_credit' ? turn : null
 }
 
 /** The latest turn, when it failed so that Retry sends its message again: its notice and prompt. */
@@ -3729,40 +3763,17 @@ export function retryableTurn(
   state: Pick<ThreadState, 'order' | 'byId'>,
   includeAgentExit = false,
 ): EndedTurn | null {
-  return turnEndedOn(
-    state,
-    includeAgentExit ? [...RETRYABLE_CAUSES, 'agent_stopped'] : RETRYABLE_CAUSES,
-  )
+  const turn = turnEndedOn(state, includeAgentExit)
+  return turn?.prompt ? turn : null
 }
 
-/**
- * The trailing retryable failure notice on a thread page when the page does not contain the turn's
- * opening user prompt (for example, when PAGE_LIMIT or a background-wait boundary cut a long
- * failed turn mid-turn).
- */
+/** The retryable failure on a page that does not contain the turn's opening user prompt. */
 export function trailingRetryableNotice(
   state: Pick<ThreadState, 'order' | 'byId'>,
   includeAgentExit = false,
 ): Notice | null {
-  let notice: Notice | null = null
-  for (let i = state.order.length - 1; i >= 0; i--) {
-    const entry = state.byId[state.order[i]!]
-    if (!entry) continue
-    if (entry.kind === 'user' && !entry.steered) return null
-    if (notice) continue
-    if (entry.kind === 'notice' && entry.dismissed) continue
-    if (
-      entry.kind === 'notice' &&
-      entry.cause &&
-      ((includeAgentExit && entry.cause === 'agent_stopped') ||
-        (RETRYABLE_CAUSES as readonly string[]).includes(entry.cause))
-    ) {
-      notice = entry
-    } else if (entry.kind !== 'notice' && entry.kind !== 'git') {
-      return null
-    }
-  }
-  return notice
+  const turn = turnEndedOn(state, includeAgentExit)
+  return turn?.prompt === null ? turn.notice : null
 }
 
 /**
@@ -3825,36 +3836,12 @@ export function latestErrorNotice(state: Pick<ThreadState, 'order' | 'byId'>): N
 /** Presentation state of a `turn_failed` notice entry. */
 export type TurnFailedNoticeState = 'active' | 'recovered' | 'dismissed'
 
-const TURN_ENDING_NOTICE_CAUSES: ReadonlySet<NonNullable<Notice['cause']>> = new Set([
-  'agent_stopped',
-  'out_of_credit',
-  'turn_failed',
-  'protocol_conversion_failed',
-  'update_resume_blocked',
-])
-
-/**
- * Returns the trailing unrecovered `turn_failed` notice at the end of a thread, or `null` when
- * subsequent user input, agent output, tool/thought/turn_end work, or another terminal notice
- * followed it. Trailing `git` events, dismissed notices, and non-causal notices do not mark the
- * failure recovered, matching `turnEndedOn`.
- */
+/** A failure is active until a newer turn, work or terminal notice supersedes it. */
 export function trailingTurnFailedNotice(
   state: Pick<ThreadState, 'order' | 'byId'>,
 ): Notice | null {
-  for (let i = state.order.length - 1; i >= 0; i--) {
-    const entry = state.byId[state.order[i]!]
-    if (!entry) continue
-    if (entry.kind === 'notice') {
-      if (entry.dismissed) continue
-      if (entry.cause === 'turn_failed') return entry
-      if (entry.cause && TURN_ENDING_NOTICE_CAUSES.has(entry.cause)) return null
-      continue
-    }
-    if (entry.kind === 'git') continue
-    return null
-  }
-  return null
+  const end = trailingTurnNotice(state)
+  return end?.notice.cause === 'turn_failed' ? end.notice : null
 }
 
 /**
@@ -3916,12 +3903,11 @@ export function failedTurnRetryContent(
   const { status } = state.session
   // 优先检查状态，避免流式输出期间扫描整条线程。
   if (status !== 'ready' && status !== 'closed') return null
-  const turn = retryableTurn(state)
-  if (turn) return turn.notice.id === entryId ? turn.prompt.content : null
-  if (replica.older !== null && trailingRetryableNotice(state)?.id === entryId) {
-    return EMPTY_RETRY_CONTENT
-  }
-  return null
+  const turn = turnEndedOn(state, false)
+  if (turn?.notice.id !== entryId) return null
+  // The last report alone is never the returned draft of a coalesced prompt.
+  if (turn.prompt?.reportBatch) return EMPTY_RETRY_CONTENT
+  return turn.prompt?.content ?? (replica.older !== null ? EMPTY_RETRY_CONTENT : null)
 }
 
 /**
@@ -4697,6 +4683,15 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
     case 'user':
       return (
         isListOf(value.content, isUserContent) &&
+        (value.reportBatch === undefined ||
+          (isRecord(value.reportBatch) &&
+            isValidEntryId(value.reportBatch.id) &&
+            typeof value.reportBatch.index === 'number' &&
+            Number.isSafeInteger(value.reportBatch.index) &&
+            value.reportBatch.index >= 0 &&
+            typeof value.reportBatch.size === 'number' &&
+            Number.isSafeInteger(value.reportBatch.size) &&
+            value.reportBatch.size > value.reportBatch.index)) &&
         (value.agentRef === undefined || typeof value.agentRef === 'string') &&
         (value.attached === undefined || isListOf(value.attached, isPluginAttached)) &&
         (value.rewritten === undefined || isPluginRewritten(value.rewritten)) &&
@@ -4765,6 +4760,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
+        (value.retryTurnId === undefined || isValidEntryId(value.retryTurnId)) &&
         (value.noticeCopy === undefined || isThreadNoticeCopy(value.noticeCopy)) &&
         (value.providerKey === undefined ||
           (isRecord(value.providerKey) &&

@@ -314,7 +314,7 @@ export struct YuyuRoutinesRoute {
 
   build() {
     Stack() {
-      if (BuildProfile.DEBUG === true &&
+      if (BuildProfile.DEBUG &&
         routineCardsEnabled(AppStorage.get<string>('kettu_demo_launch'))) {
         YuyuRoutineCardsPage({
           store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,

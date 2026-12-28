@@ -21,6 +21,9 @@ enum class TeamEnding {
     /** The account is no longer in the team. */
     REMOVED,
 
+    /** A confirmed departure. Only a local record of the lost devices remains. */
+    LEFT,
+
     /** The account may not use the team until somebody who manages it says so. */
     SUSPENDED,
 
@@ -34,7 +37,7 @@ enum class TeamEnding {
     val isOfAccount: Boolean get() = this != REVOKED
 
     /** Whether there is nothing left to wait for, so that the team can go off the list. */
-    val isOver: Boolean get() = this == REMOVED || this == INVITE_OVER
+    val isOver: Boolean get() = this == REMOVED || this == LEFT || this == INVITE_OVER
 }
 
 @Serializable
@@ -408,6 +411,8 @@ data class TeamView(
     val rejected: Int = 0,
     /** When the server last said that this is how things are. Null while nothing has been read. */
     val savedAtMs: Long? = null,
+    /** Hidden locally while the outcome or cleanup is still pending. */
+    @kotlinx.serialization.Transient val pendingProjectLeaves: Set<String> = emptySet(),
 ) {
     val isManagedByMe: Boolean get() = role != TeamRole.MEMBER
 
@@ -441,6 +446,9 @@ data class RequestCodes(
 
 /** Why something the user asked for was not done. */
 enum class TeamTrouble {
+    TEAM_OWNER,
+    LAST_MEMBER,
+    LAST_LEAD,
     UNREACHABLE,
     SIGN_IN,
 

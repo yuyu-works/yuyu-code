@@ -9,6 +9,21 @@
     "starting": "Starting…",
     "failed": "Failed"
   },
+  "pickerSubscription": {
+    "title": "This subscription has stopped",
+    "seenToday": "today at {{time}}",
+    "seenYesterday": "yesterday at {{time}}",
+    "reason": "The plan didn’t renew or the payment failed. We found out {{when}} when starting a session. This account can’t start new sessions.",
+    "renew": "Renew",
+    "recheck": "Check again",
+    "checking": "Checking…",
+    "failed": "Couldn’t check the subscription. Try again.",
+    "alternatives": "Use another account for now",
+    "none": "No other account for this agent is available.",
+    "used": "{{window}} · {{percent}}% used",
+    "left": "{{window}} · {{percent}}% left",
+    "use": "Use this"
+  },
   "problem": {
     "notInstalled": "Not installed",
     "needsNode": "Needs Node.js",
@@ -34,6 +49,16 @@
       "choose": "Choose binary…",
       "useFound": "Use the one on PATH"
     }
+  },
+  "subscriptionState": {
+    "stopped": "Stopped",
+    "since": "Since {{date}}",
+    "ends_zero": "Ends today",
+    "ends_one": "Ends in {{count}} day",
+    "ends_other": "Ends in {{count}} days",
+    "estimated_zero": "Expected to end today",
+    "estimated_one": "Ends in about {{count}} day",
+    "estimated_other": "Ends in about {{count}} days"
   },
   "copy": {
     "chosen": "The program you chose",
