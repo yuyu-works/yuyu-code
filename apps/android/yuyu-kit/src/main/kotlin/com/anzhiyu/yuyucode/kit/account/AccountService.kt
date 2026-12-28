@@ -542,7 +542,7 @@ class AccountService(
             body = multipartBody,
             contentType = "multipart/form-data; boundary=$boundary",
             timeoutMs = REPORT_UPLOAD_TIMEOUT_MS,
-            oneShot = optedIn,
+            oneShot = true,
         )
         try {
             val id = send(request, path = "/api/v1/reports").str("id")

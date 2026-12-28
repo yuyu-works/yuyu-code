@@ -30,7 +30,7 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.ValueSource
+import org.junit.jupiter.params.provider.CsvSource
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
@@ -815,8 +815,8 @@ class AccountTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = [408, 503, 413])
-    fun reportAssistantUploadRequiresAnExplicitRetry(firstStatus: Int) {
+    @CsvSource("408,true", "503,true", "413,true", "408,false", "503,false")
+    fun reportAssistantUploadRequiresAnExplicitRetry(firstStatus: Int, consent: Boolean) {
         val uploads = CopyOnWriteArrayList<String>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/api/v1/reports") { exchange ->
@@ -840,12 +840,21 @@ class AccountTest {
                 service.submitReport("test", byteArrayOf(0x50, 0x4b, 3, 4), "sample", "1", "android", assistantConsent = consent)
             }
 
-            val first = runCatching { send(true) }
+            val first = runCatching { send(consent) }
             assertEquals(1, uploads.size)
-            assertTrue(uploads.single().contains("name=\"assistantConsent\"\r\n\r\nv1\r\n"))
+            val upload = uploads.single()
+            assertTrue(upload.contains("name=\"description\"\r\n\r\nsample\r\n"))
+            assertTrue(upload.contains("name=\"version\"\r\n\r\n1\r\n"))
+            assertTrue(upload.contains("name=\"platform\"\r\n\r\nandroid\r\n"))
+            assertTrue(upload.contains("name=\"bundle\"; filename=\"report.zip\""))
+            if (consent) {
+                assertTrue(upload.contains("name=\"assistantConsent\"\r\n\r\nv1\r\n"))
+            } else {
+                assertFalse(upload.contains("name=\"assistantConsent\""))
+            }
             val refused = firstStatus == 413
-            if (refused) {
-                assertEquals(413, (first.exceptionOrNull() as AccountServiceException).status)
+            if (refused || !consent) {
+                assertEquals(firstStatus, (first.exceptionOrNull() as AccountServiceException).status)
             } else {
                 assertTrue(first.exceptionOrNull() is ReportUnconfirmedException)
             }
