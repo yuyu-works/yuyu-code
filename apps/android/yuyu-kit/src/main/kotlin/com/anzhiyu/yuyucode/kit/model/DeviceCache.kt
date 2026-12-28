@@ -490,6 +490,11 @@ class HostCache {
         for (session in sessions) _summaries[session.id] = session
     }
 
+    fun isOlderBotRequest(request: BotRequest): Boolean {
+        val current = _botRequests[request.id] ?: return false
+        return request.updatedAt < current.updatedAt
+    }
+
     /** 将主机推送的列表类事件应用到内存缓存。 */
     fun apply(event: HostEventMessage) {
         when (event) {
@@ -577,7 +582,7 @@ class HostCache {
                 loadBotOrder(event.order)
             }
             is HostEventMessage.BotRequestUpdated -> {
-                _botRequests[event.request.id] = event.request
+                if (!isOlderBotRequest(event.request)) _botRequests[event.request.id] = event.request
             }
             is HostEventMessage.BotChannelsChanged -> {
                 _botChannels = event.channels
