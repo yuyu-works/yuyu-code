@@ -4575,26 +4575,70 @@ describe('re-parsing cached plugin manifests after host version changes (#11255)
     expect(again.saved().plugins[id]!.accessDigests).toBeDefined()
   })
 
-  it('keeps cached contents and logs a warning when an unpacked manifest cannot be read', async () => {
-    const hOld = await host(emptyPluginsFile(), { appVersion: '0.1.97' })
-    hOld.market.files = packageFiles(main, { ...script, permissions: ['tools'] })
-    const { id } = await hOld.plugins.install((await hOld.plugins.inspect(fromMarket)).token)
+  it('refreshes an enabled plugin installed before package fingerprints were recorded', async () => {
+    const old = await host(emptyPluginsFile(), { appVersion: '0.2.9' })
+    old.market.files = packageFiles(main, { ...script, permissions: ['tools'] })
+    const { id } = await old.plugins.install((await old.plugins.inspect(fromMarket)).token)
+    const saved = structuredClone(old.saved())
+    const record = saved.plugins[id]!
+    const fingerprint = record.fingerprint
+    expect(fingerprint).toBeDefined()
+    delete record.fingerprint
+    delete record.parsedAppVersion
+    record.contents.warnings = ['Unknown field']
 
-    const persisted = structuredClone(hOld.saved())
-    const pkgDir = path.join(root, 'marketplace', 'kettu-plugins', id, persisted.plugins[id]!.dir)
-    await writeFile(path.join(pkgDir, 'plugin.json'), '{not-valid-json')
-
-    const logs: { level: string; message: string }[] = []
-    const hUpgraded = await host(persisted, {
-      appVersion: '0.1.109',
-      onLog: (level, message) => logs.push({ level, message }),
+    const upgraded = await host(saved, { appVersion: '0.2.18' })
+    expect(await upgraded.plugins.view(id)).toMatchObject({
+      enabled: true,
+      held: null,
+      contents: { warnings: [] },
     })
-
-    const kept = await hUpgraded.plugins.view(id)
-    expect(kept.contents.permissions).toEqual(['tools'])
-    expect(kept.held).toBeNull()
-    expect(kept.enabled).toBe(false)
-    expect(hUpgraded.plugins.scripts()).toHaveLength(0)
-    expect(logs.some((entry) => entry.level === 'warn' && entry.message.includes(id))).toBe(true)
+    expect(upgraded.saved().plugins[id]).toMatchObject({
+      fingerprint,
+      parsedAppVersion: '0.2.18',
+    })
   })
+
+  it.each(['extra Python cache', 'missing folder', 'invalid manifest'])(
+    'keeps an installed plugin enabled and retries manifest refresh after a package change (%s)',
+    async (change) => {
+      const old = await host(emptyPluginsFile(), { appVersion: '0.2.17' })
+      old.market.files = packageFiles(main, { ...script, permissions: ['tools'] })
+      const { id } = await old.plugins.install((await old.plugins.inspect(fromMarket)).token)
+      const saved = structuredClone(old.saved())
+      const dir = old.plugins.packageDirOf(id)!
+      const cache = path.join(dir, '__pycache__')
+      if (change === 'extra Python cache') {
+        await mkdir(cache)
+        await writeFile(path.join(cache, 'server.cpython-313.pyc'), 'cache')
+      } else if (change === 'missing folder') {
+        await rm(dir, { recursive: true })
+      } else {
+        await writeFile(path.join(dir, 'plugin.json'), '{not-valid-json')
+      }
+
+      const warnings: string[] = []
+      const upgraded = await host(saved, {
+        appVersion: '0.2.18',
+        onLog: (level, message) => {
+          if (level === 'warn') warnings.push(message)
+        },
+      })
+      const kept = await upgraded.plugins.view(id)
+      expect(kept.enabled).toBe(true)
+      expect(kept.contents).toEqual(saved.plugins[id]!.contents)
+      expect(kept.held).toBeNull()
+      expect(upgraded.plugins.scripts()).toHaveLength(1)
+      expect(upgraded.saved().plugins[id]!.parsedAppVersion).toBe(
+        saved.plugins[id]!.parsedAppVersion,
+      )
+      expect(warnings).toEqual([expect.stringContaining(id)])
+
+      if (change === 'extra Python cache') {
+        await rm(cache, { recursive: true })
+        const retried = await host(upgraded.saved(), { appVersion: '0.2.18' })
+        expect(retried.saved().plugins[id]!.parsedAppVersion).toBe('0.2.18')
+      }
+    },
+  )
 })

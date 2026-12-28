@@ -12,7 +12,7 @@ let folder: string
 let models: string[] | number | null
 let asked: (string | null)[]
 let told: string[]
-let redirects: RequestInit['redirect'][]
+let inUse: boolean
 let onRequest: (() => void) | undefined
 let configured: ConfiguredGateway | null
 const NOW = 1_000_000
@@ -30,28 +30,32 @@ const at = (baseUrl: string): ConfiguredGateway => ({
 
 const fetch = (async (_input: unknown, init?: RequestInit) => {
   onRequest?.()
-  redirects.push(init?.redirect)
   asked.push(new Headers(init?.headers).get('authorization'))
   if (models === null) throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })
   if (typeof models === 'number') return new Response('{}', { status: models })
   return Response.json({ data: models.map((id) => ({ id })) })
 }) as AgentGatewaysDeps['fetch']
 
-async function start(manual = true, request: typeof fetch = fetch): Promise<AgentGateways> {
+async function start(
+  refresh = true,
+  request: typeof fetch = fetch,
+  firstListMs = 4000,
+): Promise<AgentGateways> {
   const gateways = new AgentGateways({
     file: agentGatewaysFile(folder, () => {}),
     fetch: request,
     configured: async () => configured,
     agents: () => [AGENT],
-    inUse: () => true,
+    inUse: () => inUse,
     changed: () => {},
     menuChanged: (agentId) => told.push(agentId),
     now: () => NOW,
     tellMs: 0,
+    firstListMs,
   })
   await gateways.load()
   await gateways.syncAll()
-  if (manual && !gateways.view(AGENT)?.checkedAt) await gateways.refresh(AGENT, true)
+  if (refresh && !gateways.view(AGENT)?.checkedAt) await gateways.refresh(AGENT, true)
   return gateways
 }
 
@@ -62,7 +66,7 @@ beforeEach(async () => {
   folder = await mkdtemp(path.join(os.tmpdir(), 'kettu-gateways-'))
   models = ['claude-opus-5-6', 'kimi-k3']
   asked = []
-  redirects = []
+  inUse = true
   onRequest = undefined
   told = []
   configured = at('http://127.0.0.1:8080')
@@ -70,63 +74,91 @@ beforeEach(async () => {
 afterEach(() => rm(folder, { recursive: true, force: true }))
 
 describe('AgentGateways', () => {
-  it('waits for a manual refresh on a stable target, key and header set', async () => {
+  it('lists on first use, refreshes when due and binds the cache to the target', async () => {
     const gateways = await start(false)
-    const automatic = async () => {
-      await offered(gateways)
-      await gateways.refresh(AGENT)
-      await gateways.refresh(AGENT, true, false)
-      await gateways.refreshDueModels(0, 0)
-    }
-    await automatic()
     expect(asked).toEqual([])
-    await gateways.refresh(AGENT, true)
+    expect(await offered(gateways)).toEqual(models)
+    await gateways.refresh(AGENT)
     expect(asked).toEqual(['Bearer secret-key'])
-    expect(redirects).toEqual(['error'])
-    configured = { ...at('https://other.example'), headers: { 'X-Token': 'custom' } }
-    await gateways.refresh(AGENT, true)
-    await automatic()
-    expect(asked).toHaveLength(1)
-    expect(gateways.models(AGENT).models).toEqual([])
-    await gateways.refresh(AGENT, true)
-    configured = { ...configured, headers: { 'X-Token': 'new' } }
-    await automatic()
+    await gateways.refresh(AGENT, true, false)
+    await gateways.refreshDueModels(1, 1)
     expect(asked).toHaveLength(2)
-    configured = { ...configured, protocol: 'chat' }
-    await automatic()
-    expect(asked).toHaveLength(2)
-    expect(gateways.models(AGENT).models).toEqual([])
+    await gateways.refreshDueModels(0, 0)
+    expect(asked).toHaveLength(3)
+    configured = at('https://127.0.0.1:8080')
+    models = ['other']
+    expect(await offered(gateways)).toEqual(models)
+    configured = { ...configured, headers: { 'X-Token': 'custom' } }
+    await gateways.refresh(AGENT)
+    expect(asked).toHaveLength(5)
+    inUse = false
+    expect(await gateways.offered(AGENT)).toBeNull()
+    await gateways.refresh(AGENT, true)
+    await gateways.refreshDueModels(0, 0)
+    expect(asked).toHaveLength(5)
+    await gateways.flush()
   })
 
-  it('refuses a redirect on every page, even to the original host', async () => {
-    for (const location of ['http://127.0.0.1:8080/other', 'https://other.example']) {
+  it('returns the agent menu while a slow first list finishes in the background', async () => {
+    let finish!: (response: Response) => void
+    const response = new Promise<Response>((resolve) => {
+      finish = resolve
+    })
+    const gateways = await start(false, () => response, 0)
+    expect(await gateways.offered(AGENT)).toBeNull()
+    finish(Response.json({ data: [{ id: 'late' }] }))
+    await expect.poll(() => gateways.view(AGENT)?.checkedAt).toBe(NOW)
+    expect(await offered(gateways)).toEqual(['late'])
+    await gateways.flush()
+  })
+
+  it.each(['http://127.0.0.1:8080/other', 'https://other.example/'])(
+    'applies provider redirects to a later page at %s',
+    async (location) => {
       const calls: string[] = []
-      const policy: RequestInit['redirect'][] = []
+      const auth: (string | null)[] = []
       const gateways = await start(false, async (input, init) => {
         calls.push(String(input))
-        policy.push(init?.redirect)
+        auth.push(new Headers(init?.headers).get('authorization'))
         if (calls.length === 1) {
           return Response.json({ data: [{ id: 'first' }], has_more: true, last_id: 'first' })
         }
-        return Response.redirect(location, 302)
+        if (calls.length === 2) return Response.redirect(location, 302)
+        return Response.json({ data: [{ id: 'second' }] })
       })
       await gateways.refresh(AGENT, true)
-      expect(calls).toHaveLength(2)
       expect(calls[1]).toContain('after_id=first')
-      expect(policy).toEqual(['error', 'error'])
+      expect(calls[2]).toBe(location)
+      expect(auth[2]).toBe(location.startsWith('https:') ? null : 'Bearer secret-key')
+      expect(await offered(gateways)).toContain('second')
       await gateways.flush()
-    }
+    },
+  )
+
+  it('lists models when a short key occurs in the gateway address', async () => {
+    configured = { ...at('http://127.0.0.1:8080'), key: '1' }
+    const gateways = await start(false)
+    expect(await offered(gateways)).toEqual(models)
+    await gateways.flush()
+  })
+
+  it('keeps a model whose namespace matches a short gateway key', async () => {
+    configured = { ...at('http://127.0.0.1:8080'), key: 'ollama' }
+    models = ['ollama/qwen3']
+    const gateways = await start(false)
+    expect(await offered(gateways)).toEqual(models)
+    await gateways.flush()
   })
 
   it('rejects late results after a key change and model ids echoing credentials', async () => {
     const gateways = await start(false)
     onRequest = () => {
-      configured = { ...at('http://127.0.0.1:8080'), key: 'replacement' }
+      configured = { ...at('http://127.0.0.1:8080'), key: 'replacement1' }
     }
     await gateways.refresh(AGENT, true)
     expect(gateways.models(AGENT).models).toEqual([])
     onRequest = undefined
-    models = ['echo-replacement']
+    models = ['echo-replacement1']
     await gateways.refresh(AGENT, true)
     expect(gateways.models(AGENT).models).toEqual([])
   })
@@ -158,6 +190,8 @@ describe('AgentGateways', () => {
   it('leads with a new model and tells of it once', async () => {
     const gateways = await start()
     await gateways.offered(AGENT)
+    await expect.poll(() => told).toEqual([AGENT])
+    told.length = 0
     models = ['claude-opus-5-6', 'kimi-k3', 'glm-5.3']
     await gateways.refresh(AGENT, true)
     await gateways.refresh(AGENT, true)
@@ -223,8 +257,6 @@ describe('AgentGateways', () => {
     await gateways.refresh(AGENT, true)
     expect(await offered(gateways)).toEqual(['claude-opus-5-6'])
     configured = at('https://other.example')
-    expect(await offered(gateways)).toBeUndefined()
-    await gateways.refresh(AGENT, true)
     expect(await offered(gateways)).toEqual(['claude-opus-5-6', 'kimi-k3'])
     configured = null
     expect(await gateways.offered(AGENT)).toBeNull()

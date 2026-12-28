@@ -274,7 +274,8 @@ export class AgentHostSyncBridge {
       botPersonasRead,
       readPart('optional.routines', 'routines', () => this.deps.routines.listRawForSync()),
       // What a plugin added comes and goes with it, on the computer it is installed on.
-      this.deps.providers.isUnread || this.deps.providers.listComplete === false
+      // The main process tracks corrupt copies and restores missing providers from sync.
+      this.deps.providers.isUnread
         ? (() => {
             parts.skip('optional.modelProviders')
             return Promise.resolve(null)

@@ -12,8 +12,7 @@ import type { IndexedMessage } from './messages'
 import { snippetOf } from './snippet'
 
 /** 索引库表与存储格式版本；升级格式时使用独立文件名，便于安全重建并释放旧版膨胀库空间。 */
-// Rebuild older indexes that may contain executable reply card source.
-export const INDEX_FORMAT = 6
+export const INDEX_FORMAT = 5
 export const INDEX_FILE = `search-${INDEX_FORMAT}.db`
 
 // A word of fewer characters has no trigram, so it is matched by `instr` instead.

@@ -1436,7 +1436,7 @@ describe('the Claude Agent SDK driver', () => {
     const args = s.spawned.at(-1)!.args.join(' ')
     expect(args).not.toContain('fake-token-1234')
     expect(args).not.toContain('fake-key-5678')
-    expect(s.sdk.last.flagSettings).toEqual({ disableAllHooks: true })
+    expect(s.sdk.last.flagSettings).toEqual({ disableAllHooks: true, ...s.sdk.settings })
     expect(s.sdk.last.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
   })
 
@@ -6768,7 +6768,7 @@ describe('sessions', () => {
     expect(subChecks).toEqual(['tu-sub'])
   })
 
-  it('reads plan limits without importing user credentials or helpers', async () => {
+  it("reads plan limits signed in as the user's Claude Code is, with nothing else of theirs", async () => {
     const s = await setup()
     s.sdk.settings = {
       env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
@@ -6779,10 +6779,14 @@ describe('sessions', () => {
     await s.connection.newSession('/repo', { hidden: 'limits' })
     const query = s.sdk.last
     expect(query.options.settingSources).toEqual([])
-    expect(query.flagSettings).toEqual({ disableAllHooks: true })
+    expect(query.flagSettings).toEqual({
+      disableAllHooks: true,
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+    })
   })
 
-  it('runs hidden titles sessions without user credentials, helpers, hooks or plugins', async () => {
+  it("runs hidden titles sessions signed in as the user's Claude Code is, without hooks or plugins", async () => {
     const s = await setup()
     s.sdk.settings = {
       env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
@@ -6796,7 +6800,13 @@ describe('sessions', () => {
     await s.connection.newSession('/repo', { hidden: 'titles' })
     const query = s.sdk.last
     expect(query.options).toMatchObject({ persistSession: false, settingSources: [] })
-    expect(query.flagSettings).toEqual({ disableAllHooks: true })
+    expect(query.flagSettings).toEqual({
+      disableAllHooks: true,
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+      awsAuthRefresh: '/usr/local/bin/aws-refresh',
+      awsCredentialExport: '/usr/local/bin/aws-creds',
+    })
     const args = s.spawned.at(-1)!.args.join(' ')
     expect(args).not.toContain('token')
     expect(args).not.toContain('/usr/local/bin/key')
@@ -6808,7 +6818,7 @@ describe('sessions', () => {
     ])
   })
 
-  it('forwards only model catalog settings to isolated hidden sessions', async () => {
+  it('forwards user model catalog settings alongside sign-in settings to hidden sessions without hooks, permissions, or plugins', async () => {
     const s = await setup()
     const modelPicker = {
       replaceBuiltInOptions: true,
@@ -6837,6 +6847,8 @@ describe('sessions', () => {
     }
     const expectedFlags = {
       disableAllHooks: true,
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
       modelPicker,
       modelSettings,
       availableModels,
@@ -7043,7 +7055,7 @@ describe('sessions', () => {
     expect(query.closed).toBe(true)
   })
 
-  it("does not forward user credentials or helpers to a page's question", async () => {
+  it("signs a page's question in as the user's Claude Code does, with nothing else of theirs", async () => {
     const s = await setup()
     s.sdk.settings = {
       env: { ANTHROPIC_BASE_URL: 'https://example.com', ANTHROPIC_AUTH_TOKEN: 'token' },
@@ -7065,7 +7077,11 @@ describe('sessions', () => {
     )
     const query = s.sdk.last
     expect(query.options.settingSources).toEqual([])
-    expect(query.flagSettings).toEqual({ disableAllHooks: true })
+    expect(query.flagSettings).toEqual({
+      disableAllHooks: true,
+      env: { ANTHROPIC_BASE_URL: 'https://example.com', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+    })
   })
 
   it('applies model, effort and fast overrides in answerQuestion before sending the prompt', async () => {
@@ -11583,7 +11599,7 @@ describe('the connection', () => {
           ])
         }
 
-        // 2. The user's model may be forwarded alone. Never inherit its endpoint or credentials.
+        // 2. Without a selected provider, use the user's own gateway.
         agentEndpoint.seen.length = 0
         providerEndpoint.seen.length = 0
         const { sessionId: ownHiddenId } = await s.connection.newSession('/repo', {
@@ -11592,9 +11608,10 @@ describe('the connection', () => {
         await s.connection.prompt(ownHiddenId, [{ type: 'text', text: 'Use own gateway.' }])
         await s.connection.removeHidden(ownHiddenId, () => {})
         expect(providerEndpoint.seen).toEqual([])
-        expect(agentEndpoint.seen).toEqual([])
-        expect(s.sdk.last.flagSettings).not.toHaveProperty('apiKeyHelper')
-        expect(s.sdk.last.flagSettings?.env ?? {}).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN')
+        expect(agentEndpoint.seen).toEqual([
+          { path: '/v1/messages', auth: 'Bearer fake-agent-token', model: 'model-a' },
+        ])
+        expect(s.sdk.last.flagSettings?.apiKeyHelper).toBe('/fake/agent-key-helper')
 
         // 3. Normal visible sessions keep their behavior (provider overrides when selected, own settings otherwise).
         agentEndpoint.seen.length = 0

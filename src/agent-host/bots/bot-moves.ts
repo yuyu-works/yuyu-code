@@ -46,7 +46,6 @@ import {
 } from './move-files'
 import {
   type BotStorage,
-  UnsupportedMoveEntryError,
   collectMoveFiles,
   expectedMoveChecks,
   extractMoveVerification,
@@ -341,16 +340,11 @@ export class BotMoves {
     const avatar = primaryAvatarFile
       ? (avatars.find((entry) => entry.path === primaryAvatarFile) ?? null)
       : null
-    const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
     let memory: BotMoveFile[]
     let space: BotMoveFile[]
     try {
-      memory = memoryDir ? await collectMoveFiles(memoryDir, budget, limit) : []
-      space = await collectMoveFiles(this.host.storage.workspaceDir(bot.id), budget, limit)
-    } catch (error) {
-      if (error instanceof UnsupportedMoveEntryError) {
-        throw new HostError('conflict', t('bot.move.unsupportedEntry', { path: error.relPath }))
-      }
+      ;({ memory, workspace: space } = await this.collectFiles(bot.id, budget, limit))
+    } catch {
       throw new HostError(
         'conflict',
         t(limit < BOT_EXPORT_MAX_BYTES ? 'bot.export.tooLargeHere' : 'bot.export.tooLarge', {
@@ -401,6 +395,24 @@ export class BotMoves {
     } finally {
       this.moving.delete(botId)
     }
+  }
+
+  private async collectFiles(
+    botId: string,
+    budget: { left: number },
+    limit: number,
+    target?: Platform,
+  ) {
+    const memoryDir = this.host.deps.memoryDir?.(botId)
+    const collect = (dir: string, folder: string) =>
+      collectMoveFiles(dir, budget, limit, {
+        target,
+        skipped: (rel) =>
+          this.host.deps.log('warn', `Skipped Bot ${botId} entry: ${folder}/${rel}`),
+      })
+    const memory = memoryDir ? await collect(memoryDir, 'memory') : []
+    const workspace = await collect(this.host.storage.workspaceDir(botId), 'workspace')
+    return { memory, workspace, memoryDir }
   }
 
   private async move(bot: Bot, hostId: string, skipUnread?: string): Promise<void> {
@@ -457,18 +469,12 @@ export class BotMoves {
     const avatar: BotMoveBundle['avatar'] = primaryAvatarFile
       ? (collectedAvatars.find((entry) => entry.fileName === primaryAvatarFile) ?? null)
       : null
-    const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
-    let memory: BotMoveFile[]
-    let workspace: BotMoveFile[]
-    try {
-      memory = memoryDir ? await collectMoveFiles(memoryDir, budget) : []
-      workspace = await collectMoveFiles(this.host.storage.workspaceDir(bot.id), budget)
-    } catch (error) {
-      if (error instanceof UnsupportedMoveEntryError) {
-        throw new HostError('conflict', t('bot.move.unsupportedEntry', { path: error.relPath }))
-      }
-      throw error
-    }
+    const { memory, workspace, memoryDir } = await this.collectFiles(
+      bot.id,
+      budget,
+      BOT_MOVE_MAX_BYTES,
+      target.platform,
+    )
     const older = await this.host.storage.records.allRequests(botId)
     if (!older) throw new HostError('unavailable', 'The work record could not be read. Try again.')
     const requests = new Map(older.requests.map((request) => [request.id, request]))

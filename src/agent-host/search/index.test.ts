@@ -525,13 +525,11 @@ describe('reading the search index from another connection', () => {
   })
 
   it('removes obsolete index format files without touching the current index file', () => {
-    expect(INDEX_FORMAT).toBe(6)
-    expect(INDEX_FILE).toBe('search-6.db')
+    expect(INDEX_FORMAT).toBe(5)
+    expect(INDEX_FILE).toBe('search-5.db')
 
     const file = tempFile()
     const dir = path.dirname(file)
-    const legacyV5 = path.join(dir, 'search-5.db')
-    writeFileSync(legacyV5, 'old-reply-card-source')
     const legacyV1 = path.join(dir, 'search-1.db')
     const legacyV1Wal = `${legacyV1}-wal`
     const legacyV2 = path.join(dir, 'search-2.db')
@@ -552,7 +550,6 @@ describe('reading the search index from another connection', () => {
     const current = SearchIndex.open(file, log)
     SearchIndex.removeObsolete(dir)
 
-    expect(existsSync(legacyV5)).toBe(false)
     expect(existsSync(legacyV1)).toBe(false)
     expect(existsSync(legacyV1Wal)).toBe(false)
     expect(existsSync(legacyV2)).toBe(false)
