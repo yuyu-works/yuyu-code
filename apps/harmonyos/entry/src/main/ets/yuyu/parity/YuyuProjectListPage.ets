@@ -369,6 +369,7 @@ export struct YuyuSessionList {
     if (child.running) return words.busy;
     if (child.step?.state === 'not_reached') return words.notReached;
     if (child.done) return words.done;
+    if (child.step?.state === 'waiting') return homeNewSessionStrings(this.language).botPeekQueued;
     return relativeTimeText(child.session?.updatedAt, this.language, this.nowMs);
   }
 
@@ -409,7 +410,8 @@ export struct YuyuSessionList {
               .fontColor(this.palette.ink3).constraintSize({ maxWidth: '28%' });
           }
           if (child.waiting || child.running) {
-            YuyuHomeStatus({ state: child.waiting ? 'wait' : 'run', waiting: child.session?.pendingRequestCount || 1,
+            YuyuHomeStatus({ state: child.waiting ? 'wait' : 'run',
+              waiting: child.session?.pendingRequestCount ?? 0,
               palette: this.palette, reduceMotion: this.reduceMotion });
           } else if (child.done) {
             YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.success });

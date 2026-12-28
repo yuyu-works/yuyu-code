@@ -445,6 +445,27 @@ class TeamDirectoryTest {
     }
 
     @Test
+    fun `refresh after readmission finishes clearing before opening the team`() = runTest {
+        settle()
+        phone.app.refresh()
+        team.people.remove(tang.account)
+        phone.secrets.isStuck = true
+        phone.app.refresh()
+        assertEquals(TeamDirectory.STATE_DAMAGED, view.stop?.reason)
+
+        team.people[tang.account] = tang
+        phone.app.refresh()
+        assertTrue(view.projects.isEmpty())
+        assertNotNull(view.stop)
+        phone.secrets.isStuck = false
+        phone.app.refresh()
+        assertNull(phone.keys(team))
+        assertEquals(TeamStanding.NOT_APPROVED, view.standing)
+        assertTrue(view.projects.isEmpty())
+        assertTrue(view.devices.single().isLost)
+    }
+
+    @Test
     fun `clearing goes on until everything is gone`() = runTest {
         settle()
         phone.app.refresh()

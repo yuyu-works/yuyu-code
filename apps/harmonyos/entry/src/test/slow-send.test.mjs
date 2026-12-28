@@ -379,7 +379,7 @@ async function actionComposer(h) {
   const { attachmentsReady } = await import('../main/ets/state/AttachmentDraft.ts');
   const { resolvePromptCacheSnapshot } = await import('../main/ets/state/PromptCacheModel.ts');
   const { ComposerBar } = load('components/ComposerBar.ets', {
-    ...kit, PendingActionTracker, attachmentsReady, resolvePromptCacheSnapshot,
+    ...kit, PendingActionTracker, attachmentsReady, resolvePromptCacheSnapshot, KeyType: { Down: 0 },
   });
   const { store, fullSessionId: id } = h;
   store.setDraft(id, 'Instead');
@@ -392,6 +392,42 @@ async function actionComposer(h) {
     online: store.isLive(id), canSend: store.canSend(id), items: [], queuedSend: '', strings: { language: 'en' },
   }, actions);
 }
+
+for (const status of ['running', 'awaiting_permission']) {
+  test('Return waits for attachments without stopping a session while ' + status, async t => {
+    const h = await actionSession(t, status === 'running' ? makeSnapshot('s1', { status }) : approvalSnapshot('shown'));
+    const composer = await actionComposer(h);
+    composer.returnToSend = true;
+    composer.items = [{ key: 'upload', name: 'pending.txt' }];
+    composer.onStop = () => h.store.sessionAction(h.fullSessionId, 'cancel');
+    assert.equal(composer.controls().action, 'stop');
+    composer.handleKeyEvent({ type: 0, keyCode: 2054 });
+    await flushMicrotasks();
+    await composer.submit();
+    await flushMicrotasks();
+    assert.deepEqual(h.rpcCalls, []);
+    assert.equal(h.store.loadDraft(h.fullSessionId).text, 'Instead');
+    composer.primaryClick()();
+    await flushMicrotasks();
+    assert.deepEqual(h.rpcCalls.map(call => call.method), ['sessions.cancel']);
+  });
+}
+
+test('Return sends only the current draft, even when the button can send a queued message', async t => {
+  const h = await actionSession(t, makeSnapshot('s1', { status: 'running' }));
+  const composer = await actionComposer(h);
+  const actions = [];
+  composer.onQueue = async () => { actions.push('queue'); return true; };
+  composer.onSend = async text => { actions.push(text); return true; };
+  composer.thread.queuedMessages = [{ id: 'first', text: 'Queued' }];
+  composer.draft = { ...composer.draft, text: '' };
+  assert.equal(composer.controls().action, 'sendQueued');
+  await composer.submit();
+  assert.deepEqual(actions, []);
+  composer.draft = { ...composer.draft, text: 'Ready' };
+  await composer.submit();
+  assert.deepEqual(actions, ['Ready']);
+});
 
 test('Send actions: Send now from the composer while reconnecting goes into the turn', async t => {
   const h = await actionSession(t, makeSnapshot('s1', { status: 'running' }));
@@ -409,9 +445,18 @@ function queuedNow(id, deviceId = 'dev-harmony') {
   return { id, at: Date.now(), device: { id: deviceId }, content: [{ type: 'text', text: 'Instead' }] };
 }
 
-// Drop the link after the computer has queued the body, either before its receipt or during Send now.
-async function loseNowReply(t, { before = [], acknowledged = false } = {}) {
-  const h = await actionSession(t, makeSnapshot('s1', { status: 'running', queue: before }));
+// Publish each patch before the next action, without waiting for a UI frame.
+function applySendPatches(h, patches) {
+  const wire = h.client.wire;
+  const sessionId = h.rawSessionId;
+  const seq = wire.threadSequence(sessionId) + 1;
+  wire.receive({ type: 'event', event: { type: 'session.patches', batch: { sessionId, seq, patches } } });
+  h.store.sendCoordinator.onThreadUpdated(h.fullSessionId, wire.takeSettledOptimistic(sessionId));
+}
+
+// Drop the link while waiting for the queue receipt or during Send now.
+async function loseNowReply(t, { before = [], acknowledged = false, earlyEntry, session } = {}) {
+  const h = session ?? await actionSession(t, makeSnapshot('s1', { status: 'running', queue: before }));
   const { store, fullSessionId: id } = h;
   const notices = [];
   store.showToast = message => notices.push(message);
@@ -426,13 +471,21 @@ async function loseNowReply(t, { before = [], acknowledged = false } = {}) {
   const send = store.sendMessage(id, 'Instead', 'now', [], true);
   await flushMicrotasks(40);
   assert.equal(h.rpcCalls.at(-1).method, acknowledged ? 'sessions.sendNow' : 'sessions.queue');
+  if (earlyEntry) {
+    applySendPatches(h, [
+      { op: 'session.update', changes: { queue: [] } },
+      { op: 'entry.add', entry: earlyEntry },
+    ]);
+    await flushMicrotasks();
+    assert.equal(h.client.wire.rawThreadState(h.rawSessionId).entries.at(-1)?.id, earlyEntry.id);
+  }
   h.disconnect();
   await send;
-  const recover = async (queue, { entries = [], old = false, refusal } = {}) => {
+  const recover = async (queue, { entries = [], old = false, sent = true, refusal, review = false } = {}) => {
     h.setRpcHandler((req, client) => {
       if (req.method === 'sessions.checkSend') {
         const answer = old ? { type: 'error', error: { code: 'unknown_method', message: 'Unknown method' } }
-          : { type: 'response', result: { sent: true } };
+          : { type: 'response', result: { sent } };
         client.receive({ ...answer, id: req.id });
         return true;
       }
@@ -442,15 +495,134 @@ async function loseNowReply(t, { before = [], acknowledged = false } = {}) {
       }
       return false;
     });
-    await h.reconnect({ nextSnapshot: makeSnapshot('s1', { status: 'running', queue, entries, seq: 1 }) });
+    await h.reconnect({ nextSnapshot: makeSnapshot('s1', { status: 'running', queue, entries, seq: earlyEntry ? 2 : 1 }) });
     await store.flushHeld(id);
     await flushMicrotasks(40);
     assert.equal(h.rpcCalls.filter(c => c.method === 'sessions.queue').length, 1);
-    assert.deepEqual(store.loadDraft(id).held, []);
+    const held = store.loadDraft(id).held;
+    if (review) {
+      assert.equal(held.length, 1);
+      assert.equal(held[0].send.needsReview, true);
+      assert.equal(held[0].sendNow, true);
+      assert.equal(held[0].text, 'Instead');
+      const requestId = h.rpcCalls.find(c => c.method === 'sessions.queue').params.requestId;
+      assert.equal(held[0].send.requestId, requestId);
+      assert.deepEqual(h.rpcCalls.find(c => c.method === 'sessions.checkSend')?.params,
+        { scope: h.rawSessionId, requestId });
+      assert.equal(h.persisted.get(id).held[0].send.needsReview, true);
+    } else assert.deepEqual(held, []);
     assert.equal(store.loadDraft(id).text, '');
     return h.rpcCalls.filter(c => c.method === 'sessions.sendNow').map(c => c.params.itemId);
   };
   return { h, notices, recover };
+}
+
+async function queueFirstCopy(t, patchFirst, withdraw = false) {
+  const h = await actionSession(t, makeSnapshot('s1', { status: 'running' }));
+  const { store, fullSessionId: id } = h;
+  const patch = queue => applySendPatches(h, [{ op: 'session.update', changes: { queue } }]);
+  h.setRpcHandler((req, client) => {
+    if (req.method !== 'sessions.queue') return false;
+    if (patchFirst) patch([queuedNow('queued')]);
+    client.receive({ type: 'response', id: req.id, result: { itemId: 'queued' } });
+    return true;
+  });
+  assert.equal(await store.sendMessage(id, 'Instead'), true);
+  assert.deepEqual(store.loadDraft(id).held, []);
+  if (withdraw) {
+    if (!patchFirst) patch([queuedNow('queued')]);
+    assert.equal(await store.queueAction(id, { id: 'queued' }, 'remove'), true);
+    patch([]);
+  }
+  assert.deepEqual(h.client.wire.rawThreadState(h.rawSessionId).queue.map(item => item.id),
+    patchFirst && !withdraw ? ['queued'] : []);
+  h.rpcCalls.length = 0;
+  return h;
+}
+
+test('Send now remembers a late queue patch across an offline drain and restart', async t => {
+  const h = await actionSession(t, makeSnapshot('s1', { status: 'running' }));
+  const { store, fullSessionId: id } = h;
+  h.disconnect();
+  await store.sendMessage(id, 'Instead');
+  await store.sendMessage(id, 'Instead', 'now');
+  const requests = [];
+  h.setRpcHandler((req, client) => {
+    if (req.method !== 'sessions.queue') return false;
+    requests.push(req.params.requestId);
+    if (requests.length === 1) client.receive({ type: 'response', id: req.id, result: { itemId: 'first' } });
+    return true;
+  });
+  await h.reconnect();
+  await flushMicrotasks(40);
+  assert.equal(requests.length, 2);
+  assert.notEqual(requests[0], requests[1]);
+  h.disconnect();
+  await flushMicrotasks(40);
+  const app = createAppStoreHarness({ initialDrafts: Object.fromEntries(h.persisted) });
+  t.after(() => app.store.closeConnections());
+  app.setSnapshot(makeSnapshot('s1', { status: 'running', queue: [queuedNow('first')] }));
+  app.setRpcHandler((req, client) => {
+    if (req.method !== 'sessions.checkSend') return false;
+    client.receive({ type: 'error', id: req.id, error: { code: 'unknown_method', message: 'Unknown method' } });
+    return true;
+  });
+  await app.store.openSession(id);
+  await flushMicrotasks(40);
+  assert.deepEqual(app.rpcCalls.filter(c => ['sessions.queue', 'sessions.sendNow'].includes(c.method)), []);
+  const [kept] = app.store.loadDraft(id).held;
+  assert.equal(kept.send.requestId, requests[1]);
+  assert.equal(kept.send.needsReview, true);
+});
+
+for (const patchFirst of [false, true]) {
+  test('Send now retries only the missing second request, queue patch first=' + patchFirst, async t => {
+    const session = await queueFirstCopy(t, patchFirst);
+    const { h } = await loseNowReply(t, { session });
+    const { store, fullSessionId: id } = h;
+    const requestId = h.rpcCalls.find(c => c.method === 'sessions.queue').params.requestId;
+    let retry;
+    h.setRpcHandler((req, client) => {
+      if (req.method === 'sessions.queue') {
+        retry = req;
+        return true;
+      }
+      if (req.method !== 'sessions.checkSend') return false;
+      client.receive({ type: 'response', id: req.id, result: { sent: false } });
+      return true;
+    });
+    await h.reconnect({ nextSnapshot: makeSnapshot('s1', { status: 'running', queue: [queuedNow('queued')] }) });
+    const expedited = () => h.rpcCalls.filter(c => c.method === 'sessions.sendNow').map(c => c.params.itemId);
+    assert.deepEqual(expedited(), []);
+    assert.equal(store.loadDraft(id).held[0]?.send.requestId, requestId);
+    assert.equal(retry?.params.requestId, requestId);
+    h.client.receive({ type: 'response', id: retry.id, result: { itemId: 'second' } });
+    await flushMicrotasks(40);
+    assert.deepEqual(expedited(), ['second']);
+    assert.deepEqual(store.loadDraft(id).held, []);
+  });
+
+  test('Send now keeps the second request on an old host, queue patch first=' + patchFirst, async t => {
+    const session = await queueFirstCopy(t, patchFirst);
+    const { recover } = await loseNowReply(t, { session });
+    assert.deepEqual(await recover([queuedNow('queued')], { old: true, review: true }), []);
+  });
+
+  test('Send now forgets a withdrawn first copy, queue patch first=' + patchFirst, async t => {
+    const session = await queueFirstCopy(t, patchFirst, true);
+    const { recover } = await loseNowReply(t, { session });
+    const entries = [makeUserEntry('second', 'Instead', Date.now())];
+    assert.deepEqual(await recover([], { entries, old: true }), []);
+  });
+}
+
+for (const old of [false, true]) {
+  test('Send now preserves an unseen first copy across a live echo and reconnect, old=' + old, async t => {
+    const session = await queueFirstCopy(t, false);
+    const earlyEntry = makeUserEntry('first', 'Instead', Date.now());
+    const { recover } = await loseNowReply(t, { session, earlyEntry });
+    assert.deepEqual(await recover([], { entries: [earlyEntry], old, sent: false, review: true }), []);
+  });
 }
 
 for (const old of [true, false]) {
@@ -508,6 +680,76 @@ test('Send now does not interrupt a turn again after the message reached the thr
   const { recover, notices } = await loseNowReply(t);
   const entries = [makeUserEntry('delivered', 'Instead', Date.now())];
   assert.deepEqual(await recover([], { entries }), []);
+  assert.deepEqual(notices, []);
+});
+
+for (const early of [false, true]) {
+  for (const old of [false, true]) {
+    test(`Send now keeps an unconfirmed request when a prior copy enters the thread, early=${early}, old=${old}`, async t => {
+      const entry = makeUserEntry('prior-entry', 'Instead', Date.now());
+      const { recover } = await loseNowReply(t, {
+        before: [queuedNow('prior')], earlyEntry: early ? entry : undefined,
+      });
+      assert.deepEqual(await recover([], { entries: [entry], old, sent: false, review: true }), []);
+    });
+  }
+
+  test('Send now accepts a positive receipt beside a prior copy without replay, early=' + early, async t => {
+    const entry = makeUserEntry('prior-entry', 'Instead', Date.now());
+    const { h, recover, notices } = await loseNowReply(t, {
+      before: [queuedNow('prior')], earlyEntry: early ? entry : undefined,
+    });
+    assert.deepEqual(await recover([], { entries: [entry] }), []);
+    assert.ok(h.rpcCalls.some(c => c.method === 'sessions.checkSend'));
+    assert.deepEqual(notices, []);
+  });
+}
+
+test('Send now still trusts a thread entry when only unrelated queue items left', async t => {
+  const prior = queuedNow('prior');
+  const other = { ...queuedNow('other'), content: [{ type: 'text', text: 'Different' }] };
+  const { recover, notices } = await loseNowReply(t, { before: [prior, other, queuedNow('foreign', 'another-phone')] });
+  const entries = [makeUserEntry('delivered', 'Instead', Date.now())];
+  assert.deepEqual(await recover([prior], { entries, old: true }), []);
+  assert.deepEqual(notices, []);
+});
+
+test('Send now keeps the prior copy separate across restart until a late receipt', async t => {
+  const { h } = await loseNowReply(t, { before: [queuedNow('prior')] });
+  const app = createAppStoreHarness({ initialDrafts: Object.fromEntries(h.persisted) });
+  const { store, fullSessionId: id } = app;
+  t.after(() => store.closeConnections());
+  const entries = [makeUserEntry('prior-entry', 'Instead', Date.now())];
+  app.setSnapshot(makeSnapshot('s1', { status: 'running', entries }));
+  let sent = false;
+  app.setRpcHandler((req, client) => {
+    if (req.method !== 'sessions.checkSend') return false;
+    client.receive({ type: 'response', id: req.id, result: { sent } });
+    return true;
+  });
+  await store.openSession(id);
+  await flushMicrotasks(40);
+  assert.equal(store.loadDraft(id).held[0]?.send.needsReview, true);
+  sent = true;
+  await store.flushHeld(id);
+  assert.deepEqual(store.loadDraft(id).held, []);
+  assert.deepEqual(app.rpcCalls.filter(c => ['sessions.queue', 'sessions.sendNow'].includes(c.method)), []);
+});
+
+test('Send now warns about a new queued copy even when the prior entry arrived live', async t => {
+  const entry = makeUserEntry('prior-entry', 'Instead', Date.now());
+  const { recover, notices } = await loseNowReply(t, { before: [queuedNow('prior')], earlyEntry: entry });
+  assert.deepEqual(await recover([queuedNow('target')], { entries: [entry] }), []);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /queue.*Send now/i);
+});
+
+test('Send now resumes only the confirmed queue id after a live prior entry', async t => {
+  const entry = makeUserEntry('prior-entry', 'Instead', Date.now());
+  const { recover, notices } = await loseNowReply(t, {
+    before: [queuedNow('prior')], earlyEntry: entry, acknowledged: true,
+  });
+  assert.deepEqual(await recover([queuedNow('other'), queuedNow('target')], { entries: [entry] }), ['target', 'target']);
   assert.deepEqual(notices, []);
 });
 

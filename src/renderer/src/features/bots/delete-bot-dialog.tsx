@@ -1,6 +1,6 @@
 // Deleting a Bot: what goes with it and what stays, with an export of what it knew first.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { Trans } from '@renderer/components/trans'
@@ -24,11 +24,12 @@ import {
 } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { storageBytes } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { readBotKeptWork } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { useBotChannels, useBotChatCount } from './bot-page-model'
+import { canManageBot, useBotChannels, useBotChatCount, useBotHostOnline } from './bot-page-model'
 import { useUninstalledWith } from './bot-tools-model'
 import './bot-pages.css'
 
@@ -50,7 +51,8 @@ export function DeleteBotDialog({
   const removeBot = useBotsStore((s) => s.remove)
   const exportBot = useBotsStore((s) => s.exportBot)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
-  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? botHost(bot.id))
+  const offline = !useBotHostOnline(botHome)
   const chats = useBotChatCount(bot.id, open)
   // The work it ran in its own space goes with it; what it ran in projects stays there.
   const keptCount = useBotsStore((s) => {
@@ -89,6 +91,23 @@ export function DeleteBotDialog({
   const [keptWork, setKeptWork] = useState<BotKeptWork | null>(null)
   const [exportFirst, setExportFirst] = useState(true)
   const [busy, setBusy] = useState(false)
+  const pendingExport = useRef<BotView | null>(null)
+  // A disconnect and reconnect can fall between renders. Never reuse the old confirmation.
+  useLayoutEffect(() => {
+    if (!open) return
+    const recheck = () => {
+      const pending = pendingExport.current
+      if (pending && !canManageBot(pending, botHome)) pendingExport.current = null
+    }
+    const stopHosts = useHostsStore.subscribe(recheck)
+    const stopBots = useBotsStore.subscribe(recheck)
+    return () => {
+      pendingExport.current = null
+      stopHosts()
+      stopBots()
+    }
+  }, [open, bot.id, botHome])
+
   const [lastShown, setLastShown] = useState<{
     keptCount: number
     keptProjects: readonly string[]
@@ -154,16 +173,21 @@ export function DeleteBotDialog({
   const bold = { b: <b /> }
 
   const confirm = async () => {
-    if (busy) return
+    if (!open || busy || offline || !canManageBot(bot, botHome)) return
     setBusy(true)
     try {
-      if (exportFirst && !(await exportBot(bot.id))) return
+      if (exportFirst) {
+        pendingExport.current = bot
+        const saved = await exportBot(bot.id)
+        if (!saved || pendingExport.current !== bot || !canManageBot(bot, botHome)) return
+      }
       await removeBot(bot.id)
       onOpenChange(false)
       onDeleted()
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
+      pendingExport.current = null
       setBusy(false)
     }
   }
@@ -283,7 +307,7 @@ export function DeleteBotDialog({
           <AlertDialogCancel disabled={busy}>{t('create.cancel')}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={busy}
+            disabled={busy || offline}
             onClick={(e) => {
               e.preventDefault()
               void confirm()

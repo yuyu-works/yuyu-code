@@ -53,6 +53,7 @@ import {
 } from '../connection'
 import { recheckLaunchCwd } from '../mapped-paths'
 import type { AgentTransport } from '../driver'
+import { embeddedTextRef } from '../embedded-text'
 import type { Env } from '../find-command'
 import { named, t } from '../i18n'
 import {
@@ -86,6 +87,7 @@ import {
 import { ActiveThreads } from './active-threads'
 import { isAsyncQuestion, type AsyncQuestionItem } from './async-questions'
 import {
+  approvalContext,
   asyncQuestionApproval,
   commandApproval,
   elicitationApproval,
@@ -93,6 +95,7 @@ import {
   isMcpToolCallApproval,
   permissionsApproval,
   refusal,
+  settleApproval,
   userInputApproval,
   type Approval,
 } from './approvals'
@@ -128,7 +131,6 @@ import {
   modeOf,
   resolveServiceTier,
   sandboxPolicyFor,
-  sandboxPolicyWithAdditionalDirs,
   SERVICE_TIER_ID,
   serviceTierParam,
   sideQuestionSettings,
@@ -225,7 +227,7 @@ import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
 import { codexContextWindows, type CodexContextWindows, type ThreadWindow } from './context-windows'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
-import { holdTurnPolicy, type TurnPolicy } from './turn-policy'
+import { botModeAtStart, holdTurnPolicy, nativeOverrides, type TurnPolicy } from './turn-policy'
 import {
   isSubagentNotification,
   shouldWrapSubagentNotification,
@@ -242,6 +244,7 @@ import {
   ThreadLifecycle,
   type ThreadLifecycleHost,
 } from './thread-lifecycle'
+import { readThreadHistory } from './thread-history'
 import { SkillLists, type SkillPlan } from './skill-lists'
 import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
@@ -428,12 +431,12 @@ export function userInputs(prompt: readonly PromptBlock[], options?: PromptOptio
           text_elements: [],
         }
       case 'resource': {
-        const { uri } = block.resource
+        const { uri, name } = embeddedTextRef(block.resource, 'link')
         return {
           type: 'text',
           text:
             'text' in block.resource
-              ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+              ? `${fileLink(name, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
               : fileLink(null, uri),
           text_elements: [],
         }
@@ -697,6 +700,7 @@ interface CodexSuggestionState {
 }
 
 interface Prompting {
+  botTurn?: PromptOptions['botTurn']
   turnId: string | null
   cancel: boolean
   /** Turn id for which `turn/interrupt` has already been dispatched for this prompt. */
@@ -1000,8 +1004,8 @@ export class CodexConnection implements AgentConnection {
   )
   /** Formal titles observed for subagent threads (from thread metadata or renames). */
   private readonly subagentTitles = new Map<string, string>()
-  /** 当前各线程正阻塞等待用户确认的审批请求数，用于避免切换模式时与阻塞审批互锁。 */
-  private readonly openApprovals = new Map<string, number>()
+  /** Requests holding up settings updates, per thread. */
+  private readonly openApprovals = new Map<string, Set<Approval>>()
   private readonly activeThreads = new ActiveThreads()
   /** Who waits for `thread/closed`, by thread. */
   private readonly closedWaiters = new Map<string, Set<() => void>>()
@@ -2352,6 +2356,32 @@ export class CodexConnection implements AgentConnection {
     return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
 
+  async replayHistory(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+  ): Promise<void> {
+    const { thread } = await this.call<ThreadReadResponse>('thread/read', {
+      threadId: sessionId,
+      includeTurns: false,
+    })
+    if (thread.status?.type === 'active' || this.activeThreads.state(sessionId) === 'active') {
+      throw new AgentRequestError('agent_error', t('codex.heldElsewhere'))
+    }
+    const { entries } = await this.readHistory(sessionId, true, thread.historyMode === 'legacy')
+    const mapper = this.makeMapper(sessionId, { codexHome: this.codexHome, cwd })
+    const home = this.effectiveCodexHome()
+    const replay = mapper.historyReplay(sessionId)
+    await paced(entries, ({ item, turnId }) => {
+      const apply = (value: ThreadItem): void =>
+        target.apply(replay(value, target.context(), turnId))
+      if (home && lacksGeneratedImage(item)) {
+        return this.hydrateGeneratedImage(sessionId, home, item).then(apply)
+      }
+      apply(item)
+    })
+  }
+
   /** Replays a thread, then those of its subagents that Kettu shows. */
   private async replayTree(
     record: ThreadRecord,
@@ -2415,45 +2445,17 @@ export class CodexConnection implements AgentConnection {
     return (await this.readHistory(threadId)).entries
   }
 
-  /** The thread's history, oldest first, each item with its turn and optional thread metadata. */
-  private async readHistory(
+  private readHistory(
     threadId: string,
     hasPreview = false,
+    legacy = this.threads.get(threadId)?.historyMode === 'legacy',
   ): Promise<{ entries: ThreadItemsListResponse['data']; thread: Thread | null }> {
-    const readTurns = async (): Promise<{
-      entries: ThreadItemsListResponse['data']
-      thread: Thread | null
-    }> => {
-      const { thread } = await this.call<ThreadReadResponse>('thread/read', {
-        threadId,
-        includeTurns: true,
-      })
-      return {
-        entries: (thread.turns ?? []).flatMap((turn) =>
-          turn.items.map((item) => ({ turnId: turn.id, item })),
-        ),
-        thread,
-      }
-    }
-    // Legacy rollouts store history in one file and serve turns through `thread/read`.
-    if (this.threads.get(threadId)?.historyMode === 'legacy') return readTurns()
-    try {
-      const entries: ThreadItemsListResponse['data'] = []
-      let cursor: string | null = null
-      do {
-        const page: ThreadItemsListResponse = await this.call<ThreadItemsListResponse>(
-          'thread/items/list',
-          { threadId, cursor, limit: 200, sortDirection: 'asc' },
-        )
-        entries.push(...page.data)
-        cursor = page.nextCursor
-      } while (cursor)
-      // The item listing can be empty while the stored thread still has turns.
-      if (entries.length > 0 || !hasPreview) return { entries, thread: null }
-    } catch (error) {
-      if (!isUnsupportedRpcError(error)) throw error
-    }
-    return readTurns()
+    return readThreadHistory(
+      (method, params) => this.call(method, params),
+      threadId,
+      hasPreview,
+      legacy,
+    )
   }
 
   /** Replays a thread's items to its target; returns discovered subagents and metadata. */
@@ -3569,8 +3571,8 @@ export class CodexConnection implements AgentConnection {
 
   /** 判断线程或其任一原生子代理当前是否存在正等待用户回答的审批请求。 */
   private hasOpenApprovals(rootId: string): boolean {
-    if ((this.openApprovals.get(rootId) ?? 0) > 0) return true
-    return this.descendantsOf(rootId).some((childId) => (this.openApprovals.get(childId) ?? 0) > 0)
+    if (this.openApprovals.has(rootId)) return true
+    return this.descendantsOf(rootId).some((childId) => this.openApprovals.has(childId))
   }
 
   /**
@@ -4575,7 +4577,7 @@ export class CodexConnection implements AgentConnection {
     try {
       const {
         turn: { id: turnId },
-      } = await this.startTurn(record, [])
+      } = await this.startTurn(record, [], prompting.botTurn)
       if (record.prompting !== prompting || prompting.turnId !== null) return
       if (prompting.limit?.turnId === turnId) return
       prompting.turnId = turnId
@@ -4824,7 +4826,7 @@ export class CodexConnection implements AgentConnection {
     id: RequestId,
     signal: AbortSignal,
   ): Promise<unknown> {
-    const p = params as { threadId?: string }
+    const p = params as { threadId?: string; itemId?: string }
     const threadId = typeof p?.threadId === 'string' ? p.threadId : null
     const replayed = threadId ? this.gate.released(this.topOf(threadId)) : null
     if (replayed) {
@@ -4839,11 +4841,12 @@ export class CodexConnection implements AgentConnection {
       return refusal(method)
     }
     const record = this.thread(threadId)
-    const ctx = target.context()
+    const original = target.context()
+    const ctx = approvalContext(original, p.itemId, this.openApprovals.get(threadId))
     let approval: Approval | null
     switch (method) {
       case 'item/commandExecution/requestApproval':
-        approval = commandApproval(params as never, record.mapper, ctx)
+        approval = commandApproval(params as never, record.mapper, ctx, original)
         break
       case 'item/fileChange/requestApproval':
         approval = fileChangeApproval(params as never, record.mapper, ctx)
@@ -4905,7 +4908,16 @@ export class CodexConnection implements AgentConnection {
           }
         }
         target.apply(approval.request.output)
-        if (method === 'item/permissions/requestApproval' || isMcpToolApproval) {
+        if (ctx !== original) {
+          settleApproval(
+            target,
+            record.mapper,
+            approval,
+            { optionId: autoOption.id },
+            true,
+            autoOption,
+          )
+        } else if (method === 'item/permissions/requestApproval' || isMcpToolApproval) {
           const settledOut: MapperOutput = { patches: [], effects: [] }
           record.mapper.tool(target.context(), settledOut, approval.request.toolCallId, {
             status: 'completed',
@@ -4917,34 +4929,21 @@ export class CodexConnection implements AgentConnection {
         return approval.respond({ optionId: autoOption.id })
       }
     }
-    this.openApprovals.set(threadId, (this.openApprovals.get(threadId) ?? 0) + 1)
+    const pending = this.openApprovals.get(threadId) ?? new Set<Approval>()
+    this.openApprovals.set(threadId, pending)
+    pending.add(approval)
     let answer: PermissionAnswer
     try {
       const request = this.activeThreads.mark(threadId, record.running, approval.request)
       answer = await target.requestPermission(request, signal)
     } catch (error) {
-      if (approval.settled) {
-        const out: MapperOutput = { patches: [], effects: [] }
-        const ctx = target.context()
-        record.mapper.tool(ctx, out, approval.request.toolCallId, {
-          status: approval.settled('cancelled'),
-        })
-        target.apply(out)
-      }
+      settleApproval(target, record.mapper, approval, 'cancelled', ctx !== original)
       throw error
     } finally {
-      const left = (this.openApprovals.get(threadId) ?? 1) - 1
-      if (left > 0) this.openApprovals.set(threadId, left)
-      else this.openApprovals.delete(threadId)
+      pending.delete(approval)
+      if (pending.size === 0) this.openApprovals.delete(threadId)
     }
-    if (approval.settled) {
-      const out: MapperOutput = { patches: [], effects: [] }
-      const ctx = target.context()
-      record.mapper.tool(ctx, out, approval.request.toolCallId, {
-        status: approval.settled(answer),
-      })
-      target.apply(out)
-    }
+    settleApproval(target, record.mapper, approval, answer, ctx !== original)
     if (answer !== 'cancelled' && 'answers' in answer && approval.answerQuestions) {
       return approval.answerQuestions(answer.answers)
     }
@@ -4960,9 +4959,10 @@ export class CodexConnection implements AgentConnection {
   private settingsParams(
     record: ThreadRecord,
     forSettingsUpdate = false,
+    botMode: ModeId | null = null,
   ): Omit<TurnStartParams, 'input'> {
     const { settings } = record
-    const mode = modeOf(settings.mode) ?? modeOf(DEFAULT_MODE)!
+    const mode = modeOf(botMode ?? settings.mode) ?? modeOf(DEFAULT_MODE)!
     const collaborationMode: CollaborationMode | null = settings.model
       ? {
           mode: settings.collaboration,
@@ -4975,21 +4975,14 @@ export class CodexConnection implements AgentConnection {
       : null
     const model = findModel(this.knownModels, settings.model)
     const serviceTier = serviceTierParam(settings, model)
-    const permissionOverrides = record.followConfigPolicy
-      ? (() => {
-          const extraSandbox = record.nativePolicy
-            ? sandboxPolicyWithAdditionalDirs(
-                record.nativePolicy.sandbox,
-                record.additionalDirectories,
-              )
-            : null
-          return extraSandbox ? { sandboxPolicy: extraSandbox } : {}
-        })()
-      : {
-          approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
-          approvalsReviewer: mode.approvalsReviewer,
-          sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
-        }
+    const permissionOverrides =
+      record.followConfigPolicy && botMode === null
+        ? nativeOverrides(record.nativePolicy?.sandbox, record.additionalDirectories)
+        : {
+            approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
+            approvalsReviewer: mode.approvalsReviewer,
+            sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
+          }
     return {
       threadId: record.id,
       ...permissionOverrides,
@@ -5047,11 +5040,16 @@ export class CodexConnection implements AgentConnection {
     void this.publishCommands(record.id)
   }
 
-  private async startTurn(record: ThreadRecord, input: UserInput[]): Promise<{ turn: Turn }> {
+  private async startTurn(
+    record: ThreadRecord,
+    input: UserInput[],
+    bot?: PromptOptions['botTurn'],
+  ): Promise<{ turn: Turn }> {
     const undoTrack = this.trackSentUserInputs(record, input)
     try {
       return await this.skillLists.startTurn(record.id, () => {
-        const params = { ...this.settingsParams(record), input }
+        const mode = botModeAtStart(record.settings, bot)
+        const params = { ...this.settingsParams(record, false, mode), input }
         const native = record.followConfigPolicy ? record.nativePolicy : null
         record.activeTurnPolicy = {
           sandbox: params.sandboxPolicy ?? native?.sandbox ?? null,
@@ -5074,11 +5072,13 @@ export class CodexConnection implements AgentConnection {
     beforeTurn?: (models: readonly Model[]) => void,
   ): Promise<PromptResult> {
     return this.runTurn(record, async (prompting) => {
+      prompting.botTurn = options?.botTurn
       await this.followSkills(record)
       const models = await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null
       beforeTurn?.(models)
-      const response = await this.startTurn(record, userInputs(prompt, options))
+      const input = userInputs(prompt, options)
+      const response = await this.startTurn(record, input, prompting.botTurn)
       sent?.(response.turn.id)
       return response.turn.id
     })

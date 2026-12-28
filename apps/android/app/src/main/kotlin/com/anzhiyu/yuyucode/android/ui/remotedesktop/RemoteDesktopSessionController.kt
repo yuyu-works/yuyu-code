@@ -112,6 +112,7 @@ internal data class RemoteDesktopSessionUiState(
     val hardwareEncoded: Boolean = false,
     val poorNetwork: Boolean = false,
     val e2eRttMs: Double? = null,
+    val overlayLatencyMs: Double? = null,
     val decodeMs: Double? = null,
     val localFps: Double? = null,
     val localBitrateBps: Double? = null,
@@ -880,6 +881,7 @@ internal class RemoteDesktopSessionController(
                 isBinaryDataLane = false,
                 poorNetwork = false,
                 e2eRttMs = null,
+                overlayLatencyMs = null,
                 decodeMs = null,
                 localFps = null,
                 localBitrateBps = null,
@@ -1152,6 +1154,7 @@ internal class RemoteDesktopSessionController(
             }
 
             is RemoteDesktopHostToViewerControl.Notice -> {
+                clipboard?.notice(message.code)
                 takeNotice(message.code, message.message)
             }
 
@@ -1481,10 +1484,12 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun publishLatency() {
+        val rtt = latency.smoothedMs
         val shown = latency.shownMs
+        val poor = latency.isPoor
         _uiState.update {
-            if (it.e2eRttMs == shown && it.poorNetwork == latency.isPoor) it
-            else it.copy(e2eRttMs = shown, poorNetwork = latency.isPoor)
+            if (it.e2eRttMs == rtt && it.overlayLatencyMs == shown && it.poorNetwork == poor) it
+            else it.copy(e2eRttMs = rtt, overlayLatencyMs = shown, poorNetwork = poor)
         }
     }
 

@@ -1,13 +1,52 @@
 // Test computers whose plugins are real, behind the sync bridge, over the folders of a `TestDevice`.
 
 import { join } from 'node:path'
-import type { HostSyncSnapshot } from '@shared/config-sync-bridge'
-import { pluginsOf, type PluginRepos } from '../../agent-host/plugins/sync-fixture'
+import type { HostConfigSyncBridge, HostSyncSnapshot } from '@shared/config-sync-bridge'
+import { readPackage } from '../../agent-host/plugins/package'
+import { pluginPackage, pluginsOf, type PluginRepos } from '../../agent-host/plugins/sync-fixture'
 import { AgentHostSyncBridge, type AgentHostSyncBridgeDeps } from '../../agent-host/sync-bridge'
 import type { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { noteLostFiles } from './synced-files'
 import { device, manager, type TestDevice } from './test-devices'
+
+/** A known installation for credential tests. Marketplace records carry no GitHub source id. */
+export function marketplacePluginHost(id: string): HostConfigSyncBridge {
+  const files = Object.entries(pluginPackage('sample')).map(([path, text]) => ({
+    path,
+    data: Buffer.from(text),
+    mode: 0o644,
+  }))
+  const { contents } = readPackage(files, '0.3.0')
+  return {
+    readSnapshot: async () => ({
+      plugins: [
+        {
+          id,
+          source: { kind: 'kettu', id: 'sample' },
+          contents,
+          enabled: true,
+          development: false,
+          installedAt: 1,
+          updatedAt: 1,
+          revision: '1.0.0',
+          origin: null,
+          kept: { skills: [], servers: [], workflows: [] },
+          previous: null,
+          held: null,
+          updateError: null,
+        },
+      ],
+      customSkills: [],
+      botPersonas: [],
+      routines: [],
+      modelProviders: [],
+      unavailableScopes: [],
+      warnings: [],
+    }),
+    applyChanges: async () => ({ appliedCustomSkills: [], warnings: [] }),
+  }
+}
 
 export async function pluginComputer(
   gateway: FakeSyncGateway,

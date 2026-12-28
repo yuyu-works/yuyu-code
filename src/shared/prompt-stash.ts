@@ -132,6 +132,10 @@ export interface DraftComment {
 export interface StashedPrompt {
   id: string
   createdAt: number
+  /** Owner of a Bot draft, including after its empty composer goes away. */
+  botAccountId?: string | null
+  /** Saved before asking the host to restore a personal chat that can replace an empty main. */
+  botRestore?: { chatId: string; sessionId: string }
   /** Composer draft scope key (`sessionId`, `new:*`, `bot:*`); `null` for legacy unscoped items. */
   scopeKey?: string | null
   text: string
@@ -522,6 +526,14 @@ function parseEntry(value: unknown): StashedPrompt | null {
   return {
     id: value.id,
     createdAt: value.createdAt,
+    ...(typeof value.botAccountId === 'string' || value.botAccountId === null
+      ? { botAccountId: value.botAccountId }
+      : {}),
+    ...(isRecord(value.botRestore) &&
+    typeof value.botRestore.chatId === 'string' &&
+    typeof value.botRestore.sessionId === 'string'
+      ? { botRestore: { chatId: value.botRestore.chatId, sessionId: value.botRestore.sessionId } }
+      : {}),
     scopeKey,
     text,
     attachments,
@@ -821,6 +833,7 @@ export interface BotPromptStashChatSnapshot {
 export interface BotPromptStashSnapshot {
   readonly id: string
   readonly mainSessionId: string | null
+  readonly defaultChatId?: string | null
   readonly chats: readonly BotPromptStashChatSnapshot[]
 }
 
@@ -913,7 +926,8 @@ export interface BotPromptStashReconciliationPlan {
 /**
  * Computes prompt-stash scope migrations and orphan cleanups when a Bot snapshot updates:
  * - Empty Bot chats that receive a brand-new `sessionId` migrate from their `bot:*` draft scope
- *   to that `sessionId` (never migrating into an already-existing chat's session promoted to main).
+ *   to that `sessionId`.
+ * - Restoring a personal chat can displace an empty main. Keep its entries in the restored tray.
  * - Empty Bot chats that are removed/closed drop their orphaned `bot:*` draft scope.
  */
 export function planBotPromptStashReconciliation(
@@ -926,10 +940,15 @@ export function planBotPromptStashReconciliation(
   }
   const prevSessionIds = new Set<string>()
   const prevMain = normalizePromptStashScopeKey(previous.mainSessionId)
+  const nextMain = normalizePromptStashScopeKey(next.mainSessionId)
+  let archivedPersonalId: string | undefined
   if (prevMain !== null) prevSessionIds.add(prevMain)
   for (const chat of previous.chats) {
     const sid = normalizePromptStashScopeKey(chat.sessionId)
     if (sid !== null) prevSessionIds.add(sid)
+    if (chat.archived && chat.kind === 'user' && sid !== null && sid === nextMain) {
+      archivedPersonalId = chat.id
+    }
   }
 
   const nextById = new Map(next.chats.map((chat) => [chat.id, chat]))
@@ -954,7 +973,6 @@ export function planBotPromptStashReconciliation(
 
   // 2. Fallback for a synthetic empty main chat whose chat ID changed when its first session opened.
   const mainScope = botEmptyPromptStashScopeKey(botId)
-  const nextMain = normalizePromptStashScopeKey(next.mainSessionId)
   if (
     !migratedFrom.has(mainScope) &&
     prevMain === null &&
@@ -965,16 +983,30 @@ export function planBotPromptStashReconciliation(
     migrations.push({ fromScope: mainScope, toScope: nextMain })
   }
 
-  // 3. Remove empty draft scopes for empty chats that were closed or deleted.
+  // 3. Closing an empty main can also promote a chat, but that chat was already open.
   const hasOpenEmptyMain = next.chats.some(
     (chat) => !chat.archived && chat.kind === 'main' && chat.sessionId === null,
   )
+  const reopened = archivedPersonalId !== undefined ? nextById.get(archivedPersonalId) : undefined
   for (const prevChat of previous.chats) {
     if (prevChat.archived || prevChat.sessionId !== null) continue
     if (nextById.has(prevChat.id)) continue
     const scope = botEmptyPromptStashScopeKey(botId, prevChat)
     if (migratedFrom.has(scope)) continue
     if (prevChat.kind === 'main' && hasOpenEmptyMain) continue
+    if (
+      prevChat.kind === 'main' &&
+      prevMain === null &&
+      nextMain !== null &&
+      reopened?.kind === 'user' &&
+      !reopened.archived &&
+      reopened.sessionId === nextMain &&
+      (next.defaultChatId == null || next.defaultChatId === reopened.id)
+    ) {
+      migrations.push({ fromScope: scope, toScope: nextMain })
+      migratedFrom.add(scope)
+      continue
+    }
     if (!removedSet.has(scope)) {
       removedSet.add(scope)
       removeScopes.push(scope)

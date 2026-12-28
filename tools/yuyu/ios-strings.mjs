@@ -14,7 +14,7 @@
 //
 //   node tools/yuyu/ios-strings.mjs           # write them
 //   node tools/yuyu/ios-strings.mjs --check   # exit 1 while one says Kettu or lacks our Chinese,
-//                                             # or two keys of a table would stop Xcode's build
+//                                             # a routine uses a retired key, or symbols clash
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -163,9 +163,16 @@ export const OLD_DEVICE_LIMIT_KEYS = [
   'Your plan allows up to %lld signed-in devices (%lld used). Sign out an unused device or upgrade your plan to add this host.',
 ]
 
+export const OLD_ROUTINE_LIMIT_KEYS = [
+  'A run asks you before anything else. It stops at the time limit, not counting the time it waits for you.',
+  'What its runs may do without asking. A run stops at the time limit, not counting the time it waits for you.',
+  'A run is already going. Runs due meanwhile are skipped, and the time it waits doesn’t count toward its time limit.',
+]
+
 // Remove superseded keys from the main app catalog on sync.
 const STALE_APP_KEYS = [
   ...OLD_DEVICE_LIMIT_KEYS,
+  ...OLD_ROUTINE_LIMIT_KEYS,
   "Ask before anything that isn't only reading",
   'Each time still asks you',
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
@@ -667,36 +674,51 @@ export function sameSymbolKeys(catalog) {
   return [...bySymbol.values()].filter((keys) => keys.length > 1)
 }
 
-/** What `sameSymbolKeys` finds in every table under apps/ios, upstream's and ours. */
-function symbolClashes() {
+/** Check Swift symbols and references to routine keys removed during catalog sync. */
+function catalogErrors() {
+  const paths = ['*.xcstrings', 'YuyuCode/Routines/*.swift']
   const listed = execFileSync(
     'git',
-    ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '*.xcstrings'],
+    ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...paths],
     { cwd: IOS, encoding: 'utf8' },
   )
   return listed.split('\0').flatMap((path) => {
     const file = join(IOS, path)
     if (!path || !existsSync(file)) return []
-    const clashes = sameSymbolKeys(JSON.parse(readFileSync(file, 'utf8')))
-    return clashes.map((keys) => `${path}: ${keys.map((key) => JSON.stringify(key)).join(', ')}`)
+    const source = readFileSync(file, 'utf8')
+    if (path.endsWith('.swift')) {
+      return OLD_ROUTINE_LIMIT_KEYS.filter((key) => source.includes(`"${key}"`)).map(
+        (key) => `${path}: retired routine time limit key ${JSON.stringify(key)}`,
+      )
+    }
+    const catalog = JSON.parse(source)
+    const errors = sameSymbolKeys(catalog).map(
+      (keys) => `${path}: same symbol for ${keys.map((key) => JSON.stringify(key)).join(', ')}`,
+    )
+    if (path.endsWith('/Yuyu.xcstrings')) {
+      for (const [key, entry] of Object.entries(catalog.strings)) {
+        if (entry.extractionState === 'manual' && !/\p{L}/u.test(key.replace(PLACEHOLDER, ''))) {
+          errors.push(`${path}: no letter for a symbol in ${JSON.stringify(key)}`)
+        }
+      }
+    }
+    return errors
   })
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const check = process.argv.includes('--check')
   const changed = brandCatalogs({ check })
-  const clashes = check ? symbolClashes() : []
+  const errors = check ? catalogErrors() : []
   if (check && changed) {
     console.error(
       `${changed} strings in the iOS catalogs say Kettu or lack our Chinese: run node tools/yuyu/ios-strings.mjs`,
     )
   }
-  if (clashes.length) {
-    console.error(
-      `Xcode stops at keys it would give the same symbol. Word one of them another way:\n  ${clashes.join('\n  ')}`,
-    )
+  if (errors.length) {
+    console.error(`iOS string catalog errors:\n  ${errors.join('\n  ')}`)
   }
-  if (check && (changed || clashes.length)) process.exit(1)
+  if (check && (changed || errors.length)) process.exit(1)
   console.log(
     check ? 'The iOS catalogs say Yuyu Code.' : `Branded ${changed} strings in the iOS catalogs.`,
   )

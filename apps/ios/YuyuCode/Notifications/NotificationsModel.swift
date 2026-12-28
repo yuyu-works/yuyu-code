@@ -1,5 +1,6 @@
 import ActivityKit
 import Observation
+import Synchronization
 import UIKit
 import UserNotifications
 import WidgetKit
@@ -23,6 +24,8 @@ final class NotificationsModel {
   private(set) var authorization: UNAuthorizationStatus = .notDetermined
   /// Each host's notifications as it last said them, by host id.
   private(set) var states: [String: NotificationsState] = [:]
+  private(set) var savingExpiry: Set<String> = []
+  @ObservationIgnored private var expiryRevision: [String: Int] = [:]
   /// The hosts that cannot tell whether the user is at them, as the daemon, which has no screen.
   private(set) var screenless: Set<String> = []
   /// Device-local notification sound preferences shared with `YuyuNotifications` and hosts.
@@ -149,16 +152,26 @@ final class NotificationsModel {
     }
     set {
       withMutation(keyPath: \.showDetails) { UserDefaults.standard.set(newValue, forKey: Self.detailsKey) }
+      if YuyuBrand.SUBSCRIPTION_DATES { keepPushHosts() }
       syncLiveActivitiesNow(force: true)
       syncAll()
     }
   }
 
   @ObservationIgnored private(set) weak var app: AppModel?
+  // A standalone account can outlive a cold wake or a switch to another server.
+  @ObservationIgnored private nonisolated let answerGeneration = Mutex(0)
+
+  func answerIsCurrent() -> @Sendable () -> Bool {
+    let generation = answerGeneration.withLock { $0 }
+    return { [self] in answerGeneration.withLock { $0 == generation } }
+  }
+
   @ObservationIgnored private var waiting: [CheckedContinuation<AppModel, Never>] = []
   @ObservationIgnored private var deviceToken: String?
   @ObservationIgnored let activities = LiveActivities()
   @ObservationIgnored private var lastAsks: PendingAsks?
+  @ObservationIgnored private var lastOverview: SessionsSnapshot?
   @ObservationIgnored private var backgroundWaits = BackgroundWaits()
   @ObservationIgnored private var lastControlNeedsCount: Int?
   /// The target last sent to each host since launch, so a connection sends it only when it changed.
@@ -245,6 +258,7 @@ final class NotificationsModel {
   /// (never during unchosen first launch, Local mode, or private internal-egress instances).
   func attach(_ app: AppModel) {
     guard self.app == nil else { return }
+    answerGeneration.withLock { $0 += 1 }
     self.app = app
     waiting.forEach { $0.resume(returning: app) }
     waiting = []
@@ -293,6 +307,8 @@ final class NotificationsModel {
 
   /// Resets cached per-host notification state when switching server instances.
   func resetForInstanceSwitch() {
+    answerGeneration.withLock { $0 += 1 }
+    lastOverview = nil
     for task in followed.values { task.cancel() }
     followed.removeAll()
     states.removeAll()
@@ -368,8 +384,45 @@ final class NotificationsModel {
   /// Changes this device's choices on a host, as its notifications page sets them.
   func setChoices(_ update: NotificationsUpdate, on host: HostModel) async throws {
     guard let remote = host.remote else { return }
-    states[host.id] = try await remote.setNotifications(update)
+    if let choice = update.subscriptionExpiry {
+      guard YuyuBrand.SUBSCRIPTION_DATES, host.state.isConnected,
+        let before = states[host.id], before.choices.subscriptionExpiry != nil,
+        savingExpiry.insert(host.id).inserted
+      else { throw PushError.unsupported }
+      expiryRevision[host.id, default: 0] += 1
+      defer {
+        savingExpiry.remove(host.id)
+        expiryRevision[host.id, default: 0] += 1
+      }
+      let generation = host.welcomeGeneration
+      let response = try await remote.setNotifications(update)
+      guard host.state.isConnected, generation == host.welcomeGeneration, app?.host(host.id) === host,
+        states[host.id]?.hostId == response.hostId, response.hostId == before.hostId,
+        response.choices.subscriptionExpiry == choice
+      else { throw PushError.invalidState }
+      if update == NotificationsUpdate(subscriptionExpiry: choice) {
+        states[host.id]?.choices.subscriptionExpiry = choice
+      } else {
+        // The per-computer master switch changes all supported choices in a single request.
+        states[host.id] = response
+      }
+    } else {
+      let revision = expiryRevision[host.id]
+      let response = try await remote.setNotifications(update)
+      accept(response, on: host, since: revision)
+    }
     keepPushHosts()
+  }
+
+  /// A refresh or a change to another switch may have read the previous expiry choice.
+  private func accept(_ state: NotificationsState, on host: HostModel, since revision: Int?) {
+    var next = state
+    if YuyuBrand.SUBSCRIPTION_DATES, savingExpiry.contains(host.id) || expiryRevision[host.id] != revision,
+      let existing = states[host.id], existing.hostId == state.hostId, state.choices.subscriptionExpiry != nil
+    {
+      next.choices.subscriptionExpiry = existing.choices.subscriptionExpiry
+    }
+    states[host.id] = next
   }
 
   /// Mutes a session on its host, or unmutes it.
@@ -440,8 +493,12 @@ final class NotificationsModel {
   private func sync(_ host: HostModel?) async {
     guard let host, let remote = host.remote, host.features.contains(Push.feature) else { return }
     do {
+      let revision = expiryRevision[host.id]
+      let generation = host.welcomeGeneration
       var state = try await remote.notifications()
-      states[host.id] = state
+      guard !YuyuBrand.SUBSCRIPTION_DATES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
+      else { return }
+      accept(state, on: host, since: revision)
       keepPushHosts()
       // The desktop app can turn remote access off; the daemon, which has no screen, cannot.
       if let info = try? await host.client.channel.request("host.info", .null),
@@ -465,7 +522,9 @@ final class NotificationsModel {
       }
       guard update != NotificationsUpdate() else { return }
       state = try await remote.setNotifications(update)
-      states[host.id] = state
+      guard !YuyuBrand.SUBSCRIPTION_DATES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
+      else { return }
+      accept(state, on: host, since: revision)
       sent[host.id] = target
       sentLiveActivitySound[host.id] = liveActivitySound
       sentLiveActivitySounds[host.id] = soundMap
@@ -506,6 +565,14 @@ final class NotificationsModel {
     #endif
     guard let app, let folder = AppGroup.container else { return }
     let file = AppGroupFile.pushHosts(in: folder)
+    if YuyuBrand.SUBSCRIPTION_DATES {
+      let policy = SubscriptionPushPolicy(
+        details: showDetails, muted: Set(states.values.filter { $0.choices.subscriptionExpiry == false }.map(\.hostId)))
+      pushHostsQueue.async {
+        let preferences = SubscriptionPushPolicy.file(in: folder)
+        if preferences.read() != policy { try? preferences.write(policy) }
+      }
+    }
     if !allowsVendorPush {
       guard clearForPolicy || app.knownHosts.readout != .unavailable else { return }
       let empty = PushHosts(known: [], liveKeys: [:])
@@ -610,6 +677,12 @@ final class NotificationsModel {
           stale.append(request.identifier)
           continue
         }
+        if notice.kind == .subscriptionExpiry {
+          if notice.subscriptionReplay == true || states[host.id]?.choices.subscriptionExpiry == false {
+            stale.append(request.identifier)
+          }
+          continue
+        }
         guard host.isLive, let sessionId = notice.sessionId else { continue }
         let summary = host.summaries[sessionId]
         let applies =
@@ -617,7 +690,7 @@ final class NotificationsModel {
           case .permission: (summary?.permissionCount ?? 0) > 0
           case .turnEnded: summary?.attention == .unread
           case .error: summary?.attention == .error
-          case .routineEnded, .routinePaused, .planLimit, .deviceRequest, .deviceJoined: true
+          case .routineEnded, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined: true
           }
         if !applies { stale.append(request.identifier) }
       }
@@ -630,8 +703,9 @@ final class NotificationsModel {
   }
 
   /// Reconciles the single global authoritative Live Activity from current live host states.
-  func syncLiveActivities(asks: PendingAsks, force: Bool = false) {
+  func syncLiveActivities(asks: PendingAsks, overview: SessionsSnapshot?, force: Bool = false) {
     lastAsks = asks
+    lastOverview = overview
     guard let app else { return }
     let activeHosts = app.hosts.filter { !$0.wasRemoved }
     let activeIds = Set(activeHosts.map(\.id))
@@ -648,6 +722,7 @@ final class NotificationsModel {
         knownById: knownById,
         states: states,
         asks: asks,
+        overview: overview,
         focusedSession: app.focusedSession,
         showDetails: showDetails,
         includeProgress: liveActivityProgress,
@@ -668,9 +743,9 @@ final class NotificationsModel {
     }
   }
 
-  /// Reuses the latest fetched PendingAsks to sync Live Activities immediately.
+  /// The final update before background handover uses the same count as the last widget write.
   func syncLiveActivitiesNow(force: Bool = false) {
-    syncLiveActivities(asks: lastAsks ?? PendingAsks(), force: force)
+    syncLiveActivities(asks: lastAsks ?? PendingAsks(), overview: lastOverview, force: force)
   }
 
   /// A background push: a notification that no longer applies is withdrawn.
@@ -840,11 +915,22 @@ extension HostModel {
 struct TimedOut: Error {}
 
 /// The work's result, or `TimedOut` once `limit` passes first.
-func withTimeout<T: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
-  try await withThrowingTaskGroup(of: T.self) { group in
-    group.addTask { try await work() }
+func withTimeout<T: Sendable>(
+  _ limit: Duration, answer: NotificationAnswerScope? = nil, _ work: @escaping @Sendable () async throws -> T
+) async throws -> T {
+  // The timer and the queued answer need the same cutoff even if either child starts late.
+  let pending = answer.map { (scope: $0, deadline: ContinuousClock.now + limit) }
+  return try await withThrowingTaskGroup(of: T.self) { group in
     group.addTask {
-      try await Task.sleep(for: limit)
+      guard let pending else { return try await work() }
+      return try await NotificationAnswerScope.$current.withValue(pending) { try await work() }
+    }
+    group.addTask {
+      if let pending {
+        try await Task.sleep(until: pending.deadline, clock: .continuous)
+      } else {
+        try await Task.sleep(for: limit)
+      }
       throw TimedOut()
     }
     defer { group.cancelAll() }

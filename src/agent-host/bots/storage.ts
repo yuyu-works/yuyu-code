@@ -135,7 +135,7 @@ import { BOT_RECORDS_FILE } from './records/db'
 import { readHandoffLedger, type HandoffLedger } from './handoff-ledger'
 import { RequestStore } from './request-store'
 import { sweepTempFolder, type TempSweep, type TempSweepOptions } from './temp-sweep'
-import { parseResume } from './remote-resume'
+import { parseRemoteRetry, parseResume } from './remote-resume'
 import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
 import { parseChannelWaiting, type ChannelWaitingMessage } from './channel-waiting'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
@@ -1591,6 +1591,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { interruptions: o.interruptions }
       : {}),
     ...parseResume(o.resume),
+    ...parseRemoteRetry(o),
     archivedAt: typeof o.archivedAt === 'number' ? o.archivedAt : null,
     ...(isTime(o.restoredAt) ? { restoredAt: o.restoredAt } : {}),
     ...(typeof o.taskId === 'string' && o.taskId.length > 0 ? { taskId: o.taskId } : {}),

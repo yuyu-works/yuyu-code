@@ -25,7 +25,8 @@ import Testing
     ]
     for path in connectionMarkFiles {
       let source = try read(path)
-      #expect(!source.contains("ConnectionMark("), "\(path) should use Pill instead of ConnectionMark next to status text")
+      #expect(
+        !source.contains("ConnectionMark("), "\(path) should use Pill instead of ConnectionMark next to status text")
     }
 
     let hostSignal = try read("YuyuCode/Hosts/HostSignal.swift")
@@ -35,7 +36,8 @@ import Testing
 
     let homeRowParts = try read("YuyuCode/Home/HomeRowParts.swift")
     #expect(!homeRowParts.contains("ComputerDot("))
-    #expect(homeRowParts.contains("Pill(Text(verbatim: host.compactHeaderConnection())"))
+    // Home writes a computer's connection as plain text beside its name: no dot, no pill.
+    #expect(homeRowParts.contains("return Text(verbatim: host.compactHeaderConnection())"))
 
     let onboarding = try read("YuyuCode/Welcome/OnboardingSteps.swift")
     let onboardingRowRange = try #require(onboarding.range(of: "private struct OnboardingComputerRow"))
@@ -48,9 +50,10 @@ import Testing
     let teamRange = try #require(picker.range(of: "struct TeamPickerLabel"))
     let teamEnd = picker.range(of: "struct DrawerScroll")!.lowerBound
     #expect(!picker[teamRange.lowerBound..<teamEnd].contains("Circle()"))
-    let cardWayRange = try #require(picker.range(of: "private func way("))
-    let cardMetersRange = try #require(picker.range(of: "@ViewBuilder private func meters("))
-    #expect(!picker[cardWayRange.lowerBound..<cardMetersRange.lowerBound].contains("ComputerDot("))
+    let statusStart = try #require(picker.range(of: "private struct ComputerDrawerStatus: View"))
+    let status = picker[statusStart.upperBound...]
+    let statusEnd = try #require(status.range(of: "\n}"))
+    #expect(!status[..<statusEnd.lowerBound].contains("ComputerDot("))
 
     let botTasks = try read("YuyuCode/Bots/BotTasksView.swift")
     #expect(!botTasks.contains("BotNotDoneStatusDot"))

@@ -3,20 +3,28 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, RetrySwitchAgentParams } from '@shared/agent-host'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { isLeftBotChat } from '@shared/bots'
 import { isWorktreeUnreadable } from '@shared/git'
 import { isCandidateAccountReady, selectLimitBackupAccount } from '@shared/limit-account-fallback'
 import { evaluateSwitchAgentAvailability, offersRetryWithAgent } from '@shared/limit-reached-notice'
-import type { AgentId } from '@shared/thread'
+import { failedTurnRetryContent, isLatestLimitContinueNotice, type AgentId } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { sessionHost } from '@renderer/lib/host'
+import { botHost, sessionHost } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { i18n } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { usableBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useAgentSwitchStore } from '@renderer/stores/agent-switch'
-import { agentsOn, usableAgents, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
+import {
+  agentsOn,
+  isCurrentAgentChoice,
+  usableAgents,
+  useAgentsStore,
+  usePlanReadings,
+} from '@renderer/stores/agents'
+import { useBotsStore } from '@renderer/stores/bots'
 import { isHostOnline, otherHosts, useHostsStore, useOtherHost } from '@renderer/stores/hosts'
 import { useKeptPage } from '@renderer/stores/kept-page'
 import {
@@ -25,6 +33,9 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
+import { openBotManage } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { AgentMenu } from './new-session/agent-menu'
 import { canStart } from './new-session/start-options'
 import { TrayButton } from './tray-state'
@@ -49,21 +60,46 @@ const blockedHint = {
   running: 'limitReached.unavailable',
 } as const
 
-/** Choose an agent and retry the failed turn in one request. */
+/** A Bot's own chats can open its defaults without changing this chat or retrying it. */
+function BotChatSettings({ botId, tray }: { botId: string; tray: boolean }) {
+  const { t } = useTranslation('bots')
+  const exists = useBotsStore((s) => !!s.byId[botId])
+  const home = useBotsStore((s) => s.homes[botId] ?? botHost(botId))
+  const away = useHostAway(home)
+  if (!exists || away) return null
+  const open = () => openBotManage(botId, 'agent')
+  return tray ? (
+    <TrayButton variant="quiet" onClick={open}>
+      {t('manage.botSettings')}
+    </TrayButton>
+  ) : (
+    <Button type="button" size="compact" variant="outline" onClick={open}>
+      {t('manage.botSettings')}
+    </Button>
+  )
+}
+
+/** Open the Bot's settings or choose an agent and retry the failed turn. */
 export function BotWorkRetryActions(props: Props) {
   const limitNoticeId = useLimitRetryNoticeId(props.sessionId)
   const limit = limitNoticeId !== undefined && limitNoticeId === props.noticeId
+  const botId = useSessionsStore((s) => {
+    const chat = s.byId[props.sessionId]
+    return chat?.origin === 'bot_main' && !isLeftBotChat(chat) ? chat.bot?.botId : null
+  })
   const show = useSessionsStore((s) => {
     const summary = s.byId[props.sessionId]
     // A Bot's home may not have confirmed support yet. Explain the missing action in place.
     if (limit && summary?.origin === 'bot_work' && !summary.canRetryBotWorkWithAgent) return true
     return offersRetryWithAgent(summary, props.noticeId, limitNoticeId)
   })
+  if (botId) return <BotChatSettings botId={botId} tray={!!props.tray} />
   return show ? <WorkAgentMenu {...props} limit={limit} /> : null
 }
 
 function WorkAgentMenu({
   sessionId,
+  noticeId,
   retrying,
   onChoose,
   tray = false,
@@ -121,7 +157,7 @@ function WorkAgentMenu({
       kept ||
       sessionHost(sessionId) !== hostId ||
       hostOfSession(session) !== hostId ||
-      (limit && pending),
+      (limit && (pending || summary.agentId !== current)),
     unreadableWorktree:
       summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree),
   })
@@ -162,8 +198,35 @@ function WorkAgentMenu({
       const host = otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)
       if (!isHostOnline(host?.connection)) return
     }
-    const candidate = agentsOn(useAgentsStore.getState(), hostId).byId[target.agentId]
-    if (!candidate || !eligible(candidate)) return
+    if (limit) {
+      const replica = useThreadsStore.getState().replicas[sessionId]
+      const view = replica?.state?.session
+      const source = statuses.find((agent) => agent.id === current)
+      if (
+        !view ||
+        replica.kept ||
+        view.heldOutside ||
+        hostOfSession(view) !== hostId ||
+        view.agentId !== current ||
+        latest.agentId !== current ||
+        (source && !isCurrentAgentChoice(hostId, source)) ||
+        latest.bot?.requestId !== summary.bot?.requestId ||
+        latest.lastTurn?.reason !== 'limit' ||
+        latest.lastTurn.endedAt !== summary.lastTurn?.endedAt ||
+        !noticeId ||
+        !isLatestLimitContinueNotice(replica.state, noticeId) ||
+        !failedTurnRetryContent(replica, noticeId, latest.worktree) ||
+        useAgentSwitchStore.getState().pending[sessionId]
+      ) {
+        return
+      }
+    }
+    const candidate = limit
+      ? alternatives.find((agent) => agent.id === target.agentId)
+      : agentsOn(useAgentsStore.getState(), hostId).byId[target.agentId]
+    if (!candidate || !eligible(candidate) || (limit && !isCurrentAgentChoice(hostId, candidate))) {
+      return
+    }
     onChoose(target)
   }
   const choose = (agentId: AgentId, model: string | null) => {

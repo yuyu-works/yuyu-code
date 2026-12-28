@@ -23,6 +23,38 @@ object YuyuTeamStrings {
         "Unnamed team" to "未命名团队",
         "Project" to "项目",
         "You" to "你",
+        // Leaving the team or one project
+        "Leave team" to "退出团队",
+        "Leave project" to "退出项目",
+        "Leave the team “%@”?" to "退出团队「%@」？",
+        "Leave the project “%@”?" to "退出项目「%@」？",
+        "Confirm it’s you before leaving" to "退出前请确认是你本人",
+        "You’ll leave all projects in this team. This phone will clear the team and project keys and saved content. You’ll need a new invitation to rejoin." to
+            "你也会退出这个团队的所有项目。这台手机会清除该团队和项目的密钥及缓存。重新加入需要新的邀请。",
+        "You’ll stay in the team. This phone will clear only this project’s keys and saved content. Ask a lead to add you back." to
+            "你仍在团队里。这台手机只会清除该项目的密钥及缓存。重新加入需要请项目负责人把你加回来。",
+        "Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept. You may lose access to it in the app." to
+            "你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留，退出后可能无法再从应用里找到它们。",
+        "These projects will be empty. Only a project recovery code or the company’s recovery key can reopen them." to
+            "以下项目将不再有成员，只能用项目恢复码或公司的恢复密钥重新打开。",
+        "You’re not in any projects in this team." to "你未加入这个团队的任何项目。",
+        "Projects you’ll leave that will still have members" to "你退出后仍有成员的项目",
+        "Member" to "成员",
+        "%@ member" to "%@ 名成员",
+        "%@ members" to "%@ 名成员",
+        "Leave and keep code" to "退出并保留代码",
+        "You own this team. Transfer ownership to another member or dissolve the team first." to
+            "你是团队所有者，请先把团队转让给其他成员或解散团队。",
+        "You’re the only lead. Make another member a lead on each affected project first." to
+            "你是唯一的项目负责人，请先为每个受影响的项目指定另一名负责人。",
+        "You’re the only member. Add another member and make them a lead, or leave the whole team." to
+            "项目里只有你一人，请先添加其他成员并设为负责人，或退出整个团队。",
+        "Membership has changed. Refresh and check the affected projects again." to "成员有变化，请刷新后重新核对受影响的项目。",
+        "Couldn’t reach the server. Check your connection and try again." to "连不上服务器，请检查网络后再试。",
+        "Couldn’t confirm whether you left. Refresh to check your access." to "还不能确认是否已退出，请刷新后查看。",
+        "You’ve left. This phone will retry clearing the local data." to "已退出。这台手机会重试清理本地数据。",
+        "You left the team." to "已退出团队。",
+        "You left the project." to "已退出项目。",
         // The home of a team
         "Nothing needs you here" to "这里没有需要你处理的",
         "%@ device is waiting for your approval" to "有 %@ 台设备等你核准",

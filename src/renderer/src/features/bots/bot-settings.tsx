@@ -133,14 +133,17 @@ import {
   useViewStore,
   type BotManagePage,
 } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { AgentModelPicker } from './agent-model-picker'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import { BotDescriptionField } from './bot-description-field'
 import {
+  canManageBot,
   mergeGrants,
   useBotChannels,
   useBotChatCount,
+  useBotHostOnline,
   useBotTargets,
   useSshServers,
 } from './bot-page-model'
@@ -243,6 +246,12 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   }
   useLayoutEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 })
+    const nav = scrollRef.current?.querySelector('.kbs-toc__nav')
+    if (nav && nav.scrollWidth > nav.clientWidth) {
+      nav
+        .querySelector('[aria-current="page"]')
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
   }, [activePage])
 
   const backToList = useCallback(() => {
@@ -342,6 +351,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   }
 
   const name = bot.name
+  const showManage = activePage === 'agent' || activePage === 'role'
   const pageBody: Record<BotSettingsPageId, () => ReactNode> = {
     role: () => (
       <RoleSection bot={bot} home={home} homeName={homeName} homePlatform={homePlatform} />
@@ -381,7 +391,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
     computer: () => (
       <ComputerSection bot={bot} home={home} homeName={homeName} homePlatform={homePlatform} />
     ),
-    lifecycle: () => <LifecycleSection bot={bot} />,
+    lifecycle: () => <LifecycleSection bot={bot} home={home} />,
   }
 
   return (
@@ -456,12 +466,19 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               className="kbs-sec"
             >
               <header
-                className={activePage === 'tools' ? 'k-page-head kbs-head--act' : 'k-page-head'}
+                className={
+                  activePage === 'tools' || showManage ? 'k-page-head kbs-head--act' : 'k-page-head'
+                }
               >
                 <h1 id={`bot-settings-heading-${activePage}`} className="ui-as-page-title">
                   {t(`manage.pages.${activePage}`)}
                 </h1>
                 {activePage === 'tools' && <BotToolsAdd bot={bot} home={home} />}
+                {showManage && (
+                  <SetButton onClick={() => openBotManage(botId, 'lifecycle')}>
+                    {t('manage.manageBot')}
+                  </SetButton>
+                )}
                 <p className="ui-as-page-sub k-page-sub">
                   {t(`manage.pageSubs.${activePage}`, { name })}
                 </p>
@@ -630,6 +647,7 @@ function BotIdentity({
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
   const applyPackAvatar = useBotsStore((s) => s.applyPackAvatar)
   const home = botHomes[bot.id] ?? botHost(bot.id)
+  const offline = !useBotHostOnline(home)
   const handleHintId = useId()
   const [name, setName] = useState(bot.name)
   const [seenName, setSeenName] = useState(bot.name)
@@ -861,11 +879,13 @@ function BotIdentity({
         <div className="kbs-ident__acts">
           <SetButton
             variant={bot.paused ? 'primary' : 'secondary'}
-            onClick={() =>
+            disabled={offline}
+            onClick={() => {
+              if (!canManageBot(bot, home)) return
               void setPaused(bot.id, !bot.paused).catch((error: unknown) =>
                 toast(errorMessage(error), undefined, { tone: 'warning' }),
               )
-            }
+            }}
           >
             {bot.paused ? t('resume') : t('pause')}
           </SetButton>
@@ -1993,15 +2013,17 @@ function ComputerSection({
 
 // ---------- 8. Pause, export or delete ----------
 
-function LifecycleSection({ bot }: { bot: BotView }) {
+function LifecycleSection({ bot, home }: { bot: BotView; home: string | null }) {
   const { t } = useTranslation('bots')
+  const away = useHostAway(home)
+  const offline = !useBotHostOnline(home)
   const setPaused = useBotsStore((s) => s.setPaused)
   const exportBot = useBotsStore((s) => s.exportBot)
   const [exporting, setExporting] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const handleExport = async () => {
-    if (exporting) return
+    if (exporting || !canManageBot(bot, home)) return
     setExporting(true)
     try {
       const saved = await exportBot(bot.id)
@@ -2015,6 +2037,7 @@ function LifecycleSection({ bot }: { bot: BotView }) {
 
   return (
     <>
+      {away && <GroupNote>{t('state.offlineTitle', { host: away.name })}</GroupNote>}
       <RowGroup>
         <PlainRow
           name={
@@ -2025,11 +2048,13 @@ function LifecycleSection({ bot }: { bot: BotView }) {
           line={bot.paused ? t('manage.resumeHint') : t('manage.pauseHint')}
         >
           <SetButton
-            onClick={() =>
+            disabled={offline}
+            onClick={() => {
+              if (!canManageBot(bot, home)) return
               void setPaused(bot.id, !bot.paused).catch((error: unknown) =>
                 toast(errorMessage(error), undefined, { tone: 'warning' }),
               )
-            }
+            }}
           >
             {bot.paused ? t('resume') : t('pause')}
           </SetButton>
@@ -2037,14 +2062,21 @@ function LifecycleSection({ bot }: { bot: BotView }) {
         <PlainRow name={t('manage.exportTitle', { name: bot.name })} line={t('manage.exportHint')}>
           <SetButton
             icon={<Icon icon={Download04Icon} size={14} />}
-            disabled={exporting}
+            disabled={offline || exporting}
             onClick={() => void handleExport()}
           >
             {t('manage.export')}
           </SetButton>
         </PlainRow>
         <PlainRow name={t('manage.deleteTitle', { name: bot.name })} line={t('manage.deleteHint')}>
-          <DangerButton onClick={() => setDeleteOpen(true)}>{t('manage.delete')}</DangerButton>
+          <DangerButton
+            disabled={offline}
+            onClick={() => {
+              if (canManageBot(bot, home)) setDeleteOpen(true)
+            }}
+          >
+            {t('manage.delete')}
+          </DangerButton>
         </PlainRow>
       </RowGroup>
       <DeleteBotDialog

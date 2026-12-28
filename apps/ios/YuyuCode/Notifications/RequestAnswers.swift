@@ -30,6 +30,7 @@ extension NotificationsModel {
     }
     let revalidateWidget = allow && notice.tag.hasPrefix("widget:")
     let sessionFolder = host(signedAs: notice.host)?.summary(sessionId)?.projectPath
+    let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: .permission(allow: allow)) }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Answer a request")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -42,7 +43,7 @@ extension NotificationsModel {
 
     do {
       try await BackgroundResponder.withHostClient(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit
+        for: target.get(), timeout: Self.answerLimit
       ) { client, _ in
         if allow {
           let liveEntries: [ThreadEntry]
@@ -80,6 +81,8 @@ extension NotificationsModel {
           }
           try await AppLock.checkExternal()
         }
+        // A request refresh can still return its result after the answer timed out.
+        try Task.checkCancellation()
         try await client.respondToPermission(sessionId, requestId: requestId, optionId: optionId)
       }
       await showFeedbackIfActive(
@@ -124,6 +127,8 @@ extension NotificationsModel {
     let choiceIndex: Int? = isQuestion ? Int(optionId) : nil
     if isQuestion && (choiceIndex == nil || choiceIndex! < 0) { return }
 
+    let action: NotificationAnswerScope.Action = isQuestion ? .choice : .permission(allow: allows)
+    let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: action) }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Answer a quick option")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -138,9 +143,10 @@ extension NotificationsModel {
 
     do {
       try await BackgroundResponder.withHostClient(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit
+        for: target.get(), timeout: Self.answerLimit
       ) { client, _ in
         if isQuestion || allows { try await AppLock.checkExternal(questionOption: isQuestion) }
+        try Task.checkCancellation()
         if let choiceIndex {
           try await client.respondToQuestions(
             sessionId, requestId: requestId, answers: [QuestionAnswer(question: 0, choices: [choiceIndex])])
@@ -178,6 +184,7 @@ extension NotificationsModel {
     ) {
       return await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     }
+    let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: .text) }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a question")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -188,9 +195,10 @@ extension NotificationsModel {
 
     do {
       try await BackgroundResponder.withHostClient(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit
+        for: target.get(), timeout: Self.answerLimit
       ) { client, _ in
         try await AppLock.checkExternal()
+        try Task.checkCancellation()
         try await client.respondToQuestions(sessionId, requestId: requestId, answers: [answer])
       }
       await showFeedbackIfActive(
@@ -369,6 +377,15 @@ extension NotificationsModel {
     case .deviceJoined:
       app.popToRoot()
       return app.open(.host(host.id))
+    case .subscriptionExpiry:
+      guard YuyuBrand.SUBSCRIPTION_DATES else { return }
+      if let id = notice.agentId {
+        app.popToRoot()
+        app.open(.manage(host.id, .agent(id)))
+      } else {
+        app.openExternalUsage(hostId: host.id)
+      }
+      return
     case .planLimit:
       app.openExternalUsage(hostId: host.id)
       return
