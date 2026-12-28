@@ -547,6 +547,10 @@ function parseTaskStepSummary(value: unknown): TaskStepSummary | undefined {
   const endedAt = optNum(raw.endedAt);
   const generatedTitle = optStr(raw.generatedTitle);
   const question = optStr(raw.question);
+  const roundSessions = asArr(raw.roundSessions)
+    .map((round: unknown): string => str(asObj(round)?.sessionId))
+    .filter((session: string): boolean => session.length > 0);
+  if (roundSessions.length > 0) step.roundSessions = roundSessions;
   if (agentId !== undefined) step.agentId = agentId;
   if (sessionId !== undefined) step.sessionId = sessionId;
   if (startedAt !== undefined) step.startedAt = startedAt;

@@ -186,6 +186,8 @@ export interface TaskStepSummary {
   generatedTitle?: string;
   /** What it asks while it waits for the user. */
   question?: string;
+  /** The session of each round that had one of its own, oldest first. Absent from an older computer. */
+  roundSessions?: string[];
 }
 
 export interface TaskSummary {
@@ -675,6 +677,13 @@ export function startedTaskSteps(task: TaskSummary): TaskStepSummary[] {
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
   return out;
+}
+
+/** The sessions of all rounds of a step, oldest first: doing it again leaves the earlier ones be. */
+export function taskStepSessions(step: TaskStepSummary): string[] {
+  const rounds = step.roundSessions ?? [];
+  if (step.sessionId === undefined || step.sessionId.length === 0 || rounds.includes(step.sessionId)) return rounds;
+  return rounds.concat([step.sessionId]);
 }
 
 /** Workflow name in the active locale when TaskView carries locales, falling back to task.workflowName. */

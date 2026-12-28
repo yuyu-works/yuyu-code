@@ -2,7 +2,7 @@
 
 import type { SessionSummary } from './DomainModels';
 import type { TaskStepSummary, TaskSummary } from './WorkflowModels';
-import { startedTaskSteps } from './WorkflowModels';
+import { startedTaskSteps, taskStepSessions } from './WorkflowModels';
 import { WorkflowSources } from './WorkflowReturn';
 
 export type HomeGroupKind = 'needs_you' | 'running' | 'recent';
@@ -253,44 +253,31 @@ function buildHostTree(
   kidsMap.forEach((list: SessionSummary[]): void => { list.sort(oldestFirst); });
   agentsMap.forEach((list: SessionSummary[]): void => { list.sort(oldestFirst); });
 
-  const liveTasks: TaskSummary[] = [];
-  const liveTaskIds: Set<string> = new Set();
-  // The sessions of the steps, and whether their workflow has a row.
-  const stepSessions: Map<string, boolean> = new Map();
-  for (let i = 0; i < hostTasks.length; i++) {
-    const t = hostTasks[i];
-    const listed = t.archivedAt === undefined && !sources.recorded(t);
-    for (let j = 0; j < t.steps.length; j++) {
-      const sid = t.steps[j].sessionId;
-      if (sid !== undefined && sid.length > 0) {
-        stepSessions.set(stripHostPrefix(hostId, sid), listed);
-      }
-    }
-    if (listed) {
-      liveTasks.push(t);
-      liveTaskIds.add(t.id);
+  const liveTasks = hostTasks.filter((t: TaskSummary): boolean => t.archivedAt === undefined && !sources.recorded(t));
+  const listedSteps: Set<string> = new Set();
+  for (const task of liveTasks) {
+    for (const step of startedTaskSteps(task)) {
+      for (const id of taskStepSessions(step)) listedSteps.add(stripHostPrefix(hostId, id));
     }
   }
 
   /**
    * Whether a session shows in another row: below the one that started it or, started by a step's
-   * agent, below that step for as long as its workflow has a row. After that it has one of its own.
+   * agent, below that step for as long as its workflow has a row and knows the step's session. An
+   * older computer names only the one of a step's last round.
    */
   const showsBelow = (session: SessionSummary): boolean => {
-    const parentId = rawParentId(session);
     const seen: Set<string> = new Set([rawSessionId(session)]);
-    let id = parentId;
+    let id = rawParentId(session);
     while (id !== undefined && !seen.has(id)) {
       seen.add(id);
-      const listed = stepSessions.get(id);
-      if (listed !== undefined) return listed;
+      if (listedSteps.has(id)) return true;
       const above = byRawId.get(id);
-      // An earlier round of a step had a session of its own.
-      if (above?.origin === 'task' && above.task !== undefined) return liveTaskIds.has(above.task.taskId);
-      if (above?.origin !== 'subagent') break;
+      if (above === undefined || above.origin === 'task') return false;
+      if (above.origin !== 'subagent') return true;
       id = rawParentId(above);
     }
-    return parentId !== undefined && byRawId.has(parentId);
+    return false;
   };
 
   // Each session or step owns its agents, including agents they dispatch in turn.
@@ -377,9 +364,12 @@ function buildHostTree(
       const stepSession = sessionId ? byRawId.get(sessionId) : undefined;
       const stepSubagents: SessionSummary[] = [];
       let nested: HomeChild[] = [];
-      if (sessionId && !seen.has(sessionId)) {
-        seen.add(sessionId);
-        nested = homeRowsUnder(sessionId, 2, seen, stepSubagents);
+      for (const round of taskStepSessions(step)) {
+        const id = stripHostPrefix(hostId, round);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        // The row is of the last round, so it has the agents of that one alone.
+        nested = nested.concat(homeRowsUnder(id, 2, seen, id === sessionId ? stepSubagents : []));
       }
       children.push(makeStepChild(hostId, step, stepSession, stepSubagents));
       for (let k = 0; k < nested.length; k++) children.push(nested[k]);
