@@ -64,8 +64,11 @@ extension HostClient {
   }
 
   /// Adds to the task for the step that works and the ones after it; the flow does not move.
-  public func addTaskNote(_ taskId: String, text: String) async throws -> TaskView {
-    try await call("tasks.note", ["taskId": .string(taskId), "text": .string(text)])
+  /// `requestId` is an idempotency key as in `prompt`, which older hosts do not know.
+  public func addTaskNote(_ taskId: String, text: String, requestId: String? = nil) async throws -> TaskView {
+    var params: JSONObject = ["taskId": .string(taskId), "text": .string(text)]
+    if let requestId { params["requestId"] = .string(requestId) }
+    return try await call("tasks.note", .object(params))
   }
 
   /// Who does a step for this task only; nil goes back to what the workflow's page says.

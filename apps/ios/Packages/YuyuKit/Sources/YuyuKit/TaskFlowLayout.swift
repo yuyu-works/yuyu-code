@@ -5,27 +5,46 @@ import CoreGraphics
 /// beside them, and an outcome that ends the task early as a short stub out of its step's side.
 /// Laid out from the workflow's own order.
 public struct TaskFlowLayout: Sendable {
-  /// A step alone in its row, and one of several side by side.
-  public static let wide: CGFloat = 232
-  public static let narrow: CGFloat = 180
+  /// The sizes that differ between charts; as they stand, those of one that fills its page.
+  public struct Metrics: Sendable {
+    /// A step alone in its row, one of several side by side, and an end beside another.
+    public var wide: CGFloat = 232
+    public var narrow: CGFloat = 180
+    public var endWidth: CGFloat = 232
+    /// Between rows one arrow joins, between the last one and the end, and where arrows branch or
+    /// meet.
+    public var rowGap: CGFloat = 22
+    public var endGap: CGFloat = 22
+    public var busGap: CGFloat = 44
+    /// An end's height, and the room under it for its word.
+    public var endSize: CGFloat = 28
+    public var endFoot: CGFloat = 20
+    /// From the rows to the first lane.
+    public var laneStart: CGFloat = 18
+    /// How far above its step's bottom an arrow back leaves, and under the other's top it arrives.
+    public var backOut: CGFloat = 32
+    public var backIn: CGFloat = 32
+    /// How wide the words of an arrow back are that has its side to itself, which then stand on its
+    /// lane; nil keeps them beside it, as those of several are.
+    public var laneLabel: CGFloat?
+    /// Beside a step an outcome ends the task from: the stub, the circle and the words.
+    public var outRoom: CGFloat = stub + TaskFlowLayout.endSize + 90
+    /// The rows' left edge and top, and the room at the right and under the chart.
+    public var left: CGFloat = 28
+    public var top: CGFloat = 10
+    public var pad: CGFloat = 12
+
+    public init() {}
+  }
+
   public static let endSize: CGFloat = 28
   private static let colGap: CGFloat = 16
-  /// Between rows one arrow joins, and rows where arrows branch or meet.
-  private static let rowGap: CGFloat = 22
-  private static let busGap: CGFloat = 44
-  /// From the rows to the first lane, and between lanes.
-  private static let laneStart: CGFloat = 18
+  /// Between lanes.
   private static let laneGap: CGFloat = 14
   /// Beside the outermost lane: its two short lines of words.
   private static let labelRoom: CGFloat = backLabelGap + backLabelWidth
-  /// How far from a step's top and bottom an arrow back meets it.
-  private static let backInset: CGFloat = 32
   /// Between arrows back that leave or enter one side of a step.
   private static let slot: CGFloat = 14
-  private static let pad: CGFloat = 12
-  /// The column's left edge and its top, as the canvas sets it.
-  private static let left: CGFloat = 28
-  private static let top: CGFloat = 10
   /// An early end's stub out of a step's side, before its circle.
   public static let stub: CGFloat = 30
   /// Bounds of a back-arrow label placed beside its lane.
@@ -87,9 +106,15 @@ public struct TaskFlowLayout: Sendable {
     public var labelLines: Int
     /// Whether this back-arrow label was shortened to fit alongside neighboring labels.
     public var labelCompact: Bool
+    /// How wide the words are that stand on the arrow's own lane; nil when they are beside it.
+    public var laneLabel: CGFloat?
 
     /// Bounding box occupied by this edge's label in layout coordinates.
     public var labelRect: CGRect {
+      if let laneLabel {
+        let height = TaskFlowLayout.backLabelHeight(lines: labelLines)
+        return CGRect(x: label.x - laneLabel / 2, y: label.y - height / 2, width: laneLabel, height: height)
+      }
       guard back else {
         return CGRect(
           x: label.x - TaskFlowLayout.backLabelWidth / 2,
@@ -116,7 +141,7 @@ public struct TaskFlowLayout: Sendable {
   public static func endKey(_ end: TaskEnd) -> String { "end:\(end.rawValue)" }
 
   /// The row of each step: one below the lowest step an arrow forward comes from.
-  private static func rows(_ workflow: Workflow) -> [String: Int] {
+  public static func rows(_ workflow: Workflow) -> [String: Int] {
     var rows: [String: Int] = [:]
     for (index, step) in workflow.steps.enumerated() {
       let from = workflow.steps.prefix(index).filter { other in
@@ -212,7 +237,9 @@ public struct TaskFlowLayout: Sendable {
       return lhs.edgeIndex < rhs.edgeIndex
     }
 
-    func runPass(forceSingleLine: Bool) -> (placements: [(index: Int, y: CGFloat, lines: Int, compact: Bool)], clear: Bool) {
+    func runPass(forceSingleLine: Bool) -> (
+      placements: [(index: Int, y: CGFloat, lines: Int, compact: Bool)], clear: Bool
+    ) {
       var placed: [CGRect] = []
       var placements: [(index: Int, y: CGFloat, lines: Int, compact: Bool)] = []
       var clear = true
@@ -246,9 +273,11 @@ public struct TaskFlowLayout: Sendable {
           if lo <= hi {
             let candidates = [min(max(sp.idealY, lo), hi), lo, hi]
             var bestY = candidates[0]
-            var bestOverlap = overlapAmountY(centerY: bestY, height: height, xMin: sp.xMin, xMax: sp.xMax, placed: placed)
+            var bestOverlap = overlapAmountY(
+              centerY: bestY, height: height, xMin: sp.xMin, xMax: sp.xMax, placed: placed)
             for candidate in candidates.dropFirst() {
-              let overlap = overlapAmountY(centerY: candidate, height: height, xMin: sp.xMin, xMax: sp.xMax, placed: placed)
+              let overlap = overlapAmountY(
+                centerY: candidate, height: height, xMin: sp.xMin, xMax: sp.xMax, placed: placed)
               if overlap < bestOverlap {
                 bestOverlap = overlap
                 bestY = candidate
@@ -282,7 +311,9 @@ public struct TaskFlowLayout: Sendable {
 
   // A port of the desktop's layout, kept in its shape so the two read alike.
   // swift-format-ignore: FunctionBodyLength
-  public static func of(_ workflow: Workflow, height: (String) -> CGFloat) -> TaskFlowLayout {
+  public static func of(
+    _ workflow: Workflow, metrics: Metrics = Metrics(), height: (String) -> CGFloat
+  ) -> TaskFlowLayout {
     let rows = rows(workflow)
     let rowCount = (rows.values.max() ?? 0) + 1
     var byRow = Array(repeating: [String](), count: rowCount)
@@ -302,12 +333,13 @@ public struct TaskFlowLayout: Sendable {
         }
       ).count
     }
-    func nodeWidth(_ count: Int) -> CGFloat { count > 1 ? narrow : wide }
+    func nodeWidth(_ count: Int) -> CGFloat { count > 1 ? metrics.narrow : metrics.wide }
     func rowWidth(_ count: Int, _ width: CGFloat) -> CGFloat {
       CGFloat(count) * width + CGFloat(max(0, count - 1)) * colGap
     }
     let rowsWidth = max(
-      byRow.map { rowWidth($0.count, nodeWidth($0.count)) }.max() ?? wide, rowWidth(ends.count, wide))
+      byRow.map { rowWidth($0.count, nodeWidth($0.count)) }.max() ?? metrics.wide,
+      rowWidth(ends.count, metrics.endWidth))
     let rowHeights = byRow.map { ids in ids.map(height).max() ?? 64 }
     /// Under a row: a short gap where one arrow goes straight down, room for a bus where they
     /// branch or meet.
@@ -317,7 +349,7 @@ public struct TaskFlowLayout: Sendable {
       let straight =
         here.count == 1 && next == 1
         && workflow.steps.first { $0.id == here[0] }.map { ways($0) <= 1 } ?? true
-      return straight ? rowGap : busGap
+      return straight ? (row + 1 < rowCount ? metrics.rowGap : metrics.endGap) : metrics.busGap
     }
 
     // Arrows back, the shortest nearest the rows, each on its own lane at its side.
@@ -340,11 +372,14 @@ public struct TaskFlowLayout: Sendable {
     for back in backs.sorted(by: { span($0) < span($1) }) {
       if leftmost(back.to) { left.append(back) } else { right.append(back) }
     }
-    func room(_ count: Int) -> CGFloat {
-      count > 0 ? laneStart + CGFloat(count - 1) * laneGap + labelRoom : 0
+    /// The width of the words on a lane that has its side to itself and is long enough for them.
+    func onLane(_ lanes: [Back]) -> CGFloat? { lanes.count == 1 && span(lanes[0]) > 0 ? metrics.laneLabel : nil }
+    func room(_ lanes: [Back]) -> CGFloat {
+      if lanes.isEmpty { return 0 }
+      return metrics.laneStart + (onLane(lanes).map { $0 / 2 } ?? CGFloat(lanes.count - 1) * laneGap + labelRoom)
     }
-    let originX = max(Self.left, pad + room(left.count))
-    var rowTops: [CGFloat] = [top]
+    let originX = max(metrics.left, metrics.pad + room(left))
+    var rowTops: [CGFloat] = [metrics.top]
     for row in 0..<rowCount { rowTops.append(rowTops[row] + rowHeights[row] + gap(row)) }
     func rowY(_ row: Int) -> CGFloat { rowTops[row] }
     func centred(_ count: Int, _ index: Int, _ width: CGFloat) -> CGFloat {
@@ -359,12 +394,15 @@ public struct TaskFlowLayout: Sendable {
     }
     let endTop = rowY(rowCount)
     let endBoxes = ends.enumerated().map { index, end in
-      End(end: end, x: centred(ends.count, index, wide) + wide / 2, y: endTop + endSize / 2)
+      End(
+        end: end, x: centred(ends.count, index, metrics.endWidth) + metrics.endWidth / 2,
+        y: endTop + metrics.endSize / 2)
     }
     let box = Dictionary(nodes.map { ($0.id, $0) }) { first, _ in first }
     let rightEdge = originX + rowsWidth
     func laneX(_ onRight: Bool, _ index: Int) -> CGFloat {
-      onRight ? rightEdge + laneStart + CGFloat(index) * laneGap : originX - laneStart - CGFloat(index) * laneGap
+      let away = metrics.laneStart + CGFloat(index) * laneGap
+      return onRight ? rightEdge + away : originX - away
     }
 
     var edges: [Edge] = []
@@ -413,7 +451,7 @@ public struct TaskFlowLayout: Sendable {
           let target = box[to]
           guard endBox != nil || target != nil else { continue }
           let tx = endBox?.x ?? (target.map { $0.x + $0.width / 2 } ?? 0)
-          let ty = endBox.map { $0.y - endSize / 2 } ?? target?.y ?? 0
+          let ty = endBox.map { $0.y - metrics.endSize / 2 } ?? target?.y ?? 0
           let targetRow = endBox != nil ? rowCount : target?.row ?? 0
           let points: [CGPoint]
           if targetRow > from.row + 1 {
@@ -459,8 +497,8 @@ public struct TaskFlowLayout: Sendable {
         let entry = CGFloat(entries[back.to, default: 0])
         exits[back.from, default: 0] += 1
         entries[back.to, default: 0] += 1
-        let outY = from.y + from.height - backInset - exit * slot
-        let inY = to.y + backInset + entry * slot
+        let outY = from.y + from.height - metrics.backOut - exit * slot
+        let inY = to.y + metrics.backIn + entry * slot
         let out: [CGPoint] =
           open(back.from)
           ? [CGPoint(x: sideX(from), y: outY), CGPoint(x: x, y: outY)]
@@ -486,7 +524,7 @@ public struct TaskFlowLayout: Sendable {
             id: "\(back.from)/\(back.outcome)/\(back.to)/back", from: back.from,
             outcomes: back.outcome.isEmpty ? [] : [back.outcome], to: back.to, back: true, points: out + into,
             label: CGPoint(x: x, y: (low + high) / 2), rightLane: onRight, join: false,
-            labelLines: defaultLines, labelCompact: false))
+            labelLines: defaultLines, labelCompact: false, laneLabel: onLane(lane)))
         let xMin = onRight ? x + backLabelGap : x - backLabelGap - backLabelWidth
         spans.append(
           BackLabelSpan(
@@ -501,12 +539,13 @@ public struct TaskFlowLayout: Sendable {
       separateBackLabels(&edges, spans: spans)
     }
 
-    let height = ends.isEmpty ? rowY(rowCount) - gap(rowCount - 1) : endTop + endSize + 20
-    let outRoom = outs.isEmpty ? 0 : stub + endSize + 90
+    let height =
+      ends.isEmpty ? rowY(rowCount) - gap(rowCount - 1) : endTop + metrics.endSize + metrics.endFoot
+    let outRoom = outs.isEmpty ? 0 : metrics.outRoom
     let rightLabelExtent =
       edges.filter { $0.back && $0.rightLane }.map { $0.labelRect.maxX }.max() ?? rightEdge
     return TaskFlowLayout(
-      width: max(rightEdge + max(room(right.count), outRoom), rightLabelExtent) + pad,
-      height: height + pad, nodes: nodes, ends: endBoxes, edges: edges, outs: outs)
+      width: max(rightEdge + max(room(right), outRoom), rightLabelExtent) + metrics.pad,
+      height: height + metrics.pad, nodes: nodes, ends: endBoxes, edges: edges, outs: outs)
   }
 }

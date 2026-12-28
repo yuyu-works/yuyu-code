@@ -1,20 +1,22 @@
 import SwiftUI
 import YuyuKit
 
-/// Preserve the project's ordering within each section, counting work sessions inside a batch.
+/// Preserve the project's ordering within each section, counting work sessions inside a batch. A
+/// workflow and its conversation share the section of the more pressing one, but in an order set by
+/// hand.
 struct ProjectListSections {
   var waiting: [HomeRow] = []
   var running: [HomeRow] = []
   var rest: [ProjectSessionGroup] = []
 
-  init(_ groups: [ProjectSessionGroup]) {
+  init(_ groups: [ProjectSessionGroup], byHand: Bool) {
     for group in groups {
       var recent: [HomeRow] = []
-      for row in group.rows {
-        switch row.homeItem.state {
-        case .wait: waiting.append(row)
-        case .run: running.append(row)
-        case .read, .new: recent.append(row)
+      for block in byHand ? group.rows.map({ [$0] }) : group.rows.blocks {
+        switch HomeListPlan.Item(block.map(\.homeItem))?.state {
+        case .wait: waiting += block
+        case .run: running += block
+        case .read, .new, nil: recent += block
         }
       }
       if !recent.isEmpty { rest.append(ProjectSessionGroup(kind: group.kind, rows: recent)) }

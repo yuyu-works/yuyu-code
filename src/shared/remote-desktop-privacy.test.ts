@@ -59,7 +59,23 @@ describe('viewer privacy screen', () => {
 
   it('starts uncovered only when the host advertises the capability', () => {
     expect(privacyAfter(null, ready)).toEqual(off)
-    expect(pressPrivacy(null, true)).toBeNull()
+    expect(pressPrivacy(null, true, false)).toBeNull()
+  })
+
+  it('offers control only on desktop but warns both viewers about a failed cover', () => {
+    const initial = privacyAfter(null, ready)!
+    expect(pressPrivacy(initial, true, true)).toBeNull()
+    expect(privacyButton(initial, true, true).visible).toBe(false)
+    expect(privacyButton(initial, true, false).visible).toBe(true)
+    expect(pressPrivacy(initial, true, false)?.message).toEqual({
+      type: 'session.setPrivacy',
+      on: true,
+    })
+
+    const uncovered = privacyAfter(initial, { ...covered, state: 'failed' })!
+    expect(privacyButton(uncovered, true, false).warning).toBe(true)
+    expect(privacyButton(uncovered, true, true).warning).toBe(true)
+    expect(pressPrivacy(uncovered, true, true)).toBeNull()
   })
 
   it('keeps the last report but cancels the wait on a new ready', () => {
@@ -99,12 +115,13 @@ describe('viewer privacy screen', () => {
 
   it('requests cover or retry without hiding the warning while waiting', () => {
     for (const privacy of [off, failed]) {
-      const result = pressPrivacy(privacy, true)
+      const result = pressPrivacy(privacy, true, false)
       expect(result).toEqual({
         privacy: { ...privacy, pending: true },
         message: { type: 'session.setPrivacy', on: true },
       })
-      expect(privacyButton(result!.privacy, true)).toEqual({
+      expect(privacyButton(result!.privacy, true, false)).toEqual({
+        visible: true,
         pressed: true,
         disabled: true,
         warning: privacy === failed,
@@ -113,29 +130,33 @@ describe('viewer privacy screen', () => {
   })
 
   it('requests removal only with permission', () => {
-    const result = pressPrivacy(on, true)
+    const result = pressPrivacy(on, true, false)
     expect(result).toEqual({
       privacy: { ...on, pending: false },
       message: { type: 'session.setPrivacy', on: false },
     })
-    expect(privacyButton(result!.privacy, true)).toMatchObject({ pressed: false, disabled: true })
+    expect(privacyButton(result!.privacy, true, false)).toMatchObject({
+      pressed: false,
+      disabled: true,
+    })
   })
 
   it('stays pressed when another device must remove the cover', () => {
     const locked = { ...on, removable: false }
-    expect(pressPrivacy(locked, true)).toBeNull()
-    expect(privacyButton(locked, true)).toMatchObject({ pressed: true, disabled: true })
+    expect(pressPrivacy(locked, true, false)).toBeNull()
+    expect(privacyButton(locked, true, false)).toMatchObject({ pressed: true, disabled: true })
   })
 
   it('ignores another press while waiting in either direction', () => {
-    expect(pressPrivacy({ ...off, pending: true }, true)).toBeNull()
-    expect(pressPrivacy({ ...on, pending: false }, true)).toBeNull()
+    expect(pressPrivacy({ ...off, pending: true }, true, false)).toBeNull()
+    expect(pressPrivacy({ ...on, pending: false }, true, false)).toBeNull()
   })
 
   it('restores the last report on timeout and accepts a late reply', () => {
     const restored = privacyAfter({ ...failed, pending: true }, { type: 'timeout' })
     expect(restored).toEqual(failed)
-    expect(privacyButton(restored!, true)).toEqual({
+    expect(privacyButton(restored!, true, false)).toEqual({
+      visible: true,
       pressed: false,
       disabled: false,
       warning: true,
@@ -145,9 +166,9 @@ describe('viewer privacy screen', () => {
 
   it('keeps the report but disables requests and warnings while reconnecting', () => {
     expect(privacyAfter({ ...on, pending: false }, { type: 'reconnecting' })).toEqual(on)
-    expect(privacyButton(on, false)).toMatchObject({ pressed: true, disabled: true })
-    expect(privacyButton(failed, false).warning).toBe(false)
-    expect(pressPrivacy(off, false)).toBeNull()
+    expect(privacyButton(on, false, false)).toMatchObject({ pressed: true, disabled: true })
+    expect(privacyButton(failed, false, false).warning).toBe(false)
+    expect(pressPrivacy(off, false, false)).toBeNull()
   })
 
   it('forgets the report and the pending request when the session ends', () => {

@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.TaskFrom
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
@@ -368,6 +369,77 @@ class HomeTreeUnreadTest {
         )
         assertTrue(finishedUnreadChild.isUnread)
         assertTrue(finishedUnreadChild.showsUnreadDot)
+    }
+
+    @Test
+    fun `what a step started stays in Home after its workflow left the list`() {
+        val host = testHost(7)
+        try {
+            val step = session("step", origin = SessionOrigin.TASK)
+            val helper = session("helper", parentId = "step", origin = SessionOrigin.SUBAGENT)
+            val started = listOf(
+                session("source"), session("own", parentId = "step"), session("deeper", parentId = "helper"),
+                session("below", parentId = "own"),
+            )
+            val run = TaskSummary(
+                id = "run", projectPath = "/work/app", title = "Import", workflowId = "wf-1", workflowName = "Import",
+                status = TaskStatus.RUNNING, running = true, from = TaskFrom("source"),
+                steps = listOf(
+                    TaskStepSummary("s1", "Build", state = StepState.RUNNING, rounds = 1, sessionId = "step", startedAt = 1_000.0),
+                ),
+            )
+            // The step's own session is known only once its page was open.
+            for (read in listOf(listOf(step, helper), emptyList())) {
+                fun rows(task: TaskSummary) =
+                    buildHostHomeTree(host, hostState(host, started + read, listOf(task))).map { it.parentId }.toSet()
+                assertEquals(
+                    if (read.isEmpty()) setOf("source", "run", "deeper") else setOf("source", "run"), rows(run),
+                )
+                assertEquals(
+                    setOf("source", "own", "deeper"), rows(run.copy(status = TaskStatus.CANCELLED, running = false)),
+                )
+            }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `what an earlier round started stays in Home once`() {
+        val host = testHost(8)
+        try {
+            val started = listOf(
+                session("source"), session("own", parentId = "round-1"), session("later", parentId = "round-2"),
+                session("next", parentId = "own"),
+                // What a routine's run started is with that run, which Home does not list.
+                session("nightly", origin = SessionOrigin.ROUTINE), session("check", parentId = "nightly"),
+            )
+            // The step was done again, which gave it another session.
+            val step = TaskStepSummary(
+                "s1", "Build", state = StepState.RUNNING, rounds = 2, sessionId = "round-2", startedAt = 1_000.0,
+                roundSessions = listOf("round-1", "round-2").map { TaskStepSummary.RoundSession(it) },
+            )
+            val run = TaskSummary(
+                id = "run", projectPath = "/work/app", title = "Import", workflowId = "wf-1", workflowName = "Import",
+                status = TaskStatus.RUNNING, running = true, from = TaskFrom("source"), steps = listOf(step),
+            )
+            // The earlier round's own session is known only once its page was open.
+            for (read in listOf(listOf(session("round-1", origin = SessionOrigin.TASK)), emptyList())) {
+                fun rows(step: TaskStepSummary) = buildHostHomeTree(
+                    host, hostState(host, started + read, listOf(run.copy(steps = listOf(step)))),
+                ).associate { node -> node.parentId to node.children.map { it.id } }
+                assertEquals(
+                    mapOf("source" to emptyList<String>(), "run" to listOf("step/s1", "own", "next", "later")), rows(step),
+                )
+                // An older host names only the session of the last round, so the other has no row below.
+                assertEquals(
+                    mapOf("source" to emptyList<String>(), "own" to listOf("next"), "run" to listOf("step/s1", "later")),
+                    rows(step.copy(roundSessions = emptyList())),
+                )
+            }
+        } finally {
+            host.stop()
+        }
     }
 
     @Test

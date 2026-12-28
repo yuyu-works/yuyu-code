@@ -664,7 +664,10 @@ fun PlanProgressRing(
 /** Workflow 分段进度环状态。 */
 enum class SegmentStepState { Done, Running, Waiting, Failed, Pending }
 
-/** Workflow 需求分段环（每步一段：绿完成/橙在跑/琥珀等你/红出错/灰未到）。 */
+/**
+ * A workflow's progress: one round dash for each step, from the top and clockwise. Green is done,
+ * orange is at work or waits for the user, red is stuck and grey is the rest.
+ */
 @Composable
 fun WorkflowSegmentedRing(
     steps: List<SegmentStepState>,
@@ -673,29 +676,29 @@ fun WorkflowSegmentedRing(
     strokeWidth: Dp = 3.dp,
 ) {
     val colors = Palette.colors
-    val safeSteps = if (steps.isEmpty()) listOf(SegmentStepState.Pending) else steps
+    val shown = steps.ifEmpty { listOf(SegmentStepState.Pending) }
     Canvas(modifier = modifier.size(size)) {
-        val sw = strokeWidth.toPx()
-        val inset = sw / 2f
-        val arcSize = Size(this.size.width - sw, this.size.height - sw)
-        val count = safeSteps.size
-        val gap = if (count == 1) 0f else minOf(12f, 360f / count * 0.22f)
-        val sweep = (360f - gap * count) / count
-        safeSteps.forEachIndexed { i, state ->
-            val segColor = when (state) {
-                SegmentStepState.Done -> colors.ok
-                SegmentStepState.Running -> colors.fox
-                SegmentStepState.Waiting -> colors.limitWarn
-                SegmentStepState.Failed -> colors.dangerStrong
-                SegmentStepState.Pending -> colors.ringTrack
-            }
+        val outer = this.size.minDimension / 2f
+        // With many steps the dashes get thinner, so that they stay apart.
+        val sw = minOf(strokeWidth.toPx(), 0.55f * 2f * PI.toFloat() * outer / shown.size)
+        val radius = outer - sw / 2f
+        val segment = 360f / shown.size
+        // A round end reaches past its dash, and the gap makes up for two of them.
+        val end = Math.toDegrees((sw / 2f / radius).toDouble()).toFloat()
+        val gap = if (shown.size == 1) 0f else 2f * end + minOf(8f, segment * 0.3f)
+        shown.forEachIndexed { index, state ->
             drawArc(
-                color = segColor,
-                startAngle = -90f + i * (sweep + gap) + gap / 2f,
-                sweepAngle = sweep,
+                color = when (state) {
+                    SegmentStepState.Done -> colors.ok
+                    SegmentStepState.Running, SegmentStepState.Waiting -> colors.fox
+                    SegmentStepState.Failed -> colors.dangerStrong
+                    SegmentStepState.Pending -> colors.ringTrack
+                },
+                startAngle = -90f + index * segment + gap / 2f,
+                sweepAngle = segment - gap,
                 useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
+                topLeft = Offset(center.x - radius, center.y - radius),
+                size = Size(radius * 2f, radius * 2f),
                 style = Stroke(width = sw, cap = StrokeCap.Round),
             )
         }
