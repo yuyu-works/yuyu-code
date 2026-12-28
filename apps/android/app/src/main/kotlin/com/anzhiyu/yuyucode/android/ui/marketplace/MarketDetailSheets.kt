@@ -700,13 +700,13 @@ private fun CommunityWorkflowPreviewCard(
                         modifier = Modifier
                             .size(20.dp)
                             .clip(CircleShape)
-                            .background(if (node.by == StepBy.YOU) colors.warningTint else colors.primaryBg),
+                            .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = "${idx + 1}",
                             style = YuyuType.tag.copy(fontWeight = FontWeight.Bold),
-                            color = if (node.by == StepBy.YOU) colors.warning else colors.primaryInk,
+                            color = colors.ink2,
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
@@ -718,8 +718,8 @@ private fun CommunityWorkflowPreviewCard(
                             if (node.by == StepBy.YOU || node.youReview) {
                                 YuyuTag(
                                     text = if (node.by == StepBy.YOU) YuyuStrings.t("You") else YuyuStrings.t("Review (step)"),
-                                    color = colors.warning,
-                                    background = colors.warningTint,
+                                    color = colors.ink2,
+                                    background = colors.subtle,
                                 )
                             }
                         }

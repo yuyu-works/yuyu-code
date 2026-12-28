@@ -687,7 +687,7 @@ private fun HostFolderBrowserContent(
             when {
                 loading && completion == null && listedDrives == null -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 18.dp, color = colors.control, animated = true)
+                        DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                     }
                 }
                 loadError != null && completion == null && listedDrives == null -> {

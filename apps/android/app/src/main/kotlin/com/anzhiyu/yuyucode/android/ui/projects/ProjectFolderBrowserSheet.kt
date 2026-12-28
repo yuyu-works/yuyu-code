@@ -569,7 +569,7 @@ private fun ProjectFolderBrowserContent(
                             .height(160.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 18.dp, color = colors.control, animated = true)
+                        DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                     }
                 }
                 loadError != null -> {

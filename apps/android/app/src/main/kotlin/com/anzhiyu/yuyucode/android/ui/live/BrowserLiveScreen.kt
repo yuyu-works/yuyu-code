@@ -633,7 +633,7 @@ fun BrowserLiveScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            TurnDots(size = 12.dp, color = colors.control, animated = true)
+                                            TurnDots(size = 12.dp, color = colors.ink3, animated = true)
                                             Text(text = YuyuStrings.t("Loading…"), style = YuyuType.tag, color = colors.ink3)
                                         }
                                     } else if (activeControl == SurfaceControlState.YOU) {
@@ -863,8 +863,8 @@ private fun BrowserTabMenu(
         }
         if (canControl && tab.allowed && tab.by == SessionBrowserTab.Opener.USER) {
             DropdownMenuItem(
-                text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.warning) },
-                leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.warning) },
+                text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.dangerStrong) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.dangerStrong) },
                 onClick = { onDismiss(); onRevoke() },
             )
         }

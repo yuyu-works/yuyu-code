@@ -648,7 +648,7 @@ fun UsageTabScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (syncing) {
-                        DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                     } else {
                         YuyuIconView(YuyuIcon.Refresh, size = 17.dp, tint = colors.ink2)
                     }
@@ -870,7 +870,7 @@ fun UsageTabScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        DotMatrix(size = 11.dp, color = colors.fox, animated = true)
+                                        DotMatrix(size = 11.dp, color = colors.ink3, animated = true)
                                         Text(
                                             text = YuyuStrings.t("Loading…"),
                                             style = YuyuType.facts.tabular,
@@ -2122,7 +2122,7 @@ private fun OverviewMetricsCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                     Text(
                         text = trU(isZh, "Loading usage metrics…", "正在统计用量数据…"),
                         style = YuyuType.facts,

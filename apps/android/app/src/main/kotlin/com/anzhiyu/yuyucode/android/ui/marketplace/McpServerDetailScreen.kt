@@ -879,6 +879,7 @@ fun McpServerDetailScreen(
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     MarketWarningInline(
                                         text = YuyuStrings.tf("%lld tools changed", changeCount),
+                                        waits = true,
                                     )
                                     Text(
                                         text = YuyuStrings.t("Agents won't see them until you review"),
@@ -1850,6 +1851,7 @@ private fun McpLogsSheet(
                                             Text(
                                                 text = if (log.running) YuyuStrings.t("Running") else YuyuStrings.t("Stopped"),
                                                 style = YuyuType.tag,
+                                                // color-role: a server that is up, not an agent at work
                                                 color = if (log.running) colors.success else colors.ink3,
                                             )
                                         }

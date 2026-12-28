@@ -379,7 +379,7 @@ internal fun SessionBranchesSheet(
                             .padding(vertical = 32.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                     }
                 }
                 result?.nodes.isNullOrEmpty() -> {
@@ -517,7 +517,7 @@ private fun BranchNodeRow(
             }
         }
         if (busy) {
-            DotMatrix(size = 12.dp, color = colors.control, animated = true)
+            DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
         } else if (!node.isCurrent) {
             YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
         }
@@ -965,7 +965,7 @@ private fun ForkChoiceRow(
             Text(text = subtitle, style = YuyuType.facts, color = colors.ink3)
         }
         if (busy) {
-            DotMatrix(size = 12.dp, color = colors.control, animated = true)
+            DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
         } else {
             YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
         }

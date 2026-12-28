@@ -414,10 +414,10 @@ internal fun ColumnScope.ActiveComputerWindow(
             modifier = Modifier
                 .size(28.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Computer, size = 16.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Computer, size = 16.dp, tint = colors.iconInk)
         }
         Text(
             text = activeApp,
@@ -584,7 +584,7 @@ private fun WindowNotice(window: WindowState, busy: Boolean, onRefresh: () -> Un
     YuyuCard(modifier = modifier.padding(18.dp).fillMaxWidth().verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (window.reason == null) {
-                TurnDots(size = 14.dp, color = colors.paneAgent, animated = true)
+                TurnDots(size = 14.dp, color = colors.ink3, animated = true)
             } else {
                 YuyuIconView(YuyuIcon.Computer, size = 18.dp, tint = colors.ink2)
             }

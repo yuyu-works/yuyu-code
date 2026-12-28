@@ -972,7 +972,7 @@ private fun WorkMiniTile(
 }
 
 /**
- * 轨道或独立单行包装器：在多步模式下直接通过 `drawBehind` 绘制左侧 14dp 浅蓝轨道线与 y=17dp 状态圆点，
+ * 轨道或独立单行包装器：在多步模式下直接通过 `drawBehind` 绘制左侧 14dp 灰色轨道线与 y=17dp 状态圆点，
  * 避免使用 `IntrinsicSize.Min` 破坏内部 `AnimatedVisibility` 高度展开动画及引发潜在子组合崩溃。
  */
 @Composable
@@ -1007,11 +1007,11 @@ private fun WorkStepItemRow(
     val failed = (step as? ThreadEntry.Tool)?.entry?.status == ToolEntry.Status.FAILED
     val trackColor = colors.threadRail.copy(alpha = 0.55f)
     val dotColor = when {
-        active -> colors.control
+        active -> colors.fox
         failed -> colors.dangerStrong
         else -> colors.threadRail
     }
-    val activeHaloColor = colors.controlTint
+    val activeHaloColor = colors.fox.copy(alpha = 0.14f)
 
     Box(
         modifier = Modifier
@@ -3488,7 +3488,7 @@ internal fun WorktreeStatusCard(
                         modifier = Modifier.weight(1f),
                     )
                     if (isSettingUp) {
-                        DotMatrix(size = 11.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 11.dp, color = colors.ink3, animated = true)
                     }
                 }
                 if (worktree.failure != null) {
@@ -3721,7 +3721,7 @@ internal fun ArtifactRow(
     val typedLabel = kindLabel as String
 
     val borderColor = when {
-        isWriting -> colors.control.copy(alpha = 0.45f)
+        isWriting -> colors.fox.copy(alpha = 0.45f)
         else -> colors.line
     }
 
@@ -3757,7 +3757,7 @@ internal fun ArtifactRow(
                 contentAlignment = Alignment.Center,
             ) {
                 if (isWriting) {
-                    DotMatrix(size = 14.dp, color = colors.control, animated = true)
+                    DotMatrix(size = 14.dp, color = colors.fox, animated = true)
                 } else {
                     YuyuIconView(
                         icon = typedIcon,
@@ -3801,7 +3801,7 @@ internal fun ArtifactRow(
                 Text(
                     text = meta,
                     style = YuyuType.facts,
-                    color = if (isWriting) colors.control else colors.ink3,
+                    color = if (isWriting) colors.att else colors.ink3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -5108,7 +5108,7 @@ private fun ThreadImageThumbnail(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                 Text(
                     text = label,
                     style = YuyuType.tag.copy(fontSize = 11.sp),

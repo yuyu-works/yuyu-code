@@ -1677,7 +1677,7 @@ private fun CompactLoadStrip(load: HostLoad) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.Bolt, size = 12.dp, tint = colors.fox)
+                YuyuIconView(icon = YuyuIcon.Bolt, size = 12.dp, tint = colors.ink3)
                 Text(
                     text = powerSpec.compactChipText,
                     style = YuyuType.tag.copy(
@@ -1936,7 +1936,6 @@ fun AddComputerScreen(
                                 title = YuyuStrings.t("Find on your own relay"),
                                 subtitle = YuyuStrings.t("Save your kettu-relay link to discover online computers without a Kettu account."),
                                 icon = YuyuIcon.Relay,
-                                iconTint = colors.primaryInk,
                                 onClick = {
                                     editingOwnRelaySummary = null
                                     ownRelaySetupPrefill = null
@@ -1996,7 +1995,6 @@ fun AddComputerScreen(
                         title = YuyuStrings.t("Scan QR code"),
                         subtitle = YuyuStrings.t("Point the camera at the QR code shown on your computer."),
                         icon = YuyuIcon.Scan,
-                        iconTint = colors.primaryInk,
                         onClick = { onNavigate(AppRoute.Pairing) },
                     )
                     HostCardDivider()
@@ -2004,7 +2002,6 @@ fun AddComputerScreen(
                         title = YuyuStrings.t("Enter code or link"),
                         subtitle = YuyuStrings.t("Enter an 8-character code (K7M9-P4X2) or paste a kettu.sh/pair link."),
                         icon = YuyuIcon.Link,
-                        iconTint = colors.primaryInk,
                         showChevron = false,
                         onClick = {
                             if (showPasteInline) cancelPaste()
@@ -2120,7 +2117,7 @@ fun AddComputerScreen(
                                 ) {
                                     DotMatrix(
                                         size = 15.dp,
-                                        color = colors.control,
+                                        color = colors.ink3,
                                         animated = true,
                                         modifier = Modifier.padding(top = 2.dp),
                                     )
@@ -2142,7 +2139,7 @@ fun AddComputerScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    DotMatrix(size = 15.dp, color = colors.control, animated = true)
+                                    DotMatrix(size = 15.dp, color = colors.ink3, animated = true)
                                     Text(text = pasteStatus!!, style = YuyuType.facts, color = colors.ink2)
                                 }
                             }
@@ -2708,7 +2705,7 @@ internal fun AccountPairingModalContent(
         val deviceNoun = if (YuyuStrings.isChinese()) "设备" else "device"
         when {
             matched || step is AccountPairing.Step.Added -> {
-                DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 Text(
                     text = YuyuStrings.tf(
                         "Codes match.\nAdd this %@ on %@ or on another of your devices.",
@@ -2793,7 +2790,7 @@ internal fun AccountPairingModalContent(
                 }
             }
             else -> {
-                DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 Text(
                     text = YuyuStrings.tf("A code shows here and on %@ in a moment.", target.name),
                     style = YuyuType.facts,
@@ -3433,7 +3430,7 @@ fun PairingScreen(
                                 }
                                 DotMatrix(
                                     size = 24.dp,
-                                    color = colors.control,
+                                    color = colors.ink3,
                                     animated = true,
                                 )
                                 Text(
@@ -3671,7 +3668,7 @@ fun PairingScreen(
                                 ) {
                                     DotMatrix(
                                         size = 16.dp,
-                                        color = colors.control,
+                                        color = colors.ink3,
                                         animated = true,
                                         modifier = Modifier.padding(top = if (code != null) 2.dp else 0.dp),
                                     )
@@ -4544,7 +4541,7 @@ internal fun ScannerReticleOverlay(
             val lineY = top + frameSize * scanProgress
             drawRect(
                 brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Transparent, colors.fox, Color.Transparent),
+                    colors = listOf(Color.Transparent, colors.control, Color.Transparent),
                     startX = left + 12.dp.toPx(),
                     endX = right - 12.dp.toPx(),
                 ),
@@ -4664,7 +4661,7 @@ internal fun OwnRelayDiscoveryCardSection(
                             .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Relay, size = 17.dp, tint = colors.primaryInk)
+                        YuyuIconView(icon = YuyuIcon.Relay, size = 17.dp, tint = colors.iconInk)
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -4896,7 +4893,7 @@ internal fun OwnRelayDiscoverySetupSheet(
                         .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Relay, size = 20.dp, tint = colors.primaryInk)
+                    YuyuIconView(icon = YuyuIcon.Relay, size = 20.dp, tint = colors.iconInk)
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(

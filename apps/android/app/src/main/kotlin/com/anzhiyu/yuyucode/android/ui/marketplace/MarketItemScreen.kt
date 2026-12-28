@@ -1746,10 +1746,10 @@ private fun BeforeInstallRowItem(row: BeforeInstallRow) {
                 .padding(top = 1.dp)
                 .size(30.dp)
                 .clip(CircleShape)
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = row.icon, size = 16.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = row.icon, size = 16.dp, tint = colors.iconInk)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -1816,7 +1816,7 @@ private fun WorkflowPreInstallFlowSection(
                             YuyuIconView(
                                 icon = if (waitsForYou) YuyuIcon.User else YuyuIcon.Auto,
                                 size = 13.dp,
-                                tint = if (waitsForYou) colors.ink else colors.fox,
+                                tint = colors.ink2,
                             )
                             Text(
                                 text = if (waitsForYou) YuyuStrings.t("You") else YuyuStrings.t("Agent"),
@@ -1941,7 +1941,7 @@ private fun PluginPreInstallAddsAndCommands(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Slash, size = 17.dp, tint = colors.primaryInk)
+                            YuyuIconView(icon = YuyuIcon.Slash, size = 17.dp, tint = colors.iconInk)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(text = shown, style = YuyuType.mono, color = colors.ink)
                                 Text(
@@ -2351,10 +2351,10 @@ internal fun MarketMcpInstallFlowSheet(
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(CircleShape)
-                                        .background(colors.primaryBg),
+                                        .background(colors.subtle),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    YuyuIconView(icon = YuyuIcon.Laptop, size = 16.dp, tint = colors.primaryInk)
+                                    YuyuIconView(icon = YuyuIcon.Laptop, size = 16.dp, tint = colors.iconInk)
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -2630,10 +2630,10 @@ internal fun MarketMcpInstallFlowSheet(
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(CircleShape)
-                                        .background(colors.primaryBg),
+                                        .background(colors.subtle),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    DotMatrix(size = 15.dp, color = colors.primaryInk, animated = true)
+                                    DotMatrix(size = 15.dp, color = colors.ink3, animated = true)
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

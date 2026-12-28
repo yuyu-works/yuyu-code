@@ -206,7 +206,7 @@ fun BotSpaceView(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        YuyuIconView(icon = YuyuIcon.FolderOpen, size = 20.dp, tint = colors.control)
+                        YuyuIconView(icon = YuyuIcon.FolderOpen, size = 20.dp, tint = colors.iconInk)
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = current?.displayPath?.takeIf { it.isNotBlank() } ?: YuyuStrings.tf("%@’s files", bot.name),
@@ -285,7 +285,7 @@ fun BotSpaceView(
                         .padding(vertical = 32.dp),
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                 }
             }
         } else if (!hasAnyFiles) {
@@ -419,7 +419,7 @@ private fun BotSpacePartitionCard(
                 YuyuIconView(
                     icon = if (isFolder) YuyuIcon.Folder else YuyuIcon.File,
                     size = 17.dp,
-                    tint = if (isFolder) colors.control else colors.ink2,
+                    tint = if (isFolder) colors.folder else colors.ink2,
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -653,7 +653,7 @@ private fun BotSpaceFilePreviewSheet(
                             .height(160.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                     }
                 }
 
@@ -670,7 +670,7 @@ private fun BotSpaceFilePreviewSheet(
                                     .height(200.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                             }
                         }
                         mediaKind == MediaKind.IMAGE && imageBytes != null -> {
@@ -810,8 +810,8 @@ private fun BotSpaceFilePreviewSheet(
                     if (fileContent?.truncated == true) {
                         BotMiniTag(
                             text = YuyuStrings.t("Preview truncated"),
-                            fg = colors.att,
-                            bg = colors.attTint,
+                            fg = colors.warning,
+                            bg = colors.warningTint,
                         )
                     }
                     Box(

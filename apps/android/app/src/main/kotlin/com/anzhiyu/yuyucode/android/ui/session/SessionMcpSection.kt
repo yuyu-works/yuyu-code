@@ -584,7 +584,7 @@ private fun SessionMcpRow(
                     modifier = Modifier.size(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    DotMatrix(size = 12.dp, color = colors.control, animated = true)
+                    DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                 }
             } else if (server.off) {
                 YuyuButton(
@@ -767,6 +767,7 @@ private fun sessionMcpStateVisual(state: SessionMcpRunState): SessionMcpStateVis
     return when (state) {
         is SessionMcpRunState.Running -> SessionMcpStateVisual(
             label = YuyuStrings.t("Connected"),
+            // color-role: a server that is up, not an agent at work
             ink = colors.success,
         )
         SessionMcpRunState.Idle -> SessionMcpStateVisual(
@@ -775,7 +776,7 @@ private fun sessionMcpStateVisual(state: SessionMcpRunState): SessionMcpStateVis
         )
         SessionMcpRunState.Starting -> SessionMcpStateVisual(
             label = YuyuStrings.t("Starting…"),
-            ink = colors.primaryInk,
+            ink = colors.ink3,
         )
         SessionMcpRunState.NeedsSignIn -> SessionMcpStateVisual(
             label = YuyuStrings.t("Needs sign-in"),
@@ -1155,7 +1156,7 @@ fun SessionMcpServerSheet(
                                 .background(colors.subtle),
                             contentAlignment = Alignment.Center,
                         ) {
-                            DotMatrix(size = 14.dp, color = colors.control, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         }
                     } else {
                         if (server.routed) {
@@ -1260,7 +1261,7 @@ fun SessionMcpServerSheet(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = YuyuStrings.t("Loading tools…"),
@@ -1511,7 +1512,7 @@ fun SessionMcpToolReviewSheet(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = YuyuStrings.t("Reading the changes…"),
@@ -2001,7 +2002,7 @@ private fun SessionMcpSignInSheet(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DotMatrix(size = 15.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 15.dp, color = colors.ink3, animated = true)
                         Spacer(Modifier.width(8.dp))
                         Text(YuyuStrings.t("Starting…"), style = YuyuType.facts, color = colors.ink3)
                     }

@@ -955,7 +955,7 @@ private fun ShareSheetScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (copies == null) {
-                                DotMatrix(size = 15.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 15.dp, color = colors.ink3, animated = true)
                             } else {
                                 YuyuIconView(icon = YuyuIcon.Attach, size = 16.dp, tint = colors.ink)
                             }

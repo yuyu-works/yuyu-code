@@ -1878,10 +1878,10 @@ private fun RadioGroupNodeView(node: GenUiNode.RadioGroup, ctx: GenUiRenderConte
                                         .weight(1f)
                                         .heightIn(min = 44.dp)
                                         .clip(shape)
-                                        .background(if (selected) colors.attTint else colors.card)
+                                        .background(if (selected) colors.controlTint else colors.card)
                                         .border(
                                             width = if (selected) 1.25.dp else 0.75.dp,
-                                            color = if (selected) colors.fox else colors.line,
+                                            color = if (selected) colors.control else colors.line,
                                             shape = shape,
                                         )
                                         .clickable(enabled = ctx.interactive) {

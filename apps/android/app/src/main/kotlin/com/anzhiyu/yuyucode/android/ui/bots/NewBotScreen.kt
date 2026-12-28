@@ -539,7 +539,7 @@ fun NewBotScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(colors.attTint)
+                                    .background(colors.warningTint)
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -547,7 +547,7 @@ fun NewBotScreen(
                                 YuyuIconView(
                                     icon = YuyuIcon.Alert,
                                     size = 15.dp,
-                                    tint = colors.att,
+                                    tint = colors.warning,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                                 Text(

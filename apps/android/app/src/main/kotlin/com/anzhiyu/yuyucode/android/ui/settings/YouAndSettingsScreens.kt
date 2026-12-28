@@ -1990,7 +1990,7 @@ private fun YouSignInPromptCard(
             Text(
                 text = signedOutReason.localizedNotice(),
                 style = YuyuType.facts,
-                color = colors.att,
+                color = colors.warning,
             )
         }
 
@@ -2465,7 +2465,7 @@ private fun AccountSettingsSubScreen(
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         }
                     }
                 } else {
@@ -2743,7 +2743,7 @@ private fun AccountSettingsSubScreen(
                                 ) {
                                     DotMatrix(
                                         size = 16.dp,
-                                        color = colors.control,
+                                        color = colors.ink3,
                                     )
                                     Text(
                                         text = if (YuyuStrings.isChinese()) "正在读取设备列表…" else "Loading devices…",
@@ -4145,8 +4145,8 @@ private fun NotificationsSettingsSubScreen(
                 item(key = "notif_denied_banner") {
                     YuyuCard(
                         modifier = Modifier.fillMaxWidth(),
-                        backgroundColor = colors.attTint,
-                        borderColor = colors.attRing,
+                        backgroundColor = colors.warningTint,
+                        borderColor = colors.warning.copy(alpha = 0.25f),
                         cornerRadius = 15.dp,
                         padding = PaddingValues(14.dp),
                     ) {
@@ -4158,10 +4158,10 @@ private fun NotificationsSettingsSubScreen(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.fox.copy(alpha = 0.14f)),
+                                    .background(colors.limitWarn.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                YuyuIconView(icon = YuyuIcon.BellOff, size = 18.dp, tint = colors.fox)
+                                YuyuIconView(icon = YuyuIcon.BellOff, size = 18.dp, tint = colors.warning)
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 SelectionContainer {
@@ -4373,7 +4373,6 @@ private fun NotificationsSettingsSubScreen(
                                     YuyuStrings.t("Show active sessions and pending requests in the status bar and on the Lock Screen")
                             },
                             icon = if (oemEnv.supportsNativeFluidCloud) YuyuIcon.Cloud else YuyuIcon.Activity,
-                            iconTint = if (oemEnv.supportsNativeFluidCloud) colors.control else colors.iconInk,
                             checked = liveUpdates,
                             enabled = controlsActive,
                             onCheckedChange = { on ->
@@ -4648,6 +4647,7 @@ private fun AppearanceSettingsSubScreen(
                                 if (themeState.brokenActiveTheme != null) {
                                     YuyuTag(
                                         text = YuyuStrings.t("Needs attention"),
+                                        // color-role: a theme that does not load is a warning
                                         color = colors.warning,
                                         background = colors.warningTint,
                                     )

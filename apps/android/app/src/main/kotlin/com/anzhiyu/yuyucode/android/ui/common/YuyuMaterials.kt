@@ -220,7 +220,7 @@ fun YuyuGlassIconButton(
                 if (loading) {
                     DotMatrix(
                         size = 14.dp,
-                        color = colors.fox,
+                        color = resolvedTint,
                         animated = true,
                     )
                 } else {

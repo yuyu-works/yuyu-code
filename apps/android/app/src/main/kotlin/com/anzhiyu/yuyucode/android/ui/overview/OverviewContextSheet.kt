@@ -371,7 +371,7 @@ private fun ContextDiffTabBody(
                 .padding(32.dp),
             contentAlignment = Alignment.Center,
         ) {
-            DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.fox)
+            DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.ink3)
         }
         return
     }
@@ -601,7 +601,7 @@ private fun ContextArtifactTabBody(
                         .padding(vertical = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.fox)
+                    DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.ink3)
                 }
             } else {
                 val previewText = previewMarkdown?.trim()?.takeIf { it.isNotEmpty() }
@@ -676,7 +676,7 @@ private fun ContextThreadTabBody(
                 .padding(32.dp),
             contentAlignment = Alignment.Center,
         ) {
-            DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.fox)
+            DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.ink3)
         }
         return
     }

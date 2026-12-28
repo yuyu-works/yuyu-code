@@ -1205,7 +1205,7 @@ private fun PanoramaLiveJobRow(
     val colors = Palette.colors
     val dotColor = when (job.state) {
         OverviewLiveJobState.NeedsYou -> colors.attDot
-        OverviewLiveJobState.Running -> colors.ok
+        OverviewLiveJobState.Running -> colors.fox
         OverviewLiveJobState.Background, OverviewLiveJobState.Queued, OverviewLiveJobState.Paused -> colors.faint
     }
     val elapsed = if (job.startedAtMs > 0L) formatElapsedSince(job.startedAtMs.toDouble()) else ""

@@ -1467,13 +1467,13 @@ private fun ProjectTreeNodeItem(
     } else {
         ""
     }
-    val leadingActions = remember(session, task, pinLabel, readLabel, colors.usageOrange, colors.control) {
+    val leadingActions = remember(session, task, pinLabel, readLabel, colors.info, colors.control) {
         if (session != null) {
             listOf(
                 SwipeRowAction(
                     icon = if (session.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
                     label = pinLabel,
-                    backgroundColor = colors.usageOrange,
+                    backgroundColor = colors.info,
                     onClick = { latestOnPinSession(session) },
                 ),
                 SwipeRowAction(
@@ -1488,7 +1488,7 @@ private fun ProjectTreeNodeItem(
                 SwipeRowAction(
                     icon = if (task.pinnedAt != null) YuyuIcon.Unpin else YuyuIcon.Pin,
                     label = pinLabel,
-                    backgroundColor = colors.usageOrange,
+                    backgroundColor = colors.info,
                     onClick = { latestOnPinTask(task) },
                 ),
             )
@@ -2419,7 +2419,7 @@ fun ProjectWorktreeSettingsScreen(
             }
             if (allowed && loaded != null) {
                 if (saving) {
-                    DotMatrix(size = 14.dp, color = colors.fox, modifier = Modifier.padding(end = 14.dp))
+                    DotMatrix(size = 14.dp, color = colors.ink3, modifier = Modifier.padding(end = 14.dp))
                 } else {
                     TextButton(
                         enabled = !fieldsDisabled,
@@ -2484,7 +2484,7 @@ fun ProjectWorktreeSettingsScreen(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 18.dp, color = colors.fox)
+                        DotMatrix(size = 18.dp, color = colors.ink3)
                     }
                 }
                 else -> {

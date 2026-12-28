@@ -1448,6 +1448,7 @@ fun SessionScreen(
                     SessionGlassHeaderPill(
                         icon = YuyuIcon.Refresh,
                         text = staleThread,
+                        // color-role: the notice's own mark, not its Retry
                         iconTint = colors.warning,
                         actionLabel = YuyuStrings.t("Retry"),
                         onAction = { sessionModel.reloadSnapshot() },
@@ -1536,7 +1537,7 @@ fun SessionScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                             Text(YuyuStrings.t("Opening session…"), style = YuyuType.facts, color = colors.ink3)
                         }
                     }
@@ -1582,7 +1583,7 @@ fun SessionScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     if (sessionState.loadingOlder) {
-                                        DotMatrix(size = 10.dp, color = colors.fox, animated = true)
+                                        DotMatrix(size = 10.dp, color = colors.ink3, animated = true)
                                         Text(YuyuStrings.t("Loading earlier…"), style = YuyuType.tag, color = colors.ink3)
                                     } else {
                                         YuyuIconView(icon = YuyuIcon.ArrowUp, size = 12.dp, tint = colors.ink2)
@@ -3345,7 +3346,7 @@ private fun MessageOutlineScrubber(
                         Text(
                             text = "${shownIndex + 1} / ${entries.size}",
                             style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
-                            color = colors.fox,
+                            color = colors.control,
                         )
                         Text(
                             text = preview.title?.takeIf { it.isNotBlank() } ?: preview.text,
@@ -3887,7 +3888,7 @@ private fun SideChatSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.SideChat, size = 18.dp, tint = colors.control)
+                YuyuIconView(icon = YuyuIcon.SideChat, size = 18.dp, tint = colors.iconInk)
                 Text(
                     text = YuyuStrings.t("Side chat"),
                     style = YuyuType.navTitle,
@@ -4329,7 +4330,7 @@ internal fun SessionJumpButton(
                     JumpButtonState.NewBelow -> YuyuIconView(
                         icon = YuyuIcon.ChevronDown,
                         size = 16.dp,
-                        tint = colors.fox,
+                        tint = colors.control,
                         modifier = Modifier.offset(y = nudgeY.value.dp),
                     )
                     JumpButtonState.Failed -> Text(

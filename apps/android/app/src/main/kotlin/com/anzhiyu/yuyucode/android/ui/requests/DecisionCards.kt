@@ -228,7 +228,7 @@ internal fun DecisionPreviewView(
             loading -> {
                 DotMatrix(
                     size = if (compact) 10.dp else 14.dp,
-                    color = colors.fox,
+                    color = colors.ink3,
                     animated = true,
                 )
             }
@@ -712,7 +712,7 @@ internal fun DecisionDockBody(
                     .background(colors.subtle)
                     .border(
                         width = if (requireNoteHint) 1.dp else 0.5.dp,
-                        color = if (requireNoteHint) colors.attRing else colors.lineSubtle,
+                        color = if (requireNoteHint) colors.warning.copy(alpha = 0.45f) else colors.lineSubtle,
                         shape = fieldShape,
                     )
                     .padding(horizontal = 11.dp, vertical = 9.dp),
@@ -725,7 +725,7 @@ internal fun DecisionDockBody(
                             YuyuStrings.t("Anything else? (optional) It goes with your choice…")
                         },
                         style = YuyuType.facts,
-                        color = if (requireNoteHint) colors.att else colors.faint,
+                        color = if (requireNoteHint) colors.warning else colors.faint,
                     )
                 }
                 BasicTextField(

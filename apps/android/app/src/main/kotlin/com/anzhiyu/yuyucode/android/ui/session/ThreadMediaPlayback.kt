@@ -298,7 +298,7 @@ internal fun ThreadAudioPlayerCard(
                 contentAlignment = Alignment.Center,
             ) {
                 when {
-                    loading -> DotMatrix(size = 13.dp, color = colors.control, animated = true)
+                    loading -> DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                     unsupportedPlayback -> YuyuIconView(icon = YuyuIcon.Music, size = 16.dp, tint = colors.ink3)
                     isPlaying -> YuyuIconView(icon = YuyuIcon.Pause, size = 16.dp, tint = colors.primaryInk)
                     else -> YuyuIconView(icon = YuyuIcon.Play, size = 16.dp, tint = colors.primaryInk)
@@ -553,7 +553,7 @@ internal fun ThreadVideoPlayerCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    DotMatrix(size = 16.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 16.dp, color = colors.ink3, animated = true)
                     Text(YuyuStrings.t("Loading video…"), style = YuyuType.tag, color = colors.ink3)
                 }
             }

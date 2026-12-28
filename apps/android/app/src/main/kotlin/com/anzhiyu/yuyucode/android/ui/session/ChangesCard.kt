@@ -335,7 +335,7 @@ private fun ChangesFileRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            DotMatrix(size = 11.dp, color = colors.control, animated = true)
+                            DotMatrix(size = 11.dp, color = colors.ink3, animated = true)
                             Text(
                                 text = YuyuStrings.t("Loading diff…"),
                                 style = YuyuType.tag,

@@ -467,7 +467,7 @@ fun BotMemoryView(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                     }
                 }
             } else if (filteredEntries.isEmpty() && proposals.isEmpty()) {

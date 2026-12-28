@@ -700,7 +700,7 @@ fun ArtifactsTabScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            DotMatrix(size = 12.dp, color = colors.fox, animated = true)
+                                            DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                                             Text(
                                                 text = YuyuStrings.t("Reading the artifacts…"),
                                                 style = YuyuType.facts,
@@ -720,7 +720,7 @@ fun ArtifactsTabScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            DotMatrix(size = 12.dp, color = colors.control, animated = true)
+                                            DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                                             Text(
                                                 text = YuyuStrings.t("Exporting…"),
                                                 style = YuyuType.facts,

@@ -864,7 +864,7 @@ private fun PersonalAgentReceiptJobBlock(
             colors.ink3,
             colors.subtle,
         )
-        cutOff -> Triple(YuyuStrings.t("Interrupted"), colors.att, colors.attTint)
+        cutOff -> Triple(YuyuStrings.t("Interrupted"), colors.warning, colors.warningTint)
         status.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         status == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.ink2, colors.subtle)
         status == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
@@ -1611,7 +1611,7 @@ fun BotReassignSheet(
                             }
                         }
                         when {
-                            rowBusy -> DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                            rowBusy -> DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                             candidate.isCurrent -> {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1688,7 +1688,7 @@ fun BotReassignSheet(
                         )
                     }
                     when {
-                        selfBusy -> DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                        selfBusy -> DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                         isCurrentlySelf -> {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2045,7 +2045,7 @@ fun PersonalAgentDeliverablesCard(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            YuyuIconView(icon = YuyuIcon.Pr, size = 15.dp, tint = colors.control)
+                                            YuyuIconView(icon = YuyuIcon.Pr, size = 15.dp, tint = colors.iconInk)
                                             Text(
                                                 text = entry.projectName.ifBlank { YuyuStrings.t("Code delivery") },
                                                 style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
@@ -2238,7 +2238,7 @@ private fun DeliverableArtifactRow(
                 YuyuIconView(
                     icon = deliverableKindIcon(artifact.artifactType),
                     size = 16.dp,
-                    tint = colors.control,
+                    tint = colors.ink2,
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -2318,7 +2318,7 @@ private fun DeliverableFileRow(
             }
         }
         if (downloading) {
-            DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+            DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
         } else {
             YuyuIconView(icon = YuyuIcon.Share, size = 15.dp, tint = colors.control)
         }
@@ -2644,9 +2644,9 @@ private fun SendBackOptionRow(
             contentAlignment = Alignment.Center,
         ) {
             if (busy) {
-                DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
             } else {
-                YuyuIconView(icon = icon, size = 17.dp, tint = colors.control)
+                YuyuIconView(icon = icon, size = 17.dp, tint = colors.iconInk)
             }
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2817,7 +2817,7 @@ fun PersonalAgentHandoffCard(
             colors.ink3,
             colors.subtle,
         )
-        cutOff -> Triple(YuyuStrings.t("Interrupted"), colors.att, colors.attTint)
+        cutOff -> Triple(YuyuStrings.t("Interrupted"), colors.warning, colors.warningTint)
         effectiveStatus.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         effectiveStatus == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.ink2, colors.subtle)
         effectiveStatus == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
@@ -3180,7 +3180,7 @@ fun PendingBotSharesStrip(
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                     if (sending) {
-                        DotMatrix(size = 12.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                     } else {
                         YuyuIconView(
                             icon = if (failed) YuyuIcon.AlertCircle else YuyuIcon.WifiOff,

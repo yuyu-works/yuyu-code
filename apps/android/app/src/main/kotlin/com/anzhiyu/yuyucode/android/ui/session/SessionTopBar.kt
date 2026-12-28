@@ -495,7 +495,7 @@ private fun SessionTitleLabel(
                         color = when (subtitle.visual) {
                             HostLinkVisual.Online -> colors.ok
                             HostLinkVisual.Reconnecting -> colors.warning
-                            HostLinkVisual.Connecting -> colors.control
+                            HostLinkVisual.Connecting -> colors.ink3
                             else -> colors.ink3
                         },
                         maxLines = 1,

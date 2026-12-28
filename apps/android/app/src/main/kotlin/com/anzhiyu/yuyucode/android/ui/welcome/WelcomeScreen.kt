@@ -2034,7 +2034,7 @@ private fun WelcomeStepComputers(
                             .height(72.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                     }
                 }
                 failed -> {
@@ -2093,7 +2093,7 @@ private fun WelcomeStepComputers(
                             number = 3,
                             text = YuyuStrings.t("It appears here by itself"),
                             trailing = {
-                                DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                             },
                         )
                     }
@@ -2320,7 +2320,7 @@ private fun WelcomeStepInstall(
                         number = 3,
                         text = YuyuStrings.t("It appears here by itself"),
                         trailing = {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         },
                     )
                 }

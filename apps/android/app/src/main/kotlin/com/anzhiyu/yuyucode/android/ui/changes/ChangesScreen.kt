@@ -389,7 +389,7 @@ fun ChangesPanelScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (loading && currentStatus != null) {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         } else {
                             YuyuIconView(icon = YuyuIcon.Refresh, size = 16.dp, tint = colors.ink)
                         }
@@ -402,7 +402,7 @@ fun ChangesPanelScreen(
             when {
                 loading && currentStatus == null -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                     }
                 }
                 loadError != null && currentStatus == null -> {
@@ -1145,7 +1145,7 @@ fun DiffViewerScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             errorText != null -> {
@@ -1391,7 +1391,7 @@ private fun BranchHeaderCard(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (fetching) {
-                    DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                 } else {
                     YuyuIconView(icon = YuyuIcon.Refresh, size = 14.dp, tint = if (canFetch) colors.ink else colors.disabled)
                 }
@@ -2127,7 +2127,7 @@ private fun ExpandableCommitRow(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (details == null) {
-                    DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                 } else {
                     if (!details.body.isNullOrBlank()) {
                         Text(text = details.body!!, style = YuyuType.facts, color = colors.ink2)
@@ -2373,7 +2373,7 @@ private fun CommitModalSheet(
                 contentAlignment = Alignment.Center,
             ) {
                 if (drafting) {
-                    DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                 } else {
                     YuyuIconView(icon = YuyuIcon.Refresh, size = 15.dp, tint = colors.iconInk)
                 }
@@ -2511,7 +2511,7 @@ private fun CreatePullRequestModalSheet(
         )
         if (drafting) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DotMatrix(size = 12.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                 Text(text = YuyuStrings.t("Drafting…"), style = YuyuType.tag, color = colors.ink3)
             }
         }

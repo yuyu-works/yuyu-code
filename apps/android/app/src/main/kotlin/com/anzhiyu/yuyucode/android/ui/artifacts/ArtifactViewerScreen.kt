@@ -857,7 +857,7 @@ fun ArtifactViewerScreen(
             when {
                 loading && payload == null -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 24.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 24.dp, color = colors.ink3, animated = true)
                     }
                 }
                 errorText != null && payload == null -> {
@@ -3940,7 +3940,7 @@ private fun CanvasFocusedPageOverlay(
                 if (failed) {
                     Text(YuyuStrings.t("Could not open this artifact"), style = YuyuType.body, color = colors.ink)
                 } else {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
         } else {
@@ -4999,9 +4999,9 @@ private fun ArtifactForwardActionRow(
             contentAlignment = Alignment.Center,
         ) {
             if (busy) {
-                DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
             } else {
-                YuyuIconView(icon = icon, size = 17.dp, tint = colors.control)
+                YuyuIconView(icon = icon, size = 17.dp, tint = colors.iconInk)
             }
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

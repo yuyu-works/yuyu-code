@@ -255,7 +255,7 @@ fun BotAvatarView(
             !showStatusDot -> null
             offline -> colors.disabled
             status == BotStatus.NEEDS_YOU -> colors.attDot
-            status == BotStatus.RUNNING -> colors.online
+            status == BotStatus.RUNNING -> colors.fox
             status == BotStatus.PAUSED -> colors.disabled
             status == BotStatus.IDLE && unread -> colors.control
             status == BotStatus.IDLE && showReadyDot -> colors.online
@@ -626,7 +626,7 @@ fun botRequestStatusColors(status: BotRequestStatus): Triple<String, Color, Colo
     val colors = Palette.colors
     return when (status) {
         BotRequestStatus.WaitingUser -> Triple(YuyuStrings.t("Needs approval"), colors.attTint, colors.att)
-        BotRequestStatus.Running -> Triple(YuyuStrings.t("Running"), colors.primaryBg, colors.primaryInk)
+        BotRequestStatus.Running -> Triple(YuyuStrings.t("Running"), colors.attTint, colors.att)
         BotRequestStatus.Received,
         BotRequestStatus.Queued,
         -> Triple(YuyuStrings.t("Queued"), colors.subtle, colors.ink2)
@@ -908,10 +908,10 @@ fun BotHandoffRow(
             modifier = Modifier
                 .size(26.dp)
                 .clip(RoundedCornerShape(percent = 26))
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Bot, size = 14.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Bot, size = 14.dp, tint = colors.iconInk)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
@@ -1062,9 +1062,9 @@ fun BotChangeTimelineCard(
                 if (model.widerThanProposer) {
                     BotMiniTag(
                         text = YuyuStrings.t("Wider than proposer"),
-                        fg = colors.att,
-                        bg = colors.attTint,
-                        border = colors.attRing,
+                        fg = colors.warning,
+                        bg = colors.warningTint,
+                        border = colors.warning.copy(alpha = 0.3f),
                     )
                 }
             }
@@ -1357,7 +1357,7 @@ internal fun BotActionSheet(
             BotSheetActionRow(
                 icon = if (item.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
                 label = if (item.isPinned) YuyuStrings.t("Unpin Bot") else YuyuStrings.t("Pin Bot"),
-                iconTint = if (item.isPinned) colors.ink2 else colors.usageOrange,
+                iconTint = colors.ink2,
                 onClick = {
                     onTogglePin()
                     onDismiss()
@@ -1371,7 +1371,6 @@ internal fun BotActionSheet(
                     } else {
                         YuyuStrings.t("Set as Personal Assistant")
                     },
-                    iconTint = if (item.isPersonalAgent) colors.ink2 else colors.primaryInk,
                     onClick = {
                         onTogglePersonalAgent()
                         onDismiss()

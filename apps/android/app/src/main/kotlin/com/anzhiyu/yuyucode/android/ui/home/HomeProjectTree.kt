@@ -680,13 +680,13 @@ internal fun HomeTreeSessionRow(
     } else {
         ""
     }
-    val leadingActions = remember(session, task, pinLabel, readLabel, colors.usageOrange, colors.control) {
+    val leadingActions = remember(session, task, pinLabel, readLabel, colors.info, colors.control) {
         if (session != null) {
             listOf(
                 SwipeRowAction(
                     icon = if (session.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
                     label = pinLabel,
-                    backgroundColor = colors.usageOrange,
+                    backgroundColor = colors.info,
                     onClick = { latestOnPinSession(session) },
                 ),
                 SwipeRowAction(
@@ -701,7 +701,7 @@ internal fun HomeTreeSessionRow(
                 SwipeRowAction(
                     icon = if (task.pinnedAt != null) YuyuIcon.Unpin else YuyuIcon.Pin,
                     label = pinLabel,
-                    backgroundColor = colors.usageOrange,
+                    backgroundColor = colors.info,
                     onClick = { latestOnPinTask(task) },
                 ),
             )

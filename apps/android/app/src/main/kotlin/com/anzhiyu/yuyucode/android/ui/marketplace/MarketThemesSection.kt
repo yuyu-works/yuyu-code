@@ -456,7 +456,7 @@ internal fun ThemeDiscoverRow(
             when {
                 isBusy -> {
                     Box(modifier = Modifier.width(64.dp).height(34.dp), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 14.dp, color = colors.control, animated = true)
+                        DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                     }
                 }
                 isActive -> {

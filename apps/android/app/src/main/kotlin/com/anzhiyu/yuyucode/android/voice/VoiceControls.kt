@@ -324,7 +324,7 @@ internal fun RecordingContent(
             if (recording) {
                 Box(Modifier.size(7.dp).background(colors.dangerStrong, CircleShape))
             } else {
-                DotMatrix(size = 12.dp, color = colors.control)
+                DotMatrix(size = 12.dp, color = colors.ink3)
             }
             Text(when {
                 phase == VoicePhase.FINALIZING -> label("Finishing recognition…", "正在完成识别…")

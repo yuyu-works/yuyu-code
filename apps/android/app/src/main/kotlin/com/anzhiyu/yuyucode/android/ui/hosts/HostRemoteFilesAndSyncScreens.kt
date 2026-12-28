@@ -296,7 +296,7 @@ internal fun HostFileBrowserScreen(
             if (loading) {
                 item {
                     Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 18.dp, color = colors.control)
+                        DotMatrix(size = 18.dp, color = colors.ink3)
                     }
                 }
             } else {
@@ -364,7 +364,7 @@ internal fun HostFileBrowserScreen(
                                         else -> YuyuIcon.File
                                     },
                                     size = 18.dp,
-                                    tint = if (entry.isDirectory) colors.primaryInk else colors.ink3,
+                                    tint = if (entry.isDirectory) colors.folder else colors.ink3,
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -657,7 +657,7 @@ fun HostCloudSyncScreen(
             trailing = {
                 if (actionBusy || sync?.status == "syncing") {
                     Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 14.dp, color = colors.control)
+                        DotMatrix(size = 14.dp, color = colors.ink3)
                     }
                 } else {
                     YuyuButton(
@@ -683,7 +683,7 @@ fun HostCloudSyncScreen(
             if (loading && sync == null) {
                 item {
                     Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 18.dp, color = colors.control)
+                        DotMatrix(size = 18.dp, color = colors.ink3)
                     }
                 }
             } else if (sync != null) {
@@ -710,7 +710,7 @@ fun HostCloudSyncScreen(
                                         style = YuyuType.facts,
                                         color = when (standing) {
                                             HostSyncStanding.FAILED -> colors.dangerStrong
-                                            HostSyncStanding.WAITING -> colors.warning
+                                            HostSyncStanding.WAITING -> colors.att
                                             else -> colors.ink3
                                         },
                                     )
@@ -732,7 +732,7 @@ fun HostCloudSyncScreen(
                                     icon = null,
                                     tone = when (standing) {
                                         HostSyncStanding.FAILED -> "danger"
-                                        HostSyncStanding.WAITING -> "warn"
+                                        HostSyncStanding.WAITING -> "fox"
                                         else -> "neutral"
                                     },
                                 )

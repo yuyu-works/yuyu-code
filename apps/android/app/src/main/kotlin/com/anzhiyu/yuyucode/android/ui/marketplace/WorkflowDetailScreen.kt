@@ -326,10 +326,11 @@ fun WorkflowDetailScreen(
                                     color = colors.ink,
                                     modifier = Modifier.weight(1f),
                                 )
+                                val awaitsApproval = entry.approval == WorkflowApproval.PENDING || entry.approval == WorkflowApproval.CHANGED
                                 YuyuTag(
                                     text = entry.approval.rawValue.uppercase(Locale.ROOT),
-                                    color = if (entry.usable) colors.success else colors.warning,
-                                    background = if (entry.usable) colors.successTint else colors.warningTint,
+                                    color = if (entry.usable) colors.success else if (awaitsApproval) colors.att else colors.warning,
+                                    background = if (entry.usable) colors.successTint else if (awaitsApproval) colors.attTint else colors.warningTint,
                                 )
                                 YuyuSwitch(
                                     checked = entry.enabled,
@@ -387,7 +388,7 @@ fun WorkflowDetailScreen(
                         val effectiveApprovedAt = file?.approved?.approvedAt ?: entry.approvedAt
                         val effectiveChangedAt = file?.approved?.changedAt ?: entry.changedAt
                         item {
-                            YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.warning.copy(alpha = 0.35f)) {
+                            YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.attRing) {
                                 SelectionContainer {
                                     Text(
                                         text = if (entry.approval == WorkflowApproval.CHANGED) {
@@ -496,10 +497,10 @@ fun WorkflowDetailScreen(
                                                 modifier = Modifier
                                                     .size(26.dp)
                                                     .clip(CircleShape)
-                                                    .background(if (node.by == StepBy.YOU) colors.warningTint else colors.primaryBg)
+                                                    .background(colors.subtle)
                                                     .border(
                                                         0.5.dp,
-                                                        if (node.by == StepBy.YOU) colors.warning else colors.control,
+                                                        colors.line,
                                                         CircleShape,
                                                     ),
                                                 contentAlignment = Alignment.Center,
@@ -507,7 +508,7 @@ fun WorkflowDetailScreen(
                                                 Text(
                                                     text = "${idx + 1}",
                                                     style = YuyuType.tag.copy(fontWeight = FontWeight.Bold),
-                                                    color = if (node.by == StepBy.YOU) colors.warning else colors.primaryInk,
+                                                    color = colors.ink2,
                                                 )
                                             }
                                             if (idx < flowchart.nodes.lastIndex) {
@@ -535,14 +536,14 @@ fun WorkflowDetailScreen(
                                                 Text(text = node.name, style = YuyuType.rowTitle, color = colors.ink)
                                                 YuyuTag(
                                                     text = if (node.by == StepBy.YOU) YuyuStrings.t("You") else YuyuStrings.t("Agent"),
-                                                    color = if (node.by == StepBy.YOU) colors.warning else colors.primaryInk,
-                                                    background = if (node.by == StepBy.YOU) colors.warningTint else colors.primaryBg,
+                                                    color = colors.ink2,
+                                                    background = colors.subtle,
                                                 )
                                                 if (node.youReview) {
                                                     YuyuTag(
                                                         text = YuyuStrings.t("Review (step)"),
-                                                        color = colors.violet,
-                                                        background = colors.violetTint,
+                                                        color = colors.ink2,
+                                                        background = colors.subtle,
                                                     )
                                                 }
                                             }
@@ -558,7 +559,7 @@ fun WorkflowDetailScreen(
                                                     Text(
                                                         text = "$arrowPrefix${workflow.outcomeName(edge.from, edge.outcome, locale)}: $dest",
                                                         style = YuyuType.facts,
-                                                        color = if (edge.back) colors.warning else colors.ink3,
+                                                        color = colors.ink3,
                                                     )
                                                 }
                                             }
@@ -1072,7 +1073,7 @@ private fun WorkflowFileSheet(
                                 .height(180.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                         }
                     }
                     failure != null -> {

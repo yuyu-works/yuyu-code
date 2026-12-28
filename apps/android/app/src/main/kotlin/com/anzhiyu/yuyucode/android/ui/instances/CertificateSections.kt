@@ -276,7 +276,7 @@ internal fun ServerLoadingCard(statusText: String) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                DotMatrix(size = 15.dp, color = colors.control)
+                DotMatrix(size = 15.dp, color = colors.ink3)
                 Text(
                     text = statusText,
                     style = YuyuType.body,
@@ -662,8 +662,8 @@ private fun FingerprintMatchBadge(result: FingerprintMatchResult) {
             )
             FingerprintMatchResult.INVALID_FORMAT -> YuyuTag(
                 text = YuyuInstanceStrings.t("Invalid format"),
-                color = colors.att,
-                background = colors.attTint,
+                color = colors.warning,
+                background = colors.warningTint,
             )
             FingerprintMatchResult.EMPTY, FingerprintMatchResult.COPIED_FROM_PAGE -> Unit
         }
@@ -854,7 +854,7 @@ internal fun EgressDisclosureSection(policy: EffectiveInstancePolicy) {
             if (policy.allowedModelHosts.isNotEmpty()) {
                 PolicyBulletRow(
                     icon = YuyuIcon.Cpu,
-                    iconTint = colors.primaryInk,
+                    iconTint = colors.ink2,
                     title = YuyuInstanceStrings.t("Models"),
                     detail = policy.allowedModelHosts.joinToString(", "),
                 )
@@ -862,7 +862,7 @@ internal fun EgressDisclosureSection(policy: EffectiveInstancePolicy) {
             if (policy.allowedCodeHosts.isNotEmpty()) {
                 PolicyBulletRow(
                     icon = YuyuIcon.Branch,
-                    iconTint = colors.primaryInk,
+                    iconTint = colors.ink2,
                     title = YuyuInstanceStrings.t("Code"),
                     detail = policy.allowedCodeHosts.joinToString(", "),
                 )

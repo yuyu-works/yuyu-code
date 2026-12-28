@@ -1365,7 +1365,7 @@ fun HostLoadScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (hostUi.linkVisual == HostLinkVisual.Online) {
-                                DotMatrix(size = 22.dp, color = colors.control)
+                                DotMatrix(size = 22.dp, color = colors.ink3)
                                 Text(
                                     text = YuyuStrings.t("Waiting for live metrics…"),
                                     style = YuyuType.facts,
@@ -1383,7 +1383,7 @@ fun HostLoadScreen(
                     }
                 }
             } else {
-                // 实时双折线图卡片（CPU 蓝线 + Memory 橙/压力色线）
+                // 实时双折线图卡片（CPU 蓝线 + Memory 紫/压力色线）
                 item {
                     val now = System.currentTimeMillis()
                     val filtered = remember(live?.readings, window) {
@@ -1392,7 +1392,7 @@ fun HostLoadScreen(
                     val memLineColor = when (load.memory.level) {
                         LoadLevel.CRITICAL -> colors.dangerStrong
                         LoadLevel.WARN -> colors.limitWarn
-                        LoadLevel.OK -> colors.fox
+                        LoadLevel.OK -> colors.violet
                     }
 
                     val powerSpec = buildHostPowerDisplaySpec(load.power)
@@ -2100,7 +2100,7 @@ private fun AddProjectPathBrowserSheet(
         ) {
             if (loading && folders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.control)
+                    DotMatrix(size = 20.dp, color = colors.ink3)
                 }
             } else if (folders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

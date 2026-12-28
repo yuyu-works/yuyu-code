@@ -826,7 +826,7 @@ internal fun MarketLoadingCard(text: String) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            DotMatrix(size = 16.dp, color = colors.fox, animated = true)
+            DotMatrix(size = 16.dp, color = colors.ink3, animated = true)
             Text(text = text, style = YuyuType.facts, color = colors.ink2)
         }
     }
@@ -834,7 +834,7 @@ internal fun MarketLoadingCard(text: String) {
 
 /** 行内轻量九点阵加载指示器（用于弹窗/按钮/等待授权态）。 */
 @Composable
-internal fun MarketInlineLoading(text: String, color: Color = Palette.colors.fox) {
+internal fun MarketInlineLoading(text: String, color: Color = Palette.colors.ink3) {
     val colors = Palette.colors
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1327,19 +1327,20 @@ internal fun MarketDiscoverRow(
     }
 }
 
-/** Inline orange warning marker (icon + short 2-3 word label). Never uses a left card stripe. */
+/** Inline marker (icon + short 2-3 word label): a warning, or a review that [waits] for the user. Never uses a left card stripe. */
 @Composable
-internal fun MarketWarningInline(text: String) {
+internal fun MarketWarningInline(text: String, waits: Boolean = false) {
     val colors = Palette.colors
+    val ink = if (waits) colors.att else colors.warning
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        YuyuIconView(icon = YuyuIcon.Alert, size = 14.dp, tint = colors.att)
+        YuyuIconView(icon = YuyuIcon.Alert, size = 14.dp, tint = ink)
         Text(
             text = text,
             style = YuyuType.facts.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
-            color = colors.att,
+            color = ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1354,14 +1355,14 @@ internal fun MarketStatusPill(
 ) {
     val colors = Palette.colors
     val fg = when (tone) {
-        "warn" -> colors.att
+        "warn" -> colors.warning
         "ok" -> colors.added
         "info" -> colors.primaryInk
         "danger" -> colors.dangerStrong
         else -> colors.ink2
     }
     val bg = when (tone) {
-        "warn" -> colors.att.copy(alpha = 0.12f)
+        "warn" -> colors.warning.copy(alpha = 0.12f)
         "ok" -> colors.added.copy(alpha = 0.12f)
         "info" -> colors.primaryBg
         "danger" -> colors.dangerTint

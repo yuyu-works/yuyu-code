@@ -157,7 +157,6 @@ internal val HudGlassBorder = Color(0x2BFFFFFF)
 internal val HudInk = Color(0xFFF5F7FA)
 internal val HudInkMuted = Color(0xB8E2E7F0)
 private val SkyBannerBorder = Color(0x8038BDF8)
-private val SkyBannerAccent = Color(0xFF38BDF8)
 private val AmberBannerBg = Color(0xEB2F210B)
 private val AmberBannerBorder = Color(0x80F59E0B)
 private val AmberBannerAccent = Color(0xFFFBBF24)
@@ -1253,7 +1252,7 @@ private fun ConnectingOverlayCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        DotMatrix(size = 24.dp, color = SkyBannerAccent, animated = true)
+        DotMatrix(size = 24.dp, color = HudInk, animated = true)
         Text(
             text = text,
             style = YuyuType.rowTitle,

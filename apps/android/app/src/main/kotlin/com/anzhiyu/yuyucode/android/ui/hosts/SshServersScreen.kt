@@ -280,7 +280,7 @@ fun SshServersScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (probing) {
                                 Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                                    DotMatrix(size = 14.dp, color = colors.control)
+                                    DotMatrix(size = 14.dp, color = colors.ink3)
                                 }
                             } else if (activeServers.isNotEmpty()) {
                                 HostTopBarIconButton(
@@ -821,7 +821,7 @@ fun SshServerDetailScreen(
                                 enabled = !probing,
                                 onClick = onProbe,
                             )
-                            if (probing) DotMatrix(size = 14.dp, color = colors.control)
+                            if (probing) DotMatrix(size = 14.dp, color = colors.ink3)
                             if (probe != null && (probe.status == SshProbeStatus.NEW_FINGERPRINT || probe.status == SshProbeStatus.MISMATCH)) {
                                 YuyuButton(
                                     text = YuyuStrings.t("Review fingerprint"),

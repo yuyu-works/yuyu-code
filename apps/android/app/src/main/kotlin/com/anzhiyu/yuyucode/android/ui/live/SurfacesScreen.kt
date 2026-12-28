@@ -824,8 +824,8 @@ fun SurfacesPanelScreen(
                 )
                 if (term.agentAllowed == true) {
                     DropdownMenuItem(
-                        text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.warning) },
-                        leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.warning) },
+                        text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.dangerStrong) },
+                        leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.dangerStrong) },
                         onClick = {
                             moreMenuOpen = false
                             scope.launch {
@@ -1071,7 +1071,7 @@ fun SurfacesPanelScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    TurnDots(size = 20.dp, color = colors.fox, animated = true)
+                    TurnDots(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             activeTerminal != null -> {
@@ -1617,7 +1617,7 @@ fun SurfacesPanelScreen(
                                                 textAlign = TextAlign.Center,
                                             )
                                         } else {
-                                            TurnDots(size = 18.dp, color = colors.paneAgent, animated = true)
+                                            TurnDots(size = 18.dp, color = Color.White.copy(alpha = 0.8f), animated = true)
                                             Text(
                                                 text = YuyuStrings.t("Connecting to screen…"),
                                                 style = YuyuType.tag,

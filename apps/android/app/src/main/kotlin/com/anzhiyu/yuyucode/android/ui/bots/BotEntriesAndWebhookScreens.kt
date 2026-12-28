@@ -1303,15 +1303,15 @@ private fun BotWebhookAuthSection(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = colors.attTint,
-                border = BorderStroke(0.5.dp, colors.attRing),
+                color = colors.warningTint,
+                border = BorderStroke(0.5.dp, colors.warning.copy(alpha = 0.3f)),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Alert, size = 15.dp, tint = colors.att)
+                    YuyuIconView(icon = YuyuIcon.Alert, size = 15.dp, tint = colors.warning)
                     Text(
                         text = YuyuStrings.t("Anyone with this URL can trigger this Bot without a secret. Keep the maximum permission level as low as possible."),
                         style = YuyuType.tag.copy(lineHeight = 16.sp),

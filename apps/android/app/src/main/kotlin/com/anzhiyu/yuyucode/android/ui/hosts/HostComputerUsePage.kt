@@ -175,7 +175,7 @@ internal fun HostComputerUsePage(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                DotMatrix(size = 16.dp, color = colors.control, animated = true)
+                                DotMatrix(size = 16.dp, color = colors.ink3, animated = true)
                                 Text(
                                     text = YuyuStrings.tf("Reading from %@…", hostUi.name),
                                     style = YuyuType.facts,
@@ -219,7 +219,7 @@ internal fun HostComputerUsePage(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    DotMatrix(size = 16.dp, color = colors.control, animated = true)
+                                    DotMatrix(size = 16.dp, color = colors.ink3, animated = true)
                                     Text(
                                         text = YuyuStrings.tf("Reading from %@…", hostUi.name),
                                         style = YuyuType.facts,

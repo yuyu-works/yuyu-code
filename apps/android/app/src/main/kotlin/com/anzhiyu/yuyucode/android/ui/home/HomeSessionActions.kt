@@ -878,6 +878,7 @@ internal fun ArchiveProjectConfirmDialog(
                 },
             ) {
                 if (working) {
+                    // color-role: the dots take the button's own ink
                     DotMatrix(size = 13.dp, color = colors.control, animated = true)
                 } else {
                     Text(YuyuStrings.t("Archive"), color = colors.control)

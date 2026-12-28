@@ -1361,7 +1361,7 @@ private fun UploadingAttachmentCard(count: Int) {
         ) {
             DotMatrix(
                 size = 14.dp,
-                color = colors.fox,
+                color = colors.ink3,
                 animated = true,
             )
             Text(

@@ -125,12 +125,12 @@ internal fun BotListChatRow(
             SwipeRowAction(if (unread) YuyuIcon.MailOpen else YuyuIcon.Mail, readLabel, colors.control, onClick = { onChange(readChange) }),
             SwipeRowAction(
                 if (session.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
-                YuyuStrings.t(if (session.isPinned) "Unpin" else "Pin"), colors.usageOrange,
+                YuyuStrings.t(if (session.isPinned) "Unpin" else "Pin"), colors.info,
                 onClick = { if (owner.host.isOnline) owner.host.togglePinSession(session.id, !session.isPinned) },
             ),
         ) else emptyList(),
         archive = if (!interactive || protectedChat) null else SwipeRowAction(
-            if (chat.archived) YuyuIcon.Undo else YuyuIcon.Archive, actionLabel, colors.violet, onClick = { onChange(action) },
+            if (chat.archived) YuyuIcon.Undo else YuyuIcon.Archive, actionLabel, colors.info, onClick = { onChange(action) },
         ),
         delete = if (!interactive || protectedChat) null else SwipeRowAction(
             YuyuIcon.Trash, YuyuStrings.t("Delete"), colors.danger, onClick = { onChange(ChatChange.Delete) },

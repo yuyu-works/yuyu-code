@@ -362,7 +362,7 @@ fun PluginPanelScreen(
             when {
                 loading && viewResult == null -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                     }
                 }
                 transportError != null -> {
@@ -941,7 +941,7 @@ private fun PluginActionsViewBody(
                         }
                     }
                     if (runningActionId == act.id) {
-                        DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                     } else {
                         YuyuIconView(icon = YuyuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
                     }
