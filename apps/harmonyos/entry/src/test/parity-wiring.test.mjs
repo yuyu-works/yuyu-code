@@ -1,6 +1,7 @@
 import { pendingPlanKey } from '../main/ets/state/RequestStore.ts';
 import { supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
@@ -216,6 +217,67 @@ test('the desktop locks before new page actions are consumed, leaving legacy rou
     page.onSecurityChange();
     assert.deepEqual(calls, [[true, undefined]]);
     assert.equal(route.initialConsumed, enabled ? true : undefined);
+  }
+});
+
+test('every route and settings page names its status bar ground in both palettes', () => {
+  const routes = {
+    app: ['project_panel', 'terminal', 'artifact_viewer', 'session', 'subSessions', 'newSubSession', 'bots_list',
+      'bot_chat', 'overview_detail', 'archived', 'worktreeSettings', 'host_desktop', 'host_agent_limits',
+      'host_artifacts_permissions', 'host_device_list', 'host_device_session', 'host_devices', 'create', 'search'],
+    desk: ['host_view', 'parity', 'project', 'noProject', 'bot', 'bot_hub', 'bot_panel', 'bot_work_record', 'bot_settings',
+      'bot_channel_entry', 'bot_webhook', 'new_bot', 'routine_detail', 'new_routine', 'task_detail', 'task_document',
+      'workflow_library', 'workflow_detail', 'hosts', 'host_storage', 'host_import_sessions', 'host_files',
+      'host_load', 'host_diagnostics', 'host_report', 'host_computer_use', 'host_updates', 'host_memory', 'host_roles',
+      'host_agents', 'host_agent_detail', 'host_harnesses', 'host_general', 'host_sessions', 'host_sharing', 'host_plugins',
+      'host_notifications', 'host_providers', 'host_ssh', 'host_sync', 'host_remote_access', 'mcp_server',
+      'marketplace_plugin', 'settings', 'overview', 'market', 'team_page'],
+  };
+  const shell = {
+    app: ['artifacts'],
+    desk: ['search', 'usage', 'you', 'youDetail', 'need', 'library', 'tasks', 'routines', 'botChats', 'botAbout',
+      'computers', 'addComputer'],
+  };
+  const settings = {
+    app: ['themeLibrary'],
+    desk: ['none', 'account', 'server', 'certVerify', 'appearance', 'language', 'about', 'storage', 'help', 'connection',
+      'security', 'input', 'voice', 'whatsNew', 'notificationSounds', 'licenses', 'notifications', 'hostNotifications',
+      'appIcon', 'report'],
+  };
+
+  // A new page needs a deliberate choice here, even when it uses the default ground.
+  function covers(file, declaration, groups) {
+    const text = readFileSync(new URL(`../main/ets/${file}`, import.meta.url), 'utf8');
+    const union = text.match(declaration)[1];
+    const kinds = Array.from(union.matchAll(/['"]([^'"]+)['"]/g), match => match[1]);
+    assert.deepEqual([...groups.app, ...groups.desk].sort(), kinds.sort(), file);
+  }
+  covers('pages/Index.ets', /type NavRouteKind\s*=([^;]+);/, routes);
+  covers('yuyu/parity/YuyuShellNav.ts', /interface ParityRoute\s*\{\s*kind:([^;]+);/, shell);
+  covers('pages/SettingsPage.ets', /type YouSubPage\s*=([^;]+);/, settings);
+
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    const { page } = phone(true);
+    page.palette = () => palette;
+    for (const ground of ['app', 'desk']) {
+      page.settingsSubPage = 'none';
+      for (const kind of routes[ground]) {
+        page.navStack = [{ id: 1, kind }];
+        assert.equal(page.statusBarBackground(), palette[ground], kind);
+      }
+      for (const kind of shell[ground]) {
+        page.navStack = [{ id: 1, kind: 'parity', parity: { kind } }];
+        assert.equal(page.statusBarBackground(), palette[ground], kind);
+      }
+      for (const setting of settings[ground]) {
+        page.settingsSubPage = setting;
+        page.navStack = [{ id: 1, kind: 'settings', parity: { kind: 'youDetail', setting } }];
+        assert.equal(page.statusBarBackground(), palette[ground], setting);
+      }
+    }
+    page.navStack = [{ id: 1, kind: 'task_detail' }];
+    page.showsLostSource = true;
+    assert.equal(page.statusBarBackground(), palette.app);
   }
 });
 

@@ -5045,19 +5045,27 @@ struct Index {
     if (this.security.locked || this.store.showsOnboarding || this.isGated() || top?.kind === 'host_desktop') {
       return colors.app;
     }
-    if (top?.kind === 'task_detail' && !this.showsLostSource && !this.isSplitLayout()) return colors.desk;
-    if (!this.useShellTabs()) return colors.app;
+    if (top?.kind === 'task_detail') return this.showsLostSource ? colors.app : colors.desk;
+    if (!IOS_PARITY_UI) return colors.app;
     if (!top) {
       const thread = this.currentTab === 0 && this.isSplitLayout() &&
         (this.store.activeSessionId !== null || this.activeBotId.length > 0);
-      return thread ? colors.app : colors.desk;
+      return !this.useShellTabs() || thread ? colors.app : colors.desk;
     }
-    if ((top.kind === 'project' || top.kind === 'noProject' || top.kind === 'host_sessions') && !top.computerList) {
-      return colors.desk;
+    if ((top.kind === 'settings' || top.parity?.kind === 'youDetail') && this.settingsSubPage === 'themeLibrary') {
+      return colors.app;
     }
-    const page = top.parity?.kind;
-    return page === 'you' || page === 'need' || page === 'search' || page === 'usage' ||
-      page === 'library' || page === 'routines' || page === 'computers' ? colors.desk : colors.app;
+    if (top.parity) return top.parity.kind === 'artifacts' ? colors.app : colors.desk;
+    if (top.kind === 'project' || top.kind === 'noProject' || top.kind === 'host_sessions') {
+      return top.computerList ? colors.app : colors.desk;
+    }
+    const kind = top.kind;
+    if (kind === 'project_panel' || kind === 'terminal' || kind === 'artifact_viewer' || kind === 'session' ||
+      kind === 'subSessions' || kind === 'newSubSession' || kind === 'bots_list' || kind === 'bot_chat' ||
+      kind === 'overview_detail' || kind === 'archived' || kind === 'worktreeSettings' || kind === 'host_agent_limits' ||
+      kind === 'host_artifacts_permissions' || kind === 'host_device_list' || kind === 'host_device_session' ||
+      kind === 'host_devices' || kind === 'create' || kind === 'search') return colors.app;
+    return colors.desk;
   }
 
   private coversVoiceInput(): boolean {
