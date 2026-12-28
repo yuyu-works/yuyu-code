@@ -655,6 +655,10 @@ describe('mustAsk vs askedByPlugin across permission auto-allow gates', () => {
       }
       return answers
     }
+    if (full) expect(await told({})).toEqual(Array(3).fill({ optionId: 'allow-once' }))
+    const destructive = await told({ risk: 'destructive' })
+    if (bot) expect(destructive).toEqual(Array(3).fill('waits'))
+    else expect(destructive[2]).toEqual({ optionId: 'allow-once' })
     const answer = full ? { optionId: 'allow-once' } : 'waits'
     expect(await told({ mustAsk: true })).toEqual(Array(3).fill(answer))
     expect(await told({ askedByPlugin: true })).toEqual(Array(3).fill('waits'))

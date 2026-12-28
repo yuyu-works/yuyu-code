@@ -40019,24 +40019,32 @@ export class SessionManager {
         }
       }
     }
-    // Workflow step sessions (and policy-governed unranked sub/remote sessions) apply their
-    // unified permission level before prompting the user.
     const policyForGate = live.taskPermission ?? live.record.permissionPolicy ?? null
     const held = this.outsideTurns.isHeld(live)
+    const routineGate =
+      this.routineRunActive(live) && !routineNeedsUser && request.risk !== 'destructive'
+    const ranked = isRanked(harnessOf(live.record.agentId))
+    const fullAccessRoutine =
+      routineGate &&
+      policyForGate?.level === 'full-access' &&
+      !leavingFullAccess(live) &&
+      (ranked ? this.surfaceAccessOf(live.id).fullAccess : !this.policyReplacedByMode(live.id))
     const hasPolicyGate =
       !blockedByPath &&
       !held &&
-      !request.mustAsk &&
       !request.askedByPlugin &&
       live.routineScope === null &&
       !this.autoFixSessions.has(live.id) &&
-      (live.record.origin === 'task' ||
-        ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
-          !isRanked(harnessOf(live.record.agentId)) &&
+      (fullAccessRoutine ||
+        live.record.origin === 'task' ||
+        ((live.record.startedBy !== undefined ||
+          live.record.remoteStartedBy !== undefined ||
+          routineGate) &&
+          !ranked &&
           policyForGate?.level != null &&
           !this.policyReplacedByMode(live.id)))
     if (hasPolicyGate && !requireApproval && !workDecision?.requiresUser) {
-      const optionId = this.permissionScope.stepAnswer(live, request)
+      const optionId = this.permissionScope.stepAnswer(live, request, fullAccessRoutine)
       if (optionId !== null) {
         this.emit(live, [
           {
@@ -40048,6 +40056,7 @@ export class SessionManager {
                 optionId,
                 kind: 'allow_once',
                 ...(live.record.origin === 'task' ? { by: 'task' as const } : {}),
+                ...(routineGate ? { by: 'routine' as const } : {}),
               },
             },
           },
@@ -40128,22 +40137,15 @@ export class SessionManager {
           gateEntry?.kind === 'tool' &&
           riskyRequest(gateEntry.toolKind, gateEntry.rawInput, request.shell)
         ))
-    const fullAccessRoutineAutoAllow =
-      live.record.origin === 'routine' &&
-      live.record.bot !== undefined &&
-      this.routineRunActive(live) &&
-      live.record.permissionPolicy?.level === 'full-access' &&
-      this.surfaceAccessOf(live.id).fullAccess
     // Pi also stores this flag for Full access. In delegated work that flag alone is not a grant.
     if (
       !blockedByPath &&
       !held &&
       !routineNeedsUser &&
       !request.askedByPlugin &&
-      (fullAccessRoutineAutoAllow ||
-        (!request.mustAsk &&
-          live.sessionAlwaysAllow &&
-          (workDecision?.reason === 'other' || !this.surfaceAccessOf(live.id).fullAccess))) &&
+      !request.mustAsk &&
+      live.sessionAlwaysAllow &&
+      (workDecision?.reason === 'other' || !this.surfaceAccessOf(live.id).fullAccess) &&
       !workDecision?.requiresUser &&
       live.routineScope === null &&
       (live.record.origin === 'task' ||

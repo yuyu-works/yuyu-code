@@ -1,5 +1,5 @@
 // Regression tests for CodeBuddy permission mode ranking (#11802, #11439) and unranked
-// full-access routines that still need confirmation for an unrecognized mode.
+// full-access routine permission auto-approval.
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -252,9 +252,8 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
     })
     expect(await currentMode(sessions, fullRun.id)).toBe('bypassPermissions')
     const fullTarget = targets.get((await sessions.open(fullRun.id)).session.acpSessionId!)!
-    // A routine is not an owner-direct session. Its bypass mode must not answer host approval cards.
-    expect(await askWithTimeout(fullTarget, makeToolRequest('cb-bash', 'execute'))).toBe(false)
-    expect(await askWithTimeout(fullTarget, makeToolRequest('cb-other', 'other'))).toBe(false)
+    expect(await askWithTimeout(fullTarget, makeToolRequest('cb-bash', 'execute'))).toBe(true)
+    expect(await askWithTimeout(fullTarget, makeToolRequest('cb-other', 'other'))).toBe(true)
     expect(
       await askWithTimeout(
         fullTarget,
@@ -410,7 +409,38 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
     expect(await currentMode(sessions, child.id)).toBe('acceptEdits')
   })
 
-  it('keeps asking in unranked routines when the default mode does not establish full access', async () => {
+  it.each(['auto', 'accept-edits'] as const)(
+    'applies %s to an unranked routine',
+    async (permissionMode) => {
+      const { sessions, targets } = await setup({ gemini: ['default', 'autoEdit', 'yolo'] })
+      const run = await sessions.createRun({
+        agentId: 'gemini',
+        projectPath: repo,
+        options: {},
+        prompt: 'Update the project',
+        routine: { routineId: 'edit', runId: 'run-edit', trigger: 'manual', scheduledFor: null },
+        scope: { level: 'commands', web: false },
+        mode: null,
+        permissionMode,
+      })
+      const target = targets.get((await sessions.open(run.id)).session.acpSessionId!)!
+      const files = [path.join(repo, 'a.ts')]
+      expect(await askWithTimeout(target, makeToolRequest('edit', 'edit', files))).toBe(true)
+      const entry = (await sessions.snapshot(run.id))?.entries.find((item) => item.id === 'edit')
+      expect(entry?.kind === 'tool' && entry.permissionResult).toMatchObject({ by: 'routine' })
+      expect(
+        await askWithTimeout(target, makeToolRequest('ask', 'edit', files, { mustAsk: true })),
+      ).toBe(false)
+      expect(
+        await askWithTimeout(target, makeToolRequest('risk', 'edit', files, { risk: 'risky' })),
+      ).toBe(false)
+      if (permissionMode === 'accept-edits') {
+        expect(await askWithTimeout(target, makeToolRequest('cmd', 'execute'))).toBe(false)
+      }
+    },
+  )
+
+  it('auto-approves plain tools for unranked harnesses in full-access routines while still prompting on questions and after mode switch', async () => {
     const { sessions, targets } = await setup({
       gemini: ['default', 'read-only', 'autoEdit', 'yolo'],
     })
@@ -428,8 +458,25 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
     expect(await currentMode(sessions, run.id)).toBe('default')
     const target = targets.get((await sessions.open(run.id)).session.acpSessionId!)!
 
-    expect(await askWithTimeout(target, makeToolRequest('u-bash', 'execute'))).toBe(false)
-    expect(await askWithTimeout(target, makeToolRequest('u-other', 'other'))).toBe(false)
+    expect(await askWithTimeout(target, makeToolRequest('u-bash', 'execute'))).toBe(true)
+    expect(await askWithTimeout(target, makeToolRequest('u-other', 'other'))).toBe(true)
+    expect(
+      await askWithTimeout(target, makeToolRequest('u-must', 'execute', [], { mustAsk: true })),
+    ).toBe(true)
+    expect(
+      await askWithTimeout(
+        target,
+        makeToolRequest('u-delete', 'execute', [], { risk: 'destructive' }),
+      ),
+    ).toBe(false)
+    const snap = await sessions.snapshot(run.id)
+    const bashEntry = snap?.entries.find((e) => e.id === 'u-bash')
+    expect(bashEntry?.kind === 'tool' ? bashEntry.permissionResult : null).toEqual({
+      optionId: 'allow-once',
+      kind: 'allow_once',
+      by: 'routine',
+    })
+
     expect(
       await askWithTimeout(
         target,
@@ -456,7 +503,7 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
       ),
     ).toBe(false)
 
-    // Picking a non-full mode explicitly must keep the same protection.
+    // After the user explicitly picks a non-full mode, the start policy no longer auto-approves.
     await sessions.setConfigOption(run.id, 'mode', 'default')
     expect(await askWithTimeout(target, makeToolRequest('u-after-pick', 'execute'))).toBe(false)
   })

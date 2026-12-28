@@ -228,7 +228,7 @@ export function CommitBox({
     if (busy || changesUnavailable || commitPlan.paths.length === 0) return
     const partialFiles = collectPartialFileCommits(projectPath, commitPlan.paths)
     if (partialFiles.length && !canScopeGitWrite(projectPath)) {
-      updateCommitBox(projectPath, { problem: i18n.t('shell:surfaces.list.off.webComputer') })
+      updateCommitBox(projectPath, { problem: i18n.t('tasks:hostTooOld') })
       return
     }
     await generateCommitMessage(projectPath, commitPlan.paths, {
@@ -315,7 +315,7 @@ export function CommitBox({
       const { paths } = check
       const partialFiles = collectPartialFileCommits(projectPath, paths)
       if (partialFiles.length && !canScopeGitWrite(projectPath)) {
-        refuse(i18n.t('shell:surfaces.list.off.webComputer'))
+        refuse(i18n.t('tasks:hostTooOld'))
         return
       }
       const done = await runStep(

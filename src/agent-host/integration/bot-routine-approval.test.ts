@@ -52,11 +52,11 @@ interface Run {
   work(): BotRequest
 }
 
-/** Starts a routine whose agent requests approval for a command, and waits for the ask. */
-async function waitingRun(
+/** Starts a routine whose agent requests approval for a command. */
+async function startRun(
   window: TestPort,
-  options: { bot?: boolean; asks?: number; project?: string; fullAccess?: boolean } = {},
-) {
+  options: { bot?: boolean; project?: string; fullAccess?: boolean } = {},
+): Promise<Run> {
   const bot =
     options.bot === false
       ? null
@@ -80,15 +80,22 @@ async function waitingRun(
     keptRunSessions: 100,
   })
   const { id } = await window.request('routines.runNow', { routineId: routine.id })
-  const started: Run = {
+  return {
     window,
     botId: bot?.id ?? null,
     routineId: routine.id,
     run: () => last(window, 'routine.run', (event) => event.run.id === id)!.run,
     work: () => last(window, 'bot.request', (event) => event.request.botId === bot?.id)!.request,
   }
+}
+
+async function waitingRun(
+  window: TestPort,
+  options: { bot?: boolean; asks?: number; project?: string } = {},
+) {
+  const started = await startRun(window, options)
   await window.until(() => started.run().status === 'waiting')
-  if (bot) await window.until(() => last(window, 'bot.request') !== undefined)
+  if (started.botId) await window.until(() => last(window, 'bot.request') !== undefined)
   const runSession = started.run().sessionId!
   await window.until(() => window.summary(runSession)?.permissionCount === (options.asks ?? 1))
   await window.open(runSession)
@@ -278,10 +285,28 @@ it.each(['quits', 'crashes'])(
   },
 )
 
+it('answers a plain command when the agent has no native Full access mode', async () => {
+  const { window, host } = await start()
+  const { run } = await startRun(window, { bot: false, fullAccess: true })
+  await window.until(() => run().status === 'succeeded')
+  const sessionId = run().sessionId!
+  await window.open(sessionId)
+  expect(window.entries(sessionId)).toContainEqual(
+    expect.objectContaining({
+      kind: 'tool',
+      permission: null,
+      permissionResult: { optionId: 'allow-once', kind: 'allow_once', by: 'routine' },
+    }),
+  )
+  expect(attentions(host)).toHaveLength(0)
+})
+
 it('distinguishes a missing Full access mode from a narrower or unknown one', async () => {
   const { window } = await start()
-  const { runSession, run } = await waitingRun(window, { bot: false, fullAccess: true })
-  const [routine] = (await window.request('routines.list', undefined)).routines
+  // Use a read-only run to capture a pending permission for the context formatter.
+  const { runSession, run } = await waitingRun(window, { bot: false })
+  const [saved] = (await window.request('routines.list', undefined)).routines
+  const routine = { ...saved!, permissionMode: 'full-access' as const }
   const session = window.thread(runSession).session
   const entry = window.entries(runSession).find(asked)!
   const permission = entry.permission!
@@ -301,18 +326,18 @@ it('distinguishes a missing Full access mode from a narrower or unknown one', as
   ]) {
     expect(routineApprovalContext(routine, { ...session, config }, permission)).toBeNull()
   }
-  const held = { ...routine!, hold: { outside: false, level: 'read' as const } }
+  const held = { ...routine, hold: { outside: false, level: 'read' as const } }
   expect(routineApprovalContext(held, session, permission)).toBeNull()
   const ranked = { agentId: 'claude-code' as const }
   expect(
-    routineApprovalContext({ ...routine!, ...ranked }, { ...session, ...ranked }, permission),
+    routineApprovalContext({ ...routine, ...ranked }, { ...session, ...ranked }, permission),
   ).toBeNull()
   expect(routineApprovalContext(routine, session, { ...permission, mustAsk: true })).toBeNull()
   expect(
     routineApprovalContext(routine, session, { ...permission, risk: 'destructive' }),
   ).toBeNull()
-  expect(routineApprovalContext({ ...routine!, activeRun: null }, session, permission)).toBeNull()
-  const edited = { ...routine!, updatedAt: run().startedAt! + 1 }
+  expect(routineApprovalContext({ ...routine, activeRun: null }, session, permission)).toBeNull()
+  const edited = { ...routine, updatedAt: run().startedAt! + 1 }
   expect(routineApprovalContext(edited, session, permission)).toBeNull()
 
   await window.request('permissions.respond', {
