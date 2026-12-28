@@ -199,6 +199,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',
   'src/main/renderer.test.ts',
+  'src/main/report.test.ts',
   'src/main/restart-app.test.ts',
   'src/main/result-files.test.ts',
   'src/main/sharing/index.test.ts',
