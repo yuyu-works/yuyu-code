@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { activeReviewFilter } from '../../../yuyu_kit/src/main/ets/model/ReviewDesk.ts';
+import { activeReviewFilter, REVIEW_FILTER_MIN_ITEMS } from '../../../yuyu_kit/src/main/ets/model/ReviewDesk.ts';
 
 const source = (path) => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
 const page = source('pages/OverviewPage.ets');
@@ -36,7 +36,7 @@ function overview(route, opened) {
   const passed = block(index, "OverviewPage({");
   const handler = (name) => new Function('route',
     `return ${stripTypeScriptTypes(`(${block(passed, `${name}: (`).slice(name.length + 2)})`)}`);
-  return withMethods(page, ['activeFilter', 'waitingCount', 'countUnder', 'visibleReview', 'pickFilter', 'openReviewItem'], {
+  return withMethods(page, ['activeFilter', 'hasFilterBar', 'waitingCount', 'countUnder', 'visibleReview', 'pickFilter', 'openReviewItem'], {
     review, teamRows: () => [],
     isWide: false,
     selecting: false,
@@ -46,7 +46,7 @@ function overview(route, opened) {
     onOpenDetail: (...args) => opened.push(args),
     selectFirstWhenWide() {},
   }, {
-    activeReviewFilter,
+    activeReviewFilter, REVIEW_FILTER_MIN_ITEMS,
     filterReviewItems: (items, filter) => items.filter((item) => filter === 'all' || item.category === filter),
   });
 }

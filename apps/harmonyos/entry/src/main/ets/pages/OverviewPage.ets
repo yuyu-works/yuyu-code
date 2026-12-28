@@ -198,7 +198,7 @@ export struct OverviewPage {
 
   /** The filter that is on. Without its bar there is none, so that it cannot hide the last few. */
   private activeFilter(): OverviewReviewFilter {
-    return activeReviewFilter(this.reviewFilter, this.waitingCount(), this.countUnder(this.reviewFilter));
+    return this.hasFilterBar() ? this.reviewFilter : 'all';
   }
 
   private visibleReview(): UnifiedReviewItem[] {
@@ -366,7 +366,9 @@ export struct OverviewPage {
       return;
     }
     if (this.onOpenDetail !== undefined) {
-      this.onOpenDetail(item.key, item.hostId, this.activeFilter());
+      // Keep an empty selected chip on the list, but never strand the detail behind it.
+      const filter = activeReviewFilter(this.reviewFilter, this.waitingCount(), this.countUnder(this.reviewFilter));
+      this.onOpenDetail(item.key, item.hostId, filter);
     }
   }
 
