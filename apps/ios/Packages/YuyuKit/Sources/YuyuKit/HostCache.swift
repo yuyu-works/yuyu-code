@@ -931,6 +931,8 @@ public struct HostCache: Sendable {
       botMemoryProposals[id] = nil
       if personalBotId == id { personalBotId = nil }
     case .botRequest(let request):
+      // Reject stale pushes before they can replace a newer answer in the list replay buffer.
+      if let current = botRequests[request.id], request.updatedAt < current.updatedAt { return }
       sinceAsked[.bots]?.record(.botRequest(request.id), event)
       botRequests[request.id] = request
     case .botMemoryProposals(let botId, let proposals):
