@@ -6,6 +6,7 @@ import {
   shouldClearPendingOverviewNote,
   shouldLeaveOverviewDetail,
 } from '../main/ets/state/OverviewDecisionNote.ts';
+import { AnswerNotShown } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import { openApp } from './app-store.mjs';
@@ -160,6 +161,39 @@ test('shouldLeaveOverviewDetail leaves only when empty, banner-free, and not emb
   assert.equal(shouldClearPendingOverviewNote('p-1', 'p-1'), true);
   assert.equal(shouldClearPendingOverviewNote('p-1', 'p-2'), false);
   assert.equal(shouldClearPendingOverviewNote(undefined, 'p-1'), false);
+});
+
+test('card replies preserve the receipt and recheck the shown request before writing', async () => {
+  const cards = [
+    (store, check) => store.resolvePermission('h1/s-1', 'r', 'allow_once', undefined, check),
+    (store, check) => store.submitQuestion('h1/s-1', 'r', [{ question: 0, choices: [1] }], check),
+    (store, check) => store.submitElicitationForm('h1/s-1', 'r', { color: 'blue' }, check),
+  ];
+  for (const send of cards) {
+    const { store } = openApprovalApp();
+    let writes = 0;
+    let code;
+    store.clients.get('h1').call = async () => {
+      writes++;
+      if (code) throw new HostCallError(code, 'No receipt');
+      return {};
+    };
+    await assert.rejects(send(store, () => { throw new AnswerNotShown('moved'); }), AnswerNotShown);
+    assert.equal(writes, 0);
+    const check = (id) => assert.equal(id, 'r');
+    assert.deepEqual(await send(store, check), {});
+    assert.equal(writes, 1);
+    for (code of ['forbidden', 'timeout']) {
+      const failed = await send(store, check);
+      assert.equal(failed.failureCode, code);
+      assert.equal(failed.failure, 'No receipt');
+      assert.equal(failed.gone, undefined);
+    }
+    code = 'not_found';
+    assert.deepEqual(await send(store, check), { gone: true });
+    store.clients.clear();
+    assert.equal((await send(store, check)).failureCode, 'offline');
+  }
 });
 
 test('AppStore distinguishes not_found from answered on allow and deny while card helpers stay quiet', async () => {

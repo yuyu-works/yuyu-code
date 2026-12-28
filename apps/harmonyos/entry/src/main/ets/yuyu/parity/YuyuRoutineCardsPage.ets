@@ -211,8 +211,8 @@ export struct RoutineChecklist {
     if (session?.routine && (session.routine.routineId !== card.routine.id ||
       session.routine.runId !== card.routine.activeRun?.id)) return false;
     const online = (id: string): () => boolean => (): boolean => this.store.isHostConnected(id);
-    return choosePermissions(this.store, items, true, this.language, online).length === 1 &&
-      choosePermissions(this.store, items, false, this.language, online).length === 1;
+    return choosePermissions(this.store, items, true, this.language, online, showPrevious).length === 1 &&
+      choosePermissions(this.store, items, false, this.language, online, showPrevious).length === 1;
   }
 
   private stillWaiting(source: RoutineCardSource): boolean {
@@ -236,7 +236,7 @@ export struct RoutineChecklist {
     this.answering = source.card.key;
     try {
       const sid = source.card.sessionId;
-      if (this.store.pendingAsksBySession[sid]?.loading) {
+      if (this.store.readingPendingAsks(sid)) {
         const error = await this.store.waitForPendingAsks(sid);
         if (error) {
           if (active()) this.store.showToast(error, '', undefined, 'alert');

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { formatCount } from '../main/ets/state/CountWords.ts';
 import { openApp } from './app-store.mjs';
 
 const session = (id, extra = {}) => ({ id, agentId: 'codex', origin: 'user', status: 'ready',
@@ -49,7 +50,7 @@ function removal(holdRemoval = false) {
   const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', {
     ...load('theme/ProjectStrings.ets'), List: () => offscreen, scaledFont: n => n, IOS_PARITY_UI: false,
     emptyInstanceSnapshot: () => ({}), PersistentStorage: { persistProp() {} },
-    securityLock, accountSession: { sessionGeneration: 1 },
+    securityLock, accountSession: { sessionGeneration: 1 }, formatCount,
   });
   const tab = Object.assign(new HomeSessionsTab.struct(), { store, strings: { language: 'en' }, palette: {} });
   const remove = () => controls(tab).find(c => c.label === 'Remove').press();

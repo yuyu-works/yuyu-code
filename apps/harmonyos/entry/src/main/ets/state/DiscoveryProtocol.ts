@@ -164,6 +164,10 @@ export function parseDiscoveryRequestEvent(raw: unknown): DiscoveryRequestEvent 
       expiresAt,
       deviceConfirmed,
     };
+    const remainingMs = req['remainingMs'];
+    if (typeof remainingMs === 'number' && Number.isFinite(remainingMs) && remainingMs >= 0) {
+      confirm.remainingMs = remainingMs;
+    }
     if (transcript !== undefined) {
       confirm.transcript = transcript;
     }

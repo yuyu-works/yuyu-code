@@ -1,6 +1,6 @@
 // Single-host Updates page (1:1 port of Kettu/Hosts/UpdatesPage.swift, iOS PR #46):
 // - Current version, check, download, confirm (Now / When Idle / Cancel + unsaved-files guard),
-//   restart, cancel, dismiss, release notes, auto-download toggle, and channel selector.
+//   restart, cancel, dismiss, release notes, and when new versions download and install.
 
 import {
   DEFAULT_RESTART_TIMEOUT_MS,
@@ -23,9 +23,9 @@ import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
-import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
+import { SettingChoices } from '../components/SettingChoices';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -351,25 +351,26 @@ export struct HostUpdatesPage {
               .alignItems(HorizontalAlign.Start).width('100%');
             }
 
-            // Update settings card (auto-download + channel)
-            if (this.settings() !== undefined) {
-              Column() {
-                Row() {
-                  Text(hostAdminStrings(this.strings.language).updateAutoDownload)
-                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                  HostSwitch({
-                    on: this.settings()!.updates.autoDownload,
-                    palette: this.palette,
-                    language: this.strings.language,
-                    current: (): boolean => this.settings()!.updates.autoDownload,
-                    change: async (isOn: boolean): Promise<void> => {
-                      await this.store.updateHostSettingsPatch(this.hostId, { updates: { autoDownload: isOn } });
-                    },
-                  });
-                }
-                .padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+            if ((this.settings()?.updates.automatic ?? '').length > 0) {
+              Column({ space: 10 }) {
+                Text(hostAdminStrings(this.strings.language).updateAutomatic)
+                  .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                SettingChoices({
+                  choices: [
+                    { value: 'download', label: hostAdminStrings(this.strings.language).updateAutomaticDownload },
+                    { value: 'restart', label: hostAdminStrings(this.strings.language).updateAutomaticRestart },
+                    { value: 'notify', label: hostAdminStrings(this.strings.language).updateAutomaticNotify },
+                    { value: 'off', label: hostAdminStrings(this.strings.language).updateAutomaticOff },
+                  ],
+                  value: this.settings()?.updates.automatic ?? '',
+                  palette: this.palette, textStep: this.store.textSizeIndex,
+                  onPick: async (automatic: string): Promise<void> => {
+                    await this.store.updateHostSettingsPatch(this.hostId, { updates: { automatic } });
+                  },
+                });
               }
-              .borderRadius(14).backgroundColor(this.palette.card)
+              .alignItems(HorizontalAlign.Start)
+              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line }).width('100%');
             }
           }

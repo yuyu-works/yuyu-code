@@ -1,22 +1,38 @@
+// Single lazily-mounted off-screen ArkWeb host for both inline and display KaTeX rendering:
+// renders formulas serially via `ArkWebRenderBridge`, verifies per-render paint sentinel and
+// visible ink on every `webPageSnapshot` `image.PixelMap` before cropping and caching, and
+// avoids spawning per-equation WebView instances inside threads or documents.
 
 import { display } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { image } from '@kit.ImageKit';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import {
+  computeMathSnapshotSize,
+  formulaExpectsVisibleInk,
   INLINE_MATH_ACTIVE_KEY,
   InlineMathRequest,
   inlineMathStore,
+  MAX_MATH_SNAPSHOT_PIXELS,
+  sentinelRgbForToken,
+  verifyMathSnapshotBuffer,
 } from '../state/InlineMathStore';
+import type { SentinelRgb, SnapshotPixelFormat, SnapshotVerifyResult } from '../state/InlineMathStore';
 import { ArkWebRenderBridge } from './ArkWebRenderBridge';
 
 const INLINE_MATH_WEB_ID = 'kettu_inline_math_renderer';
 const SNAPSHOT_TIMEOUT_MS = 2500;
+const SENTINEL_STRIP_VP = 10;
+const DEFAULT_STAGE_W = 320;
+const DEFAULT_STAGE_H = 88;
+const MAX_SNAPSHOT_ATTEMPTS = 3;
 
 @Component
 export struct InlineMathHost {
   @StorageProp(INLINE_MATH_ACTIVE_KEY) private active: boolean = false;
-  @State private stageW: number = 320;
-  @State private stageH: number = 72;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') private hostForeground: boolean = true;
+  @State private stageW: number = DEFAULT_STAGE_W;
+  @State private stageH: number = DEFAULT_STAGE_H;
   private confirmedW: number = 0;
   private confirmedH: number = 0;
   private controller: webview.WebviewController = new webview.WebviewController();
@@ -24,6 +40,7 @@ export struct InlineMathHost {
   private pageLoaded: boolean = false;
   private draining: boolean = false;
   private disposed: boolean = false;
+  private sentinelToken: number = 0;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -48,8 +65,14 @@ export struct InlineMathHost {
     this.bridge.dispose();
   }
 
+  private onForegroundChanged(): void {
+    if (this.hostForeground) {
+      this.kickDrain();
+    }
+  }
+
   private kickDrain(): void {
-    if (this.disposed || !this.pageLoaded || this.draining) return;
+    if (this.disposed || !this.pageLoaded || !this.hostForeground || this.draining) return;
     void this.drainQueue();
   }
 
@@ -63,6 +86,15 @@ export struct InlineMathHost {
       // Fall back to 2x display density if synchronous display query is unavailable.
     }
     return 2;
+  }
+
+  private releasePixelMap(pm: image.PixelMap | undefined): void {
+    if (pm === undefined) return;
+    try {
+      void pm.release().catch((): void => {});
+    } catch {
+      // Ignore duplicate release errors.
+    }
   }
 
   private captureSnapshot(pxW: number, pxH: number): Promise<image.PixelMap | undefined> {
@@ -83,7 +115,7 @@ export struct InlineMathHost {
           (error, result) => {
             if (settled) {
               if (!error && result?.imagePixelMap) {
-                try { void result.imagePixelMap.release().catch((): void => {}); } catch {}
+                this.releasePixelMap(result.imagePixelMap);
               }
               return;
             }
@@ -106,47 +138,147 @@ export struct InlineMathHost {
     });
   }
 
+  private verifyAndCropSnapshot(
+    pixelMap: image.PixelMap,
+    wVp: number,
+    hVp: number,
+    totalHVp: number,
+    sentinel: SentinelRgb,
+    expectsInk: boolean,
+  ): SnapshotVerifyResult {
+    try {
+      const info = pixelMap.getImageInfoSync();
+      const imgW = info.size.width;
+      const imgH = info.size.height;
+      if (imgW <= 0 || imgH <= 0 || imgW * imgH > MAX_MATH_SNAPSHOT_PIXELS) return 'blank';
+      const scaleX = imgW / Math.max(1, wVp);
+      const scaleY = imgH / Math.max(1, totalHVp);
+      const cropH = Math.min(imgH, Math.max(1, Math.round(hVp * scaleY)));
+      const sentinelX = Math.floor(3 * scaleX);
+      const sentinelY = Math.floor((hVp + 5) * scaleY);
+
+      const byteLen = imgW * imgH * 4;
+      const buf = new ArrayBuffer(byteLen);
+      let fmt: SnapshotPixelFormat = 'bgra';
+      try {
+        const area: image.PositionArea = {
+          pixels: buf,
+          offset: 0,
+          stride: imgW * 4,
+          region: { x: 0, y: 0, size: { width: imgW, height: imgH } },
+        };
+        pixelMap.readPixelsSync(area);
+        fmt = 'bgra';
+      } catch {
+        pixelMap.readPixelsToBufferSync(buf);
+        fmt = info.pixelFormat === image.PixelMapFormat.RGBA_8888 ? 'rgba' : 'bgra';
+      }
+
+      const result = verifyMathSnapshotBuffer(
+        new Uint8Array(buf),
+        imgW,
+        imgH,
+        cropH,
+        fmt,
+        sentinelX,
+        sentinelY,
+        sentinel,
+        expectsInk,
+      );
+      if (result !== 'ok') {
+        return result;
+      }
+      if (cropH < imgH) {
+        pixelMap.cropSync({ x: 0, y: 0, size: { width: imgW, height: cropH } });
+      }
+      return 'ok';
+    } catch {
+      return 'blank';
+    }
+  }
+
   private async drainQueue(): Promise<void> {
-    if (this.draining || this.disposed || !this.pageLoaded) return;
+    if (this.draining || this.disposed || !this.pageLoaded || !this.hostForeground) return;
     this.draining = true;
     try {
-      while (!this.disposed) {
+      while (!this.disposed && this.hostForeground) {
         const req: InlineMathRequest | undefined = inlineMathStore.nextPending();
         if (req === undefined) break;
         await this.renderOne(req);
       }
     } finally {
       this.draining = false;
+      if (!this.disposed && (this.stageW > 420 || this.stageH > 140)) {
+        // Release oversized off-screen surfaces once wide/tall display equations finish draining.
+        this.stageW = DEFAULT_STAGE_W;
+        this.stageH = DEFAULT_STAGE_H;
+        this.confirmedW = 0;
+        this.confirmedH = 0;
+      }
     }
   }
 
   private async renderOne(req: InlineMathRequest): Promise<void> {
     let settled = false;
     try {
-      const outcome = await this.bridge.renderInlineMath(req.tex, req.colorHex, req.fontSizeVp);
+      const isDisplay = req.display === true;
+      this.sentinelToken += 1;
+      const sentinel = sentinelRgbForToken(this.sentinelToken);
+      const sentinelCss = `rgb(${sentinel.r},${sentinel.g},${sentinel.b})`;
+
+      const outcome = isDisplay
+        ? await this.bridge.renderDisplayMath(req.tex, req.colorHex, req.fontSizeVp, sentinelCss)
+        : await this.bridge.renderInlineMath(req.tex, req.colorHex, req.fontSizeVp, sentinelCss);
       if (this.disposed) return;
       if (!outcome.ok) {
         const isParseErr = (outcome.start ?? -1) >= 0;
         if (isParseErr) {
-          inlineMathStore.resolveFailed(req.key, outcome.start ?? 0, true);
+          inlineMathStore.resolveFailed(req.key, outcome.start ?? 0, true, outcome.message);
+          settled = true;
+        } else if (!this.hostForeground) {
+          // App moved to background while rendering: requeue cleanly without burning transient retries.
+          return;
         } else {
           inlineMathStore.resolveTransientFailure(req);
+          settled = true;
         }
+        return;
+      }
+
+      const maxW = isDisplay ? 4096 : 1024;
+      const maxH = isDisplay ? 2048 : 256;
+      const minW = isDisplay ? 12 : 6;
+      const minH = isDisplay ? 16 : 10;
+      const rawW = Math.ceil(outcome.width ?? 16);
+      const rawH = Math.ceil(outcome.height ?? 18);
+      if (rawW > maxW || rawH > maxH) {
+        inlineMathStore.resolveSourceFallback(req.key);
         settled = true;
         return;
       }
-      const w = Math.min(Math.max(4, Math.ceil(outcome.width ?? 16)), 1024);
-      const h = Math.min(Math.max(10, Math.ceil(outcome.height ?? 18)), 256);
-      if (w > this.stageW || h > this.stageH) {
-        this.stageW = Math.max(this.stageW, w);
-        this.stageH = Math.max(this.stageH, h);
+      const w = Math.max(minW, rawW);
+      const h = Math.max(minH, rawH);
+      const totalH = h + SENTINEL_STRIP_VP;
+      const density = this.screenDensity();
+      const snapSize = computeMathSnapshotSize(w, totalH, density);
+      if (snapSize === undefined) {
+        // Formula exceeds the snapshot pixel budget: render readable source text instead of allocating a giant bitmap.
+        inlineMathStore.resolveSourceFallback(req.key);
+        settled = true;
+        return;
       }
-      if (w > this.confirmedW || h > this.confirmedH) {
+
+      if (w > this.stageW || totalH > this.stageH) {
+        this.stageW = Math.max(this.stageW, w);
+        this.stageH = Math.max(this.stageH, totalH);
+      }
+      if (w > this.confirmedW || totalH > this.confirmedH) {
         const requestedW = this.stageW;
         const requestedH = this.stageH;
         const paintOutcome = await this.bridge.waitForPaint(requestedW, requestedH);
         if (this.disposed) return;
         if (!paintOutcome.ok) {
+          if (!this.hostForeground) return;
           inlineMathStore.resolveTransientFailure(req);
           settled = true;
           return;
@@ -154,34 +286,51 @@ export struct InlineMathHost {
         this.confirmedW = Math.max(this.confirmedW, requestedW, paintOutcome.width ?? 0);
         this.confirmedH = Math.max(this.confirmedH, requestedH, paintOutcome.height ?? 0);
       }
-      const density = this.screenDensity();
-      const pxW = Math.max(1, Math.ceil(w * density));
-      const pxH = Math.max(1, Math.ceil(h * density));
-      let pixelMap = await this.captureSnapshot(pxW, pxH);
-      if (pixelMap === undefined && !this.disposed) {
-        await new Promise<void>((resolve: () => void): void => {
-          setTimeout(resolve, 80);
-        });
-        if (!this.disposed) {
-          pixelMap = await this.captureSnapshot(pxW, pxH);
+
+      const pxW = snapSize.pxW;
+      const pxTotalH = snapSize.pxTotalH;
+      const expectsInk = formulaExpectsVisibleInk(req.tex);
+
+      let verifiedMap: image.PixelMap | undefined = undefined;
+      for (let attempt = 0; attempt < MAX_SNAPSHOT_ATTEMPTS; attempt++) {
+        if (this.disposed || !this.hostForeground) break;
+        if (attempt > 0) {
+          await new Promise<void>((resolve: () => void): void => {
+            setTimeout(resolve, 65);
+          });
+          if (this.disposed || !this.hostForeground) break;
         }
+        const candidate = await this.captureSnapshot(pxW, pxTotalH);
+        if (this.disposed) {
+          this.releasePixelMap(candidate);
+          return;
+        }
+        if (candidate === undefined) continue;
+        const check = this.verifyAndCropSnapshot(candidate, w, h, totalH, sentinel, expectsInk);
+        if (check === 'ok') {
+          verifiedMap = candidate;
+          break;
+        }
+        this.releasePixelMap(candidate);
       }
+
       if (this.disposed) {
-        if (pixelMap !== undefined) {
-          try { void pixelMap.release().catch((): void => {}); } catch {}
-        }
+        this.releasePixelMap(verifiedMap);
         return;
       }
-      if (pixelMap !== undefined) {
-        inlineMathStore.resolveReady(req.key, pixelMap, w, h);
+      if (!this.hostForeground && verifiedMap === undefined) {
+        return;
+      }
+      if (verifiedMap !== undefined) {
+        inlineMathStore.resolveReady(req.key, verifiedMap, w, h);
         settled = true;
       } else {
-        // Snapshot failure degrades gracefully to italic serif prose and schedules bounded retries while retained.
+        // Snapshot failure degrades gracefully to readable source text and schedules bounded retries while retained.
         inlineMathStore.resolveTransientFailure(req);
         settled = true;
       }
     } catch {
-      if (!this.disposed) {
+      if (!this.disposed && this.hostForeground) {
         inlineMathStore.resolveTransientFailure(req);
         settled = true;
       }

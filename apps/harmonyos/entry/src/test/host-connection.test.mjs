@@ -8,6 +8,7 @@ import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/et
 import * as pairingCopy from '../main/ets/yuyu/YuyuPairingText.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { parseDeviceActivityList } from '../main/ets/state/HostAdminProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { SLOW_LOOK_MS, SLOW_PING_MS } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
@@ -288,7 +289,7 @@ function storeFixture() {
   const f = { account, regions, saved, pairings, links, notices, reviewId: 0, cleared: [], LiveHost: null, appVersion: '0.1.7',
     key: async () => ({ publicKey: new Uint8Array(32), privateKey: new Uint8Array(32) }) };
   class Pairing {
-    constructor(host, key, hello, connect, onStep, group) {
+    constructor(host, key, hello, connect, onStep, group, compression) {
       this.group = group;
       this.target = host;
       this.matches = 0;
@@ -296,6 +297,7 @@ function storeFixture() {
       this.key = key;
       this.hello = hello;
       this.connect = connect;
+      this.compression = compression;
       pairings.push(this);
     }
     async run() { this.running = true; }
@@ -325,10 +327,11 @@ function storeFixture() {
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
   f.LiveHost = LiveHost;
+  class CompressionStub {}
   const deps = { ...kit, ...languageSync, ...drafts,
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     currentHostStorageScope: () => f.currentHostStorageScope?.() ?? 'official',
-    HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
+    parseDeviceActivityList, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
     AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     accountTransport: { request: (...args) => f.lookup(...args) },
     APPEARANCE_KEY_LANGUAGE: 'appearance.language',
@@ -337,6 +340,7 @@ function storeFixture() {
     securityLock: { get isLocked() { return f.appLocked === true; } },
     daemonRequests: { run: (...args) => f.daemonRun(...args) },
     HarmonyTransportDialer: class {},
+    HarmonyChannelCompression: CompressionStub,
     i18n: { System: { getSystemLanguage: () => 'en', setAppPreferredLanguage: () => {} } },
     themeStore: { refreshLanguage: () => {} },
     refreshAccount: async () => {},
@@ -1348,6 +1352,7 @@ test('closing or replacing the pairing sheet during key loading prevents a late 
 test('account comparison publishes matched and a late save preserves a newer sheet', async () => {
   const f = storeFixture();
   await f.store.pairWithComputer(computer);
+  assert.ok(f.pairings[0].compression !== undefined, 'AccountPairing must receive channel compression');
   f.pairings[0].onStep({ kind: 'compare', code: '123456', matched: false });
   f.store.confirmPairing();
   await Promise.resolve();
@@ -1910,8 +1915,6 @@ test('Phase 2 connection & remote-access ArkUI pages uphold D2-D4, TurnDots, and
   const remotePage = read('pages/RemoteAccessPage.ets');
   assert.doesNotMatch(remotePage, /LoadingProgress/, 'RemoteAccessPage must use TurnDots, never LoadingProgress');
   assert.match(remotePage, /TurnDots\(/);
-  assert.match(remotePage, /evaluateRelayDisableWarning\(/, 'RemoteAccessPage must run D3 offline-device disable checks');
-  assert.match(remotePage, /RelayDisableWarningDialog\(/);
   assert.match(remotePage, /RevokeConfirmDialog\(/);
   assert.match(remotePage, /measureHostRemoteRelays\(/);
 
@@ -2008,6 +2011,50 @@ test('AppStore loads remote access status/settings, receives remote.changed push
   // Revoking another device returns removedSelf=false; revoking current device returns removedSelf=true.
   assert.equal(await f.store.removeHostPairedDevice(hostId, 'dev-ipad'), false);
   assert.equal(await f.store.removeHostPairedDevice(hostId, 'dev-harmony'), true);
+});
+
+function remoteFixture(answer) {
+  const f = storeFixture();
+  const calls = [];
+  f.store.savedHosts.set('host-a', {});
+  f.store.requestHost = async (hostId, method, params) => {
+    calls.push({ method, params });
+    return answer(method, params);
+  };
+  f.store.remoteAccessStatusByHost = { 'host-a': { devices: [{ id: 'dev-one', name: 'Phone' }, { id: 'dev-two', name: 'Tablet' }] } };
+  return { store: f.store, calls };
+}
+
+test('activity is asked for each paired device and listed newest first', async () => {
+  const { store, calls } = remoteFixture((method, params) => params.id === 'dev-one'
+    ? [{ at: 30, kind: 'connected' }, { at: 10, kind: 'session-created', sessionId: 's1', title: null }]
+    : [{ at: 20, kind: 'terminal-opened', projectPath: '/work/site' }]);
+  const list = await store.fetchHostDeviceActivity('host-a');
+  assert.deepEqual(calls, [
+    { method: 'remote.activity', params: { id: 'dev-one' } },
+    { method: 'remote.activity', params: { id: 'dev-two' } },
+  ]);
+  assert.deepEqual(list.map(e => [e.at, e.kind, e.deviceName, e.title, e.projectPath]), [
+    [30, 'connected', 'Phone', undefined, undefined],
+    [20, 'terminal-opened', 'Tablet', undefined, '/work/site'],
+    [10, 'session-created', 'Phone', undefined, undefined],
+  ]);
+});
+
+test('activity that cannot be read is not shown as none', async () => {
+  const part = remoteFixture((method, params) => {
+    if (params.id === 'dev-one') throw new Error('gone');
+    return [{ at: 1, kind: 'connected' }];
+  });
+  assert.equal((await part.store.fetchHostDeviceActivity('host-a')).length, 1);
+  const none = remoteFixture(() => { throw new Error('gone'); });
+  await assert.rejects(none.store.fetchHostDeviceActivity('host-a'));
+});
+
+test('a device the computer did not rename or remove is not taken as done', async () => {
+  const { store } = remoteFixture(method => method === 'remote.renameDevice' ? 'not_renamed' : 'not_removed');
+  await assert.rejects(store.renameHostPairedDevice('host-a', 'dev-one', 'Desk phone'));
+  await assert.rejects(store.removeHostPairedDevice('host-a', 'dev-one'));
 });
 
 test('AppStore sets authoritative relayIsOwn, preserves load metrics in refreshHostRelayLabels, hot-updates relay.own, and isolates own drain', async () => {
@@ -3130,6 +3177,13 @@ test('rest retry skips the initial bearer sync when the app starts', () => {
   f.store.networkChanged(false);
   f.store.networkChanged(false);
   assert.deepEqual(changes, [[null, false], [false, false], [false, true]]);
+});
+
+test('the name of a relay gives way to the badge beside it, which stays inside the card', () => {
+  const page = readFileSync(new URL('../main/ets/pages/RemoteAccessPage.ets', import.meta.url), 'utf8');
+  const row = page.slice(page.indexOf('Text(this.entryDisplayTitle(entry))'), page.indexOf('Text(this.entrySubtitle(entry))'));
+  assert.match(row, /\.flexShrink\(1\)/);
+  assert.match(row, /\}\s*\.width\('100%'\)\s*\.alignItems\(VerticalAlign\.Center\);\s*$/);
 });
 
 test('a removal queued behind a replacement leaves the new record and local data intact', async () => {

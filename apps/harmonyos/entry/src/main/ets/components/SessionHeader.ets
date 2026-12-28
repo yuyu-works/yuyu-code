@@ -344,9 +344,6 @@ export struct SessionHeader {
             });
           } else {
             Row({ space: 5 }) {
-              if (this.isSubAgent) {
-                YuyuIcon({ icon: 'subagent', iconSize: 16, tint: this.palette.ink2 });
-              }
               Text(this.resolvedTitle())
                 .fontSize(scaledFont(15.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)

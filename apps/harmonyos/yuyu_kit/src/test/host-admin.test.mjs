@@ -1,3 +1,4 @@
+import { parseCompactInput, compactSteps, compactLabel } from '../../../entry/src/main/ets/state/AgentSettingsModel.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -189,8 +190,8 @@ test('HostFolderPath handles macOS /Volumes, Windows drives sentinel & UNC, Linu
 test('HostAdminModels validates diagnostics, own relay, cloudflare, plugins, compact, and notifications', () => {
   assert.equal(formatRecordingElapsed(1000, 66000), '01:05');
   assert.equal(formatRecordingElapsed(0, 3665000), '1:01:05');
-  assert.equal(isHostVerboseActive({ verboseUntil: 10000 }, 5000), true);
-  assert.equal(hostVerboseHoursLeft({ verboseUntil: 7200001 }, 1), 2);
+  assert.equal(isHostVerboseActive(10000, 5000), true);
+  assert.equal(hostVerboseHoursLeft(7200001, 1), 2);
   assert.deepEqual(hostDebugSummaryPorts({ cdpPort: 9222, inspectors: [9229, 9222] }), [9222, 9229]);
 
   assert.equal(ownRelayUrlProblem('https://relay.example.com'), undefined);
@@ -204,6 +205,15 @@ test('HostAdminModels validates diagnostics, own relay, cloudflare, plugins, com
 
   assert.equal(isCloudflareToken('valid_cf_token_123'), true);
   assert.equal(isCloudflareToken('bad token with spaces'), false);
+  const percent = { unit: 'percent', min: 50, max: 75 };
+  const window = { unit: 'window', min: 1, max: 2000000 };
+  assert.equal(parseCompactInput(percent, '75%'), 75);
+  assert.equal(parseCompactInput(percent, '272K'), undefined);
+  assert.equal(parseCompactInput(window, '272k'), 272000);
+  assert.equal(parseCompactInput(window, '1.5M'), 1500000);
+  assert.equal(parseCompactInput(window, 'lots'), undefined);
+  assert.deepEqual(compactSteps(percent), [50, 60, 70, 75]);
+  assert.deepEqual(['percent', 'window', 'window'].map((unit, i) => compactLabel(unit, [85, 272000, 128001][i])), ['85%', '272K', '128K']);
 
   assert.equal(pickPluginText({ 'zh-CN': '中文', en: 'English' }, 'Own', 'zh-CN'), '中文');
   assert.equal(pickPluginText({ zh: '简称' }, 'Own', 'zh-CN'), '简称');

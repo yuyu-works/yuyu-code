@@ -44,9 +44,14 @@ function choiceTarget(item: NeedItem, allow: boolean): BatchPermissionTarget | u
 }
 
 // Rebuild just this answer, including the offered option. A reused list key alone cannot authorize anything.
-function currentChoice(store: AppStore, pick: NeedChoice, allow: boolean): NeedItem | undefined {
+function currentChoice(
+  store: AppStore, pick: NeedChoice, allow: boolean, phase: 'display' | 'select' | 'send' = 'send',
+): NeedItem | undefined {
   if (!pick.connected() || !store.isCurrentOverviewResolution(pick)) return undefined;
   const target = pick.target;
+  // A routine can still show the previous choice. A confirmed batch rechecks the exact
+  // permission even if a placeholder remains, but never sends through a live read.
+  if (phase !== 'display' && store.readingPendingAsks(target.sessionId, phase === 'select')) return undefined;
   const rows = store.globalNeedItems().filter(row => {
     if (row.hostId !== pick.hostId) return false;
     const request = row.request?.asks ?? row.request;
@@ -64,6 +69,7 @@ function currentChoice(store: AppStore, pick: NeedChoice, allow: boolean): NeedI
 
 export function choosePermissions(
   store: AppStore, items: NeedItem[], allow: boolean, language: AppLanguage, guard: (id: string) => () => boolean,
+  showPrevious: boolean = false,
 ): NeedChoice[] {
   const picked: NeedChoice[] = [];
   const seen = new Set<string>();
@@ -79,7 +85,7 @@ export function choosePermissions(
       readKey: store.pendingAsksBySession[target.sessionId]?.readKey,
       title: permissionTargetLine(permissionTarget(permission), language === 'zh-CN'),
     };
-    if (!currentChoice(store, pick, allow)) continue;
+    if (!currentChoice(store, pick, allow, showPrevious ? 'display' : 'select')) continue;
     seen.add(key);
     picked.push(pick);
   }
@@ -158,7 +164,7 @@ export async function answerChoices(
       answered++;
       // A refresh keeps the previous rows while it reads the new list.
       const state = store.pendingAsksBySession[target.sessionId];
-      if (state && !state.loading && state.readKey === pick.readKey && currentChoice(store, pick, allow)) {
+      if (state && state.readKey === pick.readKey && currentChoice(store, pick, allow)) {
         store.markRequestAnsweredOptimistically(target.sessionId, openId, target.requestId, original);
       }
       store.recordOverviewResolved({

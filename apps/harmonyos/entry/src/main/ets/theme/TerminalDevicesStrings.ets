@@ -58,12 +58,12 @@ export interface TerminalDevicesCopy {
   // Live Surfaces unification (D4, `g6-live`)
   stopTurn: string;
   stopUsing: string;
-  skip: string;
-  done: string;
   livePill: string;
   startedByAgent: string;
   runFromReply: string;
   nothingOpenInSession: string;
+  noTerminalInChat: string;
+  noTerminalInChatHint: string;
   devicesOnHost: string;
   noOtherDevices: string;
   deviceRunning: string;
@@ -81,7 +81,6 @@ export interface TerminalDevicesCopy {
   recordingSaved: string;
   tapToTakeOverTitle: string;
   tapToTakeOverDeviceDetail: string;
-  tapToTakeOverBrowserDetail: string;
   tapToTakeOverComputerDetail: string;
   // Hardware key labels
   keyBack: string;
@@ -102,39 +101,20 @@ export interface TerminalDevicesCopy {
   applesSteps: string;
   // Browser Live
   browserTitle: string;
-  allTabs: string;
-  newTab: string;
-  enterAddress: string;
   openedByAgent: string;
   openedByYou: string;
-  releasedToSaveMemory: string;
-  wakeTabHint: string;
-  agentUsingTab: string;
-  takeOverTabHint: string;
-  youHaveTab: string;
-  signInThenDone: string;
-  agentWaitingForYou: string;
   noPageOpen: string;
   noPageOpenHint: string;
   browserRunsOnHost: string;
-  pageSize: string;
-  pageSizeDesktop: string;
-  pageSizeDesktopSub: string;
-  pageSizeTablet: string;
-  pageSizePhone: string;
-  reload: string;
+  emptyTab: string;
+  shownOnComputer: string;
   openInBrowser: string;
   copyLink: string;
   copiedLink: string;
-  closeTab: string;
-  agentCanUseIt: string;
-  agentIsUsingIt: string;
-  allTabsHint: string;
   // Computer Live
   computerTitle: string;
   computerNotInUseTitle: string;
   computerNotInUseBody: string;
-  computerPrivacyNote: string;
   computerReadingWindow: string;
   computerUsingApp: string;
   computerWorkingInApp: string;
@@ -144,7 +124,6 @@ export interface TerminalDevicesCopy {
   computerLastUsed: string;
   computerToggleOnHost: string;
   computerOwnerFootnote: string;
-  typeIntoWindow: string;
   liveControlNeedsNewer: string;
 }
 
@@ -201,12 +180,12 @@ const EN: TerminalDevicesCopy = {
   save: 'Save',
   stopTurn: 'Stop',
   stopUsing: 'Stop using',
-  skip: 'Skip',
-  done: 'Done',
   livePill: 'Live',
   startedByAgent: 'Started by {agent} · {time}',
   runFromReply: 'Run from {agent}’s reply · {time}',
   nothingOpenInSession: 'Nothing is open in this session.',
+  noTerminalInChat: 'No terminal is open in this chat.',
+  noTerminalInChatHint: 'A terminal the Bot starts, or you open for this chat on the computer, shows up here. You can also open one now.',
   devicesOnHost: 'Devices on {host}',
   noOtherDevices: 'No other devices',
   deviceRunning: 'Running',
@@ -224,8 +203,7 @@ const EN: TerminalDevicesCopy = {
   recordingSaved: 'Recording saved',
   tapToTakeOverTitle: '{agent} is using {target}',
   tapToTakeOverDeviceDetail: 'Take over to touch and type on it yourself.',
-  tapToTakeOverBrowserDetail: 'Take over to click and type here.',
-  tapToTakeOverComputerDetail: 'Take over to click and type in it yourself.',
+  tapToTakeOverComputerDetail: 'Take over to use it yourself on the computer.',
   keyBack: 'Back',
   keyHome: 'Home',
   keyRecents: 'Recent apps',
@@ -242,48 +220,28 @@ const EN: TerminalDevicesCopy = {
   setupStepsHint: "Yuyu Code checks again as you go. You can already see and touch the screen; until the runner is signed, {agent} can't read it.",
   applesSteps: "Apple's steps",
   browserTitle: 'Browser',
-  allTabs: 'All tabs',
-  newTab: 'New tab',
-  enterAddress: 'Enter an address',
   openedByAgent: 'Opened by {agent}',
   openedByYou: 'Opened by you',
-  releasedToSaveMemory: 'Released to save memory',
-  wakeTabHint: 'Select or reload this tab in Yuyu Code on {host} to wake it.',
-  agentUsingTab: '{agent} is using this tab',
-  takeOverTabHint: 'Take over to tap and type here yourself',
-  youHaveTab: 'You have this tab',
-  signInThenDone: 'Sign in here, then press Done',
-  agentWaitingForYou: '{agent} is waiting for you',
   noPageOpen: 'No page open',
-  noPageOpenHint: 'Pages {agent} opens show here too, with the sign-ins you make or bring into this browser.',
-  browserRunsOnHost: 'The browser runs in Yuyu Code on {host}.',
-  pageSize: 'Page size',
-  pageSizeDesktop: 'Desktop',
-  pageSizeDesktopSub: 'Fits the panel',
-  pageSizeTablet: 'Tablet',
-  pageSizePhone: 'Phone',
-  reload: 'Reload',
+  noPageOpenHint: 'Pages {agent} opens are listed here.',
+  browserRunsOnHost: 'The pages are in Yuyu Code on {host}. See and use them there; from here you can open their links.',
+  emptyTab: 'Empty tab',
+  shownOnComputer: 'Shown on the computer now',
   openInBrowser: 'Open in browser',
   copyLink: 'Copy link',
   copiedLink: 'Copied the link',
-  closeTab: 'Close tab',
-  agentCanUseIt: '{agent} can use it',
-  agentIsUsingIt: '{agent} is using it',
-  allTabsHint: 'Tap a tab to show it. Use its menu to reference it in the conversation, copy its link, or close it.',
   computerTitle: 'Computer',
   computerNotInUseTitle: "{agent} isn't using the computer",
-  computerNotInUseBody: 'When an agent in this session uses an app on {host}, that one window shows here live, and you can take over.',
-  computerPrivacyNote: 'Only the window {agent} uses shows here. Your other windows stay out of it.',
+  computerNotInUseBody: 'When an agent in this session uses an app on {host}, you can see which one here, and stop it or take over.',
   computerReadingWindow: 'Reading window',
   computerUsingApp: 'Using app',
   computerWorkingInApp: '{agent} is working in {app}',
-  computerWindowRunsLive: 'The window runs live on {host}.',
+  computerWindowRunsLive: 'The window is on {host}. See and use it there.',
   computerYouControl: 'You control {app} on {host}',
   computerActionsPaused: "{agent}'s actions are paused until you hand it back.",
   computerLastUsed: 'Last used {app}',
   computerToggleOnHost: 'Computer use on {host}',
   computerOwnerFootnote: 'Only one session uses the computer at a time. Its owner can change Computer use from here; OS permissions are set on the computer itself.',
-  typeIntoWindow: 'Type into {app}…',
   liveControlNeedsNewer: 'This live control needs a newer Yuyu Code on {host}.',
 };
 
@@ -340,12 +298,12 @@ const ZH: TerminalDevicesCopy = {
   save: '保存',
   stopTurn: '停止',
   stopUsing: '停止使用',
-  skip: '跳过',
-  done: '完成',
   livePill: '实时',
   startedByAgent: '由 {agent} 启动 · {time}',
   runFromReply: '从 {agent} 的回复运行 · {time}',
   nothingOpenInSession: '当前会话尚未打开终端或设备。',
+  noTerminalInChat: '这个对话还没有打开终端。',
+  noTerminalInChatHint: 'Bot 启动的终端，和你在电脑上为这个对话打开的终端，都会显示在这里。你也可以现在新建一个。',
   devicesOnHost: '{host} 上的设备',
   noOtherDevices: '没有其他设备',
   deviceRunning: '运行中',
@@ -363,8 +321,7 @@ const ZH: TerminalDevicesCopy = {
   recordingSaved: '已保存录屏',
   tapToTakeOverTitle: '{agent} 正在使用 {target}',
   tapToTakeOverDeviceDetail: '接管后即可亲自触摸和输入。',
-  tapToTakeOverBrowserDetail: '接管后即可在此点击和输入。',
-  tapToTakeOverComputerDetail: '接管后即可亲自点击和输入。',
+  tapToTakeOverComputerDetail: '接管后，你可以在电脑上亲自操作。',
   keyBack: '返回',
   keyHome: '主屏幕',
   keyRecents: '最近任务',
@@ -381,48 +338,28 @@ const ZH: TerminalDevicesCopy = {
   setupStepsHint: '每完成一步鱼鱼 Code 会自动重新检测。你现在已经可以查看并操作屏幕；完成签名后 {agent} 才能读取界面。',
   applesSteps: 'Apple 官方步骤',
   browserTitle: '浏览器',
-  allTabs: '全部标签',
-  newTab: '新建标签页',
-  enterAddress: '输入网址',
   openedByAgent: '由 {agent} 打开',
   openedByYou: '由你打开',
-  releasedToSaveMemory: '已释放以节省内存',
-  wakeTabHint: '在 {host} 的鱼鱼 Code 中选中或重新加载该标签以唤醒它。',
-  agentUsingTab: '{agent} 正在使用此标签页',
-  takeOverTabHint: '接管后即可亲自点击和输入',
-  youHaveTab: '你已接管此标签页',
-  signInThenDone: '请在此完成登录后点击“完成”',
-  agentWaitingForYou: '{agent} 正在等你',
   noPageOpen: '尚未打开网页',
-  noPageOpenHint: '{agent} 打开的网页也会显示在这里，并共享你在浏览器中的登录状态。',
-  browserRunsOnHost: '浏览器运行在 {host} 的鱼鱼 Code 中。',
-  pageSize: '页面尺寸',
-  pageSizeDesktop: '桌面',
-  pageSizeDesktopSub: '适应面板',
-  pageSizeTablet: '平板',
-  pageSizePhone: '手机',
-  reload: '重新加载',
+  noPageOpenHint: '{agent} 打开的网页会列在这里。',
+  browserRunsOnHost: '这些网页在 {host} 的鱼鱼 Code 中，请在那里查看和操作；在这里可以打开它们的链接。',
+  emptyTab: '空白标签页',
+  shownOnComputer: '电脑上正显示此页',
   openInBrowser: '在浏览器中打开',
   copyLink: '复制链接',
   copiedLink: '已复制链接',
-  closeTab: '关闭标签页',
-  agentCanUseIt: '{agent} 可使用',
-  agentIsUsingIt: '{agent} 正在使用',
-  allTabsHint: '点按标签可切换到该页；打开右侧菜单可引用到对话、复制链接或关闭标签。',
   computerTitle: '电脑',
   computerNotInUseTitle: '{agent} 当前未使用电脑',
-  computerNotInUseBody: '当此会话的智能体在 {host} 上操作某个应用时，该窗口会实时显示在这里，你也可以随时接管。',
-  computerPrivacyNote: '这里仅显示 {agent} 正在操作的窗口，你的其他窗口不会出现在画面中。',
+  computerNotInUseBody: '当此会话的智能体在 {host} 上操作某个应用时，这里会显示是哪个应用，你可以停止它或接管。',
   computerReadingWindow: '正在查看窗口',
   computerUsingApp: '正在操作应用',
   computerWorkingInApp: '{agent} 正在操作 {app}',
-  computerWindowRunsLive: '该窗口实时运行在 {host} 上。',
+  computerWindowRunsLive: '该窗口在 {host} 上，请在电脑上查看和操作。',
   computerYouControl: '你正在控制 {host} 上的 {app}',
   computerActionsPaused: '在你交还前，{agent} 的操作已暂停。',
   computerLastUsed: '上次使用：{app}',
   computerToggleOnHost: '{host} 上的电脑操作',
   computerOwnerFootnote: '同一时间仅允许一个会话操作电脑。电脑主人可以在这里开关此项；系统权限仍需在电脑端授予。',
-  typeIntoWindow: '输入文字到 {app}…',
   liveControlNeedsNewer: '此实时控制功能需要更新 {host} 上的鱼鱼 Code。',
 };
 

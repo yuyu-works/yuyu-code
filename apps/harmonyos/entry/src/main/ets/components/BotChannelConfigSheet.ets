@@ -15,6 +15,7 @@ import type {
   BotView,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -25,7 +26,10 @@ import {
 } from '../theme/BotStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BotPluginIconTile } from './BotBadges';
+import { ChoiceMenu } from './ChoiceMenu';
+import type { ChoiceMenuItem } from './ChoiceMenu';
 import { YuyuIcon } from './YuyuIcon';
+import { SettingSwitch } from './SettingSwitch';
 import { TurnDots } from './TurnDots';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
@@ -72,11 +76,13 @@ export struct BotChannelConfigSheet {
   }
 
   private targetBot(): BotView | undefined {
-    if (this.bot !== undefined) return this.store.botById(this.bot.hostId, this.bot.id) ?? this.bot;
+    if (this.bot !== undefined) {
+      if (this.bot.hostId !== this.channel.hostId) return undefined;
+      return this.store.botById(this.channel.hostId, this.bot.id);
+    }
     const defId = this.liveChannel().config.defaultBotId;
     if (defId !== null && defId !== undefined && defId.length > 0) {
-      const matched = this.store.botById(this.channel.hostId, defId);
-      if (matched !== undefined) return matched;
+      return this.store.botById(this.channel.hostId, defId);
     }
     return this.hostBots()[0];
   }
@@ -123,7 +129,7 @@ export struct BotChannelConfigSheet {
   }
 
   private remainingTimer(expiresAt: number): string {
-    const diffSec = Math.max(0, Math.floor((expiresAt - this.nowMs) / 1000));
+    const diffSec = Math.max(0, Math.floor((this.store.onPhoneClock(this.channel.hostId, expiresAt) - this.nowMs) / 1000));
     if (diffSec <= 0) return '';
     const mins = Math.floor(diffSec / 60);
     const secs = diffSec % 60;
@@ -144,31 +150,38 @@ export struct BotChannelConfigSheet {
     }
   }
 
-  private async configure(patch: BotChannelConfigPatch): Promise<void> {
+  private async configure(patch: BotChannelConfigPatch): Promise<boolean> {
+    if (!this.hostConnected() || this.busy) return false;
     this.busy = true;
     this.errorMessage = '';
     try {
       await this.store.configureBotChannel(this.channel.hostId, this.liveChannel().channelKey, patch);
+      return true;
     } catch (error) {
-      this.errorMessage = (error as Error).message;
+      this.errorMessage = friendlyErrorWords(error, this.lang);
+      return false;
     } finally {
       this.busy = false;
     }
   }
 
-  private async bind(botId: string, patch: BotChannelBindingPatch): Promise<void> {
+  private async bind(botId: string, patch: BotChannelBindingPatch): Promise<boolean> {
+    if (!this.hostConnected() || this.busy || this.targetBot()?.id !== botId) return false;
     this.busy = true;
     this.errorMessage = '';
     try {
       await this.store.bindBotChannel(this.channel.hostId, botId, this.liveChannel().channelKey, patch);
+      return true;
     } catch (error) {
-      this.errorMessage = (error as Error).message;
+      this.errorMessage = friendlyErrorWords(error, this.lang);
+      return false;
     } finally {
       this.busy = false;
     }
   }
 
   private async runTest(): Promise<void> {
+    if (!this.hostConnected() || this.testing) return;
     this.testing = true;
     this.errorMessage = '';
     try {
@@ -179,23 +192,25 @@ export struct BotChannelConfigSheet {
           ? res.label : botStrings(this.lang).connectionVerified;
       } else {
         this.testOk = false;
-        this.testMessage = wordedText(res.errorMessage, res.error ?? botStrings(this.lang).connectionTestFailed, this.lang);
+        const reason = friendlyErrorWords(res.error ?? '', this.lang, botStrings(this.lang).connectionTestFailed);
+        this.testMessage = wordedText(res.errorMessage, reason, this.lang);
       }
     } catch (error) {
       this.testOk = false;
-      this.testMessage = (error as Error).message || botStrings(this.lang).connectionTestFailed;
+      this.testMessage = friendlyErrorWords(error, this.lang, botStrings(this.lang).connectionTestFailed);
     } finally {
       this.testing = false;
     }
   }
 
   private async startPairing(): Promise<void> {
+    if (!this.hostConnected() || this.pairingBusy) return;
     this.pairingBusy = true;
     this.errorMessage = '';
     try {
       await this.store.startBotChannelPairing(this.channel.hostId, this.liveChannel().channelKey);
     } catch (error) {
-      this.errorMessage = (error as Error).message;
+      this.errorMessage = friendlyErrorWords(error, this.lang);
     } finally {
       this.pairingBusy = false;
     }
@@ -210,29 +225,49 @@ export struct BotChannelConfigSheet {
     void this.bind(botId, { scope: current.concat([trimmed]) });
   }
 
+  private defaultBotMenuItems(): ChoiceMenuItem[] {
+    const curDefault = this.liveChannel().config.defaultBotId;
+    const items: ChoiceMenuItem[] = [{
+      key: 'default-bot-none',
+      label: botStrings(this.lang).none,
+      selected: curDefault === null || curDefault === undefined,
+      action: (): void => { void this.configure({ hasDefaultBotId: true, defaultBotId: null }); },
+    }];
+    const bots = this.hostBots();
+    for (let i = 0; i < bots.length; i++) {
+      const b = bots[i];
+      items.push({
+        key: `default-bot-${b.id}`,
+        label: b.name,
+        selected: curDefault === b.id,
+        action: (): void => { void this.configure({ hasDefaultBotId: true, defaultBotId: b.id }); },
+      });
+    }
+    return items;
+  }
+
   @Builder
   private DefaultBotMenu() {
-    Menu() {
-      MenuItem({ content: (this.liveChannel().config.defaultBotId === null || this.liveChannel().config.defaultBotId === undefined ? '✓ ' : '') + botStrings(this.lang).none })
-        .onClick((): void => { void this.configure({ hasDefaultBotId: true, defaultBotId: null }); });
-      ForEach(this.hostBots(), (b: BotView) => {
-        MenuItem({ content: (this.liveChannel().config.defaultBotId === b.id ? '✓ ' : '') + b.name })
-          .onClick((): void => { void this.configure({ hasDefaultBotId: true, defaultBotId: b.id }); });
-      }, (b: BotView): string => b.id);
-    }
+    ChoiceMenu({ items: this.defaultBotMenuItems(), lang: this.lang });
+  }
+
+  private replyModeMenuItems(): ChoiceMenuItem[] {
+    const modes = this.liveChannel().capabilities.replyModes ?? [];
+    const active = this.currentBinding().replyMode ?? (modes[0] ?? '');
+    return modes.map((mode: string): ChoiceMenuItem => ({
+      key: `reply-mode-${mode}`,
+      label: botReplyModeText(mode, this.lang),
+      selected: active === mode,
+      action: (): void => {
+        const tb = this.targetBot();
+        if (tb !== undefined) void this.bind(tb.id, { replyMode: mode });
+      },
+    }));
   }
 
   @Builder
   private ReplyModeMenu() {
-    Menu() {
-      ForEach(this.liveChannel().capabilities.replyModes ?? [], (mode: string) => {
-        MenuItem({ content: ((this.currentBinding().replyMode ?? (this.liveChannel().capabilities.replyModes?.[0] ?? '')) === mode ? '✓ ' : '') + botReplyModeText(mode, this.lang) })
-          .onClick((): void => {
-            const tb = this.targetBot();
-            if (tb !== undefined) void this.bind(tb.id, { replyMode: mode });
-          });
-      }, (m: string): string => m);
-    }
+    ChoiceMenu({ items: this.replyModeMenuItems(), lang: this.lang });
   }
 
   build() {
@@ -351,14 +386,16 @@ export struct BotChannelConfigSheet {
             Row({ space: 12 }) {
               Text(botStrings(this.lang).enableChannel)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink);
+                .fontColor(this.palette.ink)
+                .opacity(this.hostConnected() ? 1 : 0.45);
               Blank();
-              Toggle({ type: ToggleType.Switch, isOn: this.liveChannel().config.enabled })
-                .selectedColor(this.palette.switchOn)
-                .enabled(this.hostConnected() && !this.busy)
-                .onChange((isOn: boolean): void => {
-                  if (isOn !== this.liveChannel().config.enabled) void this.configure({ enabled: isOn });
-                });
+              SettingSwitch({
+                on: this.liveChannel().config.enabled,
+                usable: this.hostConnected() && !this.busy,
+                onColor: this.palette.switchOn,
+                track: this.palette.track,
+                onSet: (isOn: boolean): Promise<boolean> => this.configure({ enabled: isOn }),
+              });
             }
             .width('100%')
             .constraintSize({ minHeight: 48 })
@@ -369,16 +406,18 @@ export struct BotChannelConfigSheet {
               Row({ space: 12 }) {
                 Text(botStrings(this.lang).activeFor.replace('{name}', this.targetBot()?.name ?? this.bot.name))
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink);
-                Blank();
-                Toggle({ type: ToggleType.Switch, isOn: this.currentBinding().enabled })
-                  .selectedColor(this.palette.switchOn)
-                  .enabled(this.hostConnected() && !this.busy)
-                  .onChange((isOn: boolean): void => {
-                    if (isOn !== this.currentBinding().enabled) {
-                      void this.bind(this.bot!.id, { enabled: isOn });
-                    }
-                  });
+                  .fontColor(this.palette.ink)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                  .opacity(this.hostConnected() ? 1 : 0.45);
+                SettingSwitch({
+                  on: this.currentBinding().enabled,
+                  usable: this.hostConnected() && !this.busy,
+                  onColor: this.palette.switchOn,
+                  track: this.palette.track,
+                  onSet: (isOn: boolean): Promise<boolean> => this.bind(this.bot!.id, { enabled: isOn }),
+                });
               }
               .width('100%')
               .constraintSize({ minHeight: 48 })
@@ -391,19 +430,24 @@ export struct BotChannelConfigSheet {
                 Text(botStrings(this.lang).defaultBot)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink);
-                Blank();
                 Row({ space: 4 }) {
                   Text(this.defaultBotLabel())
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink);
+                    .fontColor(this.palette.ink)
+                    .textAlign(TextAlign.End)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1);
                   YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
                 }
+                .layoutWeight(1)
                 .enabled(this.hostConnected() && !this.busy)
                 .bindMenu(this.DefaultBotMenu);
               }
               .width('100%')
               .constraintSize({ minHeight: 48 })
-              .padding({ left: 14, right: 14, top: 10, bottom: 10 });
+              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              .opacity(this.hostConnected() ? 1 : 0.45);
             }
 
             if ((this.liveChannel().capabilities.replyModes?.length ?? 0) > 0 && this.targetBot() !== undefined) {
@@ -427,7 +471,8 @@ export struct BotChannelConfigSheet {
               }
               .width('100%')
               .constraintSize({ minHeight: 48 })
-              .padding({ left: 14, right: 14, top: 10, bottom: 10 });
+              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              .opacity(this.hostConnected() ? 1 : 0.45);
             }
 
             if (this.liveChannel().capabilities.group !== false) {
@@ -435,16 +480,16 @@ export struct BotChannelConfigSheet {
               Row({ space: 12 }) {
                 Text(botStrings(this.lang).allowGroupMentions)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink);
+                  .fontColor(this.palette.ink)
+                  .opacity(this.hostConnected() ? 1 : 0.45);
                 Blank();
-                Toggle({ type: ToggleType.Switch, isOn: this.liveChannel().config.allowGroupMention })
-                  .selectedColor(this.palette.switchOn)
-                  .enabled(this.hostConnected() && !this.busy)
-                  .onChange((isOn: boolean): void => {
-                    if (isOn !== this.liveChannel().config.allowGroupMention) {
-                      void this.configure({ allowGroupMention: isOn });
-                    }
-                  });
+                SettingSwitch({
+                  on: this.liveChannel().config.allowGroupMention,
+                  usable: this.hostConnected() && !this.busy,
+                  onColor: this.palette.switchOn,
+                  track: this.palette.track,
+                  onSet: (isOn: boolean): Promise<boolean> => this.configure({ allowGroupMention: isOn }),
+                });
               }
               .width('100%')
               .constraintSize({ minHeight: 48 })
@@ -601,6 +646,8 @@ export struct BotChannelConfigSheet {
                   .backgroundColor(this.palette.subtle)
                   .borderRadius(7)
                   .margin({ right: 6, bottom: 6 })
+                  .enabled(this.hostConnected() && !this.busy)
+                  .opacity(this.hostConnected() && !this.busy ? 1 : 0.45)
                   .onClick((): void => {
                     const tb = this.targetBot();
                     if (tb !== undefined && this.hostConnected() && !this.busy) {
@@ -622,6 +669,8 @@ export struct BotChannelConfigSheet {
                 .borderRadius(7)
                 .border({ width: 1, color: this.palette.lineStrong })
                 .margin({ bottom: 6 })
+                .enabled(this.hostConnected() && !this.busy)
+                .opacity(this.hostConnected() && !this.busy ? 1 : 0.45)
                 .onClick((): void => {
                   if (this.hostConnected() && !this.busy) this.addingScope = !this.addingScope;
                 });

@@ -5,11 +5,11 @@
 // and one that has not started the choice of who does it.
 
 import {
-  computeTaskFlowLayout, isNoteOnlyReview, latestWorkflowRound, TASK_FLOW_BACK_LABEL_WIDTH, TASK_FLOW_END_SIZE,
+  computeTaskFlowLayout, computeTaskStepFacts, modelNameOnly, isNoteOnlyReview, latestWorkflowRound, TASK_FLOW_BACK_LABEL_WIDTH, TASK_FLOW_END_SIZE,
   taskFlowEdgeLabelRect, taskFlowPageMetrics, workflowOutcomeName,
 } from '@yuyu/kit';
 import type {
-  RoundView, TaskEnd, TaskFlowEdge, TaskFlowEndBox, TaskFlowLayoutResult, TaskFlowNodeBox, TaskFlowOut, TaskFlowPoint,
+  ModelWords, RoundView, TaskEnd, TaskFlowEdge, TaskFlowEndBox, TaskFlowLayoutResult, TaskFlowNodeBox, TaskFlowOut, TaskFlowPoint,
   TaskNeedSummary, TaskViewSummary, WorkflowStep,
 } from '@yuyu/kit';
 import { SYSTEM_REDUCE_MOTION_KEY } from '../entryability/EntryAbility';
@@ -23,6 +23,8 @@ import { workflowSourceIcon, workflowSourceName } from '../yuyu/YuyuWorkflowSour
 import type { WorkflowSource } from '../yuyu/YuyuWorkflowSource';
 import { DottedGround } from './DottedGround';
 import { TurnDots } from './TurnDots';
+import type { AppStore } from '../state/AppStore';
+import { ModelNameLine } from './ComposerParts';
 import { WorkflowWhoMark } from './WorkflowCardParts';
 import { YuyuIcon } from './YuyuIcon';
 
@@ -36,6 +38,7 @@ const PILL_WIDE: number = 262;
 @Component
 struct FlowNode {
   @Prop row: WorkflowStepRow;
+  @Prop model: ModelWords;
   @Prop place: number = 1;
   @Prop now: number = 0;
   @Prop hint: string = '';
@@ -100,14 +103,21 @@ struct FlowNode {
           .fontFeature("'tnum' 1")
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        Text(this.row.under)
-          .fontSize(13)
-          .maxFontScale(1)
-          .lineHeight(18)
-          .fontColor(this.palette.ink3)
-          .fontFeature("'tnum' 1")
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (this.model.name.length > 0) {
+          ModelNameLine({
+            words: this.model, agentName: this.row.under, textSize: 13,
+            nameColor: this.palette.ink3, originColor: this.palette.ink3, dotted: true,
+          });
+        } else {
+          Text(this.row.under)
+            .fontSize(13)
+            .maxFontScale(1)
+            .lineHeight(18)
+            .fontColor(this.palette.ink3)
+            .fontFeature("'tnum' 1")
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
         Row({ space: 4 }) {
           if (this.row.look === 'done') {
             YuyuIcon({ icon: 'check', iconSize: 13, lineWidth: 2.2, tint: this.tagInk() });
@@ -239,6 +249,8 @@ struct FlowEnd {
 
 @Component
 export struct TaskFlowchart {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
   @Prop @Watch('draw') taskView: TaskViewSummary;
   @Prop rows: WorkflowStepRow[] = [];
   @Prop source: WorkflowSource;
@@ -406,6 +418,18 @@ export struct TaskFlowchart {
     return this.taskView.needs.find((need: TaskNeedSummary): boolean => need.stepId === stepId &&
       (need.kind === 'person' || (need.kind === 'review' &&
         isNoteOnlyReview(rounds.find((round: RoundView): boolean => round.id === need.roundId)))));
+  }
+
+  /** The words for a step's own model, which a narrow box leaves out. */
+  private stepModelWords(stepId: string, narrow: boolean): ModelWords {
+    const pick = computeTaskStepFacts(this.taskView, stepId)?.pick;
+    if (narrow || pick === undefined || pick.model === null || pick.model.length === 0) {
+      return modelNameOnly('');
+    }
+    const words = this.store.modelWordsFor(this.hostId, pick.agentId, pick.model);
+    const name = this.store.formatModelChoiceLabel(this.hostId, pick.agentId, pick.model, false);
+    if (words.source.length === 0 && words.upstream.length === 0 && name !== null) return modelNameOnly(name);
+    return words;
   }
 
   /** What a tap on a step does; nothing while its computer is away. */
@@ -592,6 +616,7 @@ export struct TaskFlowchart {
               Column() {
                 if (this.rowOf(node.id) !== undefined) {
                   FlowNode({
+                    model: this.stepModelWords(node.id, node.width <= 190),
                     row: this.rowOf(node.id)!, place: this.placeOf(node.id), now: this.now, hint: this.hintOf(node.id),
                     palette: this.palette, lang: this.lang, isDark: this.isDark,
                     reduceMotion: this.reduceMotion || this.still, onTap: (): void => this.openStep(node.id),

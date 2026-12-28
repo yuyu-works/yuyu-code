@@ -31,7 +31,7 @@ test('Project shows a running step without a false pending count', () => {
     const task = { id: 'task', hostId: 'host', projectPath: '/work', agents: [], updatedAt: 2,
       status: 'running', running: state === 'running', needsYou: state === 'needs_you', steps: [step] };
     const taskSessions = pendingRequestCount === undefined ? [] :
-      [{ id: 'host/test', hostId: 'host', origin: 'task', phase: state, pendingRequestCount }];
+      [{ id: 'host/test', hostId: 'host', projectName: 'work', projectPath: '/work', origin: 'task', phase: state, pendingRequestCount }];
     const home = { sessions: [], bots: [], projectsByHost: {}, tasks: [task], taskSessions };
     const [group] = projectListView({ hostId: 'host', path: '/work', phase: 'ready', home }, '', 2).groups;
     if (state === 'running' && !pendingRequestCount) {

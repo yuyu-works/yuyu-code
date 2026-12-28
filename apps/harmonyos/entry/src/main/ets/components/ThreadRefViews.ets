@@ -240,7 +240,10 @@ export struct ThreadRefDetailsSheet {
     const agentId = this.agentId();
     const modelId = record.session?.model || record.request?.model || '';
     const model = this.store.formatModelChoiceLabel(record.hostId, agentId, modelId) ?? modelId;
-    return [this.store.agentNameForHost(record.hostId, agentId), model]
+    const origin = modelId.length > 0 ? this.store.modelWordsFor(record.hostId, agentId, modelId) : undefined;
+    const modelText = origin !== undefined && (origin.upstream.length > 0 || origin.source.length > 0)
+      ? this.store.modelLineFor(record.hostId, agentId, modelId) : model;
+    return [this.store.agentNameForHost(record.hostId, agentId), modelText]
       .filter((part: string): boolean => part.length > 0).join(' · ');
   }
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { all, controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as choiceMenu from '../main/ets/state/ChoiceMenuModel.ts';
 import { blankComments, closing, split } from '../../../yuyu_kit/src/test/host-contract.mjs';
 
 // An inline arrow bypasses ArkUI's builder transform. Ignore nested callbacks
@@ -124,18 +125,22 @@ test('an artifact card only binds a long press when its actions are available', 
 
 test('a bot limit menu reopens with current values and preserves other limits changed while open', () => {
   const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+    ...load('components/ChoiceMenu.ets', choiceMenu),
     scaledFont: size => size, botV2Strings: () => ({ unlimitedLabel: 'Unlimited' }),
   });
   let bot = { id: 'a', hostId: 'h', limits: { maxConcurrent: 1, maxDaily: 3 } };
   const saved = [];
   const page = Object.assign(new BotSettingsPage.struct(), {
     palette: {}, store: {}, lang: () => 'en', bot: () => bot, online: () => true,
-    patchBot: change => saved.push(change), build() { this.LimitOptionRow('concurrent', 'Limit', ''); },
+    queueBotPatch: (_key, build) => saved.push(build(bot)),
+    build() { this.LimitOptionRow('concurrent', 'Limit', ''); },
   });
-  assert.ok(controls(page).some(item => item.label === '✓ 1 session'));
+  page.build = all(page, 'Row').find(row => row.bindMenu).bindMenu[0];
+  const selected = () => all(page, 'MenuItem').map(item => item.accessibilityText[0]).filter(text => text.endsWith(', selected'));
+  assert.deepEqual(selected(), ['1 session, selected']);
   bot = { ...bot, limits: { ...bot.limits, maxConcurrent: 2 } };
+  assert.deepEqual(selected(), ['2 sessions, selected']);
   const menu = controls(page);
-  assert.ok(menu.some(item => item.label === '✓ 2 sessions'));
   bot = { ...bot, limits: { ...bot.limits, maxDaily: 7 } };
   menu.find(item => item.label === '3 sessions').press();
   assert.deepEqual(saved[0].limits, { maxConcurrent: 3 });
@@ -147,18 +152,25 @@ test('a bot limit menu reopens with current values and preserves other limits ch
 
 test('an open resource menu cannot restore a grant removed on the computer', async () => {
   const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
-  const { BotSettingsPage } = load('pages/BotSettingsPage.ets', kit);
+  const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+    ...kit, ...load('components/ChoiceMenu.ets', choiceMenu),
+    botV2Strings: () => ({ removeAction: 'Remove' }), grantLevelTitle: level => level,
+  });
   const folder = { kind: 'folder', path: '/work', level: 'read' };
   const shown = { id: 'a', hostId: 'h', grants: [folder, { ...folder, path: '/other' }] };
-  const live = { ...shown, grants: [folder] };
+  let live = shown;
   const saved = [];
   const page = Object.assign(new BotSettingsPage.struct(), {
-    bot: () => live, online: () => true, patchBot: change => saved.push(change),
+    bot: () => live, online: () => true, lang: () => 'en',
+    queueBotPatch: (_key, build) => saved.push(build(live)),
+    build() { this.GrantLevelMenu(this.bot(), kit.botGrantId(folder)); },
   });
-  page.updateGrantLevel(shown, folder, 'write');
-  page.removeGrant(shown, folder);
+  const menu = controls(page);
+  live = { ...shown, grants: [folder] };
+  menu.find(item => item.label === 'write').press();
+  menu.find(item => item.label === 'Remove').press();
   assert.deepEqual(saved, []);
-  page.removeGrant(live, folder);
+  controls(page).find(item => item.label === 'Remove').press();
   assert.deepEqual(saved, [{ grants: [] }]);
 });
 
@@ -171,12 +183,12 @@ test('successive Bot limit selections send only the chosen field, including unli
   const writes = [];
   const page = Object.assign(new BotSettingsPage.struct(), {
     bot: () => bot, online: () => true,
-    patchBot: change => writes.push(encodeBotChanges(change).limits),
+    queueBotPatch: (_key, build) => writes.push(encodeBotChanges(build(bot)).limits),
   });
-  page.setLimit(bot, 'concurrent', 3);
-  page.setLimit(bot, 'daily', 5);
-  page.setLimit(bot, 'time', null);
-  page.setLimit(bot, 'rounds', 2);
+  page.setLimit('concurrent', 3);
+  page.setLimit('daily', 5);
+  page.setLimit('time', null);
+  page.setLimit('rounds', 2);
   assert.deepEqual(writes, [
     { maxConcurrent: 3 }, { maxDaily: 5 }, { timeLimitMinutes: null }, { maxUnattendedRounds: 2 },
   ]);

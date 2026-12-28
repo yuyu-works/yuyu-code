@@ -1,3 +1,4 @@
+import { evaluateAnswerOutcome } from '../state/RequestAnswerFeedback';
 // The card a conversation keeps of the workflow it handed work to: at work, stopped with what it
 // made, or back with its result. It starts no turn, and the conversation goes on beside it.
 
@@ -122,7 +123,11 @@ export struct WorkflowReturnCard {
   }
 
   private restart(): void {
-    void this.act((): Promise<void> => this.store.answerWorkflowSuggestion(this.sessionId, this.cardId, 'reconsider'));
+    void this.act(async (): Promise<void> => {
+      const outcome = await this.store.answerWorkflowSuggestion(this.sessionId, this.cardId, 'reconsider');
+      const decision = evaluateAnswerOutcome(outcome, this.lang);
+      if (!decision.leaveRequest) throw new Error(decision.message);
+    });
   }
 
   private open(): void {

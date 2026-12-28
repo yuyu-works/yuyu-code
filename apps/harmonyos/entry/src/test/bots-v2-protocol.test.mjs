@@ -7,7 +7,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
-import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import {
@@ -579,7 +579,7 @@ test('BotHelpers and RequestStore surface v2 pending asks and delivery-awaiting 
   assert.equal(waiting.length, 1);
   assert.equal(waiting[0].fullSessionId, 'h1/s-del');
 
-  const needs = buildGlobalNeedItems({
+  const needsOf = (request, botSessions = [], pendingAsks = {}) => buildGlobalNeedItems({
     hosts,
     hostOnline: () => true,
     sessions: [],
@@ -587,13 +587,31 @@ test('BotHelpers and RequestStore surface v2 pending asks and delivery-awaiting 
     tasks: [],
     taskSessions: [],
     bots: [bot],
-    botRequests: [deliveryReq],
-    botSessions: [],
-    pendingAsks: {},
+    botRequests: [request],
+    botSessions,
+    pendingAsks,
   });
-  assert.equal(needs.length, 1);
-  assert.equal(needs[0].kind, 'bot_work');
-  assert.equal(needs[0].sessionId, 'h1/s-del');
+  const work = {
+    id: 'h1/s-del', hostId: 'h1', hostName: 'Mac', title: 'Ship patch', agentId: 'claude-code', agentName: 'Claude Code',
+    projectPath: '/repo', projectName: 'repo', status: 'idle', phase: 'idle', pendingRequestCount: 0, updatedAt: 200,
+    origin: 'bot_work', bot: { botId: 'bot-dev', requestId: 'req-del' },
+  };
+
+  // The delivery is an item of its own in Overview, so it is no request beside that.
+  assert.equal(kit.isPendingBotWorktreeDelivery(deliveryReq), true);
+  assert.deepEqual(needsOf(deliveryReq), []);
+  assert.deepEqual(needsOf(deliveryReq, [work]), []);
+  assert.deepEqual(needsOf({ ...deliveryReq, supersededBy: 'req-next' }), []);
+
+  // Work that asks something is still listed, delivered or not.
+  const asks = needsOf(deliveryReq, [{ ...work, phase: 'needs_you', pendingRequestCount: 1 }]);
+  assert.deepEqual(asks.map((item) => [item.kind, item.sessionId]), [['bot_work', 'h1/s-del']]);
+  const read = needsOf(deliveryReq, [], {
+    'h1/s-del': { requests: [{ id: 'r1', entryId: 'e1', kind: 'permission' }], answeredHere: false, loading: false, readKey: '' },
+  });
+  assert.deepEqual(read.map((item) => item.id), ['h1/s-del::r1']);
+  const waits = needsOf({ ...deliveryReq, status: 'waiting_user', delivery: undefined });
+  assert.deepEqual(waits.map((item) => [item.kind, item.sessionId]), [['bot_work', 'h1/s-del']]);
 });
 
 test('AppStore coordinates BotScreens visibility, optimistic unread clearing, and stale unread suppression', async () => {
@@ -833,12 +851,13 @@ test('AppStore handles bot_work direct approval and transparent restricted fallb
   const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
     .replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
-  const factory = new Function('securityLock', 'notificationController', ...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
+  const factory = new Function('securityLock', 'notificationController', ...Object.keys(kit),
+    'HostRequestNotStarted', 'isUnsentHostRequest', 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
     'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
   const Store = factory({ isLocked: false }, { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
-    ...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    ...Object.values(kit), HostRequestNotStarted, isUnsentHostRequest, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder',
     { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);
@@ -925,12 +944,13 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
   const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
     .replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
-  const factory = new Function('securityLock', 'notificationController', ...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
+  const factory = new Function('securityLock', 'notificationController', ...Object.keys(kit),
+    'HostRequestNotStarted', 'isUnsentHostRequest', 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'collectWaitingBotWork', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER', 'effectiveAppLanguageTag', 'relayRegions',
     'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
   const Store = factory({ isLocked: false }, { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
-    ...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    ...Object.values(kit), HostRequestNotStarted, isUnsentHostRequest, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, collectWaitingBotWork, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder', () => 'en', { knownRegionRows: () => [] },
     { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);
@@ -1221,6 +1241,8 @@ test('AppStore emitTurnCompletions targets home host for paired Bot links and se
     phase: 'running', status: 'running', updatedAt: 10, unread: false, pendingRequestCount: 0,
   };
 
+  // Modern hosts use attention events. Exercise the summary fallback on a legacy host.
+  store.hostById(HOST_B).version = '0.0.9';
   store.emitTurnCompletions(
     HOST_B,
     [runningFromA, runningFromUnknown],
@@ -1277,15 +1299,16 @@ test('webhook and external channel grant pickers cap selectable levels at comman
   assert.equal(kit.botExternalGrantLevels('commands').includes('full'), false);
 
   const webhookPage = readFileSync(new URL('../main/ets/pages/BotWebhookDetailPage.ets', import.meta.url), 'utf8');
-  assert.doesNotMatch(webhookPage, /ForEach\(BOT_GRANT_LEVELS\b/);
-  assert.match(webhookPage, /ForEach\(BOT_EXTERNAL_GRANT_LEVELS,/);
-  assert.match(webhookPage, /ForEach\(botExternalGrantLevels\(this\.maxLevelDraft\),/);
-  assert.match(webhookPage, /if \(lvl !== 'full'\) \{ this\.maxLevelDraft = lvl; \}/);
+  assert.doesNotMatch(webhookPage, /\bBOT_GRANT_LEVELS\b/);
+  assert.match(webhookPage, /levels: BOT_EXTERNAL_GRANT_LEVELS,/);
+  assert.match(webhookPage, /if \(lvl !== 'full'\) this\.maxLevel = lvl;/);
+  assert.match(webhookPage, /levels: botExternalGrantLevels\(this\.maxLevelDraft\),/);
+  assert.match(webhookPage, /if \(lvl !== 'full'\) this\.maxLevelDraft = lvl;/);
 
   const channelPage = readFileSync(new URL('../main/ets/pages/BotChannelEntryPage.ets', import.meta.url), 'utf8');
-  assert.doesNotMatch(channelPage, /ForEach\(BOT_GRANT_LEVELS\b/);
-  assert.match(channelPage, /ForEach\(botExternalGrantLevels\(this\.binding\(\)\?\.maxLevel\),/);
-  assert.match(channelPage, /if \(lvl !== 'full'\) \{ void this\.patchBinding\(\{ maxLevel: lvl \}\); \}/);
+  assert.doesNotMatch(channelPage, /\bBOT_GRANT_LEVELS\b/);
+  assert.match(channelPage, /levels: botExternalGrantLevels\(this\.binding\(\)\?\.maxLevel\),/);
+  assert.match(channelPage, /if \(lvl !== 'full'\) void this\.patchBinding\(\{ maxLevel: lvl \},/);
 });
 
 test('extractPendingAsk requires clean allow_once and blocks destructive, incomplete, takesNote, and plan requests', () => {
@@ -1516,17 +1539,19 @@ test('personal setup checks the captured owner at the first send and cannot repl
 });
 
 test('session snapshots and opens calibrate only this computer and connection', () => {
-  const { store } = openApp();
+  const { store } = openApp(new Map(), { collectWaitingBotWork, buildGlobalNeedItems, isSessionPending, pendingAskReadKey });
   const wire = store.clients.get('h1').wire;
   wire.connectionGeneration = () => store.hostConnectionGeneration('h1');
   const session = { id: 's', agentId: 'codex', title: 'Chat', status: 'ready', updatedAt: 10 };
   const read = (request, skew) => {
     const result = { session, entries: [], seq: 1, hostNow: Date.now() + skew };
-    wire.receive({ type: 'response', id: request.id, result });
+    const update = wire.receive({ type: 'response', id: request.id, result });
+    store.receiveUpdate('h1', update);
   };
   const check = (skew) => {
-    assert.ok(Math.abs(store.hostClockNow('h1') - Date.now() - skew) < 1000);
-    assert.ok(Math.abs(store.hostClockNow('h2') - Date.now()) < 1000);
+    const now = Date.now();
+    assert.ok(Math.abs(store.onPhoneClock('h1', now + skew) - now) < 1000);
+    assert.equal(store.onPhoneClock('h2', now), now);
   };
   read(wire.openSession('s')[1], -120000);
   check(-120000);
@@ -1536,7 +1561,10 @@ test('session snapshots and opens calibrate only this computer and connection', 
   read(old, -120000);
   check(0);
   const delayed = wire.snapshotSession('s');
+  const earlierClock = wire.readClock('s');
   read(wire.snapshotSession('s'), 120000);
+  check(120000);
+  read(earlierClock, -120000);
   check(120000);
   read(delayed, -120000);
   check(120000);
