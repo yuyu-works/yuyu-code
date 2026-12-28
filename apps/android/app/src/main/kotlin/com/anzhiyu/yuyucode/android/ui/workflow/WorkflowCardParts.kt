@@ -158,7 +158,7 @@ internal fun WorkflowCard(
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 title, Modifier.semantics { heading() }, style = cardText(16.0, 20.0, FontWeight.SemiBold),
-                color = colors.ink, maxLines = most, overflow = TextOverflow.Ellipsis,
+                color = colors.ink, maxLines = maxOf(2, most), overflow = TextOverflow.Ellipsis,
             )
             if (!detail.isNullOrBlank()) {
                 Text(

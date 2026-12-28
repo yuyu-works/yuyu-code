@@ -70,9 +70,12 @@ internal class WorkflowReturn(
 ) {
     enum class Standing { Running, Stopped, Dropped, Done }
 
-    /** False when it was stopped before anything came of it: a first step at work for longer has done something. */
+    /**
+     * False when it was stopped before anything came of it: a first step at work for longer, or nobody knows how long,
+     * may have done something.
+     */
     val left: Boolean
-        get() = !(standing == Standing.Stopped && reached <= 1 && outputs?.isEmpty() == true && (took ?: 0.0) < 120_000)
+        get() = !(standing == Standing.Stopped && reached <= 1 && outputs?.isEmpty() == true && took != null && took < 120_000)
 }
 
 /** [archivedAt] is when this conversation was archived, if it is; [phoneTime] is its computer's clock on this phone's. */
