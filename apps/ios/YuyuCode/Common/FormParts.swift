@@ -503,7 +503,7 @@ struct RadioRow<Extra: View>: View {
             .fill(on ? Palette.control : .clear)
             .overlay {
               if on {
-                Circle().fill(.white).frame(width: 8, height: 8)
+                Circle().fill(Palette.onFill).frame(width: 8, height: 8)
               } else {
                 Circle().strokeBorder(Palette.lineStrong, lineWidth: 1.5)
               }

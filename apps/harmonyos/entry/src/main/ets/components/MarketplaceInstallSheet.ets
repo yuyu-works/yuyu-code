@@ -1359,13 +1359,13 @@ export struct MarketplaceInstallSheet {
                   .layoutWeight(1);
                 Stack({ alignContent: Alignment.Center }) {
                   if (this.selectedAgentIds.indexOf(ag.id) >= 0) {
-                    YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                    YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill });
                   }
                 }
                 .width(20)
                 .height(20)
                 .borderRadius(6)
-                .backgroundColor(this.selectedAgentIds.indexOf(ag.id) >= 0 ? this.palette.switchOn : Color.Transparent)
+                .backgroundColor(this.selectedAgentIds.indexOf(ag.id) >= 0 ? this.palette.control : Color.Transparent)
                 .border({
                   width: this.selectedAgentIds.indexOf(ag.id) >= 0 ? 0 : 1.5,
                   color: this.palette.lineStrong,
@@ -1915,7 +1915,7 @@ export struct MarketplaceInstallSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .enabled(!this.reopeningOnHost)
               .onClick((): void => {
@@ -1941,7 +1941,7 @@ export struct MarketplaceInstallSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.copiedSignInLink ? '#FFFFFF' : this.palette.onFill)
               .backgroundColor(this.copiedSignInLink ? this.palette.success : this.palette.control)
               .onClick((): void => {
                 this.copySignInLink();
@@ -2024,7 +2024,7 @@ export struct MarketplaceInstallSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .onClick((): void => {
                 const code = this.connectInfo?.userCode ?? '';
@@ -2148,7 +2148,7 @@ export struct MarketplaceInstallSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               const targetHost = this.selectedHostId;
@@ -2253,7 +2253,7 @@ export struct MarketplaceInstallSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.canSubmitForm() ? this.palette.onFill : '#FFFFFF')
             .backgroundColor(this.canSubmitForm() ? this.palette.control : this.palette.disabled)
             .enabled(this.canSubmitForm())
             .onClick((): void => {

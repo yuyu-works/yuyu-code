@@ -1037,7 +1037,7 @@ export struct ArtifactViewerPage {
           .onClick((): void => { this.renaming = false; });
 
           Button({ type: ButtonType.Normal }) {
-            Text(this.copy().save).fontSize(14).fontWeight(600).fontColor('#FFFFFF');
+            Text(this.copy().save).fontSize(14).fontWeight(600).fontColor(this.renameInput.trim().length > 0 ? this.palette.onFill : '#FFFFFF');
           }
           .height(38).layoutWeight(1).borderRadius(10)
           .backgroundColor(this.renameInput.trim().length > 0 ? this.palette.control : this.palette.disabled)
@@ -1101,7 +1101,7 @@ export struct ArtifactViewerPage {
                 .justifyContent(FlexAlign.Center);
               if (this.openCommentsCount > 0) {
                 Text(`${this.openCommentsCount}`)
-                  .fontSize(10).fontWeight(600).fontColor('#FFFFFF')
+                  .fontSize(10).fontWeight(600).fontColor(this.palette.onFill)
                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                   .borderRadius(999).backgroundColor(this.palette.control);
               }

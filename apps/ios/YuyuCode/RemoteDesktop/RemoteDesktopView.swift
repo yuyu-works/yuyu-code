@@ -613,11 +613,11 @@ struct RemoteDesktopView: View {
     Button(action: action) {
       name
         .font(.desktop(14.5, .semibold))
-        .foregroundStyle(.white)
+        .foregroundStyle(prominent ? Palette.onFill : .white)
         .multilineTextAlignment(.center)
         .padding(.horizontal, 18)
         .frame(minWidth: 88, minHeight: RemoteDesktopLayout.touch)
-        .background(prominent ? Palette.switchOn : .white.opacity(0.14), in: Capsule())
+        .background(prominent ? Palette.control : .white.opacity(0.14), in: Capsule())
         .contentShape(Capsule())
     }
     .buttonStyle(RemoteDesktopPressStyle())

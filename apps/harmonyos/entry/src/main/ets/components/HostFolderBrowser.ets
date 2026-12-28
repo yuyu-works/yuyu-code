@@ -193,6 +193,10 @@ export struct HostFolderBrowser {
     return normalizeHostFolderForComparison(sc.path, plat) === normalizeHostFolderForComparison(this.path, plat);
   }
 
+  private createFolderInk(): string {
+    return isValidNewFolderName(this.newFolderName) && !this.creatingFolder ? this.palette.onFill : '#FFFFFF';
+  }
+
   private async createFolder(): Promise<void> {
     if (this.creatingFolder || !this.readable || isDrivesSentinel(this.path)) return;
     const trimmed = this.newFolderName.trim();
@@ -356,12 +360,12 @@ export struct HostFolderBrowser {
               YuyuIcon({
                 icon: this.shortcutIcon(sc),
                 iconSize: 13,
-                tint: this.isShortcutActive(sc) ? '#FFFFFF' : this.palette.ink2,
+                tint: this.isShortcutActive(sc) ? this.palette.onFill : this.palette.ink2,
               });
               Text(this.shortcutLabel(sc))
                 .fontSize(scaledFont(12.5, this.textStep))
                 .fontWeight(this.isShortcutActive(sc) ? 600 : FontWeight.Normal)
-                .fontColor(this.isShortcutActive(sc) ? '#FFFFFF' : this.palette.ink2);
+                .fontColor(this.isShortcutActive(sc) ? this.palette.onFill : this.palette.ink2);
             }
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
             .borderRadius(14)
@@ -538,7 +542,7 @@ export struct HostFolderBrowser {
                   if (this.creatingFolder) {
                     TurnDots({
                       phase: 'chase',
-                      color: '#FFFFFF',
+                      color: this.createFolderInk(),
                       dotGridSize: 11,
                       reduceMotion: this.store.reduceMotion,
                     });
@@ -546,7 +550,7 @@ export struct HostFolderBrowser {
                   Text(homeNewSessionStrings(this.strings.language).createAction)
                     .fontSize(scaledFont(14.5, this.textStep))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF');
+                    .fontColor(this.createFolderInk());
                 }
               }
               .backgroundColor(isValidNewFolderName(this.newFolderName) && !this.creatingFolder

@@ -170,7 +170,7 @@ struct BotListPick<Content: View>: View {
         ZStack {
           if on {
             Circle().fill(Palette.control)
-            Image(icon: .check).font(Typography.icon(13, .bold)).foregroundStyle(.white)
+            Image(icon: .check).font(Typography.icon(13, .bold)).foregroundStyle(Palette.onFill)
           } else {
             Circle().strokeBorder(Palette.faint, lineWidth: 1.4)
           }

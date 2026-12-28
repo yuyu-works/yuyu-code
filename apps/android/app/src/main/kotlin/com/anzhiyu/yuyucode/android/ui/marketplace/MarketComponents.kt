@@ -1174,7 +1174,7 @@ internal fun MarketPillButton(
         MarketPillButtonVariant.Plain -> Color.Transparent
     }
     val fg = when (variant) {
-        MarketPillButtonVariant.Primary -> if (colors.isDark) Color(0xFF0A1424) else Color.White
+        MarketPillButtonVariant.Primary -> colors.onFill
         MarketPillButtonVariant.Tonal -> colors.primaryInk
         MarketPillButtonVariant.Plain -> colors.control
     }

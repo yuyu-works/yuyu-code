@@ -1187,7 +1187,7 @@ export struct MarkdownText {
   private TaskCheckbox(done: boolean, continued: boolean) {
     Stack({ alignContent: Alignment.Center }) {
       if (done) {
-        YuyuIcon({ icon: 'check', iconSize: 11, tint: '#FFFFFF' });
+        YuyuIcon({ icon: 'check', iconSize: 11, tint: this.palette.onFill });
       }
     }
     .width(16)

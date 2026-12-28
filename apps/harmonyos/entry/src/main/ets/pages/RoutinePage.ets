@@ -522,6 +522,11 @@ export struct RoutinePage {
     void this.patchRoutine({ schedule: next });
   }
 
+  private runNowInk(rt: Routine): string {
+    return this.hostOnline() && !(rt.activeRun !== undefined && isRoutineRunActive(rt.activeRun.status))
+      ? this.palette.onFill : '#FFFFFF';
+  }
+
   private async handleRunNow(): Promise<void> {
     if (this.runningNow || !this.hostOnline()) return;
     this.runningNow = true;
@@ -863,14 +868,14 @@ export struct RoutinePage {
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 6 }) {
                   if (this.runningNow) {
-                    TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                    TurnDots({ phase: 'chase', color: this.runNowInk($$.rt), dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                   } else {
-                    YuyuIcon({ icon: 'play', iconSize: 14, tint: '#FFFFFF' });
+                    YuyuIcon({ icon: 'play', iconSize: 14, tint: this.runNowInk($$.rt) });
                   }
                   Text(this.runningNow ? routineCopy(this.lang).starting : routineCopy(this.lang).runNow)
                     .fontSize(13.5)
                     .fontWeight(600)
-                    .fontColor('#FFFFFF');
+                    .fontColor(this.runNowInk($$.rt));
                 }
               }
               .height(38)
@@ -1386,7 +1391,7 @@ export struct RoutinePage {
             Text(routineCopy(this.lang).rename)
               .fontSize(14)
               .fontWeight(600)
-              .fontColor('#FFFFFF');
+              .fontColor(this.hostOnline() && this.renameInput.trim().length > 0 ? this.palette.onFill : '#FFFFFF');
           }
           .height(38)
           .layoutWeight(1)

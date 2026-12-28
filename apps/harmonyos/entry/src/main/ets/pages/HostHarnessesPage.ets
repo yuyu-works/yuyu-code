@@ -219,7 +219,7 @@ export struct HostHarnessesPage {
                   Button(hostAdminStrings(this.strings.language).agentInstallAction)
                     .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                    .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                     .onClick((): void => toastFailure(
                       this.store.installHostAgentMethod(this.hostId, agent.id), this.strings.language));
                 } else {
@@ -227,7 +227,7 @@ export struct HostHarnessesPage {
                     Button(agentUpdateLabel(agent, this.strings.language))
                       .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                      .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                      .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                       .onClick((): void => toastFailure(
                         this.store.updateHostAgent(this.hostId, agent.id), this.strings.language));
                   }

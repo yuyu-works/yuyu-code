@@ -178,7 +178,7 @@ internal fun HomeMarkTile(
                             TelegramPlane()
                         } else {
                             val first = channel.substring(0, channel.offsetByCodePoints(0, 1))
-                            Text(first.uppercase(), fontSize = 11.sp, color = Color.White, maxLines = 1)
+                            Text(first.uppercase(), fontSize = 11.sp, color = Color.White, maxLines = 1) // color-role: the channel logo keeps its white initial
                         }
                     }
                 } else if (botAvatar != null) {

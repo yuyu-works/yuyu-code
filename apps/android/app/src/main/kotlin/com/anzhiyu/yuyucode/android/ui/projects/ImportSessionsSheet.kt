@@ -36,7 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -421,7 +420,7 @@ fun ImportSessionsSheet(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             if (checked || session.imported) {
-                                                YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = Color.White)
+                                                YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = colors.onFill)
                                             }
                                         }
                                         Column(

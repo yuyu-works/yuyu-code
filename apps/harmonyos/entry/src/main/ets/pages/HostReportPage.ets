@@ -729,7 +729,7 @@ export struct HostReportPage {
       .padding({ left: 10, right: 10 })
       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
       .fontWeight(this.rangeKind === kind ? 600 : FontWeight.Normal)
-      .fontColor(this.rangeKind === kind ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(this.rangeKind === kind ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(this.rangeKind === kind ? this.palette.control : this.palette.subtle)
       .borderRadius(15)
       .onClick((): void => {
@@ -959,7 +959,7 @@ export struct HostReportPage {
           Button(this.computerReceipt().length > 0 ? this.words().retry : hostAdminStrings(this.strings.language).reportSendAction)
             .width('100%').height(44).borderRadius(12)
             .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
-            .fontColor('#FFFFFF').backgroundColor(this.palette.control).enabled(!this.busy())
+            .fontColor(this.palette.onFill).backgroundColor(this.palette.control).enabled(!this.busy())
             .onClick((): void => { void this.submitBundle(); })
         }
       }
@@ -1010,7 +1010,7 @@ export struct HostReportPage {
               Button(hostAdminStrings(this.strings.language).done)
                 .width('100%').height(44).borderRadius(14)
                 .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
-                .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                 .onClick((): void => { this.discard(); this.onBack(); });
             }
             .padding(20)
@@ -1047,7 +1047,7 @@ export struct HostReportPage {
                     Row({ space: 8 }) {
                       Button(this.words().phoneOnly).height(32).borderRadius(16)
                         .fontSize(scaledFont(13, this.store.textSizeIndex))
-                        .fontColor(this.selectedHostId.length === 0 ? '#FFFFFF' : this.palette.ink)
+                        .fontColor(this.selectedHostId.length === 0 ? this.palette.onFill : this.palette.ink)
                         .backgroundColor(this.selectedHostId.length === 0 ? this.palette.control : this.palette.card)
                         .onClick((): void => this.selectHost(''))
                       ForEach(this.onlineHosts(), (h: HostSummary) => {
@@ -1055,11 +1055,11 @@ export struct HostReportPage {
                           HostIcon({
                             platform: h.platform,
                             iconSize: 14,
-                            tint: this.selectedHostId === h.id ? '#FFFFFF' : this.palette.ink2,
+                            tint: this.selectedHostId === h.id ? this.palette.onFill : this.palette.ink2,
                           });
                           Text(safeReportText(h.name))
                             .fontSize(scaledFont(13, this.store.textSizeIndex))
-                            .fontColor(this.selectedHostId === h.id ? '#FFFFFF' : this.palette.ink);
+                            .fontColor(this.selectedHostId === h.id ? this.palette.onFill : this.palette.ink);
                         }
                         .height(32)
                         .padding({ left: 10, right: 12 })
@@ -1188,7 +1188,7 @@ export struct HostReportPage {
               Button(this.building ? hostAdminStrings(this.strings.language).loading : this.words().prepare)
                 .width('100%').height(46).borderRadius(14)
                 .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
-                .fontColor('#FFFFFF')
+                .fontColor(this.description.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
                 .backgroundColor(this.description.trim().length > 0 ? this.palette.control : this.palette.disabled)
                 .enabled(this.description.trim().length > 0 && !this.busy())
                 .onClick((): void => { void this.buildBundle(); });

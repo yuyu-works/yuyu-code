@@ -164,7 +164,7 @@ struct RemoteDesktopPanel: View {
     } label: {
       Group {
         if stream.isTakingOver {
-          ProgressView().loadingInk(.white)
+          ProgressView().loadingInk(Palette.onFill)
         } else if stream.controlledByAnotherDevice {
           Text("Take Over")
         } else {
@@ -172,10 +172,10 @@ struct RemoteDesktopPanel: View {
         }
       }
       .font(.desktop(14, .semibold))
-      .foregroundStyle(.white)
+      .foregroundStyle(Palette.onFill)
       .padding(.horizontal, 16)
       .frame(minWidth: 64, minHeight: 48)
-      .background(Palette.switchOn, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .background(Palette.control, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
     .buttonStyle(RemoteDesktopPressStyle())
     .disabled(stream.isTakingOver)
@@ -292,11 +292,11 @@ struct RemoteDesktopPanel: View {
         .lineLimit(2)
         .minimumScaleFactor(0.8)
     }
-    .foregroundStyle(warns ? Color(red: 1, green: 0.68, blue: 0.66) : .white)
+    .foregroundStyle(warns ? Color(red: 1, green: 0.68, blue: 0.66) : tile.isOn ? Palette.onFill : .white)
     .padding(.horizontal, 4)
     .frame(width: width, height: 80)
     .background(
-      warns ? Palette.dangerStrong.opacity(0.24) : tile.isOn ? Palette.switchOn : .white.opacity(0.09), in: shape
+      warns ? Palette.dangerStrong.opacity(0.24) : tile.isOn ? Palette.control : .white.opacity(0.09), in: shape
     )
     .contentShape(shape)
     .opacity(tile.works ? 1 : 0.38)

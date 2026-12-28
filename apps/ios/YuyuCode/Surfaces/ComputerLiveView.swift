@@ -357,9 +357,9 @@ struct ComputerLiveView: View {
           Button {
             window.resolveNode(true)
           } label: {
-            Text("Use node", tableName: "Yuyu")
+            Text("Use node", tableName: "Yuyu").foregroundStyle(Palette.onFill)
           }
-          .buttonStyle(.borderedProminent).tint(Palette.switchOn)
+          .buttonStyle(.borderedProminent).tint(Palette.control)
         }
         .buttonBorderShape(.capsule)
       } else if let reason = window.failure {

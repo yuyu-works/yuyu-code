@@ -256,11 +256,11 @@ export struct RoutinesEmptyState {
         if (this.hasOnlineHost && this.onCreateBlank !== undefined) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'plus', iconSize: 15, tint: '#FFFFFF' });
+              YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.palette.onFill });
               Text(routineCopy(this.lang).emptyAction)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .height(40)

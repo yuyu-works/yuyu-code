@@ -338,7 +338,7 @@ export struct MemoryImportSheet {
                         : hostAdminStrings(this.language).memoryScopeProjects)
                         .height(24).padding({ left: 8, right: 8 })
                         .fontSize(scaledFont(11, this.textSizeIndex))
-                        .fontColor(this.selectedGlobalKeys.includes(entry.key) ? '#FFFFFF' : this.palette.ink2)
+                        .fontColor(this.selectedGlobalKeys.includes(entry.key) ? this.palette.onFill : this.palette.ink2)
                         .backgroundColor(this.selectedGlobalKeys.includes(entry.key) ? this.palette.control : this.palette.subtle)
                         .borderRadius(12)
                         .enabled(this.selectedGlobalKeys.includes(entry.key) ? this.projectWritable() : this.globalWritable())
@@ -369,7 +369,7 @@ export struct MemoryImportSheet {
           .borderRadius(14)
           .fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(600)
-          .fontColor('#FFFFFF')
+          .fontColor(this.canSubmitImport() ? this.palette.onFill : '#FFFFFF')
           .backgroundColor(this.canSubmitImport() ? this.palette.control : this.palette.disabled)
           .enabled(this.canSubmitImport())
           .onClick((): void => { void this.doImport(); });

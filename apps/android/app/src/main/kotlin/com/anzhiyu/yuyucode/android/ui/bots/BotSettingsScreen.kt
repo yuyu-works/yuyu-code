@@ -2743,7 +2743,7 @@ fun BotAddResourceSheet(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) colors.primaryInk else colors.card)
+                                        .background(if (selected) colors.control else colors.card)
                                         .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
                                         .clickable { folderHostId = tid }
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -2751,7 +2751,7 @@ fun BotAddResourceSheet(
                                     Text(
                                         text = t.name,
                                         style = YuyuType.tag,
-                                        color = if (selected) Color.White else colors.ink2,
+                                        color = if (selected) colors.onFill else colors.ink2,
                                     )
                                 }
                             }

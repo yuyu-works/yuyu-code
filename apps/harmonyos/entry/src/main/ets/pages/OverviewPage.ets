@@ -1002,7 +1002,7 @@ export struct OverviewPage {
         if (item.batchEligible) {
           Stack({ alignContent: Alignment.Center }) {
             if (this.selectedBatchKeys.includes(this.batchSelectionId(item))) {
-              YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+              YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
             }
           }
           .width(20)
@@ -1199,7 +1199,7 @@ export struct OverviewPage {
       Text(overviewStrings(this.lang()).queueGoToPanorama)
         .fontSize(scaledFont(13.5, this.textStep()))
         .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
+        .fontColor(this.palette.onFill)
         .padding({ left: 18, right: 18, top: 9, bottom: 9 })
         .borderRadius(999)
         .backgroundColor(this.palette.control)
@@ -1272,7 +1272,7 @@ export struct OverviewPage {
         Text(overviewStrings(this.lang()).queueBatchAllowAll)
           .fontSize(scaledFont(13.5, this.textStep()))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(this.palette.onFill)
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
           .padding({ top: 10, bottom: 10 })

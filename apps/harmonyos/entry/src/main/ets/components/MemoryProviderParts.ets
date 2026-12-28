@@ -245,7 +245,7 @@ export struct MemoryDegradedGuideCard {
           .borderRadius(12)
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(this.palette.onFill)
           .backgroundColor(this.palette.control)
           .enabled(!this.busy)
           .onClick((): void => this.onOpenPluginSettings());

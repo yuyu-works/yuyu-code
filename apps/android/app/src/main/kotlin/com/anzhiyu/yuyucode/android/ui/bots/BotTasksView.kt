@@ -680,15 +680,15 @@ private fun BotFilterChip(
     Box(
         modifier = Modifier
             .clip(shape)
-            .background(if (selected) colors.primaryInk else colors.card)
-            .border(0.5.dp, if (selected) colors.primaryInk else colors.line, shape)
+            .background(if (selected) colors.control else colors.card)
+            .border(0.5.dp, if (selected) colors.control else colors.line, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 6.dp),
     ) {
         Text(
             text = label,
             style = YuyuType.tag.copy(fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
-            color = if (selected) Color.White else colors.ink2,
+            color = if (selected) colors.onFill else colors.ink2,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

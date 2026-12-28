@@ -568,7 +568,7 @@ export struct BotMemoryView {
           Button(botV2Strings(this.lang).editAction, { type: ButtonType.Normal })
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .borderRadius(12)
             .height('100%')

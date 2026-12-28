@@ -941,12 +941,12 @@ export struct SshServersPage {
 
         Button() {
           if (this.trustingKeys) {
-            TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 14 })
+            TurnDots({ phase: 'fetch', color: this.palette.onFill, dotGridSize: 14 })
           } else {
             Text(providersThemesStrings(this.lang).sshVerifyTrustBtn)
               .fontSize(scaledFont(14.5, this.textScaleIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
           }
         }
         .layoutWeight(1)
@@ -1033,7 +1033,7 @@ export struct SshServersPage {
             .borderRadius(10)
             .margin({ right: 8, bottom: 6 })
             .fontSize(scaledFont(13, this.textScaleIndex))
-            .fontColor(this.credAuthType === t ? '#FFFFFF' : this.palette.ink)
+            .fontColor(this.credAuthType === t ? this.palette.onFill : this.palette.ink)
             .backgroundColor(this.credAuthType === t ? this.palette.control : this.palette.subtle)
             .onClick(() => {
               if (!this.savingCred && this.credAuthType !== t) {
@@ -1055,7 +1055,7 @@ export struct SshServersPage {
               .borderRadius(999)
               .margin({ right: 8, bottom: 6 })
               .fontSize(scaledFont(12.5, this.textScaleIndex))
-              .fontColor(this.credAgentProvider === p ? '#FFFFFF' : this.palette.ink)
+              .fontColor(this.credAgentProvider === p ? this.palette.onFill : this.palette.ink)
               .backgroundColor(this.credAgentProvider === p ? this.palette.control : this.palette.subtle)
               .onClick(() => { if (!this.savingCred) this.credAgentProvider = p; })
           }, (p: SshAgentProvider) => `${p}:${this.lang}`)
@@ -1111,12 +1111,12 @@ export struct SshServersPage {
       this.SaveFeedback()
       Button() {
         if (this.savingCred) {
-          TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 14 })
+          TurnDots({ phase: 'fetch', color: this.palette.onFill, dotGridSize: 14 })
         } else {
           Text(providersThemesStrings(this.lang).save)
             .fontSize(scaledFont(15, this.textScaleIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
         }
       }
       .width('100%')
@@ -1290,7 +1290,7 @@ export struct SshServersPage {
                       .constraintSize({ minHeight: 32 })
                       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                       .fontSize(scaledFont(13, this.textScaleIndex))
-                      .fontColor(this.tierFilter === f ? '#FFFFFF' : this.palette.ink2)
+                      .fontColor(this.tierFilter === f ? this.palette.onFill : this.palette.ink2)
                       .backgroundColor(this.tierFilter === f ? this.palette.control : this.palette.card)
                       .border({ width: 0.5, color: this.tierFilter === f ? this.palette.control : this.palette.line })
                       .borderRadius(999)
@@ -1328,7 +1328,7 @@ export struct SshServersPage {
                   .fontColor(this.palette.ink3)
                 Button(providersThemesStrings(this.lang).sshAddServer)
                   .fontSize(scaledFont(14, this.textScaleIndex))
-                  .fontColor('#FFFFFF')
+                  .fontColor(this.palette.onFill)
                   .backgroundColor(this.palette.control)
                   .borderRadius(10)
                   .height(38)
@@ -1676,7 +1676,7 @@ export struct SshServersPage {
               .height(36)
               .borderRadius(10)
               .fontSize(scaledFont(13.5, this.textScaleIndex))
-              .fontColor(this.srvTier === 'standard' ? '#FFFFFF' : this.palette.ink)
+              .fontColor(this.srvTier === 'standard' ? this.palette.onFill : this.palette.ink)
               .backgroundColor(this.srvTier === 'standard' ? this.palette.control : this.palette.subtle)
               .onClick(() => { if (!this.savingServer) this.srvTier = 'standard'; })
             Button(providersThemesStrings(this.lang).sshTierProduction)
@@ -1702,7 +1702,7 @@ export struct SshServersPage {
                 .borderRadius(999)
                 .margin({ right: 8, bottom: 6 })
                 .fontSize(scaledFont(12.5, this.textScaleIndex))
-                .fontColor(this.srvBySshConfig ? '#FFFFFF' : this.palette.ink)
+                .fontColor(this.srvBySshConfig ? this.palette.onFill : this.palette.ink)
                 .backgroundColor(this.srvBySshConfig ? this.palette.control : this.palette.subtle)
                 .onClick(() => {
                   if (this.savingServer) return;
@@ -1717,7 +1717,7 @@ export struct SshServersPage {
               .borderRadius(999)
               .margin({ right: 8, bottom: 6 })
               .fontSize(scaledFont(12.5, this.textScaleIndex))
-              .fontColor(this.srvCredentialId.length === 0 && !this.srvBySshConfig ? '#FFFFFF' : this.palette.ink)
+              .fontColor(this.srvCredentialId.length === 0 && !this.srvBySshConfig ? this.palette.onFill : this.palette.ink)
               .backgroundColor(this.srvCredentialId.length === 0 && !this.srvBySshConfig ? this.palette.control : this.palette.subtle)
               .onClick(() => {
                 if (this.savingServer) return;
@@ -1732,7 +1732,7 @@ export struct SshServersPage {
                 .borderRadius(999)
                 .margin({ right: 8, bottom: 6 })
                 .fontSize(scaledFont(12.5, this.textScaleIndex))
-                .fontColor(this.srvCredentialId === c.id ? '#FFFFFF' : this.palette.ink)
+                .fontColor(this.srvCredentialId === c.id ? this.palette.onFill : this.palette.ink)
                 .backgroundColor(this.srvCredentialId === c.id ? this.palette.control : this.palette.subtle)
                 .onClick(() => {
                   if (this.savingServer) return;
@@ -1746,12 +1746,12 @@ export struct SshServersPage {
           this.SaveFeedback()
           Button() {
             if (this.savingServer) {
-              TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 14 })
+              TurnDots({ phase: 'fetch', color: this.palette.onFill, dotGridSize: 14 })
             } else {
               Text(providersThemesStrings(this.lang).save)
                 .fontSize(scaledFont(15, this.textScaleIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
+                .fontColor(this.palette.onFill)
             }
           }
           .width('100%')
@@ -1941,7 +1941,7 @@ export struct SshServersPage {
                 .height(30)
                 .padding({ left: 12, right: 12 })
                 .fontSize(scaledFont(12, this.textScaleIndex))
-                .fontColor(this.auditActionFilter === act ? '#FFFFFF' : this.palette.ink2)
+                .fontColor(this.auditActionFilter === act ? this.palette.onFill : this.palette.ink2)
                 .backgroundColor(this.auditActionFilter === act ? this.palette.control : this.palette.card)
                 .border({ width: 0.5, color: this.palette.line })
                 .borderRadius(999)
@@ -2100,11 +2100,11 @@ export struct SshServersPage {
             if (this.vault !== null && this.loadFailure?.kind !== 'older') {
               Button() {
                 Row({ space: 4 }) {
-                  YuyuIcon({ icon: 'plus', iconSize: 14, tint: '#FFFFFF' })
+                  YuyuIcon({ icon: 'plus', iconSize: 14, tint: this.palette.onFill })
                   Text(providersThemesStrings(this.lang).add)
                     .fontSize(scaledFont(13, this.textScaleIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF')
+                    .fontColor(this.palette.onFill)
                 }
               }
               .height(34)
@@ -2119,7 +2119,7 @@ export struct SshServersPage {
               .padding({ left: 14, right: 14 })
               .borderRadius(17)
               .fontSize(scaledFont(13, this.textScaleIndex))
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .onClick(() => this.openAddCredential())
           } else if (this.viewMode === 'audit') {

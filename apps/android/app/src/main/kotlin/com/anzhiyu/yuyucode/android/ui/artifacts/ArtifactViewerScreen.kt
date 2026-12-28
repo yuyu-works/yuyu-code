@@ -1513,7 +1513,7 @@ private fun ArtifactViewerTopBar(
                             Text(
                                 text = if (openCommentsCount > 99) "99+" else openCommentsCount.toString(),
                                 style = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
+                                color = colors.onFill,
                             )
                         }
                     }
@@ -6399,7 +6399,7 @@ private fun CommentPinBadge(
         Text(
             text = number.toString(),
             style = YuyuType.tag.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-            color = Color.White,
+            color = if (resolved) Color.White else colors.onFill,
         )
     }
 }

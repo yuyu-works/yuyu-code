@@ -631,7 +631,7 @@ export struct ArtifactsTabView {
       if (this.selecting && this.online(a)) {
         Stack({ alignContent: Alignment.Center }) {
           if (this.isCardSelected(a)) {
-            YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+            YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
           }
         }
         .width(22).height(22).borderRadius(11)
@@ -753,7 +753,7 @@ export struct ArtifactsTabView {
           .onClick((): void => { this.renaming = false; });
 
           Button({ type: ButtonType.Normal }) {
-            Text(this.copy().save).fontSize(14).fontWeight(600).fontColor('#FFFFFF');
+            Text(this.copy().save).fontSize(14).fontWeight(600).fontColor(this.newTitle.trim().length > 0 ? this.palette.onFill : '#FFFFFF');
           }
           .height(38).layoutWeight(1).borderRadius(10)
           .backgroundColor(this.newTitle.trim().length > 0 ? this.palette.control : this.palette.disabled)

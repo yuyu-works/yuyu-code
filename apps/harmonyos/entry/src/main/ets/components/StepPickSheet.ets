@@ -14,6 +14,7 @@ import type { AppStore } from '../state/AppStore';
 import type { AgentStartOptions } from '../state/BotProtocol';
 import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
+import { withAlpha } from '../theme/PullColors';
 import type { AppLanguage } from '../theme/Strings';
 import { workflowCopy } from '../theme/WorkflowStrings';
 import { YuyuIcon } from './YuyuIcon';
@@ -206,7 +207,7 @@ export struct StepPickSheet {
                               Span(`${originText(mc.words)}  `)
                                 .fontWeight(FontWeight.Regular)
                                 .fontColor(this.selectedAgentId === ag.id && this.selectedModel === mc.value
-                                  ? '#CCFFFFFF' : this.palette.ink3);
+                                  ? withAlpha(this.palette.onFill, 0.8) : this.palette.ink3);
                             }
                             Span(mc.words.name);
                           }
@@ -214,7 +215,7 @@ export struct StepPickSheet {
                             .fontWeight(this.selectedAgentId === ag.id && this.selectedModel === mc.value
                               ? 600 : 500)
                             .fontColor(this.selectedAgentId === ag.id && this.selectedModel === mc.value
-                              ? '#FFFFFF'
+                              ? this.palette.onFill
                               : this.palette.ink2)
                             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                             .margin({ right: 6, bottom: 6 })

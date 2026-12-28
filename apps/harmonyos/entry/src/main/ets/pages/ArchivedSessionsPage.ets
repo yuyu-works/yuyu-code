@@ -712,7 +712,7 @@ export struct ArchivedSessionsPage {
                     if (this.selecting) {
                       Stack({ alignContent: Alignment.Center }) {
                         if (this.isSelected(session.id)) {
-                          YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+                          YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
                         }
                       }
                       .width(22)

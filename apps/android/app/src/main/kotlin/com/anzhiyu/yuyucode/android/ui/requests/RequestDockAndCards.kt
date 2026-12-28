@@ -3737,13 +3737,13 @@ private fun ChoiceIndicator(multi: Boolean, selected: Boolean) {
     ) {
         if (selected) {
             if (multi) {
-                YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = Color.White)
+                YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = colors.onFill)
             } else {
                 Box(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(Color.White),
+                        .background(colors.onFill),
                 )
             }
         }

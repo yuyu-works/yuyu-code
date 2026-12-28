@@ -148,10 +148,10 @@ export struct SwarmYouMark {
           Text(this.displayInitial())
             .fontSize(Math.max(8.5, Math.round(this.markSize * 0.56)))
             .fontWeight(600)
-            .fontColor('#FFFFFF')
+            .fontColor('#FFFFFF')  // color-role: the fallback avatar keeps its white mark
             .maxLines(1);
         } else {
-          YuyuIcon({ icon: 'user', iconSize: Math.max(9, Math.round(this.markSize * 0.62)), tint: '#FFFFFF' });
+          YuyuIcon({ icon: 'user', iconSize: Math.max(9, Math.round(this.markSize * 0.62)), tint: '#FFFFFF' });  // color-role: the fallback avatar keeps its white mark
         }
       }
     }

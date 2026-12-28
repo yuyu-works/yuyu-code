@@ -340,7 +340,7 @@ struct CountBadge: View {
     Text(verbatim: OverviewBadgeState.formattedCount(count))
       .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2, largest: largest))
       .monospacedDigit()
-      .foregroundStyle(style == .muted ? Palette.ink2 : .white)
+      .foregroundStyle(style == .muted ? Palette.ink2 : style == .blue ? Palette.onFill : .white)
       .padding(.horizontal, 5)
       .frame(minWidth: 18, minHeight: 18)
       .background(fill, in: Capsule())

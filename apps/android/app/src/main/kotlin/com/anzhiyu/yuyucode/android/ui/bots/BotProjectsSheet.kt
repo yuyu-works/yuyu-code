@@ -37,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -548,7 +547,7 @@ private fun ProjectCheckbox(selected: Boolean) {
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
-            YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = Color.White)
+            YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = colors.onFill)
         }
     }
 }
@@ -583,16 +582,16 @@ internal fun BotPrimaryActionButton(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (loading) {
-                DotMatrix(size = 16.dp, color = Color.White)
+                DotMatrix(size = 16.dp, color = colors.onFill)
             } else {
                 if (icon != null) {
-                    YuyuIconView(icon = icon, size = 17.dp, tint = Color.White)
+                    YuyuIconView(icon = icon, size = 17.dp, tint = colors.onFill)
                     Spacer(Modifier.width(7.dp))
                 }
                 Text(
                     text = text,
                     style = YuyuType.button.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
+                    color = colors.onFill,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

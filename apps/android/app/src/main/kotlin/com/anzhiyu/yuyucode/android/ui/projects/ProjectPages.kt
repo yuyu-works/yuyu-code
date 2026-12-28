@@ -1379,13 +1379,13 @@ private fun ProjectTopBar(
                                         .offset(x = 3.dp, y = 2.dp)
                                         .size(16.dp)
                                         .clip(CircleShape)
-                                        .background(colors.primaryInk),
+                                        .background(colors.control),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = botsAtWork.size.toString(),
                                         style = YuyuType.tag.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                                        color = Color.White,
+                                        color = colors.onFill,
                                     )
                                 }
                             } else {

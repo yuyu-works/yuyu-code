@@ -190,7 +190,7 @@ export struct McpToolReviewSheet {
         if (diff.kind !== 'removed') {
           Stack({ alignContent: Alignment.Center }) {
             if (this.isSelected(diff.name)) {
-              YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+              YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill });
             }
           }
           .width(20)
@@ -374,7 +374,7 @@ export struct McpToolReviewSheet {
           .height(42)
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(!this.submitting && this.selectedNames.length > 0 ? this.palette.onFill : '#FFFFFF')
           .backgroundColor(!this.submitting && this.selectedNames.length > 0 ? this.palette.control : this.palette.disabled)
           .borderRadius(12)
           .enabled(!this.submitting && this.selectedNames.length > 0)

@@ -89,7 +89,7 @@ export struct MarketItemTile {
 @Component
 export struct VerifiedBadge {
   @Prop badgeSize: number = 14;
-  @Prop fillColor: string = '#0A59F7';
+  @Prop @Watch('redraw') palette: ThemePalette = DARK_PALETTE;
 
   private readonly settings: RenderingContextSettings = new RenderingContextSettings(true);
   private readonly ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
@@ -101,12 +101,12 @@ export struct VerifiedBadge {
     const cy = s / 2;
     const r = s * 0.46;
 
-    this.ctx.fillStyle = this.fillColor;
+    this.ctx.fillStyle = this.palette.control;
     this.ctx.beginPath();
     this.ctx.arc(cx, cy, r, 0, Math.PI * 2);
     this.ctx.fill();
 
-    this.ctx.strokeStyle = '#FFFFFF';
+    this.ctx.strokeStyle = this.palette.onFill;
     this.ctx.lineWidth = Math.max(1.3, s * 0.13);
     this.ctx.lineCap = 'round';
     this.ctx.lineJoin = 'round';
@@ -222,13 +222,13 @@ export struct MarketRadioDot {
           .width(8)
           .height(8)
           .borderRadius(4)
-          .backgroundColor('#FFFFFF');
+          .backgroundColor(this.palette.onFill);
       }
     }
     .width(20)
     .height(20)
     .borderRadius(10)
-    .backgroundColor(this.selected ? this.palette.switchOn : Color.Transparent)
+    .backgroundColor(this.selected ? this.palette.control : Color.Transparent)
     .border({
       width: this.selected ? 0 : 1.5,
       color: this.palette.lineStrong,

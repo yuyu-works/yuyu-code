@@ -159,7 +159,7 @@ export struct HostDiagnosticsPage {
                     Button(hostAdminStrings(this.strings.language).save)
                       .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
                       .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(600)
-                      .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                      .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                       .enabled(!this.saving && this.proxyUrlDraft.trim().length > 0)
                       .onClick((): void => { void this.saveProxyUrl(); });
                   }

@@ -3537,7 +3537,7 @@ export struct SessionDetailPage {
                 .borderRadius(12)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(600)
-                .fontColor(this.store.isHostConnected(this.resolvedHostId()) ? '#FFFFFF' : this.palette.ink3)
+                .fontColor(this.store.isHostConnected(this.resolvedHostId()) ? this.palette.onFill : this.palette.ink3)
                 .backgroundColor(this.store.isHostConnected(this.resolvedHostId()) ? this.palette.control : this.palette.subtle)
                 .enabled(this.store.isHostConnected(this.resolvedHostId()))
                 .onClick((): void => { this.openSheet('codexSignIn'); });

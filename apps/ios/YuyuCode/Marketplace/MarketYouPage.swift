@@ -334,7 +334,7 @@ struct MarketYouPage: View {
           } label: {
             Label("Fix in a session", image: .chat)
               .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-              .foregroundStyle(.white)
+              .foregroundStyle(Palette.onFill)
               .padding(.horizontal, 14)
               .frame(minHeight: 32)
               .background(Palette.control, in: Capsule())
@@ -384,7 +384,7 @@ struct MarketYouPage: View {
             } label: {
               Label("Fix in a session", image: .chat)
                 .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.onFill)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 32)
                 .background(Palette.control, in: Capsule())
@@ -399,7 +399,7 @@ struct MarketYouPage: View {
             } label: {
               Text("Review and publish")
                 .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.onFill)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 32)
                 .background(Palette.control, in: Capsule())

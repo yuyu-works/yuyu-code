@@ -1460,7 +1460,7 @@ private fun UsageSixSegmentRangeRow(
                     Text(
                         text = activeFilterCount.toString(),
                         style = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold).tabular,
-                        color = Color.White,
+                        color = colors.onFill,
                     )
                 }
             }
@@ -4420,7 +4420,7 @@ private fun CustomDateRangeSheet(
                                         ).tabular,
                                         color = when {
                                             disabled -> colors.disabled
-                                            isStart || isEnd -> Color.White
+                                            isStart || isEnd -> colors.onFill
                                             inBetween -> colors.primaryInk
                                             d == todayDate -> colors.control
                                             else -> colors.ink
@@ -4435,7 +4435,7 @@ private fun CustomDateRangeSheet(
                                                 .clip(CircleShape)
                                                 .background(
                                                     when {
-                                                        isStart || isEnd -> Color.White.copy(alpha = 0.8f)
+                                                        isStart || isEnd -> colors.onFill.copy(alpha = 0.8f)
                                                         inBetween -> colors.primaryInk
                                                         else -> colors.faint
                                                     },

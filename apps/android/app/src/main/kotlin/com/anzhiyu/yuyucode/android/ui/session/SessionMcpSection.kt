@@ -1798,7 +1798,7 @@ private fun ToolReviewCheckbox(
         contentAlignment = Alignment.Center,
     ) {
         if (on) {
-            YuyuIconView(icon = YuyuIcon.Check, size = 13.dp, tint = Color.White)
+            YuyuIconView(icon = YuyuIcon.Check, size = 13.dp, tint = colors.onFill)
         }
     }
 }

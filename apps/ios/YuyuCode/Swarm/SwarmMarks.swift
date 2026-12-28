@@ -130,11 +130,11 @@ struct SwarmYouMark: View {
           if let initial {
             Text(verbatim: initial)
               .font(.system(size: max(8, size * 0.56), weight: .semibold))
-              .foregroundStyle(.white)
+              .foregroundStyle(.white)  // color-role: the fallback avatar keeps its white mark
           } else {
             Image(icon: .user)
               .font(.system(size: max(8, size * 0.58), weight: .medium))
-              .foregroundStyle(.white)
+              .foregroundStyle(.white)  // color-role: the fallback avatar keeps its white mark
           }
         }
     }

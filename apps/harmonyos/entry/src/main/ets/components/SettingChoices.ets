@@ -39,7 +39,7 @@ export struct SettingChoices {
           .constraintSize({ minHeight: 32 }).padding({ left: 12, right: 12, top: 5, bottom: 5 }).borderRadius(16)
           .margin({ right: 6, bottom: 6 })
           .fontSize(scaledFont(13, this.textStep))
-          .fontColor(this.value === choice.value ? '#FFFFFF' : this.palette.ink2)
+          .fontColor(this.value === choice.value ? this.palette.onFill : this.palette.ink2)
           .backgroundColor(this.value === choice.value ? this.palette.control : this.palette.subtle)
           .enabled(!this.saving)
           .onClick((): void => { void this.pick(choice.value); });

@@ -192,7 +192,7 @@ export struct HostPluginsSettingsPage {
                   .height(28).padding({ left: 10, right: 10 }).borderRadius(14)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontColor((plugin.values[setting.key]?.textValue ?? setting.defaultText) === opt.value
-                    ? '#FFFFFF' : this.palette.ink2)
+                    ? this.palette.onFill : this.palette.ink2)
                   .backgroundColor((plugin.values[setting.key]?.textValue ?? setting.defaultText) === opt.value
                     ? this.palette.control : this.palette.subtle)
                   .onClick((): void => toastFailure(
@@ -231,7 +231,7 @@ export struct HostPluginsSettingsPage {
             Button(hostAdminStrings(this.strings.language).save)
               .height(36).padding({ left: 10, right: 10 }).borderRadius(10)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => {
                 const v = (this.secretDrafts[this.draftKey(plugin.id, setting.key)] ?? '').trim();
                 if (v.length === 0) return;
@@ -263,7 +263,7 @@ export struct HostPluginsSettingsPage {
             Button(hostAdminStrings(this.strings.language).save)
               .height(36).padding({ left: 10, right: 10 }).borderRadius(10)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => {
                 const v = this.textDrafts[this.draftKey(plugin.id, setting.key)] ??
                   plugin.values[setting.key]?.textValue ?? '';
@@ -498,7 +498,7 @@ export struct HostPluginsSettingsPage {
                         Button(hostAdminStrings(this.strings.language).pluginsApplyUpdate)
                           .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                           .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                          .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                          .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                           .onClick((): void => toastFailure(
                             this.store.applyHostPluginUpdate(this.hostId, plugin), this.strings.language));
                       }

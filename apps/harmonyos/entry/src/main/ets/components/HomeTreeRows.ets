@@ -1357,7 +1357,7 @@ export struct RenameSessionModal {
               if (this.saving) {
                 TurnDots({
                   phase: 'chase',
-                  color: '#FFFFFF',
+                  color: this.palette.onFill,
                   dotGridSize: 11,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -1365,7 +1365,7 @@ export struct RenameSessionModal {
               Text(homeNewSessionStrings(this.lang).renameAction)
                 .fontSize(scaledFont(14.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .backgroundColor(this.palette.control)

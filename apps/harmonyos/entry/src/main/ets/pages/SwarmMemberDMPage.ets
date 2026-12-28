@@ -14,6 +14,7 @@ import {
 } from '../state/SwarmProtocol';
 import type { SwarmMember, SwarmPost } from '../state/SwarmProtocol';
 import type { ThemePalette } from '../theme/Palette';
+import { withAlpha } from '../theme/PullColors';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
@@ -310,7 +311,7 @@ export struct SwarmMemberDMPage {
               Blank().layoutWeight(1);
               Column({ space: 3 }) {
                 Text(msg.text).fontSize(14).fontColor(this.palette.onFill);
-                Text(msg.time).fontSize(10.5).fontFamily(MONO_FONT_FAMILY).fontColor('#CCFFFFFF');
+                Text(msg.time).fontSize(10.5).fontFamily(MONO_FONT_FAMILY).fontColor(withAlpha(this.palette.onFill, 0.8));
               }
               .constraintSize({ maxWidth: '82%' })
               .padding({ left: 12, right: 12, top: 9, bottom: 9 })

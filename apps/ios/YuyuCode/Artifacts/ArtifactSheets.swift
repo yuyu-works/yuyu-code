@@ -581,7 +581,7 @@ struct CommentPin: View {
       style: .continuous)
     Text(number, format: .number)
       .font(.system(size: size * 0.55, weight: .semibold))
-      .foregroundStyle(.white)
+      .foregroundStyle(resolved ? .white : Palette.onFill)
       .frame(width: size, height: size)
       .background(resolved ? Palette.pinResolved : Palette.control, in: shape)
       .overlay(shape.strokeBorder(.white.opacity(plain ? 0 : 0.9), lineWidth: 1.5))

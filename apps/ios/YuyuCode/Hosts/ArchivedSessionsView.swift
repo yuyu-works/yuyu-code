@@ -727,7 +727,7 @@ private struct ArchivedSessionRow: View {
         shape.fill(Palette.control)
         Image(icon: .check)
           .font(Typography.icon(12.5, .semibold))
-          .foregroundStyle(.white)
+          .foregroundStyle(Palette.onFill)
       } else {
         shape.strokeBorder(Palette.lineStrong, lineWidth: 1.5)
       }

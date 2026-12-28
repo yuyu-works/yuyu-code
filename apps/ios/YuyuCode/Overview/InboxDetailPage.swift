@@ -450,7 +450,7 @@ struct InboxDetailPage: View {
                 if isOn {
                   Image(icon: .check)
                     .font(Typography.icon(12, .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Palette.onFill)
                     .frame(width: 22, height: 22)
                     .background(Palette.control, in: Circle())
                     .padding(6)
@@ -513,7 +513,7 @@ struct InboxDetailPage: View {
             HStack(alignment: .top, spacing: 10) {
               Text(verbatim: "\(idx + 1)")
                 .font(Typography.scaled(13, .semibold, relativeTo: .caption))
-                .foregroundStyle(isOn ? .white : Palette.ink2)
+                .foregroundStyle(isOn ? Palette.onFill : Palette.ink2)
                 .frame(width: 24, height: 24)
                 .background(isOn ? Palette.control : Palette.subtle, in: Circle())
                 .padding(.top, 1)
@@ -1254,7 +1254,7 @@ private struct InboxGlassDock<Actions: View>: View {
         Button(action: onSendText) {
           Image(icon: .send)
             .font(Typography.icon(15, .medium))
-            .foregroundStyle(canSendText ? .white : Palette.faint)
+            .foregroundStyle(canSendText ? Palette.onFill : Palette.faint)
             .frame(width: 30, height: 30)
             .background(canSendText ? Palette.control : Palette.subtle, in: Circle())
         }

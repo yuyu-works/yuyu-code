@@ -577,7 +577,7 @@ struct SetPick: View {
       .fill(on ? Palette.control : .clear)
       .overlay {
         if on {
-          Image(icon: .check).font(Typography.icon(13, .bold)).foregroundStyle(.white)
+          Image(icon: .check).font(Typography.icon(13, .bold)).foregroundStyle(Palette.onFill)
         } else {
           Circle().strokeBorder(Palette.lineStrong, lineWidth: 1.5)
         }
@@ -596,7 +596,7 @@ struct SetRadio: View {
       .fill(on ? Palette.control : .clear)
       .overlay {
         if on {
-          Circle().fill(.white).frame(width: 8, height: 8)
+          Circle().fill(Palette.onFill).frame(width: 8, height: 8)
         } else {
           Circle().strokeBorder(Palette.lineStrong, lineWidth: 1.5)
         }

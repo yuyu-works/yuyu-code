@@ -152,7 +152,7 @@ export struct AgentCompactCard {
     Button(label)
       .height(30).padding({ left: 11, right: 11 }).borderRadius(15).margin({ right: 6, bottom: 6 })
       .fontSize(scaledFont(12.5, this.textSizeIndex))
-      .fontColor(chosen ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(chosen ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(chosen ? this.palette.control : this.palette.subtle)
       .enabled(this.usable && !this.saving)
       .onClick((): void => { void this.save(model, value); });
@@ -175,7 +175,7 @@ export struct AgentCompactCard {
           .onSubmit((): void => this.commitDraft(row.model));
         Button(this.saving ? hostAdminStrings(this.language).loading : hostAdminStrings(this.language).save)
           .height(38).padding({ left: 14, right: 14 }).borderRadius(10)
-          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
           .enabled(this.usable && !this.saving && parseCompactInput(this.settings, this.draft) !== undefined)
           .onClick((): void => this.commitDraft(row.model));
       }.width('100%');
@@ -292,7 +292,7 @@ export struct AddAgentSheet {
             Button(agent.harnessName ?? agent.name)
               .height(32).padding({ left: 12, right: 12 }).borderRadius(16).margin({ right: 6, bottom: 6 })
               .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontColor(this.harnessId === agent.id ? '#FFFFFF' : this.palette.ink2)
+              .fontColor(this.harnessId === agent.id ? this.palette.onFill : this.palette.ink2)
               .backgroundColor(this.harnessId === agent.id ? this.palette.control : this.palette.card)
               .onClick((): void => { this.harnessId = agent.id; });
           }, (agent: RichAgentStatus): string => agent.id);
@@ -321,7 +321,7 @@ export struct AddAgentSheet {
 
         Button(this.saving ? hostAdminStrings(this.language).loading : hostAdminStrings(this.language).add)
           .width('100%').height(44).borderRadius(14)
-          .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600).fontColor('#FFFFFF')
+          .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600).fontColor(this.ready() ? this.palette.onFill : '#FFFFFF')
           .backgroundColor(this.ready() ? this.palette.control : this.palette.disabled)
           .enabled(this.ready())
           .onClick((): void => { void this.submit(); });

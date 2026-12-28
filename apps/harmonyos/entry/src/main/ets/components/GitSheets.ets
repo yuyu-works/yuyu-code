@@ -270,7 +270,7 @@ export struct CommitSheet {
               Row({ space: 10 }) {
                 Stack({ alignContent: Alignment.Center }) {
                   if (this.selectedPaths.includes(file.path)) {
-                    YuyuIcon({ icon: 'check', iconSize: 11, tint: '#FFFFFF' });
+                    YuyuIcon({ icon: 'check', iconSize: 11, tint: this.palette.onFill });
                   }
                 }
                 .width(18).height(18).borderRadius(5)

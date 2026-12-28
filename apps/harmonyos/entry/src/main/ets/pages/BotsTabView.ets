@@ -353,11 +353,11 @@ export struct BotsTabView {
   private SwipePinAction(bot: BotView) {
     Row() {
       Row({ space: 5 }) {
-        YuyuIcon({ icon: 'pin', iconSize: 15, tint: '#FFFFFF' });
+        YuyuIcon({ icon: 'pin', iconSize: 15, tint: this.palette.onFill });
         Text(pinStrings(this.strings.language).pinAction)
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(Color.White);
+          .fontColor(this.palette.onFill);
       }
       .padding({ left: 16, right: 16 })
       .height('100%')

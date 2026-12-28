@@ -127,14 +127,14 @@ export struct AgentGuide {
                   Button({ type: ButtonType.Normal }) {
                     Row({ space: 5 }) {
                       if (this.installingId === ag.id || ag.taskState === 'running') {
-                        TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 11 });
+                        TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 11 });
                       }
                       Text(this.installingId === ag.id || ag.taskState === 'running'
                         ? workflowCopy(this.lang).agentGuideInstalling
                         : workflowCopy(this.lang).agentGuideInstall)
                         .fontSize(12.5)
                         .fontWeight(600)
-                        .fontColor('#FFFFFF');
+                        .fontColor(this.palette.onFill);
                     }
                   }
                   .height(30)

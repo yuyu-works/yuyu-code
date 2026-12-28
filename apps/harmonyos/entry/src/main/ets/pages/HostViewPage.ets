@@ -476,7 +476,7 @@ export struct HostViewPage {
       .padding({ left: 12, right: 12 })
       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
       .fontWeight(active ? 600 : FontWeight.Normal)
-      .fontColor(active ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(active ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(active ? this.palette.control : this.palette.subtle)
       .borderRadius(15)
       .onClick((): void => this.store.setHostRelayPreference(this.hostId, pref));
@@ -1147,7 +1147,7 @@ export struct HostViewPage {
                         Text(this.chainItemLabel(item))
                           .fontSize(scaledFont(12, this.store.textSizeIndex))
                           .fontWeight(this.routeUi().preferredSlot === item.slot ? FontWeight.Medium : FontWeight.Regular)
-                          .fontColor(this.routeUi().preferredSlot === item.slot ? '#FFFFFF' : this.palette.ink2)
+                          .fontColor(this.routeUi().preferredSlot === item.slot ? this.palette.onFill : this.palette.ink2)
                           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                           .backgroundColor(this.routeUi().preferredSlot === item.slot ? this.palette.control : this.palette.subtle)
                           .borderRadius(999)

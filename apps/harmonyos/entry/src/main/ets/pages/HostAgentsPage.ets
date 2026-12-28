@@ -204,7 +204,7 @@ export struct HostAgentsPage {
               Button(`+ ${yuyuAgentText(this.strings.language).addAgent}`)
                 .height(38).padding({ left: 14, right: 14 }).borderRadius(12)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(600)
-                .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                 .onClick((): void => { this.showAddSheet = true; });
             }
           }

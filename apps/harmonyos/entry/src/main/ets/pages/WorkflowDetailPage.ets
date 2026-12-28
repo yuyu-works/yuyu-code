@@ -762,14 +762,14 @@ export struct WorkflowDetailPage {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
               if (this.approving) {
-                TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 12 });
+                TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
               } else {
-                YuyuIcon({ icon: 'check', iconSize: 15, tint: '#FFFFFF' });
+                YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
               }
               Text(this.approving ? workflowCopy(this.lang).workflowApproving : workflowCopy(this.lang).workflowApprove)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .height(40)
@@ -781,11 +781,11 @@ export struct WorkflowDetailPage {
         } else if (this.onStartTask !== undefined && e.problems.length === 0) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'play', iconSize: 14, tint: '#FFFFFF' });
+              YuyuIcon({ icon: 'play', iconSize: 14, tint: this.hostOnline() ? this.palette.onFill : '#FFFFFF' });
               Text(workflowCopy(this.lang).workflowRunNow)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.hostOnline() ? this.palette.onFill : '#FFFFFF');
             }
           }
           .height(40)
@@ -941,14 +941,14 @@ export struct WorkflowDetailPage {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
               if (this.approving) {
-                TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 12 });
+                TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
               } else {
-                YuyuIcon({ icon: 'check', iconSize: 15, tint: '#FFFFFF' });
+                YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
               }
               Text(this.approving ? workflowCopy(this.lang).workflowApproving : workflowCopy(this.lang).workflowApprove)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .height(40)

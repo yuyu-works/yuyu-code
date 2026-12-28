@@ -142,7 +142,7 @@ struct SelectSessionsPage: View {
           Circle().strokeBorder(Palette.faint, lineWidth: 1.4).opacity(on ? 0 : 1)
           if on {
             Circle().fill(Palette.control)
-            Image(icon: .check).font(Typography.icon(13, .bold)).foregroundStyle(.white)
+            Image(icon: .check).font(Typography.icon(13, .bold)).foregroundStyle(Palette.onFill)
           }
         }
         .frame(width: 22, height: 22)

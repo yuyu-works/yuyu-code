@@ -1748,7 +1748,7 @@ export struct SearchMarketplace {
               Text(this.avatarInitial())
                 .fontSize(scaledFont(15, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF');
+                .fontColor('#FFFFFF');  // color-role: the fallback avatar keeps its white mark
             } else {
               YuyuIcon({ icon: 'user', iconSize: 18, tint: this.palette.ink2 });
             }
@@ -1954,7 +1954,7 @@ export struct SearchMarketplace {
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
           if (isVerifiedDiscoverItem(item)) {
-            VerifiedBadge({ badgeSize: 12, fillColor: this.palette.control });
+            VerifiedBadge({ badgeSize: 12, palette: this.palette });
           }
           if (!kindFiltered || (resolveDiscoverTrustSignal(item).kind === 'installs' && item.installs !== null)) {
             Text(
@@ -2015,7 +2015,7 @@ export struct SearchMarketplace {
               .fontWeight(FontWeight.Medium)
               .fontColor(
                 this.discoverCategory === cat
-                  ? '#FFFFFF'
+                  ? this.palette.onFill
                   : (this.isSearchActive() && this.countForCategory(this.searchCounts(), cat) === 0
                     ? this.palette.disabled
                     : this.palette.ink2),
@@ -2184,7 +2184,7 @@ export struct SearchMarketplace {
             .height(36)
             .padding({ left: 18, right: 18 })
             .fontSize(scaledFont(14, this.store.textSizeIndex))
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               void this.loadDiscover(null, this.hostGeneration);
@@ -2418,7 +2418,7 @@ export struct SearchMarketplace {
         .padding({ left: 14, right: 14 })
         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
+        .fontColor(this.palette.onFill)
         .backgroundColor(this.palette.control)
         .onClick((): void => this.handleAttentionAction(item));
     }
@@ -2563,7 +2563,7 @@ export struct SearchMarketplace {
                 : marketplaceCategoryLabel(cat, this.ms()))
                 .fontSize(scaledFont(13, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.installedCategory === cat ? '#FFFFFF' : this.palette.ink2);
+                .fontColor(this.installedCategory === cat ? this.palette.onFill : this.palette.ink2);
             }
             .height(32)
             .padding({ left: 14, right: 14 })
@@ -2810,7 +2810,7 @@ export struct SearchMarketplace {
                     .padding({ left: 22, right: 22 })
                     .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF')
+                    .fontColor(this.palette.onFill)
                     .backgroundColor(this.palette.control)
                     .onClick((): void => this.selectPrimarySpace('discover'));
 

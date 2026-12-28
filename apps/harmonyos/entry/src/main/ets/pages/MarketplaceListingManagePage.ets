@@ -285,7 +285,7 @@ export struct MarketplaceListingManagePage {
           .height(40)
           .fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(!this.saving && this.editName.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
           .backgroundColor(!this.saving && this.editName.trim().length > 0 ? this.palette.control : this.palette.disabled)
           .enabled(!this.saving && this.editName.trim().length > 0)
           .onClick((): void => {
@@ -566,7 +566,7 @@ export struct MarketplaceListingManagePage {
                 .height(40)
                 .fontSize(scaledFont(15, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
+                .fontColor(this.palette.onFill)
                 .backgroundColor(this.palette.control)
                 .onClick((): void => {
                   const prompt = buildFixListingPrompt(
@@ -770,7 +770,7 @@ export struct MarketplaceListingManagePage {
             .height(42)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               this.onPublishNewVersion(this.listing.originPath ?? '');

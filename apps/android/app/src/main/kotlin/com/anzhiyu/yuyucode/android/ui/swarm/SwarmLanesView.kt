@@ -1119,7 +1119,7 @@ private fun SwarmApprovalPopoverDialog(
                                     },
                                 ),
                                 style = YuyuType.buttonSmall,
-                                color = Color.White,
+                                color = colors.onFill,
                             )
                         }
                     }

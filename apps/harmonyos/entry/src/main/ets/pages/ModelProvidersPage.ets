@@ -780,7 +780,7 @@ export struct ModelProvidersPage {
   private SyncPickMark(on: boolean) {
     Row() {
       if (on) {
-        YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' })
+        YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill })
       }
     }
     .width(20)
@@ -894,7 +894,7 @@ export struct ModelProvidersPage {
             .layoutWeight(1)
             .height(42)
             .borderRadius(12)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .enabled(this.hasSyncPicks())
             .opacity(this.hasSyncPicks() ? 1 : 0.45)
@@ -955,7 +955,7 @@ export struct ModelProvidersPage {
         ForEach(PROVIDER_CONTEXT_PRESETS, (ctxVal: number) => {
           Button(formatProviderContextTokens(ctxVal))
             .fontSize(scaledFont(13, this.textScaleIndex))
-            .fontColor(this.newModelContext === ctxVal ? '#FFFFFF' : this.palette.ink)
+            .fontColor(this.newModelContext === ctxVal ? this.palette.onFill : this.palette.ink)
             .backgroundColor(this.newModelContext === ctxVal ? this.palette.control : this.palette.subtle)
             .borderRadius(999)
             .height(32)
@@ -970,7 +970,7 @@ export struct ModelProvidersPage {
         .width('100%')
         .height(44)
         .borderRadius(12)
-        .fontColor('#FFFFFF')
+        .fontColor(this.palette.onFill)
         .backgroundColor(this.palette.control)
         .enabled(this.newModelId.trim().length > 0)
         .onClick(() => {
@@ -1115,12 +1115,12 @@ export struct ModelProvidersPage {
 
                     Button() {
                       if (this.importingId === `${d.agentId}:${d.id}`) {
-                        TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 13 })
+                        TurnDots({ phase: 'fetch', color: this.palette.onFill, dotGridSize: 13 })
                       } else {
                         Text(providersThemesStrings(this.lang).providersImport)
                           .fontSize(scaledFont(13, this.textScaleIndex))
                           .fontWeight(FontWeight.Medium)
-                          .fontColor('#FFFFFF')
+                          .fontColor(this.palette.onFill)
                       }
                     }
                     .height(32)
@@ -1170,7 +1170,7 @@ export struct ModelProvidersPage {
                 .textAlign(TextAlign.Center)
               Button(providersThemesStrings(this.lang).providersAdd)
                 .fontSize(scaledFont(14, this.textScaleIndex))
-                .fontColor('#FFFFFF')
+                .fontColor(this.palette.onFill)
                 .backgroundColor(this.palette.control)
                 .borderRadius(10)
                 .height(40)
@@ -1408,7 +1408,7 @@ export struct ModelProvidersPage {
               .height(38)
               .borderRadius(10)
               .fontSize(scaledFont(14, this.textScaleIndex))
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .enabled(this.apiKeyDraft.trim().length > 0 && !this.savingDetail)
               .onClick(() => { void this.saveApiKey(this.detail()); })
@@ -1487,7 +1487,7 @@ export struct ModelProvidersPage {
             .height(38)
             .borderRadius(10)
             .fontSize(scaledFont(14, this.textScaleIndex))
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .enabled(!this.savingDetail)
             .onClick(() => { void this.saveEndpoints(this.detail()); })
@@ -1855,7 +1855,7 @@ export struct ModelProvidersPage {
                 .layoutWeight(1)
                 .height(42)
                 .borderRadius(12)
-                .fontColor('#FFFFFF')
+                .fontColor(this.palette.onFill)
                 .backgroundColor(this.palette.control)
                 .enabled(this.wizardName.trim().length > 0 && Object.keys(this.wizardEndpoints()).length > 0)
                 .onClick(() => { this.wizardStep = 3; })
@@ -1898,7 +1898,7 @@ export struct ModelProvidersPage {
                 .height(40)
                 .padding({ left: 14, right: 14 })
                 .borderRadius(10)
-                .fontColor('#FFFFFF')
+                .fontColor(this.palette.onFill)
                 .backgroundColor(this.palette.control)
                 .enabled(this.wizardCustomModelId.trim().length > 0)
                 .onClick(() => {
@@ -1938,12 +1938,12 @@ export struct ModelProvidersPage {
                 .onClick(() => { this.wizardStep = 2; })
               Button() {
                 if (this.wizardSubmitting) {
-                  TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 14 })
+                  TurnDots({ phase: 'fetch', color: this.palette.onFill, dotGridSize: 14 })
                 } else {
                   Text(providersThemesStrings(this.lang).providersFinish)
                     .fontSize(scaledFont(15, this.textScaleIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF')
+                    .fontColor(this.palette.onFill)
                 }
               }
               .layoutWeight(1)
@@ -2029,11 +2029,11 @@ export struct ModelProvidersPage {
             if (this.loaded && this.loadFailure?.kind !== 'older') {
               Button() {
                 Row({ space: 4 }) {
-                  YuyuIcon({ icon: 'plus', iconSize: 14, tint: '#FFFFFF' })
+                  YuyuIcon({ icon: 'plus', iconSize: 14, tint: this.palette.onFill })
                   Text(providersThemesStrings(this.lang).add)
                     .fontSize(scaledFont(13, this.textScaleIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF')
+                    .fontColor(this.palette.onFill)
                 }
               }
               .height(34)
