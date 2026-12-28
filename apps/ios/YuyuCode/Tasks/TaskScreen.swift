@@ -130,7 +130,8 @@ struct TaskScreen: View {
     .task(id: "\(sourceId ?? "")/\(host.state.isConnected)/\(isSourceListed)") {
       if let sourceId { await host.askForSession(sourceId) }
     }
-    .task(id: worktree) {
+    // The step's session is known only once the workflow has been read, after the worktree.
+    .task(id: [worktree, stepSession?.id]) {
       guard let worktree, let sessionId = stepSession?.id else { return }
       await panelSummary.follow(host, projectPath: worktree, sessionId: sessionId)
     }
