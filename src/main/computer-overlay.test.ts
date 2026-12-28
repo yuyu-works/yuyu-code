@@ -5,7 +5,7 @@ import {
   COMPUTER_OVERLAY_CHANNELS as CHANNELS,
   PERMISSION_CHANNELS as PANEL,
 } from '@shared/computer-overlay'
-import type { ComputerHold } from '@shared/computer-use'
+import { acceleratorKey, defaultStopShortcut, type ComputerHold } from '@shared/computer-use'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 
 class FakeWebContents extends EventEmitter {
@@ -40,6 +40,7 @@ class FakeBrowserWindow extends EventEmitter {
   setAlwaysOnTop = vi.fn()
   setVisibleOnAllWorkspaces = vi.fn()
   moveAbove = vi.fn()
+  moveTop = vi.fn()
   setContentProtection?: ReturnType<typeof vi.fn>
 
   constructor(withContentProtection = true) {
@@ -121,6 +122,12 @@ const mocks = vi.hoisted(() => {
       }),
     },
     screen: {
+      dipToScreenRect: vi.fn((_win: unknown, rect: Rectangle) => ({
+        x: rect.x * 2,
+        y: rect.y * 2,
+        width: rect.width * 2,
+        height: rect.height * 2,
+      })),
       getPrimaryDisplay: vi.fn(() => ({
         workArea,
         bounds: { x: workArea.x, y: 0, width: workArea.width, height: 900 },
@@ -206,6 +213,7 @@ function makeEvent(win: FakeBrowserWindow) {
 
 function createOverlay(overrides?: {
   control?: (sessionId: string, action: 'take-over' | 'hand-back' | 'stop') => void
+  privacyPass?: (pass: import('./remote-desktop/privacy-cover').PrivacyPass) => void
   remoteDesktopControl?: (action: 'rd-read-only' | 'rd-disconnect') => void
 }) {
   const control =
@@ -216,6 +224,7 @@ function createOverlay(overrides?: {
   const overlay = new ComputerOverlay({
     control,
     remoteDesktopControl,
+    privacyPass: overrides?.privacyPass,
     frame: vi.fn(async () => null),
     appIcon: vi.fn(async () => null),
     settings: () => structuredClone(DEFAULT_SETTINGS),
@@ -569,6 +578,71 @@ describe('ComputerOverlay', () => {
     expect(labelWin.bounds.x).toBe(1060)
     mocks.ipcEmitter.emit(CHANNELS.resetPosition, event)
     expect(labelWin.bounds.x).toBe(centerX)
+  })
+
+  it.each([
+    ['darwin', 25, 0],
+    ['darwin', 38, 38],
+    ['win32', 40, 0],
+  ] as const)(
+    'keeps the disconnect button reachable on %s with top inset %i',
+    (platform, top, y) => {
+      vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }))
+      try {
+        mocks.workArea = { x: -1440, y: top, width: 1440, height: 900 - top }
+        const privacyPass = vi.fn()
+        const { overlay } = createOverlay({ privacyPass })
+        const controller = { mode: 'control', deviceName: 'Phone', viewerCount: 1 } as const
+        overlay.setRemoteDesktop({ ...controller, covered: true })
+        const win = mocks.createdWindows[0]!
+        win.webContents.emit('did-finish-load')
+        mocks.ipcEmitter.emit(CHANNELS.resize, makeEvent(win), 320, 44, false)
+        expect(win.bounds).toEqual({ x: -880, y, width: 320, height: 44 })
+        if (platform === 'darwin')
+          expect(win.setAlwaysOnTop).toHaveBeenLastCalledWith(true, 'screen-saver', 1)
+        else expect(win.moveTop).toHaveBeenCalled()
+        expect(privacyPass).toHaveBeenLastCalledWith({
+          passRects: [
+            platform === 'darwin' ? win.bounds : { x: -1760, y: 0, width: 640, height: 88 },
+          ],
+          passKeys: [
+            acceleratorKey(defaultStopShortcut(platform), platform),
+            acceleratorKey('CommandOrControl+Alt+Shift+.', platform),
+          ],
+        })
+        mocks.ipcEmitter.emit(CHANNELS.dragX, makeEvent(win), 40)
+        expect(privacyPass.mock.lastCall![0].passRects[0].x).toBe(
+          platform === 'darwin' ? -840 : -1680,
+        )
+        overlay.revealPrivacy()
+        expect(win.webContents.send).toHaveBeenCalledWith(
+          CHANNELS.state,
+          expect.objectContaining({ remoteDesktop: expect.objectContaining({ reveal: 1 }) }),
+        )
+        overlay.setRemoteDesktop(controller)
+        expect(win.setAlwaysOnTop).toHaveBeenLastCalledWith(true, 'floating')
+        expect(win.bounds.y).toBe(top + LABEL_TOP)
+        expect(privacyPass).toHaveBeenLastCalledWith({ passKeys: [], passRects: [] })
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    },
+  )
+
+  it('converts only representable stop accelerators to physical keys', () => {
+    expect(acceleratorKey(defaultStopShortcut('darwin'), 'darwin')).toEqual({
+      code: 'Period',
+      modifiers: ['ctrl', 'alt', 'meta'],
+    })
+    expect(acceleratorKey(defaultStopShortcut('win32'), 'win32')).toEqual({
+      code: 'Period',
+      modifiers: ['ctrl', 'alt', 'shift'],
+    })
+    expect(acceleratorKey('CommandOrControl+Shift+F12', 'darwin')).toEqual({
+      code: 'F12',
+      modifiers: ['meta', 'shift'],
+    })
+    expect(acceleratorKey('Control+Alt+MediaPlayPause', 'win32')).toBeNull()
   })
 
   it('keeps emergency disconnect global shortcuts active for Remote Desktop and cleans up on disconnect', () => {

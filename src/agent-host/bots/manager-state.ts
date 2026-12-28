@@ -3,9 +3,11 @@
 import type { AgentId } from '@shared/agents'
 import type { BotRequest, BotWorkPermissionAnswer } from '@shared/bots'
 import type { ErrorTemplate, MessageTemplate } from '@shared/message-templates'
-import type { FromDevice, SessionInterrupted, StopReason } from '@shared/thread'
+import type { FromDevice, FromSession, SessionInterrupted, StopReason } from '@shared/thread'
 import type { TurnOrigin } from '../turn-origin'
+import { requestTimes } from './request-times'
 import type { BotMainTurnSlot } from './storage'
+import type { WebhookWaitingCall } from './webhook-sessions'
 
 /**
  * Coalesces concurrent/in-flight atomic ledger writes so N rapid mutations share at most one
@@ -106,11 +108,17 @@ export interface BotChatTitleRollback {
 export interface BotRequestReworkBoundary {
   rearmedAt: number
   priorTurnEndedAt: number | null
-  remote: boolean
+  priorTurnId?: string
+  remote?: boolean
+  /** A new remote resume seen while this rearm was pending. */
+  resumedAt?: number
 }
 
 /** Where the session of work stands, as the session itself or its computer tells. */
 export interface WorkSessionUpdate {
+  /** A probe confirmed that this pending prompt did not reach the session. */
+  missingResume?: string
+  resumedAt?: number
   agentId?: AgentId
   status: string
   permissionCount: number
@@ -120,9 +128,45 @@ export interface WorkSessionUpdate {
   archivedAt?: number | null
   workPending?: boolean
   lastTurnEndedAt?: number | null
+  lastTurnId?: string
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
   interrupted?: SessionInterrupted | null
   received?: TurnOrigin
+}
+
+export function wakeBoundary(
+  request: BotRequest,
+  wake: { wokeAt: number; priorTurnEndedAt: number | null },
+): BotRequestReworkBoundary {
+  return {
+    rearmedAt: wake.wokeAt,
+    priorTurnEndedAt: wake.priorTurnEndedAt,
+    priorTurnId: requestTimes(request)?.lastTurnId,
+    remote: request.targetHostId !== null,
+  }
+}
+
+/** A remote resume is an increasing marker, even when the actual turn clock goes back. */
+export function completedAfterBoundary(
+  boundary: BotRequestReworkBoundary,
+  update: Pick<WorkSessionUpdate, 'resumedAt' | 'lastTurnEndedAt' | 'lastTurnId'>,
+): boolean {
+  const { lastTurnEndedAt: ended, resumedAt } = update
+  if (typeof ended !== 'number') return false
+  const { priorTurnEndedAt: prior } = boundary
+  if (
+    boundary.resumedAt !== undefined &&
+    resumedAt !== undefined &&
+    resumedAt !== boundary.resumedAt
+  )
+    return false
+  if (boundary.priorTurnId && update.lastTurnId) return update.lastTurnId !== boundary.priorTurnId
+  if (!boundary.remote) return ended >= boundary.rearmedAt && (prior === null || ended > prior)
+  if (boundary.resumedAt !== undefined && resumedAt !== undefined) {
+    // A queued message can advance the marker before the session drops its previous result.
+    return prior === null ? ended >= resumedAt : ended !== prior
+  }
+  return prior === null || ended > prior
 }
 
 /** Sets work error text and its localized error template, clearing stale errorCause on reset. */
@@ -160,6 +204,7 @@ export interface BotRequestReworkSnapshot extends ErrorTemplate {
   archivedAt: BotRequest['archivedAt']
   updatedAt: BotRequest['updatedAt']
   delivery: BotRequest['delivery']
+  interruptions: BotRequest['interruptions']
   cutAt: BotRequest['cutAt']
   reconnectedAt: BotRequest['reconnectedAt']
   releasedAt: BotRequest['releasedAt']
@@ -177,6 +222,73 @@ export interface BotRequestReworkSnapshot extends ErrorTemplate {
     { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice } | undefined
   rearmedUpdatedAt: number
   rearmedDelivery: BotRequest['delivery']
+}
+
+/** Mark the request running before the send so even an immediate result can settle it. */
+export function beginRework(
+  request: BotRequest,
+  running: boolean,
+  clearArchived: boolean,
+  saved: Pick<
+    BotRequestReworkSnapshot,
+    | 'token'
+    | 'hadFolderReported'
+    | 'hadPendingReport'
+    | 'hadSuppressedDelivery'
+    | 'previousRework'
+    | 'heldAnswer'
+  >,
+): BotRequestReworkSnapshot {
+  const snapshot: BotRequestReworkSnapshot = {
+    ...saved,
+    status: request.status,
+    endedAt: request.endedAt,
+    summary: request.summary,
+    error: request.error,
+    errorCode: request.errorCode,
+    errorParams: request.errorParams,
+    failureSeen: request.failureSeen,
+    archivedAt: request.archivedAt,
+    updatedAt: request.updatedAt,
+    delivery: request.delivery,
+    interruptions: request.interruptions,
+    cutAt: request.cutAt,
+    reconnectedAt: request.reconnectedAt,
+    releasedAt: request.releasedAt,
+    waitingUserSince: request.waitingUserSince,
+    askedAt: request.askedAt,
+    waitingTitle: request.waitingTitle,
+    escalatedEntryId: request.escalatedEntryId,
+    escalatedSessionId: request.escalatedSessionId,
+    reportPolicy: request.source.reportPolicy,
+    rearmedUpdatedAt: 0,
+    rearmedDelivery: undefined,
+  }
+
+  request.status = 'running'
+  request.endedAt = null
+  delete request.interruptions
+  if (!running) request.summary = null
+  setWorkErrorTemplate(request, null)
+  if (clearArchived) request.archivedAt = null
+  delete request.cutAt
+  delete request.reconnectedAt
+  delete request.releasedAt
+  delete request.waitingUserSince
+  delete request.askedAt
+  if (request.waitingTitle !== undefined) request.waitingTitle = null
+  if (request.escalatedEntryId !== undefined) request.escalatedEntryId = null
+  if (request.escalatedSessionId !== undefined) request.escalatedSessionId = null
+  return snapshot
+}
+
+export interface WorkSendOptions {
+  from?: FromSession
+  now?: boolean
+  webhookSend?: WebhookWaitingCall['send']
+  checkSender?: () => void
+  /** Undo only fields this send still owns, before saving or showing the result. */
+  undoSend?: (restored: boolean, snapshot: BotRequestReworkSnapshot) => void
 }
 
 export type MainTurnSlot = BotMainTurnSlot

@@ -454,7 +454,7 @@ struct McpServerPage: View {
       return String(localized: "Connected")
     case .needsReconnect(let reason)?:
       return reason.isEmpty ? String(localized: "Sign in expired") : reason
-    case .error(let message)?:
+    case .error(let message, _)?:
       return message
     default:
       if check == .needsSignIn { return String(localized: "Not signed in") }

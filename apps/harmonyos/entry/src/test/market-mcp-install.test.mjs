@@ -136,15 +136,26 @@ test('cancel, closing the sheet and failed sign-in restore the original raw entr
   }
 });
 
-test('cancel only removes a fresh server still matching the installation receipt', async () => {
-  for (const edit of [true, false]) {
+test('a fresh server survives cancellation, failure and reconnection', async () => {
+  for (const exit of ['cancel', 'error', 'offline']) {
     const s = install([]);
     await s.page.submitInstall();
     assert.equal(s.page.stage, 'device', s.page.errorText);
-    if (edit) s.B[0].on = false;
-    await s.page.cancelAndRollback();
+    const saved = structuredClone(s.B);
+    s.offline = exit === 'offline';
+    if (exit === 'error') {
+      s.event('B', { type: 'market.connectionChanged', raw: {
+        serverId: old.id, loginId: 'login', connection: { state: 'error' }, error: 'failed',
+      } });
+    } else await s.page.cancelAndRollback();
+    await settle();
+    assert.deepEqual(s.B, saved, exit);
     assert.deepEqual(s.cancelled, [['B', 'login']]);
-    assert.deepEqual(s.B.map(x => x.on), edit ? [false] : []);
+    assert.equal(s.page.restorePending, false);
+    assert.match(s.messages.at(-1), /Added New. Not signed in yet/);
+    s.offline = false;
+    await reconnect(s);
+    assert.deepEqual(s.writes, ['B']);
   }
 });
 
@@ -726,8 +737,7 @@ for (const phase of ['initial', 'reopen', 'restart']) {
       assert.deepEqual(sent, [], exit);
       assert.deepEqual(s.done, []);
       assert.equal(s.page.connectInfo, null);
-      if (exit === 'close' || exit === 'disappear') assert.deepEqual(s.B, []);
-      else assert.deepEqual(s.writes, ['B']);
+      assert.deepEqual(s.writes, ['B']);
     }
   });
 }
@@ -771,7 +781,7 @@ test('a late restarted login is cancelled only while it belongs to the same acco
       s.dismiss();
       await settle();
       assert.equal(s.closed, true);
-      assert.deepEqual(s.B, []);
+      assert.equal(s.B.length, 1);
     }
     if (exit !== 'close') await forgetOwner(store, exit.startsWith('account') ? 'account' : 'forget');
     restart.resolve({ loginId: 'later', kind: 'browser' });
@@ -825,7 +835,7 @@ test('closing during a write, login or input save waits, restores and never repo
   }
 });
 
-test('a deferred close asks before leaving a failed restore and still closes if it recovers', async () => {
+test('a deferred close does not queue a removal when the initial write loses its reply', async () => {
   const s = install([]);
   const write = holdRequest(s, 'settings.update');
   const pending = s.page.submitInstall();
@@ -834,12 +844,11 @@ test('a deferred close asks before leaving a failed restore and still closes if 
   s.offline = true;
   write.release();
   await pending;
-  assert.match(s.dialog?.message ?? '', /reconnect/i);
-  assert.ok(!s.closed);
-  await reconnect(s);
-  assert.deepEqual(s.B, []);
-  s.dialog.secondaryButton.action();
   assert.equal(s.closed, true);
+  assert.equal(s.page.restorePending, false);
+  await reconnect(s);
+  assert.deepEqual(s.writes, ['B']);
+  assert.equal(s.B.length, 1);
 });
 
 test('a pending dismissal still works after reconnection completed the restore', async () => {
@@ -1018,10 +1027,10 @@ test('restarted sign-in handles a matching result before the browser reply and i
     assert.equal(s.page.stage, state === 'connected' ? 'ready' : 'form');
     assert.deepEqual(s.done, state === 'connected' ? ['B'] : []);
     assert.equal(s.page.earlyResults.size, 0);
-    assert.deepEqual(s.messages, []);
+    assert.deepEqual(s.messages, state === 'connected' ? [] : ['Added New. Not signed in yet.']);
     s.dismiss();
     await settle();
-    assert.equal(s.B.length, state === 'connected' ? 1 : 0);
+    assert.equal(s.B.length, 1);
   }
 });
 

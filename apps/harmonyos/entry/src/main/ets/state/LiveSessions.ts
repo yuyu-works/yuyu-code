@@ -121,7 +121,7 @@ import {
   parseIdleReleaseState, parseInstalledPlugins, parseOwnRelayCheck, parseRelayRegionSamples,
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
-import { SUBSCRIPTION_DATES, validSubscriptionDay } from './UsageSubscriptions';
+import { validSubscriptionDay } from './UsageSubscriptions';
 import type { SubscriptionChange } from './UsageSubscriptions';
 import {
   parseClaudeSettings, parseHostEnvironment,
@@ -713,6 +713,7 @@ export interface LiveSessionUpdate {
   idleRelease?: IdleReleaseState;
   richAgents?: RichAgentStatus[];
   richAgentChanged?: RichAgentStatus;
+  removedAgentId?: string;
   agentSignInLink?: AgentSignInLinkEvent;
   hostEnvironment?: HostEnvironmentInfo;
   lightAgents?: LightAgentChoice[];
@@ -2580,6 +2581,8 @@ export class LiveSessions {
   private sharingThrough: number = 0;
   private latestSharing?: SharingStatus;
   private settingsThrough: number = 0;
+  private agentsThrough: number = 0;
+  private removedAgents: Set<string> = new Set<string>();
   private notificationsThrough: number = 0;
   private pending: Map<number, PendingRequest> = new Map();
   private summaries: Map<string, WireObject> = new Map();
@@ -2602,10 +2605,7 @@ export class LiveSessions {
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
   private summaryCache: Map<string, CachedSummaryEntry> = new Map();
 
-  private readonly subscriptionDates: boolean;
-
-  constructor(hostId: string, hostName: string, subscriptionDates: boolean = SUBSCRIPTION_DATES) {
-    this.subscriptionDates = subscriptionDates;
+  constructor(hostId: string, hostName: string) {
     this.hostId = hostId;
     this.hostName = hostName;
   }
@@ -4939,6 +4939,15 @@ export class LiveSessions {
     this.buffered.delete(sessionId);
   }
 
+  private invalidateRegistration(id: string, update: LiveSessionUpdate): void {
+    // The event and the local acknowledgement can arrive in either order. Only the first
+    // invalidates outstanding lists, so a confirmation read started afterwards can finish.
+    if (!id || this.removedAgents.has(id)) return;
+    this.agentsThrough = this.nextId - 1;
+    this.removedAgents.add(id);
+    update.removedAgentId = id;
+  }
+
   // Accept decoded JSON or JSON text. null means the message belongs to another handler.
   receive(message: unknown): LiveSessionUpdate | null {
     let request: LiveSessionRequest | undefined;
@@ -4978,7 +4987,13 @@ export class LiveSessions {
           return { error: refusal };
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
+        const agentList = request.method === 'agents.list' || request.method === 'agents.check';
+        if (agentList && id <= this.agentsThrough) return { ack: { requestId: id, method: request.method } };
         const update = this.response(pending, raw.result);
+        if (agentList && update.agents !== undefined) this.agentsThrough = id;
+        if (request.method === 'settings.removeAgent') {
+          this.invalidateRegistration(text(request.params?.agentId), update);
+        }
         if (update.sharingStatus !== undefined) {
           // A later event must win in the viewer cache as well as in the drawer.
           if (id <= this.sharingThrough) {
@@ -5047,16 +5062,20 @@ export class LiveSessions {
         const option = parseAgentStartOptions([event.options])[0];
         return option !== undefined ? { agentOptionChanged: option } : {};
       }
+      if (event.type === 'agent.removed') {
+        const update: LiveSessionUpdate = {};
+        this.invalidateRegistration(text(event.agentId), update);
+        return update;
+      }
       if (event.type === 'agent.status') {
         const raw = event.agent ?? event.status ?? event;
         const rich = parseRichAgentStatus(raw);
-        if (rich === undefined) return {};
-        if (this.subscriptionDates) {
-          for (const read of this.pending.values()) {
-            if (read.request.method !== 'agents.list' && read.request.method !== 'agents.check') continue;
-            if (!read.agentEvents) read.agentEvents = new Map();
-            read.agentEvents.set(rich.id, object(raw));
-          }
+        if (rich === undefined || this.removedAgents.has(rich.id)) return {};
+        // Even a ready registration can now belong to a different login.
+        for (const read of this.pending.values()) {
+          if (read.request.method !== 'agents.list' && read.request.method !== 'agents.check') continue;
+          if (!read.agentEvents) read.agentEvents = new Map();
+          read.agentEvents.set(rich.id, object(raw));
         }
         return { agentChanged: parseLiveAgentStatus(object(raw)), richAgentChanged: this.keepInstallLog(rich) };
       }
@@ -6191,7 +6210,15 @@ export class LiveSessions {
         }
         for (const status of events.values()) rows.push(status);
       }
-      for (const value of rows) {
+      const visibleRows = rows.filter((value: unknown): boolean => {
+        const row = object(value);
+        const id = text(row.id);
+        if (row.registered === false || !this.removedAgents.has(id)) return true;
+        if (request.method !== 'agents.list') return false;
+        this.removedAgents.delete(id);
+        return true;
+      });
+      for (const value of visibleRows) {
         const agent = object(value);
         const status = parseLiveAgentStatus(agent);
         allAgents.push(status);
@@ -6220,7 +6247,7 @@ export class LiveSessions {
         }
       }
       this.agentNames = names;
-      const richAgents = parseRichAgentList(rows).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
+      const richAgents = parseRichAgentList(visibleRows).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
       if (request.method === 'agents.check') {
         return { agents, allAgents, richAgents };
       }

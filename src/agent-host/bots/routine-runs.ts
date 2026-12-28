@@ -529,7 +529,7 @@ export class BotRoutineRuns {
       if (prior.botId !== bot.id || prior.archivedAt !== null) continue
       if (interruptedRoutineId(prior) !== params.routine.id) continue
       prior.archivedAt = now
-      prior.updatedAt = now
+      prior.updatedAt = Math.max(prior.updatedAt, now)
       if (prior.failureSeen === false) prior.failureSeen = true
       archived.push(prior)
     }
@@ -582,7 +582,7 @@ export class BotRoutineRuns {
         req.summary = run.output ?? null
       }
       req.endedAt = run.endedAt ?? this.host.now()
-      req.updatedAt = this.host.now()
+      req.updatedAt = Math.max(req.updatedAt, this.host.now())
       await this.host.persistRequests()
       this.host.syncMainDispatchCard(bot, req)
       this.host.emitRequest(req)

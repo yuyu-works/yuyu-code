@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +89,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
+import com.anzhiyu.yuyucode.android.app.AccountAction
+import com.anzhiyu.yuyucode.android.app.AccountConfirmationChanged
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
@@ -174,7 +177,6 @@ import com.anzhiyu.yuyucode.kit.client.reinstallHarness
 import com.anzhiyu.yuyucode.kit.client.reimportUsage
 import com.anzhiyu.yuyucode.kit.client.reloadEnvironment
 import com.anzhiyu.yuyucode.kit.client.remoteStatus
-import com.anzhiyu.yuyucode.kit.client.removeAgent
 import com.anzhiyu.yuyucode.kit.client.removeAllSessions
 import com.anzhiyu.yuyucode.kit.client.removeCloudflare
 import com.anzhiyu.yuyucode.kit.client.removeDevice
@@ -353,7 +355,7 @@ private fun HostAgentsManagePage(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
-    var agents by remember { mutableStateOf<List<AgentStatus>>(hostUi.agents) }
+    var agents by remember(host) { mutableStateOf<List<AgentStatus>>(hostUi.agents) }
     var settings by remember { mutableStateOf<HostSettings?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -441,6 +443,8 @@ private fun HostAgentsManagePage(
                                 if (idx > 0) HostCardDivider(startIndent = 56.dp)
                                 AgentSummaryRow(
                                     agent = agent,
+                                    sessionDefault = agent.id == hostUi.defaultAgentId &&
+                                        agent.eligibleForDefault(hostUi.disabledAgentIds),
                                     officialDisabled = hostUi.isOfficialDisabled(agent.id),
                                     boundProviderNames = hostUi.boundProviders(agent.id).map { it.provider.name },
                                     onClick = { onNavigate(AppRoute.AgentDetail(host.id, agent.id)) },
@@ -507,6 +511,7 @@ private fun HostAgentsManagePage(
 @Composable
 private fun AgentSummaryRow(
     agent: AgentStatus,
+    sessionDefault: Boolean = false,
     muted: Boolean = false,
     officialDisabled: Boolean = false,
     boundProviderNames: List<String> = emptyList(),
@@ -587,6 +592,9 @@ private fun AgentSummaryRow(
                 }
             }
             Spacer(Modifier.height(2.dp))
+            if (sessionDefault) {
+                Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.primaryInk)
+            }
             Text(
                 text = subtitle,
                 style = YuyuType.facts,
@@ -6493,7 +6501,6 @@ private fun HostSharingPage(
             val obj = raw.payload as? JsonObject ?: return@collect
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.SharingChanged -> status = ev.status
-                is HostAdminEvent.SettingsChanged -> host.applyHostSettings(ev.settings)
                 else -> Unit
             }
         }
@@ -7621,6 +7628,11 @@ private fun CodexDeviceSignIn(
     }
 }
 
+private fun accountChangeError(failure: Throwable): String =
+    if (failure is AccountConfirmationChanged) {
+        YuyuStrings.t("The account list changed. Check the account and confirm again.")
+    } else YuyuStrings.t("Could not save setting")
+
 @Composable
 fun AgentDetailScreen(
     app: AppModel,
@@ -7661,8 +7673,9 @@ fun AgentDetailScreen(
 
     // Dangerous action confirmation & mode picker state.
     var confirmLogout by remember(host.id, agentId) { mutableStateOf(false) }
-    var confirmRemove by remember(host.id, agentId) { mutableStateOf(false) }
-    var removeTrashDir by remember(host.id, agentId) { mutableStateOf(false) }
+    var confirmation by remember(host, agentId, hostUi.connectionEpoch, hostUi.linkVisual) {
+        mutableStateOf<Pair<AccountAction, AgentStatus>?>(null)
+    }
     var showModeSheet by remember(host.id, agentId) { mutableStateOf(false) }
 
     suspend fun reload() {
@@ -7678,14 +7691,14 @@ fun AgentDetailScreen(
         error = null
         runCatching {
             val list = host.client.agents()
-            val found = list.firstOrNull { it.id == agentId }
+            val found = list.firstOrNull { it.id == agentId && it.registered != false }
             agent = found
-            val cfg = runCatching { host.client.hostSettings() }.getOrNull()
+            val cfg = host.refreshHostSettings() ?: host.client.hostSettings()
             settings = cfg
             if (found != null) {
                 nameDraft = found.name
                 val hId = found.harnessId ?: found.id
-                binaryDraft = found.binaryOverride ?: cfg?.agents?.get(hId)?.binaryPath.orEmpty()
+                binaryDraft = found.binaryOverride ?: cfg.agents[hId]?.binaryPath.orEmpty()
                 compact = runCatching { host.client.autoCompact(agentId) }.getOrNull()
                 compactAllDraft = compact?.all?.toString().orEmpty()
                 if (hId.contains("claude", ignoreCase = true)) {
@@ -7694,6 +7707,30 @@ fun AgentDetailScreen(
             }
         }.onFailure { error = it.message ?: YuyuStrings.t("Could not load agent details") }
         loading = false
+    }
+
+    val page = AppRoute.AgentDetail(host.id, agentId)
+    val canManage = host.isOnline && !busy && !loading && !hostUi.changingAccount &&
+        settings != null && hostUi.hostSettingsLoaded && hostUi.reportsDisabledAgents
+    fun changeAccount(action: AccountAction, target: AgentStatus) {
+        if (busy || !canManage || !app.viewing(host, page)) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                host.changeAccount(action, target) { isActive && app.viewing(host, page) }
+                if (isActive && app.viewing(host, page)) {
+                    if (action == AccountAction.Remove) onBack() else reload()
+                }
+            } catch (failure: Exception) {
+                if (isActive && app.viewing(host, page)) {
+                    reload()
+                    error = accountChangeError(failure)
+                }
+            } finally {
+                busy = false
+            }
+        }
     }
 
     LaunchedEffect(host.id, agentId, host.isOnline) { reload() }
@@ -7779,7 +7816,8 @@ fun AgentDetailScreen(
             } else {
                 val a = shownAgent
                 val harnessId = a.harnessId ?: a.id
-                val isEnabled = a.disabled != true
+                val isEnabled = if (hostUi.hostSettingsLoaded) a.id !in hostUi.disabledAgentIds else a.disabled != true
+                val label = "${a.account?.email ?: a.name} (${a.id})"
 
                 // 顶部概览与启用开关
                 item {
@@ -7810,24 +7848,36 @@ fun AgentDetailScreen(
                                 BrokenReason(a)
                             }
                             YuyuSwitch(
+                                modifier = Modifier.semantics { contentDescription = label },
                                 checked = isEnabled,
-                                enabled = host.isOnline && !busy,
+                                enabled = canManage,
                                 onCheckedChange = { enable ->
-                                    val curDisabled = settings?.disabledAgents.orEmpty().toMutableList()
-                                    if (enable) curDisabled.remove(a.id)
-                                    else if (a.id !in curDisabled) curDisabled.add(a.id)
-                                    busy = true
-                                    scope.launch {
-                                        runCatching {
-                                            settings = host.client.updateHostSettings(HostSettingsPatch().disabledAgents(curDisabled))
-                                            host.refreshAll()
-                                            reload()
-                                        }.onFailure { error = it.message }
-                                        busy = false
-                                    }
+                                    if (enable) changeAccount(AccountAction.Enable, a)
+                                    else confirmation = AccountAction.Disable to a
                                 },
                             )
                         }
+                        Text(YuyuStrings.tf("Viewing %@", label), style = YuyuType.facts, color = colors.ink3)
+                        if (hostUi.reportsDefaultAgent && a.eligibleForDefault(hostUi.disabledAgentIds)) {
+                            if (a.id == hostUi.defaultAgentId) {
+                                Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.primaryInk)
+                            } else {
+                                YuyuButton(
+                                    text = YuyuStrings.t("Set as default for new sessions"),
+                                    enabled = canManage,
+                                    style = YuyuButtonStyle.Subtle,
+                                    maxLines = 3,
+                                    onClick = { changeAccount(AccountAction.Default, a) },
+                                )
+                            }
+                        }
+                        YuyuButton(
+                            text = YuyuStrings.t("Remove from this computer…"),
+                            enabled = canManage,
+                            style = YuyuButtonStyle.Danger,
+                            maxLines = 3,
+                            onClick = { confirmation = AccountAction.Remove to a },
+                        )
 
                         // 自定义名称与颜色标记
                         Spacer(Modifier.height(12.dp))
@@ -8590,26 +8640,6 @@ fun AgentDetailScreen(
                         }
                     }
                 }
-
-                // 卸载或删除额外添加的 Agent
-                item {
-                    YuyuSectionHeader(title = YuyuStrings.t("Danger zone"))
-                    Spacer(Modifier.height(4.dp))
-                    YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
-                        val isAdded = a.isDefault == false
-                        YuyuButton(
-                            text = if (isAdded) YuyuStrings.t("Remove added agent") else YuyuStrings.t("Uninstall harness"),
-                            icon = YuyuIcon.Trash,
-                            style = YuyuButtonStyle.Danger,
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy,
-                            onClick = {
-                                removeTrashDir = false
-                                confirmRemove = true
-                            },
-                        )
-                    }
-                }
             }
         }
     }
@@ -8745,64 +8775,36 @@ fun AgentDetailScreen(
         )
     }
 
-    if (confirmRemove && agent != null) {
-        val a = agent!!
-        val isAdded = a.isDefault == false
+    confirmation?.let { (action, target) ->
+        val removing = action == AccountAction.Remove
+        val label = "${target.account?.email ?: target.name} (${target.id})"
         AlertDialog(
-            onDismissRequest = { confirmRemove = false },
+            onDismissRequest = { confirmation = null },
             containerColor = colors.card,
             title = {
                 Text(
-                    text = if (isAdded) YuyuStrings.tf("Remove %@?", a.name) else YuyuStrings.tf("Uninstall %@?", a.name),
+                    if (removing) YuyuStrings.tf("Remove %@ from %@?", label, hostUi.name)
+                    else YuyuStrings.tf("Disable %@ on %@?", label, hostUi.name),
                     style = YuyuType.navTitle,
                     color = colors.ink,
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = YuyuStrings.t("Existing session history stays intact, but this agent will no longer be available."),
-                        style = YuyuType.facts,
-                        color = colors.ink2,
-                    )
-                    if ((isAdded && a.configDir?.created == true) || (!isAdded && !a.uninstallCommand.isNullOrBlank())) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = if (isAdded) YuyuStrings.t("Move config folder to Trash") else YuyuStrings.t("Also uninstall CLI program"),
-                                style = YuyuType.facts,
-                                color = colors.ink,
-                                modifier = Modifier.weight(1f),
-                            )
-                            YuyuSwitch(checked = removeTrashDir, onCheckedChange = { removeTrashDir = it })
-                        }
-                    }
-                }
+                Text(
+                    if (removing) YuyuStrings.t("Running sessions will stop. History, files and the program stay. This does not sign you out.")
+                    else YuyuStrings.t("Running sessions will stop. Sign-in and settings stay."),
+                    style = YuyuType.facts,
+                    color = colors.ink3,
+                )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        val flag = removeTrashDir
-                        confirmRemove = false
-                        busy = true
-                        scope.launch {
-                            runCatching {
-                                if (isAdded) host.client.removeAgent(a.id, trash = flag)
-                                else host.client.uninstallHarness(a.id, removeProgram = flag)
-                                host.refreshAll()
-                                app.showToast(YuyuStrings.t("Removed"))
-                                onBack()
-                            }.onFailure { error = it.message }
-                            busy = false
-                        }
-                    },
-                ) { Text(YuyuStrings.t("Confirm"), color = colors.dangerStrong) }
+                TextButton(enabled = canManage, onClick = {
+                    confirmation = null
+                    changeAccount(action, target)
+                }) { Text(YuyuStrings.t("Confirm"), color = colors.dangerStrong) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmRemove = false }) { Text(YuyuStrings.t("Cancel"), color = colors.ink2) }
+                TextButton(onClick = { confirmation = null }) { Text(YuyuStrings.t("Cancel"), color = colors.ink2) }
             },
         )
     }
@@ -8858,15 +8860,14 @@ fun HostSettingsScreen(
     // 危险确认弹窗
     var confirmClearUsage by remember { mutableStateOf(false) }
     var confirmRemoveAllSessions by remember { mutableStateOf(false) }
-    var showDefaultAgentDialog by remember { mutableStateOf(false) }
+    var showDefaultAgentDialog by remember(host, hostUi.connectionEpoch, hostUi.linkVisual) { mutableStateOf(false) }
 
     suspend fun reload() {
         loading = true
         error = null
         runCatching {
-            val cfg = host.client.hostSettings()
+            val cfg = host.refreshHostSettings() ?: host.client.hostSettings()
             settingsState = settingsState.reset(cfg)
-            host.applyHostSettings(cfg)
             shellDraft = cfg.terminal.shellPath.orEmpty()
             worktreeRootDraft = cfg.git.worktreeRoot.orEmpty()
             (cfg.proxy as? HostSettings.Proxy.Custom)?.let {
@@ -8907,7 +8908,6 @@ fun HostSettingsScreen(
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.SettingsChanged -> {
                     settingsState = settingsState.onServerSnapshot(ev.settings)
-                    host.applyHostSettings(ev.settings)
                 }
                 is HostAdminEvent.DiagnosticsChanged -> {
                     diagnostics = ev.status
@@ -8938,13 +8938,14 @@ fun HostSettingsScreen(
             try {
                 settingsMutex.withLock {
                     runCatching {
+                        val revision = host.state.value.settingsRevision
                         val updated = host.client.updateHostSettings(patch)
+                        host.applyHostSettings(updated, revision)
                         settingsState = if (token != null) {
                             settingsState.commit(key, token, updated)
                         } else {
                             settingsState.onServerSnapshot(updated)
                         }
-                        host.applyHostSettings(updated)
                         if (toast != null) app.showToast(toast)
                     }.onFailure { err ->
                         if (token != null) {
@@ -8998,15 +8999,13 @@ fun HostSettingsScreen(
                     YuyuSectionHeader(title = YuyuStrings.t("General"))
                     Spacer(Modifier.height(4.dp))
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
-                        val setUpAgents = remember(hostUi.agents) {
-                            hostUi.agents.filter { it.disabled != true && it.listedInstalled }
-                        }
-                        if (setUpAgents.isNotEmpty()) {
-                            val selectedAgent = setUpAgents.firstOrNull { it.id == cfg.general.defaultAgent }
+                        val setUpAgents = hostUi.agents.filter { it.eligibleForDefault(hostUi.disabledAgentIds) }
+                        if (hostUi.reportsDefaultAgent && hostUi.reportsDisabledAgents) {
+                            val selectedAgent = setUpAgents.firstOrNull { it.id == hostUi.defaultAgentId }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { showDefaultAgentDialog = true },
+                                    .clickable(enabled = host.isOnline && !hostUi.changingAccount) { showDefaultAgentDialog = true },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -9302,7 +9301,6 @@ fun HostSettingsScreen(
                                                 runCatching {
                                                     val updated = host.client.setShellPath(nextShell)
                                                     settingsState = settingsState.commit("shell", token, updated)
-                                                    host.applyHostSettings(updated)
                                                     app.showToast(YuyuStrings.t("Shell path updated"))
                                                 }.onFailure { err ->
                                                     settingsState = settingsState.rollback("shell", token)
@@ -9735,7 +9733,6 @@ fun HostSettingsScreen(
                         diagnostics = diagnostics ?: hostUi.diagnosticsStatus,
                         onSettingsUpdated = { updated ->
                             settingsState = settingsState.onServerSnapshot(updated)
-                            host.applyHostSettings(updated)
                         },
                         onDiagnosticsUpdated = { updated -> diagnostics = updated },
                         onError = { msg -> error = msg },
@@ -9771,8 +9768,8 @@ fun HostSettingsScreen(
     }
 
     if (showDefaultAgentDialog && settings != null) {
-        val currentDefault = settings.general.defaultAgent
-        val choices = hostUi.agents.filter { it.disabled != true && it.listedInstalled }
+        val choices = hostUi.agents.filter { it.eligibleForDefault(hostUi.disabledAgentIds) }
+        val currentDefault = choices.firstOrNull { it.id == hostUi.defaultAgentId }?.id
         AlertDialog(
             onDismissRequest = { showDefaultAgentDialog = false },
             containerColor = colors.card,
@@ -9783,7 +9780,7 @@ fun HostSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     val entries: List<Pair<String?, String>> = listOf(null to YuyuStrings.t("Ask each time")) +
-                        choices.map { it.id to it.name }
+                        choices.map { it.id to ("${it.name} (${it.id})") }
                     entries.forEach { (id, label) ->
                         val picked = currentDefault == id
                         Row(
@@ -9793,11 +9790,20 @@ fun HostSettingsScreen(
                                 .background(if (picked) colors.primaryBg else Color.Transparent)
                                 .clickable {
                                     showDefaultAgentDialog = false
-                                    savePatch(
-                                        key = "defaultAgent",
-                                        patch = HostSettingsPatch().defaultAgent(id),
-                                        optimistic = { cur -> cur.copy(general = cur.general.copy(defaultAgent = id)) },
-                                    )
+                                    val target = choices.firstOrNull { it.id == id }
+                                    if (id != null && target == null) return@clickable
+                                    scope.launch {
+                                        runCatching {
+                                            host.changeAccount(AccountAction.Default, target) {
+                                                isActive && app.viewing(host, AppRoute.HostSettings(host.id))
+                                            }
+                                        }.onFailure {
+                                            if (isActive) {
+                                                host.refreshHostSettings()
+                                                error = accountChangeError(it)
+                                            }
+                                        }
+                                    }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,

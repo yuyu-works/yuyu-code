@@ -322,7 +322,7 @@ extension MainView {
     case .newSession(let share):
       app.startNewSession(
         NewSessionTarget(
-          hostId: share.hostId, projectPath: share.projectPath, agentId: share.agentId, draft: share.draft,
+          hostId: share.hostId, projectPath: share.projectPath, agentId: share.agentId,
           shareId: share.id))
     case .bot(let share):
       app.open(

@@ -1096,6 +1096,59 @@ describe('who a Full access session works for (#9132)', () => {
     expect(await h.during('bot', chat(unknown), h.access('bot'))).toEqual(others('outside'))
   })
 
+  it('uses only the current local user message for direct settings changes', async () => {
+    const h = await setup([
+      record('own', FULL),
+      record('bot', FULL, { origin: 'bot_main', botModeChosen: true, bot: botRef('main') }),
+      record('child', FULL, { startedBy: 'own' }),
+    ])
+    const phone = { id: 'device-1', name: 'Phone' }
+    for (const id of ['own', 'bot']) {
+      const local = () => h.sessions.localSettingsTurn(id)
+      const paired = () =>
+        h.sessions.queue(id, [{ type: 'text', text: 'Go' }], undefined, phone, undefined, {
+          source: 'user',
+        })
+      expect(local()).toBe(false)
+      expect(await h.during(id, paired, local)).toBe(false)
+      expect(await h.during(id, () => h.say(id), local)).toBe(true)
+      expect(await h.during(id, paired, local)).toBe(false)
+      expect(await h.during(id, () => h.say(id, {}), local)).toBe(false)
+      expect(await h.during(id, () => h.say(id, { source: 'routine' }), local)).toBe(false)
+    }
+    expect(
+      await h.during(
+        'own',
+        () => h.tell('own', from('child')),
+        () => h.sessions.localSettingsTurn('own'),
+      ),
+    ).toBe(false)
+  })
+
+  it('keeps a paired steer remote until the next local turn', async () => {
+    const h = await setup([record('own', FULL)])
+    const local = () => h.sessions.localSettingsTurn('own')
+    await h.say('own')
+    await h.started('own')
+    expect(local()).toBe(true)
+    const phone = { id: 'device-1', name: 'Phone' }
+    const { itemId } = await h.sessions.queue(
+      'own',
+      [{ type: 'text', text: 'On the phone' }],
+      undefined,
+      phone,
+      undefined,
+      { source: 'user' },
+    )
+    await h.sessions.steer('own', itemId!)
+    expect(local()).toBe(false)
+    const next = await h.say('own')
+    await h.sessions.steer('own', next.itemId!)
+    expect(local()).toBe(false)
+    await h.finish('own')
+    expect(await h.during('own', () => h.say('own'), local)).toBe(true)
+  })
+
   it('is not for unattended turns, though no one outside set them off', async () => {
     const h = await setup([
       record('routine', FULL, {

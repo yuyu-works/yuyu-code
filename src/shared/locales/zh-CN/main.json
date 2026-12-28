@@ -310,6 +310,9 @@
     "ended": "和这台电脑的连接已断开"
   },
   "hostAdmin": {
+    "settingLocalOnly": "这一项只能在那台电脑上改。",
+    "privacyLocalOnly": "隐私屏只能在那台电脑上关。",
+    "privacyUnavailable": "暂时无法设置隐私屏。",
     "settingsUnread": "鱼鱼 Code 没能读取那台电脑上的设置，所以无法保存更改。请在那台电脑上重启鱼鱼 Code 再试。",
     "starting": "Kettu 正在启动",
     "deviceNeedsName": "设备需要一个名字",

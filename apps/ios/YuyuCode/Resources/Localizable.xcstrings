@@ -13252,6 +13252,16 @@
         }
       }
     },
+    "Added %@. Not signed in yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已添加 %@，还没登录"
+          }
+        }
+      }
+    },
     "Added %@. Ready to start tasks.": {
       "localizations": {
         "zh-Hans": {

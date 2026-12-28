@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Signing in to a server that keeps an account: starts it on the computer, shows the code or
 /// where the browser waits, and says when it is ready. Installed first when it is new there.
@@ -132,8 +132,8 @@ struct MarketSignInView: View {
       .padding(14)
       .hairlineCard(radius: 16)
 
-      MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-        Task { await model.cancelConnect() }
+      MarketGrayCapsuleButton(title: Text("Cancel"), tint: Palette.ink2) {
+        model.cancelConnect(serverId: serverId)
         putAway()
       }
       .padding(.top, 4)
@@ -215,8 +215,8 @@ struct MarketSignInView: View {
           .sensoryFeedback(.success, trigger: copiedLink)
         }
 
-        MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-          Task { await model.cancelConnect() }
+        MarketGrayCapsuleButton(title: Text("Cancel"), tint: Palette.ink2) {
+          model.cancelConnect(serverId: serverId)
           putAway()
         }
       }
@@ -259,7 +259,7 @@ struct MarketSignInView: View {
           reopenFallbackToCopy = true
         }
       case .ended:
-        await model.expireConnect(serverId: serverId)
+        break
       }
     }
   }
@@ -329,8 +329,8 @@ struct MarketSignInView: View {
           .multilineTextAlignment(.center)
       }
 
-      MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-        Task { await model.cancelConnect() }
+      MarketGrayCapsuleButton(title: Text("Cancel"), tint: Palette.ink2) {
+        model.cancelConnect(serverId: serverId)
         putAway()
       }
     }
@@ -347,8 +347,8 @@ struct MarketSignInView: View {
       MarketBlueCapsuleButton(title: oauthFlow == "device" ? Text("Get a new code") : Text("Try again")) {
         startConnect()
       }
-      MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-        Task { await model.cancelConnect() }
+      MarketGrayCapsuleButton(title: Text("Cancel"), tint: Palette.ink2) {
+        model.cancelConnect(serverId: serverId)
         putAway()
       }
     }
@@ -442,10 +442,6 @@ struct MarketSignInView: View {
         Text(verbatim: note).font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
       }
     }
-  }
-
-  private var cancelButtonTitle: LocalizedStringKey {
-    kept != nil ? "Cancel" : "Cancel install"
   }
 
   private func startConnect() {

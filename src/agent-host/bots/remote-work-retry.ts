@@ -13,7 +13,7 @@ interface RetryHost {
   request(id: string): BotRequest | undefined
   allowed(request: BotRequest, level?: BotGrantLevel): boolean
   stopped(request: BotRequest): boolean
-  lastEnd(request: BotRequest): number | undefined
+  lastEnd(request: BotRequest): number | null
   read(request: BotRequest): Promise<BotWorkSessionState | null>
   rearm(request: BotRequest, retry: RemoteWorkRetry): Promise<BotReworkRearmHandle | null>
   apply(request: BotRequest, state: BotWorkSessionState): Promise<void>
@@ -101,14 +101,31 @@ export class RemoteWorkRetries {
   }
 
   /** Claim the turn before persisting it. Its very next update may be its final summary. */
-  rearmed(request: BotRequest, retry?: RemoteWorkRetry, boundary?: BotRequestReworkBoundary): void {
+  rearmed(
+    request: BotRequest,
+    options: { remoteRetry?: RemoteWorkRetry; resumedBy?: BotRequest['agentId'] },
+    boundary?: BotRequestReworkBoundary,
+  ): void {
     this.pending.delete(request.id)
-    if (!retry) {
-      delete request.remoteRetry
-      return
-    }
-    retry.turn.priorEnd = boundary?.priorTurnEndedAt ?? retry.turn.priorEnd
-    request.remoteRetry = retry.turn
+    const { remoteRetry: retry, resumedBy } = options
+    const previous = request.remoteRetry
+    if (retry) {
+      retry.turn.priorEnd = boundary?.priorTurnEndedAt ?? retry.turn.priorEnd
+      request.remoteRetry = retry.turn
+    } else if (
+      previous &&
+      boundary &&
+      resumedBy === previous.from &&
+      resumedBy !== request.agentId
+    ) {
+      // A return seen only through a resume still replaces the last worker.
+      // Keep its end for late summaries without restoring permission to start.
+      request.remoteRetry = {
+        sessionId: previous.sessionId,
+        from: request.agentId,
+        priorEnd: boundary.priorTurnEndedAt,
+      }
+    } else delete request.remoteRetry
   }
 
   async reconnect(hostId: string): Promise<void> {
@@ -126,6 +143,7 @@ export class RemoteWorkRetries {
     if (!this.current(request, retry)) return false
     const state = await this.host.read(request)
     if (!state || !this.current(request, retry)) return false
+    if (this.priorFailure(request, state)) return false
     if (retry.turnSeen(state)) {
       if (!(await this.confirm(request, retry))) return false
     } else if (state.archivedAt == null) {
@@ -149,10 +167,10 @@ export class RemoteWorkRetries {
 
   /** Ignore a late failure before it can put the old agent back on the request. */
   ignore(request: BotRequest, event: Update): boolean {
+    // Replacement survives a restart even when the pending attempt does not.
+    if (request.supersededBy) return true
     if (!request.remoteRetry && !this.attempts.has(request)) return false
-    if (request.supersededBy || request.archivedAt !== null || request.status === 'cancelled') {
-      return true
-    }
+    if (request.archivedAt !== null || request.status === 'cancelled') return true
     return this.priorFailure(request, event)
   }
 
@@ -178,14 +196,27 @@ export class RemoteWorkRetries {
   priorFailure(request: BotRequest, update: WorkSessionUpdate): boolean {
     const retry = request.remoteRetry
     if (!retry || updateTurnFailureError(update) === null) return false
-    if (isAgentId(update.agentId) && request.agentId !== retry.from) {
-      return update.agentId === retry.from
+    const { agentId, lastTurnEndedAt: end } = update
+    if (isAgentId(agentId) && request.agentId !== retry.from) {
+      if (agentId !== retry.from) return false
+      // After a restart only the runner's increasing resume marker can
+      // distinguish a return to this worker from a late failure.
+      const resumed =
+        request.status === 'failed' &&
+        (update.resumedAt ?? 0) > (request.remoteResumedAt ?? 0) &&
+        hasRetryResult(update)
+      return (
+        (!this.pending.has(request.id) && !resumed) ||
+        end == null ||
+        end === retry.priorEnd ||
+        end === retry.completedAt
+      )
     }
-    return (
-      retry.priorEnd !== null &&
-      update.lastTurnEndedAt != null &&
-      update.lastTurnEndedAt <= retry.priorEnd
-    )
+    if (end == null || retry.priorEnd === null) return false
+    // During the running write the request still shows the old worker. A
+    // different worker can finish earlier, but may still carry the old end.
+    if (isAgentId(agentId) && agentId !== retry.from) return end === retry.priorEnd
+    return end <= retry.priorEnd
   }
 }
 
@@ -197,9 +228,9 @@ export class RemoteWorkRetry {
   constructor(
     request: BotRequest,
     readonly attempt: string,
-    endedAt: number | undefined,
+    priorEnd: number | null,
   ) {
-    this.turn = { sessionId: request.sessionId!, from: request.agentId, priorEnd: endedAt ?? null }
+    this.turn = { sessionId: request.sessionId!, from: request.agentId, priorEnd }
   }
 
   get sessionId(): string {

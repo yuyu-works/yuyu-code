@@ -559,6 +559,65 @@ struct ShareLockTests {
     #expect(!FileManager.default.fileExists(atPath: original.path))
   }
 
+  @Test func aLateSuccessOnlyClearsTheSubmittedDraftRevision() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftStore(folder: root, inbox: nil)
+    store.saveNewSession(SessionDraft(text: "first"), on: "desk")
+    let revision = store.newSessionRevision
+    store.saveNewSession(SessionDraft(text: "later"), on: "desk")
+    #expect(!store.clearNewSession(ifUnchanged: revision))
+    #expect(store.newSessionDraft()?.draft.text == "later")
+    let later = store.newSessionRevision
+    var changed = SessionDraft(text: "later")
+    changed.newSessionAgent = "b"
+    store.saveNewSession(changed, on: "desk")
+    #expect(!store.clearNewSession(ifUnchanged: later))
+    #expect(store.clearNewSession(ifUnchanged: store.newSessionRevision))
+    #expect(store.newSessionDraft() == nil)
+    store.flushNow()
+  }
+
+  @Test func aDelayedShareWriteCannotReplaceAReselectedLogin() async {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftStore(folder: root, inbox: nil)
+    var draft = SessionDraft(text: "shared", appliedShares: [UUID()])
+    draft.newSessionAgent = "a"
+    draft.newSessionAccountID = "original"
+    store.saveNewSession(draft, on: "desk")
+    let revision = store.newSessionRevision
+    let saved = await store.saveNewSessionAndFlush(draft, on: "desk", ifUnchanged: revision)
+    #expect(saved)
+    #expect(!store.clearNewSession(ifUnchanged: revision))
+    let placed = store.newSessionRevision
+    var changed = draft
+    changed.newSessionAccountID = "replacement"
+    store.saveNewSession(changed, on: "desk")
+    let stale = await store.saveNewSessionAndFlush(draft, on: "desk", ifUnchanged: placed)
+    #expect(!stale)
+    store.flushNow()
+    #expect(DraftStore(folder: root, inbox: nil).newSessionDraft()?.draft == changed)
+  }
+
+  @Test func sharedDraftRetainsAnExplicitLoginOutsideItsContents() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let store = DraftStore(folder: root.appending(path: "drafts"), inbox: inbox)
+    var share = PendingShare(
+      destination: .newSession(hostId: "desk", projectPath: "/p", agentId: "a"),
+      text: "text", files: [])
+    share.agentAccountID = "first"
+    try inbox.add(share, copying: [])
+    #expect(store.acceptNewSessionShare(share))
+    store.flushNow()
+    let saved = try #require(store.newSessionDraft())
+    #expect(saved.draft.newSessionChoice?.accountID == "first")
+    #expect(saved.draft.newSessionChoice?.id == "a")
+    #expect(saved.draft.text == "text")
+  }
+
   @Test(arguments: ["desk", "laptop"])
   func newSessionSharesWaitForTheUnsentDraft(secondHost: String) throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

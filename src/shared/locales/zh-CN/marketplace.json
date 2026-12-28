@@ -145,6 +145,7 @@
     "skillFailed": "无法添加技能：{{error}}",
     "connected": "已连接 {{name}}，所选的智能体都可以使用它",
     "disconnected": "已断开与 {{name}} 的连接",
+    "addedNotSignedIn": "已添加 {{name}}，还没登录",
     "disconnectFailed": "无法断开 {{name}}：{{error}}",
     "updated": "{{name}} 已更新到 {{version}}",
     "updateFailed": "{{name}} 没能更新：{{error}}",
@@ -4163,6 +4164,8 @@
     }
   },
   "pluginConsent": {
+    "copyOriginal": "复制原文",
+    "copyOriginalHidden": "复制原文（含不可见字符）",
     "unknownVersion": "未写版本",
     "host": "主机 {{app}} · 插件平台 {{platform}}",
     "requiredCapabilities": "需要的能力",

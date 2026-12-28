@@ -12,7 +12,7 @@ import type {
   ComputerUseSettings,
   RemoteComputerCaller,
 } from '@shared/computer-use'
-import { COMPUTER_APP_WAIT_MS } from '@shared/computer-use'
+import { COMPUTER_APP_WAIT_MS, COMPUTER_SETUP_POLL_MS } from '@shared/computer-use'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { ComputerUseView } from '@shared/thread'
@@ -125,9 +125,7 @@ interface Harness {
   notes: string[]
 }
 
-function harness(
-  overrides?: Partial<Pick<ComputerUseDeps, 'platform' | 'osRelease' | 'turnRefusal'>>,
-): Harness {
+function harness(overrides?: Partial<ComputerUseDeps>): Harness {
   const driver = new FakeDriver()
   const h: Omit<Harness, 'service'> = {
     driver,
@@ -145,12 +143,11 @@ function harness(
     notes: [],
   }
   const deps: ComputerUseDeps = {
-    platform: overrides?.platform ?? 'darwin',
-    ...(overrides?.osRelease !== undefined ? { osRelease: overrides.osRelease } : {}),
+    platform: 'darwin',
     driver,
     self: { pids: [13], ids: ['sh.kettu.app'] },
     settings: () => h.settings,
-    turnRefusal: overrides?.turnRefusal ?? (() => null),
+    turnRefusal: () => null,
     sessionTitle: (sessionId) => `Title of ${sessionId}`,
     asked: (sessionId, requestId, app) => h.asked.push({ sessionId, requestId, app }),
     settled: (requestId, answer) => h.settled.push([requestId, answer]),
@@ -166,6 +163,7 @@ function harness(
     agent: () => ({ id: 'claude-code', name: 'Claude Code' }),
     held: (hold) => h.holds.push(hold),
     log: () => {},
+    ...overrides,
   }
   return Object.assign(h, { service: new ComputerUse(deps) })
 }
@@ -2020,6 +2018,125 @@ function makeFakeDriverConnection(
   }
   return handle
 }
+
+describe('macOS computer setup', () => {
+  const granted = { accessibility: true, screenRecording: true }
+  const missingScreen = { accessibility: true, screenRecording: false }
+
+  function setup(driver?: ComputerDriver) {
+    vi.useFakeTimers()
+    const permissions = vi
+      .fn<NonNullable<ComputerUseDeps['permissions']>>()
+      .mockResolvedValue(granted)
+    const setupAsked = vi.fn()
+    const setupDone = vi.fn()
+    const setupSettled = vi.fn()
+    const h = harness({
+      ...(driver && { driver }),
+      permissions,
+      setupAsked,
+      setupDone,
+      setupSettled,
+    })
+    const list = (id: string) => h.service.call(id, 'computer_list_apps', {})
+    return { ...h, permissions, setupAsked, setupDone, setupSettled, list }
+  }
+
+  it.each(['null', 'error'])('keeps progress when a recheck fails (%s)', async (failure) => {
+    const h = setup()
+    h.permissions.mockResolvedValueOnce({ accessibility: false, screenRecording: false })
+    h.permissions.mockResolvedValueOnce(missingScreen)
+    if (failure === 'null') h.permissions.mockResolvedValueOnce(null)
+    else h.permissions.mockRejectedValueOnce(new Error('probe failed'))
+
+    const call = h.list('a')
+    await vi.advanceTimersByTimeAsync(COMPUTER_SETUP_POLL_MS)
+    expect(h.setupDone.mock.calls).toEqual([[1, ['accessibility']]])
+    await vi.advanceTimersByTimeAsync(COMPUTER_SETUP_POLL_MS)
+    expect(h.setupSettled).not.toHaveBeenCalled()
+    expect(h.setupDone.mock.calls).toEqual([[1, ['accessibility']]])
+    expect(h.driver.calls).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(2 * COMPUTER_SETUP_POLL_MS)
+    expect((await call).isError).toBeFalsy()
+    expect(h.setupSettled.mock.calls).toEqual([[1, 'ready']])
+    expect(h.permissions).toHaveBeenCalledTimes(4)
+  })
+
+  it('leaves an unknown initial check to the driver', async () => {
+    const h = setup()
+    h.permissions.mockResolvedValueOnce(null)
+    expect((await h.list('a')).isError).toBeFalsy()
+    expect(h.setupAsked).not.toHaveBeenCalled()
+    expect(h.driver.calls[0]?.tool).toBe('list_apps')
+  })
+
+  it('waits for a single missing permission across both sessions', async () => {
+    const h = setup()
+    h.permissions.mockResolvedValueOnce(missingScreen).mockResolvedValueOnce(missingScreen)
+    h.permissions.mockResolvedValueOnce(null)
+    const calls = [h.list('a'), h.list('b')]
+    await vi.advanceTimersByTimeAsync(COMPUTER_SETUP_POLL_MS)
+    expect(h.setupAsked.mock.calls).toEqual([
+      ['a', 1, ['screen-recording']],
+      ['b', 2, ['screen-recording']],
+    ])
+    expect(h.setupSettled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(COMPUTER_SETUP_POLL_MS)
+    await Promise.all(calls)
+    expect(h.setupSettled.mock.calls).toEqual([
+      [1, 'ready'],
+      [2, 'ready'],
+    ])
+  })
+
+  it.each(['idle', 'busy'])('replaces the %s driver before the first screenshot', async (state) => {
+    const pending = Promise.withResolvers<CallToolResult>()
+    const connections: FakeDriverConnectionHandle[] = []
+    const screenshots: number[] = []
+    const fake = new FakeDriver()
+    const driver = new ComputerDriver({
+      path: '/fake/cua-driver',
+      log: () => {},
+      killPid: async () => {},
+      createConnection: async () => {
+        const connection = makeFakeDriverConnection(connections.length + 1, {
+          callHandler: async (tool, args, current) => {
+            if (tool === 'list_windows') return pending.promise
+            if (tool === 'get_window_state') screenshots.push(current.pid)
+            return fake.call(tool, args)
+          },
+        })
+        connections.push(connection)
+        return connection
+      },
+    })
+    const h = setup(driver)
+    h.settings.allowedApps = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+    h.permissions.mockResolvedValueOnce(null).mockResolvedValueOnce(missingScreen)
+    await h.list('before')
+    h.service.turnEnded('before')
+    const old = connections[0]!
+    let pidAtReady: number | null | undefined
+    h.setupSettled.mockImplementation(() => {
+      pidAtReady = old.transport.pid
+    })
+    const busy = state === 'busy' ? driver.call('list_windows', { pid: 10 }) : null
+    const read = h.service.call('a', 'computer_get_window_state', READ)
+    await vi.advanceTimersByTimeAsync(COMPUTER_SETUP_POLL_MS)
+    if (busy) {
+      expect(old.transport.pid).toBe(old.pid)
+      expect(h.setupSettled).not.toHaveBeenCalled()
+      pending.resolve({ content: [] })
+      await expect(busy).resolves.toEqual({ content: [] })
+    }
+    expect((await read).isError).toBeFalsy()
+    expect(h.setupSettled.mock.calls).toEqual([[1, 'ready']])
+    expect(screenshots).toEqual([old.pid + 1])
+    expect(pidAtReady).toBeNull()
+    await driver.stop()
+  })
+})
 
 describe('cua-driver MCP launch protocol', () => {
   it('requests direct legacy per-tool MCP surface with embedded and offline env switches', () => {

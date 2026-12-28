@@ -41,6 +41,9 @@ data class TaskRef(
     val taskId: String,
 )
 
+/** Kept only between the share activity and the composer, outside intents and saved routes. */
+class ShareLogin(val accountId: String?)
+
 /** 新建会话目标参数（支持从项目、分享面板或主按钮带入预填信息）。 */
 @Serializable
 data class NewSessionTarget(
@@ -54,6 +57,7 @@ data class NewSessionTarget(
     val noProject: Boolean = false,
     /** The documents a workflow made, when the session goes on with what came out of it. */
     val carried: List<NewSessionDraftDocument>? = null,
+    @kotlinx.serialization.Transient val shareLogin: ShareLogin? = null,
 )
 
 /** A file shared from another app, copied into the app's cache while the grant to read it lasted. */

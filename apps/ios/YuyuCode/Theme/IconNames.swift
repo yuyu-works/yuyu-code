@@ -189,6 +189,7 @@ extension ImageResource {
     .pr: "pr",
     .prClosed: "pr-closed",
     .prDraft: "pr-draft",
+    .privacyScreen: "privacy-screen",
     .puzzle: "puzzle",
     .queue: "queue",
     .quote: "quote",

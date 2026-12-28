@@ -652,6 +652,9 @@ class DelegatedDaemon(
     val subscription: String,
 )
 
+/** The opted-in upload may already have created a report and granted permission. */
+class ReportUnconfirmedException : Exception("Missing report receipt")
+
 /** Raised when the account service is unreachable or times out. */
 class AccountNetworkException(
     override val message: String,

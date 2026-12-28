@@ -59,7 +59,7 @@ export type MarketConnection =
   | { state: 'connected'; account: string | null }
   | { state: 'disconnected' } // never connected, or disconnected by the user
   | { state: 'needs-reconnect'; reason: string } // the token expired and could not be renewed
-  | { state: 'error'; message: string }
+  | { state: 'error'; message: string; superseded?: true }
 export type MarketConnections = Record<string, MarketConnection>
 
 /** What Connect starts: a page to open in the browser, or a code to enter at the service. */

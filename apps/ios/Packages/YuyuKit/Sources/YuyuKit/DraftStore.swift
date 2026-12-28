@@ -107,6 +107,10 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public var held: [Held]
   /// Messages already sent, kept apart from the offline queue until the host confirms them.
   public var sending: [Held]
+  public var newSessionAgent: String?
+  /// The host's opaque workspace hash. Never store the account profile with the text.
+  public var newSessionAccountID: String?
+  public var newSessionProvider: SessionProviderArg?
   /// The send of this draft that got no answer, kept as long as the draft holds something.
   public var pending: PendingSend?
   /// The shares whose text is already in the draft.
@@ -148,6 +152,9 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     text = try container.decode(String.self, forKey: .text)
     items = try container.decode([Item].self, forKey: .items)
     surfaces = try container.decode([Surface].self, forKey: .surfaces)
+    newSessionAgent = try container.decodeIfPresent(String.self, forKey: .newSessionAgent)
+    newSessionAccountID = try? container.decode(String.self, forKey: .newSessionAccountID)
+    newSessionProvider = try container.decodeIfPresent(SessionProviderArg.self, forKey: .newSessionProvider)
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
     pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
     appliedShares = try container.decodeIfPresent([UUID].self, forKey: .appliedShares)
@@ -318,6 +325,7 @@ public final class DraftStore: Sendable {
     var scheduled = false
     var generations: [String: Int] = [:]
     var cleared = 0
+    var newSessionRevision = 0
     /// Once discarded (as when its server is removed), nothing is scheduled or written again.
     var discarded = false
   }
@@ -547,16 +555,19 @@ public final class DraftStore: Sendable {
   /// Claim the one New session slot before navigation. A second share stays in the inbox,
   /// including during a failed write or while a protected draft cannot be decoded.
   public func acceptNewSessionShare(_ share: PendingShare) -> Bool {
-    guard case .newSession(let hostId, _, _) = share.destination, inbox?.contains(share.id) == true else {
+    guard case .newSession(let hostId, _, let agent) = share.destination, inbox?.contains(share.id) == true else {
       return false
     }
     let file = newSessionFile
-    let draft = SessionDraft(text: share.text, sharedFiles: share.draftFiles)
+    var draft = SessionDraft(text: share.text, sharedFiles: share.draftFiles)
+    draft.newSessionAgent = agent
+    draft.newSessionAccountID = agent == nil ? nil : share.agentAccountID
     guard !draft.isEmpty else { return false }
     let accepted = state.withLock { state -> Bool in
       guard !state.discarded, state.pending[file] == nil, state.writing[file] == nil,
         !FileManager.default.fileExists(atPath: file.path)
       else { return false }
+      state.newSessionRevision += 1
       state.pending[file] = Pending(
         hostId: hostId, generation: state.generations[hostId, default: 0], draft: draft, consuming: share.id)
       return true
@@ -565,23 +576,38 @@ public final class DraftStore: Sendable {
     return accepted
   }
 
-  /// Keeps New session's draft, its attachments added on `hostId`; an empty one removes it.
+  public var newSessionRevision: Int { state.withLock { $0.newSessionRevision } }
+
+  /// A delayed receipt only owns the revision captured before the request.
+  public func clearNewSession(ifUnchanged revision: Int) -> Bool {
+    put(nil, in: newSessionFile, hostId: nil, expectedRevision: revision)
+  }
+
+  /// Keeps New session's draft, its attachments added on the chosen host. An empty one removes it.
   public func saveNewSession(_ draft: SessionDraft, on hostId: String?) {
     put(draft.isEmpty ? nil : draft, in: newSessionFile, hostId: hostId)
   }
 
   @discardableResult
-  public func saveNewSessionAndFlush(_ draft: SessionDraft, on hostId: String) async -> Bool {
-    await saveAndFlush(draft, in: newSessionFile, hostId: hostId)
+  public func saveNewSessionAndFlush(
+    _ draft: SessionDraft, on hostId: String, ifUnchanged revision: Int? = nil
+  ) async -> Bool {
+    await saveAndFlush(draft, in: newSessionFile, hostId: hostId, expectedRevision: revision)
   }
 
   /// A later write or host removal can empty the queue too. Only acknowledge our own write.
-  private func saveAndFlush(_ draft: SessionDraft, in file: URL, hostId: String, matching expected: SessionDraft? = nil)
+  private func saveAndFlush(
+    _ draft: SessionDraft, in file: URL, hostId: String, matching expected: SessionDraft? = nil,
+    expectedRevision: Int? = nil
+  )
     async -> Bool
   {
     guard
       let item = state.withLock({ state -> Pending? in
-        guard !state.discarded, expected == nil || latest(file, state: state) == expected else { return nil }
+        guard !state.discarded, expectedRevision == nil || expectedRevision == state.newSessionRevision,
+          expected == nil || latest(file, state: state) == expected
+        else { return nil }
+        if file == newSessionFile { state.newSessionRevision += 1 }
         let item = Pending(
           receipt: UUID(), hostId: hostId, generation: state.generations[hostId, default: 0],
           draft: draft.isEmpty ? nil : draft)
@@ -608,13 +634,15 @@ public final class DraftStore: Sendable {
   @discardableResult
   private func put(
     _ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false,
-    replacing original: SessionDraft? = nil, moving: Bool = false
+    replacing original: SessionDraft? = nil, moving: Bool = false, expectedRevision: Int? = nil
   ) -> Bool {
     // A draft that went must not wait: an app closed before the write would open with it again.
     let immediate = immediate || draft == nil || draft?.localFiles.isEmpty == false
     enum Action { case refused, none, immediate, delayed }
     let action = state.withLock { state -> Action in
-      guard !state.discarded else { return .refused }
+      guard !state.discarded, expectedRevision == nil || expectedRevision == state.newSessionRevision else {
+        return .refused
+      }
       if let original {
         if original.isEmpty, state.pending[file] == nil, state.writing[file] == nil {
           guard Self.canReceive(file, state: state) else { return .refused }
@@ -622,6 +650,7 @@ public final class DraftStore: Sendable {
           return .refused
         }
       }
+      if file == newSessionFile { state.newSessionRevision += 1 }
       let consuming = state.pending[file]?.consuming
       state.written[file] = nil
       state.pending[file] = Pending(

@@ -26,6 +26,37 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var strictPermissions: Bool?
     /// Agents may type passwords and codes, each time after asking.
     public var agentPasswords: Bool?
+    public private(set) var supportsDefaultAgent: Bool
+
+    private enum CodingKeys: CodingKey {
+      case sessionTitles, promptSuggestions, lightModel, defaultAgent, routinePausePercent, continueAfterLimit,
+        strictPermissions, agentPasswords
+    }
+
+    public init(from decoder: Decoder) throws {
+      let values = try decoder.container(keyedBy: CodingKeys.self)
+      supportsDefaultAgent = values.contains(.defaultAgent)
+      sessionTitles = try values.decode(Bool.self, forKey: .sessionTitles)
+      promptSuggestions = try values.decodeIfPresent(Bool.self, forKey: .promptSuggestions)
+      lightModel = try values.decodeIfPresent(LightModel.self, forKey: .lightModel)
+      defaultAgent = try values.decodeIfPresent(String.self, forKey: .defaultAgent)
+      routinePausePercent = try values.decodeIfPresent(Double.self, forKey: .routinePausePercent)
+      continueAfterLimit = try values.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)
+      strictPermissions = try values.decodeIfPresent(Bool.self, forKey: .strictPermissions)
+      agentPasswords = try values.decodeIfPresent(Bool.self, forKey: .agentPasswords)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+      var values = encoder.container(keyedBy: CodingKeys.self)
+      try values.encode(sessionTitles, forKey: .sessionTitles)
+      try values.encodeIfPresent(promptSuggestions, forKey: .promptSuggestions)
+      try values.encodeIfPresent(lightModel, forKey: .lightModel)
+      if supportsDefaultAgent { try values.encode(defaultAgent, forKey: .defaultAgent) }
+      try values.encodeIfPresent(routinePausePercent, forKey: .routinePausePercent)
+      try values.encodeIfPresent(continueAfterLimit, forKey: .continueAfterLimit)
+      try values.encodeIfPresent(strictPermissions, forKey: .strictPermissions)
+      try values.encodeIfPresent(agentPasswords, forKey: .agentPasswords)
+    }
   }
 
   /// How many sessions agents start themselves run, report back and stay unarchived at once; nil

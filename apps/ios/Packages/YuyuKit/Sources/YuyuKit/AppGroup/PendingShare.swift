@@ -83,6 +83,8 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   public var uncertainDelivery: Bool?
   /// Signed-in account ID when the share was created; nil in local-only mode or legacy shares.
   public var accountId: String?
+  /// Private app-group metadata for the composer, never included in the shared text or files.
+  public var agentAccountID: String?
 
   /// Effective delivery action, defaulting to `.draft` for legacy shares.
   public var effectiveAction: Action { action ?? .draft }
