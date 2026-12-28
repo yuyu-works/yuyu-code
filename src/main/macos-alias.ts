@@ -2,7 +2,7 @@
 // resource-fork aliases) asynchronously without resolving or executing alias targets.
 
 import { execFile, type ExecFileException } from 'node:child_process'
-import { open } from 'node:fs/promises'
+import { open, stat } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
 
 const MACOS_BOOKMARK_HEADER_BYTES = 16
@@ -26,6 +26,7 @@ export type RunXattrCommand = (
 ) => Promise<{ stdout: string; stderr: string }>
 
 export interface IsMacosFinderAliasOptions {
+  fileInfo?: { size: number; blocks: number }
   /** Override host platform (defaults to `process.platform`) for cross-platform unit tests. */
   hostPlatform?: Platform
   /** Override reading the leading bytes of the file for unit tests. */
@@ -155,6 +156,11 @@ export async function readMacosFinderInfo(
     return bytes
   } catch (error) {
     if (isIgnorableXattrError(error)) return null
+    const { code, stderr } = error as NodeJS.ErrnoException & { stderr?: string }
+    if (code === 'EACCES' || code === 'EPERM') throw error
+    if (/\[Errno (1|13)\]/.test(stderr ?? '')) {
+      throw Object.assign(new Error(stderr?.trim()), { code: 'EACCES', cause: error })
+    }
     const detail =
       (error as { stderr?: string } | undefined)?.stderr?.trim() ||
       (error instanceof Error ? error.message : String(error))
@@ -172,8 +178,12 @@ export async function isMacosFinderAlias(
   options: IsMacosFinderAliasOptions = {},
 ): Promise<boolean> {
   const readHeader = options.readHeader ?? readFileHeader
-  const header = await readHeader(filePath, MACOS_BOOKMARK_HEADER_BYTES)
-  if (hasMacosBookmarkAliasHeader(header)) return true
+  const info = options.fileInfo ?? (options.readHeader ? null : await stat(filePath))
+  // Reading even the first byte of a cloud placeholder can download the full file.
+  if (!info || info.size === 0 || info.blocks !== 0) {
+    const header = await readHeader(filePath, MACOS_BOOKMARK_HEADER_BYTES)
+    if (hasMacosBookmarkAliasHeader(header)) return true
+  }
 
   let finderInfo: Uint8Array | null = null
   if (options.readFinderInfo) {

@@ -185,16 +185,22 @@ export async function openLocalFile(
     const checkMacosAlias =
       options.isMacosAlias ?? (options.stat === undefined ? isMacosFinderAlias : undefined)
     if (checkMacosAlias) {
-      let isAlias: boolean
+      let isAlias = false
       try {
-        isAlias = await checkMacosAlias(resolved)
+        isAlias =
+          checkMacosAlias === isMacosFinderAlias
+            ? await isMacosFinderAlias(resolved, { fileInfo: info as Stats })
+            : await checkMacosAlias(resolved)
       } catch (error) {
         if (isMissingError(error)) {
           throw new Error(t('shell.notFound', { name }), { cause: error })
         }
-        throw new Error(t('shell.openFailed', { name, reason: messageOf(error) }), {
-          cause: error,
-        })
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== 'EPERM' && code !== 'EACCES') {
+          throw new Error(t('shell.openFailed', { name, reason: messageOf(error) }), {
+            cause: error,
+          })
+        }
       }
       if (isAlias) {
         throw new Error(t('shell.executable', { name }))

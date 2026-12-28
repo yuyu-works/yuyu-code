@@ -415,6 +415,20 @@ describe('openLocalFile', () => {
     expect(openPath).not.toHaveBeenCalled()
   })
 
+  it.each(['EACCES', 'EPERM'])('lets macOS open a regular file after %s on read', async (code) => {
+    const file = path.join(await makeTempDir(), 'cloud.txt')
+    await writeFile(file, 'data', { mode: 0o644 })
+    const openPath = vi.fn(async () => '')
+    await openLocalFile(file, {
+      platform: 'darwin',
+      isMacosAlias: async () => {
+        throw Object.assign(new Error('permission'), { code })
+      },
+      openPath,
+    })
+    expect(openPath).toHaveBeenCalledTimes(1)
+  })
+
   it('blocks macOS Finder bookmark alias files, symlinks to aliases, and fails closed on alias probe errors (#12871)', async () => {
     const dir = await makeTempDir()
     const bookmarkPayload = Buffer.concat([
@@ -472,6 +486,22 @@ describe('openLocalFile', () => {
 })
 
 describe('macos-alias helpers (#12871)', () => {
+  it('checks FinderInfo without fetching placeholder contents', async () => {
+    const readHeader = vi.fn(async () => Buffer.alloc(16))
+    const finder = Buffer.alloc(32)
+    finder.writeUInt16BE(0x8000, 8)
+    const readFinderInfo = vi.fn(async () => finder)
+    expect(
+      await isMacosFinderAlias('/cloud/doc', {
+        fileInfo: { size: 4000, blocks: 0 },
+        readHeader,
+        readFinderInfo,
+      }),
+    ).toBe(true)
+    expect(readHeader).not.toHaveBeenCalled()
+    expect(readFinderInfo).toHaveBeenCalledTimes(1)
+  })
+
   it('detects macOS bookmark headers and FinderInfo kIsAlias flags without false positives', () => {
     const bookmark = Buffer.concat([
       Buffer.from('book', 'ascii'),
