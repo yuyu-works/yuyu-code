@@ -3212,6 +3212,11 @@ class HostModel(
         pendingConflictDomains.addAll(retryDomains)
         pendingConflictResetGen = resetGen
 
+        // The other lists are live even if the first sessions read failed. Keep the session
+        // baseline pending, including read-ahead and Bot catch-up, until its own read succeeds.
+        if (refreshCycleHasSuccess && pendingConflictDomains.size == 1 && ListDomain.SESSIONS in pendingConflictDomains) {
+            hasLiveLists = true
+        }
         val cycleSettled = retryDomains.isEmpty() && pendingConflictDomains.isEmpty()
         val canFinalizeLiveSync = cycleSettled &&
             !anyCoreFailed &&
@@ -3258,9 +3263,12 @@ class HostModel(
         }
 
         if (retryDomains.isNotEmpty()) {
-            if (allowImmediateRetry) {
+            // A failed sessions read uses the bounded backoff. An explicit refresh can still
+            // take its place immediately, without racing a second read in this same refresh.
+            val immediate = retryDomains - ListDomain.SESSIONS
+            if (allowImmediateRetry && immediate.isNotEmpty()) {
                 refreshDomainsLocked(
-                    domains = retryDomains,
+                    domains = immediate,
                     includeProviders = false,
                     allowImmediateRetry = false,
                     allowFallbackMerge = false,

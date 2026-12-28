@@ -73,17 +73,35 @@ class CredentialBackupTest {
 
     @Test
     fun takesEverySettingsFileToANewPhone() {
-        val opened = Regex("""getSharedPreferences\(\s*("?[\w-]+"?)""")
+        val opened = Regex("""getSharedPreferences\(\s*([^,]+?)\s*,""")
+        val official = layouts.first()
+        val company = layouts.last()
         val sources = File(main, "kotlin").walkTopDown().filter { it.extension == "kt" }.map { it.readText() }
         val settings = sources.flatMapTo(sortedSetOf<String>()) { source ->
-            opened.findAll(source).map { it.groupValues[1] }.map { name ->
-                // A constant is defined next to where it is used.
-                Regex("""\b$name = "([\w-]+)"""").find(source)?.groupValues?.get(1) ?: name.trim('"')
+            opened.findAll(source).map { match ->
+                val name = match.groupValues[1]
+                when {
+                    name == "vaultName" -> AndroidSecureStore.VAULT_NAME
+                    name == "AppLockController.PREFS_NAME" -> AppLockController.PREFS_NAME
+                    name.endsWith(".layout.prefsName") -> official.prefsName
+                    name.startsWith('"') && name.endsWith('"') -> name.removeSurrounding("\"")
+                    else -> Regex("""\bval ${Regex.escape(name)}\s*=\s*"([\w-]+)"""")
+                        .find(source)?.groupValues?.get(1) ?: error("Unresolved preferences name: $name")
+                }
             }
         }
-        // The vaults, which stay.
-        assertTrue(settings.remove("vaultName"))
-        assertTrue("kettu_app_prefs" in settings, "Found only $settings")
+        // Vaults are checked separately. The installation's internal intent key also stays here.
+        assertTrue(settings.remove(AndroidSecureStore.VAULT_NAME))
+        val intentKeyStore = "kettu_internal_intent_auth"
+        assertTrue(settings.remove(intentKeyStore))
+        assertTrue(sets.none { it.takes("sharedpref", "$intentKeyStore.xml") })
+
+        // Company names depend on the instance. Android accepts no wildcard, and including the
+        // whole sharedpref directory would transfer private vaults too.
+        assertTrue(!transfer.takes("sharedpref", "${company.prefsName}.xml"))
+        assertTrue(official.prefsName in settings, "Found only $settings")
+        assertTrue(YuyuNotificationManager.PREFS_NAME in settings)
+        assertTrue(AppLockController.PREFS_NAME in settings)
         assertEquals(emptyList<String>(), settings.filterNot { transfer.takes("sharedpref", "$it.xml") })
         assertTrue(transfer.takes("file", "known_hosts.json"))
     }

@@ -761,7 +761,7 @@ class AccountTransitionPreservationTest {
         val observedHelloAccounts = CopyOnWriteArrayList<String?>()
         val activeAccount = AtomicReference<String?>(null)
         val connCounter = AtomicInteger(0)
-        val secondOnline = CompletableDeferred<Unit>()
+        val signedInSocket = AtomicReference<MemoryRelaySocket?>()
         val channel = RemoteChannel(
             host = initialHost,
             clientProvider = { ClientInfo(version = "0.0.45", account = activeAccount.get()) },
@@ -783,7 +783,9 @@ class AccountTransitionPreservationTest {
                             try {
                                 val ch = acceptHostHandshake(sMem, hostKey)
                                 val helloMsg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
-                                observedHelloAccounts.add(helloMsg.value.str("account"))
+                                val account = helloMsg.value.str("account")
+                                observedHelloAccounts.add(account)
+                                if (account == "acct_desktop") signedInSocket.set(sock)
                                 sendJson(
                                     sMem,
                                     ch,
@@ -795,7 +797,6 @@ class AccountTransitionPreservationTest {
                                         resumeToken = "tok_own_$idx",
                                     ),
                                 )
-                                if (idx == 2) secondOnline.complete(Unit)
                                 while (true) {
                                     val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
                                     if (msg.value.str("type") == "ping") sendJson(sMem, ch, pongMessage())
@@ -813,9 +814,10 @@ class AccountTransitionPreservationTest {
 
         try {
             channel.start()
-            withTimeout(10_000L) {
-                channel.connectionState.first { it is ConnectionState.Online }
+            val initialConnection = withTimeout(10_000L) {
+                channel.computerLiveConnection.first { it != null }
             }
+            assertEquals(ConnectionState.Online, channel.connectionState.value)
             assertEquals(listOf<String?>(null), observedHelloAccounts)
             assertEquals("acct_desktop", channel.host.accountId)
             assertTrue(
@@ -834,15 +836,18 @@ class AccountTransitionPreservationTest {
             activeAccount.set("acct_desktop")
             assertEquals(listOf(initialHost.id), KnownHostStore(storeFile).hostsForAccount("acct_desktop").map { it.id })
             channel.accountChanged()
-            withTimeout(10_000L) { secondOnline.await() }
+            // Account changes can cancel a dial before hello. Wait for the next connection
+            // accepted by the phone, not the second socket opened by the relay.
             withTimeout(10_000L) {
-                channel.connectionState.first { it is ConnectionState.Online }
+                channel.computerLiveConnection.first { it != null && it != initialConnection }
             }
+            assertEquals(ConnectionState.Online, channel.connectionState.value)
             assertEquals(listOf(null, "acct_desktop"), observedHelloAccounts)
-            assertFalse(sockets[1].closed.get())
+            val liveSocket = checkNotNull(signedInSocket.get())
+            assertFalse(liveSocket.closed.get())
             activeAccount.set(null)
             channel.accountChanged()
-            assertTrue(sockets[1].closed.get())
+            assertTrue(liveSocket.closed.get())
             assertTrue(hostStore.accountGroups(null).current.isEmpty())
             assertEquals(listOf(initialHost.id), hostStore.hostsForAccount("acct_desktop").map { it.id })
         } finally {
