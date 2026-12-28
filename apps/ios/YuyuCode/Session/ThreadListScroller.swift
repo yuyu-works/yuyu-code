@@ -196,6 +196,30 @@ final class ThreadListScroller {
 
   private var endUpdates: UIUpdateLink?
   private var endSize: NSKeyValueObservation?
+  private var endRows = 0
+
+  /// A row can arrive after the passive update for this frame. Leave SwiftUI's
+  /// update cycle, then lay it out without waiting for a paced scroll.
+  func endRowsChanged() {
+    guard let endUpdates else { return }
+    Task { @MainActor [weak self, weak endUpdates] in
+      guard let self, let endUpdates, self.endUpdates === endUpdates,
+        let list = self.collectionView, list.window != nil
+      else { return }
+      self.layoutNewRows(in: list)
+    }
+  }
+
+  private func layoutNewRows(in list: UICollectionView) {
+    guard !list.hasUncommittedUpdates, !hasActiveTouch(list), !list.isScrollAnimating,
+      list.numberOfSections > 0
+    else { return }
+    let count = list.numberOfItems(inSection: 0)
+    guard count != endRows else { return }
+    endRows = count
+    list.setNeedsLayout()
+    list.layoutIfNeeded()
+  }
 
   private func stopWatchingEnd() {
     endSize?.invalidate()
@@ -241,19 +265,11 @@ final class ThreadListScroller {
     endSize = list.observe(\.contentSize, options: [.new]) { _, _ in
       MainActor.assumeIsolated { correctGrowth() }
     }
-    // A split reply can already count its new part while the preceding cell still
-    // occupies its space. Finish that layout before display, outside the size callback.
-    var rows = list.numberOfSections > 0 ? list.numberOfItems(inSection: 0) : 0
-    let updates = UIUpdateLink(view: list) { [weak self, weak list] _, _ in
+    endRows = list.numberOfSections > 0 ? list.numberOfItems(inSection: 0) : 0
+    let updates = UIUpdateLink(view: list) { [weak self, weak list] link, _ in
       correctGrowth()
-      guard let self, let list, self.endUpdates != nil, !list.hasUncommittedUpdates,
-        !self.hasActiveTouch(list), !list.isScrollAnimating, list.numberOfSections > 0
-      else { return }
-      let count = list.numberOfItems(inSection: 0)
-      guard count != rows else { return }
-      rows = count
-      list.setNeedsLayout()
-      list.layoutIfNeeded()
+      guard let self, let list, self.endUpdates === link else { return }
+      self.layoutNewRows(in: list)
     }
     endUpdates = updates
     updates.isEnabled = true

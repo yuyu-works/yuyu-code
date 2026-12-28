@@ -333,8 +333,8 @@ ${between(screen, '        let new = CGFloat(scroll.toEnd)', '        track.setF
     reachUp()
   }
 
-  func output(_ edits: Int) {
-    let old = EntriesMark(edits: edits - 1, rows: model.rowCount)
+  func output(_ edits: Int, added: Int = 0) {
+    let old = EntriesMark(edits: edits - 1, rows: model.rowCount - added)
     let new = EntriesMark(edits: edits, rows: model.rowCount)
 ${between(screen, '          keepWindow(old, new)', '        },\n        onSessionStatusChange:')}
   }
@@ -955,7 +955,7 @@ await Replay().trim()
 test('repeated manual returns follow a growing reply and its new parts before display', () => {
   const results = replay(`
 extension Replay {
-  func secondSwipe() {
+  func secondSwipe() async {
     let state = scrollState, list = listScroller
     state.landed = true
     list.visible = true
@@ -1011,9 +1011,22 @@ extension Replay {
     list.hasUncommittedUpdates = false
     list.update()
     print("committed", list.pendingHeight == nil, abs(list.gap) < 0.1)
+    // SwiftUI can insert a caption after the update link ran for this frame.
+    list.added += 1
+    list.pendingHeight = 33
+    output(4, added: 1)
+    print("inside update", list.pendingHeight != nil)
+    await Clock.tick()
+    print("caption", list.pendingHeight == nil, abs(list.gap) < 0.1)
+    list.added += 1
+    list.pendingHeight = 68
+    output(5, added: 2)
+    list.isTracking = true
+    await Clock.tick()
+    print("touch", list.pendingHeight != nil)
   }
 }
-Replay().secondSwipe()
+await Replay().secondSwipe()
 `)
   assert.deepEqual(results, [
     'coasting true',
@@ -1022,5 +1035,8 @@ Replay().secondSwipe()
     'split true true',
     'pending true',
     'committed true true',
+    'inside update true',
+    'caption true true',
+    'touch true',
   ])
 })

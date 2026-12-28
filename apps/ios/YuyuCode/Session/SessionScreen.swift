@@ -856,6 +856,7 @@ struct SessionScreen: View {
           keepWindow(old, new)
           if scrollState.following || Self.sentByUser(old, new) {
             scrollState.follow(true)
+            if new.rows != old.rows { listScroller.endRowsChanged() }
             follow()
           } else if new.count >= old.count && !scrollState.newBelow && !Self.olderOnly(old, new) {
             scrollState.newBelow = true
