@@ -746,15 +746,20 @@ export class TerminalManager {
           }
           const data = call.enter ? `${call.text}\r` : call.text
           return await this.agentAct(call, async (terminal) => {
-            if (!terminal.pty) throw new TerminalError('internal', t('terminal.shellExited'))
-            await lineInput.prepareAgentBusyInput(
+            const verified = await lineInput.prepareAndVerifyAgentInput(
               terminal,
-              () => this.refreshInfo(terminal),
+              {
+                passwords: call.passwords,
+                refresh: () => this.refreshInfo(terminal),
+                isLive: () => this.terminals.get(call.terminalId) === terminal,
+                owned: () => this.owned(call.sessionId, call.terminalId, call.allowOnce),
+                controlKind: () => this.controls.state(call.terminalId).kind,
+              },
               this.options,
             )
-            if (!terminal.pty || terminal.info.exitCode !== null) {
-              throw new TerminalError('internal', t('terminal.shellExited'))
-            }
+            if (verified.kind === 'held' || verified.kind === 'password') return verified
+            if (verified.kind === 'stopped') throw new ControlWait('stopped')
+            if (verified.kind !== 'ok') throw this.failVerified(call.terminalId, verified.kind)
             terminal.lastUsedAt = this.now()
             terminal.commandSource = 'agent'
             terminal.lastPasswordCheckKey = null
@@ -767,7 +772,7 @@ export class TerminalManager {
             }
             this.noteWindowsInput(terminal, data)
             lineInput.recordAgentTerminalInput(terminal, call.text, call.enter)
-            terminal.pty.write(data)
+            verified.pty.write(data)
             return { kind: 'terminal', terminal: agentView(terminal) }
           })
         }
@@ -1044,6 +1049,12 @@ export class TerminalManager {
     return { result: { kind: 'terminal', terminal: agentView(this.get(info.id)) } }
   }
 
+  private failVerified(id: string, kind: lineInput.VerifiedErrorKind, msg?: string): TerminalError {
+    if (kind === 'gone') return new TerminalError('not_found', t('terminal.noSuchTerminal', { id }))
+    const text = msg ?? t(kind === 'restarted' ? 'terminal.restarted' : 'terminal.shellExited')
+    return new TerminalError('internal', text)
+  }
+
   /** 在调用方显式指定的已有空闲终端中执行命令，保持权限与接管等待语义一致。 */
   private agentRunInExisting(
     call: Extract<TerminalCall, { kind: 'run' }>,
@@ -1053,10 +1064,10 @@ export class TerminalManager {
     return lineInput.runAgentInExisting(call, terminalId, {
       ...this.options,
       owned: () => this.owned(call.sessionId, terminalId, call.allowOnce),
+      isLive: (live) => this.terminals.get(terminalId) === live,
       refreshInfo: (live) => this.refreshInfo(live),
-      hasControl: () => this.controls.state(terminalId).kind !== 'you',
-      exitedMessage: () => t('terminal.shellExited'),
-      fail: (message) => new TerminalError('internal', message),
+      controlKind: () => this.controls.state(terminalId).kind,
+      fail: (kind, message) => this.failVerified(terminalId, kind, message),
       failure,
       agentAct: (act) => this.agentAct({ ...call, terminalId }, act),
       execute: (live) => this.executeInExistingTerminal(live, call.command, name),
@@ -1076,7 +1087,7 @@ export class TerminalManager {
       begin: () => this.controls.begin(id, { deadline: this.now() + CONTROL_WAIT_MS }),
       getTarget: () => (this.terminals.get(id) === terminal ? terminal : null),
       refreshInfo: (live) => this.refreshInfo(live),
-      hasControl: () => this.controls.state(id).kind === 'agent',
+      controlKind: () => this.controls.state(id).kind,
       failure,
       execute: (live) => this.executeInExistingTerminal(live, command, name, options),
     })
@@ -1437,9 +1448,10 @@ export class TerminalManager {
       await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS))
     }
     this.owned(sessionId, id, call.allowOnce)
-    let end: () => void
+    let end: (() => void) | undefined
     try {
       end = await this.controls.begin(id, { deadline })
+      return { result: await act(this.owned(sessionId, id, call.allowOnce)) }
     } catch (error) {
       if (!(error instanceof ControlWait)) throw error
       if (error.reason === 'held' || error.reason === 'asking') {
@@ -1453,11 +1465,8 @@ export class TerminalManager {
         }
       }
       return failure('stopped', 'The turn ended before the user handed the terminal back')
-    }
-    try {
-      return { result: await act(this.owned(sessionId, id, call.allowOnce)) }
     } finally {
-      end()
+      end?.()
     }
   }
 

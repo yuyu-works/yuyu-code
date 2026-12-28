@@ -9,7 +9,9 @@ import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../c
 import {
   isComputerApp,
   isStopShortcut,
+  normalizeComputerApp,
   normalizeComputerAppId,
+  sameComputerAppGrant,
   sameComputerAppId,
   type ComputerApp,
   type ComputerUseStatus,
@@ -563,8 +565,15 @@ function sanitizeAllowedApps(raw: unknown): ComputerApp[] {
   const out: ComputerApp[] = []
   for (const app of raw) {
     if (!isComputerApp(app)) continue
-    if (out.some((known) => sameComputerAppId(known.id, app.id))) continue
-    out.push({ id: app.id, name: app.name })
+    if (out.some((known) => sameComputerAppGrant(known, app))) continue
+    const clean = normalizeComputerApp(app)
+    out.push({
+      id: app.id,
+      name: app.name,
+      ...(clean.installRoot ? { installRoot: clean.installRoot } : {}),
+      ...(clean.publisher ? { publisher: clean.publisher } : {}),
+      ...(clean.path ? { path: clean.path } : {}),
+    })
   }
   return out
 }
@@ -1218,7 +1227,10 @@ export interface HostAdminContract {
   /** Closes an active pairing code owned by the calling device. */
   'remote.closePairing': { params: { codeId: number }; result: null }
   /** Answers a pairing confirmation owned by the calling device. */
-  'remote.answerPairing': { params: { codeId: number; add: boolean; name: string }; result: null }
+  'remote.answerPairing': {
+    params: { codeId: number; add: boolean; name: string; attempt?: string }
+    result: null
+  }
   /**
    * The request of a device of the account that waits now, if any; returned only to paired native
    * mobile clients permitted to approve discovery requests, and null to other device kinds.

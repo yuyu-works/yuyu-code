@@ -1385,6 +1385,7 @@ export class RequestCards {
       requestId,
       appId: app.id,
       appName: app.name,
+      ...(app.path ? { appPath: app.path } : {}),
       decision: null,
       after: agentEntryBefore(live.thread),
     }
@@ -1440,6 +1441,7 @@ export class RequestCards {
       requestId,
       appId: app.id,
       appName: app.name,
+      ...(app.path ? { appPath: app.path } : {}),
       decision: null,
       workSessionId,
       workSessionTitle,

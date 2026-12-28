@@ -16,6 +16,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { DEBUG_OFF, DEBUG_PORTS_FILE, type DebugStatus } from '@shared/debug'
 import {
+  blockInspectorSignal,
+  createBlockedInspectorLogger,
   DebugPortsFile,
   INSPECT_ENV,
   openInspector,
@@ -165,6 +167,7 @@ import {
   flushDaemonSettings,
   requireWritableDaemonSettings,
   saveDaemonSettings,
+  syncWritableDaemonSettings,
 } from './settings-guard'
 import { applyDaemonEnvSettings, withRuntimeDirectListen } from './env-settings'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
@@ -282,6 +285,9 @@ async function startDebugMode(
   debug: boolean,
   onChanged?: (status: DebugStatus) => void,
 ): Promise<DebugPortsFile | null> {
+  blockInspectorSignal({
+    onSignal: debug ? undefined : createBlockedInspectorLogger((message) => log.warn(message)),
+  })
   const file = debugFile()
   if (!debug) {
     if (file) await removePortsFile(file)
@@ -512,21 +518,22 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       })
       return { codeId }
     },
-    'pair.answer': async ({ codeId, add, name }, connection) => {
+    'pair.answer': async ({ codeId, add, name, attempt }, connection) => {
       if (codeOwners.get(codeId) !== connection) {
         throw new ControlError('not_found', 'This connection opened no such code')
       }
-      starting().answerPairing(codeId, add, name)
+      starting().answerPairing(codeId, add, name, attempt)
       return null
     },
     'direct.get': async () => {
       starting()
+      await settings.syncFromDisk().catch(() => false)
       return directReport()
     },
     'direct.port': async ({ port }) => {
       const running = starting()
       const before = running.directStatus()
-      requireWritableDaemonSettings(settings)
+      await syncWritableDaemonSettings(settings)
       if (port !== settings.get().remote.direct.port) {
         await saveSettingsChange({ remote: { direct: { port } } })
       } else if (before?.state === 'listening') {
@@ -539,32 +546,39 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'direct.add': async (address) => {
       starting()
-      const own = settings.get().remote.direct.addresses
-      if (own.some((kept) => addressKey(kept) === addressKey(address))) {
-        throw new ControlError('invalid_params', 'This address is already in the list')
-      }
-      if (own.length >= MAX_OWN_ADDRESSES) {
-        throw new ControlError('invalid_params', `You can add up to ${MAX_OWN_ADDRESSES} addresses`)
-      }
-      await saveSettingsChange({ remote: { direct: { addresses: [...own, address] } } })
+      await saveDaemonSettings(settings, () => {
+        const own = settings.get().remote.direct.addresses
+        if (own.some((kept) => addressKey(kept) === addressKey(address))) {
+          throw new ControlError('invalid_params', 'This address is already in the list')
+        }
+        if (own.length >= MAX_OWN_ADDRESSES) {
+          throw new ControlError(
+            'invalid_params',
+            `You can add up to ${MAX_OWN_ADDRESSES} addresses`,
+          )
+        }
+        settings.update({ remote: { direct: { addresses: [...own, address] } } })
+      })
       return directReport()
     },
     'direct.remove': async (address) => {
       starting()
-      const own = settings.get().remote.direct.addresses
-      const kept = own.filter((entry) => addressKey(entry) !== addressKey(address))
-      if (kept.length === own.length) {
-        throw new ControlError('not_found', 'This address is not in the list')
-      }
-      await saveSettingsChange({ remote: { direct: { addresses: kept } } })
+      await saveDaemonSettings(settings, () => {
+        const own = settings.get().remote.direct.addresses
+        const kept = own.filter((entry) => addressKey(entry) !== addressKey(address))
+        if (kept.length === own.length) {
+          throw new ControlError('not_found', 'This address is not in the list')
+        }
+        settings.update({ remote: { direct: { addresses: kept } } })
+      })
       return directReport()
     },
     'direct.listen': async ({ listen }) => {
       const running = starting()
       const before = running.directStatus()
+      await syncWritableDaemonSettings(settings)
       const now = settings.get().remote.direct.listen ?? null
       const wasBlocked = directListenBlockedByInvalidEnv
-      requireWritableDaemonSettings(settings)
       if (JSON.stringify(listen) !== JSON.stringify(now)) {
         validateSettingsPatch({ remote: { direct: { listen } } })
         directListenBlockedByInvalidEnv = false
@@ -585,6 +599,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'web-admin.get': async () => {
       starting()
+      await settings.syncFromDisk().catch(() => false)
       return webAdminReport()
     },
     'web-admin.set': async ({ enabled }) => {
@@ -594,6 +609,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'terminal.get': async () => {
       starting()
+      await settings.syncFromDisk().catch(() => false)
       return terminalReport()
     },
     'terminal.set': async () => {
@@ -728,6 +744,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'proxy.get': async () => {
       starting()
+      await settings.syncFromDisk().catch(() => false)
       return proxyReport()
     },
     'proxy.set': async ({ proxy }) => {
@@ -1077,17 +1094,19 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log.warn(`Could not read the debug marker: ${(error as Error).message}`)
       return false
     })
-    debugPorts = await startDebugMode(options.debug || marked, (debug) =>
-      admin?.diagnosticsChanged(daemonDiagnosticsStatus(debug)),
+    const debug = options.debug || marked
+    debugPorts = await startDebugMode(debug, (status) =>
+      admin?.diagnosticsChanged(daemonDiagnosticsStatus(status)),
     )
     // The marker stays with the daemon, so a `kettu run` in a shell an agent or terminal starts is
-    // not taken for the service.
+    // not taken for the service. Strip any inherited INSPECT_ENV outside an explicit debug run.
     const hostEnv: NodeJS.ProcessEnv = {
       ...options.env,
       ...logEnvironment(),
-      ...(options.debug || marked ? { [INSPECT_ENV]: '1' } : {}),
     }
     delete hostEnv[SERVICE_ENV]
+    if (debug) hostEnv[INSPECT_ENV] = '1'
+    else delete hostEnv[INSPECT_ENV]
     const reportShelf = new ReportShelf(reportsFolder(options.dataPath))
     // The data folder is the user's alone, which is all that guards the keys without encryption.
     const marketKeys = await MarketKeys.load({

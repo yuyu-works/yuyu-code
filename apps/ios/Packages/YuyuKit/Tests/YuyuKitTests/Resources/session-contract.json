@@ -68,6 +68,16 @@
     "olderResult": null
   },
   "sessions.open": {
+    "computerAppEntry": {
+      "kind": "computer_app",
+      "id": "computer-1",
+      "requestId": 3,
+      "appId": "editor.exe",
+      "appName": "Editor",
+      "appPath": "C:\\Program Files\\Editor\\editor.exe",
+      "decision": null,
+      "after": null
+    },
     "params": {"sessionId": "session-1"},
     "result": {
       "session": {

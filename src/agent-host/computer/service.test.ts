@@ -130,7 +130,7 @@ interface Harness {
 }
 
 function harness(overrides?: Partial<ComputerUseDeps>): Harness {
-  const driver = new FakeDriver()
+  const driver = overrides?.driver instanceof FakeDriver ? overrides.driver : new FakeDriver()
   const h: Omit<Harness, 'service'> = {
     driver,
     settings: {
@@ -3098,5 +3098,141 @@ describe('user-blocked apps (#10200)', () => {
     expect(code(await local.service.call('s1', 'computer_list_windows', { pid: 12 }))).toBe(
       'blocked',
     )
+  })
+})
+
+describe('Windows/Linux approval identity binding (#13038)', () => {
+  it('keeps a signed grant on timeout but asks for another signer at the same location', async () => {
+    const driver = new FakeDriver()
+    const apps = [101, 102].map((pid) => ({
+      pid,
+      name: 'Editor',
+      launch_path: 'C:/Editor/app-' + pid + '.0.0/editor.exe',
+      running: true,
+    }))
+    driver.override = (tool) =>
+      tool === 'list_apps' ? Promise.resolve({ content: [], structuredContent: { apps } }) : null
+    const readPublisher = vi.fn(async (path: string) => {
+      if (path.includes('101')) throw new Error('ETIMEDOUT')
+      return 'authenticode:cn=other'
+    })
+    const h = harness({ driver, platform: 'win32', readPublisher })
+    h.settings.allowedApps = [
+      {
+        id: 'editor.exe',
+        name: 'Editor',
+        installRoot: 'c:/editor',
+        publisher: 'authenticode:cn=editor',
+      },
+    ]
+    for (const session of ['a', 'b']) {
+      const result = await h.service.call(session, 'computer_list_windows', { pid: 101 })
+      expect(result.isError).toBeUndefined()
+      h.service.turnEnded(session)
+    }
+    expect(h.asked).toHaveLength(0)
+    expect(readPublisher).toHaveBeenCalledTimes(1)
+    await answered(h, 'c', 'computer_list_windows', { pid: 102 }, 'deny')
+    expect(h.asked).toHaveLength(1)
+  })
+
+  it('isolates same-basename apps across install roots and publishers while preserving updates and legacy grants', async () => {
+    const winApps = [
+      {
+        pid: 101,
+        name: 'Acme',
+        launch_path: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-1.0.0\\app.exe',
+        running: true,
+        active: false,
+      },
+      {
+        pid: 102,
+        name: 'Acme',
+        launch_path: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-2.0.0\\app.exe',
+        running: true,
+        active: false,
+      },
+      {
+        pid: 103,
+        name: 'Acme',
+        launch_path: 'C:\\Temp\\Evil\\app.exe',
+        running: true,
+        active: false,
+      },
+      {
+        pid: 104,
+        name: 'Acme Unsigned',
+        launch_path: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-3.0.0\\app.exe',
+        running: true,
+        active: false,
+      },
+    ]
+    const driver = new FakeDriver()
+    driver.override = (tool) =>
+      tool === 'list_apps'
+        ? Promise.resolve({
+            content: [{ type: 'text', text: 'apps' }],
+            structuredContent: { apps: winApps },
+          })
+        : null
+    const publishers: Record<string, string | null> = {
+      'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-1.0.0\\app.exe': 'authenticode:cn=acme corp',
+      'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-2.0.0\\app.exe': 'authenticode:cn=acme corp',
+      'C:\\Temp\\Evil\\app.exe': 'authenticode:cn=evil corp',
+      'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-3.0.0\\app.exe': null,
+    }
+    const h = harness({
+      driver,
+      platform: 'win32',
+      readPublisher: async (launchPath) => publishers[launchPath] ?? null,
+    })
+
+    // 1. Always-allowing Acme v1 records installRoot, publisher, and full executable path.
+    await answered(h, 's1', 'computer_list_windows', { pid: 101 }, 'always')
+    expect(h.asked).toHaveLength(1)
+    expect(h.asked[0]!.app).toEqual({
+      id: 'app.exe',
+      name: 'Acme',
+      installRoot: 'c:/users/alice/appdata/local/acme',
+      publisher: 'authenticode:cn=acme corp',
+      path: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-1.0.0\\app.exe',
+    })
+    h.settings.allowedApps = [...h.always]
+
+    // 2. Updated version (app-2.0.0) under the same installRoot + publisher reuses the saved grant in a new session.
+    h.service.turnEnded('s1')
+    const updatedRes = await h.service.call('s2', 'computer_list_windows', { pid: 102 })
+    expect(updatedRes.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(1)
+
+    // 3. Same-basename executable in another directory cannot reuse the grant and shows its full path.
+    const evilRes = await answered(h, 's2', 'computer_list_windows', { pid: 103 }, 'deny')
+    expect(code(evilRes)).toBe('not_allowed')
+    expect(h.asked).toHaveLength(2)
+    expect(h.asked[1]!.app.path).toBe('C:\\Temp\\Evil\\app.exe')
+
+    // 4. Denying the unrelated path does not deny the legitimate install root in the same session.
+    const legitAgain = await h.service.call('s2', 'computer_list_windows', { pid: 101 })
+    expect(legitAgain.isError).toBeUndefined()
+
+    // 5. Unsigned binary even under the same installRoot cannot reuse a publisher-bound grant.
+    const unsignedRes = await answered(h, 's2', 'computer_list_windows', { pid: 104 }, 'deny')
+    expect(code(unsignedRes)).toBe('not_allowed')
+    expect(h.asked).toHaveLength(3)
+    expect(h.asked[2]!.app.path).toBe('C:\\Users\\Alice\\AppData\\Local\\Acme\\app-3.0.0\\app.exe')
+
+    // 6. Blocking by basename revokes all session grants for that basename fail-closed.
+    h.service.turnEnded('s2')
+    await answered(h, 's3', 'computer_list_windows', { pid: 103 }, 'session')
+    h.settings.blockedApps = [{ id: 'app.exe', name: 'App' }]
+    h.service.settingsChanged()
+    expect(code(await h.service.call('s3', 'computer_list_windows', { pid: 103 }))).toBe('blocked')
+
+    // 7. Legacy saved grants without installRoot/publisher remain compatible.
+    h.service.turnEnded('s3')
+    h.settings.blockedApps = []
+    h.settings.allowedApps = [{ id: 'app.exe', name: 'Legacy App' }]
+    const legacyRes = await h.service.call('s4', 'computer_list_windows', { pid: 103 })
+    expect(legacyRes.isError).toBeUndefined()
   })
 })

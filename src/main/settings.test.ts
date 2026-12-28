@@ -1,5 +1,5 @@
 import { defaultAgentPatch, startingAgent } from '@shared/agent-availability'
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -4197,6 +4197,23 @@ describe('host computerUse setting exposure to paired devices', () => {
     }
   })
 
+  it('retains installation bindings when an older controller removes another app', async () => {
+    const store = await SettingsStore.load(dir)
+    const editor = { id: 'Editor.exe', name: 'Editor' }
+    const bindings = [
+      { ...editor, installRoot: 'C:/Editor', publisher: 'Example' },
+      { ...editor, installRoot: 'D:/Editor', publisher: 'Example' },
+    ]
+    store.update({ computerUse: { allowedApps: [...bindings, { id: 'Mail.exe', name: 'Mail' }] } })
+    store.update({ computerUse: { allowedApps: [editor] } })
+    await store.flush()
+    const restored = await SettingsStore.load(dir)
+    expect(restored.get().computerUse.allowedApps).toEqual(bindings)
+    restored.update({ computerUse: { allowedApps: [] } })
+    expect(restored.get().computerUse.allowedApps).toEqual([])
+    await restored.flush()
+  })
+
   it('normalizes new allowComputerApp ids while matching existing mixed-case allowedApps and blockedApps', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-allowed-case-'))
     try {
@@ -6841,10 +6858,18 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
     expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
 
     // Old settings file without the field keeps the default 85% threshold.
-    await save({ version: 1, agents: { antigravity: { enabled: true } } })
-    const legacy = await SettingsStore.load(dir)
-    expect(legacy.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
-    expect(antigravityAutoCompactThreshold(legacy.get())).toBe(85)
+    const legacyDir = await mkdtemp(join(tmpdir(), 'yuyu-settings-compact-legacy-'))
+    try {
+      await writeFile(
+        join(legacyDir, 'settings.json'),
+        JSON.stringify({ version: 1, agents: { antigravity: { enabled: true } } }),
+      )
+      const legacy = await SettingsStore.load(legacyDir)
+      expect(legacy.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
+      expect(antigravityAutoCompactThreshold(legacy.get())).toBe(85)
+    } finally {
+      await rm(legacyDir, { recursive: true, force: true })
+    }
 
     expect(
       validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: 70 } } }),
@@ -7629,6 +7654,30 @@ describe('withAgentBinary restoring uninstalled harnesses (#6538)', () => {
 })
 
 describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
+  it('recovers preferences from the last completed write without restoring access', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { theme: 'light' } })
+    await store.flush()
+    store.update({
+      general: { language: 'en' },
+      appearance: { theme: 'dark' },
+      computerUse: { enabled: true },
+    })
+    await store.flush()
+    const path = join(dir, 'settings.preferences.json')
+    const backup = JSON.parse(await readFile(path, 'utf8'))
+    expect(backup.preferences).not.toHaveProperty('computerUse')
+    backup.preferences.computerUse = { enabled: true }
+    await writeFile(path, JSON.stringify(backup))
+    await save('{"version":1,')
+    const restored = await SettingsStore.load(dir)
+    expect(restored.get().computerUse.enabled).toBe(false)
+    expect(restored.get().general.language).toBe('en')
+    expect(restored.get().appearance.theme).toBe('dark')
+    await restored.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.theme).toBe('dark')
+  })
+
   it('rejects flush() when writing settings.json fails and persists once storage recovers', async () => {
     const store = await SettingsStore.load(dir)
     store.update({ appearance: { theme: 'light' } })
@@ -8040,5 +8089,127 @@ describe('where direct connections listen, on load', () => {
     expect(patch(null)).not.toThrow()
     expect(patch([{ address: '0.0.0.0' }])).toThrow()
     expect(patch('all')).toThrow()
+  })
+})
+
+describe('SettingsStore external edit detection and field-level merge (#12310)', () => {
+  it('merges only modified fields onto externally edited settings.json and refreshes in-memory state', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'yuyu-settings-ext-merge-'))
+    const filePath = join(dir, 'settings.json')
+    try {
+      const store = await SettingsStore.load(dir)
+      store.update({
+        appearance: { textSize: 13 },
+        remote: { webRemoteAdmin: false, direct: { web: false } },
+      })
+      await store.flush()
+
+      const observed: Array<{ textSize: number; webRemoteAdmin: boolean; sections: string[] }> = []
+      store.onChange((next, changed) => {
+        observed.push({
+          textSize: next.appearance.textSize,
+          webRemoteAdmin: next.remote.webRemoteAdmin,
+          sections: [...changed].sort(),
+        })
+      })
+
+      // External edit modifies appearance.textSize (same byte length: 13 -> 16) and remote.webRemoteAdmin.
+      const onDisk = JSON.parse(await readFile(filePath, 'utf8'))
+      onDisk.appearance.textSize = 16
+      onDisk.remote.webRemoteAdmin = true
+      await writeFile(filePath, `${JSON.stringify(onDisk, null, 2)}\n`, 'utf8')
+
+      // Unrelated local write only touches diagnostics.verboseUntil.
+      const until = Date.now() + 60_000
+      store.update({ diagnostics: { verboseUntil: until } })
+      await store.flush()
+
+      const saved = JSON.parse(await readFile(filePath, 'utf8'))
+      expect(saved.appearance.textSize).toBe(16)
+      expect(saved.remote.webRemoteAdmin).toBe(true)
+      expect(saved.diagnostics.verboseUntil).toBe(until)
+
+      // In-memory state and listeners refreshed with the external edits.
+      expect(store.get().appearance.textSize).toBe(16)
+      expect(store.get().remote.webRemoteAdmin).toBe(true)
+      expect(store.get().diagnostics.verboseUntil).toBe(until)
+      expect(observed.some((entry) => entry.sections.includes('appearance'))).toBe(true)
+      expect(observed.some((entry) => entry.sections.includes('remote'))).toBe(true)
+
+      // Sibling keys within the same section (`remote`) also merge cleanly.
+      const onDisk2 = JSON.parse(await readFile(filePath, 'utf8'))
+      onDisk2.remote.webRemoteAdmin = false
+      await writeFile(filePath, `${JSON.stringify(onDisk2, null, 2)}\n`, 'utf8')
+
+      store.update({ remote: { direct: { web: true } } })
+      await store.flush()
+
+      const saved2 = JSON.parse(await readFile(filePath, 'utf8'))
+      expect(saved2.remote.webRemoteAdmin).toBe(false)
+      expect(saved2.remote.direct.web).toBe(true)
+      expect(store.get().remote.webRemoteAdmin).toBe(false)
+      expect(store.get().remote.direct.web).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps a newer file and reports read-only status immediately', async () => {
+    const path = join(dir, 'settings.json')
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { textSize: 17 } })
+    await store.flush()
+    const newer = JSON.stringify({ version: 99999, appearance: { textSize: 20 } })
+    await writeFile(path, newer)
+    const notices: boolean[] = []
+    store.onChange(() => notices.push(store.newerVersion))
+    store.update({ diagnostics: { verboseUntil: Date.now() + 60_000 } })
+    await expect(store.flush()).rejects.toThrow(/newer version/i)
+    expect(await readFile(path, 'utf8')).toBe(newer)
+    expect(store.readOnly).toBe(true)
+    expect(store.cannotSaveReason).toMatch(/newer version/i)
+    expect(notices.at(-1)).toBe(true)
+    expect(store.hasPendingWrite).toBe(false)
+  })
+
+  it.each([
+    ['broken JSON', '{ not valid json'],
+    ['invalid settings', JSON.stringify({ version: 1, proxy: { mode: 'bogus' } })],
+  ])('keeps a copy of %s and persists the live settings', async (_, damaged) => {
+    const path = join(dir, 'settings.json')
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { textSize: 17 } })
+    await store.flush()
+    await writeFile(path, damaged)
+    expect(await store.syncFromDisk({ strict: true })).toBe(false)
+    store.update({ appearance: { theme: 'dark' } })
+    await store.flush()
+    const copy = (await readdir(dir)).find((name) => name.startsWith('settings.corrupt-'))
+    expect(await readFile(join(dir, copy!), 'utf8')).toBe(damaged)
+    expect(JSON.parse(await readFile(path, 'utf8')).appearance).toMatchObject({
+      textSize: 17,
+      theme: 'dark',
+    })
+    expect(store.hasPendingWrite).toBe(false)
+  })
+
+  it('retains all live preferences when settings.json is removed between saves', async () => {
+    const path = join(dir, 'settings.json')
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { textSize: 19 }, remote: { webRemoteAdmin: true } })
+    await store.flush()
+    const before = structuredClone(store.get())
+    await rm(path)
+    expect(await store.syncFromDisk({ strict: true })).toBe(false)
+    expect(store.get()).toEqual(before)
+    const until = Date.now() + 60_000
+    store.update({ diagnostics: { verboseUntil: until } })
+    await store.flush()
+    expect(parseSettingsFile(JSON.parse(await readFile(path, 'utf8'))).settings).toEqual({
+      ...before,
+      diagnostics: { verboseUntil: until },
+    })
+    expect(store.get().appearance.textSize).toBe(19)
+    expect(store.get().remote.webRemoteAdmin).toBe(true)
   })
 })

@@ -4231,7 +4231,14 @@ class DiscoveryPairing {
     this.session = session
     session.start(
       {
-        welcomed: (welcome) => void this.added(session, found, welcome, account),
+        welcomed: (welcome) => {
+          if (this.done || !this.matched) {
+            this.fail('void')
+            session.close()
+            return
+          }
+          void this.added(session, found, welcome, account)
+        },
         addresses: () => {},
         renamed: () => {},
         hostRenamed: () => {},
@@ -4239,7 +4246,9 @@ class DiscoveryPairing {
       },
       null,
     )
+    if (this.done) return
     session.send(this.client.hello(model))
+    if (this.done) return
     this.say({
       state: 'compare',
       code: exchange.code,
@@ -4267,7 +4276,7 @@ class DiscoveryPairing {
     if (this.done) return
     this.done = true
     this.aborting.abort()
-    if (!this.session?.welcome) this.session?.close()
+    if (!this.matched || !this.session?.welcome) this.session?.close()
     this.client.ended(this)
   }
 
@@ -4277,6 +4286,11 @@ class DiscoveryPairing {
     welcome: Welcome,
     account: string | null,
   ): Promise<void> {
+    if (!this.matched || this.done) {
+      this.fail('void')
+      session.close()
+      return
+    }
     const main = this.client.options.relay?.main
     const ownEntry = found.relays.find((entry) => entry.own === true)
     const officialRelays = found.relays.filter((entry) => !entry.own)

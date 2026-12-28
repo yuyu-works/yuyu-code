@@ -3696,7 +3696,15 @@ async function start(): Promise<void> {
       process.platform === 'darwin' && captureAreaGlobal ? captureArea : '',
     )
   syncCaptureShortcut(settings.get().shortcuts)
+  let warnedAboutSettings = false
+  const warnAboutSettings = (): void => {
+    if (warnedAboutSettings || !settings.newerVersion) return
+    warnedAboutSettings = true
+    void dialog.showMessageBox({ type: 'warning', message: t('settings.newerFile') })
+  }
+  warnAboutSettings()
   settings.onChange((next, changed) => {
+    warnAboutSettings()
     const transition = networkGate.observeChange(next)
 
     if (changed.has('notifications')) expiry?.changed()

@@ -501,6 +501,9 @@
     "serverChanged": "This server’s address, headers or command changed again just now. Check it once more before you confirm."
   },
   "settings": {
+    "newerFile": "A newer version saved your settings. Update Yuyu Code to save changes.",
+    "syncDamaged": "Your sync settings were damaged. A backup was saved and sync is paused. Choose what to sync again before turning it back on.",
+    "syncBackupFailed": "Your sync settings were damaged and a backup could not be saved. Sync is paused. Check that you can write to the data folder.",
     "tooManyServers": "Kettu keeps at most {{max}} servers",
     "mcpProjectsChanged": "This server changed or was removed. Review its current settings before saving the project scope again.",
     "mcpProjectsManaged": "The plugin manages this server’s project scope.",

@@ -163,9 +163,14 @@ import {
   normalizeProxy,
 } from './settings-proxy-schema'
 import {
+  computerAppGrantKey,
+  hasOnlyComputerAppKeys,
   isComputerApp,
   isStopShortcut,
+  normalizeComputerApp,
   normalizeComputerAppId,
+  sameComputerAppGrant,
+  retainAppBindings,
   sameComputerAppId,
   readComputerApps,
 } from '@shared/computer-use'
@@ -583,25 +588,22 @@ function readShortcutOverrides(raw: unknown, problems: string[]): CustomShortcut
   return result
 }
 
-/** The sites the "Always open" choice remembers, each a host mapped to where it opens. */
-/** Apps the user always allows, each once, with an identity the host would make. */
 const MAX_ALLOWED_APPS = 500
-const isComputerApps: Check = (value, path) => {
-  if (!Array.isArray(value) || value.length > MAX_ALLOWED_APPS) {
-    return `"${path}" must list at most ${MAX_ALLOWED_APPS} apps`
-  }
-  const ids = new Set<string>()
-  for (const app of value) {
-    if (!isComputerApp(app) || Object.keys(app).length !== 2) {
-      return `"${path}" must list apps as { id, name }, each id once`
+function checkComputerApps(blocked: boolean): Check {
+  return (value, path) => {
+    if (!Array.isArray(value) || value.length > MAX_ALLOWED_APPS) {
+      return '"' + path + '" must list at most ' + MAX_ALLOWED_APPS + ' apps'
     }
-    const key = normalizeComputerAppId(app.id)
-    if (!key || ids.has(key)) {
-      return `"${path}" must list apps as { id, name }, each id once`
+    const keys = new Set<string>()
+    const invalid = '"' + path + '" must list apps as { id, name }, each id once'
+    for (const app of value) {
+      if (!isComputerApp(app) || !hasOnlyComputerAppKeys(app)) return invalid
+      const key = blocked ? normalizeComputerAppId(app.id) : computerAppGrantKey(app)
+      if (!key || keys.has(key)) return invalid
+      keys.add(key)
     }
-    ids.add(key)
+    return null
   }
-  return null
 }
 
 const isLinkSites: Check = (value, path) => {
@@ -1197,8 +1199,8 @@ const SECTION_FIELDS = {
   computerUse: {
     enabled: isBoolean,
     allowRemoteAgentAutomation: isBoolean,
-    allowedApps: isComputerApps,
-    blockedApps: isComputerApps,
+    allowedApps: checkComputerApps(false),
+    blockedApps: checkComputerApps(true),
     pauseOnUse: isBoolean,
     stopShortcut: isStopShortcutValue,
   },
@@ -2983,6 +2985,9 @@ export function mergeSettings(
   }
   if (patch.computerUse !== undefined) {
     const cu = edit('computerUse')
+    if (patch.computerUse.allowedApps) {
+      cu.allowedApps = retainAppBindings(current.computerUse.allowedApps, cu.allowedApps)
+    }
     if (cu.blockedApps.length > 0 && cu.allowedApps.length > 0) {
       cu.allowedApps = cu.allowedApps.filter(
         (app) => !cu.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id)),
@@ -4352,16 +4357,16 @@ export function withAllowedComputerApp(current: SettingsFile, app: unknown): Set
   if (current.computerUse.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id))) {
     return current
   }
+  const normalized = normalizeComputerApp(app)
   const allowed = current.computerUse.allowedApps
   if (
-    allowed.some((known) => sameComputerAppId(known.id, app.id)) ||
+    allowed.some((known) => sameComputerAppGrant(known, normalized)) ||
     allowed.length >= MAX_ALLOWED_APPS
   ) {
     return current
   }
   const next = structuredClone(current)
-  const id = normalizeComputerAppId(app.id)
-  next.computerUse.allowedApps.push({ id, name: app.name.trim() || id })
+  next.computerUse.allowedApps.push(normalized)
   return next
 }
 

@@ -735,24 +735,26 @@ export class WorkflowLibrary {
   }
 
   /** 切换单条工作流的启用/隐藏状态（#2853）；停用后新建会话与 Agent 建议自动过滤。 */
-  async setEnabled(workflowId: string, enabled: boolean): Promise<WorkflowEntry> {
-    const read = await this.readOne(workflowId)
-    if (read.text === null && !this.data.entries[workflowId]) {
-      throw notFound(t('workflow.notFound'))
-    }
-    const now = this.now()
-    const record: LibraryRecord = this.data.entries[workflowId] ?? {
-      source: 'user',
-      origin: null,
-      addedAt: now,
-      approved: null,
-    }
-    if (enabled) delete record.disabled
-    else record.disabled = true
-    this.data.entries[workflowId] = record
-    this.save()
-    this.deps.changed?.()
-    return this.entryOf(read, record.source)
+  setEnabled(workflowId: string, enabled: boolean): Promise<WorkflowEntry> {
+    return this.queued(async () => {
+      const read = await this.readOne(workflowId)
+      if (read.text === null && !this.data.entries[workflowId]) {
+        throw notFound(t('workflow.notFound'))
+      }
+      const now = this.now()
+      const record: LibraryRecord = this.data.entries[workflowId] ?? {
+        source: 'user',
+        origin: null,
+        addedAt: now,
+        approved: null,
+      }
+      if (enabled) delete record.disabled
+      else record.disabled = true
+      this.data.entries[workflowId] = record
+      this.save()
+      this.deps.changed?.()
+      return this.entryOf(read, record.source)
+    })
   }
 
   /** Adds a file from GitHub or the user's computer, unapproved. */
@@ -936,31 +938,30 @@ export class WorkflowLibrary {
    * cleaning up stale metadata/approved snapshots for deleted non-plugin workflows and notifying UI.
    */
   syncRefresh(deletedIds: readonly string[] = []): Promise<void> {
-    return this.queued(() => this.syncRefreshNow(deletedIds))
-  }
-
-  private async syncRefreshNow(deletedIds: readonly string[]): Promise<void> {
-    let dirty = false
-    for (const rawId of deletedIds) {
-      const id = rawId.toLowerCase()
-      if (!ID.test(id)) continue
-      const record = this.data.entries[id]
-      if (record?.origin?.kind === 'plugin' || record?.source === 'plugin') continue
-      await rm(this.approvedFileOf(id), { force: true }).catch(() => {})
-      await rm(this.pendingFileOf(id), { force: true }).catch(() => {})
-      await this.replaced.dropAll(id).catch(() => {})
-      this.approvedSynced.delete(id)
-      if (id in this.data.entries) {
-        delete this.data.entries[id]
-        dirty = true
+    const ids = [...deletedIds]
+    return this.queued(async () => {
+      let dirty = false
+      for (const rawId of ids) {
+        const id = rawId.toLowerCase()
+        if (!ID.test(id)) continue
+        const record = this.data.entries[id]
+        if (record?.origin?.kind === 'plugin' || record?.source === 'plugin') continue
+        await rm(this.approvedFileOf(id), { force: true }).catch(() => {})
+        await rm(this.pendingFileOf(id), { force: true }).catch(() => {})
+        await this.replaced.dropAll(id).catch(() => {})
+        this.approvedSynced.delete(id)
+        if (id in this.data.entries) {
+          delete this.data.entries[id]
+          dirty = true
+        }
+        if (id in this.data.pins) {
+          delete this.data.pins[id]
+          dirty = true
+        }
       }
-      if (id in this.data.pins) {
-        delete this.data.pins[id]
-        dirty = true
-      }
-    }
-    if (dirty) this.save()
-    this.deps.changed?.()
+      if (dirty) this.save()
+      this.deps.changed?.()
+    })
   }
 
   /**
