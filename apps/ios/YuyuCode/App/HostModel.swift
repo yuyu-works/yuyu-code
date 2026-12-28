@@ -120,7 +120,7 @@ final class HostModel: Identifiable {
   private(set) var homeGroups = HomeGroups()
   @ObservationIgnored var homeIndex = HomeTreeIndex()
   @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
-  var workflowDrafts: [String: String] = [:]
+  @ObservationIgnored private var workflowNotes: [String: WorkflowNote] = [:]
   /// What the computer said of conversations workflows started from that the lists do not hold.
   var askedSessions: [String: AskedSession] = [:]
   @ObservationIgnored private var homeTotals = HomeTotals()
@@ -1249,6 +1249,14 @@ final class HostModel: Identifiable {
     let model = SessionModel(host: self, id: id)
     sessionModels[id] = model
     return model
+  }
+
+  /// What is typed to a workflow's steps and has not gone, one for all its pages.
+  func workflowNote(_ taskId: String) -> WorkflowNote {
+    if let note = workflowNotes[taskId] { return note }
+    let note = WorkflowNote(to: taskId, on: id) { [weak self] in self?.drafts }
+    workflowNotes[taskId] = note
+    return note
   }
 
   /// A screen showed the session or left it, which makes it the latest; the threads of sessions
@@ -2486,7 +2494,11 @@ final class HostModel: Identifiable {
         saveLists()
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
-        case .taskChanged, .taskRemoved: listeners.values.forEach { $0.yield(json) }
+        case .taskChanged: listeners.values.forEach { $0.yield(json) }
+        case .taskRemoved(let taskId):
+          workflowNotes[taskId] = nil
+          drafts?.remove(WorkflowNote.key(taskId), on: id)
+          listeners.values.forEach { $0.yield(json) }
         case .sessionSummary(let summary, _):
           if summary.archivedAt != nil { readAhead?.tidy() }
         case .sessionRemoved(let sessionId, _):

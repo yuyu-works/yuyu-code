@@ -181,9 +181,10 @@ final class TaskPageModel {
     return await run { try await $0.retryStep(taskId: id, stepId: stepId, note: note) }
   }
 
-  func addNote(_ text: String) async -> Bool {
-    let id = taskId
-    return await run { try await $0.addTaskNote(id, text: text) }
+  func addNote(_ text: String, requestId: String) async throws {
+    busy = true
+    defer { busy = false }
+    view = try await host.client.addTaskNote(taskId, text: text, requestId: requestId)
   }
 }
 
