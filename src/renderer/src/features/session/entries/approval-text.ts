@@ -1,4 +1,5 @@
 import { markHidden } from '@shared/hidden-text'
+import type { ToolContent } from '@shared/thread'
 
 const HOST_RAW_INPUT_LIMIT = 64 * 1024
 const HOST_CUT_INPUT_SUFFIX = '\n\u2026'
@@ -11,6 +12,37 @@ export function isHostClippedText(text: string | null | undefined): boolean {
 /** True when the host truncated a tool's rawInput at its 64 KiB cap with a trailing ellipsis line. */
 export function isHostTruncatedInput(text: string | null | undefined): boolean {
   return typeof text === 'string' && text.length > HOST_RAW_INPUT_LIMIT && isHostClippedText(text)
+}
+
+// Plain Markdown can carry a script, a patch, or an older host's access list.
+// Only explicitly descriptive fields are safe to treat as notes.
+export function clippedApprovalContent(item: ToolContent): boolean {
+  switch (item.type) {
+    case 'markdown':
+      return (
+        isHostClippedText(item.markdown) ||
+        Boolean(
+          item.permissionLines?.some((line) =>
+            Object.values(line.params ?? {}).some(
+              (value) => typeof value === 'string' && isHostClippedText(value),
+            ),
+          ),
+        )
+      )
+    case 'diff':
+      return (
+        isHostClippedText(item.path) ||
+        isHostClippedText(item.oldText) ||
+        isHostClippedText(item.newText) ||
+        Boolean(
+          item.hunks?.some(
+            (hunk) => isHostClippedText(hunk.oldText) || isHostClippedText(hunk.newText),
+          ),
+        )
+      )
+    case 'ref':
+      return item.ref.kind === 'link' && isHostClippedText(item.ref.uri)
+  }
 }
 
 const MAX_PLAIN_INDENT = 80

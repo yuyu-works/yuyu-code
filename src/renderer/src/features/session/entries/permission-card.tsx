@@ -43,8 +43,10 @@ import {
 } from '@renderer/components/affect/permission-request'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { basename, relativePath } from '@renderer/lib/format'
+import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   choiceWords,
@@ -69,8 +71,10 @@ import { StepCard } from './tool-call'
 import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
 import { RequestFoldsContext, useCardRequestFolds, useRegisterRequestFold } from './request-folds'
 import {
+  clippedApprovalContent,
   hasMarkedHidden,
   hasMarkedHiddenLines,
+  isHostClippedText,
   isHostTruncatedInput,
   markHiddenLines,
 } from './approval-text'
@@ -297,7 +301,7 @@ function previewOf(
 export function PermissionEntry({
   ref,
   sessionId,
-  entry,
+  entry: source,
   projectPath,
   agentName,
   media,
@@ -321,7 +325,15 @@ export function PermissionEntry({
   respondSessionId?: string
   configSessionId?: string
 }) {
-  const { t } = useTranslation(['session', 'routines'])
+  const { t } = useTranslation(['session', 'routines', 'common'])
+  const [review, setReview] = useState<{
+    source: ToolEntry
+    sessionId: string
+    full?: ToolEntry
+    error?: string | null
+  } | null>(null)
+  const currentReview = review?.source === source && review.sessionId === sessionId ? review : null
+  const entry = currentReview?.full ?? source
   const sessionAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
   const sessionHostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
   const agentId = agentIdOverride !== undefined ? agentIdOverride : sessionAgentId
@@ -357,7 +369,15 @@ export function PermissionEntry({
   // A request stored before the host marked it keeps the old rule: every command and deletion.
   const risky = permission?.risky ?? (entry.toolKind === 'execute' || entry.toolKind === 'delete')
   const risk = permission?.risk ?? (risky ? 'risky' : 'safe')
-  const answers = useMemo(() => answersOf(permission?.options ?? []), [permission])
+  const detailsClipped = Boolean(
+    permission &&
+    (entry.content.some(clippedApprovalContent) ||
+      entry.locations.some((loc) => isHostClippedText(loc.path))),
+  )
+  const answers = useMemo(() => {
+    const options = permission?.options ?? []
+    return answersOf(detailsClipped ? options.filter((option) => !isAllow(option)) : options)
+  }, [permission, detailsClipped])
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' && isRealCommandInput(entry) ? label.target : null
   const displayKind =
@@ -398,7 +418,7 @@ export function PermissionEntry({
     () => (permission ? approvalInputOf(entry) : undefined),
     [entry, permission],
   )
-  const inputTruncated = isHostTruncatedInput(approvalInput)
+  const inputTruncated = isHostTruncatedInput(approvalInput) || detailsClipped
   const disallowAlways = risk === 'destructive' || inputTruncated
 
   const sessionAllowTarget = useMemo(() => {
@@ -634,10 +654,68 @@ export function PermissionEntry({
       )
     }
     if (inputTruncated) more.push(<TruncatedInputNotice key="truncated" />)
+    if (detailsClipped) {
+      const loading =
+        currentReview !== null && currentReview.error === undefined && !currentReview.full
+      const loadDetails = async () => {
+        setReview({ source, sessionId })
+        try {
+          const full = await host('sessions.entry', { sessionId, entryId: source.id })
+          if (
+            full.kind !== 'tool' ||
+            full.id !== source.id ||
+            full.permission?.requestId !== requestId ||
+            full.toolKind !== source.toolKind ||
+            approvalInputOf(full) !== approvalInput ||
+            full.content.length < source.content.length ||
+            full.locations.length < source.locations.length ||
+            full.content.some(clippedApprovalContent) ||
+            full.locations.some((loc) => isHostClippedText(loc.path))
+          ) {
+            setReview({ source, sessionId, error: null })
+            return
+          }
+          setReview({ source, sessionId, full })
+        } catch (err) {
+          setReview({ source, sessionId, error: errorMessage(err) })
+        }
+      }
+      more.push(
+        <div key="load-details">
+          <Button
+            size="xs"
+            variant="outline"
+            data-load-approval=""
+            disabled={busy || loading}
+            onClick={() => void loadDetails()}
+          >
+            {loading && <Spinner />}
+            {currentReview?.error !== undefined ? t('common:actions.retry') : t('tool.showAll')}
+          </Button>
+          {currentReview?.error && (
+            <p role="alert" className="ks-card-error">
+              {currentReview.error}
+            </p>
+          )}
+        </div>,
+      )
+    }
     if (askedAccessOf(entry)?.length === 0) more.push(<UnlistedAccess key="unlisted" />)
     if (workChangesNotice) more.push(workChangesNotice)
     entry.content.forEach((content, i) => {
       if (command && isCommandEcho(content, command)) return
+      if (content.type === 'ref' && content.ref.kind === 'link' && content.ref.name) {
+        if (isHostClippedText(content.ref.name) && !inputTruncated) {
+          more.push(<TruncatedInputNotice key={`name:${i}`} />)
+        }
+        if (content.ref.name !== content.ref.uri) {
+          more.push(
+            <div key={`uri:${i}`} data-selectable="" className="text-xs wrap-anywhere">
+              {markHidden(content.ref.uri)}
+            </div>,
+          )
+        }
+      }
       more.push(
         <ContentBlock
           key={`content:${i}`}
@@ -686,14 +764,17 @@ export function PermissionEntry({
 
   const reasonText = permission?.reason ?? entry.description
   const autoReview = permission?.autoReview
-  const reasonNode: ReactNode = autoReview ? (
-    <div className="ks-permission__why-stack">
-      {reasonText && <div className="ks-permission__reason-text">{reasonText}</div>}
-      <AutoReviewMeta review={autoReview} />
-    </div>
-  ) : (
-    reasonText
-  )
+  const reasonClipped = isHostClippedText(reasonText)
+  const reasonNode: ReactNode =
+    autoReview || reasonClipped ? (
+      <div className="ks-permission__why-stack">
+        {reasonText && <div className="ks-permission__reason-text">{reasonText}</div>}
+        {reasonClipped && <TruncatedInputNotice />}
+        {autoReview && <AutoReviewMeta review={autoReview} />}
+      </div>
+    ) : (
+      reasonText
+    )
 
   return (
     <div

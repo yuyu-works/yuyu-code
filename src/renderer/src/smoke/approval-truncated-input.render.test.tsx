@@ -10,6 +10,11 @@ import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
 
+vi.mock('@renderer/features/session/entries/use-diff-stats', () => ({
+  useDiffStats: () => {},
+  cachedStats: () => null,
+}))
+
 const SESSION = 'truncated-input'
 
 const OPTIONS: PermissionOption[] = [
@@ -20,14 +25,16 @@ const OPTIONS: PermissionOption[] = [
 ]
 
 const { kettu } = window
+let fullEntry: ToolEntry | undefined
 let calls: { method: string; params: unknown }[]
 
 beforeEach(async () => {
   await applyLanguage('en')
   calls = []
+  fullEntry = undefined
   const request = (method: string, params: unknown) => {
     calls.push({ method, params })
-    return Promise.resolve(undefined)
+    return Promise.resolve(method === 'sessions.entry' ? fullEntry : undefined)
   }
   Object.defineProperty(window, 'kettu', {
     configurable: true,
@@ -89,34 +96,110 @@ describe('Truncated 64 KiB tool input handling', () => {
     })
   })
 
-  it('does not treat short inputs ending in ellipsis as host-truncated', async () => {
+  it.each<ToolEntry['content'][number]>([
+    { type: 'diff', path: 'demo.txt', oldText: null, newText: 'first line\n\u2026' },
+    { type: 'markdown', markdown: '```sh\necho demo\n\u2026' },
+    { type: 'ref', ref: { kind: 'link', name: 'Demo', uri: 'https://example.org/\n\u2026' } },
+  ])('waits for complete $type details before allowing a command', async (content) => {
     const entry: ToolEntry = {
       kind: 'tool',
-      id: 'tool-short',
+      id: 'details',
       title: 'echo',
       toolKind: 'execute',
       status: 'pending',
       locations: [],
-      content: [],
-      rawInput: 'echo "hello"\n\u2026',
-      permission: { requestId: 'req-short', options: OPTIONS, risk: 'safe' },
+      content: [content],
+      rawInput: 'echo hello',
+      permission: { requestId: 'details', options: OPTIONS, risk: 'safe' },
       permissionResult: null,
     }
-    render(
+    const card = (tool: ToolEntry) => (
       <TooltipProvider>
         <PermissionEntry
           ref={createRef<HTMLDivElement>()}
           sessionId={SESSION}
-          entry={entry}
-          projectPath="/Users/me/code/app"
+          entry={tool}
+          projectPath="/demo"
           agentName="Claude"
           media={[]}
         />
-      </TooltipProvider>,
+      </TooltipProvider>
     )
+    const view = render(card(entry))
     await settle()
-
-    expect(queryProtectedEntryControl('tool-short', '[data-truncated-input]')).toBeNull()
-    expect(queryProtectedEntryControl('tool-short', '.ks-permission__always')).not.toBeNull()
+    const control = (selector: string) => queryProtectedEntryControl(entry.id, selector)
+    expect(control('[data-truncated-input]')).not.toBeNull()
+    expect(control('.ks-permission__always')).toBeNull()
+    expect(control('.ks-permission__other')).toBeNull()
+    expect((control('.ui-prc__btn--primary') as HTMLButtonElement).disabled).toBe(true)
+    expect(calls).toEqual([])
+    fullEntry = {
+      ...entry,
+      permission: { ...entry.permission!, requestId: 'different' },
+      content: [],
+    }
+    fireEvent.click(control('[data-load-approval]')!)
+    await settle()
+    expect((control('.ui-prc__btn--primary') as HTMLButtonElement).disabled).toBe(true)
+    const complete =
+      content.type === 'diff'
+        ? { ...content, newText: 'first line complete' }
+        : content.type === 'markdown'
+          ? { ...content, markdown: '```sh\necho demo complete\n```' }
+          : {
+              ...content,
+              ref: { kind: 'link' as const, name: 'Demo', uri: 'https://example.org/demo' },
+            }
+    fullEntry = { ...entry, content: [complete] }
+    fireEvent.click(control('[data-load-approval]')!)
+    await settle()
+    expect(calls.every((call) => call.method === 'sessions.entry')).toBe(true)
+    expect(control('[data-truncated-input]')).toBeNull()
+    expect((control('.ui-prc__btn--primary') as HTMLButtonElement).disabled).toBe(false)
+    view.rerender(card({ ...entry, permission: { ...entry.permission!, requestId: 'next' } }))
+    await settle()
+    expect((control('.ui-prc__btn--primary') as HTMLButtonElement).disabled).toBe(true)
+    view.rerender(card({ ...entry, content: [{ type: 'markdown', markdown: 'Complete' }] }))
+    await settle()
+    expect(control('[data-truncated-input]')).toBeNull()
+    expect(control('.ks-permission__always')).not.toBeNull()
+    expect((control('.ui-prc__btn--primary') as HTMLButtonElement).disabled).toBe(false)
   })
+
+  it.each([false, true])(
+    'keeps options for a short input with a clipped reason: %s',
+    async (clipped) => {
+      const entry: ToolEntry = {
+        kind: 'tool',
+        id: 'tool-short',
+        description: clipped ? 'A reason\n\u2026' : 'A reason',
+        title: 'echo',
+        toolKind: 'execute',
+        status: 'pending',
+        locations: [],
+        content: [],
+        rawInput: 'echo "hello"\n\u2026',
+        permission: { requestId: 'req-short', options: OPTIONS, risk: 'safe' },
+        permissionResult: null,
+      }
+      render(
+        <TooltipProvider>
+          <PermissionEntry
+            ref={createRef<HTMLDivElement>()}
+            sessionId={SESSION}
+            entry={entry}
+            projectPath="/Users/me/code/app"
+            agentName="Claude"
+            media={[]}
+          />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      expect(Boolean(queryProtectedEntryControl('tool-short', '[data-truncated-input]'))).toBe(
+        clipped,
+      )
+      expect(queryProtectedEntryControl('tool-short', '.ks-permission__always')).not.toBeNull()
+    },
+  )
 })
