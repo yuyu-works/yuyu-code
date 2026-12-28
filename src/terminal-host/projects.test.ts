@@ -86,7 +86,7 @@ describe('ProjectRegistry (#12388)', () => {
     // Triggering a rejection after timeout must not produce an unhandled rejection.
     expect(rejectLate.length).toBeGreaterThanOrEqual(2)
     for (const reject of rejectLate) reject(new Error('ESTALE'))
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await new Promise<void>((resolve) => setImmediate(resolve))
   })
 
   it('matches case-insensitively on win32 and enforces folderIn boundaries', async () => {

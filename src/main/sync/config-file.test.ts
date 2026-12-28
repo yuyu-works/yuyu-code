@@ -15,7 +15,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import {
   OFFICIAL_SYNC_BACKEND_ID,
@@ -246,9 +246,10 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
         createdAt: clock,
         expiresAt: clock + 60_000,
       })
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await vi.waitFor(async () =>
+        expect((await restarted.getState()).handoff?.status).toBe('pending'),
+      )
       expect(answers).toEqual([])
-      expect((await restarted.getState()).handoff?.status).toBe('pending')
       expect(await exists(configPath)).toBe(false)
     } finally {
       restarted.stop()

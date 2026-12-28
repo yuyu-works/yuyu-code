@@ -946,7 +946,7 @@ describe('Pair per-attempt binding and re-prompting', () => {
       false,
     )
     prompts[0]!.resolve('y')
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await new Promise<void>((resolve) => setImmediate(resolve))
     expect(answered).toEqual([])
 
     // Answering the new prompt sends attempt2 and adds the second device.
@@ -1102,7 +1102,7 @@ describe('Pair per-attempt binding and re-prompting', () => {
 
       // A stray line arriving on a TTY while no prompt is open must not auto-answer the next prompt.
       input.write('y\n')
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise<void>((resolve) => setImmediate(resolve))
 
       const secondAbort = new AbortController()
       const second = questions.ask('Add this device? [y/N] ', undefined, secondAbort.signal)
@@ -1110,7 +1110,7 @@ describe('Pair per-attempt binding and re-prompting', () => {
       void second.then(() => {
         resolved = true
       })
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise<void>((resolve) => setImmediate(resolve))
       expect(resolved).toBe(false)
 
       input.write('n\n')

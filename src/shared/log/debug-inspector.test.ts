@@ -219,8 +219,10 @@ if (mode === 'daemon-no-debug') {
       await ready
       // Send SIGUSR1 twice to verify repeated signals stay blocked and log only once.
       process.kill(child.pid!, 'SIGUSR1')
+      // real-time: SIGUSR1 delivery to a separate Node process is asynchronous and has no acknowledgement.
       await new Promise((resolve) => setTimeout(resolve, 100))
       process.kill(child.pid!, 'SIGUSR1')
+      // real-time: SIGUSR1 delivery to a separate Node process is asynchronous and has no acknowledgement.
       await new Promise((resolve) => setTimeout(resolve, 150))
 
       if (!port9229OpenBefore) {
@@ -271,6 +273,7 @@ if (mode === 'daemon-no-debug') {
     try {
       await ready
       process.kill(child.pid!, 'SIGUSR1')
+      // real-time: SIGUSR1 delivery to a separate Node process is asynchronous and has no acknowledgement.
       await new Promise((resolve) => setTimeout(resolve, 150))
 
       process.kill(child.pid!, 'SIGTERM')
@@ -341,6 +344,7 @@ if (mode === 'daemon-no-debug') {
       try {
         await ready
         process.kill(child.pid!, 'SIGUSR1')
+        // real-time: SIGUSR1 delivery to a separate Node process is asynchronous and has no acknowledgement.
         await new Promise((resolve) => setTimeout(resolve, 150))
         child.send({ type: 'snapshot' })
         await snapshot

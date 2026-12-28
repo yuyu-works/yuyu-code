@@ -276,7 +276,7 @@ describe('runWithShutdownSignals', () => {
       onForceExit: (signal, code) => forced.push({ signal, code }),
     })
 
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await vi.waitFor(() => expect(emitter.listenerCount('SIGUSR2')).toBe(1))
     emitter.emit('SIGUSR2')
     await vi.waitFor(() => expect(finishStop).toBeDefined())
 
@@ -311,7 +311,7 @@ describe('runWithShutdownSignals', () => {
       onForceExit: () => {},
     })
 
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await vi.waitFor(() => expect(emitter.listenerCount('SIGUSR2')).toBe(1))
     emitter.emit('SIGUSR2')
 
     expect(await runPromise).toBe(0)
