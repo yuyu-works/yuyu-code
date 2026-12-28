@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type MouseEvent,
+  type ReactNode,
 } from 'react'
 import {
   Background,
@@ -38,6 +39,7 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import type { SessionSummary } from '@shared/agent-host'
 import {
   stepModeOf,
   stepPrefixOf,
@@ -49,7 +51,6 @@ import {
   type WaitingView,
 } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { Badge } from '@renderer/components/ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -60,14 +61,17 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { openSession } from '@renderer/stores/view'
 import { useChartMorph, type ChartRect } from './chart-morph'
 import {
+  betweenSource,
   headOf,
   intoJoin,
   laneMiddle,
   layoutFlow,
   pathOf,
+  stopShort,
   type FlowEdge,
   type FlowLayout,
   type FlowMetrics,
@@ -88,6 +92,8 @@ import {
   type Word,
 } from './model'
 import { PinEditor } from './pin-editor'
+import { stepLook, type StepLook } from './step-lines'
+import type { SourceState } from './use-workflow-source'
 
 /** Rounds that can still go on, so a step with one cannot be pinned. */
 const LIVE = new Set(['queued', 'starting', 'working', 'picking', 'reviewing', 'person', 'stuck'])
@@ -97,24 +103,27 @@ const LIVE = new Set(['queued', 'starting', 'working', 'picking', 'reviewing', '
  * parallel steps sit side by side in the same row, and send-back arrows run on right-hand lanes.
  */
 const METRICS: FlowMetrics = {
-  nodeW: 264,
-  nodeH: 96,
+  nodeW: 250,
+  nodeH: 92,
   endSize: 28,
   colGap: 20,
-  rowGap: 36,
-  laneStart: 36,
+  rowGap: 32,
+  laneStart: 31,
   laneGap: 22,
   labelRoom: 96,
   slot: 16,
   inset: 22,
   bend: 14,
-  pad: 20,
+  pad: 0,
 }
+/** The conversation it came from, over the first step and under the last. */
+const PILL_H = 30
+const PILL_GAP = 28
 /** The chart is shown at 100% when it fits, and shrunk no further than this to fit. */
 const MIN_FIT = 0.72
-/** Room kept around the chart when it is placed, and above it when the pane has more. */
-const MARGIN = 28
-const TOP = 32
+/** Room kept around the chart when it is placed. */
+const MARGIN = 24
+const MINUTE = 60_000
 
 interface StepFacts {
   id: string
@@ -134,9 +143,10 @@ interface StepFacts {
   stepHostId: string | null
   word: Word | null
   state: TaskView['steps'][number]['state']
+  look: StepLook
 }
 
-function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts {
+function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string): StepFacts {
   const step = view.workflow.steps.find((s) => s.id === stepId)!
   const summary = view.steps.find((s) => s.id === stepId)!
   const round = latestRound(view, stepId)
@@ -157,6 +167,7 @@ function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts {
     stepHostId: round?.hostId ?? null,
     word: stepWord(summary, view),
     state: summary.state,
+    look: stepLook(view, summary, away),
   }
 }
 
@@ -176,7 +187,7 @@ function whoLine(
         : t('flow.picksAtStart')
   const parts = [who]
   if (facts.remoteHost) parts.push(facts.remoteHost)
-  if (facts.reviews.length > 0) parts.push(t('session:workflow.card.node.other'))
+  if (facts.reviews.length > 0 && !facts.pick) parts.push(t('session:workflow.card.node.other'))
   return parts.join(t('separator'))
 }
 
@@ -214,7 +225,8 @@ function waitsOn(view: TaskView, stepId: string): string[] {
 
 /**
  * Where the vertical chart sits in a pane of `size`: at 100% when it fits, else shrunk to fit down
- * to MIN_FIT; centered horizontally, and vertically focused on `focusY` (the active step).
+ * to MIN_FIT; its steps centered, the lanes beside them where there is room, and where it is too
+ * tall, vertically focused on `focusY` (the active step).
  */
 function placement(
   layout: FlowLayout,
@@ -231,16 +243,23 @@ function placement(
   )
   const width = layout.width * zoom
   const height = layout.height * zoom
-  const x = (size.width - width) / 2
+  const left = Math.min(...layout.nodes.map((n) => n.x))
+  const right = Math.max(...layout.nodes.map((n) => n.x + METRICS.nodeW))
+  const spare = size.width - MARGIN - width
+  const x =
+    spare < MARGIN
+      ? (size.width - width) / 2
+      : Math.max(MARGIN, Math.min(spare, size.width / 2 - ((left + right) / 2) * zoom))
   const y =
     height <= size.height - MARGIN * 2
-      ? Math.min(TOP, (size.height - height) / 2)
+      ? (size.height - height) / 2
       : Math.min(MARGIN, Math.max(size.height - MARGIN - height, size.height / 2 - focusY * zoom))
   return { x, y, zoom }
 }
 
 type StepNodeData = {
   view: TaskView
+  away: boolean
   stepId: string
   index: number
   who: string
@@ -248,6 +267,7 @@ type StepNodeData = {
   onSelect?: (stepId: string) => void
 }
 type EndNodeData = { end: TaskEnd; reached: boolean }
+type SourceNodeData = { source: SourceState; at: 'start' | 'end'; done: boolean }
 type EdgeData = { view: TaskView; edge: FlowEdge }
 
 /**
@@ -255,33 +275,28 @@ type EdgeData = { view: TaskView; edge: FlowEdge }
  * agent/model, cross-host badge and live state. Clicking selects the step for the right inspector
  * sheet; double-clicking an active/finished step opens its full session.
  */
-export function Flowchart({
-  view,
-  selectedStepId = null,
-  onSelectStep,
-}: {
-  view: TaskView
-  selectedStepId?: string | null
-  onSelectStep?: (stepId: string) => void
-}) {
+export function Flowchart(props: ChartProps) {
   return (
     <ReactFlowProvider>
-      <Canvas view={view} selectedStepId={selectedStepId} onSelectStep={onSelectStep} />
+      <Canvas {...props} />
     </ReactFlowProvider>
   )
 }
 
-function Canvas({
-  view,
-  selectedStepId,
-  onSelectStep,
-}: {
+interface ChartProps {
   view: TaskView
+  /** The conversation the task came from, which the chart starts at and leads back to. */
+  source: SourceState
+  /** The step whose details are open; without one, the steps at work are marked. */
   selectedStepId: string | null
   onSelectStep?: (stepId: string) => void
-}) {
+}
+
+function Canvas({ view, source, selectedStepId, onSelectStep }: ChartProps) {
   const { t } = useTranslation(['tasks', 'session'])
   const hostId = hostOfPath(view.projectPath)
+  const away = source.kind === 'away'
+  const fromSource = view.from !== null
   // A step the user sees says so on its node, so its send-back is not drawn as a loop.
   const drawn = useMemo(
     () => ({
@@ -294,16 +309,37 @@ function Canvas({
   const who = useAgentOptionsStore(
     useShallow((s) =>
       view.workflow.steps.map((step) => {
-        const facts = factsOf(view, step.id)
+        const facts = factsOf(view, step.id, away)
         const effectiveHost = facts.stepHostId ?? hostId
         const hostProviders = hostProviderStateOf(providersByHost, effectiveHost)?.providers ?? []
         return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick, hostProviders), t)
       }),
     ),
   )
-  const layout = useMemo(() => layoutFlow(drawn, METRICS), [drawn])
+  const layout = useMemo(() => {
+    const steps = layoutFlow(drawn, METRICS)
+    return fromSource ? betweenSource(steps, METRICS, PILL_H, PILL_GAP) : steps
+  }, [drawn, fromSource])
+  const atWork = useMemo(
+    () =>
+      new Set(
+        view.steps.flatMap((step) => {
+          const look = stepLook(view, step, away)
+          return look === 'done' || look === 'ahead' ? [] : [step.id]
+        }),
+      ),
+    [view, away],
+  )
   const nodes = useMemo<Node[]>(
     () => [
+      ...(layout.source ?? []).map((pill) => ({
+        id: `source:${pill.at}`,
+        type: 'source',
+        position: { x: pill.x - METRICS.nodeW / 2, y: pill.y },
+        width: METRICS.nodeW,
+        height: PILL_H,
+        data: { source, at: pill.at, done: view.status === 'done' } satisfies SourceNodeData,
+      })),
       ...layout.nodes.map((n) => ({
         id: n.id,
         type: 'step',
@@ -312,10 +348,11 @@ function Canvas({
         height: n.length,
         data: {
           view,
+          away,
           stepId: n.id,
           index: view.workflow.steps.findIndex((s) => s.id === n.id),
           who: who[view.workflow.steps.findIndex((s) => s.id === n.id)] ?? '',
-          selected: selectedStepId === n.id,
+          selected: selectedStepId === n.id || (!selectedStepId && atWork.has(n.id)),
           onSelect: onSelectStep,
         } satisfies StepNodeData,
       })),
@@ -328,7 +365,7 @@ function Canvas({
         data: { end: e.end, reached: view.end === e.end } satisfies EndNodeData,
       })),
     ],
-    [layout, view, who, selectedStepId, onSelectStep],
+    [layout, view, source, away, who, atWork, selectedStepId, onSelectStep],
   )
   // Quiet arrows first, so the path taken is drawn over them.
   const edges = useMemo<Edge[]>(
@@ -413,7 +450,7 @@ function Canvas({
       ref={box}
       role="group"
       aria-label={view.title}
-      className="relative min-h-80 flex-1 origin-top-left overflow-hidden rounded-2xl bg-(--thread-card) shadow-(--thread-card-shadow)"
+      className="relative min-h-80 flex-1 origin-top-left overflow-hidden rounded-(--radius-card) bg-(--thread-card) shadow-[inset_0_0_0_var(--border-width)_var(--thread-line)]"
     >
       {size && (
         <ReactFlow
@@ -439,7 +476,7 @@ function Canvas({
           <Background
             variant={BackgroundVariant.Dots}
             gap={16}
-            size={1.1}
+            size={1.5}
             color="var(--thread-line-strong)"
           />
           <ZoomControls onFit={fit} />
@@ -480,18 +517,21 @@ function ZoomControls({ onFit }: { onFit: () => void }) {
   )
 }
 
+/** Mixed with the canvas instead of transparent, so an arrow's head and line do not add up. */
+const LINE = 'stroke-[color-mix(in_srgb,var(--thread-ink)_24%,var(--thread-card))]!'
+
 const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
   const { view, edge } = data as EdgeData
   const { t } = useTranslation('tasks')
   const on = taken(view, edge)
   // An arrow to the early end runs above the steps like one back, so it is dashed as they are.
   const dashed = edge.back || edge.to === 'end:dropped'
-  const tone = on
-    ? edge.back
-      ? 'stroke-warning!'
-      : 'stroke-(--focus)!'
-    : 'stroke-(--thread-line-strong)!'
-  const { points, dot } = edge.join ? intoJoin(edge.points) : { points: edge.points, dot: null }
+  // Which way it went is told by the steps; only work that was sent back stands out.
+  const tone = on && edge.back ? 'stroke-warning!' : LINE
+  // Its head stays clear of the ring around a step that is picked.
+  const { points, dot } = edge.join
+    ? intoJoin(edge.points)
+    : { points: stopShort(edge.points, 2), dot: null }
   // Only the lanes are named; a forward arrow's gap is too short for words.
   const lane = edge.back || (edge.to === 'end:dropped' && edge.points.length > 4)
   const arrow = arrowsOf(view, edge)[0]
@@ -512,19 +552,21 @@ const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
   return (
     <>
       <BaseEdge
-        path={pathOf(points, 10)}
+        path={pathOf(points, 8)}
         className={cn(
           tone,
-          '[stroke-linecap:round] [stroke-linejoin:round]',
           // React Flow's own stylesheet is unlayered and would win over plain utilities.
-          on ? '[stroke-width:1.6]!' : '[stroke-width:1.25]!',
+          '[stroke-linecap:round] [stroke-linejoin:round] [stroke-width:1.3]!',
           dashed && '[stroke-dasharray:4_4]',
         )}
       />
       {!edge.join && (
         <path
           d={headOf(points)}
-          className={cn(tone, 'fill-none [stroke-linecap:round] [stroke-width:1.25]')}
+          className={cn(
+            tone,
+            'fill-none [stroke-linecap:round] [stroke-linejoin:round] [stroke-width:1.3]',
+          )}
         />
       )}
       {dot && (
@@ -532,7 +574,7 @@ const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
           cx={dot[0]}
           cy={dot[1]}
           r={3.5}
-          className={on ? 'fill-(--focus)' : 'fill-(--thread-line-strong)'}
+          className="fill-[color-mix(in_srgb,var(--thread-ink)_24%,var(--thread-card))]"
         />
       )}
       {text && (
@@ -583,8 +625,75 @@ const EndNode = memo(function EndNode({ data }: NodeProps) {
   )
 })
 
+/** The conversation the task came from, where its result goes back to. */
+const SourceNode = memo(function SourceNode({ data }: NodeProps) {
+  const { source, at, done } = data as SourceNodeData
+  const { t } = useTranslation('tasks')
+  const session = 'session' in source ? source.session : undefined
+  const word =
+    at === 'start'
+      ? 'return.pill.starts'
+      : done && source.kind === 'here'
+        ? 'return.pill.got'
+        : 'return.pill.takes'
+  return (
+    <div className="flex size-full justify-center">
+      <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        isConnectable={false}
+        className="invisible!"
+      />
+      <SourcePill session={session} dim={source.kind !== 'here'}>
+        <span className="truncate font-medium">
+          {session
+            ? sessionTitle(session)
+            : t(source.kind === 'missing' ? 'return.pill.none' : 'return.source')}
+        </span>
+        <span className="shrink-0 text-small text-(--thread-muted)">{t(word)}</span>
+      </SourcePill>
+    </div>
+  )
+})
+
+function SourcePill({
+  session,
+  dim,
+  children,
+}: {
+  session: SessionSummary | undefined
+  dim: boolean
+  children: ReactNode
+}) {
+  const className = cn(
+    'flex h-full max-w-full items-center gap-1.75 rounded-full bg-surface pr-3.25 pl-2.75 text-control shadow-(--thread-card-shadow)',
+    dim ? 'text-(--thread-muted)' : 'text-(--thread-ink)',
+  )
+  if (!session) return <span className={className}>{children}</span>
+  return (
+    <button
+      type="button"
+      title={sessionTitle(session)}
+      className={cn(
+        className,
+        'pointer-events-auto cursor-pointer outline-none hover:shadow-(--shell-card-shadow-hover) focus-visible:ring-[1.5px] focus-visible:ring-(--focus)',
+      )}
+      onClick={() => openSession(session.id, session.projectPath)}
+    >
+      <AgentMark
+        agent={session.agentId}
+        size={14}
+        hostId={hostOfSession(session)}
+        className={cn('shrink-0', dim && 'opacity-50 grayscale')}
+      />
+      {children}
+    </button>
+  )
+}
+
 const StepNode = memo(function StepNode({ data }: NodeProps) {
-  const { view, stepId, index, who, selected, onSelect } = data as StepNodeData
+  const { view, away, stepId, index, who, selected, onSelect } = data as StepNodeData
   const { i18n } = useTranslation('tasks')
   return (
     <>
@@ -597,7 +706,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps) {
       />
       <StepCard
         view={view}
-        facts={factsOf(view, stepId, i18n.language)}
+        facts={factsOf(view, stepId, away, i18n.language)}
         index={index}
         who={who}
         selected={selected}
@@ -614,6 +723,7 @@ function WhoMark({ facts, hostId }: { facts: StepFacts; hostId: string | null })
       className={cn(
         'grid size-6 shrink-0 place-items-center rounded-[7px]',
         facts.by === 'you' ? 'bg-warning-tint text-warning' : 'bg-(--thread-chip)',
+        facts.look === 'ahead' && 'text-(--thread-muted) *:opacity-45 *:grayscale',
       )}
     >
       {facts.by === 'you' ? (
@@ -694,73 +804,72 @@ function StepCard({
   ]
     .filter(Boolean)
     .join('\n')
-  const notReached = facts.state === 'not_reached' && !round
   const className = cn(
     // 显式开启 pointer-events-auto，避免 @xyflow/react 在不可拖拽/不可框选时于外层 NodeWrapper 注入 pointer-events: none 阻断点击与悬停（#4224）。
-    'pointer-events-auto relative flex size-full flex-col justify-center gap-1 rounded-[12px] bg-surface px-3 py-2.5 text-left shadow-(--thread-card-shadow) outline-none transition-shadow',
+    'pointer-events-auto relative flex size-full gap-2.25 rounded-(--radius-card) bg-surface p-3 text-left text-control shadow-(--thread-card-shadow) outline-none transition-shadow',
     (onSelect || action) &&
       'cursor-pointer hover:shadow-(--shell-card-shadow-hover) focus-visible:ring-[1.5px] focus-visible:ring-(--focus)',
-    facts.state === 'running' &&
-      'shadow-[0_0_0_1px_var(--control-on),0_0_0_4px_var(--control-on-tint)]',
     facts.state === 'waiting' &&
       'bg-transparent shadow-none outline-1 -outline-offset-1 outline-(--thread-line-strong) outline-dashed',
     (selected || pinning) &&
-      'shadow-[0_0_0_1.5px_var(--control-on),0_0_0_4.5px_var(--control-on-tint)]',
+      'shadow-[0_0_0_2px_var(--control-on)] hover:shadow-[0_0_0_2px_var(--control-on)]',
   )
   const body = (
     <>
-      <span className="flex h-6 min-w-0 items-center gap-2">
-        <WhoMark facts={facts} hostId={hostId} />
-        <span
-          className={cn(
-            'min-w-0 flex-1 truncate text-[calc(13px*var(--ui-scale))] leading-5 font-medium',
-            notReached ? 'text-(--thread-muted)' : 'text-(--thread-ink)',
-          )}
-        >
-          {facts.prefix || facts.name}
-        </span>
-        {facts.mode !== 'auto' && (
+      <WhoMark facts={facts} hostId={hostId} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex h-5.5 min-w-0 items-center gap-2">
           <span
             className={cn(
-              'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-              facts.mode === 'input' || facts.mode === 'review'
-                ? 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)'
-                : 'bg-(--control-on-tint) text-(--control-on)',
+              'min-w-0 flex-1 truncate font-medium',
+              facts.look === 'ahead' ? 'text-(--thread-muted)' : 'text-(--thread-ink)',
             )}
           >
-            {t(
-              facts.mode === 'input'
-                ? 'editor.modeInput'
-                : facts.mode === 'collab'
-                  ? 'editor.modeCollab'
-                  : 'editor.modeReview',
-            )}
+            {facts.prefix || facts.name}
           </span>
-        )}
-        {facts.remoteHost && (
-          <span className="inline-flex max-w-24 shrink-0 items-center gap-1 rounded-md bg-(--control-on-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--control-on)">
-            <Glyph icon={ComputerIcon} size={10} className="shrink-0" />
-            <span className="truncate">{facts.remoteHost}</span>
-          </span>
-        )}
-      </span>
-      <span
-        className={cn(
-          'truncate pl-8 text-[calc(12px*var(--ui-scale))] leading-4',
-          facts.by === 'you' ? 'text-warning' : 'text-(--thread-muted)',
-        )}
-      >
-        {round?.generatedTitle?.trim() || who}
-      </span>
-      <span className="mt-0.5 flex h-5 min-w-0 items-center gap-1.5 pl-8">
-        <StateChip facts={facts} />
-        {(see || again) && (
-          <span className="min-w-0 truncate text-caption text-(--thread-muted)">
-            {see && <span className="text-warning">{see}</span>}
-            {see && again && t('separator')}
-            {again}
-          </span>
-        )}
+          {facts.mode !== 'auto' && (
+            <span
+              className={cn(
+                'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
+                facts.mode === 'input' || facts.mode === 'review'
+                  ? 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)'
+                  : 'bg-(--control-on-tint) text-(--control-on)',
+              )}
+            >
+              {t(
+                facts.mode === 'input'
+                  ? 'editor.modeInput'
+                  : facts.mode === 'collab'
+                    ? 'editor.modeCollab'
+                    : 'editor.modeReview',
+              )}
+            </span>
+          )}
+          {facts.remoteHost && (
+            <span className="inline-flex max-w-24 shrink-0 items-center gap-1 rounded-md bg-(--thread-chip) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--thread-text)">
+              <Glyph icon={ComputerIcon} size={10} className="shrink-0" />
+              <span className="truncate">{facts.remoteHost}</span>
+            </span>
+          )}
+        </span>
+        <span
+          className={cn(
+            'truncate text-small leading-[calc(18px*var(--ui-scale))]',
+            facts.by === 'you' ? 'text-warning' : 'text-(--thread-muted)',
+          )}
+        >
+          {who}
+        </span>
+        <span className="mt-1 flex h-5 min-w-0 items-center gap-1.5">
+          <StateChip facts={facts} />
+          {(see || again) && (
+            <span className="min-w-0 truncate text-caption text-(--thread-muted)">
+              {see && <span className="text-warning">{see}</span>}
+              {see && again && t('separator')}
+              {again}
+            </span>
+          )}
+        </span>
       </span>
     </>
   )
@@ -819,35 +928,48 @@ function StepCard({
   )
 }
 
-/** A step's state in a small pill: done and running with their time, the rest in a word. */
+/** A step's state in a small chip: done and running with their time, the rest in a word. */
 function StateChip({ facts }: { facts: StepFacts }) {
   const { t } = useTranslation('tasks')
   const now = useNow()
-  const round = facts.round
-  const time =
-    round?.startedAt != null ? runningFor((round.endedAt ?? now) - round.startedAt) : null
-  if (facts.state === 'waiting') return <Badge variant="neutral">{t('state.waiting')}</Badge>
-  if (!facts.word) return <Badge variant="neutral">{t('flow.notStarted')}</Badge>
-  const variant =
-    facts.state === 'done'
-      ? 'success'
-      : facts.state === 'running'
-        ? 'info'
-        : facts.state === 'error'
-          ? 'error'
-          : 'warning'
+  const { look, round } = facts
+  const took = round?.startedAt != null ? (round.endedAt ?? now) - round.startedAt : null
+  const words = (): string => {
+    switch (look) {
+      case 'done':
+        return took === null ? t('state.done') : runningFor(took)
+      case 'now':
+        return took === null || took < MINUTE ? t('return.step.fresh') : runningFor(took)
+      case 'unseen':
+        return t('return.step.unseen')
+      case 'cut':
+        return t('return.step.here')
+      case 'ahead':
+        return t(facts.state === 'waiting' ? 'state.waiting' : 'flow.notStarted')
+      default:
+        return facts.word ? t(`state.${facts.word}`) : t('flow.notStarted')
+    }
+  }
   return (
-    <Badge variant={variant} className="min-w-0 tabular-nums">
-      {facts.state === 'running' && <TurnDots phase="working" />}
-      {facts.state === 'done' && <Glyph icon={Tick02Icon} size={11} />}
-      <span className="truncate">
-        {(facts.state === 'done' || facts.state === 'running') && time
-          ? time
-          : t(`state.${facts.word}`)}
-      </span>
-    </Badge>
+    <span
+      className={cn(
+        'inline-flex h-5 min-w-0 items-center gap-1.25 rounded-[5px] px-1.75 text-[calc(11px*var(--ui-scale))] tabular-nums',
+        look === 'ahead' ? 'font-normal' : 'font-semibold',
+        look === 'done'
+          ? 'bg-success-tint text-success'
+          : look === 'wait'
+            ? 'bg-warning-tint text-warning'
+            : look === 'stuck'
+              ? 'bg-danger-tint text-danger'
+              : 'bg-(--bg-subtle) text-(--thread-quiet)',
+      )}
+    >
+      {look === 'now' && <TurnDots phase="working" className="size-2.75" />}
+      {look === 'done' && <Glyph icon={Tick02Icon} size={12} />}
+      <span className="truncate">{words()}</span>
+    </span>
   )
 }
 
-const NODE_TYPES = { step: StepNode, end: EndNode }
+const NODE_TYPES = { step: StepNode, end: EndNode, source: SourceNode }
 const EDGE_TYPES = { flow: FlowArrow }

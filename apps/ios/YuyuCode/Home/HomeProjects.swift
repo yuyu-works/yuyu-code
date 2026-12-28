@@ -11,6 +11,8 @@ struct HomeProject: Identifiable, Equatable {
   /// The project total includes sessions that Home lists separately in Pinned.
   let sessionCount: Int
   var preview: HomePreview<HomeRow>?
+  /// Its workflows that were stopped or whose result went back, the latest first.
+  var workflowHistory: [TaskSummary] = []
 
   init(host: HostModel, project: Project?, nodes: [HomeNode], sessionCount: Int? = nil) {
     self.host = host
@@ -24,6 +26,7 @@ struct HomeProject: Identifiable, Equatable {
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes
       && lhs.sessionCount == rhs.sessionCount && lhs.preview == rhs.preview
+      && lhs.workflowHistory == rhs.workflowHistory
   }
 
   /// Builds one host's project rows: `No project` fixed first (when scratch sessions or tasks exist),
@@ -35,13 +38,26 @@ struct HomeProject: Identifiable, Equatable {
       projects: host.projects,
       noProject: host.noProject
     )
-    return buckets.map { bucket in
-      HomeProject(
-        host: host,
-        project: bucket.project,
-        nodes: bucket.nodes.map { HomeNode(host: host, core: $0) }
-      )
+    let ended = host.tasks.values.filter { $0.archivedAt == nil && $0.inWorkflowHistory(host.summaries) }.map {
+      HomeTreeBuilder.taskNode($0, summaries: host.summaries, index: host.homeIndex)
     }
+    let records = HomeProjectGrouping.rows(homeTree: ended, projects: host.projects, noProject: host.noProject)
+    func record(_ project: Project?) -> [TaskSummary] {
+      (records.first { $0.project?.path == project?.path }?.nodes ?? []).compactMap(\.task)
+        .sorted { ($0.endedAt ?? $0.updatedAt, $0.id) > ($1.endedAt ?? $1.updatedAt, $1.id) }
+    }
+    var rows = buckets.map { bucket in
+      var item = HomeProject(
+        host: host, project: bucket.project, nodes: bucket.nodes.map { HomeNode(host: host, core: $0) })
+      item.workflowHistory = record(bucket.project)
+      return item
+    }
+    if !rows.contains(where: { $0.project == nil }) {
+      var scratch = HomeProject(host: host, project: nil, nodes: [])
+      scratch.workflowHistory = record(nil)
+      if !scratch.workflowHistory.isEmpty { rows.insert(scratch, at: 0) }
+    }
+    return rows
   }
 
   /// No project first, one for each computer that has such sessions, then each computer's
@@ -115,7 +131,8 @@ struct HomeProject: Identifiable, Equatable {
 
   /// 展开树折叠态使用的独立运行中会话/任务计数（不受待审批优先级遮蔽）。
   var treeRunningCount: Int {
-    nodes.count { HomeGroup($0) == .running }
+    // Nobody knows how far a workflow is while its computer cannot be reached.
+    nodes.count { HomeGroup($0) == .running && !($0.isTask && host.isCutOff) }
   }
 
   /// 供 `HomeTreeExpansion.resolve` 使用的轻量元数据。
@@ -138,6 +155,10 @@ struct HomeProject: Identifiable, Equatable {
     )
     .flatMap(\.rows)
   }
+
+  /// `rows` as they are placed: a running workflow stays right below its conversation. An order set
+  /// by hand gives every row a place of its own.
+  var blocks: [[HomeRow]] { currentSessionSort == .custom ? rows.map { [$0] } : rows.blocks }
 
   func visibleRows(_ folds: HomeFolds) -> [HomeRow] {
     preview?.shown(shortened: folds.isShortened(key: foldKey)) ?? []

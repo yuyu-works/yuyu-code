@@ -717,14 +717,23 @@ fun SecondaryRouteHost(
             onNavigate = onNavigate,
         )
 
-        is AppRoute.Usage -> UsageTabScreen(
-            app = app,
-            accountAgentId = route.agentId,
-            accountPlanKey = route.planKey,
-            hostIdFilter = route.hostId,
-            onBack = onBack,
-            onNavigate = onNavigate,
-        )
+        is AppRoute.Usage -> {
+            if (!app.canOpenUsage(route)) {
+                HostMissingFallback(onBack = onBack)
+            } else {
+                androidx.compose.runtime.key(route.subscriptionTag) {
+                    UsageTabScreen(
+                        app = app,
+                        accountAgentId = route.agentId,
+                        accountPlanKey = route.planKey,
+                        hostIdFilter = route.hostId,
+                        fromSubscription = route.subscriptionTag != null,
+                        onBack = onBack,
+                        onNavigate = onNavigate,
+                    )
+                }
+            }
+        }
 
         is AppRoute.PlanLimits -> {
             val host = resolveHost(route.hostId)

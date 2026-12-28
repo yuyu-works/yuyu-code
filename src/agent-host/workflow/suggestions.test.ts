@@ -103,6 +103,8 @@ async function setupSuggestions(archivedAt: number | null = 1200, errors: Error[
       install: async () => {},
     },
     tasks: {
+      stopped: (id, sessionId) =>
+        sessionId === 's-1' && cancellations.some((item) => item.taskId === id),
       start: async (params, from) => {
         startedCalls.push(params)
         startedFrom.push(from)
@@ -276,6 +278,14 @@ describe('workflow suggestion card invalidation and revocation (#4410)', () => {
       )
     return { ctx, card, taskId, revoke }
   }
+
+  it('reopens a stopped suggestion without starting another run', async () => {
+    const { ctx, card, taskId } = await startedCard()
+    await expect(ctx.suggestions.reconsider(card.id)).rejects.toThrow()
+    ctx.cancellations.push({ taskId, sessionId: 's-1' })
+    expect((await ctx.suggestions.reconsider(card.id)).answer.kind).toBe('waiting')
+    expect(ctx.startedCalls).toHaveLength(1)
+  })
 
   it('requires explicit cancellation if the card started before withdrawal', async () => {
     const { ctx, card, revoke } = await startedCard()

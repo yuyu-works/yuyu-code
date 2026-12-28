@@ -216,16 +216,9 @@ final class SuggestionCards {
     return found
   }
 
-  /// The task a card of this session started, while it has not ended.
+  /// The workflow that goes with the conversation now: at work, or done while this was archived.
   var runningTask: TaskSummary? {
-    startedTask.flatMap { $0.end == nil ? $0 : nil }
-  }
-
-  /// The task a card of this session started, the latest when there are several, ended or not.
-  var startedTask: TaskSummary? {
-    cards.values.compactMap { card -> TaskSummary? in
-      if case .started(let taskId, _) = card.answer { host.tasks[taskId] } else { nil }
-    }
-    .max { $0.createdAt < $1.createdAt }
+    WorkflowPlacement.latest(
+      host.tasks, source: sessionId, archivedAt: HomeTreeBuilder.archivedAt(sessionId, summaries: host.summaries))
   }
 }

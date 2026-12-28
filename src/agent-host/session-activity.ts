@@ -3,6 +3,7 @@
 
 import type { SessionActivity } from '@shared/agent-host'
 import type { Patch, ThreadState, ToolEntry } from '@shared/thread'
+import { maskCommand } from '@shared/command-preview'
 import { cutText } from '@shared/whole-text'
 
 const DETAIL_CHARS = 200
@@ -41,7 +42,7 @@ export function activityDetail(entry: ToolEntry): string | null {
     case 'execute': {
       const command = inputField(entry.rawInput, ['command', 'cmd']) ?? entry.rawInput ?? null
       detail =
-        command
+        (command === null ? null : maskCommand(command, entry.commandInput))
           ?.split('\n')
           .find((line) => line.trim())
           ?.trim() ?? null
@@ -119,7 +120,8 @@ export class ToolActivity {
       return {
         entryId: id,
         toolKind: entry.toolKind,
-        title: entry.title,
+        title:
+          entry.toolKind === 'execute' ? maskCommand(entry.title, entry.commandInput) : entry.title,
         detail: activityDetail(entry),
         startedAt: this.started.get(id)!,
       }

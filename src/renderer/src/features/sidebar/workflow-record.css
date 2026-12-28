@@ -1,0 +1,118 @@
+/* A project's record of ended workflows: a count at the very end of its row, and the list beside
+   the sidebar. What else the row's end shows, its status or its tools, keeps its place before it. */
+
+.ui-as-chat-folder-row[data-record] {
+  --k-rec-width: calc((30px + 7px * var(--k-rec-digits, 1)) * var(--ui-scale));
+}
+.ui-as.ui-as .ui-as-chat-folder-row.ui-as-chat-folder-row[data-record] > .ui-as-chat-folder {
+  padding-right: calc(var(--k-rec-width) + 8px);
+}
+.ui-as.ui-as .ui-as-chat-folder-row.ui-as-chat-folder-row[data-record] > .ui-as-chat-row__tools {
+  right: calc(var(--k-rec-width) + 6px);
+}
+/* A row the theme draws ends before the count. */
+.ui-as.ui-as .ui-as-chat-folder-row.ui-as-chat-folder-row[data-record='beside'] {
+  padding-right: calc(var(--k-rec-width) + 8px);
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .ui-as.ui-as .ui-as-chat-folder-row.ui-as-chat-folder-row[data-record] > .ui-as-chat-folder {
+    padding-right: calc(var(--k-rec-width) + 62px);
+  }
+}
+.k-rec {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: var(--k-rec-width);
+  height: calc(22px * var(--ui-scale));
+  border-radius: var(--radius);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--shell-muted);
+  cursor: pointer;
+  translate: 0 -50%;
+}
+.k-rec:is(:hover, :focus-visible, [data-popup-open]) {
+  color: var(--shell-ink);
+  background: var(--shell-select);
+}
+.k-rec:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+}
+
+.k-recs.k-recs {
+  gap: 0;
+  width: calc(356px * var(--ui-scale));
+  max-width: var(--available-width);
+  max-height: min(calc(470px * var(--ui-scale)), var(--available-height));
+  padding: 6px;
+  overflow-y: auto;
+  border-radius: var(--radius-card);
+  font-size: var(--text-control);
+  line-height: var(--text-control--line-height);
+}
+.k-recs > h6 {
+  flex: none;
+  padding: 5px 8px 6px;
+  font-size: var(--text-hint);
+  font-weight: var(--weight-medium);
+  line-height: var(--text-hint--line-height);
+  color: var(--shell-muted);
+}
+.k-recs__list {
+  display: flex;
+  flex-direction: column;
+}
+.k-recs__row {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: calc(50px * var(--ui-scale));
+  padding: 0 9px 0 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  text-align: left;
+  cursor: pointer;
+}
+.k-recs__row[aria-current] {
+  background: var(--shell-select);
+}
+.k-recs__row:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: calc(var(--border-width-focus) * -1);
+}
+.k-recs__tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-subtle);
+}
+.k-recs__text {
+  flex: 1;
+  min-width: 0;
+}
+.k-recs__text > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-recs__text > b {
+  font-weight: var(--weight-medium);
+}
+.k-recs__text > small {
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--shell-muted);
+}

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TaskSummary } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { canShow } from '@renderer/app/history'
+import { WorkflowReturnCard } from '@renderer/features/session/entries/workflow-return-card'
 import { TaskDeliveryEntry } from '@renderer/features/session/entries/task-delivery-entry'
 import TaskPage from '@renderer/features/tasks/task-page'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -27,7 +28,7 @@ let asked: Asked[] = []
 /** Holds each read of a task list and of a task until the test answers it. */
 function takeRequests(): void {
   const hold = (hostId: string | null, method: string, otherwise: () => unknown) =>
-    method === 'tasks.list' || method === 'tasks.get'
+    method === 'tasks.list' || method === 'tasks.get' || method === 'tasks.cancel'
       ? new Promise((resolve, reject) => asked.push({ hostId, method, resolve, reject }))
       : otherwise()
   const patch = <T extends object>(target: T, own: Record<string, unknown>): T =>
@@ -147,6 +148,29 @@ afterEach(async () => {
   vi.restoreAllMocks()
   learnTaskHost('task-1', null)
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
+})
+
+it('asks before stopping when the first step delivered after the last snapshot', async () => {
+  const task = {
+    ...summary('task-1'),
+    status: 'running' as const,
+    at: 1,
+    from: { sessionId: 'pinned' },
+    steps: [{ id: 'check', name: 'Check', state: 'running', rounds: 1 }],
+    deliverables: [],
+  }
+  useTasksStore.setState({ summaries: { 'task-1': task as unknown as TaskSummary } })
+  render(<WorkflowReturnCard sessionId="pinned" taskId="task-1" hostId={null} />, guard.rootOptions)
+  await answer(calls('tasks.get')[0], task)
+  fireEvent.click(screen.getByRole('button', { name: 'Started by mistake? Stop' }))
+  expect(calls('tasks.get')).toHaveLength(2)
+  await answer(calls('tasks.get')[1], {
+    ...task,
+    updatedAt: 2,
+    deliverables: [{ kind: 'file', path: 'check.md' }],
+  })
+  expect(screen.getByText('Stop this workflow?')).not.toBeNull()
+  expect(calls('tasks.cancel')).toHaveLength(0)
 })
 
 describe('opening a task when its list failed to load (#10763)', () => {

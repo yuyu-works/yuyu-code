@@ -40,6 +40,7 @@ struct ArtifactPage: UIViewControllerRepresentable {
   let onBlocked: (URL) -> Void
   let onMount: (WKWebView) -> Void
   let onStopped: (WKWebView) -> Void
+  let onMainPage: (WKWebView, URL?) -> Void
   /// How far the page moved down since the last call; up is negative.
   var onScroll: ((CGFloat) -> Void)?
   /// The open comments' pins, while the comments show.
@@ -79,6 +80,7 @@ struct ArtifactPage: UIViewControllerRepresentable {
   func updateUIViewController(_ controller: ArtifactPageController, context: Context) {
     guard !context.coordinator.requests.invalidated else { return }
     context.coordinator.onBlocked = onBlocked
+    context.coordinator.onMainPage = onMainPage
     context.coordinator.onScroll = onScroll
     context.coordinator.pinMark = mark
     if controller.additionalSafeAreaInsets != bars { controller.additionalSafeAreaInsets = bars }
@@ -95,6 +97,7 @@ struct ArtifactPage: UIViewControllerRepresentable {
   private func load(_ view: WKWebView, _ guardian: ArtifactWebGuard) {
     guardian.home = url
     guardian.onBlocked = onBlocked
+    guardian.onMainPage = onMainPage
     guardian.onStopped = { [weak view, onStopped] in
       if let view { onStopped(view) }
     }

@@ -324,10 +324,12 @@ export function isTurnOutputPatch(thread: ThreadState, patch: Patch): boolean {
 export function agentAddedNothing(
   thread: Pick<ThreadState, 'order' | 'byId'>,
   entryId: string | null,
+  before?: string,
 ): boolean {
   const at = entryId ? thread.order.indexOf(entryId) : -1
-  if (at < 0) return false
-  return thread.order.slice(at + 1).every((id) => {
+  const end = before ? thread.order.indexOf(before) : thread.order.length
+  if (at < 0 || end <= at) return false
+  return thread.order.slice(at + 1, end).every((id) => {
     const kind = thread.byId[id]?.kind
     return kind !== 'agent' && kind !== 'thought' && kind !== 'tool' && kind !== 'plan'
   })

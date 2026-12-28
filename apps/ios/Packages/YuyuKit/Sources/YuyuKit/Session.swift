@@ -150,6 +150,8 @@ public struct BackgroundTask: Codable, Hashable, Sendable, Identifiable {
   public var endedAt: Double?
   /// How it ended, as the agent reported it; nil while it runs.
   public var summary: String?
+  public var daemon: Bool?
+  public var schedule: JSONValue?
 
   public init(
     id: String, kind: String, title: String, command: String? = nil, status: Status, startedAt: Double,

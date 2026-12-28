@@ -17,7 +17,11 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var clockReading: Task<Void, Never>?
   /// The connection to a real host, which follows the app into the background and back.
   let remote: RemoteChannel?
-  private(set) var state: ConnectionState = .connecting
+  private(set) var state: ConnectionState = .connecting {
+    didSet { if state.isConnected { triedAgain = false } }
+  }
+  /// The user had an offline host tried again, and it has not answered since.
+  private var triedAgain = false
   /// An answer the user waits for is long in coming because of the connection.
   private var answersSlowly = false
   var isSlow: Bool { answersSlowly && state.isConnected }
@@ -115,6 +119,12 @@ final class HostModel: Identifiable {
   /// The same parents by Home's groups, in the order each shows.
   private(set) var homeGroups = HomeGroups()
   @ObservationIgnored var homeIndex = HomeTreeIndex()
+  @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
+  @ObservationIgnored private var workflowNotes: [String: WorkflowNote] = [:]
+  /// Workflows asked to stop whose answer has not come.
+  private(set) var stoppingWorkflows: Set<String> = []
+  /// What the computer said of conversations workflows started from that the lists do not hold.
+  var askedSessions: [String: AskedSession] = [:]
   @ObservationIgnored private var homeTotals = HomeTotals()
   /// The cache's revision of the summaries last published.
   @ObservationIgnored private var summaryRevision = 0
@@ -393,6 +403,7 @@ final class HostModel: Identifiable {
     }
     if tasks != cache.tasks {
       tasks = cache.tasks
+      workflowSnapshots = workflowSnapshots.filter { tasks[$0.key] != nil }
       moved = true
     }
     if publishedBotsById != cache.bots {
@@ -994,9 +1005,14 @@ final class HostModel: Identifiable {
     return try await client.artifacts(deleted: true).contains { $0.id == id }
   }
 
+  /// Offline, also while the user has it tried again: what is shown of it stays this device's copy
+  /// instead of flashing by.
+  var isCutOff: Bool { isOffline || triedAgain && signal.isBusy }
+
   /// Tries to connect at once instead of at the end of the wait.
   func retry() {
     nextTry = nil
+    if isOffline { triedAgain = true }
     switch connectionRecovery.retry(hasRemote: remote != nil, forceReconnect: isRestartingForUpdate) {
     case .none:
       return
@@ -1235,6 +1251,22 @@ final class HostModel: Identifiable {
     let model = SessionModel(host: self, id: id)
     sessionModels[id] = model
     return model
+  }
+
+  /// What is typed to a workflow's steps and has not gone, one for all its pages.
+  func workflowNote(_ taskId: String) -> WorkflowNote {
+    if let note = workflowNotes[taskId] { return note }
+    let note = WorkflowNote(to: taskId, on: id) { [weak self] in self?.drafts }
+    workflowNotes[taskId] = note
+    return note
+  }
+
+  /// Stops a workflow; false when it was asked to already and has not answered.
+  func stopWorkflow(_ taskId: String) async throws -> Bool {
+    guard stoppingWorkflows.insert(taskId).inserted else { return false }
+    defer { stoppingWorkflows.remove(taskId) }
+    _ = try await client.cancelTask(taskId)
+    return true
   }
 
   /// A screen showed the session or left it, which makes it the latest; the threads of sessions
@@ -2472,7 +2504,11 @@ final class HostModel: Identifiable {
         saveLists()
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
-        case .taskChanged, .taskRemoved: listeners.values.forEach { $0.yield(json) }
+        case .taskChanged: listeners.values.forEach { $0.yield(json) }
+        case .taskRemoved(let taskId):
+          workflowNotes[taskId] = nil
+          drafts?.remove(WorkflowNote.key(taskId), on: id)
+          listeners.values.forEach { $0.yield(json) }
         case .sessionSummary(let summary, _):
           if summary.archivedAt != nil { readAhead?.tidy() }
         case .sessionRemoved(let sessionId, _):

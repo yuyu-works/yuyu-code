@@ -54,6 +54,7 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var bot: BotSessionRef?
   /// Only the computer executing this work can advertise an atomic retry with a new agent.
   public var canRetryBotWorkWithAgent: Bool?
+  public var supportsTargetedRetry: Bool?
   /// Work can continue between turns, or a result can already have been delivered.
   public var workPending: Bool? = nil
   public var botDeliveryAt: Double? = nil

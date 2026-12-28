@@ -23,7 +23,11 @@ import {
 } from '@shared/task-workbench'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
-import { buildWorkflowStepRows, type WorkflowStepRow } from '@shared/workflow-step-rows'
+import {
+  buildWorkflowStepRows,
+  workflowInHistory,
+  type WorkflowStepRow,
+} from '@shared/workflow-step-rows'
 import { errorCode, errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
 import { sendOnce } from '@renderer/lib/send-once'
 import { TASK_START_SCOPE } from '@shared/pending-send'
@@ -102,6 +106,9 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     a.title !== b.title ||
     a.status !== b.status ||
     a.end !== b.end ||
+    a.endedAt !== b.endedAt ||
+    a.from?.sessionId !== b.from?.sessionId ||
+    (a.from === null) !== (b.from === null) ||
     a.at !== b.at ||
     a.needsYou !== b.needsYou ||
     a.error !== b.error ||
@@ -235,6 +242,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
           if (pending.removed.has(summary.id)) continue
           const arrived = arrivedSince(state, pending, summary.id)
           if (arrived && arrived.updatedAt >= summary.updatedAt) continue
+          if (views[summary.id] && !sameTaskSummary(views[summary.id]!, summary))
+            delete views[summary.id]
           summaries[summary.id] = summary
           hosts[summary.id] = hostId
           learnTaskHost(summary.id, hostId)
@@ -425,8 +434,8 @@ export function tasksHostOpened(hostId: string): void {
   void useTasksStore.getState().load(hostId)
 }
 
-/** The connection to another host ended: its tasks leave the sidebar. */
-export function tasksHostClosed(hostId: string): void {
+/** Keep the last snapshot on disconnect. Forget it when the computer is removed. */
+export function tasksHostClosed(hostId: string, retain = false): void {
   for (const pending of pendingRequests) {
     if (pending.hostId === hostId) pending.closed = true
   }
@@ -435,7 +444,7 @@ export function tasksHostClosed(hostId: string): void {
     const views = { ...state.views }
     const hosts = { ...state.hosts }
     for (const [id, on] of Object.entries(state.hosts)) {
-      if (on !== hostId) continue
+      if (on !== hostId || retain) continue
       delete summaries[id]
       delete views[id]
       delete hosts[id]
@@ -468,8 +477,15 @@ export function listedTasks(
     const targetKeys = new Set(projectPath.map(normalizeProjectPathKey))
     matches = (task) => targetKeys.has(normalizeProjectPathKey(task.projectPath))
   }
+  const sessions = useSessionsStore.getState().byId
   return Object.values(summaries)
-    .filter((task) => matches(task) && !task.pinnedAt && !task.archivedAt)
+    .filter(
+      (task) =>
+        matches(task) &&
+        !task.pinnedAt &&
+        !task.archivedAt &&
+        !workflowInHistory(task, task.from ? sessions[task.from.sessionId] : undefined),
+    )
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
@@ -494,8 +510,14 @@ export function listedProjectTasks(
 
 /** The pinned tasks across the projects, in the order they were pinned. */
 export function pinnedTasks(summaries: Record<string, TaskSummary>): TaskSummary[] {
+  const sessions = useSessionsStore.getState().byId
   return Object.values(summaries)
-    .filter((task) => !!task.pinnedAt && !task.archivedAt)
+    .filter(
+      (task) =>
+        !!task.pinnedAt &&
+        !task.archivedAt &&
+        !workflowInHistory(task, task.from ? sessions[task.from.sessionId] : undefined),
+    )
     .sort((a, b) => (a.pinnedAt ?? 0) - (b.pinnedAt ?? 0))
 }
 
@@ -516,32 +538,20 @@ export function startedSteps(task: TaskSummary): StepRow[] {
   return buildWorkflowStepRows(task)
 }
 
-/**
- * Whether the main area shows the task's page, one of its steps' sessions or the conversation it
- * started from, `originId`.
- */
-export function taskShown(
-  main: { kind: string; taskId?: string; sessionId?: string },
-  taskId: string,
-  byId: Record<string, SessionSummary>,
-  originId?: string,
-): boolean {
-  if (main.kind === 'task') return main.taskId === taskId
-  if (main.kind !== 'session' || !main.sessionId) return false
-  return main.sessionId === originId || byId[main.sessionId]?.task?.taskId === taskId
-}
-
-/** Whether a task's row shows its steps: as the user left it, else while it is in front. */
+/** Whether a task's row shows its steps: as the user left it, else while the session of one is in front. */
 export function taskExpanded(
   view: {
-    main: { kind: string; taskId?: string; sessionId?: string }
+    main: { kind: string; sessionId?: string }
     expandedParents: Record<string, boolean>
   },
   taskId: string,
   byId: Record<string, SessionSummary>,
-  originId?: string,
 ): boolean {
-  return view.expandedParents[taskId] ?? taskShown(view.main, taskId, byId, originId)
+  const { kind, sessionId } = view.main
+  return (
+    view.expandedParents[taskId] ??
+    (kind === 'session' && !!sessionId && byId[sessionId]?.task?.taskId === taskId)
+  )
 }
 
 /**
