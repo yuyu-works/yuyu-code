@@ -808,7 +808,7 @@ export class SessionTools {
     }
   }
 
-  /** Undefined for ordinary sessions. A known step cannot fall back to a project grant. */
+  /** A turn with a grant ceiling uses ordinary session access instead of workflow ownership. */
   private isOwnWorkflowStep(
     caller: Caller,
     botId: string,
@@ -823,17 +823,16 @@ export class SessionTools {
     if (!initiatorSessionId) return undefined
     const origin = this.deps.turnOrigin?.(caller.sessionId)
     if (
-      !this.isOwnerDirectBot(caller) ||
       (origin !== undefined && origin !== 'owner') ||
       turnCeiling ||
-      this.deps.turnCeiling?.(caller.sessionId) ||
-      session.archived
+      this.deps.turnCeiling?.(caller.sessionId)
     ) {
       return false
     }
     return isBotOwnedWorkflowStep(
       session,
       botId,
+      remoteHost?.hostId ?? null,
       initiatorSessionId,
       (id) => this.deps.botIdOfSession?.(id) ?? null,
       (id) => this.deps.info(id),

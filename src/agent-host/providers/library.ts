@@ -910,8 +910,8 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   /** The providers for sync; throws while the file on disk was not read. */
   async listForSync(): Promise<HostSyncSnapshot['modelProviders']> {
-    if (this.readOnlyReason || this.unreadable.any) {
-      throw new Error(`providers.json: ${this.readOnlyReason ?? 'incomplete'}`)
+    if (this.readOnlyReason) {
+      throw new Error(`providers.json: ${this.readOnlyReason}`)
     }
     return this.listForHost().map((provider) => {
       const preset = provider.presetId ? this.findPreset(provider.presetId) : null

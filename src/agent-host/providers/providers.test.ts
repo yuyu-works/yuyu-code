@@ -1529,7 +1529,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     broken.trustList()
     expect(broken.listComplete).toBe(false)
     const replacement = await broken.create(input)
-    await expect(broken.listForSync()).rejects.toThrow()
+    expect((await broken.listForSync()).map(({ id }) => id)).toEqual([replacement.id])
     const later = await open()
     expect(later.isUnread).toBe(false)
     expect(later.listComplete).toBe(false)

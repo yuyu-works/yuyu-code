@@ -125,8 +125,8 @@ type Failure = { ok: false; error: PluginViewError }
 const NOT_FOUND: Failure = { ok: false, error: { code: 'not_found' } }
 
 /** Whether a plugin may learn which project New session is set to on a composer click. */
-const canSeeDraftProject = (permissions: readonly string[]): boolean =>
-  permissions.includes('workspace.read')
+export const canSeeDraftProject = (permissions: readonly string[]): boolean =>
+  permissions.includes('workspace.read') || permissions.includes('sessions.summary')
 
 /** Whether the window's `atob` can decode it; the `=` at its end may be left out. */
 function isBase64(text: string): boolean {
