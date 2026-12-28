@@ -281,7 +281,7 @@ export struct YuyuHomePage {
       title, subtitle: state, detail: detail ?? '',
       agentId: line.agentId, agentName: s?.agentName, channel: line.channel,
       state: line.waiting ? 'wait' : line.running ? 'run' : line.failed ? 'error' : line.fresh ? 'new' : 'read',
-      waiting: line.waiting, unread: line.fresh,
+      waiting: line.waiting, unread: line.fresh, away: homeAway(block.host),
     };
     this.decorate(block, data, line, key, children);
     if (block.kind === 'pinned') {

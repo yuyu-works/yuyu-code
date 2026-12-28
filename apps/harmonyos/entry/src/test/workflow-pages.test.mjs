@@ -48,7 +48,7 @@ function deliveryFiles(write = async () => {}) {
     showToast(message) { notices.push(message); },
     readProjectFile: async (...args) => { reads.push(args); return { kind: 'text', text: 'ok' }; },
   };
-  const props = { hostId: 'mac', store, palette: {}, taskId: 'release' };
+  const props = { hostId: 'mac', store, palette: { desk: '#F6F6F7' }, taskId: 'release' };
   const task = showDocsSheet => Object.assign(new TaskScreen.struct(), {
     ...props, activeTab: showDocsSheet ? 'flowchart' : 'timeline', showDocsSheet,
   });
@@ -111,7 +111,7 @@ test('a task with no view distinguishes offline from a failed read and retries t
   const reads = [];
   const store = { ...reachable, isHostConnected: () => false, tasks: [], taskViewFor: () => undefined,
     loadTaskView: async (...args) => reads.push(args) };
-  const page = Object.assign(new TaskScreen.struct(), { hostId: 'mac', taskId: 'release', palette: {}, store });
+  const page = Object.assign(new TaskScreen.struct(), { hostId: 'mac', taskId: 'release', palette: { desk: '#F6F6F7' }, store });
   assert.match(textOn(page), /Offline/);
   assert.ok(!controls(page).some(c => c.label === 'Retry'));
   // Back in reach, it is read again by itself.
@@ -174,8 +174,8 @@ test('on a narrow screen the switch drops its count before the name of the conve
 });
 
 test('each sentence about a conversation that is gone starts a line, in both languages', () => {
-  assert.equal(parts.sentenceLines('它不在了。结果还在这里。'), '它不在了。\n结果还在这里。');
-  assert.equal(parts.sentenceLines('It is gone. Version 1.2 is still here.'), 'It is gone.\nVersion 1.2 is still here.');
+  assert.deepEqual(parts.sentencesOf('它不在了。结果还在这里。'), ['它不在了。', '结果还在这里。']);
+  assert.deepEqual(parts.sentencesOf('It is gone. Version 1.2 is still here.'), ['It is gone.', 'Version 1.2 is still here.']);
 });
 
 const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
@@ -365,7 +365,7 @@ function handedOver(steps, more = {}) {
     queueStepMessage: async (...args) => { said.sent.push(args); return true; },
     addTaskNote: async (...args) => { said.notes.push(args); }, ...more,
   };
-  const page = open(more.TaskScreen ?? TaskScreen, { hostId: 'a', taskId: 'one', store, palette: { danger: 'red' },
+  const page = open(more.TaskScreen ?? TaskScreen, { hostId: 'a', taskId: 'one', store, palette: { danger: 'red', desk: '#F6F6F7' },
     onReturn: id => said.back.push(id), getUIContext: () => ({ animateTo: (_, change) => change() }) });
   return { ...said, summary, view, store, page };
 }

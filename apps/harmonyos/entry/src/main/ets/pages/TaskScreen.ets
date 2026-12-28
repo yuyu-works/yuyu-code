@@ -25,6 +25,7 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import { BarSize, Motion } from '../theme/Metrics';
 import type { ThemePalette } from '../theme/Palette';
 import type { PopAnchor } from '../theme/PopPlace';
+import { withAlpha } from '../theme/PullColors';
 import { projectStrings } from '../theme/ProjectStrings';
 import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
@@ -989,6 +990,11 @@ export struct TaskScreen {
     }
     .width('100%')
     .constraintSize({ maxWidth: 744 })
+    // The page ends behind it, so nothing shows again below.
+    .linearGradient({
+      direction: GradientDirection.Bottom,
+      colors: [[withAlpha(this.palette.desk, 0), 0], [this.palette.desk, 0.62], [this.palette.desk, 1]],
+    })
     .hitTestBehavior(HitTestMode.Transparent)
     .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
       if (typeof next.height === 'number') this.barHeight = next.height;

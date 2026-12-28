@@ -165,7 +165,8 @@ export struct WorkflowMovedNotice {
           Text(line)
             .fontSize(scaledFont(14, this.textSizeIndex))
             .lineHeight(scaledFont(20, this.textSizeIndex))
-            .fontColor(this.palette.ink2);
+            .fontColor(this.palette.ink2)
+            .lineBreakStrategy(LineBreakStrategy.BALANCED);
         }, (line: string): string => line);
       }
       .layoutWeight(1)

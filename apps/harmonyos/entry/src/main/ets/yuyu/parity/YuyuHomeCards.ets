@@ -32,6 +32,9 @@ export interface HomeCardCounts {
   rest?: string;
 }
 
+/** How much is left of the mark and the name in a row whose computer is out of reach. */
+const AWAY_LEFT = 0.66;
+
 export interface HomeCardData {
   title: string;
   subtitle: string;
@@ -53,6 +56,8 @@ export interface HomeCardData {
   state?: HomeCardState;
   waiting?: number;
   unread?: boolean;
+  /** Its computer is out of reach. */
+  away?: boolean;
   tag?: string;
   expanded?: boolean;
   stacked?: boolean;
@@ -334,7 +339,8 @@ export struct YuyuHomeCard {
         .lineHeight(scaledFont(21, this.textSizeIndex) + 'fp').fontColor(this.palette.ink)
         .fontWeight(this.data.stacked ? FontWeight.Bold :
           this.data.unread || this.data.state === 'new' ? 600 : FontWeight.Normal)
-        .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
+        .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .opacity(this.data.away ? AWAY_LEFT : 1);
       Row({ space: this.isBatch() || this.data.unfold ? 0 : 4 }) {
         if (this.data.line) {
           WorkflowLineText({ line: this.data.line!, lines: this.textSizeIndex > 2 ? 3 : 1, placed: !this.data.unfold,
@@ -410,7 +416,8 @@ export struct YuyuHomeCard {
       Column() {
         Row() {
           YuyuHomeMark({ data: this.data, palette: this.palette, language: this.language,
-            isDark: this.isDark, reduceMotion: this.reduceMotion });
+            isDark: this.isDark, reduceMotion: this.reduceMotion })
+            .opacity(this.data.away ? AWAY_LEFT : 1);
           this.Copy();
           if (this.data.toggleLabel) {
             YuyuHomeShorten({ label: this.data.toggleLabel, shortened: this.data.shortened ?? false,

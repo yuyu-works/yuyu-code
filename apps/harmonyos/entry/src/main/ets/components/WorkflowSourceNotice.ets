@@ -7,7 +7,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { withAlpha } from '../theme/PullColors';
-import { sentenceLines, workflowRemedyText } from '../yuyu/YuyuWorkflowSource';
+import { sentencesOf, workflowRemedyText } from '../yuyu/YuyuWorkflowSource';
 import type { WorkflowLack } from '../yuyu/YuyuWorkflowSource';
 import { WorkflowButton, WorkflowTile } from './WorkflowCardParts';
 import { YuyuIcon } from './YuyuIcon';
@@ -83,13 +83,18 @@ export struct WorkflowLostSource {
           .fontColor(this.palette.ink)
           .textAlign(TextAlign.Center)
           .margin({ top: 20, bottom: 8 });
-        Text(sentenceLines(this.lack.detail))
-          .fontSize(scaledFont(15.5, this.textSizeIndex))
-          .lineHeight(scaledFont(24, this.textSizeIndex))
-          .fontColor(this.palette.ink2)
-          .textAlign(TextAlign.Center)
-          .lineBreakStrategy(LineBreakStrategy.BALANCED)
-          .margin({ bottom: 22 });
+        Column() {
+          // Balanced together, a sentence breaks for the sake of a longer one.
+          ForEach(sentencesOf(this.lack.detail), (sentence: string) => {
+            Text(sentence)
+              .fontSize(scaledFont(15.5, this.textSizeIndex))
+              .lineHeight(scaledFont(24, this.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .textAlign(TextAlign.Center)
+              .lineBreakStrategy(LineBreakStrategy.BALANCED);
+          }, (sentence: string): string => sentence);
+        }
+        .margin({ bottom: 22 });
         WorkflowButton({
           label: workflowRemedyText(this.lack.remedy, this.busy, this.lang), primary: true, fill: false,
           busy: this.busy, palette: this.palette, textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,

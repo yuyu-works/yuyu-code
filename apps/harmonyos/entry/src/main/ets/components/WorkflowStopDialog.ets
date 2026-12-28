@@ -148,6 +148,7 @@ export struct WorkflowStopDialog {
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .lineHeight(scaledFont(22, this.store.textSizeIndex))
             .fontColor(this.palette.ink2)
+            .lineBreakStrategy(LineBreakStrategy.BALANCED)
             .width('100%')
             .margin({ top: 8 });
           Row({ space: 8 }) {

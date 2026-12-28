@@ -346,7 +346,7 @@ async function taskAnswer(kind) {
     summary: { id: 't', title: 'Task', status: 'running', steps: [] }, rounds: [], needs,
     workflow: { name: 'Workflow', steps: [{ id: 'step', name: 'First' }, { id: 'other', name: 'Next' }] },
   };
-  const screen = Object.assign(new TaskScreen.struct(), { store, hostId: 'h1', taskId: 't', palette: {} });
+  const screen = Object.assign(new TaskScreen.struct(), { store, hostId: 'h1', taskId: 't', palette: { desk: '#F6F6F7' } });
   const page = mountedComponent(screen, dock.TaskDock);
   page.noteText = '  my note  ';
   const press = () => controls(page).find(c => c.label.includes(kind === 'review' ? 'Approve' : 'Continue')).press();

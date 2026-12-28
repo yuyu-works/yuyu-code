@@ -52,28 +52,35 @@ export struct WorkflowWhoMark {
   /** An agent's id, `you` or `auto`; empty while that is not known. */
   @Prop who: string = '';
   @Prop markSize: number = 17;
-  /** For a step that has not started. */
+  /** Gray, for a step that has not started or a half that is not open. */
   @Prop faded: boolean = false;
+  /** How much of a gray mark is left. */
+  @Prop fadedTo: number = 0.45;
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
 
   build() {
-    Stack({ alignContent: Alignment.Center }) {
-      if (this.who === 'you') {
-        YuyuIcon({ icon: 'user', iconSize: this.markSize, tint: this.palette.iconInk });
-      } else if (this.who === 'auto') {
-        YuyuIcon({ icon: 'sparkles', iconSize: this.markSize, tint: this.palette.violet });
-      } else if (this.who.length > 0 && agentMarkMedia(this.who, this.isDark) !== null) {
-        Image(agentMarkMedia(this.who, this.isDark) as Resource).width('100%').height('100%').objectFit(ImageFit.Contain);
-      } else if (this.who.length > 0) {
-        Text(this.who.substring(0, 1).toUpperCase())
-          .fontSize(this.markSize * 0.75).maxFontScale(1).fontWeight(FontWeight.Medium).fontColor(this.palette.ink2);
+    // The gray is lost on a node that is see-through as well.
+    Stack() {
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.who === 'you') {
+          YuyuIcon({ icon: 'user', iconSize: this.markSize, tint: this.palette.iconInk });
+        } else if (this.who === 'auto') {
+          YuyuIcon({ icon: 'sparkles', iconSize: this.markSize, tint: this.palette.violet });
+        } else if (this.who.length > 0 && agentMarkMedia(this.who, this.isDark) !== null) {
+          Image(agentMarkMedia(this.who, this.isDark) as Resource).width('100%').height('100%').objectFit(ImageFit.Contain);
+        } else if (this.who.length > 0) {
+          Text(this.who.substring(0, 1).toUpperCase())
+            .fontSize(this.markSize * 0.75).maxFontScale(1).fontWeight(FontWeight.Medium).fontColor(this.palette.ink2);
+        }
       }
+      .width('100%')
+      .height('100%')
+      .grayscale(this.faded ? 1 : 0);
     }
     .width(this.markSize)
     .height(this.markSize)
-    .grayscale(this.faded ? 1 : 0)
-    .opacity(this.faded ? 0.45 : 1)
+    .opacity(this.faded ? this.fadedTo : 1)
     .accessibilityLevel('no');
   }
 }
@@ -253,6 +260,7 @@ export struct WorkflowCardHead {
   @Prop ended: boolean = false;
   @Prop title: string = '';
   @Prop detail: string = '';
+  /** How many the detail may take. */
   @Prop lines: number = 1;
   @Prop label: WorkflowLabel | undefined = undefined;
   /** What the button at the corner is for, read out; none without it. */
@@ -285,7 +293,7 @@ export struct WorkflowCardHead {
           Text(this.title)
             .fontSize(scaledFont(16, this.textSizeIndex)).lineHeight(scaledFont(20, this.textSizeIndex))
             .fontWeight(600).fontColor(this.palette.ink)
-            .maxLines(this.large() ? 3 : this.lines).textOverflow({ overflow: TextOverflow.Ellipsis });
+            .maxLines(this.large() ? 3 : 2).textOverflow({ overflow: TextOverflow.Ellipsis });
           if (this.detail.length > 0) {
             Text(this.detail)
               .fontSize(scaledFont(13.5, this.textSizeIndex)).lineHeight(scaledFont(18, this.textSizeIndex))

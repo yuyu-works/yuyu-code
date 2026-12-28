@@ -1575,6 +1575,7 @@ export struct NewSessionPage {
                 .fontWeight(600)
                 .fontColor(this.palette.ink)
                 .textAlign(TextAlign.Center)
+                .lineBreakStrategy(LineBreakStrategy.BALANCED)
                 .width('100%')
                 .margin({ top: Math.max(24, this.room * 0.39) });
             } else if (this.host() === undefined) {

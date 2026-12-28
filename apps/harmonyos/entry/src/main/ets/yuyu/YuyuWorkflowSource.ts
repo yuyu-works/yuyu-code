@@ -98,9 +98,9 @@ export function workflowLack(
   }
 }
 
-/** Each sentence on a line of its own, so that none breaks after a word or two of the next. */
-export function sentenceLines(text: string): string {
-  return text.replace(/([。！？]|[.!?](?=\s))\s*(?=\S)/g, '$1\n');
+/** The sentences of a text, each to start a line of its own rather than after a word or two of the last. */
+export function sentencesOf(text: string): string[] {
+  return text.replace(/([。！？]|[.!?](?=\s))\s*(?=\S)/g, '$1\n').split('\n');
 }
 
 export function workflowRemedyText(remedy: WorkflowRemedy, busy: boolean, language: string): string {

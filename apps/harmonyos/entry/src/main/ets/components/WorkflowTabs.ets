@@ -140,11 +140,10 @@ export struct WorkflowTabs {
               icon: this.icon, iconSize: 17, tint: this.pill === 'source' ? this.palette.ink : this.palette.ink2,
             });
           } else if (this.agentId.length > 0) {
-            Stack() {
-              WorkflowWhoMark({ who: this.agentId, markSize: 16, palette: this.palette, isDark: this.isDark });
-            }
-            .grayscale(this.pill === 'source' ? 0 : 1)
-            .opacity(this.pill === 'source' ? 1 : 0.6);
+            WorkflowWhoMark({
+              who: this.agentId, markSize: 16, faded: this.pill !== 'source', fadedTo: 0.6, palette: this.palette,
+              isDark: this.isDark,
+            });
           }
           this.Words('source');
         }

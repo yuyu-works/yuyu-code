@@ -1,7 +1,6 @@
 // The line that floats over a workflow at work, to tell its step something.
 
 import type { ThemePalette } from '../theme/Palette';
-import { withAlpha } from '../theme/PullColors';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
@@ -28,6 +27,11 @@ export struct WorkflowNoteBar {
     return !this.busy && this.text.trim().length > 0;
   }
 
+  /** Puts a single line in the middle, which the field itself would not. */
+  private aboveWords(): number {
+    return Math.max(12, (54 - scaledFont(16.5, this.textSizeIndex) * 1.17) / 2);
+  }
+
   build() {
     Column() {
       Row({ space: 10 }) {
@@ -38,7 +42,7 @@ export struct WorkflowNoteBar {
           .placeholderFont({ size: scaledFont(16.5, this.textSizeIndex) })
           .backgroundColor(Color.Transparent)
           .borderRadius(0)
-          .padding({ left: 0, right: 0, top: 15, bottom: 15 })
+          .padding({ left: 0, right: 0, top: this.aboveWords(), bottom: this.aboveWords() })
           .constraintSize({ minHeight: 54, maxHeight: 150 })
           .layoutWeight(1)
           .enterKeyType(this.returnToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
@@ -71,11 +75,7 @@ export struct WorkflowNoteBar {
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 26, bottom: Math.max(12, this.bottomInset + 2) })
-    .linearGradient({
-      direction: GradientDirection.Bottom,
-      colors: [[withAlpha(this.palette.desk, 0), 0], [withAlpha(this.palette.desk, 0.92), 0.6], [this.palette.desk, 1]],
-    })
-    // The page under the fade still scrolls and takes taps.
+    // The page around it still scrolls and takes taps.
     .hitTestBehavior(HitTestMode.Transparent);
   }
 }

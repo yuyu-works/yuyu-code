@@ -63,6 +63,9 @@ import { attachmentsReady } from '../state/AttachmentDraft';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackStep } from './BackStep';
 
+/** The icons of the tray's row and the gaps around them. */
+const TRAY_MARKS = 99;
+
 export type ComposerCardKind = 'none' | 'mode' | 'model' | 'computer' | 'project' | 'commands' | 'history';
 
 /** Where the rows the menus anchor to are, in window coordinates, in vp. */
@@ -98,6 +101,8 @@ struct SendFace {
 export struct NewSessionComposer {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @State private voice: VoiceDraft | null = null;
+  /** What the tray's row has between its paddings. */
+  @State private trayWide: number = 0;
   editor: TextAreaController = new TextAreaController();
   @Prop text: string = '';
   currentHost: () => string = (): string => this.host?.id ?? '';
@@ -435,6 +440,13 @@ export struct NewSessionComposer {
         .width('100%').constraintSize({ minHeight: 34 }).padding({ left: 16, right: 16 });
       } else if (!this.hideLocationRow) {
         this.LocationPickerRow();
+        if (this.noteBelow()) {
+          Row() {
+            this.DraftNote();
+          }
+          .width('100%')
+          .padding({ left: 18, right: 18, bottom: 10 });
+        }
       }
       }
       .width('100%')
@@ -451,6 +463,35 @@ export struct NewSessionComposer {
   }
 
   // MARK: The controls
+
+  private projectName(): string {
+    return this.noProject || this.project === undefined ? this.strings.nsNoProject : this.project.name;
+  }
+
+  private trayWidthOf(words: string): number {
+    const ui = this.getUIContext();
+    return ui.px2vp(Number(ui.getMeasureUtils().measureTextSize({
+      textContent: words, fontSize: `${scaledFont(12.5, this.textSizeIndex)}fp`, fontWeight: FontWeight.Medium, maxLines: 1,
+    }).width));
+  }
+
+  /** Whether the note would leave less than a few letters of the project's name in the tray's row. */
+  private noteBelow(): boolean {
+    if (this.note.length === 0 || this.trayWide <= 0) return false;
+    const left = this.trayWide - TRAY_MARKS - this.trayWidthOf(this.note) -
+      this.trayWidthOf(this.host?.name ?? this.strings.nsNoComputer);
+    return left < Math.min(44, this.trayWidthOf(this.projectName()));
+  }
+
+  @Builder
+  private DraftNote() {
+    Text(this.note)
+      .fontSize(scaledFont(12.5, this.textSizeIndex))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.palette.ink)
+      .maxLines(1)
+      .flexShrink(0);
+  }
 
   @Builder
   private LocationPickerRow() {
@@ -480,7 +521,7 @@ export struct NewSessionComposer {
           defaultIconTint: this.palette.ink3,
           palette: this.palette,
         });
-        Text(this.noProject || this.project === undefined ? this.strings.nsNoProject : this.project.name)
+        Text(this.projectName())
           .fontSize(scaledFont(12.5, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink2)
@@ -495,12 +536,7 @@ export struct NewSessionComposer {
         if (this.host !== undefined) this.onCardToggle('project');
       });
       if (this.note.length > 0) {
-        Text(this.note)
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink)
-          .maxLines(1)
-          .flexShrink(0);
+        if (!this.noteBelow()) this.DraftNote();
       } else {
         Row({ space: 5 }) {
           YuyuIcon({
@@ -532,7 +568,10 @@ export struct NewSessionComposer {
     .width('100%')
     .constraintSize({ minHeight: 34 })
     .padding({ left: 18, right: 18 })
-    .alignItems(VerticalAlign.Center);
+    .alignItems(VerticalAlign.Center)
+    .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+      if (typeof next.width === 'number' && next.width > 36) this.trayWide = next.width - 36;
+    });
   }
 
   @Builder
