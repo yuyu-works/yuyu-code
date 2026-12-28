@@ -102,9 +102,7 @@ function restrictDescendants(requests: Map<string, BotRequest>, omitted: string[
 
 // The bundle validator preserves the versioned Bot definition, including fields older
 // receivers ignore. Keep the transfer id out of the Bot that is installed or moved on.
-interface PendingMove {
-  moveId: string
-  hostId: string
+interface PendingMove extends NonNullable<BotView['pendingMove']> {
   paused: boolean
 }
 
@@ -131,7 +129,13 @@ async function pendingMove(file: string): Promise<PendingMove | null> {
   ) {
     throw new HostError('conflict', 'Could not read the pending Bot move.')
   }
-  return { moveId: value.moveId, hostId: value.hostId, paused: value.paused }
+  return {
+    moveId: value.moveId,
+    hostId: value.hostId,
+    paused: value.paused,
+    hostName: typeof value.hostName === 'string' ? value.hostName : value.hostId,
+    at: typeof value.at === 'number' ? value.at : (await lstat(file)).mtimeMs,
+  }
 }
 
 /** What it needs of the Bot manager. */
@@ -173,6 +177,75 @@ export class BotMoves {
   }
 
   constructor(private readonly host: BotMovesHost) {}
+
+  private pendingFile(botId: string): string {
+    return path.join(this.host.storage.botDir(botId), 'move-out.json')
+  }
+
+  async pendingView(bot: Bot): Promise<Pick<BotView, 'pendingMove'>> {
+    if (!bot.paused || bot.relocatedTo) return {}
+    const move = await pendingMove(this.pendingFile(bot.id))
+    if (!move) return {}
+    const { moveId, hostId, hostName, at } = move
+    return { pendingMove: { moveId, hostId, hostName, at } }
+  }
+
+  async checkResume(botId: string): Promise<void> {
+    const move = await pendingMove(this.pendingFile(botId))
+    if (move) throw new HostError('conflict', tYuyu('botMoveWaiting', { host: move.hostName }))
+    if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
+  }
+
+  async keepHere(
+    botId: string,
+    moveId: string,
+    confirmOffline: boolean,
+  ): Promise<void | { confirmOffline: true }> {
+    await this.host.load()
+    const busy = () => new HostError('conflict', tYuyu('botMoveBusy'))
+    if (this.isMoving(botId)) throw busy()
+    this.moving.add(botId)
+    try {
+      const file = this.pendingFile(botId)
+      const move = await pendingMove(file)
+      const bot = this.host.bots.get(botId)
+      if (!move || move.moveId !== moveId || !bot?.paused || bot.relocatedTo) throw busy()
+      // Repeat the lookup on confirmation: the destination may have reconnected.
+      const answer = await this.host.callRemote({ kind: 'has_bot', hostId: move.hostId, botId })
+      if (answer.ok) {
+        if (answer.data === true)
+          throw new HostError('conflict', tYuyu('botMoveArrived', { host: move.hostName }))
+        if (answer.data !== false) throw busy()
+      } else {
+        if (answer.code !== 'offline' && answer.code !== 'timeout')
+          throw new HostError('conflict', answer.message)
+        if (!confirmOffline) return { confirmOffline: true }
+      }
+      await this.host.writeBot(botId, async () => {
+        const current = this.host.bots.get(botId)
+        if (!current?.paused || current.relocatedTo || (await pendingMove(file))?.moveId !== moveId)
+          throw busy()
+        const next = {
+          ...current,
+          paused: move.paused,
+          updatedAt: this.host.now(),
+          homeClaimedAt: Math.max(this.host.now(), (current.homeClaimedAt ?? 0) + 1),
+        }
+        await rm(file)
+        try {
+          await this.host.storage.saveBotConfig(next)
+        } catch (error) {
+          await writeFileAtomic(file, JSON.stringify(move), 0o600)
+          throw error
+        }
+        this.host.bots.set(botId, next)
+      })
+      await this.host.channels.syncAll()
+      await this.host.emitBotChanged(this.host.bots.get(botId)!)
+    } finally {
+      this.moving.delete(botId)
+    }
+  }
 
   /**
    * A zip of the Bot's definition, ROLE.md, chats, memory and space, for the user to keep before
@@ -272,6 +345,11 @@ export class BotMoves {
     const botId = bot.id
     // The other computer has it already, and only clearing this copy away failed.
     if (bot.relocatedTo?.leaving) return this.finishLeaving(bot)
+    const pendingFile = this.pendingFile(botId)
+    const pending = await pendingMove(pendingFile)
+    if (pending && pending.hostId !== hostId) {
+      throw new HostError('conflict', tYuyu('botMoveWaiting', { host: pending.hostName }))
+    }
     const unfinished = [...this.host.requests.values()].some(
       (r) => r.botId === botId && !BOT_TERMINAL_STATUSES.has(r.status),
     )
@@ -402,10 +480,13 @@ export class BotMoves {
     }
     // A timeout says nothing about delivery. Keep the same id and the original pause
     // setting across restarts, and reserve leaving for an acknowledged transfer.
-    const pendingFile = path.join(this.host.storage.botDir(botId), 'move-out.json')
-    const pending = await pendingMove(pendingFile)
-    if (pending && pending.hostId !== hostId) throw new HostError('conflict', tYuyu('botMoveBusy'))
-    const transfer = pending ?? { moveId: randomUUID(), hostId, paused: latestBot.paused }
+    const transfer = pending ?? {
+      moveId: randomUUID(),
+      hostId,
+      hostName: target.name,
+      at: this.host.now(),
+      paused: latestBot.paused,
+    }
     if (!pending) await writeFileAtomic(pendingFile, JSON.stringify(transfer), 0o600)
     const outgoing = { ...bundle.bot, paused: transfer.paused, moveId: transfer.moveId }
     const current = this.host.bots.get(botId)

@@ -548,6 +548,14 @@ export function botsValidators(
     'bots.moveHome': (params) => {
       const o = fields(params)
       const skipUnread = optionalString(o, 'skipUnread', 64)
+      if (o.keepHere !== undefined) {
+        return {
+          botId: string(o, 'botId', ID_CHARS),
+          hostId: string(o, 'hostId', ID_CHARS),
+          keepHere: string(o, 'keepHere', 64),
+          confirmOffline: optionalFlag(o, 'confirmOffline') === true,
+        }
+      }
       return {
         botId: string(o, 'botId', ID_CHARS),
         hostId: string(o, 'hostId', ID_CHARS),

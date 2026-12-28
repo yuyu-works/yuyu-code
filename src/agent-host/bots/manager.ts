@@ -4804,6 +4804,7 @@ export class BotManager {
       : undefined
     return {
       ...baseBot,
+      ...(await this.moves.pendingView(latestBot)),
       ...(viewRouting ? { routing: viewRouting } : {}),
       // Always there, so a client can tell a Kettu that knows it from an older one.
       ownTools: latestBot.ownTools ?? [],
@@ -5638,6 +5639,7 @@ export class BotManager {
     await this.writeBot(botId, async () => {
       const current = this.bots.get(botId)
       if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
+      if (changes.paused === false) await this.moves.checkResume(botId)
       const { grants: nextGrants } = this.validChanges(current, changes)
       const next: Bot = { ...describedBy(current, changes) }
       if (changes.name !== undefined) next.name = changes.name.trim()
@@ -6821,6 +6823,7 @@ export class BotManager {
           next.homeClaimedAt = item.homeClaimedAt
         }
         if (item.forceInstantiate) {
+          await this.moves.checkResume(latest.id)
           delete next.relocatedTo
           next.paused = false
           next.homeClaimedAt = Math.max(
@@ -7378,6 +7381,12 @@ export class BotManager {
    */
   moveHome(botId: string, hostId: string, skipUnread?: string): Promise<void> {
     return this.moves.moveHome(botId, hostId, skipUnread)
+  }
+
+  async keepHere(botId: string, moveId: string, confirmOffline: boolean) {
+    const result = await this.moves.keepHere(botId, moveId, confirmOffline)
+    if (!result && !this.bots.get(botId)?.paused) this.scheduleDrainForBots([botId])
+    return result
   }
 
   /**

@@ -1494,6 +1494,17 @@ export async function handleBotRemoteCall(params: {
         return await sendRemoteBotSession({ call, hosts, callHost })
       case 'stop_session':
         return await stopRemoteBotSession({ call, callHost })
+      case 'has_bot': {
+        const list = (await callHost(
+          call.hostId,
+          'bots.list',
+          undefined,
+        )) as Partial<BotList> | null
+        if (!Array.isArray(list?.bots) || !list.bots.every((bot) => typeof bot?.id === 'string')) {
+          return { ok: false, code: 'failed', message: 'Bot list is unavailable.' }
+        }
+        return { ok: true, data: list.bots.some((bot) => bot.id === call.botId) }
+      }
       case 'count_bot_requests': {
         // Older hosts return the work of all Bots together. Only the total needs to cross the bridge.
         const list = (await callHost(

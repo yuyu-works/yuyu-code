@@ -7,6 +7,13 @@
     "folderChanged": "The folder has changed. Review the path and ask for a new card.",
     "limit": "This Bot has reached its limit of {{max}} grants. Remove one grant and try again."
   },
+  "botMoveWaiting": "The move to {{host}} is unconfirmed. Choose “Try again” or “Keep here” in the app on this computer.",
+  "botMoveArrived": "This Bot is already on {{host}}. To keep it here, delete it there or move it back from there.",
+  "botMoveBanner": "Waiting for {{host}} to confirm the move. The Bot is paused here so it only runs on one computer.",
+  "botMoveRetry": "Try again",
+  "botMoveKeep": "Keep here",
+  "botMoveKeepTitle": "Keep this Bot here?",
+  "botMoveKeepBody": "We can’t check whether {{host}} received this Bot. If it did, keeping it here will leave two copies. Delete one when you reconnect.",
   "botMoveBusy": "This Bot is already moving. Try again later.",
   "botMovePending": "“{{name}}” still has pending webhook calls ({{count}}). Let them finish before moving the Bot.",
   "botMoveHistoryLimit": "Update Kettu on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.",
