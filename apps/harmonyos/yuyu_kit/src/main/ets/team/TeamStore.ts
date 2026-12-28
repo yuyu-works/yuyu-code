@@ -45,6 +45,8 @@ export interface TeamRows {
   scopes: Map<string, TeamChainRow[]>;
   /** When the server did not know the account in the team for the last time while it was being restored, or 0. */
   missedAt: number;
+  /** A missing project is no proof that a leave succeeded. Retain its keys until a grant returns. */
+  heldProjects?: string[];
 }
 
 /** A request of this device whose keys are gone. */
@@ -96,6 +98,12 @@ export interface TeamFarewell {
   at: number;
 }
 
+/** A departure awaiting a membership check or just local cleanup. Null project means the whole team. */
+export interface TeamDeparture {
+  projectId: string | null;
+  confirmed: boolean;
+}
+
 export interface TeamSaved {
   rows: TeamRows;
   keys: TeamKeys;
@@ -131,6 +139,7 @@ const KEYS = 'keys';
 const CONTENT = 'content';
 const MARKS = 'marks.json';
 const FAREWELL = 'farewell.json';
+const LEAVING = 'leave.json';
 const LAST_USE = 'last.json';
 const NONCE_BYTES = 12;
 /** How long after a restore somebody may still bring back what the server lacks. */
@@ -178,10 +187,14 @@ function readRecord(text: string): TeamRows {
       scopes.set(id, readRows(projects[id]));
     }
   }
-  const { deviceId, missedAt } = file;
-  return {
+  const { deviceId, missedAt, heldProjects } = file;
+  const rows: TeamRows = {
     deviceId: isTeamUuid(deviceId) ? deviceId : '', scopes, missedAt: typeof missedAt === 'number' ? missedAt : 0,
   };
+  if (Array.isArray(heldProjects)) {
+    rows.heldProjects = heldProjects.filter(isTeamUuid);
+  }
+  return rows;
 }
 
 function readMarks(text: string): TeamMarks {
@@ -224,6 +237,38 @@ export class TeamStore {
     return (await this.files.list(this.folder)).filter((name: string): boolean => isTeamUuid(name)).sort();
   }
 
+  /** Written before dispatch so that a lost receipt or an interrupted cleanup cannot reopen old data. */
+  async recordDeparture(teamId: string, departure: TeamDeparture | null): Promise<void> {
+    const path = this.path(teamId, LEAVING);
+    if (departure === null) {
+      await this.files.remove(path);
+    } else {
+      await this.files.write(path, utf8Encode(JSON.stringify(departure)));
+    }
+  }
+
+  async departure(teamId: string): Promise<TeamDeparture | null> {
+    const bytes = await this.load(teamId, LEAVING);
+    if (bytes === null) {
+      return null;
+    }
+    try {
+      const file = JSON.parse(utf8Decode(bytes)) as TeamJson;
+      const { projectId, confirmed } = file;
+      if (typeof confirmed === 'boolean') {
+        if (projectId === null) {
+          return { projectId: null, confirmed };
+        }
+        if (isTeamUuid(projectId)) {
+          return { projectId, confirmed };
+        }
+      }
+    } catch {
+      // A damaged marker gives no permission to read the team or erase it.
+    }
+    throw new TeamStoreError('unreadable');
+  }
+
   async read(teamId: string): Promise<TeamSaved> {
     const farewell = await this.readFarewell(teamId);
     const marks = await this.readMarks(teamId);
@@ -249,8 +294,8 @@ export class TeamStore {
         projects[id] = list;
       }
     });
-    const { deviceId, missedAt, scopes } = rows;
-    const text = JSON.stringify({ format: FORMAT, deviceId, missedAt, team: scopes.get('') ?? [], projects });
+    const { deviceId, missedAt, scopes, heldProjects } = rows;
+    const text = JSON.stringify({ format: FORMAT, deviceId, missedAt, team: scopes.get('') ?? [], projects, heldProjects });
     await this.files.write(this.path(teamId, RECORD), utf8Encode(text));
   }
 

@@ -4,8 +4,10 @@
 import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { backSteps } from '../main/ets/state/BackSteps.ts';
+import { emptySecuritySnapshot } from '../main/ets/state/SecurityLockModel.ts';
 import * as instanceText from '../main/ets/yuyu/YuyuInstanceText.ts';
 import * as pageText from '../main/ets/yuyu/YuyuTeamPageText.ts';
+import * as leaveText from '../main/ets/yuyu/YuyuTeamLeave.ts';
 import * as teamText from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { teamStepText } from '../main/ets/yuyu/YuyuTeamStepText.ts';
 import { projectWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
@@ -47,7 +49,7 @@ export class Pages {
     const stop = (timer) => this.timers.delete(timer);
     this.parts = {
       ...kit, ...instanceText, ...teamText, ...pageText, TeamFlows, TeamInviteFlow, TeamJoinFlow, TeamLetInFlow,
-      TeamRevokeFlow, teamJoinCard, teamStepText, projectWaitingCount,
+      ...leaveText, emptySecuritySnapshot, TeamRevokeFlow, teamJoinCard, teamStepText, projectWaitingCount,
       takeTeamInvite: () => null, canScanQr: () => false, backSteps,
       TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
       setTimeout: after, setInterval: (run, ms) => after(run, ms, ms), clearTimeout: stop, clearInterval: stop,

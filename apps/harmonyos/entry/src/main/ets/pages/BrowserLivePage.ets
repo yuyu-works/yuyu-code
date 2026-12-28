@@ -3,11 +3,12 @@
 // - Address bar (Back, Forward, URL input, Reload, `•••` menu with Page Size Desktop/Tablet/Phone).
 // - Scaled viewport stage over `SurfaceDiagonalTray` with `computeBrowserViewportFit`, fox-orange glow + `AgentPointerBadge`,
 //   tap-guard `SurfaceTapGuardBubble`, purple `asks` banner, and unified Liquid Glass `SurfaceOperatorCard`.
-// A host without `browser-control` answers none of the controls, so its tabs are only shown.
+// A phone may select a listed tab without being able to drive the browser.
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   BROWSER_CONTROL_FEATURE,
+  BROWSER_SELECT_TAB_FEATURE,
   BROWSER_PAGE_SIZES,
   browserPageSizeSpec,
   computeBrowserViewportFit,
@@ -22,7 +23,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
-import type { HostWireEvent } from '../state/LiveSessions';
+import { securityLock } from '../state/SecurityLockStore';
 import { mediaBytesToDataUrl } from '../state/MediaProtocol';
 import {
   buildBrowserHandBackParams,
@@ -33,7 +34,6 @@ import {
   buildBrowserTabActionParams,
   buildControlAnswerAskParams,
   parseBrowserTabsRpcResult,
-  parseBrowserTabsWireEvent,
   parseLiveScreenshotFrame,
 } from '../state/MobileDeviceProtocol';
 import type { ThemePalette } from '../theme/Palette';
@@ -55,6 +55,11 @@ import {
 import { TurnDots } from '../components/TurnDots';
 import { backSteps } from '../state/BackSteps';
 import { BackArrow } from '../components/BackStep';
+import { browserTabsText } from '../yuyu/YuyuBrowserText';
+
+interface BrowserTabsReply {
+  tabs?: Object[];
+}
 
 function rawIdFromFullSession(fullSessionId: string): string {
   const idx = fullSessionId.indexOf('/');
@@ -78,9 +83,9 @@ function normalizeUrlInput(raw: string): string {
 
 @Component
 export struct BrowserLivePage {
-  @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
-  @Prop sessionId: string = '';
+  @ObjectLink @Watch('followTabs') store: AppStore;
+  @Prop @Watch('followTabs') hostId: string = '';
+  @Prop @Watch('followTabs') sessionId: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -88,7 +93,7 @@ export struct BrowserLivePage {
   onClose?: () => void;
   onReferenceInConversation?: (text: string) => void;
 
-  @State private loading: boolean = true;
+  @State private tabRefresh: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
   @State private tabs: SessionBrowserTab[] = [];
   @State private selectedTabId: string = '';
   @State private addressDraft: string = '';
@@ -101,34 +106,85 @@ export struct BrowserLivePage {
   @State private stageHeight: number = 460;
   @State private frameDataUrl: string = '';
   private unsub: HostEventUnsubscribe | null = null;
+  private visible: boolean = false;
+  private openedOwner: string = '';
+  private target: string = '';
+  private observedTabs?: SessionBrowserTab[];
+  private readVersion: number = 0;
+  private listVersion: number = 0;
+  private pickVersion: number = 0;
+  private canPick?: () => boolean;
   private pollTimer: number = -1;
   private screenshotUnsupported: boolean = false;
 
   aboutToAppear(): void {
-    const cached = this.store.browserTabsForSession(this.sessionId);
-    if (cached.length > 0) {
-      this.tabs = cached;
-      this.selectBestTab(cached);
-    }
-    this.unsub = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
-      if (hId !== this.hostId) return;
-      const parsed = parseBrowserTabsWireEvent(ev.type, ev.raw);
-      if (parsed === null) return;
-      if (parsed.sessionId !== this.rawSessionId() && parsed.sessionId !== this.sessionId) return;
-      this.tabs = parsed.tabs;
-      this.syncSelectionAfterUpdate(parsed.tabs);
+    this.visible = true;
+    this.openedOwner = this.store.workflowOwner();
+    this.unsub = this.store.onHostConnectionChange((id: string): void => {
+      if (this.visible && (!id || id === this.hostId)) this.switchSession();
     });
-    void this.reloadTabs();
+    this.switchSession();
     this.pollTimer = setInterval((): void => {
       void this.refreshLiveFrame();
     }, 2000);
   }
 
   aboutToDisappear(): void {
+    this.visible = false;
+    this.readVersion++;
+    this.canPick = undefined;
     clearInterval(this.pollTimer);
     if (this.unsub !== null) {
       this.unsub();
       this.unsub = null;
+    }
+  }
+
+  private tabTarget(): string {
+    if (!this.visible || !this.hostId || !this.sessionId.startsWith(this.hostId + '/') ||
+      !this.rawSessionId() || this.store.activeSessionId !== this.sessionId ||
+      !this.store.inForeground || !this.store.hostOnline(this.hostId)) return '';
+    // The resolution scope includes the pairing and the account and server generations.
+    return JSON.stringify([this.sessionId, this.store.overviewResolutionScope(this.hostId),
+      this.store.hostConnectionGeneration(this.hostId), this.store.workflowOwner(), this.supportsPicking()]);
+  }
+
+  private supportsPicking(): boolean {
+    return this.store.hostWelcomeFeatures(this.hostId).includes(BROWSER_SELECT_TAB_FEATURE);
+  }
+
+  private pickGuard(): (() => boolean) | undefined {
+    if (!this.supportsPicking() || this.openedOwner !== this.store.workflowOwner() ||
+      !this.store.overviewResolutionScope(this.hostId)) return undefined;
+    const allowed = this.store.hostWriteGuard(this.hostId);
+    const current = (): boolean => {
+      const lock = securityLock.snapshot();
+      return lock.loaded && !lock.locked && !lock.authenticating && allowed();
+    };
+    return current() ? current : undefined;
+  }
+
+  private switchSession(): void {
+    this.readVersion++;
+    this.canPick = undefined;
+    this.target = this.tabTarget();
+    this.tabRefresh = 'idle';
+    this.tabs = [];
+    this.selectBestTab(this.tabs);
+    this.frameDataUrl = '';
+    this.tapGuardOpen = false;
+    this.allTabsOpen = false;
+    if (this.target) void this.reloadTabs();
+  }
+
+  private followTabs(): void {
+    if (!this.visible) return;
+    if (this.target !== this.tabTarget()) {
+      this.switchSession();
+    } else if (this.target && this.observedTabs !== this.store.browserTabsBySession[this.sessionId]) {
+      // LiveSessions publishes browser.tabs through the session cache. A change invalidates
+      // older reads, but only a fresh reply to this page can authorize a pick.
+      void this.reloadTabs();
     }
   }
 
@@ -179,29 +235,73 @@ export struct BrowserLivePage {
     } else {
       this.selectBestTab(list);
     }
-    void this.refreshLiveFrame();
   }
 
-  async reloadTabs(): Promise<void> {
-    if (this.hostId.length === 0 || this.rawSessionId().length === 0) {
-      this.loading = false;
-      return;
-    }
+  async reloadTabs(retry: boolean = false): Promise<void> {
+    if (!this.target || this.target !== this.tabTarget()) return;
+    if (retry && this.tabRefresh !== 'failed') return;
+    if (this.tabs.length === 0 || this.tabRefresh === 'failed') this.tabRefresh = 'loading';
+    const read = ++this.readVersion;
+    this.canPick = undefined;
+    this.observedTabs = this.store.browserTabsBySession[this.sessionId];
+    const current = (): boolean => read === this.readVersion && this.target === this.tabTarget() &&
+      this.observedTabs === this.store.browserTabsBySession[this.sessionId];
     try {
+      const allowed = this.pickGuard();
       const raw = await this.store.requestHost(
         this.hostId,
         'browser.tabs',
         buildBrowserSessionParams(this.rawSessionId()),
       );
+      if (!current()) return;
       const parsed = parseBrowserTabsRpcResult(raw);
+      // The shared parser also returns [] when it cannot read any of the rows.
+      if (parsed.length === 0) {
+        const rows: Object[] | undefined = Array.isArray(raw) ? raw : (raw as BrowserTabsReply | null)?.tabs;
+        if (!Array.isArray(rows) || rows.length > 0) throw new Error('Invalid browser tab list');
+      }
+      this.listVersion = read;
       this.tabs = parsed;
-      this.syncSelectionAfterUpdate(parsed);
+      if (allowed !== undefined && allowed()) {
+        this.canPick = (): boolean => current() && allowed();
+      }
     } catch {
-      const fallback = this.store.browserTabsForSession(this.sessionId);
-      this.tabs = fallback;
-      this.syncSelectionAfterUpdate(fallback);
-    } finally {
-      this.loading = false;
+      if (!current()) return;
+      const cached = this.observedTabs;
+      if (this.supportsPicking() || cached === undefined || cached.length === 0) {
+        this.tabRefresh = 'failed';
+        return;
+      }
+      this.listVersion = read;
+      this.tabs = cached;
+    }
+    this.tabRefresh = 'ready';
+    this.syncSelectionAfterUpdate(this.tabs);
+    if (!retry) void this.refreshLiveFrame();
+  }
+
+  private async pickTab(tab: SessionBrowserTab): Promise<void> {
+    const allowed = this.canPick;
+    if (this.listVersion !== this.readVersion || !this.target || this.target !== this.tabTarget() ||
+      !this.tabs.includes(tab) || this.observedTabs !== this.store.browserTabsBySession[this.sessionId] ||
+      (allowed !== undefined && !allowed())) return;
+    const pick = ++this.pickVersion;
+    this.selectedTabId = tab.id;
+    this.addressDraft = tab.url ?? '';
+    this.tapGuardOpen = false;
+    this.allTabsOpen = false;
+    void this.refreshLiveFrame();
+
+    if (!allowed || !tab.id.trim() || tab.id.length > 64 ||
+      this.tabs.filter((item: SessionBrowserTab): boolean => item.id === tab.id).length !== 1) return;
+    const current = (): boolean => pick === this.pickVersion && allowed();
+    if (!current()) return;
+    try {
+      // Acceptance only queues the switch. Leave the desktop's active flag to its next report.
+      await this.store.requestHost(this.hostId, 'browser.selectTab',
+        buildBrowserTabActionParams(this.rawSessionId(), tab.id), undefined, current, 'noReplay');
+    } catch {
+      if (current()) this.store.showToast(browserTabsText(this.language).selectionUnconfirmed);
     }
   }
 
@@ -209,6 +309,7 @@ export struct BrowserLivePage {
     if (this.screenshotUnsupported || !this.canControl()) return;
     const tab = this.currentTab();
     if (tab === null || tab.released === true || this.hostId.length === 0) return;
+    const pick = this.pickVersion;
     try {
       const raw = await this.store.requestHost(
         this.hostId,
@@ -216,7 +317,7 @@ export struct BrowserLivePage {
         buildBrowserTabActionParams(this.rawSessionId(), tab.id),
       );
       const frame = parseLiveScreenshotFrame(raw);
-      if (frame !== null) {
+      if (frame !== null && this.visible && pick === this.pickVersion && tab === this.currentTab()) {
         this.frameDataUrl = mediaBytesToDataUrl(frame.data, frame.mime);
       }
     } catch (err) {
@@ -422,7 +523,30 @@ export struct BrowserLivePage {
   }
 
   private tabRowKey(tab: SessionBrowserTab): string {
-    return JSON.stringify([tab.id, tab.by, tab.title, tab.url, tab.control, tab.allowed, tab.released, this.canControl()]);
+    return JSON.stringify([this.listVersion, tab.id, tab.by, tab.title, tab.url, tab.control, tab.allowed,
+      tab.released, this.canControl()]);
+  }
+
+  @Builder
+  private TabRefreshNotice() {
+    if (this.tabRefresh === 'failed') {
+      Row({ space: 8 }) {
+        Text(browserTabsText(this.language).refreshFailed)
+          .fontSize(13).fontColor(this.palette.ink2).layoutWeight(1);
+        Button(browserTabsText(this.language).retry)
+          .height(32).fontSize(13).fontWeight(600)
+          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+          .onClick((): void => { void this.reloadTabs(true); });
+      }.width('100%').padding({ left: 12, right: 12, bottom: 8 });
+    } else if (this.tabRefresh === 'loading') {
+      Stack() {
+        TurnDots({ phase: 'read', color: this.palette.control, dotGridSize: 24, reduceMotion: this.store.reduceMotion });
+      }
+      .margin({ bottom: 8 })
+      .accessibilityGroup(true)
+      .accessibilityLevel('yes')
+      .accessibilityText(browserTabsText(this.language).refreshing);
+    }
   }
 
   @Builder
@@ -451,12 +575,8 @@ export struct BrowserLivePage {
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
-      .onClick((): void => {
-        this.selectedTabId = tab.id;
-        this.addressDraft = tab.url ?? '';
-        this.allTabsOpen = false;
-        void this.refreshLiveFrame();
-      });
+      .enabled(this.tabRefresh === 'ready')
+      .onClick((): void => { void this.pickTab(tab); });
 
       Text('•••')
         .fontSize(14).fontColor(this.palette.ink3).padding(6)
@@ -485,6 +605,8 @@ export struct BrowserLivePage {
             });
         }
       }.width('100%').alignItems(VerticalAlign.Center);
+
+      this.TabRefreshNotice();
 
       Scroll() {
         Column({ space: 10 }) {
@@ -562,19 +684,15 @@ export struct BrowserLivePage {
                 dimmed: tab.released === true,
                 palette: this.palette,
                 isDark: this.isDark,
-                onSelect: (): void => {
-                  this.selectedTabId = tab.id;
-                  this.addressDraft = tab.url ?? '';
-                  this.tapGuardOpen = false;
-                  void this.refreshLiveFrame();
-                },
+                onSelect: (): void => { void this.pickTab(tab); },
               });
-            }, (t: SessionBrowserTab): string => `bt:${t.id}:${t.control ?? ''}:${t.title ?? ''}:${t.released ? 'r' : ''}`);
+            }, (t: SessionBrowserTab): string => this.tabRowKey(t));
           }
           .padding({ left: 12, right: 4 });
         }
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
+        .enabled(this.tabRefresh === 'ready')
         .layoutWeight(1);
 
         // Tab count pill -> All tabs sheet
@@ -602,6 +720,10 @@ export struct BrowserLivePage {
       .padding({ top: 6, bottom: 8, right: 12 })
       .backgroundColor(this.palette.app)
       .alignItems(VerticalAlign.Center);
+
+      if (this.tabs.length > 0) {
+        this.TabRefreshNotice();
+      }
 
       // Address bar
       if (this.currentTab() !== null) {
@@ -717,9 +839,14 @@ export struct BrowserLivePage {
       Stack({ alignContent: Alignment.Bottom }) {
         SurfaceDiagonalTray({ palette: this.palette, isDark: this.isDark });
 
-        if (this.loading) {
-          Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
-            .width('100%').height('100%').justifyContent(FlexAlign.Center);
+        if (this.tabs.length === 0 && this.tabRefresh !== 'ready') {
+          Column() {
+            if (this.tabRefresh === 'idle' && !this.store.hostOnline(this.hostId)) {
+              Text(this.copy().deviceUnavailable).fontSize(15).fontColor(this.palette.ink3);
+            } else {
+              this.TabRefreshNotice();
+            }
+          }.width('100%').height('100%').justifyContent(FlexAlign.Center);
         } else if (this.currentTab() === null) {
           Column({ space: 10 }) {
             YuyuIcon({ icon: 'browser', iconSize: 32, tint: this.palette.faint });
