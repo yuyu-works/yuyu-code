@@ -553,13 +553,21 @@ import {
 import { RoutineResults } from './routine-results'
 import { BotRoutineRuns, routineRunKey } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
+import {
+  handoffDeletions,
+  handoffRequestIds,
+  historyOrigin,
+  historyView,
+  markDeletedHandoffWork,
+  type HandoffHistoryEntry,
+} from './handoff-ledger'
 import { isUnseenFailure, UnseenFailures } from './unseen-failures'
 import { TempRounds } from './temp-rounds'
 import { WorkStall } from './work-stall'
 import { BotGroups } from './bot-groups'
 import { BotMoves } from './bot-moves'
 import { isOpenBotRequest } from './bot-records'
-import type { BotRequestStart } from './records/calls'
+import type { BotRequestStart, HandoffDeletion } from './records/calls'
 import { BotPages } from './bot-pages'
 import { BotChatViews } from './chat-view'
 import { RequestLedger } from './request-ledger'
@@ -656,7 +664,7 @@ export class BotManager {
   /** Settled nested child hand-off outcomes keyed by parent work request ID until it finishes. */
   private readonly requestChildHandoffs = new Map<string, BotChildHandoffOutcome[]>()
   /** The latest hand-offs that ended, the newest first, for Tasks and the Collaboration tab. */
-  private handoffHistory: BotHandoffView[] = []
+  private handoffHistory: HandoffHistoryEntry[] = []
   /** Bounded in-memory prompts of settled handoffs so users can reassign recently ended handoffs. */
   private readonly endedHandoffPrompts = new Map<string, string>()
   /** Per-source serialization locks preventing concurrent bots.reassign calls from double-running. */
@@ -1262,7 +1270,7 @@ export class BotManager {
     this.requests.restore(storedRequests.requests, storedRequests.tails, storedRequests.starts)
     await this.requests.recall([
       ...storedRequests.requests.flatMap((req) => [req.parentRequestId, req.waitsFor]),
-      ...storedHandoffs.flatMap((item) => [...item.requestIds, item.sourceRequestId]),
+      ...storedHandoffs.flatMap((item) => [...handoffRequestIds(item), item.sourceRequestId]),
       ...Object.values(runtime.pendingReports).flat(),
       ...Object.values(runtime.channelWaiting).flatMap((kept) => kept.map((m) => m.requestId)),
       ...Object.values(runtime.webhookSessions).flatMap((kept) =>
@@ -1280,6 +1288,12 @@ export class BotManager {
     for (const [reqId, outcomes] of Object.entries(handoffLedger.requestChildHandoffs)) {
       if (outcomes.length > 0) this.requestChildHandoffs.set(reqId, outcomes)
     }
+    const deletions = await this.storage.records.pendingHandoffDeletions()
+    await this.recordHandoffDeletions(deletions, (id) => !this.requests.has(id)).catch(
+      (error: unknown) =>
+        this.deps.log('warn', `Could not save recovered hand-off deletions: ${String(error)}`),
+    )
+    if (this.disposed) return
     this.restoreRuntime(runtime, webhookCalls)
     this.loadedAt = this.now()
     this.loaded = true
@@ -4743,7 +4757,7 @@ export class BotManager {
   /** The hand-off `id` names, in flight or ended. */
   private handoffViewById(id: string): BotHandoffView | undefined {
     const ended = this.handoffHistory.find((item) => item.id === id)
-    if (ended) return ended
+    if (ended) return historyView(ended)
     const record = this.handoffs.get(id) ?? this.settlingHandoffs.get(id)
     return record ? this.handoffView(record) : undefined
   }
@@ -4763,11 +4777,11 @@ export class BotManager {
           (item.chain.includes(botId) || item.fromBotId === botId) &&
           (item.endedAt ?? item.createdAt) >= since,
       )
-      .map((item) =>
-        this.endedHandoffPrompts.has(item.id)
-          ? item
-          : { ...item, originalPromptUnavailable: true as const },
-      )
+      .map((item) => {
+        const view = historyView(item)
+        if (!this.endedHandoffPrompts.has(item.id)) view.originalPromptUnavailable = true
+        return view
+      })
     return [...live, ...ended]
       .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
       .slice(0, BOT_HANDOFF_VIEW_MAX)
@@ -5060,11 +5074,28 @@ export class BotManager {
 
   private async writeRequestsToStorage(): Promise<void> {
     const { removed } = this.requests
-    if (!(await this.storage.saveRequests([...this.requests.values()], removed))) return
-    this.requests.removalsSaved(removed)
+    const deletions = handoffDeletions(this.handoffs.values(), this.requests.pendingRemovals)
+    if (!(await this.storage.saveRequests([...this.requests.values()], removed, deletions))) return
+    if (removed.length) {
+      const confirmed = this.requests.removalsSaved(removed)
+      await this.recordHandoffDeletions(deletions, (id) => confirmed.has(id))
+    }
     const canGo = (request: BotRequest) =>
       this.storage.records.isRequestSaved(request) && !this.goesOn(request)
     this.requests.evict(this.now(), this.pinnedRequests(), canGo)
+  }
+
+  /** The database keeps the links until the file has caught up, including across a restart. */
+  private async recordHandoffDeletions(
+    deletions: readonly HandoffDeletion[],
+    missing: (id: string) => boolean,
+  ): Promise<void> {
+    if (!deletions.length || this.disposed) return
+    if (markDeletedHandoffWork(this.handoffs, deletions, missing)) await this.persistHandoffs()
+    if (this.disposed || this.storage.handoffsUnread) return
+    for (const id of new Set(deletions.map((link) => link.requestId))) {
+      await this.storage.records.removeList('handoff_deletion', id)
+    }
   }
 
   private writeHandoffsToStorage(): Promise<void> {
@@ -5827,7 +5858,7 @@ export class BotManager {
 
     let sourceRequest: BotRequest | null = null
     let liveHandoff: BotHandoffRecord | null = null
-    let endedHandoff: BotHandoffView | null = null
+    let endedHandoff: HandoffHistoryEntry | null = null
     let originBotId: string | null = null
     let sourceSessionId: string | null = null
     let title = ''
@@ -5910,7 +5941,7 @@ export class BotManager {
     let incomplete = false
     if (endedHandoff) {
       const stored = await this.storage.records.allRequests(endedHandoff.toBotId)
-      incomplete = !stored || stored.unread.length > 0
+      incomplete = endedHandoff.allRequestsPresent !== true || !stored || stored.unread.length > 0
       for (const { id, source } of stored?.requests ?? []) {
         if (source.kind === 'handoff' && source.handoffId === endedHandoff.id) requestIds.push(id)
       }
@@ -5933,8 +5964,9 @@ export class BotManager {
       ? [sourceRequest]
       : this.worksOfHandoff(liveHandoff ?? { id: endedHandoff!.id, requestIds })
     if (incomplete) works.push(undefined)
+    const origin = this.workOrigins.originOfWorks(works)
     const kept = {
-      turnOrigin: this.workOrigins.originOfWorks(works),
+      turnOrigin: endedHandoff ? historyOrigin(endedHandoff, works.length, origin) : origin,
       // Whoever asked for it may do less by now than when it began.
       keptCeiling: lowestGrantLevel(
         ...works.map((work) => work && this.outsideCeiling(work)),
@@ -16265,46 +16297,43 @@ export class BotManager {
       }
     }
 
-    const deletedByBot = new Map<string, string[]>()
-    const deletedRequestIds: string[] = []
+    const deletedRequestIds = await this.deleteEndedWork(toDelete, true)
+    return { deletedRequestIds, deletedSessionIds }
+  }
+
+  private async deleteEndedWork(
+    toDelete: ReadonlyMap<string, BotRequest>,
+    clearWaits: boolean,
+  ): Promise<string[]> {
+    const deletedRequestIds = [...toDelete.keys()]
     let releasedStartupSlot = false
     for (const req of toDelete.values()) {
       if (this.forgetRequestState(req)) releasedStartupSlot = true
-      deletedRequestIds.push(req.id)
-      const list = deletedByBot.get(req.botId)
-      if (list) list.push(req.id)
-      else deletedByBot.set(req.botId, [req.id])
     }
 
-    const updatedSiblings: BotRequest[] = []
-    for (const other of this.requests.values()) {
-      let changed = false
-      if (other.supersededBy && toDelete.has(other.supersededBy)) {
-        delete other.supersededBy
-        changed = true
-      }
-      if (other.waitsFor && toDelete.has(other.waitsFor)) {
-        delete other.waitsFor
-        changed = true
-      }
-      if (changed) updatedSiblings.push(other)
-    }
-
+    const updatedSiblings = this.requests.unlinkDeleted(toDelete, clearWaits)
     await this.persistRequests()
+    // The fallback file cannot remove database rows. Retry once before answering the caller.
+    const pending = () => deletedRequestIds.some((id) => this.requests.removalPending(id))
+    if (pending()) await this.persistRequests()
+    if (pending() || deletedRequestIds.some((id) => this.requests.has(id))) {
+      throw new HostError('unavailable', 'Could not confirm Bot work deletion.')
+    }
     for (const sibling of updatedSiblings) this.emitRequest(sibling)
     for (const req of toDelete.values()) {
       await this.reconcileHandoffsForRequest(req, { allowSettle: true })
       this.refreshReleaseForRequest(this.bots.get(req.botId), req)
     }
-    for (const [botId, ids] of deletedByBot) {
-      this.deps.emit({ type: 'bot.requestsRemoved', botId, requestIds: ids })
+    for (const [botId, work] of Map.groupBy(toDelete.values(), (req) => req.botId)) {
+      const requestIds = work.map((req) => req.id)
+      this.deps.emit({ type: 'bot.requestsRemoved', botId, requestIds })
       const bot = this.bots.get(botId)
       if (bot) await this.emitBotChanged(bot)
     }
     if (releasedStartupSlot || this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
     }
-    return { deletedRequestIds, deletedSessionIds }
+    return deletedRequestIds
   }
 
   /**
@@ -16366,40 +16395,7 @@ export class BotManager {
       }
     }
 
-    const deletedByBot = new Map<string, string[]>()
-    const deletedIds: string[] = []
-    let releasedStartupSlot = false
-    for (const req of toDelete.values()) {
-      if (this.forgetRequestState(req)) releasedStartupSlot = true
-      deletedIds.push(req.id)
-      const list = deletedByBot.get(req.botId)
-      if (list) list.push(req.id)
-      else deletedByBot.set(req.botId, [req.id])
-    }
-
-    const updatedSiblings: BotRequest[] = []
-    for (const other of this.requests.values()) {
-      if (other.supersededBy && toDelete.has(other.supersededBy)) {
-        delete other.supersededBy
-        updatedSiblings.push(other)
-      }
-    }
-
-    await this.persistRequests()
-    for (const sibling of updatedSiblings) this.emitRequest(sibling)
-    for (const req of toDelete.values()) {
-      await this.reconcileHandoffsForRequest(req, { allowSettle: true })
-      this.refreshReleaseForRequest(this.bots.get(req.botId), req)
-    }
-    for (const [botId, ids] of deletedByBot) {
-      this.deps.emit({ type: 'bot.requestsRemoved', botId, requestIds: ids })
-      const bot = this.bots.get(botId)
-      if (bot) await this.emitBotChanged(bot)
-    }
-    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
-      void this.drainQueuedResumes()
-    }
-    return deletedIds
+    return this.deleteEndedWork(toDelete, false)
   }
 
   /** Synchronously resolves effective agent and model for a Bot-bound routine (used by scheduler). */
@@ -21799,13 +21795,15 @@ export class BotManager {
   private worksOfHandoff(handoff: HandoffWorkIds): (BotRequest | undefined)[] {
     return [
       ...this.resolveHandoffRequests(handoff),
-      ...handoff.requestIds.filter((id) => !this.requests.has(id)).map(() => undefined),
+      ...handoffRequestIds(handoff)
+        .filter((id) => !this.requests.has(id))
+        .map(() => undefined),
     ]
   }
 
   private resolveDirectHandoffRequests(handoff: BotHandoffRecord): BotRequest[] {
     const direct: BotRequest[] = []
-    for (const id of handoff.requestIds) {
+    for (const id of handoffRequestIds(handoff)) {
       const req = this.requests.get(id)
       if (req) direct.push(req)
     }
@@ -21814,7 +21812,6 @@ export class BotManager {
 
   private hasActiveHandoffRequests(handoff: BotHandoffRecord): boolean {
     // One that did not read may still be open, and a hand-off that is settled does not come back.
-    if ([handoff.requestId, ...handoff.requestIds].some((id) => this.unreadRequest(id))) return true
     if (
       !handoff.requestId &&
       handoff.requestIds.length === 0 &&
@@ -21823,10 +21820,16 @@ export class BotManager {
     ) {
       return true
     }
-    for (const id of handoff.requestIds) {
+    const deleted = handoff.deletedRequestIds && new Set(handoff.deletedRequestIds)
+    for (const id of handoffRequestIds(handoff)) {
       const req = this.requests.get(id)
+      if (!req) {
+        if (this.requests.removalPending(id) || (!deleted?.has(id) && this.unreadRequest(id))) {
+          return true
+        }
+        continue
+      }
       if (
-        req &&
         req.archivedAt === null &&
         !req.supersededBy &&
         (!BOT_TERMINAL_STATUSES.has(req.status) ||
@@ -21842,7 +21845,8 @@ export class BotManager {
   private hasPendingMainReportForHandoff(botId: string, handoff: BotHandoffRecord): boolean {
     const pending = this.pendingReports.get(botId)
     if (!pending || pending.length === 0) return false
-    return pending.some((req) => handoff.requestIds.includes(req.id))
+    const ids = handoffRequestIds(handoff)
+    return pending.some((req) => ids.includes(req.id))
   }
 
   private buildHandoffDispatches(handoff: BotHandoffRecord): BotHandoffDispatchRef[] {
@@ -22494,8 +22498,16 @@ export class BotManager {
       if (deliverables.length > 0) handoff.deliverables = deliverables
       else delete handoff.deliverables
       const endedAt = this.now()
+      const works = this.worksOfHandoff(handoff)
       this.handoffHistory = [
-        { ...this.handoffView(handoff), status, endedAt },
+        {
+          ...this.handoffView(handoff),
+          status,
+          endedAt,
+          allRequestsPresent: !works.includes(undefined),
+          workOrigin: this.workOrigins.originOfWorks(works),
+          workCount: works.length,
+        },
         ...this.handoffHistory.filter((item) => item.id !== handoff.id),
       ].slice(0, MAX_HANDOFF_HISTORY)
       if (handoff.prompt) {
@@ -23146,7 +23158,7 @@ export class BotManager {
   ): Promise<void> {
     await this.reportToFolderWork(request)
     const direct = [...this.handoffs.values()].filter(
-      (h) => h.botId === request.botId && h.requestIds.includes(request.id),
+      (h) => h.botId === request.botId && handoffRequestIds(h).includes(request.id),
     )
     const directIds = new Set(direct.map((h) => h.id))
     for (const handoff of direct) {

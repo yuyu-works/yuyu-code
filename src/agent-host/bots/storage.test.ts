@@ -9,7 +9,7 @@ import { tempFolder } from '../testing/temp'
 import { UnreadableEntries } from '../unreadable'
 import { localBotRecords } from './bot-records'
 import type { BotRecordStore } from './records/calls'
-import { BOT_RECORDS_FILE, BotRecordsError } from './records/db'
+import { BOT_RECORDS_FILE, BOT_RECORDS_VERSION, BotRecordsError } from './records/db'
 import { BotStorage } from './storage'
 
 const BOT = 'bot-aabbcc112233'
@@ -212,6 +212,94 @@ describe('requests saved before the database', () => {
     const again = await openStorage(dir).loadRequests()
     expect(again).toHaveLength(2)
     expect(existsSync(requestsFile(dir))).toBe(false)
+  })
+
+  it.each(['unavailable', 'newer schema', 'first read only'])(
+    'starts from the fallback with an unreadable deletion list (%s)',
+    async (failure) => {
+      const dir = await tempFolder('kettu-bot-storage-')
+      const store = openStorage(dir)
+      const [removed, kept, extra] = [request(1), request(2), request(3)] as const
+      await store.saveRequests([removed, kept])
+      // Stop after the deletion commits, before the old file can be removed.
+      await store.records.saveRequests([kept], [removed.id])
+      await store.close()
+      writeOlderRequests(dir, [removed, kept, extra])
+      const original = readFileSync(requestsFile(dir), 'utf8')
+      const file = path.join(dir, 'state', BOT_RECORDS_FILE)
+      const version = (value: number) => {
+        const db = new DatabaseSync(file)
+        db.exec(`PRAGMA user_version = ${value}`)
+        db.close()
+      }
+      const records = flakyRecords(dir)
+      if (failure === 'newer schema') version(BOT_RECORDS_VERSION + 1)
+      records.down = failure === 'unavailable'
+      const offline = openStorage(dir, records)
+      if (failure === 'first read only') {
+        vi.spyOn(offline.records, 'deletedRequests').mockResolvedValueOnce(null)
+      }
+      const loaded = await offline.loadRequests()
+      expect(loaded).toMatchObject([removed, kept, extra])
+      expect(readFileSync(requestsFile(dir), 'utf8')).toBe(original)
+      await offline.saveRequests(loaded)
+      await offline.close()
+      if (failure === 'newer schema') version(BOT_RECORDS_VERSION)
+      const next = openStorage(dir)
+      expect((await next.loadRequests()).map(({ id }) => id).sort()).toEqual([kept.id, extra.id])
+      expect(existsSync(requestsFile(dir))).toBe(false)
+    },
+  )
+
+  it.each(['before', 'failed', 'after'])(
+    'never requeues completed fallback work when deletion stops %s commit',
+    async (cut) => {
+      const dir = await tempFolder('kettu-bot-storage-')
+      const records = flakyRecords(dir)
+      const store = openStorage(dir, records)
+      const queued = request(1, { status: 'queued', startedAt: null, endedAt: null })
+      const done = request(1, { updatedAt: 20, endedAt: 20, summary: 'Done' })
+      await store.saveRequests([queued])
+      records.down = true
+      expect(await store.saveRequests([done])).toBe(false)
+      records.down = cut === 'failed'
+      if (cut === 'failed') {
+        expect(await store.saveRequests([], [done.id])).toBe(false)
+      } else {
+        const commit = store.records.saveRequests.bind(store.records)
+        vi.spyOn(store.records, 'saveRequests').mockImplementationOnce(async (...args) => {
+          if (cut === 'after') await commit(...args)
+          throw new Error('Stopped')
+        })
+        await expect(store.saveRequests([], [done.id])).rejects.toThrow('Stopped')
+      }
+      await store.close()
+      for (let i = 0; i < 2; i++) {
+        const next = openStorage(dir)
+        expect(await next.loadRequests()).toMatchObject(cut === 'after' ? [] : [done])
+        await next.close()
+      }
+    },
+  )
+
+  it('keeps unrelated writes when the fallback cannot drop deleted work', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const records = flakyRecords(dir)
+    const store = openStorage(dir, records)
+    const removed = request(1)
+    const kept = request(2)
+    await store.saveRequests([removed, kept])
+    records.down = true
+    expect(await store.saveRequests([removed, { ...kept, title: 'Pending' }])).toBe(false)
+    records.down = false
+    const file = store.requests as unknown as { dropFile(): Promise<void> }
+    vi.spyOn(file, 'dropFile').mockRejectedValueOnce(new Error('blocked removal'))
+    const updated = { ...kept, title: 'Saved', updatedAt: 50 }
+    await expect(store.saveRequests([updated], [removed.id])).rejects.toThrow('blocked removal')
+    expect(await store.records.requests([kept.id])).toMatchObject([updated])
+    expect(await store.records.requests([removed.id])).toHaveLength(0)
+    await store.close()
+    expect(await openStorage(dir).loadRequests()).toMatchObject([updated])
   })
 
   it('repeat a move that stopped before the file went without losing a later change', async () => {

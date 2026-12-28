@@ -8,7 +8,7 @@ import { writeFileAtomic, type LogFn } from '../storage'
 import type { UnreadableEntries, UnreadableEntry } from '../unreadable'
 import type { UnreadableRows } from '../unreadable-rows'
 import type { BotRecords } from './bot-records'
-import type { BotRequestStart } from './records/calls'
+import type { BotRequestStart, HandoffDeletion } from './records/calls'
 import { BOT_RECORDS_FILE } from './records/db'
 import type { RequestSource } from './request-ledger'
 
@@ -44,6 +44,8 @@ function unclipped(request: BotRequest, before: BotRequest): BotRequest {
 export class RequestStore implements RequestSource {
   /** The file holds requests the database does not have. */
   private inFile = false
+  /** Until the next load can check deletions, even a later save must not reinsert old work. */
+  private deferImport = false
   /** The file did not read whole and could not be copied, so it stays as it is. */
   private stuck = false
   private windowRead = false
@@ -82,10 +84,19 @@ export class RequestStore implements RequestSource {
   async load(): Promise<LoadedRequests> {
     const held = await this.readFile()
     await this.rows.load()
-    const moved = held === null || (await this.moveIn(held.requests))
+    const deleted = held && (await this.records.deletedRequests())
+    this.deferImport = held !== null && deleted === null
+    if (this.deferImport) {
+      this.log('warn', 'Cannot check deleted work. Keeping requests in the file until restart.')
+    }
+    if (held && deleted?.size) {
+      held.requests = held.requests.filter(({ id }) => !deleted.has(id))
+    }
+    const moved = held === null || (!this.deferImport && (await this.moveIn(held.requests)))
     if (held && moved) {
       await this.dropFile()
       await held.finish()
+      if (deleted?.size && !this.stuck) await this.records.removeList('request_deletion', '')
     }
     // Only what stays in memory is compared from here on.
     for (const { id } of held?.requests ?? []) this.records.forgetRequest(id)
@@ -175,10 +186,29 @@ export class RequestStore implements RequestSource {
    * Saves the requests that changed and removes those deleted. While the database takes none, the
    * file holds every request in memory; false then.
    */
-  async save(requests: readonly BotRequest[], removed: readonly string[] = []): Promise<boolean> {
-    const saved = await this.records.saveRequests(requests, removed)
-    if (!saved) await this.writeFile(requests)
-    else if (this.inFile) await this.dropFile()
+  async save(
+    requests: readonly BotRequest[],
+    removed: readonly string[] = [],
+    deletions?: readonly HandoffDeletion[],
+  ): Promise<boolean> {
+    if (removed.length && this.stuck) {
+      if (!this.deferImport) await this.records.saveRequests(requests)
+      return false
+    }
+    const saved =
+      !this.deferImport && (await this.records.saveRequests(requests, removed, deletions))
+    if (!saved) {
+      // Until commit the file may be the only copy of a completion. Keep it alongside new work.
+      const keep = new Set(removed)
+      const previous =
+        this.inFile && keep.size
+          ? (JSON.parse(await readFile(this.file, 'utf8')) as RequestsEnvelope).requests
+          : []
+      await this.writeFile([...requests, ...previous.filter(({ id }) => keep.has(id))])
+    } else {
+      if (this.inFile) await this.dropFile()
+      if (removed.length) await this.records.removeList('request_deletion', '')
+    }
     this.inFile = !saved
     return saved
   }
