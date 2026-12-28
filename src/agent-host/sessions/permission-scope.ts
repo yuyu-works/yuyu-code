@@ -1,5 +1,9 @@
 // Automatic answers for tool requests in a session's project and granted folders.
-import { effectiveModeOf, effectiveTaskPermissionLevel } from '@shared/permission-modes'
+import {
+  effectiveModeOf,
+  effectiveTaskPermissionLevel,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
 import type { PermissionScope } from '@shared/routines'
 import { harnessOf, type ThreadEntry, type ToolEntry } from '@shared/thread'
 import { riskyRequest } from '../command-safety'
@@ -9,8 +13,17 @@ import { resolvedScopeAnswer, type ScopeCheckOptions } from '../routines/scope'
 import { isRanked, modeRank } from '../started-mode'
 import { STEP_SCOPE } from './constants'
 import type { SessionManagerDeps } from './deps'
+import type { SessionRecord } from '../storage'
 import type { Live } from './live'
 import { workDir } from './worktree-records'
+
+// A paired step is created through sessions.create and keeps its remote starter.
+export function readOnlyStepLevel(record: SessionRecord): WorkflowPermissionMode | undefined {
+  if (record.origin !== 'task' && !(record.origin === 'user' && record.remoteStartedBy))
+    return undefined
+  const policy = record.permissionPolicy
+  return policy?.readOnlyTaskLevel ?? (policy?.readOnly ? 'ask' : undefined)
+}
 
 export class SessionPermissionScope {
   constructor(private readonly deps: SessionManagerDeps) {}

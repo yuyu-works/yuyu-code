@@ -55,6 +55,7 @@ import { buildCatalog, CLAUDE_CODE, DEEPSEEK, modelCatalogScopeOf } from './cata
 import { ZCODE } from './agents/zcode'
 import { claudeSdkDriver } from './claude/driver'
 import type { PreToolUseHookInput, SdkMessage } from './claude/sdk'
+import { permissionOptions as claudePermissionOptions } from './claude/permissions'
 import { CodexConnection } from './codex/connection'
 import { configBackupsLedgerFile, SealedConfigBackups } from './config-backup'
 import { DshConnection } from './dsh/connection'
@@ -65,6 +66,7 @@ import {
   RewindPointMissingError,
   type AgentConnection,
   type OwnTitles,
+  type PermissionRequest,
   type PromptBlock,
   type PromptOptions,
   type RequeuedMessage,
@@ -23946,6 +23948,169 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       },
     }
   }
+
+  it.each(['full-access', 'auto', 'remote'] as const)(
+    'limits a read-only step grant to %s and remembers the decision',
+    async (kind) => {
+      const repo = path.join(dir, 'review')
+      await mkdir(repo, { recursive: true })
+      let target!: SessionTarget
+      const connection = {
+        newSession: async () => ({ sessionId: 'review', config: [makeClaudeMode()] }),
+        resumeSession: async () => ({ sessionId: 'review', config: [makeClaudeMode()] }),
+        register: (_: string, t: SessionTarget) => {
+          target = t
+        },
+        unregister: () => {},
+        reopen: () => {},
+        closeSession: async () => {},
+        cancel: async () => {},
+        prompt: vi.fn(() => new Promise(() => {})),
+        isClosed: false,
+        setConfigOption: async (_: string, _key: string, value: string) => [makeClaudeMode(value)],
+      }
+      const runtime = () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection,
+      })
+      let offersFullAccess = true
+      const agents = {
+        name: () => 'Claude Code',
+        offersFullAccess: () => offersFullAccess,
+        status: () => ({ limits: [], capabilities: { prompt: {} } }),
+        signedIn: () => {},
+        runtime,
+        ensureReady: async () => runtime(),
+      }
+      const stored = new Map<string, StoredThread>()
+      const threads: Partial<ThreadStore> = {
+        write: async (id, change) => {
+          const prev = stored.get(id)
+          const session = change.session ?? prev?.session
+          if (session)
+            stored.set(
+              id,
+              structuredClone({
+                head: change.head,
+                session,
+                entries: change.entries,
+                setAside: change.setAside ?? prev?.setAside ?? [],
+              }),
+            )
+        },
+        load: async (id) => structuredClone(stored.get(id) ?? null),
+        putOrigin: async () => undefined,
+      }
+      const { sessions } = manager({}, { agents, threads })
+      await sessions.load()
+      const base = { agentId: 'claude-code' as const, projectPath: repo, allowedPaths: ['docs/**'] }
+      const { id } =
+        kind === 'remote'
+          ? await sessions.create({
+              ...base,
+              permissionMode: 'ask',
+              remoteStartedBy: { hostId: 'peer', sessionId: 'starter', readOnlyTaskLevel: 'auto' },
+            })
+          : await sessions.createStep({
+              ...base,
+              worktree: null,
+              prepare: false,
+              options: {},
+              prompt: 'Review',
+              title: 'Audit',
+              task: { taskId: 't', stepId: 's', roundId: 'r' },
+              permission: {
+                source: 'explicit',
+                level: 'ask',
+                readOnly: true,
+                readOnlyTaskLevel: kind,
+              },
+            })
+      await sessions.open(id)
+      const command = (name: string) =>
+        toolRequest(name, { toolKind: 'execute', rawInput: 'git status' })
+      const expected = kind === 'full-access' ? 'bypassPermissions' : 'auto'
+      async function ask(request: PermissionRequest, offered: boolean, answer: string) {
+        const pending = target.requestPermission(request, new AbortController().signal)
+        const entry = (await sessions.snapshot(id))?.entries.find(
+          (e) => e.id === request.toolEntryId,
+        )
+        if (entry?.kind !== 'tool' || !entry.permission)
+          throw new Error('Expected a permission card')
+        expect(entry.permission.options.some((o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID)).toBe(
+          offered,
+        )
+        if (offered && request.toolEntryId === 'two') {
+          expect(entry.permission.options).toContainEqual(
+            expect.objectContaining({ id: KETTU_ALLOW_SESSION_OPTION_ID, sessionMode: expected }),
+          )
+        }
+        if (request.toolEntryId === 'disabled') offersFullAccess = false
+        await sessions.respond(id, entry.permission.requestId, { optionId: answer })
+        await pending
+      }
+      await ask({ ...command('must'), mustAsk: true }, false, 'reject')
+      await ask({ ...command('danger'), risk: 'destructive' }, false, 'reject')
+      await ask(
+        toolRequest('outside', {
+          toolKind: 'edit',
+          locations: [{ path: path.join(repo, 'other.ts') }],
+        }),
+        false,
+        'reject',
+      )
+      await ask(command('disabled'), true, KETTU_ALLOW_SESSION_OPTION_ID)
+      expect((await sessions.toolMode(id))?.id).toBe('default')
+      await ask(command('off'), false, 'reject')
+      offersFullAccess = true
+      await ask(command('one'), true, 'allow-once')
+      expect((await sessions.toolMode(id))?.id).toBe('default')
+      const second: PermissionRequest = command('two')
+      if (kind === 'remote') {
+        second.options = claudePermissionOptions(
+          'Bash',
+          {
+            suggestions: [
+              {
+                type: 'addRules',
+                behavior: 'allow',
+                destination: 'session',
+                rules: [{ toolName: 'Bash', ruleContent: 'git status' }],
+              },
+            ],
+          },
+          [],
+        )
+        expect(second.options.some((option) => option.ruleMeta)).toBe(true)
+      }
+      await ask(second, true, KETTU_ALLOW_SESSION_OPTION_ID)
+      expect((await sessions.toolMode(id))?.id).toBe(expected)
+      if (kind !== 'full-access') {
+        await ask(command('after-auto'), false, 'reject')
+        return
+      }
+      const checkAllowed = async (mgr: SessionManager, name: string) => {
+        const pending = target.requestPermission(command(name), new AbortController().signal)
+        const entry = (await mgr.snapshot(id))?.entries.find((e) => e.id === name)
+        expect(entry).toMatchObject({ kind: 'tool', permission: null })
+        expect(await pending).toEqual({ optionId: 'allow-once' })
+      }
+      await checkAllowed(sessions, 'three')
+      await ask({ ...command('still-must'), mustAsk: true }, false, 'reject')
+      const originalTarget = target
+      sessions.shutdown()
+      await sessions.flush()
+      const { sessions: reloaded } = manager({}, { agents, threads })
+      await reloaded.load()
+      await reloaded.sendFromKettu(id, 'Continue')
+      await vi.waitFor(() => {
+        expect(target).not.toBe(originalTarget)
+        expect(reloaded.surfaceAccessOf(id).fullAccess).toBe(true)
+      })
+      await checkAllowed(reloaded, 'four')
+    },
+  )
 
   it('captures workflowPermission from live and stored sessions and applies task policies across steps without polluting remembered modes', async () => {
     const repo = path.join(dir, 'repo-wf-perm')

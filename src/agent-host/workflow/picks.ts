@@ -4,6 +4,7 @@
 
 import type { AgentAccount, PlanLimit, RoleSuggests } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
+import { hasReadOnlySandbox } from '@shared/permission-modes'
 import { carriedEffort } from '@shared/effort'
 import {
   isInAutoModelPool,
@@ -91,6 +92,7 @@ export interface PickFacts {
     name: string
     prompt: string
     hint: string | null
+    readOnly?: true
     tools: StepTools
     /** What the step's role suggests; a hint for the pick, never a pin. */
     role?: RoleHint
@@ -107,6 +109,7 @@ export interface PickFacts {
     id: AgentId
     name: string
     harness: HarnessId
+    readOnlySandbox: boolean
     billing: 'subscription' | 'api_key' | 'other'
     account: string | null
     models: {
@@ -981,6 +984,7 @@ export function factsFor(
       name: step.name,
       prompt: step.prompt,
       hint: step.hint,
+      ...(step.permission === 'read-only' ? { readOnly: true as const } : {}),
       tools: structuredClone(step.tools),
       ...(step.role !== undefined && roles.has(step.role) ? { role: roles.get(step.role)! } : {}),
       reviews: reviewed(task, step).map((done) => ({
@@ -997,6 +1001,7 @@ export function factsFor(
       id: agent.id,
       name: agent.name,
       harness: agent.harness,
+      readOnlySandbox: hasReadOnlySandbox(agent.harness),
       billing: agent.apiKey
         ? 'api_key'
         : agent.account?.kind === 'account'

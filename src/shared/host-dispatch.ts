@@ -36,6 +36,8 @@ export interface RemoteStarterRef {
   sessionId: string
   /** The sending host verified the initiating user session and turn. Absent on older hosts. */
   ownerInitiated?: true
+  /** Only for a read-only workflow step. Never used as its starting permission. */
+  readOnlyTaskLevel?: WorkflowPermissionMode
   /** The skills and servers of the Bot whose session it is; older computers ignore them. */
   tools?: BotToolSet
 }

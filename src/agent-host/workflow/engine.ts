@@ -8884,10 +8884,15 @@ export class TaskEngine implements TaskSessionHooks {
     }
     const step = stepOf(task.workflow, stepId)
     if (step?.permission) {
-      return narrowTaskPermissionPolicy(task.permission ?? null, {
+      const narrowed = narrowTaskPermissionPolicy(task.permission ?? null, {
         level: stepPermissionCapMode(step.permission),
         ...(step.permission === 'read-only' ? { readOnly: true } : {}),
       })
+      if (step.permission !== 'read-only' || !narrowed) return narrowed
+      const readOnlyTaskLevel = task.permission?.readOnly
+        ? 'ask'
+        : (task.permission?.level ?? 'ask')
+      return readOnlyTaskLevel === 'ask' ? narrowed : { ...narrowed, readOnlyTaskLevel }
     }
     return resolveStepPermissionPolicy(task.permission ?? null, null)
   }

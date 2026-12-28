@@ -1133,3 +1133,72 @@ describe.each(['qoder', 'qoder-cn'] as const)('Qoder permissions for %s', (targe
     },
   )
 })
+
+describe('read-only step grants', () => {
+  const input = {
+    agentId: 'claude-code',
+    origin: 'task',
+    config: [modeSelect('default', CLAUDE_CHOICES)],
+    hasRoutineScope: true,
+    isPlainToolRequest: true,
+    toolKind: 'execute',
+    risk: 'safe',
+    heuristicRisky: false,
+    options: [{ id: 'allow', kind: 'allow_once' }],
+    readOnlyTaskLevel: 'full-access',
+  } as const
+  it('requires the task ceiling, explicit access support and a safe tool card', () => {
+    expect(resolveSessionAlwaysAllowAction(input)).toMatchObject({ value: 'bypassPermissions' })
+    for (const change of [
+      { readOnlyTaskLevel: 'ask' },
+      { readOnlyTaskLevel: 'accept-edits' },
+      { allowFullAccess: false },
+      { origin: 'bot_work' },
+      { origin: 'routine' },
+      { risk: 'risky' },
+      { risk: 'destructive' },
+      { heuristicRisky: true },
+      { isPlainToolRequest: false },
+    ] as const)
+      expect(resolveSessionAlwaysAllowAction({ ...input, ...change })).toBeNull()
+    expect(
+      resolveSessionAlwaysAllowAction({
+        ...input,
+        toolKind: 'edit',
+        readOnlyTaskLevel: 'accept-edits',
+      }),
+    ).toMatchObject({ value: 'acceptEdits' })
+  })
+
+  it('keeps native read-only sandboxes intact even without a routine scope', () => {
+    for (const agentId of ['codex', 'deepseek'] as const) {
+      const config = [modeSelect('read-only', agentId === 'codex' ? CODEX_CHOICES : DSH_CHOICES)]
+      expect(
+        resolveSessionAlwaysAllowAction({ ...input, agentId, config, hasRoutineScope: false }),
+      ).toBeNull()
+      expect(
+        resolveWorkflowStepPermission({
+          targetAgentId: agentId,
+          policy: {
+            source: 'explicit',
+            level: 'ask',
+            readOnly: true,
+            readOnlyTaskLevel: 'full-access',
+          },
+        }).mode?.value,
+      ).toBe('read-only')
+    }
+  })
+
+  it('cannot lift an asking task on a harness without a routine scope', () => {
+    expect(
+      resolveSessionAlwaysAllowAction({
+        ...input,
+        agentId: 'antigravity',
+        config: [modeSelect('default', AGY_CHOICES)],
+        hasRoutineScope: false,
+        readOnlyTaskLevel: 'ask',
+      }),
+    ).toBeNull()
+  })
+})

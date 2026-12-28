@@ -1,3 +1,4 @@
+import { createValidators } from '../validate'
 import { execFileSync } from 'node:child_process'
 import {
   existsSync,
@@ -11790,6 +11791,88 @@ describe('remote step explicit project guard (#7756)', () => {
       },
     }
   }
+
+  const audit = `format: 2
+name: Audit
+steps:
+  - id: inspect
+    name: Inspect
+    prompt: Inspect the changes.
+    next: check
+    options:
+      permission: read-only
+  - id: check
+    name: Check
+    prompt: Review the results.
+    next: done
+    options:
+      permission: read-only
+`
+  it('carries the read-only step grant ceiling alongside the narrowed policy', async () => {
+    const h = await harness({ workflows: { audit } })
+    await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.audit!,
+      text: 'Review',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'auto',
+    })
+    await h.settle()
+    expect(h.created[0]?.permission).toMatchObject({
+      level: 'ask',
+      readOnly: true,
+      readOnlyTaskLevel: 'auto',
+    })
+  })
+
+  it('keeps the read-only step grant ceiling through remote host validation', async () => {
+    const calls: HostBridgeCall[] = []
+    const h = await harness({
+      workflows: {
+        audit: audit.replace(
+          '      permission:',
+          '      host: mac-mini\n      project: repo\n      permission:',
+        ),
+      },
+      remote: makeRemoteBridge(() => [{ path: '/remote/repo', name: 'repo' }], calls),
+    })
+    await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.audit!,
+      text: 'Review',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+      permissionMode: 'full-access',
+    })
+    await h.settle()
+    const sent = calls.find((c) => c.kind === 'create_session')
+    if (!sent || sent.kind !== 'create_session') throw new Error('Missing remote session')
+    expect(createValidators('darwin')['sessions.create'](sent.params)).toMatchObject({
+      permissionMode: 'ask',
+      options: { mode: 'read-only' },
+      remoteStartedBy: { readOnlyTaskLevel: 'full-access' },
+    })
+  })
+
+  it('provides sandbox facts for read-only step grant decisions', async () => {
+    const h = await harness({
+      workflows: { audit },
+      agents: [
+        agent('claude-code', ['opus']),
+        agent('codex', ['gpt']),
+        agent('deepseek', ['deepseek'], { harness: 'deepseek' }),
+      ],
+    })
+    const task = await h.start('audit')
+    const report = await h.engine.report(h.sessionOf(task.id, 'inspect'), done)
+    expect(report.facts?.steps[0]).toMatchObject({ id: 'check', readOnly: true })
+    expect(report.facts?.agents).toMatchObject([
+      { id: 'claude-code', readOnlySandbox: false },
+      { id: 'codex', readOnlySandbox: true },
+      { id: 'deepseek', readOnlySandbox: true },
+    ])
+  })
 
   it.each(['inspect_session', 'send_session'] as const)(
     'keeps the session of a remote step when %s says its record did not read there',

@@ -1324,7 +1324,7 @@ import { ArchivedList } from './sessions/archived-list'
 import { noteMissingUpstream } from './sessions/missing-upstream'
 import type { ResolvedLaunchPath } from './mapped-paths'
 import { CommandLists } from './sessions/command-lists'
-import { SessionPermissionScope } from './sessions/permission-scope'
+import { readOnlyStepLevel, SessionPermissionScope } from './sessions/permission-scope'
 import { MappedSessionLaunch } from './sessions/mapped-launch'
 import { StreamedText } from './sessions/streamed-text'
 import { SubagentRecords } from './sessions/subagent-records'
@@ -12634,11 +12634,15 @@ export class SessionManager {
       prepared: null,
       routineMode: null,
       routineScope:
-        record.origin === 'bot_work' && !record.botModeChosen
-          ? reopenedWorkScope(record)
-          : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
-            ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
-            : null,
+        record.permissionPolicy?.readOnly &&
+        readOnlyStepLevel(record) &&
+        BOT_GATED_HARNESSES.has(harnessOf(record.agentId))
+          ? scopeOfLevel('read')
+          : record.origin === 'bot_work' && !record.botModeChosen
+            ? reopenedWorkScope(record)
+            : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
+              ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
+              : null,
       routineReadRoots: [],
       routineTurnStarted: saved && record.origin === 'routine',
       routineTurnEnded: saved && record.origin === 'routine',
@@ -16397,7 +16401,17 @@ export class SessionManager {
             ? 'auto'
             : params.permissionMode
         if (params.remoteStartedBy !== undefined) {
-          const policy: TaskPermissionPolicy = { source: 'explicit', level: effectiveLevel }
+          const readOnlyTaskLevel =
+            effectiveLevel === 'ask' && !params.scope
+              ? params.remoteStartedBy.readOnlyTaskLevel
+              : undefined
+          const policy: TaskPermissionPolicy = {
+            source: 'explicit',
+            level: effectiveLevel,
+            ...(readOnlyTaskLevel ? { readOnly: true, readOnlyTaskLevel } : {}),
+          }
+          if (readOnlyTaskLevel && BOT_GATED_HARNESSES.has(harness))
+            live.routineScope = scopeOfLevel('read')
           live.taskPermission = policy
           live.record.permissionPolicy = { ...policy }
         }
@@ -40123,6 +40137,17 @@ export class SessionManager {
           gateEntry?.kind === 'tool' &&
           riskyRequest(gateEntry.toolKind, gateEntry.rawInput, request.shell)
         ))
+    const readOnlyTaskLevel = readOnlyStepLevel(live.record)
+    const grantedStep =
+      readOnlyTaskLevel === 'full-access' &&
+      policyForGate?.level === 'full-access' &&
+      !policyForGate.readOnly &&
+      !request.mustAsk &&
+      !request.unlisted &&
+      !risky &&
+      !heuristicRisky &&
+      this.allowsAgentFullAccess(live.record.agentId) &&
+      this.surfaceAccessOf(live.id).fullAccess
     const fullAccessRoutineAutoAllow =
       live.record.origin === 'routine' &&
       live.record.bot !== undefined &&
@@ -40135,13 +40160,16 @@ export class SessionManager {
       !held &&
       !routineNeedsUser &&
       !request.askedByPlugin &&
-      (fullAccessRoutineAutoAllow ||
+      (grantedStep ||
+        fullAccessRoutineAutoAllow ||
         (!request.mustAsk &&
+          !readOnlyTaskLevel &&
           live.sessionAlwaysAllow &&
           (workDecision?.reason === 'other' || !this.surfaceAccessOf(live.id).fullAccess))) &&
       !workDecision?.requiresUser &&
       live.routineScope === null &&
-      (live.record.origin === 'task' ||
+      (grantedStep ||
+        live.record.origin === 'task' ||
         live.record.origin === 'bot_work' ||
         live.record.origin === 'bot_main' ||
         (isEnforcedPiUserSubsession && !this.isReadOnlyOrPlanMode(live.id)) ||
@@ -40218,20 +40246,29 @@ export class SessionManager {
       !(asked?.kind === 'tool' && asked.question !== undefined)
     const baseOptions = request.options
     const sessionAllowAction =
-      blockedByPath || request.mustAsk || request.askedByPlugin
+      blockedByPath ||
+      request.mustAsk ||
+      request.askedByPlugin ||
+      (readOnlyTaskLevel && (held || request.plan !== undefined))
         ? null
         : resolveSessionAlwaysAllowAction({
             agentId: live.record.agentId,
-            origin: live.record.origin,
+            origin: readOnlyTaskLevel ? 'task' : live.record.origin,
             config: live.thread.session.config,
             hasRoutineScope: scopeActive,
+            readOnlyTaskLevel,
             routineTurnEnded: live.routineTurnEnded && !this.routineRunActive(live),
             isAutoFix: this.autoFixSessions.has(live.id),
             isPlainToolRequest,
             toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
             risk: computedRisk,
             heuristicRisky,
-            options: baseOptions,
+            // A Claude rule suggestion grants just that rule. Keep it separate
+            // from the user's choice to change this step's mode.
+            options:
+              readOnlyTaskLevel && harnessOf(live.record.agentId) === 'claude-code'
+                ? baseOptions.filter((o) => !o.ruleMeta)
+                : baseOptions,
             allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
             ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
           })
@@ -40249,6 +40286,9 @@ export class SessionManager {
           : null
       const sessionOption: PermissionOption = {
         id: KETTU_ALLOW_SESSION_OPTION_ID,
+        ...(readOnlyTaskLevel && sessionAllowAction.kind === 'mode'
+          ? { sessionMode: sessionAllowAction.value }
+          : {}),
         name: t('permission.allowSession'),
         kind: 'allow_always',
         description:
@@ -40806,8 +40846,16 @@ export class SessionManager {
         ...(relayed ? { relayed: { plugin: relayed.plugin, from: relayed.from } } : {}),
       }
       if (optionId === KETTU_ALLOW_SESSION_OPTION_ID && pending.sessionAllow) {
-        sessionAllow = pending.sessionAllow
-        given = { optionId: pending.sessionAllow.allowOnceId }
+        const { allowOnceId } = pending.sessionAllow
+        if (
+          readOnlyStepLevel(live.record) &&
+          (!this.allowsAgentFullAccess(live.record.agentId) || this.outsideTurns.isHeld(live))
+        ) {
+          result = { ...result, optionId: allowOnceId, kind: 'allow_once' }
+        } else {
+          sessionAllow = pending.sessionAllow
+        }
+        given = { optionId: allowOnceId }
       } else if (optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID && pending.botMcpAllow) {
         botMcpAllow = pending.botMcpAllow
         given = { optionId: pending.botMcpAllow.allowOnceId }
@@ -40831,6 +40879,9 @@ export class SessionManager {
       live.answered.delete(live.answered.keys().next().value!)
     }
     if (sessionAllow?.action.kind === 'gate') {
+      if (readOnlyStepLevel(live.record) === 'full-access') {
+        this.syncTaskModeOverride(live, 'full-access')
+      }
       live.sessionAlwaysAllow = true
       live.record.sessionAlwaysAllow = true
       this.save(live)
@@ -41782,10 +41833,19 @@ export class SessionManager {
           live.record.origin === 'user' &&
           (live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined)
         if (
-          (live.record.origin === 'task' || isEnforcedPiUser) &&
+          (live.record.origin === 'task' || isEnforcedPiUser || readOnlyStepLevel(live.record)) &&
           option.category === 'mode' &&
           typeof value === 'string'
         ) {
+          if (
+            readOnlyStepLevel(live.record) &&
+            live.thread.session.config.find((o) => o.id === optionId)?.value !== value
+          ) {
+            throw new HostError(
+              'restricted',
+              t('session.startedModeFailed', { agent: this.deps.agents.name(live.record.agentId) }),
+            )
+          }
           this.syncTaskModeOverride(live, value)
         } else if (
           !opts.fromBotLevel &&
@@ -41921,6 +41981,11 @@ export class SessionManager {
   /** Syncs `taskPermission` and `permissionPolicy` after a user manually changes a step's mode. */
   private syncTaskModeOverride(live: Live, mode: string): void {
     const updated = explicitTaskPermission({ agentId: live.record.agentId, mode })
+    const level = readOnlyStepLevel(live.record)
+    if (level && updated) {
+      updated.readOnlyTaskLevel = level
+      live.routineScope = null
+    }
     live.taskPermission = updated ? { ...updated } : null
     if (updated) live.record.permissionPolicy = { ...updated }
     else delete live.record.permissionPolicy
@@ -42232,7 +42297,7 @@ export class SessionManager {
             : undefined
     let changed = false
     for (const [requestId, pending] of [...live.permissions]) {
-      if (live.record.origin === 'user') {
+      if (live.record.origin === 'user' || readOnlyStepLevel(live.record)) {
         const entry = live.thread.byId[pending.toolEntryId]
         if (entry?.kind === 'tool' && entry.permission?.risk && entry.permission.risk !== 'safe') {
           continue

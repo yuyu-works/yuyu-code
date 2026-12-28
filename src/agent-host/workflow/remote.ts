@@ -333,6 +333,7 @@ export function buildRemoteCreateParams(input: {
       hostId: input.selfHostId,
       hostName: input.coordinatorName,
       sessionId: input.originSessionId,
+      ...(permission?.readOnly ? { readOnlyTaskLevel: permission.readOnlyTaskLevel ?? 'ask' } : {}),
       ...(tools ? { tools } : {}),
     },
     ...(input.from ? { from: input.from } : {}),

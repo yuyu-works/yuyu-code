@@ -134,6 +134,9 @@ function sessionAllowSwitchesToFullAccess(
   config: readonly ConfigOption[] | undefined,
 ): boolean {
   const harness = harnessOf(agentId)
+  if (option.sessionMode && isRankedHarness(harness)) {
+    return permissionModeRank(harness, option.sessionMode) === FULL_ACCESS_RANK
+  }
   if (harness === 'antigravity') return false
   const desc = descriptionWords(option) ?? ''
   if (
@@ -143,7 +146,7 @@ function sessionAllowSwitchesToFullAccess(
   ) {
     return false
   }
-  const modeId = modeOptionIdFor(agentId)
+  const modeId = modeOptionIdFor(agentId, config)
   const modeOpt = config?.find((o) => o.id === modeId && o.type === 'select')
   if (modeOpt && isRankedHarness(harness)) {
     return Boolean(
