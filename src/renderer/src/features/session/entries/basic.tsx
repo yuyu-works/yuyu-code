@@ -64,6 +64,8 @@ import { TurnDots } from '../turn-dots'
 import { replicaWritingId } from '../turn-phase'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { ConfigWarningEntry } from './config-warning'
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
+import { SubscriptionStoppedNotice } from '../subscription-stopped-notice'
 import { CutTurnEnd } from './cut-turn'
 import {
   FailedTurnActions,
@@ -667,7 +669,7 @@ export const NoticeEntry = memo(function NoticeEntry({
     return <ExternalAnswerThere title={entry.title} provider={provider} className={animation} />
   }
   const glyph = NOTICE_ICON[entry.severity]
-  return (
+  const notice = (
     <Alert
       variant={
         entry.severity === 'error'
@@ -703,6 +705,18 @@ export const NoticeEntry = memo(function NoticeEntry({
         <ProtocolConversionFailedActions sessionId={sessionId} entryId={entryId} />
       )}
     </Alert>
+  )
+  if (!SUBSCRIPTION_NOTICES || turnFailedState !== 'active') return notice
+  return (
+    <SubscriptionStoppedNotice
+      key={entry.retryTurnId ?? failedAt}
+      sessionId={sessionId}
+      entryId={entryId}
+      error={entry.description || entry.title}
+      className={animation}
+      noticeState={turnFailedState}
+      fallback={notice}
+    />
   )
 })
 

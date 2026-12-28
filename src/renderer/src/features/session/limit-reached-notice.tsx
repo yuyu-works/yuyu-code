@@ -12,6 +12,7 @@ import {
   routeUpstreamProtocol,
   supportsModelProviders,
 } from '@shared/agent-providers'
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import type { LastTurn } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import { isWorktreeUnreadable } from '@shared/git'
@@ -266,6 +267,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   ])
 
   if (!summaryExists || !session || !agentId) return null
+  if (SUBSCRIPTION_NOTICES && agent?.subscription?.stopped) return null
 
   const status = session.status
   const waitingBackground =

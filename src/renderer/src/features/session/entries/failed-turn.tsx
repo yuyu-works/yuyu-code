@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import {
   Alert02Icon,
   AlertCircleIcon,
@@ -9,19 +9,15 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { RetrySwitchAgentParams } from '@shared/agent-host'
-import { FailedTurnRetry, retryTurnId } from '@shared/continue-turn'
-import { isLeftBotChat } from '@shared/bots'
 import { resolveLimitContinueDisplay } from '@shared/limit-reached-notice'
 import { failedTurnRetryContent, isLatestLimitContinueNotice } from '@shared/thread'
-import { retrySession } from '@renderer/app/actions'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { CopyButton } from '@renderer/features/git/copy-button'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { limitPhrase, resetTime, tokens } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { host } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
@@ -34,40 +30,8 @@ import { BotWorkRetryActions } from '../bot-work-retry-actions'
 import { ConfirmedLink } from '../link-confirm'
 import { ProviderSettingsButton } from '../provider-settings-button'
 import { FailedActions } from '../session-states'
+import { RetryButtonRef, useFailedTurnRetry } from '../use-failed-turn-retry'
 import { splitLinks } from './text-links'
-
-function useFailedTurnRetry(sessionId: string, entryId: string) {
-  const kept = useKeptPage(sessionId)
-  const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
-  const readOnly = useSessionsStore((s) => isLeftBotChat(s.byId[sessionId]))
-  const retryable = useThreadsStore((s) =>
-    readOnly ? null : failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
-  )
-  const last = useSessionsStore((s) => {
-    const summary = s.byId[sessionId]
-    return summary?.supportsTargetedRetry ? summary.lastTurn : undefined
-  })
-  const turnId = useThreadsStore((s) =>
-    retryTurnId(s.replicas[sessionId]?.state?.byId[entryId], last),
-  )
-  const content = kept || !turnId ? null : retryable
-  const [attempt] = useState(() => new FailedTurnRetry())
-  const [retrying, setRetrying] = useState(false)
-  const [failed, setFailed] = useState<string | null>(null)
-  const retry = (switchAgent?: RetrySwitchAgentParams) => {
-    if (pageIsKept(sessionId) || !content || !turnId) return
-    const summary = useSessionsStore.getState().byId[sessionId]
-    const replica = useThreadsStore.getState().replicas[sessionId]
-    const current = failedTurnRetryContent(replica, entryId, summary?.worktree)
-    if (!current || isLeftBotChat(summary)) return
-    const failure = { noticeId: entryId, turnId }
-    setFailed(null)
-    attempt
-      .run(() => retrySession(sessionId, { content: current, switchAgent, failure }), setRetrying)
-      .catch((e: unknown) => setFailed(errorMessage(e)))
-  }
-  return { content, hasRetry: retryable !== null, retrying, failed, retry }
-}
 
 /**
  * Retry and Report a problem under the notice of a failed turn, while it ends the latest turn and
@@ -88,6 +52,7 @@ export function FailedTurnActions({
   providerKey?: { providerId: string | null }
 }) {
   const { t } = useTranslation('session')
+  const retryRef = useContext(RetryButtonRef)
   const { content, hasRetry, retrying, failed, retry } = useFailedTurnRetry(sessionId, entryId)
   const agentId = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.agentId)
   const hostId = useSessionsStore((s) => {
@@ -111,6 +76,7 @@ export function FailedTurnActions({
           )
         }
         className="col-start-2 mt-2 min-w-0"
+        retryRef={retryRef}
         onRetry={content ? () => retry() : undefined}
         retrying={retrying}
         report={{ hostId, sessionId, ...(agentId ? { agentId } : {}) }}

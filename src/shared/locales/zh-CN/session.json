@@ -1966,6 +1966,13 @@
   "protocolConversion": {
     "useAnotherProvider": "换一个 API"
   },
+  "subscriptionStopped": {
+    "title": "「{{name}}」的订阅停了",
+    "switch": "没续费，或者扣款没成，这一轮没做成。前面的内容都在，换个账号可以从这里接着做。",
+    "renew": "没续费，或者扣款没成，这一轮没做成。前面的内容都在，续费以后可以从这里接着做。",
+    "continue": "用 {{agent}} 接着做",
+    "original": "原始报错"
+  },
   "limitReached": {
     "otherModels": "其他模型的额度已用完，当前模型仍可使用",
     "mute": "本周期不再提醒",
