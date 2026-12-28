@@ -305,7 +305,7 @@ struct DesktopStage {
         this.cursorVisible = visible;
       },
       video: (packet: RemoteDesktopVideoPacket): void => this.video.submit(packet),
-      resetDisplay: (presented: () => void): void => this.video.resetDisplay(presented),
+      resetDisplay: (presented: () => void, waking?: boolean): void => this.video.resetDisplay(presented, waking),
       depth: (): number => this.video.decoderQueueDepth(),
       nowMs: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
     };
@@ -803,6 +803,9 @@ struct DesktopStage {
   }
 
   private notice(): string {
+    if (this.info.notice === 'display_waiting') {
+      return this.reconnecting || this.info.askingHost ? '' : this.copy().displayWaiting;
+    }
     if (this.info.notice === 'encoder_fallback') return this.copy().compatibility;
     if (this.info.notice === 'uipi_blocked') return this.copy().limited;
     if (this.info.notice === 'display_asleep' || this.info.notice === 'no_active_display') return this.copy().asleep;

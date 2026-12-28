@@ -103,6 +103,12 @@ export class ClipboardShare {
     if (peer) void this.look(peer, false)
   }
 
+  /** Never finish a paste with pieces from another screen or control stream. */
+  cancelInput(): void {
+    this.assembler = new ClipboardAssembler()
+    this.newest?.abort()
+  }
+
   /** The device clicked or typed: something may be copied now. */
   noteInput(event: RemoteDesktopInputEvent): void {
     const peer = this.peer
