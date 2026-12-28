@@ -643,6 +643,15 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.unreadable.noteUntouched()
   }
 
+  private async backUpCorruptFile(): Promise<void> {
+    try {
+      const copy = await this.unreadable.lose()
+      this.log('warn', `Kept damaged providers.json as ${path.basename(copy)}`)
+    } catch {
+      this.unreadableFile()
+    }
+  }
+
   private async loadProvidersFile(): Promise<void> {
     this.readOnlyReason = null
     this.healedOnLoad = false
@@ -677,15 +686,10 @@ export class ProviderLibrary implements ProviderLibraryService {
       noteStamp(this.providersFile, parsed)
     } catch {
       // A JSON parser error can include part of a credential.
-      return this.unreadableFile()
+      return this.backUpCorruptFile()
     }
 
-    if (
-      isRecord(parsed) &&
-      typeof parsed.version === 'number' &&
-      Number.isInteger(parsed.version) &&
-      parsed.version > STORE_VERSION
-    ) {
+    if (isRecord(parsed) && typeof parsed.version === 'number' && parsed.version > STORE_VERSION) {
       this.log(
         'warn',
         `providers.json has version ${parsed.version}, newer than this app understands (${STORE_VERSION}); it is left untouched and changes are not saved this run`,
@@ -696,7 +700,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     if (!isRecord(parsed) || parsed.version !== STORE_VERSION || !Array.isArray(parsed.providers)) {
-      return this.unreadableFile()
+      return this.backUpCorruptFile()
     }
 
     const joined = this.unreadable.join(parsed)

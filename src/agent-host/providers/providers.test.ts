@@ -1525,15 +1525,15 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     await writeFile(file, '{')
     const broken = await open()
     expect(broken.listComplete).toBe(false)
-    expect(broken.isUnread).toBe(true)
+    expect(broken.isUnread).toBe(false)
     broken.trustList()
     expect(broken.listComplete).toBe(false)
-    await expect(broken.create(input)).rejects.toThrow()
+    const replacement = await broken.create(input)
     await expect(broken.listForSync()).rejects.toThrow()
     const later = await open()
-    expect(later.isUnread).toBe(true)
+    expect(later.isUnread).toBe(false)
     expect(later.listComplete).toBe(false)
-    expect(await readFile(file, 'utf8')).toBe('{')
+    expect(later.get(replacement.id)).toMatchObject({ name: 'One' })
   })
 
   it('never writes secrets to providers.json or returns them in client payloads or errors', async () => {
@@ -7389,77 +7389,96 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     }
   })
 
-  it('leaves corrupt providers.json untouched and read-only across restarts', async () => {
-    const dir = await makeTempDir()
-    const stateDir = path.join(dir, 'state')
-    const file = path.join(stateDir, 'providers.json')
-    const brokenContent = '{"version":1,"providers":[{"id":"half'
-    await mkdir(stateDir, { recursive: true })
-    await writeFile(file, brokenContent)
+  it.each(['{"version":1,"providers":[{"id":"half', '{"version":1,"providers":"half"}'])(
+    'backs up corrupt providers.json and allows saving unless backup fails (%#)',
+    async (brokenContent) => {
+      const dir = await makeTempDir()
+      const stateDir = path.join(dir, 'state')
+      const file = path.join(stateDir, 'providers.json')
+      await mkdir(stateDir, { recursive: true })
+      await writeFile(file, brokenContent)
 
-    const logs: string[] = []
-    const make = () =>
-      new ProviderLibrary({
-        userDataPath: dir,
-        saveSecretKey: async () => {},
-        canUseDownloadService: () => false,
-        readRetryMs: [],
-        log: (level, message) => logs.push(`${level}: ${message}`),
-      })
+      const logs: string[] = []
+      const make = () =>
+        new ProviderLibrary({
+          userDataPath: dir,
+          saveSecretKey: async () => {},
+          canUseDownloadService: () => false,
+          readRetryMs: [],
+          log: (level, message) => logs.push(`${level}: ${message}`),
+        })
 
-    const library = make()
-    await library.load()
+      const library = make()
+      await library.load()
 
-    expect(library.list()).toEqual([])
-    expect(library.listComplete).toBe(false)
-    expect(library.isUnread).toBe(true)
-    expect(logs.some((line) => /providers\.json/i.test(line))).toBe(true)
-    expect(logs.join(' ')).not.toContain('half')
-    expect(library.unreadable.notices()).toMatchObject([
-      { kind: 'providers', entries: null, copy: file, untouched: true },
-    ])
-    await expect(
-      library.create({ name: 'Replacement', endpoints: { chat: 'https://new.example.com/v1' } }),
-    ).rejects.toThrow()
-    await expect(library.listForSync()).rejects.toThrow()
-    await library.flush()
-    const reloaded = make()
-    await reloaded.load()
-    expect(reloaded.isUnread).toBe(true)
-    expect(reloaded.listComplete).toBe(false)
-    expect(await readFile(file, 'utf8')).toBe(brokenContent)
-    expect(
-      (await readdir(stateDir)).filter((name) => name.startsWith('providers.json.corrupt-')),
-    ).toEqual([])
+      expect(library.list()).toEqual([])
+      expect(library.listComplete).toBe(false)
+      expect(library.isUnread).toBe(false)
+      expect(logs.some((line) => /providers\.json/i.test(line))).toBe(true)
 
-    const lockedDir = await makeTempDir()
-    const lockedState = path.join(lockedDir, 'state')
-    const lockedFile = path.join(lockedState, 'providers.json')
-    await mkdir(lockedState, { recursive: true })
-    await writeFile(lockedFile, brokenContent)
-    try {
-      await chmod(lockedState, 0o500)
-      const stuck = new ProviderLibrary({
-        userDataPath: lockedDir,
-        saveSecretKey: async () => {},
-        canUseDownloadService: () => false,
-        readRetryMs: [],
-        log: (level, message) => logs.push(`${level}: ${message}`),
-      })
-      await stuck.load()
-      expect(stuck.isUnread).toBe(true)
-      expect(stuck.listComplete).toBe(false)
-      expect(stuck.unreadable.notices()).toMatchObject([
-        { kind: 'providers', entries: null, copy: lockedFile, untouched: true },
+      expect(logs.join(' ')).not.toContain('half')
+      const copies = (await readdir(stateDir)).filter((name) =>
+        name.startsWith('providers.json.corrupt-'),
+      )
+      expect(copies).toHaveLength(1)
+      expect(await readFile(path.join(stateDir, copies[0]!), 'utf8')).toBe(brokenContent)
+      expect(library.unreadable.notices()).toEqual([
+        {
+          id: copies[0],
+          kind: 'providers',
+          entries: null,
+          copy: path.join(stateDir, copies[0]!),
+        },
       ])
-      await expect(
-        stuck.create({ name: 'Blocked', endpoints: { chat: 'https://blocked.example.com/v1' } }),
-      ).rejects.toThrow()
-      expect(await readFile(lockedFile, 'utf8')).toBe(brokenContent)
-    } finally {
-      await chmod(lockedState, 0o700).catch(() => {})
-    }
-  })
+
+      // Can create and persist a new provider while keeping listComplete false.
+      const created = await library.create({
+        name: 'Replacement',
+        endpoints: { chat: 'https://new.example.com/v1' },
+      })
+      await library.flush()
+
+      // Restart keeps the newly created provider, keeps the single backup, and adds no second backup.
+      const reloaded = make()
+      await reloaded.load()
+      expect(reloaded.list().map((p) => p.id)).toEqual([created.id])
+      expect(reloaded.listComplete).toBe(false)
+      const copiesAfter = (await readdir(stateDir)).filter((name) =>
+        name.startsWith('providers.json.corrupt-'),
+      )
+      expect(copiesAfter).toEqual(copies)
+      expect(await readFile(path.join(stateDir, copiesAfter[0]!), 'utf8')).toBe(brokenContent)
+
+      // When the backup cannot be created, stay read-only and leave the original bytes untouched.
+      const lockedDir = await makeTempDir()
+      const lockedState = path.join(lockedDir, 'state')
+      const lockedFile = path.join(lockedState, 'providers.json')
+      await mkdir(lockedState, { recursive: true })
+      await writeFile(lockedFile, brokenContent)
+      try {
+        await chmod(lockedState, 0o500)
+        const stuck = new ProviderLibrary({
+          userDataPath: lockedDir,
+          saveSecretKey: async () => {},
+          canUseDownloadService: () => false,
+          readRetryMs: [],
+          log: (level, message) => logs.push(`${level}: ${message}`),
+        })
+        await stuck.load()
+        expect(stuck.isUnread).toBe(true)
+        expect(stuck.listComplete).toBe(false)
+        expect(stuck.unreadable.notices()).toMatchObject([
+          { kind: 'providers', entries: null, copy: lockedFile, untouched: true },
+        ])
+        await expect(
+          stuck.create({ name: 'Blocked', endpoints: { chat: 'https://blocked.example.com/v1' } }),
+        ).rejects.toThrow()
+        expect(await readFile(lockedFile, 'utf8')).toBe(brokenContent)
+      } finally {
+        await chmod(lockedState, 0o700).catch(() => {})
+      }
+    },
+  )
 
   it('leaves a newer-version providers.json untouched without making a corrupt copy', async () => {
     const dir = await makeTempDir()
