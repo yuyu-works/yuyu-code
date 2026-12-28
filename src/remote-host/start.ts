@@ -2768,6 +2768,7 @@ export function startRemoteHost(
           s.options.pairing.answer(message.codeId, {
             add: message.add === true,
             name: typeof message.name === 'string' ? message.name : '',
+            ...(message.attempt !== undefined ? { attempt: message.attempt } : {}),
           }),
         )
         break
