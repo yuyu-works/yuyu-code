@@ -53,11 +53,14 @@ export function KeptSessions({
   }
 
   const latest = useRef(kept)
-  useLayoutEffect(() => {
-    latest.current = kept
-  }, [kept])
   // The first entry each session at rest had loaded when it was left.
   const starts = useRef(new Map<string, string | undefined>())
+  useLayoutEffect(() => {
+    latest.current = kept
+    for (const id of starts.current.keys()) {
+      if (!kept.views.some((view) => view.sessionId === id)) starts.current.delete(id)
+    }
+  }, [kept])
   const leave = useCallback((left: string, element: HTMLElement) => {
     starts.current.set(left, firstEntry(left))
     if (isBusy(element)) setState((now) => dropViews(now, (id) => id === left))
