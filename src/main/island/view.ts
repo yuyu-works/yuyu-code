@@ -1328,6 +1328,7 @@ export function buildView(
   lines?: readonly PlacedEntry[],
   wholeText?: boolean,
   hostOfDevice?: (deviceId: string) => string | null,
+  allowApprovals?: boolean,
 ): BuiltView
 export function buildView(
   hosts: readonly HostState[],
@@ -1344,6 +1345,7 @@ export function buildView(
   linesOrHostOfDevice: readonly PlacedEntry[] | ((deviceId: string) => string | null) = [],
   wholeText = false,
   hostOfDevice: (deviceId: string) => string | null = () => null,
+  allowApprovals = true,
 ): BuiltView {
   const lines = typeof linesOrHostOfDevice === 'function' ? [] : linesOrHostOfDevice
   const resolveHostOfDevice =
@@ -1421,6 +1423,17 @@ export function buildView(
       if (built.request.whole) {
         room -= built.request.lines.reduce((sum, line) => sum + line.length + 1, 0)
       }
+      const granting = new Set<string>()
+      for (const [id, answer] of built.answers) {
+        if (!answerAllowsRequest(answer, pending)) continue
+        if (allowApprovals) granting.add(id)
+        else built.answers.delete(id)
+      }
+      if (!allowApprovals) {
+        built.request.options = built.request.options.filter((option) =>
+          built.answers.has(option.id),
+        )
+      }
       requests.push(built.request)
       sent.set(built.request.key, {
         hostKey: state.key,
@@ -1433,11 +1446,7 @@ export function buildView(
         whole: built.request.whole ?? null,
         plan: pending.kind === 'tool' ? planSignature(pending) : null,
         original: approvalFacts(pending),
-        granting: new Set(
-          [...built.answers]
-            .filter(([, answer]) => answerAllowsRequest(answer, pending))
-            .map(([id]) => id),
-        ),
+        granting,
       })
       requestOwners.set(built.request.key, {
         hostKey: state.key,

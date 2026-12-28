@@ -213,7 +213,7 @@ function pending(
   }
 }
 
-function build(request: PendingRequest, wholeText = false) {
+function build(request: PendingRequest, wholeText = false, allowApprovals = true) {
   const host: HostState = {
     key: 'local',
     host: null,
@@ -224,7 +224,16 @@ function build(request: PendingRequest, wholeText = false) {
     tasks: new Map(),
     botNames: new Map(),
   }
-  const { view, requests } = buildView([host], NOW, null, 'used', [], wholeText)
+  const { view, requests } = buildView(
+    [host],
+    NOW,
+    null,
+    'used',
+    [],
+    wholeText,
+    undefined,
+    allowApprovals,
+  )
   const card = view.requests[0]!
   return { card, sent: requests.get(card.key)!, line: view.rows[0]!.line }
 }
@@ -713,6 +722,7 @@ describe('a request on the island', () => {
     )
     const builtShort = build(shortPlan)
     expect(builtShort.card.options.map((o) => o.style)).toEqual(['recommended', 'deny'])
+    expect(build(shortPlan, false, false).card.options.map((o) => o.style)).toEqual(['deny'])
 
     const modes = planPerm('Update files')
     modes.options.push({ id: 'review', name: 'Review changes', kind: 'allow_once' })
@@ -762,6 +772,44 @@ describe('a request on the island', () => {
     expect(mayStillAnswer(builtShort.sent, approveId, planV2)).toBe(false)
     expect(mayStillAnswer(builtShort.sent, approveId, planEdited)).toBe(false)
     expect(mayStillAnswer(builtShort.sent, denyId, planChanged)).toBe(true)
+  })
+
+  it('removes grant buttons and their calls when island approvals are off', () => {
+    const requests: PendingRequest[] = [
+      { kind: 'origin', entryId: 'e1', origin: 'https://example.com' },
+      { kind: 'app', entryId: 'e1', app: 'Finder' },
+      pending({ toolKind: 'edit', title: 'Edit', locations: [{ path: '/work/app/a.ts' }] }),
+    ]
+    for (const request of requests) {
+      expect(build(request).sent.granting.size).toBeGreaterThan(0)
+      const { card, sent } = build(request, false, false)
+      expect(card.options.map((o) => o.style)).toEqual(['deny'])
+      expect([...sent.answers.keys()]).toEqual(card.options.map((o) => o.id))
+      expect(sent.granting.size).toBe(0)
+    }
+  })
+
+  it('keeps question choices available when island approvals are off', () => {
+    const question = pending(
+      {},
+      {
+        requestId: 'question',
+        options: [],
+        questions: [
+          {
+            header: 'Color',
+            question: 'Which color?',
+            multiSelect: false,
+            allowsText: false,
+            secret: false,
+            options: [{ label: 'Blue' }, { label: 'Green' }],
+          },
+        ],
+      },
+    )
+    const { card, sent } = build(question, false, false)
+    expect(card.options.map((o) => o.label)).toEqual(['Blue', 'Green'])
+    expect(sent.answers.size).toBe(2)
   })
 
   it('checks origin and app cards for hidden characters and validates mayStillAnswer', () => {
@@ -1082,8 +1130,10 @@ describe('fresh re-verification before allowing on the island', () => {
     let customRequestsHandler:
       (() => Promise<{ entries: ToolEntry[]; askedAt: Record<string, number> }>) | null = null
     const responded = vi.fn<(params: unknown) => Promise<void>>().mockResolvedValue(undefined)
+    let allowApprovals = true
     const bridge = new IslandBridge({
       enabled: () => true,
+      allowApprovals: () => allowApprovals,
       allowed: () => true,
       windowFocused: () => false,
       colorMode: () => 'dark',
@@ -1135,6 +1185,10 @@ describe('fresh re-verification before allowing on the island', () => {
         await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
       },
       entry: () => currentEntry,
+      setApprovals: (on: boolean) => {
+        allowApprovals = on
+        bridge.settingsChanged()
+      },
       summary: (permissionCount: number) =>
         bridge.remoteEvent('mac', {
           type: 'session.summary',
@@ -1593,6 +1647,56 @@ describe('fresh re-verification before allowing on the island', () => {
       island.setEntry({ permission: next })
       expect(await island.answerRaw('changed', once)).toMatchObject({ result: 'failed' })
       expect(island.responded).not.toHaveBeenCalled()
+      island.quit()
+    }
+  })
+
+  it('updates collapsed cards immediately and refuses old buttons when island approvals are off', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+    try {
+      const before = island.card()
+      const once = before.options.find((o) => o.style === 'allow_once')!.id
+      island.emit({ type: 'collapsed' })
+      island.setApprovals(false)
+      expect(island.card().options.map((o) => o.style)).toEqual(['deny'])
+      expect(await island.answerRaw('old', once)).toMatchObject({ result: 'failed' })
+      expect(island.responded).not.toHaveBeenCalled()
+      island.setApprovals(true)
+      expect(island.card().options).toEqual(before.options)
+      island.setApprovals(false)
+      const deny = island.card().options[0]!.id
+      expect(await island.answerRaw('deny', deny)).toMatchObject({ result: 'answered' })
+      expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 's1',
+        requestId: 'r1',
+        optionId: 'no',
+      })
+    } finally {
+      island.quit()
+    }
+  })
+
+  it('cancels a pending approval when island approvals are turned off and back on', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+    try {
+      const once = island.card().options.find((o) => o.style === 'allow_once')!.id
+      let release!: () => void
+      island.setRequestsHandler(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ entries: [island.entry()], askedAt: { e1: NOW } })
+          }),
+      )
+      await island.answerRaw('slow', once)
+      island.setApprovals(false)
+      island.setApprovals(true)
+      release()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(island.responded).not.toHaveBeenCalled()
+      expect(island.sent).toContainEqual(
+        expect.objectContaining({ type: 'answered', id: 'slow', result: 'failed' }),
+      )
+    } finally {
       island.quit()
     }
   })

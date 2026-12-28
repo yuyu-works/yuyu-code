@@ -1537,6 +1537,7 @@ async function start(): Promise<void> {
     colorMode,
     reduceMotion: () => shownReduceMotion(settings.get().appearance),
     style: () => settings.get().notifications.islandStyle,
+    allowApprovals: () => settings.get().notifications.islandAllow,
     version: app.getVersion(),
     locale: () => currentLocale(),
     limitView: () => settings.get().usage.limits,
