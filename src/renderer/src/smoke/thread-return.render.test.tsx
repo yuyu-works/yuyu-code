@@ -1864,6 +1864,8 @@ describe('returning to a reading position from a kept page', () => {
       'host.shortage.watch',
       'providers.list',
       'agentProviders.listAll',
+      'plugins.list',
+      'sessions.sides',
       'plugins.refs',
       'browser.tabs',
       'roles.list',

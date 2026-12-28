@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { sessionKey } from '@shared/session-keys'
 import { onHost } from '@renderer/lib/host-paths'
@@ -1734,6 +1734,7 @@ describe('Bot work request omitted edit changes notice', () => {
       projectPath: onHost(hostB, '/work/b'),
     }
     useSessionsStore.getState().upsert(work)
+    onTestFinished(() => useSessionsStore.getState().remove(work.id))
     const inbox = entryToInboxItem(item.entry, item.summary, Date.now(), work)!
     const { container } = renderBlocking(inbox)
     await settle()
@@ -1753,6 +1754,7 @@ describe('Bot work request omitted edit changes notice', () => {
   it('stays on the approval forwarded by A when B has no confirmed work summary', async () => {
     const hostA = 'a'.repeat(32)
     const hostB = 'b'.repeat(32)
+    expect(useSessionsStore.getState().byId[sessionKey(hostB, WORK_SESSION)]).toBeUndefined()
     const item = seedWorkRequest({ id: 'work-a-to-b', workHostId: hostB }, hostA)
     useViewStore.setState({ main: { kind: 'overview' } })
     const { container } = renderBlocking(item)

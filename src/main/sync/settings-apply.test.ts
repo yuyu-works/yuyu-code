@@ -603,6 +603,8 @@ describe('cloud sync lenient settings normalization, fault isolation, and recove
       'name: Valid\nsteps: []\n',
       'utf8',
     )
+    // An untouched default is deliberately absent from the cloud.
+    devA.settings.update({ appearance: { theme: 'light' } })
     expect((await devA.manager.sync()).status).toBe('ok')
 
     // Inject one invalid setting alongside valid settings in the same cloud group.
@@ -725,6 +727,7 @@ describe('cloud sync lenient settings normalization, fault isolation, and recove
     const tddYaml = 'name: Test First\nsteps: []\n'
     await writeFile(path.join(wfDirA, 'wf-investigate.yaml'), investigateYaml, 'utf8')
     await writeFile(path.join(wfDirA, 'wf-tdd.yaml'), tddYaml, 'utf8')
+    devA.settings.update({ appearance: { theme: 'light' } })
     expect((await devA.manager.sync()).status).toBe('ok')
 
     const appearanceFields = await readCloudSettingsGroup({

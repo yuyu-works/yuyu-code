@@ -12,7 +12,7 @@ const PRIVATE_KEY =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g
 const AUTH_HEADER =
-  /\b((?:(?:proxy-)?authorization|x-goog-api-key|x-api-key|yuyu-session-proof)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:Bearer|Basic)[ \t]+)?)[^\s"'\\,;{}[\]]+/gi
+  /\b((?:(?:proxy-)?authorization|x-goog-api-key|x-api-key|yuyu-session-proof)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:Bearer|Basic|Key)[ \t]+)?)[^\s"'\\,;{}[\]]+/gi
 const HTTP_URL = /\bhttps?:\/\/[^\s"\\<>]+/gi
 const SIGNATURE_PARAM =
   /[?&](?:sig|sign|signature|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|x-oss-signature|x-cos-signature|ossaccesskeyid|auth_key)=/i
@@ -79,8 +79,9 @@ const PLAIN_VALUE_NON_NUMERIC = /^(?:true|false|null|undefined|none|\*+|<redacte
 const NUMERIC_VALUE = /^-?\d+(?:\.\d+)?$/
 const BEARER_PREFIX = /^(Bearer|Basic)(\s+)([\s\S]+)$/i
 const CLOSING_DELIM = /\s*(?:[,}\]]|$)/y
-const UNQUOTED_SECRET_VALUE = /[^\s"'&,;{}[\]]+/y
-const UNQUOTED_AUTH_VALUE = /[^\s"',;{}[\]]+/y
+// The second masking pass must also leave the enclosing JSON string's escaped quote intact.
+const UNQUOTED_SECRET_VALUE = BARE_VALUE
+const UNQUOTED_AUTH_VALUE = /(?:[^\s"'\\,;{}[\]]|\\+(?![\\"']))+/y
 // Unquoted HTTP Cookie / Set-Cookie header values span spaces, semicolons, and commas until EOL or
 // an enclosing quote/brace delimiter.
 const UNQUOTED_COOKIE_HEADER_VALUE = /(?:\\(?![\\"'])|[^\r\n"'\\{}[\]])+/y
@@ -697,13 +698,16 @@ export function createRedactor(options: RedactorOptions = {}): Redactor {
       .replace(JWT, REDACTED)
       .replace(SIGN_IN_PARAM, (_, prefix: string) => `${prefix}${REDACTED}`)
       .replace(URL_PASSWORD, (_, prefix: string) => `${prefix}${REDACTED}@`)
-    out = redactKeyValues(out, AUTH_HEADER_KEY, UNQUOTED_AUTH_VALUE, true)
-    out = redactCookieValues(out)
-    out = maskNamedSecrets(out)
-    out = redactNamedSecretValues(out)
-    out = redactKeyValues(out, BOUNDED_AUTH_KEY, UNQUOTED_AUTH_VALUE, true)
-    out = redactKeyValues(out, BOUNDED_SESSION_KEY, UNQUOTED_SECRET_VALUE, false)
-    out = redactKeyValues(out, BOUNDED_PASS_KEY, UNQUOTED_SECRET_VALUE, false)
+    // All key/value rules require a delimiter. Skip their scans on large plain log lines.
+    if (out.includes(':') || out.includes('=')) {
+      out = redactKeyValues(out, AUTH_HEADER_KEY, UNQUOTED_AUTH_VALUE, true)
+      out = redactCookieValues(out)
+      out = maskNamedSecrets(out)
+      out = redactNamedSecretValues(out)
+      out = redactKeyValues(out, BOUNDED_AUTH_KEY, UNQUOTED_AUTH_VALUE, true)
+      out = redactKeyValues(out, BOUNDED_SESSION_KEY, UNQUOTED_SECRET_VALUE, false)
+      out = redactKeyValues(out, BOUNDED_PASS_KEY, UNQUOTED_SECRET_VALUE, false)
+    }
     for (const home of homes) out = out.replace(home, '~')
     return out
   }

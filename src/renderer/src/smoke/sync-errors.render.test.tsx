@@ -9,6 +9,7 @@ import {
 import { SectionBody } from '@renderer/features/settings/rows'
 import { useSyncSection } from '@renderer/features/settings/sync-section-def'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { useConfigSyncStore, useSyncDialogStore } from '@renderer/stores/config-sync'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -141,6 +142,12 @@ function makeSyncState(overrides: Partial<ConfigSyncState> = {}): ConfigSyncStat
     error: null,
     ...overrides,
   }
+}
+
+function dialogAlert(): Element | null {
+  const dialogs = queryProtectedOverlayLayers('[role="dialog"]')
+  expect(dialogs).toHaveLength(1)
+  return dialogs[0]!.querySelector('[role="alert"]')
 }
 
 function SyncPage() {
@@ -427,7 +434,7 @@ describe('Settings › Sync action error placement', () => {
     // Gate dialog ignores prior switch error and shows only resolve-gate errors.
     act(() => useSyncDialogStore.getState().openGate())
     await settle()
-    expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeNull()
+    expect(dialogAlert()).toBeNull()
     await act(async () => {
       await useConfigSyncStore
         .getState()
@@ -435,9 +442,7 @@ describe('Settings › Sync action error placement', () => {
         .catch(() => {})
     })
     await settle()
-    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe(
-      'saveConfig failed: disk full',
-    )
+    expect(dialogAlert()?.textContent).toBe('saveConfig failed: disk full')
     expect(alertsByRow(view.container)).toEqual({})
     act(() => useSyncDialogStore.getState().close())
     await settle()
@@ -451,7 +456,7 @@ describe('Settings › Sync action error placement', () => {
     )
     act(() => useSyncDialogStore.getState().openConflict())
     await settle()
-    expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeNull()
+    expect(dialogAlert()).toBeNull()
     await act(async () => {
       await useConfigSyncStore
         .getState()
@@ -459,9 +464,7 @@ describe('Settings › Sync action error placement', () => {
         .catch(() => {})
     })
     await settle()
-    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe(
-      'saveConfig failed: disk full',
-    )
+    expect(dialogAlert()?.textContent).toBe('saveConfig failed: disk full')
     expect(alertsByRow(view.container)).toEqual({})
     await act(async () => {
       await useConfigSyncStore
@@ -470,9 +473,7 @@ describe('Settings › Sync action error placement', () => {
         .catch(() => {})
     })
     await settle()
-    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe(
-      'saveConfig failed: disk full',
-    )
+    expect(dialogAlert()?.textContent).toBe('saveConfig failed: disk full')
     expect(alertsByRow(view.container)).toEqual({})
     act(() => useSyncDialogStore.getState().close())
     await settle()
@@ -486,7 +487,7 @@ describe('Settings › Sync action error placement', () => {
     )
     act(() => useSyncDialogStore.getState().openKey('restore'))
     await settle()
-    expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeNull()
+    expect(dialogAlert()).toBeNull()
     expect(alertsByRow(view.container)).toEqual({
       'domain-settings': ['switch failed earlier'],
     })
@@ -497,9 +498,7 @@ describe('Settings › Sync action error placement', () => {
         .catch(() => {})
     })
     await settle()
-    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe(
-      'saveConfig failed: disk full',
-    )
+    expect(dialogAlert()?.textContent).toBe('saveConfig failed: disk full')
     expect(alertsByRow(view.container)).toEqual({})
     act(() => useSyncDialogStore.getState().close())
     await settle()

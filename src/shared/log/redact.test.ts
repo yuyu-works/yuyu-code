@@ -32,6 +32,8 @@ describe('createRedactor', () => {
 
   it('masks authorization headers and bearer tokens', () => {
     expect(redact('Authorization: Bearer abc.def.ghi123')).toBe(`Authorization: Bearer ${REDACTED}`)
+    const record = JSON.stringify({ message: 'sent "Authorization: Key synthetic-value"' })
+    expect(JSON.parse(redact(record)).message).toBe(`sent "Authorization: ${REDACTED} ${REDACTED}"`)
     expect(redact('authorization=token-value-123')).toBe(`authorization=${REDACTED}`)
     expect(redact('{"Authorization":"Basic dXNlcjpwYXNz"}')).toBe(
       `{"Authorization":"Basic ${REDACTED}"}`,

@@ -4183,6 +4183,13 @@ describe('update_bot partial updates, get_bot grant round-trip, and unified gran
 
   it('supports partial roleMarkdown updates, get_bot grant round-trips (including empty cross-variant placeholders), and preserves confirmation for grant elevations', async () => {
     const h = createHarness()
+    // Only the local SSH list can vouch for a display name supplied by the agent.
+    h.deps.resolveGrantNames = async (grants, existingGrants) =>
+      resolveBotGrantDisplayNames(grants, {
+        targets: [],
+        existingGrants,
+        sshServerName: (id) => (id === 'prod-1' ? 'Prod' : undefined),
+      })
     const seed = h.tools.call(h.caller, UPDATE_BOT, {
       bot: '@dev',
       grants: [

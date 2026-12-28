@@ -26,7 +26,7 @@ import {
 } from './proxy'
 
 describe('testProxyConnection', () => {
-  const draft = 'http://alice:p%40ss@proxy.example:8080/private?token=secret'
+  const draft = 'http://alice:p%40ss@proxy.example:8080'
   const challenge = { isProxy: true, host: 'proxy.example', port: 8080 }
   const response = (statusCode: number) => Object.assign(new EventEmitter(), { statusCode })
 
@@ -41,6 +41,16 @@ describe('testProxyConnection', () => {
     const start = vi.fn(() => request as unknown as ClientRequest)
     return { session, request, start }
   }
+
+  it('refuses a draft with a path and query before using credentials', async () => {
+    const { session, start } = fixture()
+    const url = draft + '/private?token=secret'
+    expect(checkCustomProxyUrl(url)).toBe('path-query-fragment')
+    expect(canTestProxyUrl(url)).toBe(false)
+    expect(await testProxyConnection(url, session, start)).toBe('invalid')
+    expect(session.setProxy).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+  })
 
   it.each(['\u00a0', '\u3000', '\ufeff'])(
     'trims Unicode space %# before testing',

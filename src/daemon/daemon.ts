@@ -668,6 +668,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'relay.order': async ({ targets }) => {
       const running = starting()
+      requireWritableDaemonSettings(settings)
       const slots: string[] = []
       for (const raw of targets) {
         const token = raw.trim()

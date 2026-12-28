@@ -1,6 +1,7 @@
 import { randomInt } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { stamped, stampOf } from '@shared/file-stamp'
 import {
   FIGMA_LOCAL_MCP_URL,
@@ -607,7 +608,7 @@ export class SettingsStore {
       }
       if (inspected.kind === 'newer-version') {
         throw new SettingsError(
-          'settings.json comes from a newer version of Kettu; changes were not saved.',
+          `settings.json is read-only (newer version of ${PRODUCT_NAME}); changes were not saved.`,
         )
       }
       if (inspected.kind === 'invalid') {
@@ -745,7 +746,7 @@ export class SettingsStore {
   get cannotSaveReason(): string | null {
     if (this.unread) return 'Could not read settings.json; changes were not saved.'
     if (this.readOnlyFile) {
-      return 'settings.json comes from a newer version of Kettu; changes were not saved.'
+      return `settings.json is read-only (newer version of ${PRODUCT_NAME}); changes were not saved.`
     }
     if (!this.writer) return 'settings.json cannot be written; changes were not saved.'
     return null

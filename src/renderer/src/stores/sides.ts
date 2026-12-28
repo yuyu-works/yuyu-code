@@ -65,6 +65,11 @@ interface SidesStore {
   leaving: readonly string[]
 }
 
+const PLACE_KEY = 'kettu.side-window.v1'
+
+const isLength = (value: unknown, least: number): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= least
+
 export const useSidesStore = create<SidesStore>()(() => ({
   bySession: {},
   place: readPlace(),
@@ -146,11 +151,6 @@ export function sideNews(sides: readonly SessionSummary[]): SideNews {
 }
 
 // The place, which this computer remembers.
-
-const PLACE_KEY = 'kettu.side-window.v1'
-
-const isLength = (value: unknown, least: number): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value >= least
 
 function readPlace(): SidePlace {
   try {

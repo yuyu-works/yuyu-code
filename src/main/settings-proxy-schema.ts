@@ -45,7 +45,7 @@ function checkProxyUrlField(
   }
   if (issue === 'invalid') {
     return hasInvalidCustomProxyPort(rawUrl)
-      ? `"${path}.url" port must be a number from 1 to 65535`
+      ? `"${path}.url" proxy URL port must be a number from 1 to 65535`
       : `"${path}.url" must be a proxy URL such as http://proxy.example.com:8080`
   }
   return null

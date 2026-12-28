@@ -196,6 +196,8 @@ interface Entry {
   quick: boolean
   /** An event of `list` that is the first to say that its session needs the user, or no longer. */
   news: boolean
+  /** A refreshed summary keeps its original position and revision. */
+  renewed?: boolean
   streamId: number | null
   /** 所属会话 ID（补丁或作用于某会话的回答），用于禁止同会话补丁越过自身回答。 */
   sessionId: string | null
@@ -739,6 +741,7 @@ export class Outbox {
     news.message = { kind: 'json', value: { ...value, event } }
     news.size = newest.size
     news.quick = newest.quick
+    news.renewed = true
   }
 
   /**
@@ -998,7 +1001,12 @@ export class Outbox {
         ? lane === 'asked' && first.size > room && first.passed < first.size
         : loose || !seen.has(lane)
       const urgent =
-        lane === 'list' && entry.news && first?.quick && !first.news && needsUser(listed(entry).event)
+        lane === 'list' &&
+        entry.news &&
+        !entry.renewed &&
+        first?.quick &&
+        !first.news &&
+        needsUser(listed(entry).event)
       if ((goes || urgent) && !held) ready.set(lane, entry)
       seen.add(lane)
       if (key !== null) keys.add(key)

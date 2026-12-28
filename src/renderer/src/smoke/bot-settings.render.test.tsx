@@ -17,6 +17,7 @@ import type { ConfigSyncState } from '@shared/config-sync'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { INITIAL_BOT_TARGETS_STATE } from '@renderer/stores/bot-targets'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
@@ -368,6 +369,12 @@ describe('move Bot confirmation dialog (#11059)', () => {
   })
 })
 
+function deleteDialog(): Element {
+  const dialogs = queryProtectedOverlayLayers('[role="alertdialog"]')
+  expect(dialogs).toHaveLength(1)
+  return dialogs[0]!
+}
+
 describe('delete Bot confirmation dialog for replica Bots (#11108)', () => {
   it.each([
     {
@@ -394,7 +401,7 @@ describe('delete Bot confirmation dialog for replica Bots (#11108)', () => {
 
       await check(`delete-replica-${lang}`, 'lifecycle', async () => {
         await press(deleteButton)
-        const dialog = screen.getByRole('alertdialog')
+        const dialog = deleteDialog()
         expect(dialog.textContent).toMatch(warningRe)
       })
     },
@@ -411,7 +418,7 @@ describe('delete Bot confirmation dialog for replica Bots (#11108)', () => {
 
     await check('delete-single-host', 'lifecycle', async () => {
       await press('Delete…')
-      const dialog = screen.getByRole('alertdialog')
+      const dialog = deleteDialog()
       expect(dialog.textContent).not.toMatch(/other synced computers/i)
     })
 
@@ -436,7 +443,7 @@ describe('delete Bot confirmation dialog for replica Bots (#11108)', () => {
 
     await check('delete-replica-sync-off', 'lifecycle', async () => {
       await press('Delete…')
-      const dialog = screen.getByRole('alertdialog')
+      const dialog = deleteDialog()
       expect(dialog.textContent).not.toMatch(/other synced computers/i)
     })
   })
@@ -464,7 +471,7 @@ describe('delete Bot confirmation dialog for replica Bots (#11108)', () => {
 
     await check('delete-remote-replica', 'lifecycle', async () => {
       await press('Delete…')
-      const dialog = screen.getByRole('alertdialog')
+      const dialog = deleteDialog()
       expect(dialog.textContent).toMatch(
         /Copies on other synced computers.*chats, memory and workspace/,
       )

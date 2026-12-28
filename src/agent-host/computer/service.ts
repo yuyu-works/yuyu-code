@@ -960,8 +960,8 @@ export class ComputerUse {
       return this.listApps(driver)
     }
     const { app, path, identified } = await this.appOf(driver, call.pid)
-    if (hold !== this.hold) throw stoppedError()
     this.assertNotBlocked(app, call.pid)
+    if (hold !== this.hold) throw stoppedError()
     if (call.keys && refusedShortcut(call.keys, this.deps.platform)) {
       throw new ComputerToolError(
         'blocked',

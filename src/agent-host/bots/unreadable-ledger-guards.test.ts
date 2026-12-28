@@ -23,7 +23,7 @@ import { tempFolder } from '../testing/temp'
 import { unreadableNotices } from '../unreadable'
 import type { BotSessionBridge } from './manager'
 import { BOT_RECORDS_FILE } from './records/db'
-import { BotStorage, type BotHandoffRecord } from './storage'
+import { BotStorage, expectedMoveChecks, type BotHandoffRecord } from './storage'
 
 // Simulate a recipient with move verification. The independent history and grant gates stay real.
 vi.mock('@shared/bot-move', async (importOriginal) => ({
@@ -75,7 +75,21 @@ describe('unreadable Bot ledger guards', () => {
           : { ok: true, data: destinationRecords },
       )
     }
-    if (call.kind === 'move_bot') movedAway.push(call.bundle)
+    if (call.kind === 'move_bot') {
+      const { workspace, memory } = call.bundle
+      movedAway.push(call.bundle)
+      return Promise.resolve({
+        ok: true,
+        data: {
+          moveVerification: {
+            workspace: expectedMoveChecks(workspace),
+            memory: expectedMoveChecks(memory),
+            avatars: [],
+            preservesExecutable: true,
+          },
+        },
+      })
+    }
     const laptop = {
       version: destinationVersion,
       hostId: 'laptop',

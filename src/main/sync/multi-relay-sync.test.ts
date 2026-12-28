@@ -902,7 +902,7 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
 
     const adapterA2 = buildAdapterA()
     const localWhileLocked = await adapterA2.readLocalInput()
-    expect(localWhileLocked.unavailableScopes).toContain('secrets.ownRelay')
+    expect(localWhileLocked.unavailableScopes).toContain('secrets.ownRelayKeys')
     expect(localWhileLocked.secretsVault?.ownRelayKeys).toBeUndefined()
 
     const managerA2 = trackManager(

@@ -1015,7 +1015,12 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     })
     outbox.attach(conn.connection, 0)
 
-    await outbox.push({ kind: 'bytes', stream: 1, data: new Uint8Array(2048) })
+    // Interactive snapshots use the long-answer lane even above the bulk threshold.
+    // Occupy that lane so both summaries must pass a queued sessions.open.
+    await outbox.push(
+      { kind: 'json', value: { type: 'response', id: 1, result: { blob: 'x'.repeat(2048) } } },
+      { kind: 'answer', method: 'sessions.open', sessionId: 's-first', startedAt: 90 },
+    )
     const bulkSnapshot = { type: 'response', id: 2, result: { blob: 'y'.repeat(70_000) } }
     const closedA = {
       type: 'event',
@@ -2120,6 +2125,9 @@ describe('Outbox order of terminal messages', () => {
       overflowed: () => {},
     })
     outbox.attach(conn.connection, 0)
+
+    // An unreported set of visible sessions would put every patch in the foreground.
+    outbox.setFront(new Set(['main-1']))
 
     // Occupy the in-flight byte window so subsequent messages queue.
     await outbox.push({ kind: 'bytes', stream: 1, data: new Uint8Array(128 * 1024) })

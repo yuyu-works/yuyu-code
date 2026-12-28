@@ -1529,7 +1529,12 @@ export class ConfigSyncService {
   /** 立即触发一轮端到端加密双向同步。 */
   async syncNow(options?: SyncRunOptions): Promise<ConfigSyncState> {
     const acct = await this.current()
-    if (!this.maySync(acct)) return this.buildState(acct)
+    if (
+      !this.maySync(acct) ||
+      (acct.config.backendId === OFFICIAL_BACKEND_ID && acct.accountId === LOCAL_ACCOUNT_FALLBACK)
+    ) {
+      return this.buildState(acct)
+    }
     const manager = await this.requireManager(acct)
     await this.runSyncInternal(acct, manager, options)
     return this.emitChanged(acct)
