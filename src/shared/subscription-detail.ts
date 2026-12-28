@@ -6,6 +6,7 @@ import {
   canEditSubscription,
   type AccountPlan,
   type PlanTarget,
+  type PlanAgent,
 } from './plan-subscriptions'
 import type { RoutineView } from './routines'
 import type { AgentId } from './thread'
@@ -38,6 +39,13 @@ export function subscriptionDetail(target: PlanTarget, today: string, account?: 
     edit: automatic && !recheck,
     renew: attention === 'soon' || attention === 'stopped',
   }
+}
+
+export function subscriptionRecheckFailed(
+  previous: AgentSubscription,
+  current: PlanAgent | undefined,
+) {
+  return Boolean(previous.stopped && current?.subscription?.stopped)
 }
 
 export function affectedCounts(subscription: Pick<AgentSubscription, 'routines' | 'bots'>) {

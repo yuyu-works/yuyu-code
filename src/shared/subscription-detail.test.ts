@@ -4,6 +4,7 @@ import type { AgentSubscription } from './agent-subscription'
 import type { PlanAgent } from './plan-subscriptions'
 import {
   subscriptionDetail,
+  subscriptionRecheckFailed,
   subscriptionWork,
   affectedCounts,
   moveSubscriptionWork,
@@ -138,4 +139,19 @@ it('will not implicitly move newly inherited work when updating its Bot', async 
     await moveSubscriptionWork([bot], [added, bot], async (item) => sent.push(item.id)),
   ).toEqual([bot])
   expect(sent).toEqual([])
+})
+
+it('ignores a stale limits error after a successful overdue account refresh', () => {
+  const overdue = {
+    ...agent,
+    limitsError: 'timeout',
+    subscription: { renews: false, date: { day: '2026-12-31', source: 'exact' as const } },
+  }
+  expect(subscriptionRecheckFailed(overdue.subscription, overdue)).toBe(false)
+})
+
+it('reports a confirmed stop that persists after a recheck', () => {
+  const stopped = { ...soon, stopped: { at: 1 } }
+  expect(subscriptionRecheckFailed(stopped, { ...agent, subscription: stopped })).toBe(true)
+  expect(subscriptionRecheckFailed(stopped, agent)).toBe(false)
 })

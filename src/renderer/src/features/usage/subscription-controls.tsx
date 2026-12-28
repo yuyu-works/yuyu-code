@@ -17,7 +17,7 @@ import { GlideList } from '@renderer/components/glide-list'
 import { Button } from '@renderer/components/ui/button'
 import { Calendar, CalendarDayButton } from '@renderer/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { calendarDate, monthDay, monthDayTime } from '@renderer/lib/format'
+import { calendarDate, monthDay, sentTime } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSubscriptionEdit } from './use-subscription-edit'
@@ -48,21 +48,29 @@ export function SubscriptionDateText({
   return t(renews ? 'subscription.renewal' : 'subscription.expiry', { date: day })
 }
 
-export function SubscriptionSource({ subscription }: { subscription: AgentSubscription }) {
+export function SubscriptionSource({
+  subscription,
+  days,
+}: {
+  subscription: AgentSubscription
+  days?: number
+}) {
   const { t } = useTranslation('usage')
   const { date } = subscription
   if (!date) return t('subscription.missing')
-  if (date.source === 'estimated') return t('subscription.estimated')
-  if (date.source === 'user') return t('subscription.manual')
-  return (
-    <>
-      {t('subscription.exact')}{' '}
-      {date.asOf
-        ? t('subscription.asOf', { date: calendarDate(atNoon(date.asOf)) })
-        : date.checkedAt !== undefined &&
-          t('subscription.checked', { time: monthDayTime(date.checkedAt) })}
-    </>
-  )
+  const source =
+    date.source === 'estimated'
+      ? t('subscription.estimated')
+      : date.source === 'user'
+        ? t('subscription.entered')
+        : date.asOf
+          ? t('subscription.exactAsOf', { date: monthDay(atNoon(date.asOf)) })
+          : date.checkedAt !== undefined
+            ? t('subscription.checked', { time: sentTime(date.checkedAt) })
+            : t('subscription.exact')
+  return days !== undefined && days > 0
+    ? t('subscription.daysAndSource', { count: days, source })
+    : source
 }
 
 function DateCell({ plan, today }: { plan: AccountPlan; today: string }) {
@@ -201,7 +209,7 @@ export function RenewalSwitch({
     <label className="k-sub-switch">
       <span>
         {t('subscription.automatic')}
-        <small>{t('subscription.automaticHint')}</small>
+        <small>{t(renews ? 'subscription.automaticHint' : 'subscription.automaticOffHint')}</small>
       </span>
       <button
         type="button"

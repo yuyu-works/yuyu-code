@@ -24,7 +24,7 @@
     "unavailable": "没能核对要换的定时任务和 Bot。",
     "empty": "没有需要换号的定时任务或 Bot。",
     "used": "{{window}}用了 {{amount}}",
-    "last": "最后一次是{{time}}读的。{{usage}}。",
+    "last": "{{reason}}最后一次是{{time}} 读的：{{usage}}。",
     "stopUsage": "停了以后读不到。",
     "loginUsage": "重新登录后才能读取套餐用量。",
     "appearance": "外观"

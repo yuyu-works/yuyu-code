@@ -26,7 +26,7 @@
     "unavailable": "Couldn’t check the routines and Bots.",
     "empty": "No routines or Bots need to move.",
     "used": "{{amount}} of {{window}} used",
-    "last": "Last read {{time}}. {{usage}}.",
+    "last": "{{reason}} Last read {{time}}. {{usage}}.",
     "stopUsage": "Usage is unavailable while the plan is stopped.",
     "loginUsage": "Sign in again to read plan usage.",
     "appearance": "Appearance"

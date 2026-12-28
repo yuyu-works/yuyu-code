@@ -9,6 +9,7 @@ import {
   affectedCounts,
   moveSubscriptionWork,
   subscriptionDetail,
+  subscriptionRecheckFailed,
   subscriptionWork,
   type SubscriptionWork,
 } from '@shared/subscription-detail'
@@ -31,10 +32,9 @@ import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { openUsageAccount, reachable, setUsageHostFilter } from '@renderer/stores/usage'
 import { openUsage } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
-import { usageCards, type UsageCard } from '../usage/plan-cards'
+import { cardRings, usageCards, type UsageCard } from '../usage/plan-cards'
 import { PlanWindows } from '../usage/plan-window-rows'
 import {
-  RenewalSwitch,
   SubscriptionCalendar,
   SubscriptionDateText,
   SubscriptionLink,
@@ -45,7 +45,7 @@ import { SubscriptionEdits, useSubscriptionEdit } from '../usage/use-subscriptio
 import { ColorRow } from './agent-danger'
 import { percent } from './agent-helpers'
 import { AgentIconRow } from './agent-icon-row'
-import { CommandLine, Pill, SetButton } from './controls'
+import { CommandLine, Pill, SetButton, SettingSwitch } from './controls'
 import { GroupLabel, RowFrame, RowGroup, RowText } from './rows'
 import '../usage/usage.css'
 import './agent-subscription.css'
@@ -216,9 +216,7 @@ export function SubscriptionRows({
       const method = stopped ? 'agents.refreshLimits' : 'agents.refreshAccount'
       await request(method, { agentId: status.id, force: true })
       const current = agentsOn(useAgentsStore.getState(), hostId).byId[status.id]
-      setFailed(
-        !current || Boolean(current.limitsError || (stopped && current.subscription?.stopped)),
-      )
+      setFailed(subscriptionRecheckFailed(subscription, current))
     } catch {
       setFailed(true)
     } finally {
@@ -247,12 +245,7 @@ export function SubscriptionRows({
               ) : detail.recheck ? (
                 t('subscription.unchecked')
               ) : (
-                <>
-                  {days !== undefined && days > 0 && (
-                    <>{t('subscription.left', { count: days })} · </>
-                  )}
-                  <SubscriptionSource subscription={subscription} />
-                </>
+                <SubscriptionSource subscription={subscription} days={days} />
               )}
             </p>
           </div>
@@ -323,13 +316,25 @@ export function SubscriptionRows({
         </RowFrame>
       )}
       {detail.automatic && (
-        <div className="k-row">
-          <RenewalSwitch
-            renews={subscription.renews}
+        <RowFrame
+          text={
+            <RowText
+              name={t('subscription.automatic')}
+              description={t(
+                subscription.renews
+                  ? 'subscription.automaticHint'
+                  : 'subscription.automaticOffHint',
+              )}
+            />
+          }
+        >
+          <SettingSwitch
+            label={t('subscription.automatic')}
+            checked={subscription.renews}
             disabled={disabled}
             onChange={(renews) => edit.change({ renews })}
           />
-        </div>
+        </RowFrame>
       )}
       {edit.failed.length > 0 && (
         <p className="k-sub-error" role="alert">
@@ -386,9 +391,8 @@ export function DetailWindows({ view }: { view: AgentPlanView }) {
   const { card, detail, now, limits } = view
   if (detail?.attention === 'stopped' || detail?.attention === 'login') {
     const time = Math.max(0, ...limits.map((limit) => limit.observedAt))
-    const usage = limits
-      .filter((l) => l.usedPercent !== null)
-      .map((l) =>
+    const usage = cardRings(limits, now)
+      .map(({ limit: l }) =>
         t('detail.used', {
           window: limits.some((other) => other !== l && limitLength(other) === limitLength(l))
             ? limitLabel(l)
@@ -397,10 +401,10 @@ export function DetailWindows({ view }: { view: AgentPlanView }) {
         }),
       )
       .join(t('detail.separator'))
+    const reason = t(detail.attention === 'login' ? 'detail.loginUsage' : 'detail.stopUsage')
     return (
       <p className="k-detail-history">
-        {t(detail.attention === 'login' ? 'detail.loginUsage' : 'detail.stopUsage')}{' '}
-        {time > 0 && usage && t('detail.last', { time: monthDayTime(time), usage })}
+        {time > 0 && usage ? t('detail.last', { reason, time: monthDayTime(time), usage }) : reason}
       </p>
     )
   }
@@ -419,7 +423,7 @@ export function AppearanceGroup({ status }: { status: AgentStatus }) {
     <section className="k-group k-detail-appearance">
       <GroupLabel group={{ id: 'appearance', label: t('detail.appearance') }} />
       <RowGroup>
-        <AgentIconRow status={status} />
+        <AgentIconRow status={status} compact />
         {status.color && <ColorRow status={status} />}
       </RowGroup>
     </section>

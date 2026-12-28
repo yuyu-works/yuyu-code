@@ -374,11 +374,16 @@ function AgentPageBody({ status, view }: { status: AgentStatus; view?: AgentPlan
     (expired || r.kind === 'sign-in') &&
     (status.authMethods.length > 0 || isAntigravity || !!status.credentialExpired || expired)
   const combine = !!view && !dshAccount && status.account?.kind === 'account'
+  const showsEmail = status.account?.email && (!combine || !inlineSignIn)
+  const showsDate =
+    detail &&
+    detail.attention !== 'login' &&
+    (detail.subscription.date || detail.subscription.stopped)
   const notice = (!officialDisabled || accountExpanded) &&
     !providerMode &&
     (r.kind === 'sign-in' || choosingCodex || expired) &&
     (status.authMethods.length > 0 || isAntigravity || status.credentialExpired || expired) && (
-      <div>
+      <div className={inlineSignIn && detail?.subscription.stopped ? 'k-row' : undefined}>
         <SignInNotice
           expiredDetail={expired}
           status={status}
@@ -443,7 +448,7 @@ function AgentPageBody({ status, view }: { status: AgentStatus; view?: AgentPlan
   )
 
   return (
-    <div className={view ? 'k-detail-page' : undefined} inert={view?.offline}>
+    <div className={view ? 'k-detail-page' : undefined}>
       <AgentPageHeader view={view} status={status} settling={settling} actions={actions} />
 
       <div>
@@ -737,7 +742,7 @@ function AgentPageBody({ status, view }: { status: AgentStatus; view?: AgentPlan
                       </RowFrame>
                     )}
                 </RowGroup>
-                {view && <AccountHint />}
+                {view && (showsDate || showsEmail) && <AccountHint />}
               </section>
             ) : null}
           </>
