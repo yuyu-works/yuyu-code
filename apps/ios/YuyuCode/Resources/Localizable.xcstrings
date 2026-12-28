@@ -116204,6 +116204,16 @@
           }
         }
       }
+    },
+    "Stop and archive": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止并归档"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -1,5 +1,6 @@
 {
   "YuyuCode/Resources/Localizable.xcstrings": {
+    "Stop and archive": "停止并归档",
     "Check plan limits in Yuyu Code": "在鱼鱼 Code 中查看套餐限额",
     "Check what needs you in Yuyu Code": "在鱼鱼 Code 中查看待处理事项",
     "View sessions in %@": "查看 %@ 中的对话",
