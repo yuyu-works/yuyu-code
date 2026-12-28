@@ -499,6 +499,7 @@ const api: YuyuApi = {
           revokeTransferAccept: (teamId) => invoke('teams:transfer-accept-revoke', teamId),
           executeOwnerTransfer: (params) => invoke('teams:transfer-execute', params),
           replayRestoreHistory: (teamId) => invoke('teams:replay-restore', teamId),
+          leave: (input) => invoke('teams:leave', input),
           createProject: (input) => invoke('teams:project-create', input),
           setProjectMemberRole: (params) => invoke('teams:project-member-role', params),
           removeProjectMember: (teamId, projectId, accountId) =>
@@ -544,6 +545,7 @@ const api: YuyuApi = {
           previewRun: (input) => invoke('team-tasks:preview-run', input),
           startRun: (input) => invoke('team-tasks:start-run', input),
           runs: () => invoke('team-tasks:runs'),
+          runsForLeave: (input) => invoke('team-tasks:runs-for-leave', input),
           answerConfirmation: (input) => invoke('team-tasks:answer-confirmation', input),
           stop: (input) => invoke('team-tasks:stop', input),
           inspectWorktree: (input) => invoke('team-tasks:inspect-worktree', input),
@@ -767,7 +769,7 @@ const api: YuyuApi = {
   },
   computer: {
     status: () => invoke('computer:status'),
-    requestPermission: (kind) => invoke('computer:request-permission', kind),
+    requestPermission: (kind, both = false) => invoke('computer:request-permission', kind, both),
     appIcon: (path) => invoke('computer:app-icon', path),
   },
   fileAccess: {
@@ -892,6 +894,7 @@ const api: YuyuApi = {
     getStatus: () => invoke('update:get-status'),
     check: () => invoke('update:check'),
     download: () => invoke('update:download'),
+    downloadOnly: () => invoke('update:download-only'),
     cancel: () => invoke('update:cancel'),
     restart: () => invoke('update:restart'),
     runningWork: () => invoke('update:running-work'),

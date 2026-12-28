@@ -136,6 +136,7 @@ import {
   parseCreateProjectInput,
   parseCreateTeamInput,
   parseExecuteOwnerTransferInput,
+  parseLeaveInput,
   parseOptionalUuidField,
   parsePrepareTransferAcceptInput,
   parsePublishResourceInput,
@@ -229,6 +230,7 @@ import type { TrayPanel } from './tray-panel'
 import { readPanelComponents } from './tray-themes'
 import { pageHostId, pageSessionId, pageToKeep, type SessionPages } from './session-pages'
 import type { SettingsStore } from './settings'
+import { applySettingsChange } from './settings-call'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
 import { listWslDistros } from './wsl-distros'
@@ -253,18 +255,9 @@ import type { PluginProfiles } from './plugin-profiles'
 import { isUrlProxyRestricted } from './plugin-job-network'
 import { managedProxy, type PluginJobRunnerDeps } from './plugin-job-runner'
 import type { MarketKeys } from './market-keys'
-import {
-  computerAppIcon,
-  computerUseStatus,
-  openAccessibilitySettings,
-  requestComputerPermission,
-} from './computer-use'
-import {
-  fullDiskAccessStatus,
-  openFullDiskAccessSettings,
-  recoveryForFailedStart,
-  startYuyuAppDrag,
-} from './file-access'
+import { computerAppIcon, computerUseStatus, openAccessibilitySettings } from './computer-use'
+import { fullDiskAccessStatus, recoveryForFailedStart, startYuyuAppDrag } from './file-access'
+import { requestMacPermission } from './mac-permission-panel'
 import { framesSettled, hasPendingFrame, isRevoked } from './subframes'
 import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
@@ -1226,7 +1219,7 @@ export function registerIpcHandlers({
     if (validated.general?.openAtLogin !== undefined) {
       await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
-    const next = settings.update(patch)
+    const next = await applySettingsChange(settings, patch)
     actionLog.info('settings.update', { patch: settingsPatchForLog(withoutAgentPictures(patch)) })
     return next
   })
@@ -1772,9 +1765,8 @@ export function registerIpcHandlers({
   handle('update:get-status', 0, () => updater.getStatus())
   handle('update:check', 0, () => updater.check())
   handle('update:download', 0, () => updater.download())
-  handle('update:cancel', 0, () => {
-    updater.cancel()
-  })
+  handle('update:download-only', 0, () => updater.downloadOnly())
+  handle('update:cancel', 0, () => void updater.cancel())
   handle('update:restart', 0, () => {
     updater.restart()
   })
@@ -2084,6 +2076,10 @@ export function registerIpcHandlers({
   handle('teams:replay-restore', 1, (_, rawTeamId) =>
     onTeam(rawTeamId, (teams, teamId) => teams.replayRestoreHistory(teamId)),
   )
+  handle('teams:leave', 1, (_, rawInput) => {
+    const input = parseLeaveInput(rawInput)
+    return onTeam(input.teamId, (teams) => teams.leave(input))
+  })
   handle('teams:project-create', 1, (_, rawInput) => {
     const input = parseCreateProjectInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.createProject(input))
@@ -3093,11 +3089,11 @@ export function registerIpcHandlers({
     void areaCapture.start()
   })
   handle('area-capture:take', 0, () => areaCapture.take())
-  handle('computer:request-permission', 1, (_, kind) => {
-    if (!isComputerPermissionKind(kind)) {
+  handle('computer:request-permission', 2, (_, kind, both) => {
+    if (!isComputerPermissionKind(kind) || typeof both !== 'boolean') {
       throw new Error('The permission must be accessibility or screen-recording')
     }
-    return requestComputerPermission(kind)
+    return requestMacPermission({ permission: kind, both })
   })
   handle('computer:app-icon', 1, (_, path) => computerAppIcon(absolutePath(path)))
   handle('file-access:status', 0, () => fullDiskAccessStatus())
@@ -3108,7 +3104,9 @@ export function registerIpcHandlers({
   handle('file-access:restart', 0, () => {
     quit.restart(() => prepareRelaunch(isDebugRun()))
   })
-  handle('file-access:open-settings', 0, () => openFullDiskAccessSettings())
+  handle('file-access:open-settings', 0, () =>
+    requestMacPermission({ permission: 'full-disk-access', both: false }),
+  )
   handle('file-access:start-app-drag', 0, (caller) => startYuyuAppDrag(caller.event.sender))
   handle('browser:allowed-sites', 0, () => browserViews.allowedSites())
   handle('browser:remove-allowed-site', 2, (_, projectPath, origin) => {

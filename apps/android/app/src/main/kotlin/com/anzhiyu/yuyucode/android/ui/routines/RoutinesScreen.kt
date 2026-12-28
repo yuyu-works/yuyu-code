@@ -157,7 +157,7 @@ import kotlin.math.roundToLong
 // 跨页面草稿暂存（用于空态模板套用与任务复制跳转新建页）
 // ============================================================================
 
-private object RoutineDraftTransfer {
+internal object RoutineDraftTransfer {
     var pendingDraft: RoutineDraft? = null
     var pendingHostId: String? = null
 
@@ -2008,7 +2008,7 @@ fun RoutineDetailScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = when (activeRun.status) {
-                                                RunStatus.Waiting -> tr(isZh, "Waiting for your answer", "正在等待你的确认")
+                                                RunStatus.Waiting -> YuyuStrings.t("Waiting for you · Timer still running")
                                                 RunStatus.Queued -> tr(isZh, "Run queued", "运行排队中")
                                                 RunStatus.Starting -> tr(isZh, "Starting agent…", "正在启动 Agent…")
                                                 else -> tr(isZh, "Running right now", "正在运行中")
@@ -3663,7 +3663,7 @@ private fun ScheduleEditorCard(
 
 /** Time-of-day picker with hour/minute steppers and optional quick presets. */
 @Composable
-private fun TimeOfDayPicker(
+internal fun TimeOfDayPicker(
     hour: Int,
     minute: Int,
     isZh: Boolean,
@@ -3724,19 +3724,19 @@ private fun TimeOfDayPicker(
     }
 }
 
-private fun fullAccessDetail(isZh: Boolean) = tr(
+internal fun fullAccessDetail(isZh: Boolean) = tr(
     isZh,
     "Allow edits, commands and reads outside the project without asking where the Bot has Full access.",
     "在 Bot 获得完全访问授权的目标上，不再逐次询问即可编辑文件、运行命令和读取项目外的文件。",
 )
 
-private fun fullAccessWarning(isZh: Boolean) = tr(
+internal fun fullAccessWarning(isZh: Boolean) = tr(
     isZh,
     "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.",
     "定时运行和「现在跑」均可使用完全访问。需要你本人确认的请求仍会等待你审批。",
 )
 
-private fun fullAccessConfirmMessage(isZh: Boolean) = tr(
+internal fun fullAccessConfirmMessage(isZh: Boolean) = tr(
     isZh,
     "Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you.",
     "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「现在跑」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。",
@@ -3823,7 +3823,7 @@ private fun TimeLimitSelector(
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = tr(isZh, "Time limit per run", "单次运行时间上限"),
+            text = YuyuStrings.t("A run stops at its time limit, including time spent waiting for approval."),
             style = YuyuType.facts,
             color = colors.ink3,
         )
@@ -3913,7 +3913,7 @@ private fun HostPickerSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProjectPickerSheet(
+internal fun ProjectPickerSheet(
     projects: List<Project>,
     selectedPath: String?,
     isZh: Boolean,
@@ -4002,7 +4002,7 @@ private fun ProjectPickerSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AgentPickerSheet(
+internal fun AgentPickerSheet(
     agents: List<AgentStatus>,
     selectedAgentId: String,
     isZh: Boolean,
@@ -4178,7 +4178,7 @@ private fun PickerRow(
 }
 
 @Composable
-private fun LabeledTextField(
+internal fun LabeledTextField(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
@@ -4296,7 +4296,7 @@ internal fun describeScheduleProblem(problem: ScheduleProblem, isZh: Boolean): S
     }
 }
 
-private fun formatDurationMs(ms: Double, isZh: Boolean): String {
+internal fun formatDurationMs(ms: Double, isZh: Boolean): String {
     val totalSec = max(0L, (ms / 1000.0).roundToLong())
     val hours = totalSec / 3600L
     val mins = (totalSec % 3600L) / 60L

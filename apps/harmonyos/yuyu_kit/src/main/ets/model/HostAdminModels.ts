@@ -13,6 +13,8 @@ import type { ComputerUseAllowedApp } from './ComputerUseState';
 import type { PluginMemoryBackendDecl } from './MemoryModels';
 import type { RemoteInboxSettings } from './RemoteFilesSyncModels';
 import type { MemoryLayer } from './ThreadRequestModels';
+import { wordedText } from '../yuyu/HostMessage';
+import type { HostMessage } from '../yuyu/HostMessage';
 import { isForbiddenOwnRelayHost } from '../yuyu/YuyuBrand';
 
 export type HostKind = 'desktop' | 'daemon' | 'other';
@@ -884,6 +886,16 @@ export interface AgentSubscriptionInfo {
   bots?: number;
 }
 
+export interface ManualAgentSetup {
+  detail: string;
+  message?: HostMessage;
+}
+
+export function manualSetupHint(agent: RichAgentStatus, language: string): string {
+  const setup = agent.manualSetup;
+  return setup === undefined ? '' : wordedText(setup.message, setup.detail, language);
+}
+
 export interface RichAgentStatus {
   id: string;
   name: string;
@@ -928,6 +940,8 @@ export interface RichAgentStatus {
   authMethods?: AgentAuthMethod[];
   providers: AgentProviderInfo[];
   installMethods: AgentInstallMethod[];
+  /** A program the user supplies, with no automatic install on the computer. */
+  manualSetup?: ManualAgentSetup;
   task?: AgentTaskInfo;
   /** Kettu's own install has an update on offer, which brings `latestVersion`. */
   updateAvailable: boolean;
@@ -1003,6 +1017,8 @@ export interface PublishedArtifact {
   access: ShareAccess;
   code?: string;
   codeLocked: boolean;
+  takenDown?: boolean;
+  unconfirmed?: ShareAccess;
 }
 
 export function publishedArtifactShortUrl(url: string): string {
@@ -1019,6 +1035,8 @@ export interface SharingKettuStorage {
 }
 
 export interface SharingKettuInfo {
+  offered?: boolean;
+  unreached?: boolean;
   accountEmail?: string;
   storage?: SharingKettuStorage;
 }
@@ -1039,7 +1057,15 @@ export interface SharingAutoInfo {
   blocked: SharingAutoBlocked[];
 }
 
+export interface UnansweredArtifact {
+  id: string;
+  access?: ShareAccess;
+  otherAccount?: boolean;
+  unmatched?: boolean;
+}
+
 export interface SharingStatus {
+  unanswered?: UnansweredArtifact[];
   kettu: SharingKettuInfo;
   cloudflare?: SharingCloudflareInfo;
   published: PublishedArtifact[];

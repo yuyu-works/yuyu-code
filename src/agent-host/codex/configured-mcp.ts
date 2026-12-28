@@ -1,6 +1,7 @@
 // What Codex's own configuration brings to a thread: its MCP servers and plugins, by layer.
 
-import type { ConfigReadResponse } from './protocol'
+import type { McpServer, SessionOptions } from '../connection'
+import type { ConfigReadResponse, JsonValue } from './protocol'
 
 /** Codex bundled computer-use plugins disabled whenever Kettu disables native computer use. */
 export const CODEX_BUNDLED_COMPUTER_USE_PLUGINS = [
@@ -134,5 +135,43 @@ export function extractConfiguredMcp(
     ownPlugins: new Set(
       Object.keys(effectivePlugins).filter((pluginId) => !projectPlugins.has(pluginId)),
     ),
+  }
+}
+
+/** A settings probe or a text-only helper has no reason to launch local tool processes. */
+export function toolFreeHelper({ hidden, mcpServers }: SessionOptions): boolean {
+  if (mcpServers?.length) return false
+  return hidden === 'options' || hidden === 'limits' || hidden === 'titles' || hidden === 'sample'
+}
+
+export function localCommands(configured: ConfiguredMcpServers): string[] {
+  return [...configured.enabled].filter((name) => {
+    const transport = configured.transports.get(name)
+    return transport !== undefined && 'command' in transport
+  })
+}
+
+/** A server as a thread's `mcp_servers` entry; none for SSE, which Codex cannot speak. */
+export function codexServer(server: McpServer): JsonValue | null {
+  if (server.type === 'stdio') {
+    return {
+      command: server.command,
+      args: [...server.args],
+      ...(server.env.length > 0
+        ? { env: Object.fromEntries(server.env.map((v) => [v.name, v.value])) }
+        : {}),
+    }
+  }
+  if (server.type === 'sse') return null
+  return {
+    url: server.url,
+    http_headers: Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+    ...(server.autoAllow && server.autoAllow.length > 0
+      ? {
+          tools: Object.fromEntries(
+            server.autoAllow.map((tool) => [tool, { approval_mode: 'approve' }]),
+          ),
+        }
+      : {}),
   }
 }

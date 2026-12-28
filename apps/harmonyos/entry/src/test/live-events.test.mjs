@@ -7,11 +7,15 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { executeRoutineFullAccessGrant } from '../main/ets/state/RoutineProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { allowsNotificationKind } from '../main/ets/state/HostNotificationScope.ts';
+import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import { workflowNoteId } from '../main/ets/state/WorkflowNote.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import { listAllAgentProviders, listModelProviders } from '../main/ets/state/ProvidersProtocol.ts';
@@ -171,10 +175,11 @@ function storeClass() {
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const deps = {
     ...kit, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    allowsNotificationKind, SUBSCRIPTION_DATES,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
-    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator,
+    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator, workflowNoteId,
     currentHostStorageScope: () => 'official',
     securityLock: { isLocked: false },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
@@ -272,6 +277,51 @@ test('projects, routines, browser tabs and the star follow the computer they cam
   assert.deepEqual(store.routines, []);
 });
 
+test('routine consent checks the current target even when a list reply arrives after a change', async () => {
+  for (const stage of ['during read', 'after read', 'removed', 'reconnected', 'other host']) {
+    const { store, hosts } = connect('h1', 'h2');
+    const original = routine({ botId: 'bot', scope: { level: 'commands', web: false } });
+    const changed = { type: 'routine.changed', routine: { ...original, prompt: 'New', updatedAt: AT + 1 } };
+    hosts.h1.event({ type: 'routine.changed', routine: original });
+    hosts.h1.answers['routines.list'] = { routines: [original], problem: null };
+    const current = () => store.routineFor('h1', original.id);
+    const sent = [];
+    const outcome = await executeRoutineFullAccessGrant(current(), {
+      isReady: () => true, currentRoutine: current, features: () => ['bot-routine-full-access'],
+      verify: async () => true,
+      fetchFresh: async () => {
+        const reply = store.fetchFreshRoutine('h1', original.id);
+        if (stage === 'during read') hosts.h1.event(changed);
+        if (stage === 'removed') hosts.h1.event({ type: 'routine.removed', routineId: original.id });
+        if (stage === 'reconnected') store.accountConnectionEpoch++;
+        if (stage === 'other host') hosts.h2.event(changed);
+        const fresh = await reply;
+        if (stage === 'after read') hosts.h1.event(changed);
+        return fresh;
+      },
+      submit: async patch => { sent.push(patch); },
+    });
+    assert.equal(sent.length, stage === 'other host' ? 1 : 0, stage);
+    if (stage === 'removed') assert.equal(current(), undefined);
+    if (stage === 'during read' || stage === 'after read') {
+      assert.equal(current().prompt, 'New');
+      assert.equal(outcome, 'target_changed');
+    }
+  }
+});
+
+test('an older routine refresh keeps edits and removals while loading the other rows', async () => {
+  const { store, hosts } = connect('h1');
+  hosts.h1.answers['routines.list'] = { routines: [routine(), routine({ id: 'gone' }), routine({ id: 'other' })], problem: null };
+  const reading = store.refreshRoutines('h1');
+  hosts.h1.event({ type: 'routine.changed', routine: routine({ prompt: 'New' }) });
+  hosts.h1.event({ type: 'routine.removed', routineId: 'gone' });
+  await reading;
+  assert.equal(store.routineFor('h1', 'r1').prompt, 'New');
+  assert.equal(store.routineFor('h1', 'gone'), undefined);
+  assert.ok(store.routineFor('h1', 'other'));
+});
+
 test('changed workflows and providers are read again from the computer that changed', async () => {
   const { store, hosts } = connect('h1', 'h2');
   hosts.h1.event({ type: 'workflows.changed' });
@@ -334,4 +384,60 @@ test('the end of a routine run is told once, and an old run sent again changes n
   assert.equal(told.length, 2);
   assert.equal(store.routines[0].lastRun.id, 'c');
   assert.deepEqual(store.routineRunsFor('h1', 'r1').map((r) => r.id), ['c', 'b', 'a']);
+});
+
+test('routine board uses its own connected host, ready thread and separate summary', async () => {
+  const { store, hosts } = connect('h1', 'h2');
+  const id = 'h2/run';
+  store.routineSessions.set(id, { ...summary(id), hostId: 'h2', origin: 'routine', stillRunning: { subagents: 2 } });
+  store.activeSessionId = id;
+  store.threads[id] = {
+    sessionId: id, entries: [], queuedMessages: [],
+    background: [{ id: 'job', title: 'Build', status: 'running', kind: 'shell' }],
+  };
+  const board = () => store.boardWork(id);
+  assert.equal(store.findSession(id), undefined);
+  assert.equal(board().live, false);
+  store.readySession = 'h1/run';
+  assert.equal(board().live, false);
+  store.readySession = id;
+  assert.equal(board().live, true);
+  assert.equal(board().runningCount, 3);
+  assert.equal(store.isLive(id), false);
+  const { load, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
+    scaledFont: n => n, sessionStrings: () => ({ stopAction: 'Stop' }),
+  });
+  const sheet = Object.assign(new SessionPanelSheet.struct(), {
+    panel: 'board', embedded: true, sessionId: id, palette: {}, strings: { language: 'en' }, store,
+  });
+  assert.match(textOn(sheet), /Build.*Running/);
+  const stop = controls(sheet).find(c => c.label === 'Stop');
+  assert.ok(stop);
+  store.hosts[1].signal = 'reconnecting';
+  assert.equal(board().live, false);
+  assert.match(textOn(sheet), /Disconnected/);
+  assert.ok(!controls(sheet).some(c => c.label === 'Stop'));
+  stop.press();
+  assert.deepEqual(hosts.h2.asked, []);
+  store.hosts[1].signal = 'connected';
+  store.readySession = null;
+  assert.equal(board().live, false);
+  store.readySession = id;
+  store.threads[id].sessionId = 'h1/run';
+  assert.equal(board().live, false);
+  store.threads[id].sessionId = id;
+  assert.equal(board().live, true);
+  hosts.h2.answers['sessions.stopTask'] = null;
+  controls(sheet).find(c => c.label === 'Stop').press();
+  await settle();
+  assert.deepEqual(hosts.h2.asked, ['sessions.stopTask']);
+  assert.deepEqual(hosts.h1.asked, []);
+  store.threads[id].background.push({ id: 'job', title: 'Build', status: 'stopped', kind: 'shell' });
+  assert.match(textOn(sheet), /Build.*Stopped/);
+  assert.ok(!controls(sheet).some(c => c.label === 'Stop'));
+  assert.equal(await store.stopBackgroundTask(id, 'job'), false);
+  store.clients.delete('h2');
+  assert.equal(board().live, false);
+  assert.equal(store.findSession(id), undefined);
 });

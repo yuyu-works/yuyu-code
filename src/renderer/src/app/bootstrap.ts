@@ -182,6 +182,7 @@ import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { refreshStashVisibility } from '@renderer/stores/prompt-stash'
 import {
   explainStoppedHost,
   receiveFolderChange,
@@ -1188,6 +1189,7 @@ export function bootstrap(): Promise<unknown> {
   })
   useViewStore.subscribe(() => showFront())
   useSessionsStore.subscribe((state, prev) => {
+    if (state.byId !== prev.byId) refreshStashVisibility()
     if (windowHidden) return
     const visibleIds = visibleFrontSessionIds()
     if (visibleIds.some((id) => unreadByItself(state.byId[id]) && !unreadByItself(prev.byId[id]))) {
@@ -1342,7 +1344,10 @@ export function bootstrap(): Promise<unknown> {
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)
         botsHostClosed(hostId)
-        tasksHostClosed(hostId)
+        tasksHostClosed(
+          hostId,
+          useHostsStore.getState().status?.hosts?.some((h) => h.id === hostId && !h.removed),
+        )
         agentInboxHostClosed(hostId)
         remindersHostClosed(hostId)
         hostLoadClosed(hostId)
@@ -1367,6 +1372,10 @@ export function bootstrap(): Promise<unknown> {
         closeUnlistedPanes(waitingSessions)
       }
       if (state.status !== null) {
+        for (const host of previous.status?.hosts ?? []) {
+          if (!host.removed && !state.status.hosts?.some((h) => h.id === host.id && !h.removed))
+            tasksHostClosed(host.id)
+        }
         if (previous.status === null) void tellDamagedRecords(null)
         const selfNameChanged =
           previous.status === null || state.status.self.name !== previous.status.self.name

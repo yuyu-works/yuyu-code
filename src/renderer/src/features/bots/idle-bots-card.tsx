@@ -19,11 +19,12 @@ import { DialogLedger, DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { BotAvatar } from './bot-avatar'
+import { canManageBot } from './bot-page-model'
 import { formatIdleBotSubline } from './bot-provenance'
 
 const glideIdleBots = pageGlide('label')
@@ -186,6 +187,7 @@ export function IdleBotsReviewDialog({
 }) {
   const { t, i18n } = useTranslation('bots')
   const allBots = useBotsStore((s) => s.byId)
+  const homes = useBotsStore((s) => s.homes)
   const removeBot = useBotsStore((s) => s.remove)
   const dismissIdle = useBotsStore((s) => s.dismissIdle)
   // Start with none ticked so the user explicitly chooses which idle Bots to delete.
@@ -228,6 +230,8 @@ export function IdleBotsReviewDialog({
     try {
       const failures: string[] = []
       for (const id of selectedIds) {
+        const bot = allBots[id]
+        if (!bot || !canManageBot(bot, homes[id] ?? botHost(id))) continue
         try {
           await removeBot(id)
         } catch (error) {

@@ -265,6 +265,8 @@ struct Segmented<Value: Hashable, Label: View>: View {
   var small = false
   var glass = false
   var large = false
+  /// A page's own switch between two of its faces: a capsule as wide as the page, 40 high.
+  var round = false
   /// The ground under the options; a card's own fill needs a darker one than the page.
   var track = Palette.subtle
   /// The options' height, where a page sets its own.
@@ -272,6 +274,9 @@ struct Segmented<Value: Hashable, Label: View>: View {
   /// How many things wait behind an option, on an orange dot after its name.
   var badge: (Value) -> Int = { _ in 0 }
   let label: (Value) -> Label
+  /// A selection that writes remotely needs to distinguish motion from release.
+  let dragSelection: ((Value, Bool) -> Void)?
+  @GestureState private var trackingDrag = false
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.yuyuProtectedSurface) private var protectedSurface
@@ -289,7 +294,9 @@ struct Segmented<Value: Hashable, Label: View>: View {
 
   init(
     selection: Binding<Value>, options: [Value], small: Bool = false, glass: Bool = false, large: Bool = false,
-    track: Color = Palette.subtle, height: CGFloat? = nil, badge: @escaping (Value) -> Int = { _ in 0 },
+    round: Bool = false, track: Color = Palette.subtle, height: CGFloat? = nil,
+    badge: @escaping (Value) -> Int = { _ in 0 },
+    dragSelection: ((Value, Bool) -> Void)? = nil,
     @ViewBuilder label: @escaping (Value) -> Label
   ) {
     _selection = selection
@@ -297,8 +304,10 @@ struct Segmented<Value: Hashable, Label: View>: View {
     self.small = small
     self.glass = glass
     self.large = large
+    self.round = round
     self.badge = badge
     self.track = track
+    self.dragSelection = dragSelection
     self.height = height
     self.label = label
   }
@@ -308,7 +317,7 @@ struct Segmented<Value: Hashable, Label: View>: View {
   }
 
   private var isPressed: Bool {
-    buttonPressed || dragPressed
+    buttonPressed || dragPressed || trackingDrag
   }
 
   private var leadingAnimation: Animation? {
@@ -338,13 +347,14 @@ struct Segmented<Value: Hashable, Label: View>: View {
   }
 
   var body: some View {
-    let inner: CGFloat = glass ? 16 : 9
+    let inner: CGFloat = round ? 17 : glass ? 16 : 9
     // 5 段及以上在紧凑宽度下收紧水平内边距，允许字号略微自适应。
     let compact = !glass && small && options.count >= 5
     HStack(spacing: 0) {
       ForEach(Array(options.enumerated()), id: \.element) { index, option in
         let on = option == selection
         Button {
+          guard !trackingDrag else { return }
           selection = option
         } label: {
           let waiting = badge(option)
@@ -352,7 +362,9 @@ struct Segmented<Value: Hashable, Label: View>: View {
             label(option)
               .font(
                 Typography.scaled(
-                  small ? 13 : large ? 14.5 : 14, .medium, relativeTo: .subheadline, protected: protectedSurface))
+                  small ? 13 : round ? 15 : large ? 14.5 : 14, round && on ? .semibold : .medium,
+                  relativeTo: .subheadline, protected: protectedSurface)
+              )
               .foregroundStyle(on ? Palette.ink : Palette.ink2)
               .lineLimit(1)
               .allowsTightening(true)
@@ -368,7 +380,7 @@ struct Segmented<Value: Hashable, Label: View>: View {
             }
           }
           .padding(.horizontal, glass ? 14 : compact ? 4 : 6)
-          .frame(maxWidth: glass ? nil : .infinity, minHeight: height ?? (small ? 28 : large ? 36 : 32))
+          .frame(maxWidth: glass ? nil : .infinity, minHeight: height ?? (small ? 28 : round ? 34 : large ? 36 : 32))
           .background {
             if !pillReady, on {
               RoundedRectangle(cornerRadius: inner, style: .continuous)
@@ -430,24 +442,32 @@ struct Segmented<Value: Hashable, Label: View>: View {
     }
     .simultaneousGesture(
       DragGesture(minimumDistance: 8, coordinateSpace: .named(trackSpace))
+        .updating($trackingDrag) { _, tracking, _ in
+          if dragSelection != nil { tracking = true }
+        }
         .onChanged { value in
           // 仅在明显偏向水平滑动时接管拖拽切换，不阻塞外层列表垂直滚动。
           guard abs(value.translation.width) >= abs(value.translation.height) else { return }
-          dragPressed = true
+          if dragSelection == nil { dragPressed = true }
           if let hit = optionIndex(at: value.location.x), hit < options.count, options[hit] != selection {
-            selection = options[hit]
+            if let dragSelection { dragSelection(options[hit], false) } else { selection = options[hit] }
           }
         }
-        .onEnded { _ in
+        .onEnded { value in
           dragPressed = false
+          guard let dragSelection, abs(value.translation.width) >= abs(value.translation.height),
+            let hit = optionIndex(at: value.location.x), hit < options.count,
+            slotFrames[hit]?.contains(value.location) == true
+          else { return }
+          dragSelection(options[hit], true)
         }
     )
-    .padding(glass ? 3 : 2)
+    .padding(glass || round ? 3 : 2)
     .background {
       if glass {
         Color.clear.yuyuGlass(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
       } else {
-        RoundedRectangle(cornerRadius: 11, style: .continuous).fill(track)
+        RoundedRectangle(cornerRadius: round ? 20 : 11, style: .continuous).fill(track)
       }
     }
     .sensoryFeedback(.selection, trigger: selection)

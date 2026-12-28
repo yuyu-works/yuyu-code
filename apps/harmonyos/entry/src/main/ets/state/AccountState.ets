@@ -8,7 +8,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   ACCOUNT_ORIGIN, REPORT_PATH, AccountCrypto, AccountError, AccountResponse, AccountService, AccountSession,
   AccountTransport, AccountViewState, ClientInfo, currentCryptoPrimitives,
-  encodeBase64Url, SessionRenewal, utf8Encode, YUYU_CONTACT_EMAIL, YUYU_HOST, yuyuShownName, yuyuSiteUrl,
+  encodeBase64Url, isTeamLeaveStep, SessionRenewal, utf8Encode, YUYU_CONTACT_EMAIL, YUYU_HOST, yuyuShownName, yuyuSiteUrl,
 } from '@yuyu/kit';
 import type { AccountInstanceConfig, SessionVault } from '@yuyu/kit';
 import { SecureAccountVault, SecureSessionVault } from './AccountVault';
@@ -95,6 +95,11 @@ class HarmonyAccountTransport implements AccountTransport {
     }
     try {
       const response = await request.request(origin + path, options);
+      if (response.responseCode === 429 && isTeamLeaveStep(path)) {
+        const received = response.header as Record<string, string>;
+        const retry = received?.['retry-after'] ?? received?.['Retry-After'] ?? '';
+        return { status: 429, body: response.result as string, headers: { 'retry-after': retry } };
+      }
       return { status: response.responseCode, body: response.result as string };
     } finally {
       request.destroy();
@@ -305,7 +310,7 @@ function showSignOutAlertDialog(
         return;
       }
       settled = true;
-      resolve(confirmed && !securityLock.snapshot().locked);
+      resolve(confirmed);
     };
     try {
       context.showAlertDialog({
@@ -331,12 +336,26 @@ function showSignOutAlertDialog(
   });
 }
 
+let signOutDialogGeneration: number = 0;
+
 export async function confirmAccountSignOut(
   context: UIContext,
   zh: boolean,
   cancelColor: string = SIGN_OUT_CANCEL_COLOR,
   confirmColor: string = SIGN_OUT_CONFIRM_COLOR,
 ): Promise<boolean> {
+  const owner = accountSession.state.reading?.account.id;
+  if (!owner || securityLock.snapshot().locked) return false;
+
+  // Both native dialogs can answer after a lock cycle or after a newer prompt was dismissed.
+  const dialog = ++signOutDialogGeneration;
+  const locks = securityLock.lockCount;
+  const session = accountSession.sessionGeneration;
+  const current = (): boolean => dialog === signOutDialogGeneration &&
+    locks === securityLock.lockCount && !securityLock.snapshot().locked &&
+    session === accountSession.sessionGeneration && accountSession.state.status === 'signedIn' &&
+    owner === accountSession.state.reading?.account.id;
+
   const selfHosted = isActiveAccountSelfHosted();
   const title = selfHosted
     ? (zh ? '退出公司服务器登录？' : 'Sign out of company server?')
@@ -361,9 +380,9 @@ export async function confirmAccountSignOut(
           { text: confirmText, color: resolvedConfirmColor },
         ],
       });
-      return result.index === 1 && !securityLock.snapshot().locked;
+      return result.index === 1;
     } catch (error) {
-      if (isDialogCancelError(error as Object)) {
+      if (isDialogCancelError(error as Object) || !current()) {
         return false;
       }
       hilog.error(
@@ -383,7 +402,7 @@ export async function confirmAccountSignOut(
         resolvedConfirmColor,
       );
     }
-  });
+  }, current);
 }
 
 /** Opens a page of the official account, unless the server in use, or the lack of one, rules that out. */

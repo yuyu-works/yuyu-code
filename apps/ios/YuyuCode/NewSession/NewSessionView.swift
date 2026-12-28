@@ -12,6 +12,14 @@ struct NewSessionTarget: Identifiable, Hashable {
   var agentId: String?
   /// A prompt supplied by another page. Inbox shares are already in the draft store.
   var draft = ""
+  /// What a workflow made, when the session goes on with that: its documents go with the prompt.
+  var carried: [Document]?
+
+  /// An artifact on the host.
+  struct Document: Hashable {
+    let id: String
+    let title: String
+  }
 
   static func == (a: NewSessionTarget, b: NewSessionTarget) -> Bool { a.id == b.id }
   func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -32,11 +40,13 @@ struct NewSessionView: View {
   /// No project: the session runs in a scratch folder of its own, as on a host with no projects yet.
   @State private var noProject = false
   @State private var agentId = "claude-code"
-  /// The role the session starts as, and the model and effort it suggested that are still to set.
+  /// Suggestions stay local until creation. A manual pick retires only its own suggestion.
   @State private var role: YuyuRole?
   @State private var roleModel: String?
   @State private var roleEffort: String?
   @State private var values: [String: ConfigValue] = [:]
+  /// An effort picked on the role's model may not exist on the prepared model.
+  @State private var draftEffortId: String?
   /// Every option the user picked, kept once the prepared session has it and `values` lets it go:
   /// a start with the same ones is the same start.
   @State private var picks: [String: ConfigValue] = [:]
@@ -46,6 +56,8 @@ struct NewSessionView: View {
   @State private var preparedFor: String?
   /// The picks on their way to the prepared session, which the first message waits for.
   @State private var setting: [Task<Void, Never>] = []
+  @State private var settingIds: [String: UUID] = [:]
+  @State private var preparation: Task<Void, Never>?
   @State private var starting = false
   @State private var failure: String?
   @State private var focused = false
@@ -87,12 +99,16 @@ struct NewSessionView: View {
   @State private var picking: StepChoice?
   /// What opens once the drawer in front is away.
   @State private var next: (() -> Void)?
+  /// The prompt a workflow's outputs came with, over what the box held before.
+  @State private var offered = ""
   /// The page was filled in from the last session, once.
   @State private var ready = false
   @State private var settled = false
 
   private enum Keeping { case notYet, on, separate, sent }
 
+  /// What was written for the user to go on with, still as it was.
+  private var written: Bool { target.carried != nil && !prompt.isEmpty && prompt == offered }
   private var wide: Bool { sizeClass == .regular }
   private var hosts: [HostModel] { app.hosts.filter { $0.state.isConnected } }
   /// The hosts this device is paired with, in Home's `hostOrder`.
@@ -117,16 +133,62 @@ struct NewSessionView: View {
     guard preparedFor == startKey, let held = host?.prepared, held.agentId == agent else { return nil }
     return held
   }
-  /// The agent's options at the values picked here.
-  private var options: [ConfigOption] {
-    guard let place, let agent else { return [] }
+  private var options: [ConfigOption] { startOptions.config }
+
+  /// Resolve again when preparation answers. Only manual values ever go to the prepared session.
+  private var startOptions: (config: [ConfigOption], picks: [String: ConfigValue], cachedEffort: String?) {
+    guard let place, let agent else { return ([], values, nil) }
     let provider = effectiveProviderArg(for: agent, on: place)?.view
-    guard let config = preparedSession?.prepared?.config else {
-      return place.startOptions(of: agent, picks: values, provider: provider)
-    }
     let known = place.agentOptions.first { $0.agentId == agent }
-    let shown = config.showing(picks: values, levels: known?.levels ?? [:], noLevels: known?.noLevels ?? [])
-    return place.served(shown, by: provider, agentId: agent, picks: values)
+    var effective = values
+    if let draftEffortId { effective[draftEffortId] = nil }
+    func resolve() -> [ConfigOption] {
+      guard let config = preparedSession?.prepared?.config else {
+        return place.startOptions(of: agent, picks: effective, provider: provider)
+      }
+      let shown = config.showing(picks: effective, levels: known?.levels ?? [:], noLevels: known?.noLevels ?? [])
+      return place.served(shown, by: provider, agentId: agent, picks: effective)
+    }
+
+    var shown = resolve()
+    let applyingRole = role != nil && agent == agentId && workflow == nil
+    func apply(_ value: ConfigValue, to option: ConfigOption) {
+      effective[option.id] = value
+      shown = resolve()
+    }
+    func suggestion(_ wanted: String?, in option: ConfigOption) -> ConfigValue? {
+      guard let wanted, !option.isBoolean,
+        let choice = option.choices?.first(where: {
+          $0.value.caseInsensitiveCompare(wanted) == .orderedSame
+            || $0.name.caseInsensitiveCompare(wanted) == .orderedSame
+        })
+      else { return nil }
+      return .string(choice.value)
+    }
+
+    let original = shown.first { $0.category == .thoughtLevel }
+    var changedModel = false
+    if applyingRole, provider == nil, !place.isOfficialDisabled(for: agent),
+      let model = shown.first(where: { $0.category == .model })
+    {
+      if let manual = picks[model.id], model.takes(manual) {
+        apply(manual, to: model)
+      } else if let value = suggestion(roleModel, in: model) {
+        changedModel = value != model.value
+        apply(value, to: model)
+      }
+    }
+    guard let level = shown.first(where: { $0.category == .thoughtLevel }) else { return (shown, effective, nil) }
+    if (applyingRole || level.id == draftEffortId), let manual = picks[level.id], level.takes(manual) {
+      apply(manual, to: level)
+    } else if applyingRole, let value = suggestion(roleEffort, in: level) {
+      apply(value, to: level)
+    } else if changedModel {
+      // A cached menu can supply choices without supplying a user preference.
+      guard let original, level.takes(original.value) else { return (shown, effective, level.id) }
+      apply(original.value, to: level)
+    }
+    return (shown, effective, nil)
   }
   private var mode: ConfigOption? { options.first { $0.category == .mode } }
 
@@ -151,7 +213,7 @@ struct NewSessionView: View {
 
   /// The workflow the message starts a task through, when the project has one chosen.
   private var workflow: (entry: WorkflowEntry, workflow: Workflow)? {
-    guard let host, let project, workflowChoice.chosen(host: host.id, project: project) != nil,
+    guard target.carried == nil, let host, let project, workflowChoice.chosen(host: host.id, project: project) != nil,
       let entries = library?.entries
     else { return nil }
     return workflowChoice.resolve(host: host.id, project: project, entries: entries)
@@ -319,6 +381,16 @@ struct NewSessionView: View {
         TaskSteps(
           entry: workflow.entry, workflow: workflow.workflow, host: host, taskPins: taskPins, first: firstPick,
           notes: taskNotes, choose: { picking = $0 })
+      } else if target.carried != nil, host != nil, !noAgent, !agentsMissing {
+        Text("Go on with what was made", tableName: "Yuyu")
+          .font(Typography.scaled(24, .semibold, relativeTo: .title2))
+          .foregroundStyle(Palette.ink)
+          .multilineTextAlignment(.center)
+          .accessibilityAddTraits(.isHeader)
+          .frame(maxWidth: .infinity)
+          .padding(.horizontal, 24)
+          .padding(.top, wide ? 0 : max(24, pageHeight * 0.3))
+          .padding(.bottom, wide ? 18 : 0)
       } else if isEmpty || wide || host == nil || noAgent || agentsMissing {
         // A wide page keeps the greeting's room, so the composer stays where it is.
         Group {
@@ -390,7 +462,6 @@ struct NewSessionView: View {
 
   private func follow2(_ page: some View) -> some View {
     page
-      .onChange(of: options) { applyRoleSuggests() }
       .onChange(of: workflowChoiceSyncKey) { reconcileWorkflowChoice() }
       .onChange(of: workflow?.entry.id, initial: true) { firstToStepAgent() }
       .onChange(of: agents.map(\.id)) { firstToStepAgent() }
@@ -450,11 +521,18 @@ struct NewSessionView: View {
     } else if target.draft.isEmpty {
       keeping = .on
       if let saved { restoreDraft(saved) }
+    } else if target.carried != nil, let saved, saved.hostId == nil || saved.hostId == target.hostId {
+      // What was being written stays, before what the workflow made.
+      restoreDraft(saved)
+      if !prompt.contains(target.draft) {
+        prompt = [prompt, target.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+      }
     } else {
       prompt = target.draft
     }
+    offered = prompt
     settle()
-    if UIDevice.current.userInterfaceIdiom == .phone, Self.hasRoomForKeyboard { focused = true }
+    if target.carried == nil, UIDevice.current.userInterfaceIdiom == .phone, Self.hasRoomForKeyboard { focused = true }
   }
 
   /// Fills in the computer, project and agent: those asked for, else those of the last session the
@@ -493,6 +571,7 @@ struct NewSessionView: View {
     drafts = nil
     values = [:]
     picks = [:]
+    draftEffortId = nil
     draftProvider = nil
     role = nil
     roleModel = nil
@@ -511,6 +590,7 @@ struct NewSessionView: View {
     agentId = id
     values = chosen
     picks = chosen
+    draftEffortId = nil
     draftProvider = nil
     role = nil
     roleModel = nil
@@ -608,6 +688,9 @@ struct NewSessionView: View {
           VStack(alignment: .leading, spacing: 10) {
             if let attachments, AttachmentTray.shows(attachments) {
               AttachmentTray(attachments: attachments).padding(.horizontal, 8)
+            }
+            if let attachments, !attachments.documents.isEmpty {
+              DraftDocuments(attachments: attachments).padding(.top, 2)
             }
             field.padding(.horizontal, 8)
             controls
@@ -802,7 +885,9 @@ struct NewSessionView: View {
         }
       }
       Spacer(minLength: 8)
-      if workflow != nil {
+      if written {
+        WrittenNotSent()
+      } else if workflow != nil {
         if gitBase != nil { workingCopy(worktree: true, picks: false) }
       } else if let host, let worktreePlace {
         Button {
@@ -962,6 +1047,12 @@ struct NewSessionView: View {
       } else {
         .official
       }
+    roleModel = nil
+    if selection.provider != nil, let id = draftEffortId {
+      values[id] = nil
+      picks[id] = nil
+      draftEffortId = nil
+    }
     draftProvider = nextArg
     if let provider = selection.provider {
       let agentCfg = host.agentProviderConfig(for: agent)
@@ -1085,6 +1176,7 @@ struct NewSessionView: View {
     let key = startKey
     let project = project
     setting = []
+    settingIds = [:]
     host.claimPrepared(key)
     defer { host.releasePrepared(key) }
     let updates = host.updates()
@@ -1095,7 +1187,17 @@ struct NewSessionView: View {
   }
 
   private func openPrepared(on host: HostModel, agent: String, project: String?, key: String) async {
-    let sent = values
+    let task = Task { await receivePrepared(on: host, agent: agent, project: project, key: key) }
+    preparation = task
+    await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
+  private func receivePrepared(on host: HostModel, agent: String, project: String?, key: String) async {
+    let sent = values.filter { $0.key != draftEffortId }
     let providerArg = effectiveProviderArg(for: agent, on: host)
     let opening = Task {
       try? await host.client.prepareSession(
@@ -1108,57 +1210,61 @@ struct NewSessionView: View {
     }
     host.hold(prepared: summary, for: key)
     preparedFor = key
-    for (id, value) in values {
-      if sent[id] == value { values[id] = nil } else { set(id, value, on: summary.id, host: host) }
+    for (id, value) in values where id != draftEffortId {
+      if sent[id] == value {
+        values[id] = nil
+        if !holds(id, value, summary.id) { picks[id] = nil }
+      } else {
+        set(id, value, on: summary.id, host: host)
+      }
     }
   }
 
   private func chooseRole(_ picked: YuyuRole) {
+    guard !starting else { return }
+    if role?.ref == picked.ref {
+      role = nil
+      roleModel = nil
+      roleEffort = nil
+      return
+    }
     role = picked
     roleModel = picked.suggests.model
     roleEffort = picked.suggests.effort
-    if let wanted = picked.suggests.agent,
-      let found = agents.first(where: { $0.id == wanted })
-        ?? agents.first(where: { AgentMark.harness($0.id) == wanted })
-    {
-      if found.id != agent {
-        agentId = found.id
-        values = [:]
-        picks = [:]
-        draftProvider = nil
-      }
-    }
-    applyRoleSuggests()
-  }
-
-  private func applyRoleSuggests() {
-    // A provider's level shows before the agent's own options are known.
-    guard role != nil, options.contains(where: { $0.category != .thoughtLevel }) else { return }
-    if let wanted = roleModel {
-      roleModel = nil
-      if let host, let agent, host.isOfficialDisabled(for: agent) {
-        // Official models are disabled for this agent; keep the bound provider instead of applying an official model.
-      } else if let model = options.first(where: { $0.category == .model }),
-        let value = RoleSuggests.choice(wanted, in: model)
-      {
-        pick(model.id, .string(value), byUser: false)
+    if let wanted = picked.suggests.agent {
+      let ordered = agents.filter { $0.uninstalled != true && $0.cli?.installed?.problem?.kind != "too-old" }
+        .sorted { $0.id < $1.id }.inAgentOrder(place?.agentOrder ?? [])
+      guard
+        let found = ordered.first(where: { $0.id == wanted })
+          ?? ordered.first(where: { AgentMark.harness($0.id) == wanted })
+      else {
+        roleModel = nil
+        roleEffort = nil
         return
       }
-    }
-    if let wanted = roleEffort {
-      roleEffort = nil
-      if let effort = options.first(where: { $0.category == .thoughtLevel && !$0.isBoolean }),
-        let value = RoleSuggests.choice(wanted, in: effort)
-      {
-        pick(effort.id, .string(value), byUser: false)
+      if found.id != agent {
+        values = [:]
+        picks = [:]
+        draftEffortId = nil
+        draftProvider = nil
       }
+      agentId = found.id
+    } else if let agent {
+      agentId = agent
     }
   }
 
-  /// `byUser` is false for what a role suggests, which can come at any time after the role was picked.
-  private func pick(_ id: String, _ value: ConfigValue, byUser: Bool = true) {
-    if byUser { picks[id] = value }
-    let isModel = options.first(where: { $0.id == id })?.category == .model
+  private func pick(_ id: String, _ value: ConfigValue) {
+    picks[id] = value
+    let category = options.first(where: { $0.id == id })?.category
+    let isModel = category == .model
+    if isModel { roleModel = nil }
+    if category == .thoughtLevel {
+      if let previous = draftEffortId, previous != id { values[previous] = nil }
+      roleEffort = nil
+      let provider = place.flatMap { effectiveProviderArg(for: agentId, on: $0)?.view }
+      draftEffortId = roleModel != nil && workflow == nil && provider == nil ? id : nil
+    }
     values[id] = value
     if isModel,
       case .string(let modelValue) = value,
@@ -1167,25 +1273,35 @@ struct NewSessionView: View {
     {
       for levelId in known.thoughtLevelIds { values[levelId] = nil }
     }
-    if let host, let session = preparedSession { set(id, value, on: session.id, host: host) }
+    if id != draftEffortId, let host, let session = preparedSession {
+      set(id, value, on: session.id, host: host)
+    }
   }
 
   private func set(_ id: String, _ value: ConfigValue, on sessionId: String, host: HostModel) {
+    let request = UUID()
+    settingIds[id] = request
     let sending = Task {
       do {
         try await host.client.setConfigOption(sessionId, optionId: id, value: value)
-        return true
-      } catch { return false }
-    }
-    setting.append(Task { _ = await sending.value })
-    Task {
-      // The prepared session with the value most often comes before the answer, but can wait behind
-      // it on the relay; until it is here the pick stays, or the old value would show in between.
-      if await sending.value {
-        for _ in 0..<30 where !holds(id, value, sessionId) { try? await Task.sleep(for: .milliseconds(100)) }
+      } catch {
+        guard settingIds[id] == request, preparedSession?.id == sessionId, values[id] == value,
+          id != draftEffortId
+        else { return }
+        values[id] = nil
+        picks[id] = nil
+        return
       }
-      if values[id] == value, preparedSession?.id == sessionId { values[id] = nil }
+      // Keep the optimistic value until the matching summary arrives. Only the RPC and
+      // rejection handling must finish before creating a session.
+      Task {
+        for _ in 0..<30 where !holds(id, value, sessionId) { try? await Task.sleep(for: .milliseconds(100)) }
+        if settingIds[id] == request, id != draftEffortId, values[id] == value, preparedSession?.id == sessionId {
+          values[id] = nil
+        }
+      }
     }
+    setting.append(sending)
   }
 
   /// Whether the prepared session shows the option at the value.
@@ -1233,7 +1349,8 @@ struct NewSessionView: View {
 
   private func restoreDraft(_ saved: (draft: SessionDraft, hostId: String?)) {
     prompt = saved.draft.text
-    guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty, let owner = saved.hostId.flatMap(app.host)
+    guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty || !saved.draft.surfaces.isEmpty,
+      let owner = saved.hostId.flatMap(app.host)
     else { return }
     let restored = DraftAttachments(host: owner, kept: true)
     restored.restore(saved.draft)
@@ -1249,20 +1366,25 @@ struct NewSessionView: View {
     switch keeping {
     case .sent, .separate: return
     case .notYet:
-      guard prompt != target.draft || !(drafts?.isEmpty ?? true) else { return }
+      guard prompt != (target.carried == nil ? target.draft : offered) || !(drafts?.isEmpty ?? true) else { return }
       keeping = .on
     case .on: break
     }
     let items = drafts?.saved.items ?? []
     let shared = drafts?.sharedFiles ?? []
+    let documents = drafts?.saved.surfaces.filter { DraftAttachments.isDocument($0.ref) } ?? []
     app.draftStore.saveNewSession(
-      SessionDraft(text: prompt, items: items, sharedFiles: shared),
-      on: items.isEmpty && shared.isEmpty ? nil : drafts?.host?.id)
+      SessionDraft(text: prompt, items: items, surfaces: documents, sharedFiles: shared),
+      on: items.isEmpty && shared.isEmpty && documents.isEmpty ? nil : drafts?.host?.id)
   }
 
   private func followHost() {
-    guard let host, drafts?.host !== host, drafts?.isEmpty ?? true || drafts?.host == nil else { return }
-    drafts = DraftAttachments(host: host, kept: keeping != .separate)
+    if let host, drafts?.host !== host, drafts?.isEmpty ?? true || drafts?.host == nil {
+      drafts = DraftAttachments(host: host, kept: keeping != .separate)
+    }
+    if let host, drafts?.host === host, host.id == target.hostId {
+      for document in target.carried ?? [] { drafts?.attachDocument(document.id, title: document.title) }
+    }
   }
 
   private func start() {
@@ -1276,24 +1398,29 @@ struct NewSessionView: View {
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let attachments = attachments
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
-    let config = options
-    let waiting = setting
-    let picked = SessionStart.Picks(
-      options: picks, provider: draftProvider,
-      base: projectPath.flatMap { WorktreeChoice.shared.base(host: host.id, project: $0) })
+    let key = startKey
+    let roleRef = role?.ref
+    let base = projectPath.flatMap { WorktreeChoice.shared.base(host: host.id, project: $0) }
     let worktree = projectPath.flatMap { path in
       gitStatus == nil || worktreePlace != nil
         ? WorktreeChoice.shared.request(host: host.id, project: path, current: worktreePlace?.current) : nil
     }
     Task {
       defer { starting = false }
-      for task in waiting { await task.value }
+      if !values.isEmpty { await preparation?.value }
+      for task in setting { await task.value }
+      guard key == startKey, roleRef == role?.ref else { return }
       do {
         let providerArg = effectiveProviderArg(for: agent, on: host)
+        let preparedId = preparedSession?.id
+        let (config, effective, cachedEffort) = startOptions
+        let options = config.filter { $0.id != cachedEffort }.startValues(picks: effective)
+        let picked = SessionStart.Picks(options: picks, provider: draftProvider, base: base)
         let summary = try await SendOnce.shared.startSession(
           SessionStart(
-            agentId: agent, projectPath: projectPath, prompt: content, options: options.startValues(picks: values),
-            preparedId: preparedSession?.id, worktree: worktree, role: role?.ref, provider: providerArg, picks: picked),
+            agentId: agent, projectPath: projectPath, prompt: content,
+            options: options, preparedId: preparedId,
+            worktree: worktree, role: roleRef, provider: providerArg, picks: picked),
           on: host.id, client: host.client)
         if worktree != nil { WorktreeChoice.shared.slug = nil }
         if keeping != .separate { app.draftStore.saveNewSession(SessionDraft(text: ""), on: nil) }
@@ -1346,6 +1473,7 @@ struct NewSessionView: View {
     agentId = capable.id
     values = [:]
     picks = [:]
+    draftEffortId = nil
     draftProvider = nil
   }
 
@@ -1357,6 +1485,7 @@ struct NewSessionView: View {
         draftProvider = nil
         values = StepPicks.values(pick, on: host)
         picks = values
+        draftEffortId = nil
       } else {
         for (id, value) in StepPicks.values(pick, on: host) { self.pick(id, value) }
       }

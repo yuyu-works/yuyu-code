@@ -98,6 +98,7 @@ import { AttachmentTray } from './AttachmentTray';
 import type { ProjectIcon } from '@yuyu/kit';
 import { OnlineMark } from './ComposerParts';
 import { ProjectIconMark } from './ProjectIconMark';
+import type { SessionBoardWork } from '@yuyu/kit';
 import { ComposerQueue } from './ComposerQueue';
 import { ConnectionMark } from './ConnectionMark';
 import { ContextPie, LimitRing } from './ContextMarks';
@@ -202,6 +203,8 @@ export struct ComposerBar {
   @Prop @Watch('bindReferences') session: SessionSummary;
   threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
+  @Prop board: SessionBoardWork | undefined = undefined;
+  openBoard: () => void = (): void => {};
   @Prop commands: SessionCommand[] = [];
   @Prop @Watch('draftChanged') recalledText: string = '';
   onLeaveHistory: () => void = () => {};
@@ -221,6 +224,10 @@ export struct ComposerBar {
   @Prop canAttach: boolean = false;
   @Prop isDark: boolean = false;
   @Prop openCard: ComposerCardKind = 'none';
+  /** In the empty field in place of the usual words. */
+  @Prop hint: string = '';
+  /** At the end of the tray, about the words that stand here. */
+  @Prop note: string = '';
   @Prop limitPercent: number = -1;
   @Prop limitLabel: string = '';
   @Prop limitLevel: 'ok' | 'warn' | 'bad' = 'ok';
@@ -730,7 +737,7 @@ export struct ComposerBar {
     if (this.rawSuggestion() !== undefined) return '';
     if (this.status() === 'starting') return copy.starting.replace('{agent}', this.session.agentName);
     if (waitingPermission(this.thread.entries)) return copy.answerInstead.replace('{agent}', this.session.agentName);
-    return copy.reply;
+    return this.hint.length > 0 ? this.hint : copy.reply;
   }
 
   private handleSeparateStop(): void {
@@ -768,6 +775,8 @@ export struct ComposerBar {
       return;
     }
     const control = this.controls();
+    // Return and voice submit the draft. Only a tap can request a button's other actions.
+    if ((control.action === 'stop' || control.action === 'sendQueued') && shown?.action !== control.action) return;
     const action = shown?.action ?? control.action;
     if (action === 'deny' || action === 'steer') {
       if (!this.hasContent() || !attachmentsReady(this.items)) return;
@@ -1310,6 +1319,9 @@ export struct ComposerBar {
 
       // Desktop-aligned periscope message queue stack
       ComposerQueue({
+        board: this.board,
+        compact: this.editorFocused,
+        openBoard: this.openBoard,
         sessionId: this.session.id,
         queuedMessages: this.thread.queuedMessages,
         heldMessages: visibleHeldCards(this.draft.held),
@@ -1676,6 +1688,13 @@ export struct ComposerBar {
               Text(sessionStrings(this.strings.language).whenConnected)
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .flexShrink(0);
+            } else if (this.note.length > 0) {
+              Text(this.note)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink)
                 .maxLines(1)
                 .flexShrink(0);
             } else if (this.online && this.slowHost) {

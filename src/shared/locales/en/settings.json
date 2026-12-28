@@ -1013,6 +1013,11 @@
       "description": "A plan limit at 90%, used up, or reset after it was used up.",
       "keywords": "limit quota plan usage"
     },
+    "subscriptionExpiry": {
+      "name": "Subscription expiry",
+      "description": "When a subscription stops or expires in 7 days or 1 day. No advance reminders for subscriptions that renew automatically.",
+      "keywords": "subscription expiry renewal stopped"
+    },
     "plugins": {
       "name": "Plugins",
       "description": "What your plugins have to say. Each shows under the plugin’s name.",
@@ -4098,6 +4103,21 @@
         "auto": "Auto",
         "crisp": "Crisp",
         "native": "Native"
+      },
+      "privacy": {
+        "name": "Privacy screen",
+        "description": "Covers this computer's screen with a picture while it's being controlled remotely. People nearby can't see what's on it; your devices still can.",
+        "clock": "Clock",
+        "black": "Black",
+        "picture": "Your picture",
+        "choose": "Choose…",
+        "replace": "Replace…",
+        "note": "The picture fills every screen. It stays on this computer and doesn't sync.",
+        "preview": "Preview",
+        "hint": "Click to end the preview",
+        "pictureError": "This picture can't be opened. Try another one.",
+        "previewError": "Couldn't cover the screen. Try again.",
+        "keywords": "remote desktop privacy screen curtain blank"
       },
       "lock": {
         "name": "Lock the screen when a session ends",

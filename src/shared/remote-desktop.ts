@@ -1,6 +1,11 @@
 // Shared models, runtime validators, and binary/JSON stream codecs for Remote Desktop.
 // Uses only cross-platform standard primitives declared in `runtime.d.ts`.
 
+import type {
+  RemoteDesktopPrivacyChanged,
+  RemoteDesktopPrivacyNoticeCode,
+  RemoteDesktopSetPrivacy,
+} from './remote-desktop-privacy'
 import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
@@ -191,10 +196,23 @@ export const REMOTE_DESKTOP_IDLE_SUSPEND_MS = 5 * 60_000
 export const REMOTE_DESKTOP_PERMISSION_KINDS = ['screenRecording', 'accessibility'] as const
 export type RemoteDesktopPermissionKind = (typeof REMOTE_DESKTOP_PERMISSION_KINDS)[number]
 
+export const PRIVACY_LOOKS = ['clock', 'black', 'picture'] as const
+export type PrivacyLook = (typeof PRIVACY_LOOKS)[number]
+
+export function privacyTime(date: Date): string {
+  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+    .formatToParts(date)
+    .filter(({ type }) => type === 'hour' || type === 'minute')
+    .map(({ value }) => value)
+    .join(':')
+}
+
 /** Host-side persistent Remote Desktop settings slice (`settings.remoteDesktop`). */
 export interface RemoteDesktopSettings {
   enabled: boolean
   defaultQuality: RemoteDesktopQuality
+  privacyScreen: boolean
+  privacyLook: PrivacyLook
   autoLockOnDisconnect: boolean
   smartModifierMap: boolean
   /** Whether text copied on either side can be pasted on the other. */
@@ -204,6 +222,8 @@ export interface RemoteDesktopSettings {
 export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
   enabled: false,
   defaultQuality: 'auto',
+  privacyScreen: false,
+  privacyLook: 'clock',
   autoLockOnDisconnect: false,
   smartModifierMap: true,
   shareClipboard: true,
@@ -451,6 +471,7 @@ export type RemoteDesktopHostToPluginControl =
 
 /** Control messages sent from viewer to host over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopViewerToHostControl =
+  | RemoteDesktopSetPrivacy
   | { type: 'input'; event: RemoteDesktopInputEvent }
   | { type: 'input.releaseAll' }
   | {
@@ -472,6 +493,7 @@ export type RemoteDesktopViewerToHostControl =
 
 /** Control messages sent from host to viewer over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopHostToViewerControl =
+  | RemoteDesktopPrivacyChanged
   | {
       type: 'session.ready'
       viewerId: string
@@ -504,7 +526,7 @@ export type RemoteDesktopHostToViewerControl =
     }
   | {
       type: 'notice'
-      code: RemoteDesktopNoticeCode
+      code: RemoteDesktopNoticeCode | RemoteDesktopPrivacyNoticeCode
       message: string
     }
   | ({ type: 'session.stats' } & RemoteDesktopSessionStats)
@@ -614,6 +636,18 @@ export interface RemoteDesktopLocalContract {
     params: { permission: RemoteDesktopPermissionKind }
     result: RemoteDesktopHostStatus
   }
+  'remoteDesktop.privacyInfo': {
+    params: Record<string, never>
+    result: { supported: boolean; thumbnail: string | null }
+  }
+  'remoteDesktop.choosePrivacyPicture': {
+    params: Record<string, never>
+    result: string | null
+  }
+  'remoteDesktop.previewPrivacy': {
+    params: Record<string, never>
+    result: void
+  }
   'remoteDesktop.disconnectAll': {
     params: Record<string, never> | undefined
     result: { ok: true }
@@ -645,6 +679,9 @@ export const REMOTE_DESKTOP_REMOTE_METHODS = [
 export const REMOTE_DESKTOP_LOCAL_METHODS = [
   'remoteDesktop.probePermissions',
   'remoteDesktop.requestPermission',
+  'remoteDesktop.privacyInfo',
+  'remoteDesktop.choosePrivacyPicture',
+  'remoteDesktop.previewPrivacy',
   'remoteDesktop.disconnectAll',
 ] as const satisfies readonly RemoteDesktopLocalMethod[]
 
@@ -1153,6 +1190,8 @@ export function parseRemoteDesktopViewerControl(
         value.displayIndex >= 0
         ? { type: 'session.selectDisplay', displayIndex: value.displayIndex }
         : null
+    case 'session.setPrivacy':
+      return typeof value.on === 'boolean' ? { type: 'session.setPrivacy', on: value.on } : null
     case 'session.setMode':
       return isRemoteDesktopMode(value.mode) ? { type: 'session.setMode', mode: value.mode } : null
     case 'session.setLocalCursor':

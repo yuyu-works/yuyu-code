@@ -773,8 +773,17 @@ export function sessionsValidators(
       if (o.startOver !== undefined && typeof o.startOver !== 'boolean') {
         throw invalidParams('startOver must be a boolean')
       }
-      if (o.startOver === true) return { sessionId: sessionId(o), startOver: true }
-      if (o.switchAgent === undefined) return { sessionId: sessionId(o) }
+      const base: HostParams<'sessions.retry'> = { sessionId: sessionId(o) }
+      if (o.failure !== undefined) {
+        if (o.startOver) throw invalidParams('A notice retry cannot start over')
+        const failure = fields(o.failure)
+        base.failure = {
+          noticeId: string(failure, 'noticeId', ACP_ID_CHARS),
+          turnId: string(failure, 'turnId', ID_CHARS),
+        }
+      }
+      if (o.startOver === true) return { ...base, startOver: true }
+      if (o.switchAgent === undefined) return base
       const sw = fields(o.switchAgent)
       if (sw.summarize !== undefined && typeof sw.summarize !== 'boolean') {
         throw invalidParams('switchAgent.summarize must be a boolean')
@@ -784,7 +793,7 @@ export function sessionsValidators(
       const role = optionalSwitchRole(sw)
       const language = optionalLanguageTag(sw)
       return {
-        sessionId: sessionId(o),
+        ...base,
         switchAgent: {
           agentId: agentId(sw),
           ...(options !== undefined ? { options } : {}),
@@ -940,6 +949,7 @@ export function sessionsValidators(
         ...(o.worktree === undefined ? {} : { worktree: o.worktree }),
       }
     },
+    'sessions.rereadHistory': session,
     'sessions.branches': session,
     'sessions.switchBranch': (params) => {
       const o = fields(params)

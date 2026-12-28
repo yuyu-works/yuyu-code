@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
@@ -12,7 +13,56 @@ import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.PushPrimaryDeliverable
+import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
+import com.anzhiyu.yuyucode.kit.remote.HexCodec
 import com.anzhiyu.yuyucode.kit.remote.Relay
+
+/** A single-account hint from the host. It is never a navigation destination on its own. */
+@Serializable
+@ConsistentCopyVisibility
+data class SubscriptionRoute private constructor(
+    private val host: String,
+    private val agentId: String,
+    private val route: String,
+    private val at: Long,
+    private val level: String,
+) {
+    override fun toString(): String = "SubscriptionRoute(redacted)"
+
+    internal fun verifiedAgent(
+        target: PushHosts.Host,
+        nowMs: Long,
+        currentAccountKey: (hostId: String, agentId: String) -> String?,
+    ): String? {
+        // Match the alert lifetimes in push-sender.ts, including when restored after a cold start.
+        val lifetimeMs = when (level) {
+            "stopped" -> 60 * 60_000L
+            "soon" -> 10 * 60_000L
+            else -> return null
+        }
+        if (host != target.id || at <= 0 || nowMs < at || nowMs - at >= lifetimeMs) return null
+        val account = currentAccountKey(target.appId, agentId)?.takeIf { it.isNotBlank() } ?: return null
+        val parts = JsonArray(listOf("subscription-expiry", "profile", account).map(::JsonPrimitive))
+        val digest = CryptoPrimitives.sha256(parts.toString().toByteArray())
+        return agentId.takeIf { HexCodec.encode(digest.copyOf(16)) == route }
+    }
+
+    internal companion object {
+        val fingerprint = Regex("[0-9a-f]{32}")
+        private val profile = Regex("[a-z][a-z0-9-]*(?:~[a-z0-9][a-z0-9-]{0,39})?")
+
+        fun parse(obj: JsonObject): SubscriptionRoute? {
+            if ("keys" in obj) return null
+            val host = obj.str("host")?.takeIf(Relay::isHostId) ?: return null
+            val agent = obj.str("agentId")?.takeIf { isPushId(it) && profile.matches(it) } ?: return null
+            val route = obj.str("route")?.takeIf(fingerprint::matches) ?: return null
+            val at = obj["at"]?.primOrNull()?.takeUnless { it.isString }?.longOrNull ?: return null
+            if (at <= 0) return null
+            val level = obj.str("level")?.takeIf { it == "soon" || it == "stopped" } ?: return null
+            return SubscriptionRoute(host, agent, route, at, level)
+        }
+    }
+}
 
 /** 通知快捷按钮提供的一次性授权选项（按 Agent 自身选项 ID 与展示文案）。 */
 @Serializable
@@ -147,9 +197,11 @@ data class PushContent(
         data class SubscriptionExpiry(
             val level: String,
             val key: String,
-            val agentId: String?,
             val keys: List<String>,
-        ) : Kind()
+            val route: SubscriptionRoute?,
+        ) : Kind() {
+            override fun toString(): String = "SubscriptionExpiry(level=$level)"
+        }
 
         /** Routine 定时任务执行结束。 */
         data class RoutineEnded(val sessionId: String) : Kind()
@@ -225,15 +277,17 @@ data class PushContent(
             if (!atDouble.isFinite() || atDouble < 0.0) return null
             val tag = obj.str("tag")?.takeIf { it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= 64 } ?: return null
             val kind = parseKind(obj) ?: return null
+            val expiry = kind is Kind.SubscriptionExpiry
+            fun text(value: String?) = if (expiry) safeNotificationText(value) else value
             return PushContent(
                 host = host,
-                hostName = hostName,
+                hostName = text(hostName).orEmpty(),
                 atMs = atDouble.toLong(),
                 tag = tag,
-                title = obj.str("title"),
-                body = obj.str("body"),
+                title = text(obj.str("title")),
+                body = text(obj.str("body")),
                 kind = kind,
-                facts = ActivityFacts.fromJson(obj),
+                facts = if (expiry) ActivityFacts() else ActivityFacts.fromJson(obj),
             )
         }
 
@@ -281,7 +335,6 @@ data class PushContent(
                 "subscription-expiry" -> {
                     val level = obj.str("level")?.takeIf { it == "soon" || it == "stopped" } ?: return null
                     val key = obj.str("key")?.takeIf { it.isNotBlank() } ?: return null
-                    if ("agentId" in obj && agentId.isNullOrBlank()) return null
                     val keys = if ("keys" !in obj) emptyList() else {
                         val values = obj["keys"] as? JsonArray ?: return null
                         values.map { value ->
@@ -289,8 +342,8 @@ data class PushContent(
                                 ?: return null
                         }
                     }
-                    if (agentId != null && keys.size > 1) return null
-                    Kind.SubscriptionExpiry(level, key, agentId, keys)
+                    val route = if (SubscriptionRoute.fingerprint.matches(key)) SubscriptionRoute.parse(obj) else null
+                    Kind.SubscriptionExpiry(level, key, keys, route)
                 }
                 "limit", "plan-limit" -> {
                     val aid = agentId ?: return null

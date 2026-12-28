@@ -14,6 +14,8 @@ final class SessionModel {
       if session != thread?.session { session = thread?.session }
       let swarm = thread?.swarm != nil
       if hasSwarm != swarm { hasSwarm = swarm }
+      let members = thread?.swarm?.members ?? []
+      if swarmMembers != members { swarmMembers = members }
     }
   }
   /// The thread's session, kept apart from its entries: a view that reads this is drawn again when
@@ -21,6 +23,18 @@ final class SessionModel {
   private(set) var session: SessionView?
   /// The thread carries a swarm's state.
   private(set) var hasSwarm = false
+  private var swarmMembers: [SwarmMember] = []
+
+  var boardWork: SessionBoardWork {
+    SessionBoardWork(
+      id: id, summaries: host.summaries, index: host.homeIndex,
+      tasks: session?.id == id ? session?.background ?? [] : [],
+      live: host.state.isConnected && host.loaded && host.cachedAt == nil && host.gaps[.sessions] == nil
+        && cachedAt == nil && !retryingSnapshot && session?.id == id,
+      hasSwarm: hasSwarm, swarmMembers: swarmMembers, watched: host.screens.isWatched(id),
+      needsRead: needsRead, awaitingSnapshot: awaitingSnapshot)
+  }
+
   /// The first decision that holds the session up until the user makes it.
   private(set) var waitingDecision: DecisionEntry?
   /// How many rows the thread has.
@@ -173,6 +187,17 @@ final class SessionModel {
   var composing = false
   /// Asks the composer to take the keyboard, with the caret at the end; it clears it once done.
   var focusComposer = false
+  /// What another part of the app wrote into the empty draft, for the user to send or change.
+  private(set) var prefilled: String?
+  /// The draft is that, as it was written.
+  var draftIsPrefilled: Bool { !draft.isEmpty && draft == prefilled }
+
+  func prefill(_ text: String) {
+    prefilled = text
+    draft = text
+    focusComposer = true
+  }
+
   /// Session info's sheet, opened from the tray's place/status items or the title menu.
   var infoOpen = false
   /// The side chat's sheet.
@@ -303,7 +328,7 @@ final class SessionModel {
   @ObservationIgnored private var droppedLive = false
   /// A snapshot is on its way, so batches wait for it instead of applying to the thread shown,
   /// which may be behind them.
-  @ObservationIgnored private var awaitingSnapshot = false
+  private var awaitingSnapshot = false
   /// The snapshot being read, which another ask for one waits for.
   @ObservationIgnored private var opening: Task<Bool, Never>?
   /// Monotonic counter invalidating superseded snapshot loads across rapid session switches and reconnects.
@@ -312,7 +337,7 @@ final class SessionModel {
   @ObservationIgnored private var snapshotRetry: Task<Void, Never>?
   /// The thread missed patches while no screen showed it, so it is read again before it is shown,
   /// and patches meanwhile are dropped.
-  @ObservationIgnored private var needsRead = false
+  private var needsRead = false
   /// The claim a tap holds on the session until its screen appears, so the thread is asked for at
   /// the tap instead of after the screen's first layout.
   @ObservationIgnored private var tapClaim: UUID?
@@ -332,8 +357,11 @@ final class SessionModel {
     mirrorSummary()
     // Here rather than when the screen appears, so its first frame is the saved thread.
     drawCached()
-    if let saved = host.savedDraft(id) {
-      attachments.restore(saved)
+    if let stored = host.savedDraft(id) {
+      // Text and held messages both trigger saves. Never persist a partially restored composer.
+      movingDraftContent = true
+      defer { movingDraftContent = false }
+      let saved = attachments.restore(stored)
       draft = saved.text
       let options = runsWith
       held = saved.held.map { HeldMessage(saved: $0, in: id, options: options) }
@@ -539,10 +567,10 @@ final class SessionModel {
     withMutation(keyPath: \.entries) {}
     withMutation(keyPath: \.items) {}
     let entries = turns.entries
-    let lastIsUser = if case .user = entries.last { true } else { false }
+    let lastUserID: String? = if case .user(let user) = entries.last { user.id } else { nil }
     mark = EntriesMark(
       changes: mark.changes + 1, edits: mark.edits + (edit ? 1 : 0), count: entries.count, rows: turns.rows.count,
-      lastIsUser: lastIsUser)
+      lastUserID: lastUserID)
     if rowCount != turns.rows.count { rowCount = turns.rows.count }
     if firstEntryId != entries.first?.id { firstEntryId = entries.first?.id }
     let decision = entries.lazy.compactMap { entry -> DecisionEntry? in
@@ -1115,12 +1143,17 @@ final class SessionModel {
 
   /// Puts the host's page of entries before the first one here, once `ready` returns; false when
   /// none was read. The page is the host's own size, or `entries` back to the start of their turn.
-  func loadOlder(entries: Int? = nil, ready: () async -> Void = {}) async -> Bool {
+  func loadOlder(
+    entries: Int? = nil, ready: () async -> Void = {}, shouldInsert: @MainActor () -> Bool = { true },
+    beforeInsert: @MainActor () -> Bool = { true }
+  ) async -> Bool {
     guard let before = older, !loadingOlder, cachedAt == nil else { return false }
+    let generation = threadGeneration
     loadingOlder = true
     defer { loadingOlder = false }
     let from = entries.map { max(0, before - $0) }
-    guard var page = await readPage(before: before, from: from) else { return false }
+    guard var page = await readPage(before: before, from: from), threadGeneration == generation, shouldInsert()
+    else { return false }
     pageEntries = Set(page.entries.compactMap { $0["id"]?.stringValue })
     await ready()
     let changed = pageEntryChanged
@@ -1128,9 +1161,13 @@ final class SessionModel {
     pageEntryChanged = false
     if changed {
       // One of its entries changed while it waited, which the thread could not take in.
-      guard let again = await readPage(before: before, from: from) else { return false }
+      guard threadGeneration == generation, shouldInsert(), let again = await readPage(before: before, from: from)
+      else { return false }
       page = again
     }
+    // The reader may have turned around during either the wait or the second read.
+    // Capture the reading position only at the last check, after any second read.
+    guard threadGeneration == generation, shouldInsert(), beforeInsert() else { return false }
     return prepend(page, before: before)
   }
 
@@ -1158,9 +1195,10 @@ final class SessionModel {
   /// it is already here or nothing was read.
   func loadThrough(_ pos: Int) async -> Bool {
     guard let before = older, pos < before, !loadingOlder, cachedAt == nil else { return false }
+    let generation = threadGeneration
     loadingOlder = true
     defer { loadingOlder = false }
-    guard let page = await readPage(before: before, from: pos) else { return false }
+    guard let page = await readPage(before: before, from: pos), threadGeneration == generation else { return false }
     return prepend(page, before: before)
   }
 
@@ -1821,6 +1859,7 @@ final class SessionModel {
     then follow: Follow,
     afterEntryId: String?
   ) async throws -> Bool {
+    guard message.taken.belongs(to: host.app?.account.signedInId.value) else { throw CancellationError() }
     let content = message.content(on: host)
     let requestId = message.send.requestId
     let skipOptimistic = message.again || message.restored
@@ -2010,6 +2049,11 @@ final class SessionModel {
     host.removeAttachments(message.taken.records)
   }
 
+  func isolateHeldShares(for accountId: String?) {
+    guard held.contains(where: { !$0.taken.belongs(to: accountId) }) else { return }
+    held.removeAll { !$0.taken.belongs(to: accountId) }
+  }
+
   /// Sends what waits for the computer, oldest first. One whose answer was lost is looked for in
   /// the thread first, once that is read again, and goes only when it is not there.
   func sendHeld() {
@@ -2019,6 +2063,7 @@ final class SessionModel {
       defer { drainHeldTask = nil }
       var taken: Set<String> = []
       while !Task.isCancelled, host.state.isConnected, let thread, let next = held.first(where: \.isWaiting) {
+        guard next.taken.belongs(to: host.app?.account.signedInId.value) else { return }
         if let sent = next.sent {
           guard cachedAt == nil, !awaitingSnapshot, !needsRead else { return }
           switch sent.delivery(
@@ -2449,37 +2494,58 @@ final class SessionModel {
     }
   }
 
-  private(set) var retrying = false
+  private var retryState = SessionRetryState()
+  var retrying: Bool { retryState.retrying }
 
-  /// Runs the failed turn again, on the agent picked to take over next if there is one, as the
-  /// desktop's Retry does.
-  func retry() {
-    guard !retrying else { return }
-    retrying = true
+  var retryNotice: NoticeEntry? {
+    thread?.retryableNotice(allowLatePlan: summary?.supportsTargetedRetry == true)
+  }
+
+  var retryTarget: RetryTarget { RetryTarget(notice: retryNotice, summary: summary, status: status) }
+
+  func retry(_ failure: RetryTarget) {
+    guard origin != .botWork, retryState.begin() else { return }
     let next = picked
     run {
-      defer { self.retrying = false }
-      guard let next else { return try await self.host.client.retry(self.id) }
-      try await self.host.client.retry(
-        self.id, switchingTo: next.agentId, options: next.options, summarize: next.summarize, provider: next.provider)
+      defer { self.retryState.finish() }
+      let accepted: Bool
+      if let next {
+        accepted = try await self.host.client.retry(
+          self.id, switchingTo: next.agentId, options: next.options, summarize: next.summarize,
+          provider: next.provider, failure: failure)
+      } else {
+        accepted = try await self.host.client.retry(self.id, failure: failure)
+      }
+      if !accepted { self.resync() }
     }
   }
 
   /// Hands the failed or limit-stopped turn to another agent, which runs it again at once.
-  func retry(switchingTo agentId: String, options: [String: ConfigValue] = [:], official: Bool = false) {
-    guard !retrying, let agent = host.agents.first(where: { $0.id == agentId }),
-      let provider = botWorkProvider(for: agent, official: official)
+  func retry(
+    _ failure: RetryTarget, switchingTo agentId: String, options: [String: ConfigValue] = [:], official: Bool = false
+  ) {
+    guard origin != .botWork, let agent = host.agents.first(where: { $0.id == agentId }),
+      let provider = botWorkProvider(for: agent, official: official), retryState.begin()
     else { return }
-    retrying = true
     run {
-      defer { self.retrying = false }
-      try await self.host.client.retry(self.id, switchingTo: agentId, options: options, provider: provider)
+      defer { self.retryState.finish() }
+      let accepted = try await self.host.client.retry(
+        self.id, switchingTo: agentId, options: options, provider: provider, failure: failure)
+      if !accepted { self.resync() }
     }
   }
 
-  var botWorkFailure: ThreadState.BotWorkFailure? {
-    guard origin == .botWork, host.state.isConnected, host.cachedAt == nil, cachedAt == nil else { return nil }
-    return thread?.botWorkFailure(summary)
+  var botWorkFailure: ThreadState.BotWorkFailure? { botWorkRetry?.failure }
+
+  var botWorkRetry: BotWorkRetry? {
+    guard origin == .botWork, host.state.isConnected, host.cachedAt == nil, cachedAt == nil,
+      !retryingSnapshot, !needsRead, !awaitingSnapshot, !gap.pending, switchingTo == nil,
+      let thread, let summary, summary.canRetryBotWorkWithAgent == true,
+      let retry = BotWorkRetry(
+        thread: thread, summary: summary, seq: seq, connection: host.welcomeGeneration, generation: threadGeneration),
+      !retryState.alreadySubmitted(retry), canResumeBotWork(summary)
+    else { return nil }
+    return retry
   }
 
   /// Re-check the execution host's menu and route when a selection is made.
@@ -2490,24 +2556,10 @@ final class SessionModel {
       officialDisabled: host.isOfficialDisabled(for: agent.id))
   }
 
-  var botWorkBackup: BotWorkBackup? {
-    guard let backup = summary?.botWorkBackup, let agent = host.agents.first(where: { $0.id == backup.agentId }),
-      botWorkProvider(for: agent, official: true) != nil
-    else { return nil }
-    let model = host.agentOptions.first { $0.agentId == agent.id }?.config.first { $0.category == .model }
-    var selected = model
-    if let value = backup.options[model?.id ?? "model"], case .string(let id) = value {
-      selected = ConfigOption.modelOption(model, value: id)
-    }
-    let now = Date.now.timeIntervalSince1970 * 1000
-    let exhausted = host.planLimits(of: agent).holding(selected).contains { $0.isReached(now: now) }
-    return exhausted ? nil : backup
-  }
-
   /// The account the plan-limit card offers to run the stopped turn on. Not offered on a host whose
   /// retry would also send the messages held in a paused queue.
   var limitBackup: LimitBackupAccount? {
-    guard let session, summary?.lastTurn?.reason == .limit || thread?.endsOnRetryableFailure == true,
+    guard let session, summary?.lastTurn?.reason == .limit || retryNotice != nil,
       !session.queuePaused || session.queue.isEmpty || host.info.keepsPausedQueueOnRetry
     else { return nil }
     return LimitBackupAccount.best(
@@ -2520,10 +2572,23 @@ final class SessionModel {
       now: Date.now.timeIntervalSince1970 * 1000)
   }
 
-  func retryBotWork(_ failure: ThreadState.BotWorkFailure, with agentId: String, backup: BotWorkBackup? = nil) {
-    guard botWorkFailure == failure else { return }
-    if let backup, backup != botWorkBackup || backup.agentId != agentId { return }
-    retry(switchingTo: agentId, options: backup?.options ?? [:], official: backup != nil)
+  func retryBotWork(_ retry: BotWorkRetry, with target: BotWorkRetry.Target? = nil) {
+    guard retryState.begin() else { return }
+    actionFailure = nil
+    Task { [self, host] in
+      do {
+        try await retry.submit(using: host.client, target: target) {
+          self.applyHeldBatches()
+          guard host.screens.isOnScreen(self.id), retry.matches(self.botWorkRetry) else { return false }
+          guard let target else { return true }
+          return self.botWorkTargets.contains(target)
+        }
+        retryState.finish(accepted: retry)
+      } catch {
+        retryState.finish()
+        showBotWorkRetryError(error)
+      }
+    }
   }
 
   /// Picks up a turn the agent's exit cut short: "Continue" through the queue, as the desktop's
@@ -3053,7 +3118,8 @@ struct EntriesMark: Equatable {
   var count = 0
   /// The rows the entries made.
   var rows = 0
-  var lastIsUser = false
+  /// A prepend can change the count without changing the message at the end.
+  var lastUserID: String?
 }
 
 /// A request of the session's that failed, as the bottom of its page says it.

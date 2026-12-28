@@ -375,7 +375,10 @@ function ServerLine({
       )}
       note={
         <>
-          <ConsentText text={destination} />
+          <ConsentText
+            text={destination}
+            original={server.type === 'stdio' ? server.runs : undefined}
+          />
           <ServerInputNotes server={server} />
         </>
       }

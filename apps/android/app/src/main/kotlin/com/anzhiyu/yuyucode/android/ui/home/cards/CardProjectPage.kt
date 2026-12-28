@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.*
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.android.ui.home.*
@@ -86,8 +87,16 @@ internal fun ProjectListRoute(
 }
 
 private enum class ProjectMenu { More, Sort, Filter, Bots, Switch, Import, Edit, Archive, Remove, BatchArchive }
-private enum class RowFilter(val label: String) {
-    All("All"), Waiting("Needs you"), Running("Running"), Unread("Unread"), Worktrees("Worktrees"),
+internal enum class RowFilter(val label: String) {
+    All("All"), Waiting("Needs you"), Running("Running"), Unread("Unread"), Worktrees("Worktrees");
+
+    fun matches(node: HomeNode, questions: Questions): Boolean = when (this) {
+        All -> true
+        Waiting -> questions.forNode(node).isNotEmpty()
+        Running -> node.cardRunning(questions.forNode(node).isNotEmpty())
+        Unread -> node.isUnread
+        Worktrees -> node.session?.worktree?.isLive == true
+    }
 }
 
 @Composable
@@ -145,26 +154,23 @@ private fun CardProjectPage(
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var showRecord by rememberSaveable { mutableStateOf(false) }
     val swipe = remember { mutableStateOf<String?>(null) }
     val work = dispatch.byProject[item.id].orEmpty()
     val activeBots = remember(work) {
-        work.filter { it.bot != null && (it.waiting > 0 || it.node.running) }
+        work.filter { it.bot != null && (it.waiting > 0 || it.running > 0) }
             .sortedByDescending { it.node.updatedAt }.groupBy { it.bot?.key }
     }
     val grouped = !selecting && query.isBlank() && filter == RowFilter.All
     val workRows = remember(dispatch, item.id, grouped) {
         (if (grouped) dispatch.projectRows(item) else work).associateBy { it.node.stableListKey }
     }
-    val rows = remember(item.nodes, workRows) { item.nodes + workRows.values.map { it.node } }
-    val sections = remember(rows, workRows, questions, item.currentSessionSort, project, state.noProject, query, filter, now) {
-        val visible = rows.filter { node ->
-            node.matches(query) && when (filter) {
-                RowFilter.All -> true
-                RowFilter.Waiting -> questions.forNode(node).isNotEmpty()
-                RowFilter.Running -> node.running
-                RowFilter.Unread -> node.isUnread
-                RowFilter.Worktrees -> node.session?.worktree?.isLive == true
-            }
+    val rows = remember(item, dispatch, workRows) { dispatch.projectNodes(item) + workRows.values.map { it.node } }
+    // A search finds the workflows in the record as well.
+    val recorded = remember(host, state, item) { item.history.map { HomeNode(host, state, task = it) } }
+    val sections = remember(rows, recorded, workRows, questions, item.currentSessionSort, project, state.noProject, query, filter, now) {
+        val visible = (if (query.isBlank()) rows else rows + recorded).filter { node ->
+            node.matches(query) && filter.matches(node, questions)
         }.distinctBy { it.stableListKey }
         val groups = ProjectSessionOrder.groups(
             visible, item.currentSessionSort,
@@ -174,11 +180,10 @@ private fun CardProjectPage(
         )
         sessionListSections(groups.flatMap { group ->
             group.items.map { node ->
-                val batch = workRows[node.stableListKey]?.batch.orEmpty()
-                SessionListEntry(
-                    node, group.kind, questions.forNode(node).isNotEmpty() || batch.any { it.waiting > 0 },
-                    node.running || batch.any { it.node.running },
-                )
+                val row = workRows[node.stableListKey]
+                val waiting = row?.let { it.waiting > 0 } ?: questions.forNode(node).isNotEmpty()
+                val running = row?.let { it.running > 0 } ?: node.cardRunning(waiting)
+                SessionListEntry(node, group.kind, waiting, running)
             }
         })
     }
@@ -348,6 +353,11 @@ private fun CardProjectPage(
                     onSelect = { selected = if (id in selected) selected - id else selected + id },
                 )
             }
+            if (item.history.isNotEmpty() && query.isBlank() && !selecting) cardInsetItem(key = "workflow-record") {
+                SectionLabel(YuyuStrings.t("Stopped and finished workflows"), item.history.size, expanded = false) {
+                    showRecord = true
+                }
+            }
             if (item.archivedCount > 0 && query.isBlank() && !selecting) cardInsetItem(key = "archived") {
                 SectionLabel(YuyuStrings.t("Archived sessions"), item.archivedCount, expanded = false) {
                     onNavigate(AppRoute.ArchivedSessions(host.id, path, noProject = path == null))
@@ -370,6 +380,13 @@ private fun CardProjectPage(
             }
         }
     }
+    if (showRecord) WorkflowRecordSheet(
+        item, onDismiss = { showRecord = false },
+        onOpen = {
+            showRecord = false
+            onNavigate(AppRoute.Task(TaskRef(host.id, it.id)))
+        },
+    )
     val dismiss = { menu = null }
     if (online && project != null) when (menu) {
         ProjectMenu.Import -> ImportSessionsSheet(

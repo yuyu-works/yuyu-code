@@ -1,8 +1,11 @@
 import {
-  buildHomeGroups, computeDateBucket, homeNodeMatchesQuery, homeNodeTitle, homeNodeUnseen, orderProjectTreeNodes,
+  buildHomeGroups, computeDateBucket, homeNodeMatchesQuery, homeNodeTitle, homeNodeUnseen, homeProjectFoldKey,
+  orderProjectTreeNodes, WorkflowSources,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
-import type { BotView, HomeNode, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
-import { isProjectListed } from './YuyuHomeModel';
+import type { BotView, HomeNode, SessionSummary, TaskSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
+import { searchRecord, workflowRecords } from '../YuyuWorkflowRecord';
+import type { RecordedWorkflow } from '../YuyuWorkflowRecord';
+import { attachListChildren, isProjectListed, workflowPairs } from './YuyuHomeModel';
 import type { HomeInput, HomeLine } from './YuyuHomeModel';
 
 export type ListPhase = 'reading' | 'failed' | 'offline' | 'ready';
@@ -53,6 +56,11 @@ export interface ListView {
   groups: ListGroup[];
   state: ListState;
   total: number;
+  /** The project's workflows that were stopped or gave their result back, the last first. */
+  record?: RecordedWorkflow[];
+  /** What the second lines of its conversations are read from. */
+  tasks?: TaskSummary[];
+  workflowAsks?: string[];
 }
 
 export function listCan(source: ListSource, method: string): boolean {
@@ -105,44 +113,6 @@ function nodeRow(node: HomeNode, home: HomeInput): ListRow {
     fresh: homeNodeUnseen(node), failed: node.failed, waiting: node.needsYou ? Math.max(1, node.requests) : 0,
     running: !node.needsYou && node.running ? 1 : 0,
   };
-}
-
-// HomeTree normally skips Bot roots. Supply a tree-only root for the
-// descendants of an already selected conversation. Keep the original summary
-// for display and routing. No visibility decisions are made on these roots.
-function treeRoot(s: SessionSummary): SessionSummary {
-  return {
-    id: s.id, hostId: s.hostId, hostName: s.hostName, title: s.title, projectName: s.projectName,
-    projectPath: s.projectPath, scratch: s.scratch, agentId: s.agentId, agentName: s.agentName, model: s.model,
-    effort: s.effort, permissionMode: s.permissionMode, phase: s.phase, pendingRequestCount: s.pendingRequestCount,
-    contextPercent: s.contextPercent, updatedAt: s.updatedAt, unread: s.unread,
-  };
-}
-
-export function attachListChildren(rows: ListRow[], home: HomeInput): void {
-  const parents = new Map<string, ListRow>();
-  for (const row of rows) {
-    if (!row.session || row.node || row.chat?.archived) continue;
-    parents.set(row.session.id, row);
-  }
-  if (!parents.size) return;
-  const hidden = new Set<string>(home.dustHiddenSessionIds ?? []);
-  const sessions = home.sessions.concat(home.subSessions ?? []).filter(s =>
-    !!s.parentId && !hidden.has(s.id) && s.archivedAt === undefined);
-  if (!sessions.length && !home.swarmBySession) return;
-  parents.forEach((row: ListRow): void => {
-    if (row.session) sessions.push(treeRoot(row.session));
-  });
-  const tree = buildHomeGroups(sessions, [], [], null);
-  for (const node of tree.needsYou.concat(tree.running, tree.recent)) {
-    const row = parents.get(node.id);
-    if (!row) continue;
-    node.session = row.session;
-    row.node = node;
-    row.members = home.swarmBySession?.[node.id];
-    row.waiting = Math.max(row.waiting, node.requests);
-    row.running = !row.waiting && (node.running || row.running) ? 1 : 0;
-  }
 }
 
 export function workRow(session: SessionSummary, home: HomeInput): ListRow {
@@ -255,9 +225,19 @@ function groupRank(kind: GroupKind): number {
 export function listGroups(rows: ListRow[], nowMs: number, byProject: boolean = false,
   byCreated: boolean = false): ListGroup[] {
   const groups = new Map<string, ListGroup>();
-  for (const row of rows) {
+  const pairs = workflowPairs(rows);
+  // A conversation and the workflows below it share the more pressing group of theirs.
+  const together = new Map<string, GroupKind>();
+  for (const row of pairs.rest) {
+    const runs = pairs.runs(row);
+    if (!runs.length) continue;
+    const kind = row.waiting || runs.some(run => run.waiting) ? 'waiting' : 'running';
+    for (const line of [row, ...runs]) together.set(line.key, kind);
+  }
+  for (const row of pairs.place(pairs.rest)) {
+    const paired = together.get(row.key);
     const bucket = computeDateBucket(byCreated ? row.node?.createdAt ?? row.updatedAt : row.updatedAt, nowMs);
-    const kind: GroupKind = row.main ? 'main' : row.waiting ? 'waiting' : row.running ? 'running' :
+    const kind: GroupKind = row.main ? 'main' : paired ? paired : row.waiting ? 'waiting' : row.running ? 'running' :
       byProject && bucket.kind !== 'today' ? 'project' : bucket.kind;
     const key = kind === 'project' ? JSON.stringify(['project', row.hostId, row.session?.scratch ? '' : row.session?.projectPath]) :
       kind === 'month' ? bucket.key : kind;
@@ -269,7 +249,7 @@ export function listGroups(rows: ListRow[], nowMs: number, byProject: boolean = 
       };
       groups.set(key, group);
     }
-    group.count += kind === 'waiting' ? (row.batch ? row.waiting : 1) :
+    group.count += kind === 'waiting' ? (row.batch ? row.waiting : row.waiting ? 1 : 0) :
       kind === 'running' ? row.running : row.batch ?? 1;
     group.rows.push(row);
   }
@@ -284,7 +264,8 @@ export function projectListView(input: ProjectListInput, query: string, nowMs: n
   const sessions = home.sessions.concat(home.subSessions ?? []).filter(s => !hidden.has(s.id) &&
     s.archivedAt === undefined && s.bot?.role !== 'main');
   const tasks = (home.tasks ?? []).filter(task => !task.archivedAt && !hiddenTasks.has(task.hostId + '/task/' + task.id));
-  const tree = buildHomeGroups(sessions, tasks, home.taskSessions ?? [], input.hostId);
+  const others = home.sessions.concat(home.subSessions ?? [], home.botSessions ?? [], home.archivedSessions ?? []);
+  const tree = buildHomeGroups(sessions, tasks, home.taskSessions ?? [], input.hostId, others);
   // A child of a Bot session would otherwise look like a root because
   // HomeTree leaves out the parent. Keep it under its own card only.
   const botRoots = new Set<string>((home.botSessions ?? []).map(s => s.id));
@@ -307,5 +288,11 @@ export function projectListView(input: ProjectListInput, query: string, nowMs: n
   if (work.length && sort === 'name') shown.sort((a, b) => a.title.localeCompare(b.title));
   const groups = listGroups(shown, nowMs, false, sort === 'created');
   const empty = !nodes.length && !sent?.sessions.length;
-  return { groups, total, state: input.phase === 'ready' && empty ? 'empty' : input.phase };
+  const record = workflowRecords(home.tasks ?? [], new WorkflowSources(sessions, others))
+    .get(homeProjectFoldKey(input.hostId, input.path));
+  const found = query.trim() ? searchRecord(record ?? [], query) : undefined;
+  return {
+    groups, total, record: found ?? record, tasks: home.tasks, workflowAsks: home.workflowAsks,
+    state: input.phase === 'ready' && empty ? 'empty' : input.phase,
+  };
 }

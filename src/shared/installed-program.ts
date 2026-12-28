@@ -1,5 +1,7 @@
 // A harness's own program as the host found it, and why it does not run or update.
 
+import type { MessageTemplate } from './message-templates'
+
 /**
  * Why Kettu runs no update for the user's own program: a manager it has no command for installed
  * it (`manager` names it), npm or pnpm installed it outside a global folder, as into the project
@@ -33,6 +35,7 @@ export type InstalledCliProblem =
   | {
       kind: 'failed'
       reason: string
+      reasonTemplate?: MessageTemplate
       output?: string
       cause?: ProgramFailureCause
       inconclusive?: true

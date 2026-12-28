@@ -11,7 +11,7 @@ import YuyuKit
 /// 5. `limit` (only when at least one session was paused by a reached limit within 30m; hidden in needs-you-only mode)
 /// 6. a session waiting on background tasks (as long as they run; right after its reply it stands at 4)
 enum LiveActivityPicker {
-  private static let activeStaleHorizon: TimeInterval = 30 * 60
+  private static let activeStaleHorizon = LiveActivityShown.activeStaleHorizon
   private static let errorMaxAge: TimeInterval = 15 * 60
   private static let endedMaxAge: TimeInterval = 2 * 60
   private static let limitSessionMaxAge: TimeInterval = 30 * 60
@@ -25,6 +25,7 @@ enum LiveActivityPicker {
     knownById: [String: KnownHost],
     states: [String: NotificationsState],
     asks: PendingAsks,
+    overview: SessionsSnapshot?,
     focusedSession: SessionRef? = nil,
     showDetails: Bool,
     includeProgress: Bool,
@@ -38,7 +39,7 @@ enum LiveActivityPicker {
     let liveHosts = hosts.filter { !$0.wasRemoved && $0.isLive }
     guard !liveHosts.isEmpty else { return nil }
 
-    // Cross-host totals used to keep multi-computer "+N" counters accurate on the single island.
+    // Notifications choose the session, but their filters do not define the Overview total.
     var totalWaiting = 0
     var totalRunning = 0
     for host in liveHosts {
@@ -93,7 +94,7 @@ enum LiveActivityPicker {
           dismissed: dismissed,
           waits: waits,
           globalWaitingCount: totalWaiting,
-          globalRunningCount: totalRunning,
+          globalRunningCount: overview?.liveActivityRunningCount(for: host.id) ?? totalRunning,
           now: now
         )
       else { continue }
@@ -180,9 +181,9 @@ enum LiveActivityPicker {
 
           if let ask = asks.ask(host, latest.id) {
             if case .permission(let tool) = ask {
-              asked = tool.askedLine(folder: latest.folder)
+              asked = tool.permission?.commandPreview ?? tool.askedLine(folder: latest.folder)
             } else if case .botWorkUnshownEdit(let e) = ask {
-              asked = e.syntheticToolEntry.askedLine(folder: latest.folder)
+              asked = e.permission?.commandPreview ?? e.syntheticToolEntry.askedLine(folder: latest.folder)
             }
             if let line = requestLine(ask, folder: latest.folder) {
               fields["body"] = .string(line)
@@ -351,7 +352,7 @@ enum LiveActivityPicker {
         "kind": "running",
         "sessionId": .string(active.id),
         "turnStartedAt": .double(host.clock.local(started)),
-        "runningCount": .int(max(running.count, globalRunningCount)),
+        "runningCount": .int(globalRunningCount),
       ]
       if showDetails {
         fields["agentId"] = .string(active.agentId)
@@ -614,6 +615,7 @@ enum LiveActivityPicker {
     default: return nil
     }
     let request = AskedSubject(tool, folder: folder)
+    if let preview = request.commandPreview { return "Run \(preview)" }
     if request.isMissing { return request.missingWords }
     let subject = request.line
     switch tool.toolKind {

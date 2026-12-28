@@ -122,6 +122,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'browser.bind',
   'artifacts.edits',
   'browser.tabs',
+  'browser.selectTab',
   'browser.reportTabs',
   'devices.answerAccess',
   'surfaces.answerAccess',

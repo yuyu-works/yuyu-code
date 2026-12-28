@@ -360,6 +360,13 @@ export type AppCommand =
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
+  | {
+      kind: 'open-subscription'
+      group?: string | null
+      agentId?: AgentId
+      hostId?: string | null
+      notice?: { title: string; body: string }
+    }
   | { kind: 'open-artifacts' }
   /** An artifact in its viewer, at a place in it, from a `yuyu://artifact/` deep link. */
   | { kind: 'open-artifact'; artifactId: string; place: ArtifactPlace | null }
@@ -702,6 +709,7 @@ export interface IpcInvokeContract
   'update:get-status': { args: []; result: UpdateStatus }
   'update:check': { args: []; result: UpdateStatus }
   'update:download': { args: []; result: void }
+  'update:download-only': { args: []; result: void }
   'update:cancel': { args: []; result: void }
   'update:restart': { args: []; result: void }
   'update:running-work': { args: []; result: RunningWork }
@@ -914,6 +922,10 @@ export interface IpcInvokeContract
   'teams:replay-restore': {
     args: [teamId: string]
     result: Awaited<ReturnType<TeamsApi['replayRestoreHistory']>>
+  }
+  'teams:leave': {
+    args: [input: Parameters<NonNullable<TeamsApi['leave']>>[0]]
+    result: Awaited<ReturnType<NonNullable<TeamsApi['leave']>>>
   }
   'teams:project-create': {
     args: [input: Parameters<TeamsApi['createProject']>[0]]
@@ -1363,7 +1375,10 @@ export interface IpcInvokeContract
   /** This computer as computer use sees it: the driver, and the permissions on macOS. */
   'computer:status': { args: []; result: ComputerUseStatus }
   /** Asks macOS for a permission computer use needs, or opens its pane in System Settings. */
-  'computer:request-permission': { args: [kind: ComputerPermissionKind]; result: void }
+  'computer:request-permission': {
+    args: [kind: ComputerPermissionKind, both: boolean]
+    result: void
+  }
   /** The icon of an app a session uses, as a data URL; null when the system has none. */
   'computer:app-icon': { args: [path: string]; result: string | null }
   /** Read-only probe of macOS Full Disk Access from a fresh child process. */
@@ -2400,7 +2415,9 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     check(): Promise<UpdateStatus>
     /** Update: downloads, then restarts once the download is ready. */
     download(): Promise<void>
-    /** Stops a download that `download()` started. */
+    /** Desktop only. Leave the update ready until an explicit restart. */
+    downloadOnly?(): Promise<void>
+    /** Stops a running download. */
     cancel(): Promise<void>
     /** Restart into the ready update, asking first about the work it would stop. */
     restart(): Promise<void>
@@ -2437,7 +2454,7 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
   /** Agents using the desktop apps of this computer. */
   computer: {
     status(): Promise<ComputerUseStatus>
-    requestPermission(kind: ComputerPermissionKind): Promise<void>
+    requestPermission(kind: ComputerPermissionKind, both?: boolean): Promise<void>
     /** The icon of the app at `path`, the bundle on macOS, as a data URL; null when none. */
     appIcon(path: string): Promise<string | null>
   }

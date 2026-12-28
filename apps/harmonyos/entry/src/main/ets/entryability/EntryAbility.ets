@@ -67,6 +67,7 @@ import { initializeTeams, receiveTeamInvite, teamDesk } from '../state/TeamState
 import { classifyNetworkCost } from '../state/ThreadReadAhead';
 import type { HostNetworkCost } from '../state/ThreadReadAhead';
 import { setSystemFontScale } from '../theme/Typography';
+import { RECORD_SINCE_KEY, RECORD_SINCE_UNSET } from '../yuyu/YuyuWorkflowRecord';
 
 export const PENDING_PAIRING_LINK_KEY = 'kettu_pending_pairing_link';
 export const PENDING_DEEP_LINK_KEY = 'kettu_pending_deep_link';
@@ -100,6 +101,7 @@ export interface DemoLaunchConfig {
   theme?: string;
   onboarding?: string;
   route?: string;
+  shareExample?: string;
   themeId?: string;
 }
 
@@ -134,6 +136,10 @@ export default class EntryAbility extends UIAbility {
   };
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    PersistentStorage.persistProp(RECORD_SINCE_KEY, RECORD_SINCE_UNSET);
+    if (AppStorage.get<number>(RECORD_SINCE_KEY) === RECORD_SINCE_UNSET) {
+      AppStorage.setOrCreate<number>(RECORD_SINCE_KEY, Date.now());
+    }
     try {
       // Must run before any Web component initializes ArkWeb so off-screen inline math snapshots succeed.
       webview.WebviewController.enableWholeWebPageDrawing();
@@ -548,6 +554,7 @@ export default class EntryAbility extends UIAbility {
       lang: typeof params['kettu_demo_lang'] === 'string' ? (params['kettu_demo_lang'] as string) : undefined,
       theme: typeof params['kettu_demo_theme'] === 'string' ? (params['kettu_demo_theme'] as string) : undefined,
       onboarding: typeof params['kettu_demo_onboarding'] === 'string' ? (params['kettu_demo_onboarding'] as string) : undefined,
+      shareExample: typeof params['kettu_demo_share'] === 'string' ? (params['kettu_demo_share'] as string) : undefined,
       route: typeof params['kettu_demo_route'] === 'string' ? (params['kettu_demo_route'] as string) : undefined,
       themeId: typeof params['kettu_demo_theme_id'] === 'string' ? (params['kettu_demo_theme_id'] as string) : undefined,
     };

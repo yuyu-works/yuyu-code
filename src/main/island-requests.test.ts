@@ -243,6 +243,20 @@ function card(
   }
 }
 
+it('keeps masked commands out of the island row, expanded card and shortcuts', () => {
+  for (const rawInput of [
+    'PKG_AUTH=hidden pwd',
+    '{"command":"pwd","env":{"PKG_AUTH":"hidden 中文"}}',
+    'curl --token hidden',
+    'env SIGNING_KEY="hidden 中文" pwd',
+  ]) {
+    const { line, card } = build(pending({ rawInput, title: rawInput }), true)
+    expect.soft(line).not.toContain('hidden')
+    expect.soft(JSON.stringify(card)).not.toContain('hidden')
+    expect.soft(card.options.map((o) => o.style)).toEqual(['deny'])
+  }
+})
+
 /** A bridge with a helper that said `features` when it was ready, and one request that waits. */
 async function running(tool: Partial<PendingTool>, features?: unknown) {
   vi.useFakeTimers()

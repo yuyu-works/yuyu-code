@@ -47,6 +47,7 @@ import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.Workflow
 import com.anzhiyu.yuyucode.kit.model.WorkflowStep
+import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
@@ -367,9 +368,40 @@ class SessionWorkflowStateSyncTest {
         session.open()
 
         assertNotNull(session.state.value.thread)
-        assertTrue(session.state.value.suggestions.isEmpty())
+        assertEquals(1, session.state.value.suggestions.size)
         assertTrue(session.state.value.waitingRequests.isEmpty())
         assertTrue(session.state.value.pendingRequests.isEmpty())
+
+        // One taken up again waits at the same place, whatever was said since.
+        val stopped = suggestionJson(answer = buildJsonObject {
+            put("kind", "started")
+            put("taskId", "review")
+            put("items", buildJsonArray {})
+        })
+        val reopened = baseChannel(
+            tasksProvider = {
+                buildJsonArray {
+                    add(buildJsonObject {
+                        taskJson(id = "review", status = "cancelled").forEach { (key, value) -> put(key, value) }
+                        put("from", buildJsonObject { put("sessionId", "sess-1") })
+                    })
+                }
+            },
+            suggestionsProvider = { buildJsonArray { add(stopped) } },
+            snapshotProvider = { sessionSnapshotJson(entries = entriesWithFollowUp) },
+        ).handle("workflows.answerSuggestion") { waitingSuggestion }
+        val linkedHost = testHost(reopened)
+        linkedHost.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+        linkedHost.refreshAll()
+        val original = linkedHost.sessionModel("sess-1")
+        original.open()
+        assertEquals(1, original.state.value.suggestions.size)
+        assertTrue(original.state.value.pendingRequests.isEmpty())
+        original.reconsiderWorkflow("wfs-abcdefghijkl")
+        assertEquals(
+            listOf<WorkflowSuggestion.Answer>(WorkflowSuggestion.Answer.Waiting),
+            original.state.value.suggestions.map { it.answer },
+        )
     }
 
     @Test
@@ -824,7 +856,7 @@ class SessionWorkflowStateSyncTest {
             }
             val host = testHost(channel)
 
-            val requestStore = RequestStore(scope)
+            val requestStore = RequestStore(scope, hostById = { host })
             requestStore.refreshTaskViews(listOf(Triple(host, "task-1", 2_000.0)))
             assertNotNull(requestStore.state.value.taskViewFor(host.id, "task-1"))
 
@@ -837,7 +869,7 @@ class SessionWorkflowStateSyncTest {
                 },
             )
             val taskRef = TaskRef(host.id, "task-1")
-            taskStateStore.saveSnapshot(taskRef, taskView, emptyList())
+            taskStateStore.saveView(taskRef, taskView)
             assertNotNull(taskStateStore.stateFor(taskRef)?.cachedView)
 
             // Desktop archive-only update sets archivedAt without modifying updatedAt.

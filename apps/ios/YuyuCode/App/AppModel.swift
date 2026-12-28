@@ -124,6 +124,8 @@ final class AppModel {
   private(set) var online = true
   /// What Home is narrowed to, until Kettu starts again.
   var homeOnly = HomeOnly.all
+  /// Keep the iPad's list choice when the sidebar becomes a drawer or closes.
+  var showHomeActivity = false
   /// The computer a project is being opened on, over the page in front.
   var addingProject: AddProjectTarget?
   /// 平铺模式下本机保存的跨主机项目自定义拖拽顺序（key 为 `hostId/projectPath` 或 `hostId/:none`）。
@@ -216,6 +218,7 @@ final class AppModel {
   var shared: SharedDestination?
   /// Bot shares queued locally while their destination computer was offline.
   var pendingOfflineBotShares: [PendingShare] = []
+  @ObservationIgnored var botShareToastId: UUID?
   /// Still in the inbox until the corresponding Bot composer opens.
   var pendingBotDrafts: [PendingShare] = []
   /// Check the inbox again when the current composer releases the New session slot.
@@ -749,6 +752,7 @@ final class AppModel {
         // Hosts of another account than this one end their connections; the others are tried again.
         let id = status.account?.profile.id
         if status != .signingIn && id != accountId {
+          for host in allHosts { host.isolateHeldShares(for: id) }
           // What was queued while signed out waits for a computer this iPhone keeps after signing in.
           if accountId != nil { prunePendingSharesForAccountChange(activeAccountId: id) }
           accountId = id
@@ -948,6 +952,7 @@ final class AppModel {
         phase = .main
         if RoutinesGallery.isOn { section = .routines }
         if HomeGallery.isOn { HomeGallery.stage(self) }
+        if FlowGallery.isOn { FlowGallery.stage(self) }
         if YouGallery.isOn { YouGallery.stage(self) }
         if SessionBench.isOn { SessionBench.shared.start(in: self) }
         return

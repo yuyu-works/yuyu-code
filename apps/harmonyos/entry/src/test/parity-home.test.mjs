@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { workflowParts } from './workflow-parts.mjs';
 
-const parts = { ...kit, scaledFont: (n, step) => n * (step === 6 ? 1.32 : 1), agentMarkMedia: () => null };
+const parts = workflowParts({ scaledFont: (n, step) => n * (step === 6 ? 1.32 : 1) });
+Object.assign(parts, load('components/WorkflowRecord.ets', parts));
 const cards = load('yuyu/parity/YuyuHomeCards.ets', parts);
 const palette = {};
 
@@ -27,7 +28,7 @@ test('a reused card keeps the current copy, agent, stack and separate disclosure
   actions.find(action => action.label === 'chevron-up').press();
   actions.find(action => action.label.includes('All chats')).hold();
   assert.deepEqual(seen, ['row', 'toggle', 'menu']);
-  card.data = { title: 'Work', subtitle: 'Running', tag: '4 sub-sessions', ring: ['run', 'wait'] };
+  card.data = { title: 'Work', subtitle: 'Running', tag: '4 sub-sessions', states: 'running,waiting' };
   assert.equal(all(card, 'Canvas').length, 1);
   assert.match(textOn(card), /4 sub-sessions/);
 });
@@ -114,8 +115,7 @@ test('pinning, no project, Bot defaults and current computer capabilities', () =
 });
 
 function makePage(extra = {}) {
-  const scope = { ...parts, ...cards, ...model, ...words, partsWords, personalAgentCopy,
-    ...load('theme/HomeNewSessionStrings.ets'), ...load('theme/ProjectStrings.ets'),
+  const scope = { ...parts, ...cards, ...model, ...words, personalAgentCopy,
     PopEntry: { row: (name, icon, action) => ({ name, icon, action, dangerous() {} }) },
     ListScroller: class {
       closeAllSwipeActions() {}
@@ -414,6 +414,34 @@ test('approvals take precedence over running in sessions, chats and individual b
   assert.match(textOn(makePage({ input: source })), /Helper 1 running .*1 needs you .*2 sessions chevron-right/);
 });
 
+test('project tails count waiting sessions inside a hidden batch and keep the first request visible', () => {
+  const work = { origin: 'bot_work', bot: { botId: bot.id, role: 'work' } };
+  const first = session('a', 'First', { phase: 'needs_you', updatedAt: now + 1 });
+  const source = input({
+    bots: [bot], shownBotIds: [bot.id],
+    sessions: [first, session('a', 'Next', { pendingRequestCount: 3, updatedAt: now - 1 })],
+    botSessions: [
+      session('a', 'Review', { ...work, pendingRequestCount: 2 }),
+      session('a', 'Question', { ...work, phase: 'needs_you' }),
+      session('a', 'Build', { ...work, phase: 'running' }),
+    ],
+  });
+  const folder = model.homeView(source).sections[0].blocks.find(block => block.kind === 'project');
+  assert.equal(folder.waiting, 4);
+  for (const [mode, max] of [['short', 5], ['full', 1]]) {
+    const choice = model.homeSelection(folder, mode, max, 1);
+    assert.deepEqual(choice.visible.map(line => model.homeTarget(folder, line).sessionId), [first.id]);
+    const tail = model.homeStack(folder, choice);
+    assert.deepEqual([tail.waiting, tail.running, tail.total], [3, 1, 5]);
+  }
+  const opened = [];
+  const page = makePage({ input: source, onReadMode: () => 'short',
+    onOpenProjectList: (...args) => opened.push(args) });
+  assert.match(textOn(page), /First.*All 5 sessions 1 more running .*3 need you/);
+  controls(page).find(c => c.label.includes('All 5 sessions')).press();
+  assert.deepEqual(opened, [['a', '/code']]);
+});
+
 test('a project with only Bot work still opens, counting running sessions inside its one batch', () => {
   const work = [1, 2, 3].map(i => session('a', 'w' + i, { origin: 'bot_work',
     bot: { botId: bot.id, role: 'work' }, phase: i === 3 ? 'idle' : 'running' }));
@@ -451,6 +479,9 @@ test('nested sessions, swarm members and subagents stay inside their parent', ()
   assert.deepEqual(chosen, [['a', 'a/deep'], ['a/lead', 'Analyst']]);
 });
 
+/** Unfolds the steps of the one workflow on a page. */
+const unfoldSteps = page => controls(page).find(c => /^ · \d+\/\d+ chevron-/.test(c.label)).press();
+
 test('workflow steps include future and human steps without a session target', () => {
   const task = { id: 'w', hostId: 'a', title: 'Flow', projectPath: '/code', status: 'running',
     createdAt: now, updatedAt: now, at: 1, running: true, agents: ['codex'], steps: [
@@ -459,7 +490,8 @@ test('workflow steps include future and human steps without a session target', (
     ] };
   const picked = [];
   const page = makePage({ input: input({ tasks: [task] }), onOpenSession: (...args) => picked.push(args) });
-  controls(page).find(c => c.label.startsWith('Step 1 of 2')).press();
+  assert.ok(all(page, 'Row').some(row => row.accessibilityText?.[0] === 'Step 1 of 2'));
+  unfoldSteps(page);
   assert.match(textOn(page), /Compile.*Round 2.*Human Not reached/);
   assert.equal(controls(page).some(c => c.label.includes('Human')), false);
   controls(page).find(c => c.label.includes('Round 2')).press();
@@ -472,7 +504,7 @@ test('steps without an agent reserve the person mark for reached human steps', (
   const task = { id: 'w', hostId: 'a', title: 'Flow', projectPath: '/code', status: 'running',
     createdAt: now, updatedAt: now, at: 1, running: true, agents: [], steps };
   const page = makePage({ input: input({ tasks: [task] }), palette: { lineStrong: 'line' } });
-  controls(page).find(c => c.label.startsWith('Step 1 of 6')).press();
+  unfoldSteps(page);
   const circles = all(page, 'Circle');
   assert.equal(circles.length, 3);
   assert.ok(circles.every(c => c.width[0] === 14 && c.height[0] === 14 &&
@@ -681,4 +713,47 @@ test('a remote batch disambiguates its Bot owner from its project computer', () 
   const page = makePage({ input: source, onOpenBotWork: (...args) => calls.push(args) });
   controls(page).find(c => c.label.includes('2 sessions')).press();
   assert.deepEqual(calls, [['b', 'helper', '/code', 'a']]);
+});
+
+test('workflow rows, the record and offline snapshots stay with their recorded source', () => {
+  const source = session('a', 'source', { title: 'Original' });
+  const other = session('a', 'other', { title: 'Take over export', updatedAt: now + 1 });
+  const run = { hostId: 'a', hostName: 'Computer a', id: 'one', title: other.title, projectPath: project.path,
+    projectName: project.name, workflowName: 'Export', status: 'running', from: { sessionId: 'source' },
+    agents: [], steps: [], createdAt: now, updatedAt: now };
+  const tasks = [run, { ...run, id: 'two', createdAt: now + 2, needsYou: true },
+    { ...run, id: 'stopped', status: 'cancelled' }, { ...run, id: 'old', status: 'cancelled', archivedAt: now },
+    { ...run, id: 'finished', status: 'done', endedAt: now }];
+  for (const connection of ['direct', 'offline']) {
+    const view = model.homeView(input({ hosts: [host('a', { connection })], sessions: [source, other], tasks }));
+    const folder = view.sections[0].blocks.find(block => block.kind === 'project');
+    assert.deepEqual(folder.record.map(run => [run.task.id, run.source?.title]).sort(),
+      [['finished', 'Original'], ['stopped', 'Original']]);
+    // One of them waits for the user, so the conversation comes first with both below it.
+    assert.deepEqual(folder.lines.map(l => l.key), ['a/source', 'a/task/one', 'a/task/two', 'a/other']);
+    assert.equal(kit.newestWorkflow(tasks, source.id).id, 'two');
+    assert.equal(kit.newestWorkflow(tasks, other.id), undefined);
+  }
+  assert.equal(kit.canStopWorkflowImmediately(run, 0, []), true);
+  assert.equal(kit.canStopWorkflowImmediately(run, 1, []), false);
+  assert.equal(kit.canStopWorkflowImmediately({ ...run, at: 2 }, 0, []), false);
+  assert.equal(kit.canStopWorkflowImmediately(run, 0), false);
+  assert.equal(kit.canStopWorkflowImmediately(run), false);
+});
+
+test('headings do not count a workflow as running while its computer is out of reach', () => {
+  const chat = session('a', 'chat', { phase: 'running', updatedAt: now - 1 });
+  const run = { hostId: 'a', hostName: 'Computer a', id: 'one', title: 'Export', projectPath: project.path,
+    projectName: project.name, workflowName: 'Export', status: 'running', running: true, from: { sessionId: 'source' },
+    agents: [], steps: [], createdAt: now, updatedAt: now };
+  const counts = extra => {
+    const view = model.homeView(input({ hosts: [host('a', extra)], sessions: [session('a', 'source'), chat], tasks: [run] }));
+    const [computer] = view.sections;
+    const folder = computer.blocks.find(block => block.kind === 'project');
+    assert.deepEqual(folder.lines.map(l => l.key), ['a/source', 'a/task/one', 'a/chat']);
+    return [computer.running, folder.running];
+  };
+  assert.deepEqual(counts({}), [2, 2]);
+  assert.deepEqual(counts({ signal: 'reconnecting' }), [2, 2]);
+  assert.deepEqual(counts({ connection: 'offline' }), [1, 1]);
 });

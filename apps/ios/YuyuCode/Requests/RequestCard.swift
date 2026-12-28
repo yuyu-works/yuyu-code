@@ -26,7 +26,7 @@ struct RequestCard: View {
   @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var answered = 0
-  @State private var askWhole = true
+  @State private var askWhole = false
   @State private var shownSubject: OpenedSubject?
   @State private var foldGate = RequestFoldGate()
 
@@ -128,7 +128,7 @@ struct RequestCard: View {
     default:
       return false
     }
-    guard subject.text != nil || !diffs.isEmpty, !askWhole else { return false }
+    guard !askWhole, subject.reviewText != nil || !diffs.isEmpty else { return false }
     shownSubject = OpenedSubject(
       requestKey: request.scrollKey, subject: subject, answered: true, fileDiffs: diffs)
     return true

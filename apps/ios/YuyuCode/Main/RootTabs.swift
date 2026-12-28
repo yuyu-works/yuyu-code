@@ -32,7 +32,11 @@ struct RootTabs: View {
         TabIcon.view(.library, "Library", mark: app.tabMark(.library), scheme: scheme)
       }
       Tab(value: Choice.section(.routines)) {
-        root(.routines) { StandingPage { RoutinesView(root: true) }.equatable() }
+        root(.routines) {
+          StandingPage {
+            if RoutineCards.isOn { RoutineCardList(root: true) } else { RoutinesView(root: true) }
+          }.equatable()
+        }
       } label: {
         TabIcon.view(.routines, "Routines", mark: app.tabMark(.routines), scheme: scheme)
       }

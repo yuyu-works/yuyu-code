@@ -79,7 +79,7 @@ const forEach = (site) => (list, item, key = (value, index) => `${index}__${JSON
 };
 
 /** A name ArkUI brings: a component when called, a set of constants when read. */
-const builtIn = (name) => new Proxy(function () {}, {
+const builtIn = (name) => name === 'BuildProfile' ? { DEBUG: false } : new Proxy(function () {}, {
   apply: (_, __, args) => add(name, args),
   construct: () => ({}),
   get: (_, key) => `${name}.${String(key)}`,
@@ -286,8 +286,10 @@ export const sheetsIn = () => readdirSync(ets, { recursive: true }).filter((file
   });
 });
 
-/** The live child, including state initialized by its actual parent and aboutToAppear. */
-export function mountedComponent(page, component) {
+/** The live children, including state initialized by their actual parent and aboutToAppear. */
+export function mountedComponents(page, component) {
   draw(page);
-  return [...mounted.get(page).values()].find(child => child instanceof component.struct);
+  return [...mounted.get(page).values()].filter(child => child instanceof component.struct);
 }
+
+export const mountedComponent = (page, component) => mountedComponents(page, component)[0];

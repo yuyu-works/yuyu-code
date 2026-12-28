@@ -10,12 +10,15 @@ import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/sta
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText, normalizeLoadedDraft, serializeDraftForStorage } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { allowsNotificationKind } from '../main/ets/state/HostNotificationScope.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
+import { transferQueuedShare } from '../main/ets/state/QueuedShareTransfer.ts';
 import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
+import * as notes from '../main/ets/state/WorkflowNote.ts';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
@@ -44,8 +47,8 @@ export function openApp(disk = new Map(), system = {}) {
     }
   }
   const deps = {
-    ...kit, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
-    HostRequestNotStarted, HostSessions, isUnsentHostRequest,
+    ...kit, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ...notes, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
+    HostRequestNotStarted, HostSessions, isUnsentHostRequest, transferQueuedShare,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     currentHostStorageScope: () => 'official',
@@ -61,6 +64,7 @@ export function openApp(disk = new Map(), system = {}) {
       if (stored.text.length === 0 && stored.attachments === undefined) disk.delete(id);
       else disk.set(id, structuredClone(stored));
     },
+    beginOfflineShareLoad: () => ({ current: true }),
     writeOfflineShares: async () => {},
     cleanupStagedShareFiles: () => {},
     attachmentName: (uri) => uri.split('/').pop(),
@@ -74,6 +78,7 @@ export function openApp(disk = new Map(), system = {}) {
       }
     },
     fullAccessVerifyPrompt, rpcFailureWords, yuyuSecurityText, tabComputers,
+    allowsNotificationKind,
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
     securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },
     ...system,

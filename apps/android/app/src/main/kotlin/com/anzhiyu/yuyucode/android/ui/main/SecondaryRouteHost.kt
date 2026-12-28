@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -135,7 +136,9 @@ fun SecondaryTabPlaceholder(
     when (section) {
         AppSection.Sessions -> HomeScreen(app = app, onNavigate = onNavigate)
         AppSection.Artifacts -> ArtifactsTabScreen(app = app, onNavigate = onNavigate)
-        AppSection.Routines -> RoutinesTabScreen(app = app, onNavigate = onNavigate)
+        AppSection.Routines -> if (com.anzhiyu.yuyucode.android.ui.routines.cards.routineCardsEnabled()) {
+            com.anzhiyu.yuyucode.android.ui.routines.RoutineCardList(app = app, onNavigate = onNavigate)
+        } else RoutinesTabScreen(app = app, onNavigate = onNavigate)
         AppSection.Usage -> UsageTabScreen(app = app, onNavigate = onNavigate)
     }
 }
@@ -333,7 +336,8 @@ fun SecondaryRouteHost(
 
         is AppRoute.Task -> {
             val host = resolveHost(route.ref.hostId)
-            if (host != null) {
+            // A request under way, a question and a place in the page stay with the workflow they are about.
+            if (host != null) key(route.ref) {
                 TaskScreen(
                     app = app,
                     host = host,
@@ -678,7 +682,11 @@ fun SecondaryRouteHost(
             }
         }
 
-        is AppRoute.Routines -> RoutinesTabScreen(
+        is AppRoute.Routines -> if (com.anzhiyu.yuyucode.android.ui.routines.cards.routineCardsEnabled()) {
+            com.anzhiyu.yuyucode.android.ui.routines.RoutineCardList(
+                app = app, hostIdFilter = route.hostId, onBack = onBack, onNavigate = onNavigate,
+            )
+        } else RoutinesTabScreen(
             app = app,
             hostIdFilter = route.hostId,
             onBack = onBack,
@@ -688,7 +696,11 @@ fun SecondaryRouteHost(
         is AppRoute.RoutineDetail -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                RoutineDetailScreen(
+                if (com.anzhiyu.yuyucode.android.ui.routines.cards.routineCardsEnabled()) {
+                    com.anzhiyu.yuyucode.android.ui.routines.RoutineCardPage(
+                        app = app, host = host, routineId = route.routineId, onBack = onBack, onNavigate = onNavigate,
+                    )
+                } else RoutineDetailScreen(
                     app = app,
                     host = host,
                     routineId = route.routineId,
@@ -707,14 +719,23 @@ fun SecondaryRouteHost(
             onNavigate = onNavigate,
         )
 
-        is AppRoute.Usage -> UsageTabScreen(
-            app = app,
-            accountAgentId = route.agentId,
-            accountPlanKey = route.planKey,
-            hostIdFilter = route.hostId,
-            onBack = onBack,
-            onNavigate = onNavigate,
-        )
+        is AppRoute.Usage -> {
+            if (!app.canOpenUsage(route)) {
+                HostMissingFallback(onBack = onBack)
+            } else {
+                androidx.compose.runtime.key(route.subscriptionTag) {
+                    UsageTabScreen(
+                        app = app,
+                        accountAgentId = route.agentId,
+                        accountPlanKey = route.planKey,
+                        hostIdFilter = route.hostId,
+                        fromSubscription = route.subscriptionTag != null,
+                        onBack = onBack,
+                        onNavigate = onNavigate,
+                    )
+                }
+            }
+        }
 
         is AppRoute.PlanLimits -> {
             val host = resolveHost(route.hostId)

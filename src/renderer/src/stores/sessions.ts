@@ -44,7 +44,11 @@ import {
 } from '@shared/sidebar-view'
 import { hasMultiHostHeadings, pinsUnderHostHeadings } from '@shared/sidebar-pins'
 import type { TaskSummary } from '@shared/workflow'
-import { buildWorkflowStepRows } from '@shared/workflow-step-rows'
+import {
+  buildWorkflowStepRows,
+  placeWorkflows,
+  workflowInHistory,
+} from '@shared/workflow-step-rows'
 import { draftedIds as getDraftedIds } from '@renderer/features/session/composer/drafts'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -74,7 +78,7 @@ import {
   projectSessionSort,
   useProjectsStore,
 } from './projects'
-import { listedTasks, needingTasks, pinnedTasks, taskExpanded } from './tasks'
+import { listedTasks, pinnedTasks, taskExpanded } from './tasks'
 import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './view'
 
 interface SessionsStore {
@@ -1013,6 +1017,26 @@ export function childSummaries(
   parentId: string,
 ): readonly SessionSummary[] {
   return indexOf(byId as Record<string, SessionSummary>).byParent.get(parentId) ?? EMPTY_SUMMARIES
+}
+
+/** Include the owner of every request counted on this row, even below a finished sub-agent.
+ * Ordinary sub-sessions have their own rows and collect their own requests. */
+export function subagentsForRow(
+  parentId: string,
+  childrenOf: (id: string) => readonly SessionSummary[],
+): SessionSummary[] {
+  const agents: SessionSummary[] = []
+  const seen = new Set([parentId])
+  const visit = (id: string): void => {
+    for (const child of childrenOf(id)) {
+      if (child.origin !== 'subagent' || child.archivedAt != null || seen.has(child.id)) continue
+      seen.add(child.id)
+      if (id === parentId || child.permissionCount > 0) agents.push(child)
+      visit(child.id)
+    }
+  }
+  visit(parentId)
+  return agents
 }
 
 /** O(1) 获取各主机当前运行中（非归档、非子 Agent）的会话计数映射。 */
@@ -3233,14 +3257,6 @@ function buildTree(
   }
   const kids = (id: string) =>
     (children.get(id) ?? []).slice().sort((a, b) => a.createdAt - b.createdAt)
-  // A sub-agent's requests wait on the row that shows its badge, its own sub-agents' too; their
-  // runs show on the badge, not as the row's.
-  const agentWaits = (id: string): number =>
-    kids(id).reduce(
-      (n, child) =>
-        child.origin === 'subagent' ? n + child.permissionCount + agentWaits(child.id) : n,
-      0,
-    )
   // Sub-sessions at any depth, sub-agents' included, as one level.
   const subSessions = (id: string): SessionSummary[] =>
     kids(id).flatMap((child) =>
@@ -3248,14 +3264,18 @@ function buildTree(
     )
   const latestAt = latestActivityOf<SessionSummary>((id) => children.get(id))
   const row = (summary: SessionSummary, nested: SessionNode[]): SessionNode => {
+    const subagents = subagentsForRow(summary.id, kids)
     const own = {
-      permissionCount: summary.permissionCount + agentWaits(summary.id),
+      permissionCount: subagents.reduce(
+        (n, child) => n + child.permissionCount,
+        summary.permissionCount,
+      ),
       running: isActive(summary),
     }
     return {
       summary,
       children: nested,
-      subagents: kids(summary.id).filter((child) => child.origin === 'subagent'),
+      subagents,
       permissionCount: own.permissionCount + nested.reduce((n, k) => n + k.permissionCount, 0),
       running: own.running || nested.some((k) => k.running),
       own,
@@ -3307,9 +3327,7 @@ function sameNode(a: SessionNode, b: SessionNode): boolean {
 }
 
 /**
- * A row of a sidebar group: a session with its sub-sessions, or a task with its steps and, when a
- * suggestion card in it started the task, the conversation it started from, whose row it took; in
- * a project, also one Bot's work sessions folded into a row of the Bot, the latest first.
+ * Sessions and tasks are peers in a group. Only steps nest below a task.
  */
 export type SidebarRow =
   | { kind: 'session'; id: string; node: SessionNode }
@@ -3323,40 +3341,26 @@ function buildSidebarRows(
   nodes: readonly SessionNode[],
   tasks: readonly TaskSummary[],
 ): ListedRow[] {
-  const byId = new Map(nodes.map((node) => [node.summary.id, node]))
-  const origins = new Map<string, SessionNode>()
-  const taken = new Set<string>()
-  for (const task of [...tasks].sort((a, b) => b.createdAt - a.createdAt)) {
-    const id = task.from?.sessionId
-    const node = id ? byId.get(id) : undefined
-    if (!node || taken.has(node.summary.id)) continue
-    origins.set(task.id, node)
-    taken.add(node.summary.id)
-  }
+  const byId = new Map(nodes.map((node) => [node.summary.id, node.summary]))
   return [
-    ...nodes
-      .filter((node) => !taken.has(node.summary.id))
-      .map((node): ListedRow => ({ kind: 'session', id: node.summary.id, node })),
-    ...tasks.map((task): ListedRow => {
-      const origin = origins.get(task.id)
-      return origin
-        ? { kind: 'task', id: task.id, task, origin }
-        : { kind: 'task', id: task.id, task }
-    }),
+    ...nodes.map((node): ListedRow => ({ kind: 'session', id: node.summary.id, node })),
+    ...tasks
+      .filter(
+        (task) => !workflowInHistory(task, task.from ? byId.get(task.from.sessionId) : undefined),
+      )
+      .map((task): ListedRow => ({ kind: 'task', id: task.id, task })),
   ]
 }
 
-/**
- * A group's sessions and tasks in one list, by `order` of each. A task started from a session of
- * the same list takes that session's row, the session hanging under it; one session goes under
- * one task, the latest.
- */
 export function sidebarRows(
   nodes: readonly SessionNode[],
   tasks: readonly TaskSummary[],
   order: (row: SidebarRow) => number,
 ): ListedRow[] {
-  return buildSidebarRows(nodes, tasks).sort((a, b) => order(a) - order(b))
+  return placeWorkflows(
+    buildSidebarRows(nodes, tasks).sort((a, b) => order(a) - order(b)),
+    tasks,
+  )
 }
 
 /** Latest activity first, as a project's group lists its rows; a task counts its conversation's. */
@@ -3492,7 +3496,8 @@ export function sortedSidebarRows(
   const needTitle = mode === 'name'
   const decorated = rows.map((row) => ({ row, key: toSortableRow(row, needTitle) }))
   decorated.sort((a, b) => compare(a.key, b.key))
-  return decorated.map((entry) => entry.row)
+  const sorted = decorated.map((entry) => entry.row)
+  return mode === 'custom' ? sorted : placeWorkflows(sorted, tasks)
 }
 
 /**
@@ -3883,7 +3888,9 @@ export function visibleOrder(
     hosts.includes(hostOfSession(node.summary)) &&
     !isSessionInArchivedProject(node.summary, projects)
   const shownTask = (task: TaskSummary) =>
-    hosts.includes(hostOfPath(task.projectPath)) && !isArchivedPath(task.projectPath)
+    hosts.includes(hostOfPath(task.projectPath)) &&
+    !isArchivedPath(task.projectPath) &&
+    !workflowInHistory(task, task.from ? byId[task.from.sessionId] : undefined)
   const computeProjectRows = (project: Project): SidebarRow[] => {
     const sortMode = projectSessionSort(project)
     const away = isHostAway(hostOfPath(project.path))
@@ -3980,7 +3987,7 @@ export function visibleOrder(
     },
     projectRows: computeProjectRows,
     noProjectRows: computeNoProjectRows,
-    isTaskExpanded: (row) => taskExpanded(view, row.id, byId, row.origin?.summary.id),
+    isTaskExpanded: (row) => taskExpanded(view, row.id, byId),
     hostOfPath,
     keys: {
       pinnedGroup: PINNED_GROUP,
@@ -4015,7 +4022,7 @@ function isProjectFolderExpanded(
 
 /**
  * The row folding a Bot's work in a project's group that lists the tree `rootId` roots, if it is
- * folded there: the Bot has two or more such sessions and no task took this one's row.
+ * folded there: the Bot has two or more such sessions.
  */
 function botWorkRowOf(
   tree: readonly SessionNode[],
@@ -4029,18 +4036,6 @@ function botWorkRowOf(
   )
 }
 
-function latestAdoptingTask(
-  groupTasks: readonly TaskSummary[],
-  rootSessionId: string,
-): TaskSummary | undefined {
-  let latest: TaskSummary | undefined
-  for (const task of groupTasks) {
-    if (task.from?.sessionId !== rootSessionId) continue
-    if (!latest || task.createdAt > latest.createdAt) latest = task
-  }
-  return latest
-}
-
 /**
  * Fast O(1) check for the common case where the active top-level session is directly visible
  * under its project or scratch group, avoiding a full `visibleOrder` build on every summary tick.
@@ -4049,7 +4044,6 @@ function isFastVisibleSession(
   view: SidebarView,
   byId: Record<string, SessionSummary>,
   projectIndex: SessionProjectPathIndex,
-  tasks: Record<string, TaskSummary>,
   noProjects: Readonly<Record<string, NoProject>>,
   sessionId: string,
   projectGroups: Readonly<Record<string, ProjectGroup[]>> = {},
@@ -4070,10 +4064,6 @@ function isFastVisibleSession(
   const hosts = view.hosts ?? [null]
   const hostId = hostOfSession(s)
   if (!hosts.includes(hostId)) return false
-  // If any task adopted this session as its origin, let the targeted group check handle it.
-  for (const key in tasks) {
-    if (tasks[key]?.from?.sessionId === sessionId) return false
-  }
   // With host headings and per-host pins, pins sit under their host's heading; with flat on,
   // pins sit together above the projects.
   const hostHidden = hasHostHeadings(view) && !!view.collapsedProjects[hostGroup(hostId)]
@@ -4120,7 +4110,9 @@ function isFrontVisibleInSidebar(
     hosts.includes(hostOfSession(node.summary)) &&
     !isSessionInArchivedProjectIndexed(node.summary, projectIndex)
   const shownTask = (task: TaskSummary) =>
-    hosts.includes(hostOfPath(task.projectPath)) && !isArchivedPath(task.projectPath)
+    hosts.includes(hostOfPath(task.projectPath)) &&
+    !isArchivedPath(task.projectPath) &&
+    !workflowInHistory(task, task.from ? byId[task.from.sessionId] : undefined)
   const reachable = (path: string) => {
     const hostId = hostOfPath(path)
     return !(hostId !== null && view.away?.includes(hostId))
@@ -4129,31 +4121,6 @@ function isFrontVisibleInSidebar(
     hasHostHeadings(view) && !!view.collapsedProjects[hostGroup(hostId)]
   const pinsHiddenFor = (hostId: string | null) =>
     pinsUnderHost(view) ? hostHiddenFor(hostId) : !!view.collapsedProjects[PINNED_GROUP]
-  /** The session whose row `task` took in its group, as `buildSidebarRows` joins them. */
-  const originOf = (task: TaskSummary): SessionNode | undefined => {
-    const originId = task.from?.sessionId
-    if (!originId) return undefined
-    if (task.pinnedAt != null) {
-      const hostId = hostOfPath(task.projectPath)
-      const inGroup = (host: string | null) => !pinsUnderHost(view) || host === hostId
-      const groupTasks = pinnedTasks(tasks).filter(
-        (t) => shownTask(t) && inGroup(hostOfPath(t.projectPath)),
-      )
-      if (latestAdoptingTask(groupTasks, originId)?.id !== task.id) return undefined
-      return pinnedTree(byId).find(
-        (node) =>
-          node.summary.id === originId && shownNode(node) && inGroup(hostOfSession(node.summary)),
-      )
-    }
-    const project = projectIndex.ownerForPath(task.projectPath)
-    if (!project) return undefined
-    const groupTasks = listedTasks(tasks, ownedProjectFolders(project, projects))
-    if (latestAdoptingTask(groupTasks, originId)?.id !== task.id) return undefined
-    return projectSessionTree(byId, project, projects, view.shownBotIds).find(
-      (node) => node.summary.id === originId,
-    )
-  }
-
   // 1. Needs you (multi-host only; top-level rows only, open = false).
   if (view.hosts) {
     if (view.main.kind === 'task') {
@@ -4171,11 +4138,7 @@ function isFrontVisibleInSidebar(
     } else {
       const node = needsYouTree(byId).find((n) => n.summary.id === front)
       if (node && shownNode(node) && reachable(node.summary.projectPath)) {
-        const adopted = needingTasks(tasks).some(
-          (task) =>
-            task.from?.sessionId === front && shownTask(task) && reachable(task.projectPath),
-        )
-        if (!adopted) return true
+        return true
       }
     }
   }
@@ -4185,7 +4148,7 @@ function isFrontVisibleInSidebar(
     const task = tasks[front]
     if (!task || task.archivedAt != null || !shownTask(task)) return false
     const hostId = hostOfPath(task.projectPath)
-    if (!rowMatches({ kind: 'task', id: task.id, task, origin: originOf(task) }, hostId)) {
+    if (!rowMatches({ kind: 'task', id: task.id, task }, hostId)) {
       return false
     }
     if (task.pinnedAt != null) return !pinsHiddenFor(hostId)
@@ -4194,7 +4157,7 @@ function isFrontVisibleInSidebar(
     return isProjectFolderExpanded(view, project, hostId, projectGroups)
   }
 
-  // 3. Active session row (sub-session, adopted origin, pinned, scratch, or project).
+  // 3. Active session row (sub-session, pinned, scratch, or project).
   const s = byId[front]
   if (s && !s.archivedAt && s.origin !== 'subagent') {
     const root = topRootOf(byId, s)
@@ -4205,24 +4168,7 @@ function isFrontVisibleInSidebar(
           if (!isSessionInArchivedProjectIndexed(root, projectIndex) && !pinsHiddenFor(hostId)) {
             const rootNode = pinnedTree(byId).find((node) => node.summary.id === root.id)
             if (rootNode) {
-              const groupTasks = pinnedTasks(tasks).filter(
-                (task) =>
-                  shownTask(task) &&
-                  (!pinsUnderHost(view) || hostOfPath(task.projectPath) === hostId),
-              )
-              const adopting = latestAdoptingTask(groupTasks, root.id)
-              if (adopting) {
-                if (
-                  rowMatches(
-                    { kind: 'task', id: adopting.id, task: adopting, origin: rootNode },
-                    hostId,
-                  ) &&
-                  front === root.id &&
-                  taskExpanded(view, adopting.id, byId, root.id)
-                ) {
-                  return true
-                }
-              } else if (
+              if (
                 rowMatches({ kind: 'session', id: rootNode.summary.id, node: rootNode }, hostId) &&
                 (front === root.id ||
                   (Boolean(view.expandedParents[root.id]) &&
@@ -4262,7 +4208,6 @@ function isFrontVisibleInSidebar(
             const rootNode = projectTree.find((node) => node.summary.id === root.id)
             if (rootNode) {
               const groupTasks = listedTasks(tasks, ownedProjectFolders(project, projects))
-              const adopting = latestAdoptingTask(groupTasks, root.id)
               // A Bot's work folded into its row shows no session until the row opens.
               const folded = botWorkRowOf(projectTree, groupTasks, project.path, root.id)
               const filteredFolded =
@@ -4276,18 +4221,7 @@ function isFrontVisibleInSidebar(
                 filteredFolded.kind === 'bot-work' &&
                 !view.expandedParents[filteredFolded.id]
               if (hiddenInFold) return false
-              if (adopting) {
-                if (
-                  rowMatches(
-                    { kind: 'task', id: adopting.id, task: adopting, origin: rootNode },
-                    hostId,
-                  ) &&
-                  front === root.id &&
-                  taskExpanded(view, adopting.id, byId, root.id)
-                ) {
-                  return true
-                }
-              } else if (
+              if (
                 rowMatches({ kind: 'session', id: rootNode.summary.id, node: rootNode }, hostId) &&
                 (front === root.id ||
                   (Boolean(view.expandedParents[root.id]) &&
@@ -4313,9 +4247,8 @@ function isFrontVisibleInSidebar(
       if (!project || isProjectArchived(project)) return false
       if (!isProjectFolderExpanded(view, project, hostId, projectGroups)) return false
     }
-    const origin = originOf(task)
-    if (!rowMatches({ kind: 'task', id: task.id, task, origin }, hostId)) return false
-    if (!taskExpanded(view, task.id, byId, origin?.summary.id)) return false
+    if (!rowMatches({ kind: 'task', id: task.id, task }, hostId)) return false
+    if (!taskExpanded(view, task.id, byId)) return false
     return buildWorkflowStepRows(task).some((step) => step.id === front)
   }
 
@@ -4348,15 +4281,7 @@ export function sidebarTabStop(
   const projectIndex = sessionProjectPathIndexOf(projects)
   if (
     view.main.kind === 'session' &&
-    isFastVisibleSession(
-      view,
-      byId,
-      projectIndex,
-      tasks,
-      noProjects,
-      view.main.sessionId,
-      projectGroups,
-    )
+    isFastVisibleSession(view, byId, projectIndex, noProjects, view.main.sessionId, projectGroups)
   ) {
     return { kind: 'session', id: view.main.sessionId }
   }
@@ -4395,7 +4320,9 @@ export function sidebarTabStop(
     hosts.includes(hostOfSession(node.summary)) &&
     !isSessionInArchivedProjectIndexed(node.summary, projectIndex)
   const shownTask = (task: TaskSummary) =>
-    hosts.includes(hostOfPath(task.projectPath)) && !isArchivedPath(task.projectPath)
+    hosts.includes(hostOfPath(task.projectPath)) &&
+    !isArchivedPath(task.projectPath) &&
+    !workflowInHistory(task, task.from ? byId[task.from.sessionId] : undefined)
   const projectHasRows = (project: Project): boolean => {
     const tree = projectSessionTree(byId, project, projects, view.shownBotIds)
     const projectTasks = listedTasks(tasks, ownedProjectFolders(project, projects))

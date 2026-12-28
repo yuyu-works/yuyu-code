@@ -220,6 +220,7 @@ export interface AgentHostDeps {
   onBattery?(): boolean | null
   /** Local sessions' current desktop browser tabs, synced right after init at every start. */
   browserTabs?(): Record<string, SessionBrowserTab[]>
+  selectBrowserTab?(event: unknown): void
   /** Local sessions with explicit external browser bindings, synced right after init at start. */
   browserBoundSessions?(): string[]
   /** Makes a Marketplace API call of the host's with the account's access token. */
@@ -2237,6 +2238,9 @@ export class AgentHost {
         if (typeof message.sessionId === 'string') {
           this.deps.onTerminalTurnEnded?.(message.sessionId)
         }
+        break
+      case 'host:browser-select-tab':
+        this.deps.selectBrowserTab?.(message)
         break
       case 'host:browser-turn-ended':
         if (typeof message.sessionId === 'string') this.deps.onBrowserTurnEnded?.(message.sessionId)

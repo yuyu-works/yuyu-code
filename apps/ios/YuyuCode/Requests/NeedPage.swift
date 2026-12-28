@@ -268,7 +268,7 @@ private struct NeedCard: View {
 }
 
 /// A row of the page: a mark, a name over one line of facts, and what goes at its end.
-private struct OverviewRowBody<Mark: View, End: View>: View {
+struct OverviewRowBody<Mark: View, End: View>: View {
   let title: String
   let facts: Text
   var strong = false

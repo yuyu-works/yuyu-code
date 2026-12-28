@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { continueResends, stoppedTurn, type StoppedTurnInput } from './continue-turn'
+import { continueResends, retryContext, stoppedTurn, type StoppedTurnInput } from './continue-turn'
 import type { SessionWorktree } from './git'
 import enHost from './locales/en/host.json'
 import enYuyu from './locales/en/yuyu.json'
@@ -1480,6 +1480,93 @@ describe('retryableTurn', () => {
     const turn = retryableTurn(state([user, done, failed]))
     expect(turn?.notice.id).toBe('e:9')
     expect(turn?.prompt.id).toBe('e:1')
+  })
+
+  const plan: ThreadEntry = {
+    kind: 'plan',
+    id: 'p:1',
+    items: [{ content: 'Check result', status: 'completed', priority: 'medium' }],
+  }
+  const approval: ThreadEntry = { ...user, id: 'u:approval', approval: true }
+
+  it('binds retries to a known host and the failure on the clicked card, including a partial page', () => {
+    const summary = {
+      supportsTargetedRetry: true as const,
+      lastTurn: { reason: 'failed' as const, endedAt: 10 },
+    }
+    const latest = { ...failed, retryTurnId: 'turn-2' }
+    const thread = state([user, latest, plan])
+    const target = { noticeId: latest.id, turnId: 'turn-2' }
+    expect(retryContext(thread, { lastTurn: summary.lastTurn }, target)).toBeNull()
+    expect(retryContext(thread, summary, { ...target, turnId: 'turn-1' })).toBeNull()
+    expect(retryContext(thread, summary, { ...target, noticeId: 'other' })).toBeNull()
+    expect(retryContext(state([latest, plan]), summary, target)?.failure).toEqual(target)
+    expect(retryContext(state([user, failed, plan]), summary)?.failure).toEqual({
+      noticeId: failed.id,
+      turnId: 'legacy-10',
+    })
+    expect(retryContext(thread, { ...summary, lastTurn: null }, target)).toBeNull()
+    expect(retryContext(state([user, latest, approval]), summary, target)).toBeNull()
+    expect(retryContext(state([user, latest, done]), summary, target)).toBeNull()
+  })
+
+  it('skips a display-only report without crossing a card answer', () => {
+    const shown = { ...user, id: 'shown', shown: true as const }
+    expect(retryableTurn(state([user, shown, failed, plan]))?.prompt).toBe(user)
+    expect(retryableTurn(state([user, approval, shown, failed, plan]))).toBeNull()
+    expect(trailingRetryableNotice(state([approval, shown, failed, plan]))).toBeNull()
+    expect(trailingRetryableNotice(state([shown, failed, plan]))).toBe(failed)
+  })
+
+  it('keeps only the latest failure active and retryable after a plan update', () => {
+    const old = { ...failed, id: 'n:old' }
+    const thread = state([user, old, done, failed, plan])
+    const replica = { state: thread, older: null }
+    expect(lastVisibleEntry(thread)).toBe(failed)
+    expect(turnFailedNoticeState(thread, old.id)).toBe('recovered')
+    expect(failedTurnRetryContent(replica, old.id)).toBeNull()
+    expect(failedTurnRetryContent(replica, failed.id)).toBe(user.content)
+    expect(turnFailedNoticeState(thread, failed.id)).toBe('active')
+    expect(canDismissTurnFailedNotice(thread, failed.id)).toBe(false)
+    expect(trailingRetryableNotice(thread)).toBeNull()
+  })
+
+  it('keeps a paged failure active after a plan update until its prompt loads', () => {
+    const page = state([failed, plan])
+    expect(trailingRetryableNotice(page)).toBe(failed)
+    expect(turnFailedNoticeState(page, failed.id)).toBe('active')
+    expect(failedTurnRetryContent({ state: page, older: 1 }, failed.id)).toBe(EMPTY_RETRY_CONTENT)
+    expect(failedTurnRetryContent({ state: page, older: null }, failed.id)).toBeNull()
+    expect(retryableTurn(prependEntries(page, [user]))?.prompt).toBe(user)
+  })
+
+  it('does not retry across new work, a card answer or a later stop', () => {
+    const boundaries: ThreadEntry[] = [
+      done,
+      { ...user, id: 'u:new' },
+      approval,
+      { kind: 'turn_end', id: 'end', stopReason: 'end_turn', durationMs: 1 },
+      { ...failed, id: 'stop', cause: 'agent_stopped' },
+      { ...failed, id: 'blocked', cause: 'update_resume_blocked' },
+    ]
+    for (const boundary of boundaries) {
+      const tail = [failed, plan, boundary]
+      expect(retryableTurn(state([user, ...tail]))).toBeNull()
+      expect(trailingRetryableNotice(state(tail))).toBeNull()
+      expect(turnFailedNoticeState(state(tail), failed.id)).toBe('recovered')
+    }
+    expect(retryableTurn(state([user, approval, failed, plan]))).toBeNull()
+    expect(trailingRetryableNotice(state([approval, failed, plan]))).toBeNull()
+    expect(retryableTurn(state([user, unpaid, plan]))).toBeNull()
+    expect(retryableTurn(state([user, failed, { ...plan, id: 'p:2' }, done, plan]))).toBeNull()
+  })
+
+  it("keeps a failure to retry when a workflow's result comes after it", () => {
+    const result = { kind: 'task_delivery', id: 'd:1' } as unknown as ThreadEntry
+    const thread = state([user, failed, result])
+    expect(retryableTurn(thread)?.prompt).toBe(user)
+    expect(turnFailedNoticeState(thread, failed.id)).toBe('active')
+    expect(retryableTurn(state([user, failed, result, done]))).toBeNull()
   })
 
   it('gives a turn refused for want of credit too', () => {

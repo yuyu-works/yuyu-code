@@ -58,6 +58,11 @@
       "refreshHostOfflineDetail": "This computer is offline."
     },
     "alerts": {
+      "subscriptionStopped": "{{name}}’s subscription stopped. You can’t start new sessions.",
+      "subscriptionAction": "View account",
+      "subscriptionNumbered": "{{name}} ({{number}})",
+      "subscriptionActionNumbered": "View account {{number}}",
+      "subscriptionAgent": "This agent",
       "signInOne": "{{name}} needs you to sign in again",
       "signInMany": "{{count}} agents need you to sign in again",
       "signInAction": "Sign in",
@@ -204,8 +209,8 @@
         "empty": "No jobs running right now",
         "emptyFiltered": "No running jobs in this category",
         "newSession": "New session",
-        "cancel": "Cancel",
-        "cancelWorkflowAria": "Cancel workflow \"{{name}}\"",
+        "cancel": "Stop workflow",
+        "cancelWorkflowAria": "Stop workflow \"{{name}}\"",
         "stop": "Stop",
         "takeover": "Take over",
         "resume": "Resume",

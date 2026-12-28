@@ -16,6 +16,7 @@ import type {
   ImageBlobRef,
   MediaItem,
   NoticeCardActions,
+  RetryTarget,
   OpenRequest,
   OutlineEntry,
   QuestionAnswer,
@@ -32,6 +33,7 @@ import type {
   SwitchAgentCandidate,
   SwitchAgentChoices,
   SwitchAgentStartOptions,
+  TaskSummary,
   ThreadEntry,
   WorktreeGoneBarState,
   ThreadRefTarget,
@@ -65,6 +67,7 @@ import {
   mediaCarriedSourceKey,
   mediaFileSourceKey,
   needsRewindConfirmation,
+  newestWorkflow,
   rawSessionIdOf,
   resolveBackupRetryExecution,
   resolveBotWorkFailure,
@@ -87,7 +90,7 @@ import type { RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore } from '../state/AppStore';
 import { inputHistory, mergeComposerCommands } from '../state/ComposerInput';
 import type { SentText } from '../state/ComposerInput';
-import { ThreadPlace } from '../state/ThreadPlace';
+import { ThreadPlace, type ReadingPlace } from '../state/ThreadPlace';
 import { sessionWorktreeQuestion } from '../state/WorktreeQuestions';
 import { resolveThreadRefBotChat, ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
@@ -120,7 +123,6 @@ import { scaledFont } from '../theme/Typography';
 import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { connectionDroppedUnansweredText, denyBlockedText, hostAppIssueText } from '../yuyu/YuyuSessionText';
-import { ArchivedBar } from '../components/ArchivedBar';
 import { PanelCover } from '../components/BackStep';
 import { EmptyReplyNotice } from '../components/EmptyReplyNotice';
 import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
@@ -145,9 +147,11 @@ import { RoutineRunBanner } from './RoutinePage';
 import { ComposerMenuLayer } from '../components/NewSessionComposer';
 import type { ComposerCardKind, ComposerGeometry } from '../components/NewSessionComposer';
 import { PlanStrip, planStripVisible } from '../components/PlanStrip';
+import { ReadOnlyBar } from '../components/ReadOnlyBar';
 import { askWorktreeRemoval } from '../components/WorktreeRemovalSheet';
 import { RequestDock } from '../components/RequestDock';
 import { RunStatusLine } from '../components/RunStatusLine';
+import { BoardWorkButton } from '../components/BoardWorkButton';
 import { SessionBarMenuLayer } from '../components/SessionBarMenus';
 import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
 import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
@@ -172,11 +176,11 @@ import { ThreadRefDetailsSheet } from '../components/ThreadRefViews';
 import { ThreadCarriedRefsView } from '../components/ThreadRichCards';
 import {
   AlsoOpenOnCapsule,
-  AwayBar,
   BotWorkHeaderPill,
   ComputerUseLiveBanner,
 } from '../components/ThreadParityCards';
 import { WorkLine } from '../components/WorkLine';
+import { WorkflowStopDialog } from '../components/WorkflowStopDialog';
 import { AudioClipView, LocalFilePreviewSheet, MediaViewerSheet } from '../components/MediaViewerSheet';
 import { ArtifactViewerPage } from './ArtifactViewerPage';
 import { showAppToast } from '../components/ToastOverlay';
@@ -184,6 +188,7 @@ import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 
 const THREAD_HORIZONTAL_INSET_VP: number = 16;
 
@@ -242,6 +247,8 @@ export struct SessionDetailPage {
   private modelRequest: number = 0;
   @State private recalled: SentText | undefined = undefined;
   private recalledSession: string = '';
+  /** What the page wrote into the composer for the user, until they change or send it. */
+  @State private written: string = '';
   @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
 
   // Session bar dropdown menus, inline rename, find bar, and interactive sheets.
@@ -291,10 +298,14 @@ export struct SessionDetailPage {
   @State mentionSearching: boolean = false;
   @State forkChoiceOpen: boolean = false;
   @State forkTargetEntryId: string = '';
+  /** The workflow the user is asked about before it stops. */
+  @State private stopTaskId: string = '';
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
   @State switchAgentSource: 'notice_card' | 'limit_card' | 'startup_card' = 'limit_card';
+  private switchFailure?: RetryTarget;
+  private menuFailure?: RetryTarget;
   @State noticeActionBusy: boolean = false;
   @State private pendingRev: number = 0;
   @State threadRefTarget: ThreadRefTarget | null = null;
@@ -306,6 +317,7 @@ export struct SessionDetailPage {
   });
   private scroller: Scroller = new Scroller();
   private place: ThreadPlace = new ThreadPlace();
+  private resting?: ReadingPlace;
   private scrollTimer: number = -1;
   private searchTimer: number = -1;
   private findTimer: number = -1;
@@ -338,7 +350,9 @@ export struct SessionDetailPage {
   onOpenBotTasks: (hostId: string, botId: string, requestId?: string) => void = () => {};
   onOpenNewBot: (hostId: string, prefill: NewBotPrefill) => void = () => {};
   onOpenRoutine?: (hostId: string, routineId: string) => void;
-  onOpenTask?: (hostId: string, taskId: string) => void;
+  onOpenTask?: (hostId: string, taskId: string, left?: ReadingPlace) => void;
+  /** Where this conversation was left for its workflow, once, on the way back. */
+  takePlace: (sessionId: string) => ReadingPlace | undefined = (): ReadingPlace | undefined => undefined;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onManageMcp?: (hostId: string) => void;
@@ -494,6 +508,8 @@ export struct SessionDetailPage {
     this.mentionFilesFolder = '';
     this.forkChoiceOpen = false;
     this.forkTargetEntryId = '';
+    this.stopTaskId = '';
+    this.written = '';
     this.compareDecision = null;
     this.compareInitialOptionId = '';
     this.continueCancelledLocally = false;
@@ -509,11 +525,15 @@ export struct SessionDetailPage {
     }
     this.syncPanelWatch();
     void this.refreshOutline();
+    const left = this.takePlace(this.sessionId);
     this.searchChanged();
-    if (this.searchEntryId.length === 0) {
-      this.followReplies = true;
-      this.toBottom();
+    if (this.searchEntryId.length > 0) return;
+    if (left !== undefined) {
+      this.goBackTo(left);
+      return;
     }
+    this.followReplies = true;
+    this.toBottom();
   }
 
   aboutToDisappear(): void {
@@ -597,24 +617,6 @@ export struct SessionDetailPage {
     );
   }
 
-  private handleDeleteArchived(): void {
-    const sid = this.sessionId;
-    void this.pending.run(
-      'deleteArchived',
-      async (): Promise<void> => {
-        const ok = await this.store.deleteSession(sid);
-        if (!ok) throw new Error('action_failed');
-        this.onBack();
-      },
-      {
-        groupKey: 'archivedBar',
-        onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
-        },
-      },
-    );
-  }
-
   private syncGitWatch(): void {
     const nextHost = this.resolvedHostId();
     const nextFolder = this.resolvedFolder();
@@ -667,6 +669,7 @@ export struct SessionDetailPage {
     this.scrollGeneration++;
     this.searching = false;
     this.searchRowId = '';
+    this.resting = undefined;
   }
 
   searchChanged(): void {
@@ -682,7 +685,7 @@ export struct SessionDetailPage {
 
   private scheduleSearch(): void {
     const generation = this.scrollGeneration;
-    this.searchTimer = setTimeout((): void => this.seekSearchEntry(generation), 100);
+    this.searchTimer = setTimeout((): void => this.seekSearchEntry(generation), this.resting === undefined ? 100 : 16);
   }
 
   private seekSearchEntry(generation: number): void {
@@ -706,7 +709,7 @@ export struct SessionDetailPage {
     if (this.store.activeThread.sessionId === this.sessionId && row !== undefined) {
       if (this.searchRowId !== row.id) {
         this.searchRowId = row.id;
-        if (row.work) {
+        if (row.work && this.resting === undefined) {
           this.expandedKeys = Array.from(new Set(this.expandedKeys.concat([row.id, targetId])));
         }
         // Expansion and newly prepended rows must be laid out before measuring.
@@ -716,12 +719,12 @@ export struct SessionDetailPage {
       const context = this.getUIContext();
       const components = context.getComponentUtils();
       const anchor = `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`;
-      const target = components.getRectangleById(row.work && row.entries.length > 1 ?
+      const target = components.getRectangleById(row.work && row.entries.length > 1 && this.resting === undefined ?
         `${anchor}:${encodeURIComponent(targetId)}` : anchor);
       const viewport = components.getRectangleById(`transcript:${encodeURIComponent(this.sessionId)}`);
       if (target.size.height > 0 && viewport.size.height > 0) {
         const offset = this.scroller.currentOffset().yOffset + context.px2vp(target.windowOffset.y - viewport.windowOffset.y);
-        this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, offset - 16) });
+        this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, offset + (this.resting?.above ?? -16)) });
         this.cancelSearch();
         this.followReplies = false;
         if (targetId === this.revealEntryId) this.flash(targetId);
@@ -744,6 +747,36 @@ export struct SessionDetailPage {
         if (generation === this.scrollGeneration) this.cancelSearch();
       });
     }
+    this.scheduleSearch();
+  }
+
+  /** What is read right now, or nothing at the end, where new replies are followed. */
+  private readingPlace(): ReadingPlace | undefined {
+    if (this.followReplies) return undefined;
+    const context = this.getUIContext();
+    const components = context.getComponentUtils();
+    const list = `transcript:${encodeURIComponent(this.sessionId)}`;
+    const top = components.getRectangleById(list).windowOffset.y;
+    const rows = this.store.conversation;
+    for (let index = rows.length - 1; index >= 0; index--) {
+      const drawn = components.getRectangleById(`${list}:${encodeURIComponent(rows[index].id)}`);
+      if (drawn.size.height > 0 && (drawn.windowOffset.y <= top || index === 0)) {
+        return {
+          sessionId: this.sessionId,
+          entryId: rows[index].entries[0].id,
+          above: context.px2vp(top - drawn.windowOffset.y),
+          expandedKeys: this.expandedKeys,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  private goBackTo(place: ReadingPlace): void {
+    this.expandedKeys = place.expandedKeys;
+    this.jumpToOutlineEntry(place.entryId);
+    this.resting = place;
+    clearTimeout(this.searchTimer);
     this.scheduleSearch();
   }
 
@@ -1067,7 +1100,12 @@ export struct SessionDetailPage {
     };
   }
 
-  private openSwitchAgentPicker(source: 'notice_card' | 'limit_card' | 'startup_card'): void {
+  private currentFailure(): RetryTarget | undefined {
+    const actions = this.noticeActionsMap();
+    return actions[Object.keys(actions)[0]]?.failure;
+  }
+
+  private openSwitchAgentPicker(source: 'notice_card' | 'limit_card' | 'startup_card', failure?: RetryTarget): void {
     const hId = this.resolvedHostId();
     if (hId.length > 0) {
       if ((this.store.allAgentsByHost[hId] ?? []).length === 0) {
@@ -1077,6 +1115,7 @@ export struct SessionDetailPage {
         void this.store.refreshAgentOptions(hId);
       }
     }
+    this.switchFailure = failure;
     this.switchAgentSource = source;
     this.openSheet('switchAgent');
   }
@@ -1104,7 +1143,7 @@ export struct SessionDetailPage {
     );
   }
 
-  private async handleRetryNotice(): Promise<void> {
+  private async handleRetryNotice(failure?: RetryTarget): Promise<void> {
     if (this.noticeActionBusy) return;
     const thread = this.store.activeThread;
     const decision = resolvePlainRetryExecution({
@@ -1118,7 +1157,7 @@ export struct SessionDetailPage {
     }
     this.noticeActionBusy = true;
     try {
-      await this.store.retrySessionTurn(this.sessionId);
+      await this.store.retrySessionTurn(this.sessionId, undefined, failure);
     } finally {
       this.noticeActionBusy = false;
     }
@@ -1136,6 +1175,7 @@ export struct SessionDetailPage {
 
   private async handleRetryWithBackup(
     backup: BotWorkBackup | null = this.switchAgentChoices().backup,
+    failure?: RetryTarget,
   ): Promise<void> {
     if (this.noticeActionBusy) return;
     const thread = this.store.activeThread;
@@ -1153,7 +1193,7 @@ export struct SessionDetailPage {
     }
     this.noticeActionBusy = true;
     try {
-      await this.store.retrySessionTurn(this.sessionId, decision.target);
+      await this.store.retrySessionTurn(this.sessionId, decision.target, failure);
     } finally {
       this.noticeActionBusy = false;
     }
@@ -1181,7 +1221,7 @@ export struct SessionDetailPage {
       if (this.noticeActionBusy) return;
       this.noticeActionBusy = true;
       try {
-        await this.store.retrySessionTurn(this.sessionId, execution.target);
+        await this.store.retrySessionTurn(this.sessionId, execution.target, this.switchFailure);
       } finally {
         this.noticeActionBusy = false;
       }
@@ -1404,6 +1444,42 @@ export struct SessionDetailPage {
     return this.recalledText() || this.store.activeDraft.text;
   }
 
+  /** The start of what to say after a workflow came back. Words of the user's stay, to go on with. */
+  private continueWorkflow(): void {
+    if (this.composerText().trim().length > 0) {
+      try {
+        this.getUIContext().getFocusController().requestFocus('session-reply');
+      } catch {
+        // There is no field to go on in.
+      }
+      return;
+    }
+    this.written = returnCopy(this.strings.language).nextDraft;
+    this.editComposer(this.written, false);
+  }
+
+  /** The workflow that goes with this conversation: at work, or with its result waiting in the archive. */
+  private workflowBeside(): TaskSummary | undefined {
+    return newestWorkflow(this.store.tasks, this.sessionId,
+      this.store.activeSummary?.archivedAt ?? this.parentSessionSummary()?.archivedAt);
+  }
+
+  private openWorkflowBeside(): void {
+    const task = this.workflowBeside();
+    if (task !== undefined) this.openWorkflow(task.hostId, task.id);
+  }
+
+  private openWorkflow(hostId: string, taskId: string): void {
+    if (this.onOpenTask !== undefined) this.onOpenTask(hostId, taskId, this.readingPlace());
+  }
+
+  /** Its computer is away, which the bar in the composer's place says. */
+  private showsAwayBar(): boolean {
+    return this.store.activeSummary !== undefined && this.store.activeSummary.archivedAt === undefined &&
+      !this.isSubAgentSession() && !this.worktreeGoneState().showBar &&
+      this.store.activeThread.status !== 'auth_required' && this.store.isHostCutOff(this.resolvedHostId());
+  }
+
   private pickHistory(row: SentText): void {
     if (!this.historyRows().some((item: SentText): boolean => item.id === row.id && item.text === row.text)) return;
     this.recalledSession = this.sessionId;
@@ -1462,6 +1538,7 @@ export struct SessionDetailPage {
     if (kind === 'panel' && hId.length > 0) {
       void this.store.refreshSurfaces(hId);
     }
+    if (kind === 'session') this.menuFailure = this.currentFailure();
     if (kind === 'session' && hId.length > 0) {
       if ((this.store.hostAgentsByHost[hId] ?? []).length === 0) {
         void this.store.refreshHostAgents(hId);
@@ -1531,6 +1608,15 @@ export struct SessionDetailPage {
     }
     this.activePanel = panel;
     this.openSheet('panel');
+  }
+
+  @Builder
+  private BoardButton() {
+    BoardWorkButton({
+      work: this.store.boardWork(this.sessionId), reduceMotion: this.store.reduceMotion,
+      language: this.strings.language, palette: this.palette,
+      textSizeIndex: this.store.textSizeIndex, onOpen: (): void => this.openPanel('board'),
+    });
   }
 
   private openSwarmPanel(): void {
@@ -1682,15 +1768,6 @@ export struct SessionDetailPage {
     if (botRef === undefined || botRef.botId.length === 0) return '';
     if (!this.canOpenActiveBot()) return botRef.botName ?? '';
     return this.store.botById(this.activeBotHomeHostId(), botRef.botId)?.name ?? botRef.botName ?? '';
-  }
-
-  private hasAnotherOnlineHost(): boolean {
-    const originHost = this.resolvedHostId();
-    const hosts: HostSummary[] = this.store.hosts;
-    for (let i = 0; i < hosts.length; i++) {
-      if (hosts[i].id !== originHost && this.store.isHostConnected(hosts[i].id)) return true;
-    }
-    return false;
   }
 
   private isComputerUseLive(): boolean {
@@ -1965,7 +2042,7 @@ export struct SessionDetailPage {
     if (this.hideComposer || this.isSubAgentSession()) return false;
     if (goneWorktreeHidesComposer(this.store.activeSummary)) return false;
     if (this.store.activeThread.status === 'auth_required' || this.store.activeThread.heldOutside) return false;
-    if (this.store.activeHost?.signal === 'offline') return false;
+    if (this.showsAwayBar()) return false;
     if (this.pendingDockRequests().length === 0) return false;
     return !this.isReplyingInstead();
   }
@@ -2018,6 +2095,10 @@ export struct SessionDetailPage {
 
   private resolvedHostSignal(): HostSignal {
     return this.store.hostSignal(this.store.hostById(this.resolvedHostId()));
+  }
+
+  private isReconnecting(): boolean {
+    return this.resolvedHostSignal() === 'connecting' || this.resolvedHostSignal() === 'reconnecting';
   }
 
   private canUseCodexDeviceSignIn(): boolean {
@@ -2406,6 +2487,10 @@ export struct SessionDetailPage {
       Column() {
         if (!this.hideHeader) {
           SessionHeader({
+            workflow: this.workflowBeside(),
+            away: this.store.isHostCutOff(this.resolvedHostId()),
+            awayBelow: this.showsAwayBar(),
+            onWorkflow: (): void => this.openWorkflowBeside(),
             session: this.store.activeSummary,
             host: this.store.activeHost,
             projectIcon: this.store.activeSummary !== undefined
@@ -2613,7 +2698,9 @@ export struct SessionDetailPage {
                     onOpenBotTasks: (hostId: string, botId: string): void => this.onOpenBotTasks(hostId, botId),
                     onOpenNewBot: (hostId: string, prefill: NewBotPrefill): void => this.onOpenNewBot(hostId, prefill),
                     onOpenRoutine: this.onOpenRoutine,
-                    onOpenTask: this.onOpenTask,
+                    onContinueWorkflow: (): void => this.continueWorkflow(),
+                    onAskStop: (taskId: string): void => { this.stopTaskId = taskId; },
+                    onOpenTask: (hostId: string, taskId: string): void => this.openWorkflow(hostId, taskId),
                     onOpenTaskDocument: this.onOpenTaskDocument,
                     onOpenArtifact: (art: ArtifactSummary, resultSessionId?: string): void =>
                       this.openArtifactViewer(art, '', false, false, resultSessionId ?? ''),
@@ -2661,10 +2748,10 @@ export struct SessionDetailPage {
                     agentOptions: this.store.agentOptionsByHost[this.resolvedHostId()] ?? [],
                     providers: this.store.providersForHost(this.resolvedHostId()),
                     hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
-                    onRetryNotice: (): void => { void this.handleRetryNotice(); },
+                    onRetryNotice: (failure?: RetryTarget): void => { void this.handleRetryNotice(failure); },
                     onResumeNotice: (): void => { void this.handleResumeNotice(); },
-                    onSwitchAgentNotice: (): void => this.openSwitchAgentPicker('notice_card'),
-                    onRetryNoticeWithBackup: (): void => { void this.handleRetryWithBackup(); },
+                    onSwitchAgentNotice: (failure?: RetryTarget): void => this.openSwitchAgentPicker('notice_card', failure),
+                    onRetryNoticeWithBackup: (failure?: RetryTarget): void => { void this.handleRetryWithBackup(undefined, failure); },
                     onViewUsageNotice: (): void => this.onOpenUsage(this.resolvedHostId()),
                     onEnsureBlob: (hash: string): void => this.store.ensureSessionBlob(this.sessionId, hash),
                     canEdit: row.entries[0]?.kind === 'user' && this.editableEntryIdSet().has(row.entries[0].id),
@@ -2868,17 +2955,17 @@ export struct SessionDetailPage {
             onOpenInfo: (): void => this.openSheet('info'),
           });
         } else if (this.store.activeSummary !== undefined && this.store.activeSummary.archivedAt !== undefined) {
-          ArchivedBar({
-            online: this.store.isHostConnected(this.store.activeSummary.hostId),
-            busy: this.isPageActionSpinning('restoreArchived') || this.isPageActionSpinning('deleteArchived') ||
-              this.isPageActionPending('restoreArchived') || this.isPageActionPending('deleteArchived'),
+          ReadOnlyBar({
+            message: returnCopy(this.strings.language).archivedOnly,
+            action: returnCopy(this.strings.language).restore,
+            busy: this.isPageActionSpinning('restoreArchived'),
+            usable: this.store.isHostConnected(this.store.activeSummary.hostId) &&
+              !this.isPageActionPending('restoreArchived'),
             palette: this.palette,
-            lang: this.strings.language,
             textSizeIndex: this.store.textSizeIndex,
             isDark: this.isDark,
             reduceMotion: this.store.reduceMotion,
-            onRestore: (): void => this.handleRestoreArchived(),
-            onDelete: (): void => this.handleDeleteArchived(),
+            onTap: (): void => this.handleRestoreArchived(),
           });
         } else if (!this.hideComposer && this.worktreeGoneState().showBar) {
           WorktreeGoneBar({
@@ -2959,25 +3046,28 @@ export struct SessionDetailPage {
           }.width('100%').alignItems(HorizontalAlign.Start)
             .padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset })
             .backgroundColor(this.palette.card);
-        } else if (this.store.activeSummary && this.store.activeHost?.signal === 'offline') {
+        } else if (this.showsAwayBar()) {
           Column() {
-            AwayBar({
-              hostName: this.store.activeSummary.hostName,
-              offlineSince: this.store.hostOfflineSince[this.resolvedHostId()] ?? 0,
-              hasOtherHost: this.hasAnotherOnlineHost(),
+            this.BoardButton();
+            ReadOnlyBar({
+              message: returnCopy(this.strings.language).offlineOnly,
+              action: this.isReconnecting()
+                ? returnCopy(this.strings.language).connecting : returnCopy(this.strings.language).reconnect,
+              busy: this.isReconnecting(),
               palette: this.palette,
-              lang: this.strings.language,
               textSizeIndex: this.store.textSizeIndex,
-              onContinueElsewhere: (): void => this.openSheet('delegate'),
+              isDark: this.isDark,
+              reduceMotion: this.store.reduceMotion,
+              onTap: (): void => { void this.store.tryHostAgain(this.resolvedHostId()); },
             });
           }
-          .width('100%')
-          .padding({ bottom: this.bottomInset });
+          .width('100%');
         } else if (this.store.activeThread.heldOutside) {
           Text(sessionStrings(this.strings.language).terminalHeld)
             .width('100%').padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset }).fontColor(this.palette.ink3).fontSize(scaledFont(14, this.store.textSizeIndex));
         } else if (this.shouldShowRequestDock()) {
           Column() {
+            this.BoardButton();
             RequestDock({
               store: this.store,
               sessionId: this.sessionId,
@@ -3007,6 +3097,7 @@ export struct SessionDetailPage {
           .padding({ left: 10, right: 10, top: 4, bottom: 10 + this.bottomInset });
         } else if (this.isBotWorkSession()) {
           Column({ space: 0 }) {
+            this.BoardButton();
             if (this.hasBotWorkRestrictedPending()) {
               Column() {
                 Row({ space: 9 }) {
@@ -3068,12 +3159,15 @@ export struct SessionDetailPage {
                 continuesAt: this.effectiveLimitContinuesAt(),
                 canSwitchAgent: this.switchAgentChoices().targets.length > 0,
                 backup: this.limitBackup(),
+                failure: this.currentFailure(),
                 retrying: this.noticeActionBusy,
                 palette: this.palette,
                 lang: this.strings.language,
                 textSizeIndex: this.store.textSizeIndex,
                 onSwitchAgent: (): void => this.openSwitchAgentPicker('limit_card'),
-                onRetryWithBackup: (backup: LimitBackupAccount): void => { void this.handleRetryWithBackup(backup); },
+                onRetryWithBackup: (backup: LimitBackupAccount, failure?: RetryTarget): void => {
+                  void this.handleRetryWithBackup(backup, failure);
+                },
                 onViewUsage: (): void => this.onOpenUsage(this.resolvedHostId()),
                 onContinueCancelled: (): void => { this.continueCancelledLocally = true; },
               });
@@ -3111,6 +3205,8 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            board: this.store.boardWork(this.sessionId),
+            openBoard: (): void => this.openPanel('board'),
             onOpenVoiceSettings: this.onOpenVoiceSettings,
             currentSession: (): string => this.store.activeSessionId ?? '',
             currentPrompt: (): string => this.composerText(),
@@ -3156,6 +3252,9 @@ export struct SessionDetailPage {
             online: this.store.isLive(this.sessionId),
             canSend: this.store.canSend(this.sessionId),
             openCard: this.card,
+            hint: this.workflowBeside() !== undefined ? returnCopy(this.strings.language).besideHint : '',
+            note: this.written.length > 0 && this.composerText() === this.written
+              ? returnCopy(this.strings.language).written : '',
             limitPercent: this.tightestLimit()?.percent ?? -1,
             limitLabel: this.tightestLimit() !== null ? usageLimitsBarName(this.tightestLimit()!.limit, this.strings.language) : '',
             limitLevel: this.tightestLimit()?.level ?? 'ok',
@@ -3236,6 +3335,7 @@ export struct SessionDetailPage {
           thread: this.store.activeThread,
           host: this.store.activeHost,
           hostSessions: this.store.allHostSessions(this.resolvedHostId()),
+          board: this.store.boardWork(this.sessionId),
           parentSession: this.parentSessionSummary(),
           agentDisplayName: this.store.agentNameForHost(
             this.resolvedHostId(), this.store.activeThread.agentId || this.store.activeSummary?.agentId || ''),
@@ -3285,7 +3385,7 @@ export struct SessionDetailPage {
           },
           onOpenPullRequest: (url: string): void => this.openGitHub(url),
           onStop: (): void => this.runSessionAction('cancel'),
-          onRetry: (): void => { void this.handleRetryNotice(); },
+          onRetry: (): void => { void this.handleRetryNotice(this.menuFailure); },
           onCopyResumeCommand: (cmd: string): void => {
             this.copyToClipboard(cmd, sessionStrings(this.strings.language).copiedResumeCommand);
           },
@@ -3382,6 +3482,17 @@ export struct SessionDetailPage {
             this.forkChoiceOpen = false;
             this.forkTargetEntryId = '';
           },
+        });
+      }
+
+      if (this.stopTaskId.length > 0) {
+        WorkflowStopDialog({
+          store: this.store,
+          hostId: this.resolvedHostId(),
+          taskId: this.stopTaskId,
+          palette: this.palette,
+          lang: this.strings.language,
+          onClose: (): void => { this.stopTaskId = ''; },
         });
       }
 
@@ -3625,15 +3736,9 @@ export struct SessionDetailPage {
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
-        onJumpToEntry: (entryId: string): void => {
-          this.sheetOpen = false;
-          this.activeSheetKind = 'none';
-          this.jumpToOutlineEntry(entryId);
-        },
-        onDismiss: (): void => {
-          this.sheetOpen = false;
-          this.activeSheetKind = 'none';
-        },
+        onJumpToEntry: (entryId: string): void => this.jumpToOutlineEntry(entryId),
+        // Keep the builder populated until bindSheet finishes dismissing it.
+        onDismiss: (): void => { this.sheetOpen = false; },
       });
     } else if (this.activeSheetKind === 'branches') {
       SessionBranchesSheet({
@@ -3742,7 +3847,8 @@ export struct SessionDetailPage {
         openLatest: this.viewingArtifactOpenLatest,
         onClose: (): void => { this.sheetOpen = false; },
         onRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt),
-        onOpenArtifactLink: (rawUrl: string): void => this.openArtifactLink(rawUrl, this.viewingArtifact?.hostId),
+        onOpenArtifactLink: (rawUrl: string): void => this.openArtifactLink(rawUrl,
+          this.viewingArtifact?.deliverableSourceHostId || this.viewingArtifact?.hostId),
       });
     }
   }

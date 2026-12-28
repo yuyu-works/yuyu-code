@@ -6,6 +6,16 @@ import os
 
 private nonisolated struct InlineApprovalRejected: Error, Sendable {}
 
+private func pendingEntries(_ client: HostClient, _ sessionId: String) async throws -> [ThreadEntry] {
+  do {
+    let open = try await client.requests(sessionId)
+    return open.entries.map { ThreadEntry(json: $0) }
+  } catch let error as HostRequestError where error.unknownMethod {
+    let snapshot = try await client.snapshot(sessionId)
+    return try ThreadState(snapshot: snapshot).entries
+  }
+}
+
 extension NotificationsModel {
   /// How long an answer from a notification or Live Activity may take, within iOS's background budget.
   private static let answerLimit: Duration = .seconds(20)
@@ -30,6 +40,7 @@ extension NotificationsModel {
     }
     let revalidateWidget = allow && notice.tag.hasPrefix("widget:")
     let sessionFolder = host(signedAs: notice.host)?.summary(sessionId)?.projectPath
+    let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: .permission(allow: allow)) }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Answer a request")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -42,17 +53,10 @@ extension NotificationsModel {
 
     do {
       try await BackgroundResponder.withHostClient(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit
+        for: target.get(), timeout: Self.answerLimit
       ) { client, _ in
         if allow {
-          let liveEntries: [ThreadEntry]
-          do {
-            let open = try await client.requests(sessionId)
-            liveEntries = open.entries.map { ThreadEntry(json: $0) }
-          } catch let error as HostRequestError where error.unknownMethod {
-            let snapshot = try await client.snapshot(sessionId)
-            liveEntries = try ThreadState(snapshot: snapshot).entries
-          }
+          let liveEntries = try await pendingEntries(client, sessionId)
           if revalidateWidget {
             switch SessionsSnapshot.Row.revalidateWidgetAllow(
               entries: liveEntries,
@@ -74,12 +78,16 @@ extension NotificationsModel {
               break
             case .notFound:
               throw HostRequestError(code: "not_found", message: "")
+            case .rejectCommandContext:
+              throw InlineApprovalRejected()
             case .rejectUnshownBotWorkEdit:
               throw InlineApprovalRejected()
             }
           }
           try await AppLock.checkExternal()
         }
+        // A request refresh can still return its result after the answer timed out.
+        try Task.checkCancellation()
         try await client.respondToPermission(sessionId, requestId: requestId, optionId: optionId)
       }
       await showFeedbackIfActive(
@@ -124,6 +132,8 @@ extension NotificationsModel {
     let choiceIndex: Int? = isQuestion ? Int(optionId) : nil
     if isQuestion && (choiceIndex == nil || choiceIndex! < 0) { return }
 
+    let action: NotificationAnswerScope.Action = isQuestion ? .choice : .permission(allow: allows)
+    let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: action) }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Answer a quick option")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -138,13 +148,21 @@ extension NotificationsModel {
 
     do {
       try await BackgroundResponder.withHostClient(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit
+        for: target.get(), timeout: Self.answerLimit
       ) { client, _ in
         if isQuestion || allows { try await AppLock.checkExternal(questionOption: isQuestion) }
+        try Task.checkCancellation()
         if let choiceIndex {
           try await client.respondToQuestions(
             sessionId, requestId: requestId, answers: [QuestionAnswer(question: 0, choices: [choiceIndex])])
         } else {
+          if allows {
+            let entries = try await pendingEntries(client, sessionId)
+            guard PushNotice.checkNotificationAllow(entries: entries, requestId: requestId) == .allow else {
+              throw InlineApprovalRejected()
+            }
+            try await AppLock.checkExternal()
+          }
           try await client.respondToPermission(sessionId, requestId: requestId, optionId: optionId)
         }
       }
@@ -152,7 +170,7 @@ extension NotificationsModel {
         notice: notice, tone: tone, heading: heading, pill: String(localized: "Sent"))
       await finishAnswered(
         notice, sessionId: sessionId, feedbackShownAt: feedbackShownAt, previousWaitingCount: previousCount)
-    } catch is AppLock.ExternalActionLocked {
+    } catch is InlineApprovalRejected, is AppLock.ExternalActionLocked {
       syncLiveActivitiesNow(force: true)
       await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     } catch let error as HostRequestError where error.code == "not_found" {
@@ -178,6 +196,7 @@ extension NotificationsModel {
     ) {
       return await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     }
+    let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: .text) }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a question")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -188,9 +207,10 @@ extension NotificationsModel {
 
     do {
       try await BackgroundResponder.withHostClient(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit
+        for: target.get(), timeout: Self.answerLimit
       ) { client, _ in
         try await AppLock.checkExternal()
+        try Task.checkCancellation()
         try await client.respondToQuestions(sessionId, requestId: requestId, answers: [answer])
       }
       await showFeedbackIfActive(

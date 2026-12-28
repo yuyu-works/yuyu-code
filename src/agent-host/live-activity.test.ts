@@ -14,6 +14,7 @@ import {
   LiveActivityReport,
 } from './live-activity'
 import { ToolActivity } from './session-activity'
+import { limitActivityOwner, type ActivitySession } from './sessions/limit-windows'
 
 const BASE_NOW = 1_760_000_000_000
 
@@ -236,6 +237,21 @@ describe('Live Activity tool labels', () => {
     expect(snapshot.running.map((row) => row.body)).toEqual([label, label])
   })
 
+  it('masks command details on live activities', () => {
+    const session = makeSession({
+      status: 'running',
+      activity: {
+        entryId: 'tool',
+        toolKind: 'execute',
+        title: 'Run',
+        detail: 'PKG_AUTH=hidden pwd',
+        startedAt: BASE_NOW,
+      },
+    })
+    const snapshot = buildHostActivitySnapshot({ now: BASE_NOW, sessions: [session], tasks: [] })
+    expect(JSON.stringify(snapshot.running)).not.toContain('hidden')
+  })
+
   it.each([
     ['execute', 'Run', 'pnpm test'],
     ['read', 'Read', 'src/main.ts'],
@@ -248,6 +264,108 @@ describe('Live Activity tool labels', () => {
     const snapshot = buildHostActivitySnapshot({ now: BASE_NOW, sessions: [session], tasks: [] })
     expect(snapshot.running[0]?.body).toBe(detail)
   })
+})
+
+it('excludes foreign and unowned pauses before selecting the latest plan and count', () => {
+  const pause = (id: string, account: string | null, endedAt: number): ActivitySession => ({
+    ...makeSession({
+      id,
+      lastTurn: {
+        reason: 'limit',
+        endedAt,
+        limit: { window: 'weekly', label: 'Weekly', account: id, resetsAt: null },
+      },
+    }),
+    limitActivityOwner: limitActivityOwner(account, id, endedAt),
+  })
+  const mine = pause('My plan', 'two', BASE_NOW - 1000)
+  const foreign = pause('Other plan', 'one', BASE_NOW)
+  const legacy = pause('Unknown plan', null, BASE_NOW)
+  const snapshot = (sessions: ActivitySession[]) =>
+    buildHostActivitySnapshot({ now: BASE_NOW, sessions, tasks: [], limitAccount: 'two' })
+  expect(snapshot([foreign, legacy]).limit).toBeNull()
+  expect(snapshot([mine, foreign, legacy]).limit).toEqual({
+    limitAccount: 'two',
+    agentId: mine.agentId,
+    label: 'Weekly',
+    planLabel: 'My plan',
+    pausedAt: BASE_NOW - 1000,
+    pausedSessions: 1,
+  })
+})
+
+it.each(['one', 'two'])('recounts cached quota pauses for account %s on refresh', (account) => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(BASE_NOW)
+    const device = {
+      id: 'phone',
+      account: 'one',
+      registration: Symbol(),
+      push: {
+        target: {
+          apns: { token: 'a1'.repeat(32), environment: 'sandbox' },
+          activity: { update: 'c3'.repeat(32), version: LIVE_ACTIVITY_V2 },
+        },
+        choices: { ...DEFAULT_CHOICES, onlyAway: false, planLimits: true },
+      } satisfies DevicePush,
+    }
+    const jobs: PushJob[] = []
+    const options = {
+      account: () => device.account,
+      devices: () => [device],
+      showing: () => false,
+      send: (job: PushJob) => jobs.push(job),
+      mergeMs: 1,
+    }
+    const notifier = new Notifier(options)
+    const sessions: ActivitySession[] = []
+    function pause() {
+      const id = String(sessions.length)
+      sessions.push({
+        ...makeSession({
+          id,
+          lastTurn: {
+            reason: 'limit',
+            endedAt: Date.now(),
+            limit: { window: 'weekly', label: 'Weekly', account: device.account, resetsAt: null },
+          },
+        }),
+        limitActivityOwner: limitActivityOwner(device.account, id, Date.now()),
+      })
+      const report = buildHostActivitySnapshot({
+        now: Date.now(),
+        sessions,
+        limitAccount: device.account,
+        tasks: [],
+      })
+      notifier.setActivity(parseHostActivity(report)!)
+      vi.advanceTimersByTime(2)
+    }
+    pause()
+    vi.advanceTimersByTime(10 * 60_000)
+    device.account = account
+    pause()
+    const update = jobs.at(-1)!
+    expect(update).toMatchObject({
+      payload: { kind: 'limit', planLabel: account, pausedSessions: account === 'one' ? 2 : 1 },
+    })
+    vi.advanceTimersByTime(21 * 60_000)
+    expect(jobs.at(-1)).toMatchObject({ payload: { pausedSessions: 1 } })
+    expect(notifier.isJobValid(update)).toBe(account === 'two')
+    jobs.length = 0
+    device.registration = Symbol()
+    notifier.deviceChanged()
+    vi.advanceTimersByTime(2)
+    expect(jobs).toMatchObject([
+      { type: 'activity', payload: { kind: 'limit', planLabel: account, pausedSessions: 1 } },
+    ])
+    expect(jobs[0]).not.toHaveProperty('payload.pauseTimes')
+    expect(jobs[0]).not.toHaveProperty('payload.limitAccount')
+    notifier.stop()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {

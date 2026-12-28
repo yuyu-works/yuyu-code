@@ -1,6 +1,7 @@
 // Turns `codex app-server` items and their deltas into the patches and effects the ACP mapper
 // produces for the same work, so a Codex thread reads as it did through codex-acp.
 
+import { approvalInputOf, commandFields } from '@shared/command-input'
 import path from 'node:path'
 import { CARRIED_MEDIA_BYTES, type MediaImageType } from '@shared/media'
 import { yuyuGatewayCallOf } from '@shared/mcp-call'
@@ -690,6 +691,28 @@ export class ThreadMapper {
     return out
   }
 
+  /** Keep prompt identity local to one manual history read, across all of its pages. */
+  historyReplay(threadId: string) {
+    const prompted = new Set<string>()
+    return (
+      item: ThreadItem,
+      ctx: MapperContext,
+      turnId: string | null | undefined,
+    ): MapperOutput => {
+      const out = this.replay(item, ctx, threadId)
+      if (item.type !== 'userMessage') return out
+      // Only the opening prompt can rewind this turn. Count even prompts mapped to cards.
+      const opening = turnId && !prompted.has(turnId)
+      if (turnId) prompted.add(turnId)
+      for (const patch of out.patches) {
+        if (patch.op !== 'entry.add' || patch.entry.kind !== 'user') continue
+        if (opening) patch.entry.agentRef = turnId
+        else patch.entry.steered = true
+      }
+      return out
+    }
+  }
+
   /** A message Kettu writes as the agent's, such as the answer to a command. */
   say(ctx: MapperContext, markdown: string): MapperOutput {
     const out = output()
@@ -1154,15 +1177,22 @@ export class ThreadMapper {
     done: boolean,
   ): void {
     const facts = commandFacts(item.command, item.cwd, item.commandActions)
+    // Progress items lack the network and remote environment of an outstanding approval.
+    const id = findActiveToolEntryId(ctx, item.id)
+    const previous = id ? ctx.thread.byId[id] : undefined
+    const context =
+      previous?.kind === 'tool' && previous.permission && previous.commandInput
+        ? commandFields(approvalInputOf(previous))
+        : null
     const commandInput = commandInputOf(
-      { command: item.command, cwd: item.cwd },
+      { ...context, command: item.command, cwd: item.cwd },
       ctx.cwd ?? ctx.thread.session.projectPath,
       ctx.platform,
       facts.rawInput ?? null,
     )
     const changes: ToolChanges = {
       ...facts,
-      ...(commandInput ? { commandInput } : {}),
+      ...(commandInput || context ? { commandInput } : {}),
       status: done ? toolStatus(item.status) : 'in_progress',
     }
     if (done) {

@@ -2,12 +2,17 @@
 // host-level actions of the Settings page. The remote host hands each call to its parent, the
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
+import { PRIVACY_SCREEN } from '../yuyu/features'
 import type { ThemeComponentSource } from '../theme-components/files'
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
 import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
 import { PortRequestError } from '../port-rpc'
-import { DEFAULT_REMOTE_DESKTOP_SETTINGS, isRemoteDesktopQuality } from '../remote-desktop'
+import {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  isRemoteDesktopQuality,
+  PRIVACY_LOOKS,
+} from '../remote-desktop'
 import type { DebugStatus } from '../debug'
 import type { HostToMain } from '../host-control'
 import type { AppInfo, RemotePairingEvent, ReportRecording, RunningWork } from '../ipc'
@@ -341,7 +346,8 @@ export interface HostSettingsPart {
    */
   computerUse?: SettingsFile['computerUse']
   /** Remote desktop host settings; absent from older hosts or headless daemons without desktop support. */
-  remoteDesktop?: SettingsFile['remoteDesktop']
+  remoteDesktop?: Omit<SettingsFile['remoteDesktop'], 'privacyScreen' | 'privacyLook'> &
+    Partial<Pick<SettingsFile['remoteDesktop'], 'privacyScreen' | 'privacyLook'>>
   /** Host-side notification filtering switches; absent from older hosts (defaults to false). */
   notifications?: Partial<Pick<SettingsFile['notifications'], 'botWork'>>
   /** Local CLI opt-in settings; read-only for paired devices, off by default. */
@@ -380,7 +386,9 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
     const rawValue = file[section]
     const value = rawValue === undefined && section === 'cli' ? DEFAULT_CLI_SETTINGS : rawValue
     if (value === undefined) continue
-    if (keys === 'all') {
+    if (section === 'remoteDesktop' && !PRIVACY_SCREEN) {
+      part[section] = pick(value as object, ['privacyScreen', 'privacyLook'], false)
+    } else if (keys === 'all') {
       part[section] = structuredClone(value)
     } else {
       const picked = structuredClone(pick(value as object, keys, true))
@@ -580,6 +588,14 @@ function remoteDesktopOf(
     defaultQuality: isRemoteDesktopQuality(part.defaultQuality)
       ? part.defaultQuality
       : DEFAULT_REMOTE_DESKTOP_SETTINGS.defaultQuality,
+    privacyScreen:
+      typeof part.privacyScreen === 'boolean'
+        ? part.privacyScreen
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyScreen,
+    privacyLook:
+      part.privacyLook && PRIVACY_LOOKS.includes(part.privacyLook)
+        ? part.privacyLook
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyLook,
     autoLockOnDisconnect:
       typeof part.autoLockOnDisconnect === 'boolean'
         ? part.autoLockOnDisconnect
@@ -598,7 +614,7 @@ function remoteDesktopOf(
 /**
  * Security guard for remote `settings.update` patches: a paired remote device may tighten
  * remote desktop protections or tune its quality, but may never enable `remoteDesktop.enabled`,
- * enable `remoteDesktop.shareClipboard`, or disable `remoteDesktop.autoLockOnDisconnect`.
+ * enable `remoteDesktop.shareClipboard`, or disable auto-lock or the privacy screen.
  */
 export function assertRemoteSettingsPatchAllowed(
   current: SettingsFile,
@@ -617,6 +633,18 @@ export function assertRemoteSettingsPatchAllowed(
       throw new PortRequestError({
         code: 'forbidden',
         message: 'Clipboard sharing can only be enabled locally on the host computer',
+      })
+    }
+    if (!PRIVACY_SCREEN && ('privacyScreen' in rdPatch || 'privacyLook' in rdPatch)) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'Privacy screen settings are unavailable',
+      })
+    }
+    if (rdPatch.privacyScreen === false && current.remoteDesktop.privacyScreen) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'The privacy screen can only be disabled locally on the host computer',
       })
     }
     if (rdPatch.autoLockOnDisconnect === false && current.remoteDesktop.autoLockOnDisconnect) {
@@ -892,6 +920,38 @@ export type DeviceReport =
 export type HostUpdatesUnavailableReason =
   'container' | 'foreground' | 'development' | 'package_manager'
 
+/** A remote batch may adopt a background transfer or cache, never another user's operation. */
+export function canStageRemoteUpdate(status: UpdateStatus | null | undefined): boolean {
+  if (!status || status.mode !== 'install' || status.readOnly !== false) return false
+  if (status.confirmation || status.hostConfirmation || status.restartWhenIdle) return false
+  const { state, phase, initiator } = status
+  switch (state.kind) {
+    case 'available':
+      return (
+        state.mode === 'install' &&
+        (phase === 'available' || phase === 'cancelled' || phase === 'failed')
+      )
+    case 'error':
+      return !state.move && status.outcome?.code === 'download_failed'
+    case 'downloading':
+      return !initiator && state.manual === false && phase === 'downloading'
+    case 'ready':
+      return !initiator && phase === 'ready'
+    default:
+      return false
+  }
+}
+
+/** A settled update may still carry its last request ID. */
+export function canCancelRemoteUpdate(status: UpdateStatus): boolean {
+  return (
+    status.phase === 'accepted' ||
+    status.phase === 'downloading' ||
+    status.phase === 'awaiting_confirmation' ||
+    status.phase === 'waiting_for_idle'
+  )
+}
+
 /** The host's own facts, and what it can do beyond its sessions. */
 export interface HostInfo extends AppInfo {
   /** Publishing artifacts, which the desktop app has and the daemon does not. */
@@ -908,6 +968,10 @@ export interface HostInfo extends AppInfo {
    * older hosts.
    */
   remoteUpdateFlow?: boolean
+  /** Only an explicit true permits updates.downloadOnly. Legacy updates.download can install. */
+  remoteDownloadOnly?: boolean
+  /** A separate method prevents old hosts from ignoring a cancel request's ID. */
+  remoteCancelByRequest?: boolean
   /**
    * Turning remote access off, which the desktop app allows; the daemon is reached only through
    * it, so it always serves it.
@@ -1203,7 +1267,9 @@ export interface HostAdminContract {
   'updates.runningWork': { params: undefined; result: RunningWork }
   'updates.check': { params: undefined; result: UpdateStatus }
   'updates.download': { params: undefined; result: UpdateStatus }
+  'updates.downloadOnly': { params: undefined; result: UpdateStatus }
   'updates.cancel': { params: undefined; result: UpdateStatus }
+  'updates.cancelRequest': { params: { requestId: string }; result: UpdateStatus }
   'updates.restart': { params: undefined; result: UpdateStatus }
   'updates.confirm': {
     params: { requestId: string; action: UpdateConfirmationAction }
@@ -1446,7 +1512,9 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.runningWork': true,
   'updates.check': true,
   'updates.download': true,
+  'updates.downloadOnly': true,
   'updates.cancel': true,
+  'updates.cancelRequest': true,
   'updates.restart': true,
   'updates.confirm': true,
   'updates.dismiss': true,

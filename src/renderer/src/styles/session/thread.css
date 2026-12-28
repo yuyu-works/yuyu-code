@@ -40,6 +40,15 @@
   padding-left: max(2rem, 26px);
 }
 
+/* In a pane the text runs from edge to edge, the scrollbar within its margin, which leaves the
+   outline's rail no room. */
+.ks-session[data-embedded] .ks-thread__column {
+  padding-inline: 16px max(4px, 16px - var(--pane-gutter, 0px));
+}
+.ks-session[data-embedded] .ks-outline {
+  display: none;
+}
+
 /* Non-floating baseline gutter alignment so thread width grips, composer, and jump button stay
    centered on the thread before the lazy Board stylesheet loads. */
 .ks-composer-gutter {

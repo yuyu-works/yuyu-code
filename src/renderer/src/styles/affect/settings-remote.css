@@ -368,3 +368,42 @@
   min-height: 0;
   overflow-y: auto;
 }
+
+/* Remote Desktop's local screen cover uses the same tile controls as agent pictures. */
+:is(.kettu-settings, .kettu-sd) .k-privacy-looks .k-agent-icons {
+  display: contents;
+}
+:is(.kettu-settings, .kettu-sd) .k-privacy-looks .k-agent-icon {
+  width: calc(132px * var(--ui-scale));
+  height: calc(104px * var(--ui-scale));
+  padding: calc(8px * var(--ui-scale)) calc(10px * var(--ui-scale)) calc(6px * var(--ui-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-privacy-tile {
+  display: grid;
+  place-items: center;
+  width: calc(112px * var(--ui-scale));
+  height: calc(70px * var(--ui-scale));
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--canvas-ink);
+  box-shadow: 0 0 0 0.5px var(--border-strong);
+  color: color-mix(in srgb, var(--canvas) 92%, transparent);
+  font-size: calc(21px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+:is(.kettu-settings, .kettu-sd) .k-privacy-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+:is(.kettu-settings, .kettu-sd) .k-privacy-pick {
+  color: var(--ink);
+  background: var(--tile);
+  box-shadow: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-privacy-foot > .ui-buttonc {
+  --px: calc(9px * var(--ui-scale));
+  margin-inline-start: auto;
+}

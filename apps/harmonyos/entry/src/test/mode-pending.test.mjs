@@ -636,7 +636,11 @@ for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
     const mode = wireModeOption();
     const config = () => [mode];
     const store = {
-      setPreparedConfig: (...args) => sent.push(args), providersForHost: () => [],
+      setPreparedConfig: async (...args) => {
+        sent.push(args);
+        return true;
+      },
+      providersForHost: () => [],
       hostAgentsByHost: {}, draftImageUnsupported: {}, projectFor: () => undefined,
     };
     let pick;
@@ -1180,11 +1184,12 @@ test('The lock screen covers every page (36)', async () => {
   assert.deepEqual(calls, []);
 });
 
-test('an unread answer can resume on the same client only while its choice is current', async () => {
+test('a verified permission answer cannot resume even on the same client', async () => {
   const app = sessionApproval(true, false);
   const link = app.store.connections.get('h1');
   let guard;
-  app.store.clients.get('h1').call = async (_request, _upload, canSend) => {
+  app.store.clients.get('h1').call = async (_request, _upload, canSend, mode) => {
+    assert.equal(mode, 'noReplay');
     guard = canSend;
     return {};
   };
@@ -1192,7 +1197,7 @@ test('an unread answer can resume on the same client only while its choice is cu
   assert.equal(guard(false), true);
   link.connectionGeneration = 2;
   assert.equal(guard(false), false);
-  assert.equal(guard(true), true);
+  assert.equal(guard(true), false);
   app.store.accountConnectionEpoch++;
   assert.equal(guard(true), false);
   app.store.accountConnectionEpoch--;

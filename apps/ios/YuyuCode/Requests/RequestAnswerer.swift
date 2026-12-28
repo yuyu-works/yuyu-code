@@ -77,11 +77,13 @@ struct RequestAnswerer {
     _ call: @escaping (HostClient, String) async throws -> Void
   ) {
     Task { @MainActor in
+      @MainActor func requestChanged() {
+        failed(String(localized: "This request changed. Review it and confirm again.", table: "Yuyu"))
+      }
       if allows || choosesFullAccess {
-        if case .permission = check, !isStillOpen(check) { return }
-        guard await AppLock.mayAuthorize(allows: allows, choosesFullAccess: choosesFullAccess),
-          isStillOpen(check)
-        else { return }
+        if case .permission = check, !isStillOpen(check) { return requestChanged() }
+        guard await AppLock.mayAuthorize(allows: allows, choosesFullAccess: choosesFullAccess) else { return }
+        guard isStillOpen(check) else { return requestChanged() }
       }
       sent()
       do {
@@ -91,7 +93,7 @@ struct RequestAnswerer {
         gone()
       } catch let error as HostRequestError where BotWorkApprovalRouting.shouldFallback(from: error) {
         if let fallbackHost, let fallbackSessionId {
-          if case .permission = check, !isStillOpen(check) { return }
+          if case .permission = check, !isStillOpen(check) { return requestChanged() }
           do {
             try await call(fallbackHost.client, fallbackSessionId)
             return
@@ -290,7 +292,11 @@ struct RequestAnswerer {
 final class QuestionDraft {
   private var state: QuestionDraftState
   /// 供首页卡片或兜底 dock 切换到纯输入框模式时使用。
-  var writing = false
+  var writing = false {
+    didSet {
+      if writing { state.chooseOther() }
+    }
+  }
 
   init(questions: [PendingQuestion]) {
     self.state = QuestionDraftState(questions: questions)
@@ -324,6 +330,7 @@ final class QuestionDraft {
   func given(_ question: Int) -> Bool { state.given(question) }
   func go(to step: Int) { state.go(to: step) }
   func toggle(_ offset: Int, at question: Int? = nil) { state.toggle(offset, at: question) }
+  func chooseOther(at question: Int) { state.chooseOther(at: question) }
   func setText(_ text: String, at question: Int? = nil) { state.setText(text, at: question) }
   func skip(_ question: Int? = nil) { state.skip(question) }
 

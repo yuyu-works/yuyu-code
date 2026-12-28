@@ -50,6 +50,7 @@ import {
   type SteerReceipt,
 } from '../connection'
 import type { HostedContext } from '../driver'
+import { embeddedTextRef } from '../embedded-text'
 import { recheckLaunchCwd } from '../mapped-paths'
 import { formFields, isWebUrl } from '../elicitation'
 import { deleteEnv, getEnv, type Env } from '../find-command'
@@ -124,7 +125,7 @@ import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { leaveNote, noteHook } from './quiet-notes'
 import { followSteer, loseSteers, steersRead, turnSettled, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
-import { ReplayGate } from '../replay-pace'
+import { paced, ReplayGate } from '../replay-pace'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
 import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
@@ -895,8 +896,8 @@ export function promptContent(blocks: readonly PromptBlock[]): ContentBlock[] {
         }
         break
       case 'resource': {
-        const { uri } = block.resource
-        const name = decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1)) || uri
+        const { uri, name: label } = embeddedTextRef(block.resource, 'link')
+        const name = label ?? (decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1)) || uri)
         content.push({ type: 'text', text: `[@${name}](${uri})` })
         if ('text' in block.resource) {
           content.push({
@@ -1350,6 +1351,22 @@ export class ClaudeConnection implements AgentConnection {
     const pace = { signal: options.signal, check: () => void this.requireSdk() }
     await this.gate.run(sessionId, () => replayHistory(host, history, pace))
     return setupOf(session)
+  }
+
+  async replayHistory(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+    options: Pick<SessionOptions, 'searchAllProjects'> = {},
+  ): Promise<void> {
+    const sdk = this.requireSdk()
+    const lookup = options.searchAllProjects ? {} : { dir: cwd }
+    const history = await this.withConfigDir(() => sdk.getSessionMessages(sessionId, lookup))
+    const mapper = new ClaudeMapper(sessionId, cwd, undefined, this.plansFolder())
+    // Resolve tool results before mapping the calls, just as a regular load does.
+    const deliveries: Delivery[] = []
+    await paced(mapper.replayBatches(history), (batch) => void deliveries.push(...batch))
+    await paced(deliveries, (delivery) => target.apply(delivery.map(target.context())))
   }
 
   async resumeSession(

@@ -18,6 +18,13 @@ import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { playWebNotificationSound } from '@renderer/lib/notification-sound'
 
+/** What a notification opens, on the other computer it came from. */
+export function commandOn(hostId: string, command: AppCommand): AppCommand {
+  return command.kind === 'open-session' || command.kind === 'open-subscription'
+    ? { ...command, hostId }
+    : command
+}
+
 /** The browser's notifications, as far as they are used here. */
 export type BrowserNotifications = Pick<typeof Notification, 'permission' | 'requestPermission'> &
   (new (title: string, options?: NotificationOptions) => Pick<Notification, 'onclick' | 'close'>)

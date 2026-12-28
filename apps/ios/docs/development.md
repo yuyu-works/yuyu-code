@@ -31,6 +31,8 @@ Every screen draws with the same parts, which take the desktop's values; a scree
 
 A Debug build launched with `-KettuGallery YES` (`xcrun simctl launch <simulator> com.anzhiyu.yuyucode.ios -KettuGallery YES`) opens a page of every part instead of the app, to compare with the design; it is not in a Release build. `-KettuGallery you -KettuGalleryPage <name>` opens one page of You (`YuyuCode/Settings/YouGallery.swift`), of a made-up company server (`YuyuCode/CompanyServer/CompanyGallery.swift`) or of its teams (`YuyuCode/Teams/TeamGallery.swift`, and `TeamFlowGallery.swift` for the pages that cover the screen while a device comes to a team), such as `add-check`, `company-down`, `teams-home` or `teams-let-new-fill`; the company ones need `YuyuBrand.TEAM_INSTANCES` on, which stays off in commits.
 
+To open the sharing drawer on offline data, launch a Debug build with `-KettuGallery share -KettuShare code`. Replace `code` with any iOS case ID in `Packages/YuyuKit/Tests/YuyuKitTests/Resources/cases.json` (skip entries with `only`). For example, `new-two` offers both publishing destinations and `update-failed` shows a retry. Add `-KettuShareTap c`, `-KettuShareTap p` or `-KettuShareTap g` to select Access code, Private or Public once after the drawer opens. The gallery simulates the computer's reply and accepts an automatic switch to Public locally.
+
 On a fresh simulator, `-KettuGallery you-signedout -KettuGalleryPage interrupted` opens You without computers and restores a synthetic interrupted artifact preview from a temporary directory. Follow the notice or open Report a problem, leave the optional field empty and tap Review. Export to Files and check that `description.txt` matches the preview and only `device.json` accompanies it. Cancel and reopen the form to check that the summary is still available. This fixture disables submission.
 
 For two independent events, use `interrupted-older` or `interrupted-newer` as the page. Add a note to the interruption and leave the form. Open the new notice for a synthetic iOS crash report, add different details and leave again. From You, open Report a problem and select each unsent report. Each export should contain only its own summary and note. Only the iOS event offers the synthetic diagnostic, initially unchecked. Switching events clears the attachment selection. Neither fixture has computers or allows submission.
@@ -42,6 +44,8 @@ With `-KettuGallery remote-desktop` it opens Remote Desktop on a painted compute
 `-KettuGallery panel` opens one computer whose main session has every tool in use; `-KettuPanelThread done`, `running`, `queue`, `stopped`, `failed`, `mentions` or `asks` gives it that thread (`YuyuCode/Session/SessionGallery.swift`).
 
 `-KettuGallery refs` opens a thread on made-up computers that names sessions and Bot requests, with every status mark; `-KettuRefPage edges`, `sent`, `long`, `live` or `bot` opens the other cases (`YuyuCode/Session/ReferenceGallery.swift`). On a new simulator add `-localNetworkNoteShown YES`, or the computers wait for the first launch's note.
+
+`-KettuGallery flow` opens Home on a conversation that suggests a workflow; `-KettuFlowTask quick`, `active`, `stopped`, `past` or `done` starts it, and `-KettuFlowOpen source` or `timeline` goes straight to the conversation or to the workflow (`YuyuCode/Workflows/FlowTaskGallery.swift` lists the other states).
 
 `-KettuGallery home-gaps` opens Home on two connected computers of which one sends sessions that cannot be read until Retry, and the other agents that cannot until Retry and a project that never can (`YuyuCode/Home/HomeGallery.swift`). `-KettuGallery home-offline` opens it on two computers that cannot be reached and whose lists this device never had; a try takes two seconds.
 
@@ -56,6 +60,8 @@ node tools/icons/generate.mjs ../..
 It writes every symbol at the small, medium and large scales, the names `Image(icon:)` looks them up by, `YuyuCode/Theme/IconNames.swift`, and the gallery's list of icons, `YuyuCode/Common/KitGalleryIcons.swift`.
 
 ## Moving pictures in the island
+
+The global Live Activity takes its working count from the unfiltered Overview widget. Notification preferences still decide which session it shows. When a single computer takes over updates in the background, the extension uses the saved Overview total if it is positive, covers that computer and is less than 30 minutes old. Otherwise it keeps the pushed count. Activities for a Bot, project or session the user follows keep their own counts.
 
 Whether a session works, waits on background tasks or has ended is `SessionSummary.work` in YuyuKit, from its status and the `stillRunning` its host sends. A session that replied and left commands, sub-agents, monitors or workflows running is neither running nor done: its Live Activity says how many tasks remain until the last one ends. Scheduled wake-ups do not count, and a host that sends no `stillRunning` leaves only the status. While the app is closed the computer pushes the same state, but only to an app that registers with Live Activity version 3 or later (`PushTarget.liveActivityVersion`); an older computer takes the higher number as it takes 2. One reply alerts once.
 

@@ -264,6 +264,7 @@ import type {
   BotReassignParams,
   BotReassignResult,
   BotRoutingMode,
+  BotWorkRetryParams,
   BotWorkVisibility,
   BotRequest,
   BotSessionRef,
@@ -284,6 +285,7 @@ import type {
   BrowserDeviceCall,
   BrowserOriginAnswer,
   BrowserOriginDecision,
+  BrowserTabSelection,
   SessionBrowserTab,
 } from './browser'
 export type { SessionBrowserTab } from './browser'
@@ -1333,6 +1335,7 @@ export interface AgentStatus {
   followsTerminals?: boolean
   capabilities: {
     loadSession: boolean
+    rereadHistory?: true // Can replay to a separate target without resuming the session.
     listSessions: boolean
     listAllSessions?: boolean // lists sessions across every folder, for moved/worktree imports
     /** True when the host can discover this agent's local sessions directly from disk without spawning it. */
@@ -1855,6 +1858,8 @@ export interface SessionPullRequest {
 }
 
 export interface SessionSummary {
+  /** Older hosts ignore a retry's failure identity. */
+  supportsTargetedRetry?: true
   /** Explicit execution-host support. Absent on older hosts and superseded Bot work. */
   canRetryBotWorkWithAgent?: boolean
   /** Manual suggestion only, calculated from the execution host's account and model catalog. */
@@ -2523,17 +2528,7 @@ export interface DiagnosticsBundle {
   mcpLogs?: (McpServerLog & { server: string })[]
 }
 
-/** Optional agent/account handoff parameters consumed before re-running a failed turn on retry. */
-export interface RetrySwitchAgentParams {
-  agentId: AgentId
-  options?: Record<string, string | boolean>
-  /** Target third-party model provider; null switches explicitly back to official login. */
-  provider?: SessionProviderView | null
-  /** Target role reference, null to exit the current role, or undefined to keep it. */
-  role?: string | null
-  summarize?: boolean
-  language?: string
-}
+export type { RetrySwitchAgentParams } from './continue-turn'
 
 /** Every request the agent host accepts, keyed by method name. */
 /** `sessions.create`'s worktree choice: a new worktree cut from `base`, or an existing one by `path`. */
@@ -3390,7 +3385,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
     result: BotRequest
   }
   'bots.workRetry': {
-    params: { sessionId: string; action: 'check' | 'begin' | 'rollback'; attempt?: string }
+    params: BotWorkRetryParams
     result: boolean
   }
   'bots.retryPending': { params: { requestId: string }; result: BotRequest }
@@ -3879,7 +3874,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
   // A note for the running steps and every later one.
-  'tasks.note': { params: { taskId: string; text: string }; result: TaskView }
+  'tasks.note': { params: { taskId: string; text: string; requestId?: string }; result: TaskView }
   // Who does a step for this task only; null goes back to what the workflow's page says.
   'tasks.pin': {
     params: { taskId: string; stepId: string; pick: StepPick | null }
@@ -4123,9 +4118,8 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
     result: TaskLogResult
   }
   'sessions.retry': {
-    // `startOver` goes on in a new conversation of the agent, where the error offers it.
-    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams; startOver?: boolean }
-    result: void
+    params: import('./continue-turn').RetryParams
+    result: 'skipped' | 'started' | 'resent' | void
   }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
@@ -4196,11 +4190,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
     params: { sessionId: string; entryId?: string; worktree?: 'new' | 'same' }
     result: SessionSummary
   }
+  'sessions.rereadHistory': { params: { sessionId: string }; result: boolean }
   // Reads the native conversation branch tree inside a single session (Pi).
-  'sessions.branches': {
-    params: { sessionId: string }
-    result: SessionBranchesResult
-  }
+  'sessions.branches': { params: { sessionId: string }; result: SessionBranchesResult }
   // Switches the session's active native branch to `branchId`, syncing history and next-turn context.
   'sessions.switchBranch': {
     params: { sessionId: string; branchId: string }
@@ -5070,9 +5062,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
     }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
   }
-  // A desktop app's side of the browser calls the host sent its port, as main's is for the host's
-  // own windows: the answer, the call's wait on a new site, and the site's question and its end,
-  // which the session's thread shows. A window is refused them.
+  // Only the desktop app serving a browser call may report its result and site questions.
   'browser.answer': { params: { callId: number; answer: BrowserCallAnswer }; result: void }
   'browser.waiting': { params: { callId: number; waiting: boolean }; result: void }
   'browser.origin': {
@@ -5089,8 +5079,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
   'browser.askSettled': { params: { sessionId: string; outcome: ControlOutcome }; result: void }
   // The user explicitly chose this paired desktop's browser for the session.
   'browser.bind': { params: { sessionId: string }; result: void }
-  // The session's browser tabs reported by a desktop app, for any client to list and reference.
+  // Any client may list tabs. Only a paired phone may request a selection on the bound desktop.
   'browser.tabs': { params: { sessionId: string }; result: { tabs: SessionBrowserTab[] } }
+  'browser.selectTab': { params: { sessionId: string; tabId: string }; result: void }
   // A paired desktop app reports its current browser tabs for one session; empty clears them.
   'browser.reportTabs': { params: { sessionId: string; tabs: SessionBrowserTab[] }; result: void }
   // Any window's or device's Done or Skip on the card of a step an agent asked the user to do,
@@ -5636,7 +5627,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
   /** Shows a worktree in this computer's file manager. */
   'teamIsolation.openWorktree': { params: { runId: string }; result: void }
   'teamIsolation.cleanupWorktree': {
-    params: { runId: string; confirmed: boolean }
+    params: { runId: string; confirmed: boolean; expectedDigest?: string }
     result: { removed: boolean }
   }
   /** Makes a worktree read-only, once its member may no longer work on the task. */
@@ -5952,6 +5943,7 @@ export const HOST_METHODS = [
   'sessions.previewUndoTurn',
   'sessions.undoTurn',
   'sessions.fork',
+  'sessions.rereadHistory',
   'sessions.branches',
   'sessions.switchBranch',
   'worktrees.inspect',
@@ -6323,6 +6315,7 @@ export const HOST_METHODS = [
   'browser.askSettled',
   'browser.bind',
   'browser.tabs',
+  'browser.selectTab',
   'browser.reportTabs',
   'control.answerAsk',
   'genui.saveState',
@@ -6634,19 +6627,18 @@ export type HostEvent =
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
   | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed
-  // To the port of the desktop app that sent the turn: a call for its main to run on the session's
-  // page, answered by `browser.answer`.
+  // Only the desktop serving the page receives these events. Calls use `browser.answer`.
   | { type: 'browser.call'; call: BrowserDeviceCall }
-  // To that port: the answer a window or device gave its page's new site, for its main to give.
+  | ({ type: 'browser.selectTab' } & BrowserTabSelection)
+  // Consumed by the previous desktop's outbox on rebind, never sent over the connection.
+  | { type: 'browser.cancelTabSelection'; sessionId: string }
   | {
       type: 'browser.originDecided'
       sessionId: string
       requestId: number
       decision: BrowserOriginDecision
     }
-  // To that port: the last running turn that used the session's page ended.
   | { type: 'browser.turnEnded'; sessionId: string }
-  // To that port: Done or Skip on the card of the step the agent asked for on the page.
   | { type: 'browser.askAnswered'; sessionId: string; outcome: ControlOutcome }
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }

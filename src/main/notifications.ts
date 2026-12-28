@@ -1,4 +1,19 @@
 import { Notification, type BrowserWindow } from 'electron'
+import type { Locale } from '@shared/locale'
+import {
+  expiryHostName,
+  expiryKey,
+  isExpiryKey,
+  type ExpiryAttention,
+  type ExpiryItem,
+} from '@shared/subscription-expiry'
+import { ExpiryReceipts, readExpiryItems } from '../agent-host/host/subscription-receipts'
+import { planAccountKeys } from '@shared/plan-accounts'
+import { acrossComputers, isCalendarDay, type AgentSubscription } from '@shared/agent-subscription'
+import { toTrayHostAgent } from './tray-host-agents'
+import type { AgentHost } from './agent-host'
+import type { HostSessions } from './host-sessions'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import type { HostEvent } from '@shared/agent-host'
 import { hidesText } from '@shared/hidden-text'
 import type { HostToMain } from '@shared/host-control'
@@ -154,27 +169,44 @@ export function notifyAttention(
   settings: SettingsFile,
   allowOnce: (sessionId: string, requestId: string, optionId: string) => boolean,
   host: AttentionHost | null = null,
-): void {
+  multipleHosts = false,
+  presented?: (ok: boolean) => void,
+): boolean {
   const target = attentionTarget(message)
   if (!target) {
     log.warn('Ignored a malformed attention message')
-    return
+    return false
   }
-  if (!settings.notifications[attentionSetting(message)]) return
+  if (!settings.notifications[attentionSetting(message)]) return false
+  const expiry = message.kind === 'subscription-expiry'
   const title = host
-    ? t('notifications.onHost', { host: host.name, title: message.title })
+    ? t('notifications.onHost', {
+        host: expiry ? expiryHostName(host.name) : host.name,
+        title: message.title,
+      })
     : message.title
+  const command =
+    target.command.kind === 'open-subscription' && !multipleHosts
+      ? { ...target.command, hostId: host?.id ?? null }
+      : target.command
   const window = focusedAppWindow()
   if (window) {
+    if (command.kind === 'open-subscription') {
+      sendEvent(liveContents(window), 'app:command', {
+        ...command,
+        notice: attentionText({ ...message, title }),
+      })
+      presented?.(true)
+      return true
+    }
     const notice = attentionNotice(message, title)
     if (notice) sendEvent(liveContents(window), 'app:attention', notice)
     playScenarioSound(attentionSoundScenario(message), settings, { focused: true })
-    return
+    return Boolean(notice)
   }
-  playScenarioSound(attentionSoundScenario(message), settings, { focused: false })
-  if (!Notification.isSupported()) return
+  if (!expiry) playScenarioSound(attentionSoundScenario(message), settings, { focused: false })
+  if (!Notification.isSupported()) return false
 
-  const { command } = target
   // Agent ids repeat across hosts, so a pause on one never replaces another's.
   const key = host ? `${host.id}:${target.key}` : target.key
   const reminder = attentionReminder(message)
@@ -192,8 +224,12 @@ export function notifyAttention(
       background > 0
         ? t('notifications.stillRunning', { count: background, body: text.body })
         : text.body,
-    // Custom per-scenario audio plays through notificationSoundPlayer; keep OS chime silent.
-    silent: true,
+    // Use the OS channel for expiry sounds so system Focus also silences them.
+    silent:
+      !expiry ||
+      !resolveNotificationSound(settings.notifications, attentionSoundScenario(message), {
+        focused: false,
+      }),
     ...(answer
       ? {
           actions: [
@@ -213,7 +249,9 @@ export function notifyAttention(
   const forget = (): void => {
     if (shown.get(key) === notification) shown.delete(key)
   }
+  if (presented) notification.on('show', () => presented(true))
   notification.on('click', () => {
+    presented?.(true)
     forget()
     sendCommand(command)
   })
@@ -231,13 +269,18 @@ export function notifyAttention(
       allowOnce(message.sessionId, answer.requestId, answer.optionId)
     if (!allowed) sendCommand(command)
   })
-  notification.on('close', forget)
-  notification.on('failed', (_, error) => {
+  notification.on('close', () => {
+    presented?.(false)
     forget()
-    log.warn(`Notification failed: ${error}`)
+  })
+  notification.on('failed', (_, error) => {
+    presented?.(false)
+    forget()
+    log.warn(expiry ? 'Subscription notification failed' : `Notification failed: ${error}`)
   })
   shown.set(key, notification)
   notification.show()
+  return true
 }
 
 /** A session's reminder was handled or put off, on whichever computer: its notification goes. */
@@ -435,14 +478,29 @@ const REPEAT_MS = 30 * 60_000
  * account across hosts; this computer says each window's notice once.
  */
 export class RepeatedNotices {
-  private readonly seen = new Map<string, number>()
+  private readonly seen = new Map<string, { receivedAt: number; observedAt?: number }>()
 
   repeated(message: HostAttention, now = Date.now()): boolean {
     if (message.kind !== 'plan-limit' || typeof message.key !== 'string') return false
-    for (const [key, at] of this.seen) if (now - at >= REPEAT_MS) this.seen.delete(key)
+    for (const [key, { receivedAt }] of this.seen) {
+      if (now - receivedAt >= REPEAT_MS) this.seen.delete(key)
+    }
     const key = `${message.key}:${message.level}`
     if (this.seen.has(key)) return true
-    this.seen.set(key, now)
+    const observedAt = Number.isFinite(message.observedAt) ? message.observedAt : undefined
+    // A reset starts a new period for this window. Only reaching the limit again
+    // makes another reset distinct from a second host's copy.
+    if (message.level === 'reset') {
+      this.seen.delete(`${message.key}:near`)
+      this.seen.delete(`${message.key}:reached`)
+    } else if (message.level === 'reached') {
+      // A host delays exhaustion notices, so one from the previous period can arrive late.
+      const resetKey = `${message.key}:reset`
+      const resetAt = this.seen.get(resetKey)?.observedAt
+      if (resetAt !== undefined && observedAt !== undefined && observedAt < resetAt) return true
+      this.seen.delete(resetKey)
+    }
+    this.seen.set(key, { receivedAt: now, observedAt })
     return false
   }
 }
@@ -460,4 +518,200 @@ export function notifyTest(settings: SettingsFile): boolean {
   notification.on('failed', (_, error) => log.warn(`Test notification failed: ${error}`))
   notification.show()
   return true
+}
+
+/** Host snapshots can overlap. Filter the individual reminders before choosing the click target. */
+export class DesktopExpiry {
+  private readonly receipts: ExpiryReceipts
+  private readonly sources = new Map<
+    string | null,
+    { host: AttentionHost | null; items: ExpiryItem[] }
+  >()
+  private timer?: NodeJS.Timeout
+  private revision = 0
+  private readonly pending = new Set<string>()
+  private readonly recoveries = new Map<string, Set<string>>()
+  private profiles?: () => Promise<unknown[]>
+
+  constructor(
+    folder: string,
+    private readonly settings: () => SettingsFile,
+    private readonly locale: () => Locale,
+  ) {
+    this.receipts = new ExpiryReceipts(folder, 'desktop')
+  }
+
+  // A host that knows a later renewal or an explicit opt-in may have no alert of its own.
+  connect(
+    local: Pick<AgentHost, 'agentStatuses'>,
+    remote: Pick<HostSessions, 'openHosts' | 'call'>,
+  ): void {
+    this.profiles = async () => {
+      const other = remote.openHosts()
+      if (!other.length) return []
+      const reads = [
+        local.agentStatuses(),
+        ...other.map((id) => remote.call(id, 'agents.list', undefined)),
+      ]
+      const found: unknown[] = []
+      const done = Promise.allSettled(
+        reads.map(async (read) => {
+          const agents = await read
+          if (Array.isArray(agents)) found.push(...agents)
+        }),
+      )
+      // An offline computer cannot hold up a local reminder.
+      let timeout: NodeJS.Timeout | undefined
+      await Promise.race([
+        done,
+        new Promise<void>((resolve) => {
+          timeout = setTimeout(resolve, 1000)
+        }),
+      ])
+      clearTimeout(timeout)
+      return found
+    }
+  }
+
+  receive(message: ExpiryAttention, host: AttentionHost | null): void {
+    const items = readExpiryItems(message)
+    if (!items) return
+    const id = host?.id ?? null
+    const previous = this.sources.get(id)
+    // Only a replacement snapshot can confirm recovery. Losing the connection cannot.
+    // Keep transitions even when the next refusal arrives before the debounce expires.
+    const retired = new Set(
+      Array.isArray(message.recovered) ? message.recovered.filter(isExpiryKey) : [],
+    )
+    if (previous) {
+      const current = new Set(items.filter((item) => !item.soon).map((item) => item.key))
+      for (const item of previous.items) {
+        if (!item.soon && !current.has(item.key)) retired.add(item.group)
+      }
+    }
+    if (retired.size) {
+      const others = new Set<string>()
+      for (const source of this.sources.values()) {
+        if (source === previous) continue
+        for (const peer of source.items) if (!peer.soon) others.add(peer.group)
+      }
+      for (const group of retired) this.recoveries.set(group, others)
+    }
+    this.sources.set(id, { host, items })
+    this.changed()
+  }
+
+  ended(hostId: string): void {
+    if (this.sources.delete(hostId)) this.changed()
+  }
+
+  changed(): void {
+    this.revision++
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      void this.flush().catch(() => log.warn('Could not record a subscription notification'))
+    }, 250)
+  }
+
+  async flush(): Promise<void> {
+    clearTimeout(this.timer)
+    const revision = this.revision
+    if (!this.settings().notifications.subscriptionExpiry || !(await this.receipts.ready())) return
+    if (!this.sources.size && !this.recoveries.size) return
+    const accounts = desktopAccounts((await this.profiles?.()) ?? [])
+    if (revision !== this.revision) return
+    const recovered: string[] = []
+    for (const [group, peers] of this.recoveries) {
+      const account = accounts.of(group)
+      if (![...peers].some((peer) => accounts.of(peer) === account)) {
+        recovered.push(expiryKey(account, 'stopped'))
+      }
+    }
+    this.recoveries.clear()
+    if (recovered.length) await this.receipts.rearm('desktop', recovered)
+    const settings = this.settings()
+    if (revision !== this.revision || !settings.notifications.subscriptionExpiry) return
+
+    // Only receipts use the cross-host identity. Keep the source's original fingerprint
+    // for checking the account on click, even if that host knows only the email alias.
+    const routes = new Map<ExpiryItem, { item: ExpiryItem; host: AttentionHost | null }>()
+    for (const { host, items } of this.sources.values()) {
+      for (const item of items) {
+        const normalized = accounts.normalize(item)
+        if (normalized) routes.set(normalized, { item, host })
+      }
+    }
+    const items = this.receipts
+      .unseen('desktop', [...routes.keys()])
+      .filter((item) => !this.pending.has(item.key))
+    if (!items.length) return
+    const selected = items.map((item) => routes.get(item)!)
+    const origins = new Set(selected.map(({ host }) => host))
+    const host = origins.size === 1 ? selected[0]!.host : null
+    const message = expiryMessage(
+      selected.map(({ item }) => item),
+      this.locale(),
+    )
+    const shown = Promise.withResolvers<boolean>()
+    for (const item of items) this.pending.add(item.key)
+    try {
+      if (!notifyAttention(message, settings, () => false, host, origins.size > 1, shown.resolve))
+        return
+      if (await shown.promise) await this.receipts.accepted('desktop', items)
+    } finally {
+      for (const item of items) this.pending.delete(item.key)
+    }
+  }
+}
+
+function desktopAccounts(profiles: unknown[]) {
+  const agents = profiles.flatMap((raw) => {
+    const agent = toTrayHostAgent(raw)
+    if (!agent || agent.officialDisabled) return []
+    const status = raw as {
+      subscription?: AgentSubscription
+      disabled?: boolean
+      registered?: boolean
+    }
+    const sub = status.subscription
+    if (status.disabled || status.registered === false || !sub || typeof sub.renews !== 'boolean')
+      return []
+    if (
+      sub.date &&
+      (!isCalendarDay(sub.date.day) ||
+        !['user', 'exact', 'estimated'].includes(sub.date.source) ||
+        (sub.date.checkedAt !== undefined && !Number.isFinite(sub.date.checkedAt)))
+    )
+      return []
+    return [{ ...agent, subscription: sub }]
+  })
+  const keys = planAccountKeys(agents)
+  const known = new Map<string, AgentSubscription[]>()
+  const aliases = new Map<string, string>()
+  for (const agent of agents) {
+    const key = keys.of(agent)
+    if (!key) continue
+    const group = expiryKey('profile', key)
+    for (const alias of keys.aliases(key)) aliases.set(expiryKey('profile', alias), group)
+    known.set(group, [...(known.get(group) ?? []), agent.subscription])
+  }
+  const of = (group: string) => aliases.get(group) ?? group
+  function normalize(item: ExpiryItem): ExpiryItem | undefined {
+    const group = of(item.group)
+    const { soon } = item
+    // Hosts count their own refusals independently. The desktop remembers one active
+    // stop per account until every source that reported it has recovered.
+    if (!soon) return { ...item, group, key: expiryKey(group, 'stopped') }
+    const all = known.get(group)
+    if (all) {
+      if (all.some((sub) => sub.stopped)) return
+      const best = acrossComputers([...all, { date: soon.date, renews: false }])!
+      if (best.renews || best.date?.day !== soon.date.day) return
+    }
+    if (group === item.group) return item
+    const weekKey = expiryKey(group, soon.date.day, 7)
+    const key = item.key === soon.weekKey ? weekKey : expiryKey(group, soon.date.day, 1)
+    return { ...item, group, key, soon: { ...soon, weekKey } }
+  }
+  return { of, normalize }
 }

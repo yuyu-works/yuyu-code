@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.model.HomeListKind
 import com.anzhiyu.yuyucode.kit.model.HomeListPlan
 import com.anzhiyu.yuyucode.kit.model.HomeListState
 import com.anzhiyu.yuyucode.kit.model.HomeListStack
+import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.homeListPlan
 import com.anzhiyu.yuyucode.kit.model.orderHomeCards
 
@@ -32,15 +33,19 @@ private fun CardHomeRow.item() = HomeListItem(
         fresh -> HomeListState.NEW
         else -> HomeListState.READ
     },
-    running,
+    running = running,
+    waiting = waiting,
 )
 
-private fun CardHomeSection.plan(limits: HomeListLimits, previous: Map<String, Int>): CardList {
+internal fun CardHomeSection.plan(limits: HomeListLimits, previous: Map<String, Int>): CardList {
     val main = if (bot != null) rows.firstOrNull()?.key else null
     val sort = project?.let { item ->
         if (item.project == null) item.hostState.noProject?.sessionSort else item.project.sessionSort
     }
-    val ordered = orderHomeCards(rows.map { it.item() }, main, previous, sort)
+    val ordered = orderHomeCards(
+        rows.map { it.item() }, main, previous, sort,
+        follows = if (sort == SessionSort.CUSTOM) emptyMap() else runsBelowTheirSource(),
+    )
     return CardList(
         ordered, rows.associateBy { it.key },
         homeListPlan(
@@ -48,6 +53,17 @@ private fun CardHomeSection.plan(limits: HomeListLimits, previous: Map<String, I
             ordered, max = limits.max, short = limits.short,
         ),
     )
+}
+
+/** The row of each running workflow, with the row of the conversation it came from. */
+private fun CardHomeSection.runsBelowTheirSource(): Map<String, String> {
+    val sources = rows.filter { it.node.session != null }.associate { it.node.parentId to it.key }
+    return buildMap {
+        for (row in rows) {
+            val run = row.node.task?.takeIf { it.isActiveWorkflowTask } ?: continue
+            sources[run.from?.sessionId]?.let { put(row.key, it) }
+        }
+    }
 }
 
 @Composable
@@ -120,7 +136,7 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
     }
 }
 
-private data class StackDetail(
+internal data class StackDetail(
     val text: String,
     val agents: List<String>,
     val running: Int,
@@ -137,13 +153,13 @@ internal fun homeStackCounts(running: Int, waiting: Int, fresh: Int, dispatchOnl
     }.joinToString(" · ")
 
 /** The standalone dispatch stack and the combined stack both count only hidden work. */
-private fun stackDetail(
+internal fun stackDetail(
     stack: HomeListStack?,
     list: CardList,
     dispatched: List<CardHomeRow>,
 ): StackDetail {
     val running = (stack?.running ?: 0) + dispatched.sumOf { it.running }
-    val waiting = (stack?.waiting ?: 0) + dispatched.count { it.waiting > 0 }
+    val waiting = (stack?.waiting ?: 0) + dispatched.sumOf { it.waiting }
     val fresh = (stack?.fresh ?: 0) + dispatched.count { it.priority == 2 }
     val detail = homeStackCounts(running, waiting, fresh, dispatchOnly = stack == null).ifEmpty {
         buildList {

@@ -19,6 +19,7 @@ import {
   blockedReasonText,
   workflowCopy,
 } from '../theme/WorkflowStrings';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -31,15 +32,17 @@ export struct TaskDock {
   @Prop @Watch('onTaskViewChange') taskView: TaskViewSummary;
   /** The item it shows, by its key. The page may set it, too, to open another. */
   @Link @Watch('dropOldNote') shownNeed: string;
-  @Prop hostId: string = '';
+  @Prop @Watch('dropOldNote') hostId: string = '';
   @Prop hostOnline: boolean = true;
   @Prop busy: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
-  onReview?: (roundId: string, approve: boolean, note?: string) => void;
-  onAnswer?: (roundId: string, outcome: string, note?: string) => void;
+  onReview?: (roundId: string, approve: boolean, note?: string) => Promise<boolean>;
+  onAnswer?: (roundId: string, outcome: string, note?: string) => Promise<boolean>;
   onRetryStep?: (stepId: string, note?: string) => void;
+  /** Someone else takes over a step that is stuck. */
+  onPickAgent?: (stepId: string) => void;
   onCancelTask?: () => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenDocument?: (artifactId: string, version: number, title: string, reviewRoundId?: string) => void;
@@ -47,6 +50,7 @@ export struct TaskDock {
   @State noteText: string = '';
   /** The item the note was written for, so it is never sent with the answer to another. */
   private noteNeed: string = '';
+  private noteRevision: number = 0;
   /** Where the item on screen was last, for the next to take its place once it is answered. */
   private shownAt: number = 0;
 
@@ -66,9 +70,10 @@ export struct TaskDock {
     if (key.length > 0 && key !== this.shownNeed) {
       this.shownNeed = key;
     }
-    if (key === this.noteNeed) return;
-    this.noteNeed = key;
-    this.noteText = '';
+    const owner = JSON.stringify([this.hostId, this.taskView.summary?.id, key]);
+    if (owner === this.noteNeed) return;
+    this.noteNeed = owner;
+    this.editNote('');
   }
 
   private showAt(index: number): void {
@@ -78,9 +83,7 @@ export struct TaskDock {
     this.shownAt = index;
     if (key === this.shownNeed) return;
     this.shownNeed = key;
-    this.noteNeed = key;
-    // A note belongs to the step it was written for.
-    this.noteText = '';
+    this.dropOldNote();
   }
 
   private shownIndex(): number {
@@ -179,6 +182,21 @@ export struct TaskDock {
 
   private fullSessionId(raw: string): string {
     return raw.includes('/') ? raw : `${this.hostId}/${raw}`;
+  }
+
+  private editNote(text: string): void {
+    this.noteRevision++;
+    this.noteText = text;
+  }
+
+  private async answerRound(item: TaskNeedSummary, choice: boolean | string): Promise<void> {
+    if (!item.roundId || this.busy || !this.hostOnline || this.shownNeed !== taskNeedKey(item)) return;
+    const revision = this.noteRevision;
+    const note = this.noteText.trim() || undefined;
+    const sent = typeof choice === 'boolean' ? await this.onReview?.(item.roundId, choice, note) :
+      await this.onAnswer?.(item.roundId, choice, note);
+    // The user can change the note or move to another round while the answer is in flight.
+    if (sent && this.noteRevision === revision) this.editNote('');
   }
 
   private clearNote(): string | undefined {
@@ -332,7 +350,7 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.noteText = val; });
+          .onChange((val: string): void => { this.editNote(val); });
 
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
@@ -350,9 +368,7 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
           .onClick((): void => {
-            if (this.onReview !== undefined && item.roundId !== undefined) {
-              this.onReview(item.roundId, false, this.clearNote());
-            }
+            void this.answerRound(item, false);
           });
 
           Button({ type: ButtonType.Normal }) {
@@ -374,9 +390,7 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().control)
           .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
           .onClick((): void => {
-            if (this.onReview !== undefined && item.roundId !== undefined) {
-              this.onReview(item.roundId, true, this.clearNote());
-            }
+            void this.answerRound(item, true);
           });
         }
         .width('100%');
@@ -397,7 +411,7 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.noteText = val; });
+          .onChange((val: string): void => { this.editNote(val); });
 
         if (this.outcomesForStep(item.stepId).length > 0) {
           Flex({ wrap: FlexWrap.Wrap }) {
@@ -417,9 +431,7 @@ export struct TaskDock {
                 .backgroundColor(idx === 0 ? this.approvalPalette().control : this.approvalPalette().subtle)
                 .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
                 .onClick((): void => {
-                  if (this.onAnswer !== undefined && item.roundId !== undefined) {
-                    this.onAnswer(item.roundId, oc.name, this.clearNote());
-                  }
+                  void this.answerRound(item, oc.name);
                 });
               },
               (oc: WorkflowOutcome): string => oc.name,
@@ -439,9 +451,7 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().control)
           .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
           .onClick((): void => {
-            if (this.onAnswer !== undefined && item.roundId !== undefined) {
-              this.onAnswer(item.roundId, 'done', this.clearNote());
-            }
+            void this.answerRound(item, 'done');
           });
         }
       } else if (item.kind === 'asking') {
@@ -541,6 +551,22 @@ export struct TaskDock {
           });
         }
         .width('100%');
+        if (this.stepOf(item.stepId)?.by === 'agent') {
+          Button({ type: ButtonType.Normal }) {
+            Text(returnCopy(this.lang).chooseWho)
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.approvalPalette().ink);
+          }
+          .height(38)
+          .width('100%')
+          .borderRadius(11)
+          .backgroundColor(this.approvalPalette().subtle)
+          .enabled(this.hostOnline && !this.busy)
+          .onClick((): void => {
+            if (this.onPickAgent !== undefined && item.stepId !== undefined) this.onPickAgent(item.stepId);
+          });
+        }
       } else {
         Text(wordedText(item.errorMessage, item.error ?? workflowCopy(this.lang).endMergeDetail, this.lang))
           .fontSize(12.5)

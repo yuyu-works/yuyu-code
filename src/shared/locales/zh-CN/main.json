@@ -310,6 +310,8 @@
     "ended": "和这台电脑的连接已断开"
   },
   "hostAdmin": {
+    "privacyLocalOnly": "隐私屏只能在那台电脑上关。",
+    "privacyUnavailable": "暂时无法设置隐私屏。",
     "settingsUnread": "鱼鱼 Code 没能读取那台电脑上的设置，所以无法保存更改。请在那台电脑上重启鱼鱼 Code 再试。",
     "starting": "Kettu 正在启动",
     "deviceNeedsName": "设备需要一个名字",
@@ -422,6 +424,7 @@
     "offDevelopment": "开发版不会更新",
     "offPackageManager": "这份安装的更新由包管理器提供",
     "nothingToDownload": "没有可下载的更新",
+    "alreadyHandedToSystem": "这个更新已交给 macOS，退出应用时仍会安装，无法改为“仅下载”。",
     "nothingReady": "没有可以安装的更新",
     "readOnlyVolume": "应用在只读磁盘上的“应用程序”文件夹里",
     "moveByHand": "Kettu 在另一块磁盘的“应用程序”文件夹里。请先退出，在访达中把它移到这台 Mac 启动磁盘的“应用程序”文件夹，再更新。",
@@ -468,6 +471,10 @@
   },
   "settings": {
     "tooManyServers": "Kettu 最多保存 {{max}} 个服务器",
+    "mcpProjectsChanged": "此服务器已被修改或移除。请核对最新设置后再保存项目范围。",
+    "mcpProjectsManaged": "此服务器的项目范围由插件管理。",
+    "mcpProjectsReadOnly": "设置文件只读，项目范围未更改。",
+    "mcpProjectsSaveFailed": "无法保存项目范围。请检查设置文件是否可写后重试。",
     "ownRelayUnset": "先用“使用这个中继”选上自己的中继，让 Kettu 检查它。",
     "tooManySkills": "Kettu 最多保存 {{max}} 个 Skill",
     "repeatedServer": "已经有一个叫“{{name}}”的服务器",

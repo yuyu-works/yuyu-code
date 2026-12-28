@@ -99,6 +99,51 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
 }
 
 @Suite struct LiveActivityStates {
+  @Test func runningActivityUsesTheOverviewTotalInEitherDirection() throws {
+    for (sent, total) in [(23, 30), (30, 23), (30, 1)] {
+      let push = try #require(
+        content(["kind": "running", "sessionId": "s-1", "runningCount": .int(sent), "redacted": true]))
+      let overview = SessionsSnapshot(
+        running: total, syncedAt: push.at.timeIntervalSince1970 * 1000, hostNames: ["a": "Studio", "b": "Laptop"])
+      #expect(overview.liveActivityRunningCount(for: "b") == total)
+      var shown = LiveActivityShown(push)
+      shown.applyOverview(overview, hostId: "a", now: push.at)
+      #expect(shown.facts.runningCount == total)
+      #expect(shown.facts.redacted)
+      #expect(shown.sessionId == "s-1")
+      #expect(push.facts.runningCount == sent)
+    }
+  }
+
+  @Test func runningActivityKeepsTheHostCountWithoutACurrentOverview() throws {
+    let push = try #require(content(["kind": "running", "sessionId": "s-1", "runningCount": 23]))
+    let now = push.at
+    let timestamp = now.timeIntervalSince1970 * 1000
+    let names = ["a": "Studio"]
+    let snapshots: [SessionsSnapshot?] = [
+      nil,
+      SessionsSnapshot(running: 0, syncedAt: timestamp, hostNames: names),
+      SessionsSnapshot(running: 30, hostNames: names),
+      SessionsSnapshot(running: 30, syncedAt: timestamp, hostNames: ["b": "Laptop"]),
+      SessionsSnapshot(running: 30, syncedAt: timestamp + 60_000, hostNames: names),
+      SessionsSnapshot(running: 30, syncedAt: timestamp - 30 * 60_000, hostNames: names),
+    ]
+    for snapshot in snapshots {
+      var shown = LiveActivityShown(push)
+      shown.applyOverview(snapshot, hostId: "a", now: now)
+      #expect(shown.facts.runningCount == 23)
+    }
+  }
+
+  @Test func overviewDoesNotChangeWaitingRequests() throws {
+    let push = try #require(content(["kind": "waiting", "count": 3]))
+    let overview = SessionsSnapshot(
+      running: 30, syncedAt: push.at.timeIntervalSince1970 * 1000, hostNames: ["a": "Studio"])
+    var shown = LiveActivityShown(push)
+    shown.applyOverview(overview, hostId: "a", now: push.at)
+    #expect(shown == LiveActivityShown(push))
+  }
+
   @Test func liveCardsAndLocalSyncEnforceExecuteOnlyAndWholeLineGuard() throws {
     let iosRoot = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -120,6 +165,24 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     #expect(shown.kind == .unavailable)
     #expect(shown.count == nil)
     #expect(!shown.hasContent)
+  }
+
+  @Test func keepsTheProtectedCommandOnTheLockScreenAndIsland() throws {
+    let tool: ToolEntry = try JSONValue.object([
+      "id": "t", "toolKind": "execute", "status": "pending", "locations": [], "content": [],
+      "title": "PKG_AUTH=hidden pwd", "rawInput": "PKG_AUTH=hidden pwd",
+      "permission": ["requestId": "r", "options": [], "commandPreview": "PKG_AUTH=<redacted> pwd"],
+    ]).decode()
+    let line = AskedSubject(tool).externalLine
+    let activity = try #require(
+      content([
+        "kind": "waiting", "count": 1, "sessionId": "s", "title": "Session", "body": .string("Run \(line)"),
+        "actionKind": "execute", "requestId": "r",
+      ]))
+    let shown = LiveActivityShown(activity)
+    #expect(shown.text == "Run PKG_AUTH=<redacted> pwd")
+    #expect(shown.text?.contains("hidden") == false)
+    #expect(shown.title?.contains("hidden") != true)
   }
 
   @Test func showsTheWaitingCountAndTheNewestRequestsAnswers() throws {

@@ -3,6 +3,7 @@
 // PlanDock, PublishDock, ReportDock, and standard DockActions —
 // ported from Kettu for iOS RequestDock.swift, RequestChoices.swift, McpDocks.swift, and SheetParts.swift.
 
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import {
   analyzeBotChange,
   approvalCardCopy,
@@ -123,6 +124,7 @@ import type {
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import type { AppStore } from '../state/AppStore';
+import type { RequestPlanEdit } from '../state/RequestStore';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { HostCallError } from '../state/HostSessions';
 import { resolveProtectedPalette } from '../theme/Palette';
@@ -246,6 +248,7 @@ export struct RequestDock {
   onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
   @State private comparison: DockComparison | undefined = undefined;
   onOpenArtifactLink?: (rawUrl: string) => void;
+  planEdit?: RequestPlanEdit;
 
   aboutToAppear(): void {
     this.syncActiveRequestState(this.inSheet);
@@ -389,7 +392,10 @@ export struct RequestDock {
     this.uploadFilesExpandedKey = '';
     this.planFeedback = '';
     if (req.kind === 'plan' && req.entry?.permission !== undefined) {
-      this.planOptionId = preferredPlanOptionId(req.entry.permission.options);
+      const draft = this.planEdit?.draft;
+      this.planOptionId = draft?.optionId || preferredPlanOptionId(req.entry.permission.options);
+      this.planFeedback = draft?.feedback ?? '';
+      this.planKeepMode = draft?.keepMode ?? false;
     }
     if (req.kind === 'publish' && req.entry?.marketPublish !== undefined) {
       const pub = req.entry.marketPublish;
@@ -1282,6 +1288,10 @@ export struct RequestDock {
     });
   }
 
+  private savePlanEdit(): void {
+    this.planEdit?.save(this.planOptionId, this.planFeedback, this.planKeepMode);
+  }
+
   private planCardInSight(req: OpenRequest): boolean {
     const _sight = this.sightTick;
     void _sight;
@@ -1879,7 +1889,10 @@ export struct RequestDock {
               .borderRadius(11)
               .border({ width: 0.5, color: this.approvalPalette().line })
               .constraintSize({ minHeight: 48, maxHeight: 110 })
-              .onChange((val: string): void => { this.planFeedback = val; });
+              .onChange((val: string): void => {
+                this.planFeedback = val;
+                this.savePlanEdit();
+              });
 
             Row({ space: 8 }) {
               Button(requestStrings(this.lang).cancel)
@@ -1891,7 +1904,10 @@ export struct RequestDock {
                 .border({ width: 0.5, color: this.approvalPalette().line })
                 .borderRadius(12)
                 .enabled(!this.isReqBusy(this.current()!.id))
-                .onClick((): void => { this.planKeepMode = false; });
+                .onClick((): void => {
+                  this.planKeepMode = false;
+                  this.savePlanEdit();
+                });
 
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 6 }) {
@@ -1934,7 +1950,10 @@ export struct RequestDock {
                         color: this.planOptionId === opt.optionId ? this.approvalPalette().control : this.approvalPalette().line,
                       })
                       .borderRadius(10)
-                      .onClick((): void => { this.planOptionId = opt.optionId; });
+                      .onClick((): void => {
+                        this.planOptionId = opt.optionId;
+                        this.savePlanEdit();
+                      });
                   }, (opt: PermissionOption): string => `${opt.optionId}-${opt.label}`);
                 }
                 .width('100%');
@@ -1991,7 +2010,10 @@ export struct RequestDock {
                 .border({ width: 0.5, color: this.approvalPalette().line })
                 .borderRadius(12)
                 .enabled(this.online && !this.isReqBusy(this.current()!.id))
-                .onClick((): void => { this.planKeepMode = true; });
+                .onClick((): void => {
+                  this.planKeepMode = true;
+                  this.savePlanEdit();
+                });
             }
           }
         } else if (this.current()!.kind === 'publish' && this.current()!.entry?.marketPublish !== undefined) {
@@ -2956,6 +2978,13 @@ export struct RequestDock {
             .borderRadius(11);
           }
 
+          if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.purpose === 'start') {
+            Text(returnCopy(this.lang).beside)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .lineHeight(scaledFont(18, this.textSizeIndex))
+              .fontColor(this.approvalPalette().ink2)
+              .width('100%');
+          }
           // Standard DockActions (primary bar + secondary row + extra options)
           if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.answer.kind === 'starting') {
             Row({ space: 8 }) {

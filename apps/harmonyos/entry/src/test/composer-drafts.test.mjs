@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import * as kit from '@yuyu/kit';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { openApp } from './app-store.mjs';
 import { ComposerDrafts, decodeDraft, firstMessageDraftId } from '../main/ets/state/ComposerDrafts.ts';
 
 const DELAY = 20;
@@ -32,6 +35,479 @@ function composer(drafts) {
 
 const page = { kind: 'page', id: 'tab-1', name: 'Docs', token: '@page:Docs' };
 const file = { id: 'att-1', name: 'a.png', type: 'image' };
+
+function pairedDevice() {
+  const old = JSON.stringify({ text: 'old', held: [{ id: 'held', text: 'waiting' }], attachments: [file], refs: [page] });
+  const disk = new Map([['h1/s', old], ['h1/unopened', old], ['h1/s.unreadable', 'old backup'],
+    ['h10/s', old], ['h10/s.unreadable', 'other backup']]);
+  const recovery = new Map();
+  const device = { blocked: true, disk, recovery, start, forgotten: [], pairing: 1 };
+  function start() {
+    function preferencesFor(records) {
+      const saved = new Map(records);
+      return {
+        hasSync: key => saved.has(key), getSync: (key, fallback) => saved.get(key) ?? fallback,
+        getAllSync: () => Object.fromEntries(saved), putSync: (key, value) => saved.set(key, value),
+        deleteSync(key) {
+          if (records === disk && device.blocked) throw new Error('cannot delete');
+          saved.delete(key);
+        },
+        async flush() {
+          if (records === disk) await device.beforeFlush?.();
+          else await device.beforeRecoveryFlush?.();
+          records.clear();
+          for (const [key, value] of saved) records.set(key, value);
+        },
+      };
+    }
+    const prefs = preferencesFor(disk);
+    const journal = preferencesFor(recovery);
+    const storage = load('state/DraftStore.ets', { ...kit, preferences: {
+      getPreferencesSync: (_, options) => options.name === 'kettu-session-drafts' ? prefs : journal,
+    } });
+    storage.initializeDrafts({}, 'official', { status: 'signedOut' });
+    class LiveHost {
+      constructor(options, callbacks) { this.callbacks = callbacks; }
+      static pairingKey() { return String(device.pairing); }
+      static async savePairedHost() { device.pairing++; }
+      static async clearPairingReview() {}
+      static async forgetHost(id) {
+        if (device.refused) return false;
+        device.forgotten.push(id);
+        return true;
+      }
+      setForeground() {}
+      networkChanged() {}
+      disconnect() {}
+      async discardPairing() {}
+      async pair() {
+        device.pairing++;
+        return { id: 'h1', hostKey: 'h1', name: 'Replacement' };
+      }
+    }
+    const { store } = openApp(new Map(), {
+      PreferencesDraftStorage: storage.PreferencesDraftStorage,
+      LiveHost, writeStoredStringListPref() {}, writeAppearancePref() {},
+      deviceInfo: {}, getAppVersionName: () => '1', parsePairingLink: () => ({ hostKey: 'h1' }),
+      encodeBase64Url: id => id, ownHostIdOf: async () => 'fixture',
+      relayRegions: { officialPinOf: () => null, setHostRoutePreference() {}, failed() {} },
+    });
+    store.connections.clear();
+    store.clients.clear();
+    store.refreshDevices = async () => {};
+    store.showHost = () => {};
+    store.pairingTarget = () => ({});
+    store.reviewPairing = async () => true;
+    store.offerDaemonAdd = async () => '';
+    store.connectCommittedPair = async () => {};
+    store.reconnect = async () => {};
+    return store;
+  }
+  return device;
+}
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+for (const action of ['forget', 'damaged']) {
+  const remove = (store) => {
+    if (action === 'forget') return store.removeHost('h1');
+    store.removableHostIds = ['h1'];
+    return store.removeUnreadableHosts();
+  };
+
+  test('pairing boundary: ' + action + ' waits for the marker before forgetting the host', async () => {
+    const phone = pairedDevice();
+    const gate = Promise.withResolvers();
+    phone.beforeFlush = () => gate.promise;
+    const store = phone.start();
+    const pending = remove(store);
+    await tick();
+    assert.deepEqual(phone.forgotten, []);
+    assert.equal(store.drafts.load('h1/unopened').text, 'old');
+    assert.equal(await store.drafts.save('h1/unopened'), false);
+    gate.resolve();
+    await pending;
+    assert.deepEqual(phone.forgotten, ['h1']);
+    const restart = phone.start();
+    assert.deepEqual(restart.drafts.load('h1/unopened'), { text: '', held: [] });
+    assert.equal(restart.draftStorage.read('h1/s.unreadable'), '');
+    assert.equal(restart.drafts.load('h10/s').text, 'old');
+  });
+
+  test('pairing boundary: ' + action + ' can retry after the first flush fails', async () => {
+    const phone = pairedDevice();
+    phone.beforeFlush = () => {
+      phone.beforeFlush = undefined;
+      throw new Error('disk full');
+    };
+    const store = phone.start();
+    const result = await remove(store);
+    assert.deepEqual(phone.forgotten, []);
+    if (action === 'forget') assert.equal(store.hostStorageError, true);
+    else {
+      assert.ok(result);
+      assert.deepEqual(store.removableHostIds, ['h1']);
+    }
+    assert.equal(phone.start().drafts.load('h1/s').text, 'old');
+    assert.equal(store.drafts.load('h1/s').text, 'old');
+    await remove(store);
+    assert.deepEqual(phone.forgotten, ['h1']);
+    assert.equal(phone.start().drafts.load('h1/s').text, '');
+  });
+
+  test('pairing recovery: ' + action + ' keeps originals after a lock and a failed rollback', async () => {
+    const phone = pairedDevice();
+    phone.blocked = false;
+    const original = phone.disk.get('h1/s');
+    const store = phone.start();
+    if (action === 'forget') store.savedHosts.set('h1', { id: 'h1', hostKey: 'h1' });
+    phone.beforeFlush = () => {
+      store.desktopLocked = true;
+      phone.beforeFlush = () => { throw new Error('rollback unavailable'); };
+    };
+    await remove(store);
+    assert.deepEqual(phone.forgotten, []);
+    assert.equal(store.loadDraft('h1/s').text, 'old');
+    phone.beforeFlush = undefined;
+    const cold = phone.start();
+    const restored = cold.loadDraft('h1/s');
+    cold.setForeground(false);
+    await tick();
+    assert.equal(phone.disk.get('h1/s'), original);
+    assert.equal(phone.disk.get('h1/unopened'), original);
+    assert.equal(phone.disk.get('h1/s.unreadable'), 'old backup');
+    assert.equal(restored.text, 'old');
+    assert.deepEqual(restored.held.map(item => item.id), ['held']);
+    assert.equal(phone.start().draftStorage.read('h1/s.unreadable'), 'old backup');
+    await remove(cold);
+    assert.deepEqual(phone.forgotten, ['h1']);
+    assert.equal(phone.start().loadDraft('h1/s').text, '');
+  });
+
+  test('pairing recovery: ' + action + ' preparation alone cannot authorize cleanup', async () => {
+    const phone = pairedDevice();
+    phone.blocked = false;
+    const original = phone.disk.get('h1/s');
+    const store = phone.start();
+    const fail = () => { throw new Error('storage full'); };
+    phone.beforeFlush = () => {
+      store.desktopLocked = true;
+      phone.beforeFlush = phone.beforeRecoveryFlush = fail;
+    };
+    await remove(store);
+    assert.deepEqual(phone.forgotten, []);
+    phone.beforeFlush = phone.beforeRecoveryFlush = undefined;
+    const cold = phone.start();
+    cold.loadDraft('h1/s');
+    cold.setForeground(false);
+    await tick();
+    assert.equal(phone.disk.get('h1/s'), original);
+    assert.equal(phone.disk.get('h1/s.unreadable'), 'old backup');
+  });
+
+  test('pairing again after ' + action + ' saves a fresh draft while deletion keeps failing', async () => {
+    const phone = pairedDevice();
+    const store = phone.start();
+    const id = 'h1/s';
+    assert.equal(store.drafts.open(id).text, 'old');
+    const result = await remove(store);
+    if (action === 'damaged') assert.equal(result, null);
+    await tick();
+    const drafts = store.drafts;
+    drafts.open(id);
+    drafts.type(id, 'fresh');
+    assert.equal(await drafts.save(id), true);
+    assert.equal(drafts.load(id).text, 'fresh');
+    assert.equal(drafts.needsDiscardConfirmation(id), false);
+    await store.draftStorage.write(id + '.unreadable', 'new backup');
+    drafts.flushAll();
+    await tick();
+    const current = phone.start().drafts.load(id);
+    assert.equal(current.text, 'fresh');
+    assert.deepEqual(current.held, []);
+    assert.deepEqual(current.attachments ?? [], []);
+    assert.deepEqual(current.refs ?? [], []);
+    assert.deepEqual(drafts.load('h1/unopened'), { text: '', held: [] });
+    phone.blocked = false;
+    drafts.type(id, 'edited');
+    drafts.flushAll();
+    await tick();
+    const after = phone.start();
+    assert.equal(after.drafts.load(id).text, 'edited');
+    assert.equal(phone.disk.has('h1/unopened'), false);
+    assert.equal(after.draftStorage.read(id + '.unreadable'), 'new backup');
+    assert.equal(after.drafts.load('h10/s').text, 'old');
+    assert.equal(after.draftStorage.read('h10/s.unreadable'), 'other backup');
+  });
+}
+
+test('pairing boundary: a new pairing while flushing cancels the old removal', async () => {
+  const phone = pairedDevice();
+  phone.beforeFlush = () => {
+    phone.beforeFlush = undefined;
+    phone.pairing++;
+  };
+  const store = phone.start();
+  await store.removeHost('h1');
+  assert.deepEqual(phone.forgotten, []);
+  assert.equal(phone.start().drafts.load('h1/s').text, 'old');
+});
+
+test('pairing boundary: a refused removal keeps the draft and its backup', async () => {
+  const phone = pairedDevice();
+  phone.refused = true;
+  phone.blocked = false;
+  const store = phone.start();
+  await store.removeHost('h1');
+  store.drafts.flushAll();
+  await tick();
+  assert.equal(store.drafts.load('h1/s').text, 'old');
+  const restart = phone.start();
+  assert.equal(restart.drafts.load('h1/s').text, 'old');
+  assert.equal(restart.draftStorage.read('h1/s.unreadable'), 'old backup');
+});
+
+test('pairing boundary: a failed withdrawal still restores the message in the same session', async () => {
+  const store = pairedDevice().start();
+  store.persistDraft = async () => false;
+  await store.removeHeld('h1/s', 'held');
+  assert.deepEqual(store.loadDraft('h1/s').held.map(item => item.id), ['held']);
+});
+
+test('pairing boundary: a failed withdrawal cannot restore an old held message after replacement', async () => {
+  const store = pairedDevice().start();
+  const pending = Promise.withResolvers();
+  store.persistDraft = () => pending.promise;
+  const removal = store.removeHeld('h1/s', 'held');
+  assert.deepEqual(store.loadDraft('h1/s').held, []);
+  await store.removeHost('h1');
+  const fresh = { text: 'fresh', held: [{ id: 'new', text: 'new' }] };
+  store.drafts.replace('h1/s', fresh);
+  pending.resolve(false);
+  await removal;
+  assert.deepEqual(store.drafts.load('h1/s'), fresh);
+});
+
+test('pairing boundary: only a live removal retires drafts, even if the first flush fails', async () => {
+  const phone = pairedDevice();
+  const store = phone.start();
+  const stale = store.newLink('h1');
+  const live = store.newLink('h1');
+  store.connections.set('h1', live);
+  stale.callbacks.onState('offline', 'removed');
+  live.callbacks.onState('offline');
+  await tick();
+  assert.equal(store.loadDraft('h1/s').text, 'old');
+  phone.beforeFlush = () => {
+    phone.beforeFlush = undefined;
+    throw new Error('disk busy');
+  };
+  live.callbacks.onState('offline', 'removed');
+  await tick();
+  assert.equal(phone.start().drafts.load('h1/s').text, '');
+});
+
+async function assertNoHeldDelivery(cold, store, id) {
+  cold.savedHosts.set('h1', store.savedHosts.get('h1'));
+  cold.sessions = [{ id, hostId: 'h1', origin: 'user' }];
+  cold.activeSessionId = cold.readySession = id;
+  cold.foreground = true;
+  const candidates = [];
+  cold.sendCoordinator.deliverItem = async (_, item) => { candidates.push(item.id); return false; };
+  assert.ok(cold.isLive(id) && cold.canSend(id));
+  await cold.flushHeld(id);
+  assert.deepEqual(candidates, []);
+}
+
+for (const event of ['removed', 'link re-pair', 'account re-pair']) {
+  async function transition(store) {
+    store.savedHosts.set('h1', { id: 'h1', hostKey: 'h1', name: 'Desk' });
+    assert.equal(store.loadDraft('h1/s').text, 'old');
+    if (event === 'removed') {
+      const link = store.newLink('h1');
+      store.connections.set('h1', link);
+      link.callbacks.onState('offline', 'removed');
+      await tick();
+    } else if (event === 'link re-pair') {
+      assert.equal(await store.submitPairingLink('fixture'), true);
+    } else {
+      store.savedHosts.clear();
+      store.unreadableHostIds = ['h1'];
+      const member = { phase: 'saving', confirmed: true, review: 'test', id: 'desk',
+        target: { publicKey: 'h1', relayId: 'desk' } };
+      const round = { members: [member], generation: store.pairingGeneration };
+      store.accountRound = round;
+      store.publishAccountRound = () => {};
+      await store.finishAccountPairing({ id: 'h1', hostKey: 'h1' }, new Uint8Array(), round.generation, round, member);
+      assert.equal(member.phase, 'added');
+    }
+  }
+
+  test('pairing boundary: ' + event + ' retires open and unopened drafts', async () => {
+    const phone = pairedDevice();
+    const store = phone.start();
+    await transition(store);
+    assert.deepEqual(store.loadDraft('h1/s'), { text: '', held: [] });
+    assert.equal(phone.start().drafts.load('h1/unopened').text, '');
+    store.drafts.replace('h1/s', { text: 'fresh', held: [] });
+    assert.equal(await store.drafts.save('h1/s'), true);
+    assert.equal(phone.start().drafts.load('h1/s').text, 'fresh');
+  });
+
+  test('pairing recovery: ' + event + ' survives persistent draft flush failures and restart', async () => {
+    const phone = pairedDevice();
+    phone.blocked = false;
+    const store = phone.start();
+    phone.beforeFlush = () => { throw new Error('draft file unavailable'); };
+    await transition(store);
+    assert.deepEqual(store.loadDraft('h1/s'), { text: '', held: [] });
+    phone.beforeFlush = undefined;
+    const cold = phone.start();
+    const id = 'h1/s';
+    if (event !== 'removed') {
+      assert.equal(phone.pairing, 2);
+      await assertNoHeldDelivery(cold, store, id);
+    }
+    assert.deepEqual(cold.loadDraft(id), { text: '', held: [] });
+    assert.equal(cold.loadDraft('h1/unopened').text, '');
+    assert.equal(cold.draftStorage.read(id + '.unreadable'), '');
+    cold.drafts.replace(id, { text: 'new draft', held: [] });
+    assert.equal(await cold.drafts.save(id), true);
+    await cold.draftStorage.write(id + '.unreadable', 'new backup');
+    cold.setForeground(false);
+    await tick();
+    const recovered = phone.start();
+    assert.equal(recovered.loadDraft(id).text, 'new draft');
+    assert.equal(recovered.draftStorage.read(id + '.unreadable'), 'new backup');
+    assert.equal(recovered.loadDraft('h10/s').text, 'old');
+    assert.equal(recovered.draftStorage.read('h10/s.unreadable'), 'other backup');
+    assert.equal(phone.disk.has('h1/unopened'), false);
+    assert.equal(phone.recovery.size, 0);
+  });
+
+  if (event !== 'removed') {
+    test('pairing recovery: ' + event + ' supersedes a read-only rollback after restart', async () => {
+      const phone = pairedDevice();
+      phone.blocked = false;
+      const original = phone.start();
+      original.savedHosts.set('h1', { id: 'h1', hostKey: 'h1' });
+      phone.beforeFlush = () => {
+        original.desktopLocked = true;
+        phone.beforeFlush = () => { throw new Error('rollback unavailable'); };
+      };
+      await original.removeHost('h1');
+      assert.deepEqual(phone.forgotten, []);
+      const rollback = phone.recovery.get('h1/');
+      assert.ok(rollback);
+      phone.beforeFlush = undefined;
+      phone.beforeRecoveryFlush = () => { throw new Error('recovery unavailable'); };
+      const store = phone.start();
+      const id = 'h1/s';
+      assert.deepEqual(store.loadDraft(id).held.map(item => item.id), ['held']);
+      assert.equal(store.draftStorage.read(id + '.unreadable'), 'old backup');
+      await transition(store);
+      assert.equal(phone.pairing, 2);
+      assert.equal(phone.recovery.get('h1/'), rollback);
+
+      const cold = phone.start();
+      await assertNoHeldDelivery(cold, store, id);
+      assert.deepEqual(cold.loadDraft(id), { text: '', held: [] });
+      assert.equal(cold.loadDraft('h1/unopened').text, '');
+      assert.equal(cold.draftStorage.read(id + '.unreadable'), '');
+      cold.drafts.replace(id, { text: 'fresh', held: [] });
+      assert.equal(await cold.drafts.save(id), true);
+      await cold.draftStorage.write(id + '.unreadable', 'fresh backup');
+      cold.drafts.flushAll();
+      await tick();
+      assert.equal(phone.recovery.get('h1/'), rollback);
+      const retry = phone.start();
+      assert.equal(retry.loadDraft(id).text, 'fresh');
+      phone.beforeRecoveryFlush = undefined;
+      retry.drafts.flushAll();
+      await tick();
+      const recovered = phone.start();
+      assert.equal(phone.recovery.size, 0);
+      assert.equal(phone.disk.has('h1/unopened'), false);
+      assert.equal(recovered.loadDraft(id).text, 'fresh');
+      assert.equal(recovered.draftStorage.read(id + '.unreadable'), 'fresh backup');
+      assert.equal(recovered.loadDraft('h10/s').text, 'old');
+    });
+  }
+
+  test('pairing recovery: ' + event + ' tolerates two consecutive failed writes', async () => {
+    const phone = pairedDevice();
+    let failures = 0;
+    phone.beforeFlush = phone.beforeRecoveryFlush = () => {
+      if (failures < 2) {
+        failures++;
+        throw new Error('busy');
+      }
+    };
+    await transition(phone.start());
+    assert.equal(failures, 2);
+    const cold = phone.start();
+    assert.deepEqual(cold.loadDraft('h1/s'), { text: '', held: [] });
+    assert.equal(cold.draftStorage.read('h1/s.unreadable'), '');
+  });
+}
+
+test('pairing recovery: a legacy rollback survives two blocked files until a retry succeeds', async () => {
+  const phone = pairedDevice();
+  phone.disk.set('/h1/', JSON.stringify({ current: 1, pending: false }));
+  phone.recovery.set('h1/', JSON.stringify({ current: 0, pending: false }));
+  const disk = new Map(phone.disk);
+  const recovery = new Map(phone.recovery);
+  const store = phone.start();
+  assert.equal(store.loadDraft('h1/s').text, 'old');
+  phone.beforeFlush = phone.beforeRecoveryFlush = () => { throw new Error('storage full'); };
+  await store.drafts.discardPrefix('h1/');
+  assert.equal(store.draftStorage.read('h1/s'), '');
+  assert.deepEqual(phone.disk, disk);
+  assert.deepEqual(phone.recovery, recovery);
+
+  phone.beforeRecoveryFlush = () => {
+    phone.beforeRecoveryFlush = undefined;
+    throw new Error('busy');
+  };
+  store.drafts.flushAll();
+  await tick();
+  assert.deepEqual(phone.disk, disk);
+  assert.deepEqual(phone.start().loadDraft('h1/s'), { text: '', held: [] });
+});
+
+test('pairing again never restores an unopened draft, even before the first new write', async () => {
+  const phone = pairedDevice();
+  const { drafts } = phone.start();
+  const pending = drafts.discardPrefix('h1/');
+  assert.deepEqual(drafts.open('h1/s'), { text: '', held: [] });
+  await pending;
+  const restarted = phone.start();
+  assert.deepEqual(restarted.drafts.open('h1/s'), { text: '', held: [] });
+  assert.equal(restarted.draftStorage.read('h1/s.unreadable'), '');
+});
+
+test('pairing again twice retires both earlier drafts and retries cleanup after restart', async () => {
+  const phone = pairedDevice();
+  const { drafts } = phone.start();
+  const id = 'h1/s';
+  await drafts.discard(id);
+  for (const text of ['second', 'third']) {
+    const removing = drafts.discardPrefix('h1/');
+    drafts.open(id);
+    drafts.type(id, text);
+    assert.equal(await drafts.save(id), true);
+    await removing;
+    assert.equal(phone.start().drafts.load(id).text, text);
+  }
+  const restarted = phone.start();
+  assert.equal(restarted.drafts.open(id).text, 'third');
+  phone.blocked = false;
+  restarted.drafts.flushAll();
+  await tick();
+  assert.equal(phone.disk.has('h1/unopened'), false);
+  assert.equal([...phone.disk.values()].some(value => String(value).includes('second')), false);
+  assert.equal(phone.start().drafts.load(id).text, 'third');
+});
 
 test('unread draft: choosing options alone leaves the saved text untouched', () => {
   const phone = device();
@@ -176,6 +652,21 @@ test('attachments, mentions and options are kept with the text and on their own'
   assert.deepEqual(restored.worktree, options.worktree);
   assert.equal(restored.summarize, true);
   assert.deepEqual(later.load('h/only-mention').refs, [page]);
+});
+
+test('a draft on another computer does not restore options for an empty editor', () => {
+  const phone = device();
+  const drafts = phone.start();
+  drafts.selectHost('new', 'a', false);
+  drafts.change('new', { text: 'keep', options: { hostId: 'a', projectPath: '/a' } });
+  drafts.selectHost('new', 'b', true);
+  drafts.change('new', { options: { hostId: 'b', picks: { mode: 'agent-full-access' } } });
+  drafts.flush('new');
+  const reopened = phone.start();
+  assert.equal(reopened.restoreOptions('new'), undefined);
+  reopened.selectHost('new', 'a', true);
+  assert.equal(reopened.load('new').text, 'keep');
+  assert.equal(reopened.restoreOptions('new').projectPath, '/a');
 });
 
 test('sent or emptied text is gone at once and brings no options back', async () => {

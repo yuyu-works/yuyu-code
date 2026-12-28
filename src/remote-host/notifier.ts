@@ -8,9 +8,15 @@
 // Devices joining the host are notices of their own: a device of the account that asks to be
 // added, until it is answered, and a device that joined, to every device that is not in front.
 
+import { isDeepStrictEqual } from 'node:util'
+import type { Locale } from '@shared/locale'
+import type { ExpiryEvent, ExpiryItem } from '@shared/subscription-expiry'
+import { ExpiryReceipts } from '../agent-host/host/subscription-receipts'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import type { AttentionParts } from '@shared/attention-parts'
 import type { NotificationTemplates } from '@shared/message-templates'
 import type { HostActivityBackground, HostActivitySnapshot } from '@shared/host-control'
+import { otherAccount } from '@shared/remote/device'
 import {
   supportsBackgroundActivity,
   supportsRichLiveActivity,
@@ -21,7 +27,9 @@ import {
   type PushActions,
   type PushEvent,
   type PushPrimaryDeliverable,
+  type PushTarget,
 } from '@shared/remote/push'
+import { LIMIT_ACTIVITY_MS, LimitActivityScope } from '@shared/remote/limit-activity'
 
 /** Multi-state semantic payload sent to mobile Live Activities and Lock Screen banners. */
 export type LiveActivityPayload = NotificationTemplates &
@@ -88,12 +96,20 @@ export type LiveActivityPayload = NotificationTemplates &
   )
 
 export type AttentionKind =
-  'permission' | 'turn-ended' | 'error' | 'routine-ended' | 'routine-paused' | 'plan-limit'
+  | 'permission'
+  | 'turn-ended'
+  | 'error'
+  | 'routine-ended'
+  | 'routine-paused'
+  | 'plan-limit'
+  | 'subscription-expiry'
 
 /** What the agent host says needs the user, as the remote host hears it from its parent. */
 export interface Attention extends NotificationTemplates {
   kind: AttentionKind
-  /** Every kind except `routine-paused` and `plan-limit`, which name their agent instead. */
+  /** A complete snapshot. Empty when the previous reminders no longer apply. */
+  items?: ExpiryItem[]
+  expiry?: ExpiryEvent
   sessionId?: string
   agentId?: string
   /** Number of modified files on turn completion for mobile subtitles. */
@@ -154,12 +170,33 @@ export type PushJob = {
     }
 )
 
+interface ExpiryRecipient {
+  host: string | null
+  account: string | null
+  registration?: symbol
+  apns?: PushTarget['apns']
+  web?: DevicePush['web']
+}
+
+interface ExpiryDelivery {
+  job: PushJob
+  recipient: ExpiryRecipient
+  items: ExpiryItem[]
+  accepted?: boolean
+}
+
 export interface NotifierDevice {
   id: string
+  account?: string | null
+  registration?: symbol
   push: DevicePush
 }
 
 export interface NotifierOptions {
+  userDataPath?: string
+  locale?(): Locale
+  account?(): string | null
+  receiptError?(): void
   /** The paired devices that set notifications. */
   devices(): NotifierDevice[]
   /** Whether the device shows the session in front now. */
@@ -214,7 +251,6 @@ const MERGE_MS = 1000
 export const RUNNING_UPDATE_MIN_INTERVAL_MS = 20_000
 const ERROR_ACTIVITY_MS = 15 * 60_000
 const ENDED_ACTIVITY_MS = 2 * 60_000
-const LIMIT_ACTIVITY_MS = 30 * 60_000
 /** How often an unchanged background wait is sent again, inside the 30 minutes until it is stale. */
 const BACKGROUND_REFRESH_MS = 20 * 60_000
 /** Maximum age for non-blocking terminal notices (`turn-ended`, `error`, `routine-ended`) when catching up on away transition. */
@@ -288,6 +324,7 @@ interface Told {
 
 interface Activity {
   running: boolean
+  limitRecipient?: LimitRecipient
   /** Last fingerprint sent to the gateway, used to decide whether an update is needed once a token arrives. */
   fingerprint: string
   /** High-priority semantic key of the last sent Live Activity payload. */
@@ -305,10 +342,44 @@ interface Activity {
   pendingEndAt?: number
 }
 
+// The plan label and limit key describe a provider account. Only the host login
+// and the account from the device's last hello establish the recipient.
+function limitOwner(options: NotifierOptions & { account?(): string | null }): string | null {
+  const account = options.account?.()
+  return account?.trim() ? account : null
+}
+
+type PendingAttention = Attention & { recipient?: LimitRecipient }
+
+interface LimitRecipient {
+  account: string
+  registration?: symbol
+  apns?: NonNullable<DevicePush['target']>['apns']
+  token?: string
+  environment?: string
+  web?: DevicePush['web']
+  update?: string
+}
+
+function sameRecipient(a?: LimitRecipient, b?: LimitRecipient): boolean {
+  return (
+    !!a &&
+    !!b &&
+    a.account === b.account &&
+    a.registration === b.registration &&
+    a.apns === b.apns &&
+    a.token === b.token &&
+    a.environment === b.environment &&
+    a.web === b.web &&
+    a.update === b.update
+  )
+}
+
 /** Whether a push reaches the device: through APNs or Web Push. */
 const reachable = (push: DevicePush): boolean => push.target !== null || push.web !== undefined
 
 const subjectOf = (attention: Attention): string => {
+  if (attention.kind === 'subscription-expiry') return 'subscription-expiry'
   if (attention.kind === 'routine-paused') return `routines:${attention.agentId}`
   if (attention.kind === 'plan-limit') return `limit:${attention.limitKey ?? attention.agentId}`
   if (attention.reminder) return reminderSubject(attention.sessionId!)
@@ -327,6 +398,8 @@ function wants(choices: NotificationChoices, attention: Attention): boolean {
     case 'routine-ended':
     case 'routine-paused':
       return choices.routines
+    case 'subscription-expiry':
+      return choices.subscriptionExpiry !== false
     case 'plan-limit':
       return choices.planLimits === true
   }
@@ -376,6 +449,8 @@ function pushEvent(attention: Attention): PushEvent {
       }
     case 'routine-paused':
       return { kind: 'routine-paused', agentId: attention.agentId! }
+    case 'subscription-expiry':
+      return attention.expiry!
     case 'plan-limit':
       return {
         kind: 'plan-limit',
@@ -410,6 +485,9 @@ export class Notifier {
     { attention: Attention; occurredAt: number; timer: NodeJS.Timeout }
   >()
   private readonly activities = new Map<string, Activity>()
+  private readonly limitScope = new LimitActivityScope()
+  // Keep account and registration data off the wire, including on retries.
+  private readonly limitJobs = new WeakMap<PushJob, LimitRecipient>()
   private readonly activityTimers = new Map<string, NodeJS.Timeout>()
   /** Deferred trailing-edge timers for throttled minor `running` updates. */
   private readonly activityThrottleTimers = new Map<string, NodeJS.Timeout>()
@@ -419,11 +497,16 @@ export class Notifier {
   private readonly noticed = new Map<string, Set<string>>()
   /** Latest host session, error, completion, and limit snapshot driving Live Activities. */
   private hostActivity: HostActivitySnapshot | null = null
+  private readonly receipts: ExpiryReceipts
+  private expiry?: Attention
+  private readonly expiryJobs = new Map<string, Map<string, ExpiryDelivery>>()
+  private readonly expiryWithdrawals = new WeakMap<PushJob, ExpiryRecipient>()
   private readonly mergeMs: number
   private readonly runningUpdateMinIntervalMs: number
   private readonly now: () => number
 
   constructor(private readonly options: NotifierOptions) {
+    this.receipts = new ExpiryReceipts(options.userDataPath, 'push')
     this.mergeMs = options.mergeMs ?? MERGE_MS
     this.runningUpdateMinIntervalMs =
       options.runningUpdateMinIntervalMs ?? RUNNING_UPDATE_MIN_INTERVAL_MS
@@ -432,6 +515,12 @@ export class Notifier {
 
   /** Something needs the user. */
   attention(attention: Attention): void {
+    if (attention.kind === 'subscription-expiry') {
+      if (!attention.items) return
+      this.expiry = attention
+      this.expiryChanged()
+      return
+    }
     const agentScoped = attention.kind === 'routine-paused' || attention.kind === 'plan-limit'
     if (agentScoped ? !attention.agentId : !attention.sessionId) return
     // A turn that ended in front of a local window or an actively foregrounded device was seen there.
@@ -533,6 +622,7 @@ export class Notifier {
       return
     }
     if (was !== true) return
+    this.expiryChanged()
     const now = this.now()
     this.pruneStaleOpen(now)
     for (const [subject, entry] of this.open) {
@@ -559,13 +649,24 @@ export class Notifier {
   isJobValid(job: PushJob): boolean {
     const device = this.options.devices().find((entry) => entry.id === job.deviceId)
     if (!device || !reachable(device.push)) return false
-    // Withdrawals and Live Activity ends are cleanup actions and are always allowed through.
-    if (job.type === 'background') return true
+    // A withdrawal can outlive the registration that received the alert.
+    if (job.type === 'background')
+      return (
+        !job.subject.startsWith('subscription:') ||
+        isDeepStrictEqual(this.expiryRecipient(device), this.expiryWithdrawals.get(job))
+      )
     if (job.type === 'activity' && job.action === 'end') return true
     const { choices } = device.push
     if (job.type === 'alert') {
       if (this.held(choices)) return false
       const { event } = job
+      if (event.kind === 'subscription-expiry') {
+        return (
+          choices.subscriptionExpiry !== false &&
+          !this.options.notifiesItself?.(device.id) &&
+          this.expiryDelivery(job, device) !== undefined
+        )
+      }
       if (event.kind === 'permission') {
         const ids = this.waiting.get(event.sessionId)
         if (!ids) return false
@@ -583,6 +684,13 @@ export class Notifier {
       }
       if (event.kind === 'error') {
         return this.open.has(job.subject)
+      }
+      if (event.kind === 'plan-limit') {
+        return (
+          choices.planLimits === true &&
+          !this.options.notifiesItself?.(device.id) &&
+          sameRecipient(this.limitJobs.get(job), this.limitRecipient(device, 'alert'))
+        )
       }
       return true
     }
@@ -602,14 +710,24 @@ export class Notifier {
       if (job.payload.kind !== 'error' && !allowRich) return false
     }
     const focusedSessions = this.options.focusedSessions?.(job.deviceId) ?? []
+    const recipient = this.limitRecipient(device, 'activity')
     const current = this.pickActivityPayload(
       choices,
+      recipient,
       allowRich,
       supportsV2,
       focusedSessions,
       supportsBackgroundActivity(device.push),
     )
     if (!current) return false
+    if (job.payload?.kind === 'limit') {
+      return (
+        job.action === 'update' &&
+        current.kind === 'limit' &&
+        sameRecipient(this.limitJobs.get(job), recipient) &&
+        JSON.stringify(current) === JSON.stringify(job.payload)
+      )
+    }
     if (job.action === 'start') {
       if (!canStartActivity(current)) return false
       if (job.payload && !canStartActivity(job.payload)) return false
@@ -671,18 +789,20 @@ export class Notifier {
 
   /** A device changed its target or choices: its Live Activity follows. */
   deviceChanged(): void {
+    this.expiryChanged()
     this.activitiesChanged()
   }
 
   /** Syncs device Live Activities when the host's running, error, ended, or limit snapshot changes. */
   setActivity(activity: HostActivitySnapshot): void {
-    this.hostActivity = activity
+    this.hostActivity = this.limitScope.apply(activity, limitOwner(this.options))
     this.scheduleActivityExpiry()
     this.activitiesChanged()
   }
 
   /** A device was removed: nothing more goes to it. */
   forget(deviceId: string): void {
+    this.expiryJobs.delete(deviceId)
     this.told.delete(deviceId)
     this.noticed.delete(deviceId)
     this.activities.delete(deviceId)
@@ -701,6 +821,8 @@ export class Notifier {
   stop(): void {
     for (const queued of this.queued.values()) clearTimeout(queued.timer)
     this.queued.clear()
+    this.expiry = undefined
+    this.expiryJobs.clear()
     for (const timer of this.activityTimers.values()) clearTimeout(timer)
     this.activityTimers.clear()
     for (const timer of this.activityThrottleTimers.values()) clearTimeout(timer)
@@ -756,16 +878,40 @@ export class Notifier {
     }
   }
 
+  private limitRecipient(
+    device: NotifierDevice & { account?: string | null; registration?: symbol },
+    kind: 'alert' | 'activity',
+  ): LimitRecipient | undefined {
+    const account = limitOwner(this.options)
+    if (!account || device.account !== account) return
+    if (kind === 'activity' && account !== this.limitScope.account) return
+    const { target, web } = device.push
+    return {
+      account,
+      registration: device.registration,
+      apns: target?.apns,
+      token: target?.apns.token,
+      environment: target?.apns.environment,
+      web: kind === 'alert' ? web : undefined,
+      update: kind === 'activity' ? target?.activity?.update : undefined,
+    }
+  }
+
   /** Queues the attention for a device that wants it now. */
   private consider(
     device: NotifierDevice,
     subject: string,
-    attention: Attention,
+    attention: PendingAttention,
     occurredAt: number,
   ): void {
     const { choices } = device.push
     if (!reachable(device.push) || !wants(choices, attention) || this.held(choices)) return
     if (this.options.notifiesItself?.(device.id)) return
+    if (attention.kind === 'plan-limit') {
+      const recipient = this.limitRecipient(device, 'alert')
+      if (!recipient) return
+      attention = { ...attention, recipient }
+    }
     const { sessionId } = attention
     if (sessionId !== undefined) {
       if (choices.muted.includes(sessionId)) return
@@ -779,16 +925,149 @@ export class Notifier {
     if (queued) clearTimeout(queued.timer)
     const timer = setTimeout(() => {
       this.queued.delete(key)
-      this.deliver(device.id, subject, attention, occurredAt)
+      if (attention.kind === 'subscription-expiry') {
+        void this.deliverExpiry(device.id, attention, occurredAt)
+      } else this.deliver(device.id, subject, attention, occurredAt)
     }, this.mergeMs)
     timer.unref?.()
     this.queued.set(key, { attention, occurredAt, timer })
   }
 
+  /** A paired device can outlive its account's connection. Wait for a matching sign-in. */
+  private expiryRecipient(device: NotifierDevice): ExpiryRecipient | null {
+    const host = this.options.account?.() ?? null
+    const account = device.account ?? null
+    if (otherAccount({ account }, host) || (account !== null && host === null)) return null
+    const { target, web } = device.push
+    return {
+      host,
+      account,
+      registration: device.registration,
+      apns: target ? { ...target.apns } : undefined,
+      web,
+    }
+  }
+
+  /** A new snapshot invalidates delayed deliveries before any replacement is considered. */
+  expiryChanged(): void {
+    const attention = this.expiry
+    if (!attention) return
+    const active = new Map(attention.items!.map((item) => [item.key, item]))
+    for (const device of this.options.devices()) {
+      const subject = subjectOf(attention)
+      const queued = device.id + '\n' + subject
+      clearTimeout(this.queued.get(queued)?.timer)
+      this.queued.delete(queued)
+      const recipient = this.expiryRecipient(device)
+      const jobs = this.expiryJobs.get(device.id)
+      if (jobs) {
+        for (const [tag, delivery] of jobs) {
+          if (!isDeepStrictEqual(recipient, delivery.recipient)) {
+            jobs.delete(tag)
+            this.options.cancel?.(device.id, `tag:${tag}`)
+            continue
+          }
+          const { items, accepted } = delivery
+          if (
+            wants(device.push.choices, attention) &&
+            items.every((item) => {
+              const current = active.get(item.key)
+              return accepted ? current?.agentId === item.agentId : isDeepStrictEqual(current, item)
+            })
+          )
+            continue
+          jobs.delete(tag)
+          const withdrawal: PushJob = {
+            deviceId: device.id,
+            subject: tag,
+            type: 'background',
+            event: { kind: 'withdraw' },
+          }
+          this.expiryWithdrawals.set(withdrawal, delivery.recipient)
+          this.options.send(withdrawal)
+        }
+      }
+      if (recipient && active.size) this.consider(device, subject, attention, this.now())
+    }
+  }
+
+  private async deliverExpiry(
+    deviceId: string,
+    attention: Attention,
+    occurredAt: number,
+  ): Promise<void> {
+    if (!(await this.receipts.ready()) || this.expiry !== attention) return
+    const device = this.options.devices().find((entry) => entry.id === deviceId)
+    if (
+      !device ||
+      !reachable(device.push) ||
+      this.held(device.push.choices) ||
+      !wants(device.push.choices, attention) ||
+      this.options.notifiesItself?.(deviceId)
+    )
+      return
+    const recipient = this.expiryRecipient(device)
+    if (!recipient) return
+    const jobs = this.expiryJobs.get(deviceId) ?? new Map<string, ExpiryDelivery>()
+    const pending = new Set(
+      [...jobs.values()].flatMap(({ items }) => items.map((item) => item.key)),
+    )
+    const items = this.receipts
+      .unseen(deviceId, attention.items!)
+      .filter((item) => !pending.has(item.key))
+    if (!items.length) return
+    const message = expiryMessage(items, this.options.locale?.() ?? 'en')
+    const { kind, key, level, keys, agentId, title, body, titleTemplate, bodyTemplate } = message
+    const subject = 'subscription:' + key
+    const expiry: ExpiryEvent = { kind, key, level, ...(keys ? { keys } : { agentId }) }
+    if (agentId && !items[0]!.anonymous) expiry.route = items[0]!.group
+    const job: PushJob = {
+      deviceId,
+      subject,
+      type: 'alert',
+      event: pushEvent({ ...attention, expiry }),
+      title,
+      body,
+      titleTemplate,
+      bodyTemplate,
+      occurredAt,
+    }
+    jobs.set(subject, { job, items, recipient })
+    this.expiryJobs.set(deviceId, jobs)
+    this.options.send(job)
+  }
+
+  // A replacement profile can inherit the same event key. A late result for the old
+  // route must neither remove nor acknowledge its replacement.
+  private expiryDelivery(job: PushJob, device?: NotifierDevice): ExpiryDelivery | undefined {
+    if (job.type !== 'alert' || job.event.kind !== 'subscription-expiry') return
+    const delivery = this.expiryJobs.get(job.deviceId)?.get(job.subject)
+    if (delivery?.job !== job) return
+    const current = device ?? this.options.devices().find((entry) => entry.id === job.deviceId)
+    if (current && isDeepStrictEqual(this.expiryRecipient(current), delivery.recipient))
+      return delivery
+  }
+
+  /** Release an unsent batch so a later change of presence or preferences can retry it. */
+  notSent(job: PushJob): void {
+    const delivery = this.expiryDelivery(job)
+    if (delivery && !delivery.accepted) this.expiryJobs.get(job.deviceId)?.delete(job.subject)
+  }
+
+  /** Queueing, retrying and rejecting a push never write a receipt. */
+  accepted(job: PushJob): void {
+    const delivery = this.expiryDelivery(job)
+    if (!delivery || delivery.accepted) return
+    delivery.accepted = true
+    void this.receipts
+      .accepted(job.deviceId, delivery.items)
+      .catch(() => this.options.receiptError?.())
+  }
+
   private deliver(
     deviceId: string,
     subject: string,
-    attention: Attention,
+    attention: PendingAttention,
     occurredAt: number,
   ): void {
     const device = this.options.devices().find((entry) => entry.id === deviceId)
@@ -798,13 +1077,20 @@ export class Notifier {
       return
     }
     if (!this.applies(subject, attention)) return
+    if (
+      attention.kind === 'plan-limit' &&
+      (!wants(device.push.choices, attention) ||
+        !sameRecipient(attention.recipient, this.limitRecipient(device, 'alert')))
+    ) {
+      return
+    }
     let told = this.told.get(deviceId)
     if (!told) {
       told = new Map()
       this.told.set(deviceId, told)
     }
     told.set(subject, { kind: attention.kind, requestId: attention.requestId })
-    this.options.send({
+    const job: PushJob = {
       deviceId,
       subject,
       type: 'alert',
@@ -814,7 +1100,9 @@ export class Notifier {
       titleTemplate: attention.titleTemplate,
       bodyTemplate: attention.bodyTemplate,
       occurredAt,
-    })
+    }
+    if (attention.recipient) this.limitJobs.set(job, attention.recipient)
+    this.options.send(job)
   }
 
   /** Whether the attention still needs the user: its request waits, or its turn was not seen. */
@@ -859,15 +1147,6 @@ export class Notifier {
     return latest
   }
 
-  private limitExpiry(
-    limit: NonNullable<HostActivitySnapshot['limit']>,
-    now: number,
-  ): number | null {
-    const cap = (limit.pausedAt ?? now) + LIMIT_ACTIVITY_MS
-    if (limit.resetsAt === undefined) return cap
-    return Math.min(cap, limit.resetsAt)
-  }
-
   /** Earliest future timestamp at which a timed activity entry expires, or null if none remain. */
   private nextActivityExpiry(now: number): number | null {
     const snap = this.hostActivity
@@ -880,9 +1159,13 @@ export class Notifier {
     for (const item of snap.error) consider(item.endedAt + ERROR_ACTIVITY_MS)
     for (const item of snap.ended) consider(item.endedAt + ENDED_ACTIVITY_MS)
     for (const item of snap.background ?? []) consider(item.endedAt + ENDED_ACTIVITY_MS)
-    if (snap.limit && (snap.limit.pausedSessions ?? 0) > 0) {
-      const limitEnd = this.limitExpiry(snap.limit, now)
-      if (limitEnd !== null) consider(limitEnd)
+    const limit = snap.limit
+    if (limit?.pausedAt !== undefined) {
+      const end = Math.min(limit.pausedAt + LIMIT_ACTIVITY_MS, limit.resetsAt ?? Infinity)
+      if (end > now) {
+        consider(end)
+        for (const at of limit.pauseTimes ?? []) consider(at + LIMIT_ACTIVITY_MS)
+      }
     }
     return earliest
   }
@@ -923,6 +1206,7 @@ export class Notifier {
 
   private pickActivityPayload(
     choices: NotificationChoices,
+    recipient: LimitRecipient | undefined,
     allowRich: boolean,
     supportsV2 = allowRich,
     focusedSessions: readonly string[] = [],
@@ -1054,20 +1338,24 @@ export class Notifier {
 
     // P5: plan limit only when at least one session was paused within the 30-minute window
     if (
+      recipient &&
       snap.limit &&
-      (snap.limit.pausedSessions ?? 0) > 0 &&
       choices.planLimits !== false &&
       (snap.limit.resetsAt === undefined || snap.limit.resetsAt > now) &&
-      (snap.limit.pausedAt === undefined || now - snap.limit.pausedAt < LIMIT_ACTIVITY_MS)
+      snap.limit.pausedAt !== undefined &&
+      now - snap.limit.pausedAt < LIMIT_ACTIVITY_MS
     ) {
+      const pausedSessions =
+        snap.limit.pauseTimes?.filter((at) => now - at < LIMIT_ACTIVITY_MS).length ??
+        snap.limit.pausedSessions
       return {
         kind: 'limit',
         agentId: snap.limit.agentId,
         label: snap.limit.label,
         ...(snap.limit.planLabel ? { planLabel: snap.limit.planLabel } : {}),
         ...(snap.limit.resetsAt !== undefined ? { resetsAt: snap.limit.resetsAt } : {}),
-        ...(snap.limit.pausedSessions ? { pausedSessions: snap.limit.pausedSessions } : {}),
-        ...(snap.limit.pausedAt !== undefined ? { pausedAt: snap.limit.pausedAt } : {}),
+        ...(pausedSessions ? { pausedSessions } : {}),
+        pausedAt: snap.limit.pausedAt,
       }
     }
 
@@ -1112,10 +1400,12 @@ export class Notifier {
     // forcibly end an already-active Live Activity with an update token started from the phone.
     const canKeepWhenHeld = Boolean(tokens?.update)
     const focusedSessions = this.options.focusedSessions?.(deviceId) ?? []
+    const recipient = device && this.limitRecipient(device, 'activity')
     const rawPayload =
       enabled && choices && (!held || canKeepWhenHeld)
         ? this.pickActivityPayload(
             choices,
+            recipient,
             allowRich,
             supportsV2,
             focusedSessions,
@@ -1205,6 +1495,7 @@ export class Notifier {
         state?.running &&
         !state.pendingEnd &&
         fingerprint === state.fingerprint &&
+        (payload.kind !== 'limit' || sameRecipient(state.limitRecipient, recipient)) &&
         (state.awaitingToken || state.token === tokens.update) &&
         (refreshIn === null || refreshIn > 0)
       ) {
@@ -1238,9 +1529,13 @@ export class Notifier {
           return
         }
       }
-      this.options.send(buildJob('update', payload))
+      const job = buildJob('update', payload)
+      const limitRecipient = payload.kind === 'limit' ? recipient : undefined
+      if (limitRecipient) this.limitJobs.set(job, limitRecipient)
+      this.options.send(job)
       this.activities.set(deviceId, {
         running: true,
+        limitRecipient,
         fingerprint,
         urgentKey,
         lastSentAt: now,

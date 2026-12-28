@@ -5,6 +5,7 @@ import type {
   ContextBreakdown,
   LastTurnLimit,
   PlanProgress,
+  RoleSuggests,
   StartNotice,
   StillRunning,
 } from '@shared/agent-host'
@@ -364,6 +365,11 @@ export interface BotPreparedSlot {
 
 export interface PendingRequest {
   requestId: string
+  command?: {
+    input: Pick<ToolEntry, 'rawInput' | 'commandInput'>
+    reissued?: true
+    shell: import('../command-safety').Shell | undefined
+  }
   toolEntryId: string
   /** A later segment or mode change cannot make this request less restrictive. */
   ownerDirect: boolean
@@ -577,6 +583,8 @@ export interface Live {
   inFlightWrites: number
   /** 在途写入期间累积了新脏数据，待当前写入结束后立即合并补写一次。 */
   checkpointPending: boolean
+  /** Keep ordinary writes behind an insert until the new positions are known. */
+  historyWrite?: { counter: number; final: boolean; afterShutdown: boolean }
   /** 最近一次持久化写入的结果 Promise，用于子代理卸载前确认落盘完成。 */
   lastWrite: Promise<boolean>
   /** Writes that failed in a row, and when the next may go; 0 while they succeed. */
@@ -697,6 +705,8 @@ export interface Live {
   explicitStartCategories?: Set<ConfigOption['category']>
   /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */
   skipRememberKeys?: Set<string>
+  /** Only for the original user start, including a retry after sign-in. */
+  startRoleSuggestions?: RoleSuggests
   /** Mode option ids populated solely from remembered state, dropped silently if unoffered. */
   rememberedModeKeys?: Set<string>
   /** Mode option ids auto-inherited from a parent session, re-clamped against live `session/new` choices. */

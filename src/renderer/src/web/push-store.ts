@@ -5,6 +5,7 @@
 
 import type { AppCommand } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
+import { isExpiryKey } from '@shared/subscription-expiry'
 
 export interface PushRecord {
   /** The raw public key and the private key's 32 bytes, in base64url, which every host gets. */
@@ -28,6 +29,7 @@ const DATABASE = 'kettu-push'
 const STORE = 'push'
 const RECORD = 'this'
 const PENDING = 'pending'
+const EXPIRY = 'expiry'
 
 /** How long a click waits for a page to open and take it. */
 const PENDING_MS = 60_000
@@ -77,6 +79,18 @@ export async function loadPushRecord(): Promise<PushRecord | null> {
 
 export async function savePushRecord(record: PushRecord): Promise<void> {
   await run('readwrite', (store) => store.put(record, RECORD))
+}
+
+// Separate from the page's pairing record, so updating preferences cannot erase receipts.
+export async function loadExpiryReceipts(): Promise<string[]> {
+  const keys: unknown = await run('readonly', (store) => store.get(EXPIRY))
+  if (keys === undefined) return []
+  if (!Array.isArray(keys) || !keys.every(isExpiryKey)) throw new Error('Invalid expiry receipts')
+  return keys
+}
+
+export async function saveExpiryReceipts(keys: string[]): Promise<void> {
+  await run('readwrite', (store) => store.put(keys.slice(-8192), EXPIRY))
 }
 
 /** Keeps a click for the page a moment, as the worker opens one. */

@@ -11,8 +11,14 @@ export function canShare(sharing: YuyuSharing | null | undefined): boolean {
   return sharing?.account != null && sharing.offered === true
 }
 
+// Enable after the bundled program and automatic cover lifecycle are ready.
+export const PRIVACY_SCREEN: boolean = false
+
 /** Show browser pairing and the hosted web client in desktop onboarding once it is live. */
 export const HOSTED_WEB_APP: boolean = false
+
+/** Subscription dates and account actions in desktop Plan limits and agent details. */
+export const SUBSCRIPTION_ACCOUNTS: boolean = false
 
 /** Workspace sync across all backends, including private relays and plugins. */
 export const CLOUD_SYNC: boolean = true

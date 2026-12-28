@@ -128,6 +128,7 @@ import com.anzhiyu.yuyucode.android.ui.session.sshAccessHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshExecHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshRolloutHeadline
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
+import com.anzhiyu.yuyucode.android.ui.workflow.startsText
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
@@ -661,7 +662,7 @@ private fun PermissionRequestBody(
         distinctPermissionOptionsByLabel(orderPermissionOptions(options, risk))
             .filter { (allowStep != AllowStep.OPEN && !mustShowAll) || !it.option.kind.allows }
     }
-    var unseenAllow by remember(request.id) { mutableStateOf<Pair<String, Map<String, Any?>>?>(null) }
+    var unseenAllow by remember(request.id, tool.commandInput, tool.rawInput) { mutableStateOf<Pair<String, Map<String, Any?>>?>(null) }
     val onAllow: (String, Map<String, Any?>) -> Unit = { decision, payload ->
         when {
             folds?.interceptAllow(true) == true -> Unit
@@ -2435,6 +2436,7 @@ private fun WorkflowProposalRequestBody(
     RegisterRequestFold(folded = titleCut && !titleExpanded) { titleExpanded = true }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!isSave) Text(s.startsText, style = YuyuType.facts, color = colors.ink2)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,

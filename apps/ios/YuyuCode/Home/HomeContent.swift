@@ -57,6 +57,7 @@ struct HomeContent: Equatable {
   }
 
   var runningCount = 0
+  var activity: HomeActivity?
   var pinned: [HomeNode] = []
   var groups: [Group] = []
   /// Drawn as one list of Bots and one of projects: a single computer, or the flat list of all.
@@ -87,9 +88,9 @@ struct HomeContent: Equatable {
     )
     .map { item in
       let list = BotChatList(item.bot, on: item.host)
-      let preview = HomePreview(list.chats, kind: .bot, limits: limits, previous: oldBots[item.id] ?? []) {
-        $0.homeItem(on: item.host)
-      }
+      let preview = HomePreview(
+        list.chats.map { [$0] }, kind: .bot, limits: limits, previous: oldBots[item.id] ?? []
+      ) { $0.homeItem(on: item.host) }
       return HomeBotLine(
         item, running: running.bots[item.id] ?? HomeRunning.Bot(), preview: preview,
         dispatch: dispatch[item.id] ?? HomeDispatch())
@@ -106,10 +107,11 @@ struct HomeContent: Equatable {
     func rows(_ items: [HomeProject]) -> [HomeProject] {
       let shown = items.compactMap { item -> HomeProject? in
         let (total, nodes) = HomeProjectGrouping.preview(item.nodes, pinnedAt: \.pinnedAt, showing: shownNode)
-        if nodes.isEmpty && (item.project == nil || only != .all) { return nil }
+        if nodes.isEmpty && ((item.project == nil && item.workflowHistory.isEmpty) || only != .all) { return nil }
         var project = HomeProject(host: item.host, project: item.project, nodes: nodes, sessionCount: total)
+        project.workflowHistory = item.workflowHistory
         project.preview = HomePreview(
-          project.rows, kind: .project, limits: limits,
+          project.blocks, kind: .project, limits: limits,
           previous: project.currentSessionSort == .activity ? oldProjects[item.id] ?? [] : []
         ) { $0.homeItem }
         return project

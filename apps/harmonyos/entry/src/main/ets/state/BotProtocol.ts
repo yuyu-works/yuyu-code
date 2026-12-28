@@ -179,7 +179,7 @@ import {
   parsePendingConfig,
   parsePermissionRisk,
   parsePermissionRuleMeta,
-  parseRequestTexts,
+  hasOtherRequestContent, parseRequestTexts,
   permissionCommandOf,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
@@ -2607,11 +2607,14 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       mcpTool,
       displayMcpTool,
       rawInput: optStr(raw.rawInput),
+      commandPreview: optStr(rawPerm.commandPreview),
+      commandInput: raw.commandInput == null ? undefined : typeof raw.commandInput === 'string' ? raw.commandInput : '',
       summary: str(raw.reason) || toolTitle,
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
       reason: reason.trim().length > 0 ? reason : optStr(raw.reason),
       texts: permissionResult === undefined ? parseRequestTexts(raw.content) : undefined,
+      hasOtherContent: hasOtherRequestContent(raw.content) || undefined,
       options,
       resolvedOptionId: permissionResult !== undefined
         ? (permissionResult.optionId ?? permissionResult.kind)
