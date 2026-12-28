@@ -120,6 +120,50 @@ private func notification(_ kind: String, _ parts: JSONValue?, _ more: [String: 
     }
   }
 
+  @Test func answersClippedQuestions() throws {
+    let long = "Which files should be exported? " + String(repeating: "Include the test reports. ", count: 16)
+    let trimmed = "  Which files should be exported?  "
+    func entry(_ text: String, secret: Bool = false, multi: Bool = false, allowsText: Bool = true, count: Int = 1)
+      -> ThreadEntry
+    {
+      let question: JSONValue = [
+        "header": "Export", "question": .string(text), "multiSelect": .bool(multi),
+        "options": [["label": "All"], ["label": "Reports"]], "allowsText": .bool(allowsText), "secret": .bool(secret),
+      ]
+      return ThreadEntry(json: [
+        "kind": "tool", "id": "t", "title": "Export", "toolKind": "other", "status": "pending",
+        "content": [], "locations": [],
+        "permission": [
+          "requestId": "r-1", "options": [], "questions": .array(Array(repeating: question, count: count)),
+        ],
+      ])
+    }
+    for limit in [80, 140, 400, 0] {
+      let question = limit == 0 ? trimmed : long
+      let body = limit == 0 ? trimmed : String(long.prefix(limit - 1)) + "…"
+      let push = try content("permission", nil, ["body": .string(body), "actionKind": "question", "requestId": "r-1"])
+      var notice = try #require(PushNotice(push))
+      #expect(notice.requestText != question)
+      let live = [entry(question)]
+      #expect(notice.checkNotificationQuestion(entries: live, choice: 1) == .allow)
+      #expect(notice.checkNotificationQuestion(entries: live) == .allow)
+      notice.requestText = nil
+      #expect(notice.checkNotificationQuestion(entries: live) == .allow)
+    }
+    let question = "Which files should be exported?"
+    let push = try content(
+      "permission", nil, ["body": .string(question), "actionKind": "question", "requestId": "r-1"])
+    let notice = try #require(PushNotice(push))
+    let live = [entry(question)]
+    #expect(notice.checkNotificationQuestion(entries: [entry(question, secret: true)]) == .allow)
+    #expect(notice.checkNotificationQuestion(entries: live, choice: 2) == .reject)
+    #expect(notice.checkNotificationQuestion(entries: [entry(question, multi: true)]) == .reject)
+    #expect(notice.checkNotificationQuestion(entries: [entry(question, allowsText: false)]) == .reject)
+    #expect(notice.checkNotificationQuestion(entries: [entry(question, count: 2)]) == .reject)
+    #expect(notice.checkNotificationQuestion(entries: []) == .notFound)
+    #expect(notice.checkNotificationQuestion(entries: live + live) == .reject)
+  }
+
   @Test func leavesTheAnswersToTheHost() throws {
     let answers: [String: JSONValue] = [
       "requestId": "r-1", "agentId": "codex",

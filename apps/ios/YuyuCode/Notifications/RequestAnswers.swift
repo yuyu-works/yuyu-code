@@ -592,29 +592,13 @@ private nonisolated enum InlineRequest {
     }
   }
 
-  private static func pending(_ notice: PushNotice, _ entries: [ThreadEntry]) throws -> ToolEntry {
-    guard notice.kind == .permission, let id = notice.requestId, !id.isEmpty else { throw InlineApprovalRejected() }
-    let matches = entries.compactMap { entry -> ToolEntry? in
-      switch entry {
-      case .tool(let tool) where tool.permissionResult == nil && tool.permission?.requestId == id:
-        return tool
-      case .botWorkRequest(let work) where work.waits && work.permission?.requestId == id:
-        return work.syntheticToolEntry
-      default: return nil
-      }
-    }
-    guard let tool = matches.first else { throw HostRequestError(code: "not_found", message: "") }
-    guard matches.count == 1 else { throw InlineApprovalRejected() }
-    return tool
-  }
-
   static func checkQuestion(_ notice: PushNotice, _ client: HostClient, choice: Int? = nil) async throws {
-    guard let session = notice.sessionId, let shown = notice.requestText else { throw InlineApprovalRejected() }
+    guard let session = notice.sessionId else { throw InlineApprovalRejected() }
     let live = try await entries(client, session)
-    let tool = try pending(notice, live)
-    guard let questions = tool.permission?.questions, questions.count == 1, let question = questions.first,
-      !question.secret, !question.multiSelect, !shown.isEmpty, shown.utf8.elementsEqual(question.question.utf8),
-      choice.map({ question.options.indices.contains($0) }) ?? question.allowsText
-    else { throw InlineApprovalRejected() }
+    switch notice.checkNotificationQuestion(entries: live, choice: choice) {
+    case .allow: return
+    case .notFound: throw HostRequestError(code: "not_found", message: "")
+    case .reject: throw InlineApprovalRejected()
+    }
   }
 }

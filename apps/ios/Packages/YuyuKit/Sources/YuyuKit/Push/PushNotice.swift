@@ -329,6 +329,30 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     return .notFound
   }
 
+  public enum NotificationQuestionCheck: Equatable, Sendable {
+    case allow, reject, notFound
+  }
+
+  /// Push previews may be clipped or absent. Validate the answer against the pending question.
+  public func checkNotificationQuestion(entries: [ThreadEntry], choice: Int? = nil) -> NotificationQuestionCheck {
+    guard kind == .permission, let id = requestId, !id.isEmpty else { return .reject }
+    let matches = entries.compactMap { entry -> ToolEntry? in
+      switch entry {
+      case .tool(let tool) where tool.permissionResult == nil && tool.permission?.requestId == id:
+        return tool
+      case .botWorkRequest(let work) where work.waits && work.permission?.requestId == id:
+        return work.syntheticToolEntry
+      default: return nil
+      }
+    }
+    guard let tool = matches.first else { return .notFound }
+    guard matches.count == 1, let questions = tool.permission?.questions, questions.count == 1,
+      let question = questions.first, !question.multiSelect,
+      choice.map({ question.options.indices.contains($0) }) ?? question.allowsText
+    else { return .reject }
+    return .allow
+  }
+
   /// Builds a single-question custom ("Something else") answer from inline notification text input.
   /// Returns nil when the typed string is empty or whitespace-only.
   public static func questionTextAnswer(from rawText: String) -> QuestionAnswer? {
