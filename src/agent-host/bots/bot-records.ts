@@ -360,6 +360,12 @@ export class BotRecords {
     return true
   }
 
+  async deletedRequests(): Promise<Set<string> | null> {
+    const answer = await this.call('lists', { kind: 'request_deletion' })
+    if (!answer) return null
+    return new Set(answer.result.flatMap(({ rows }) => rows.map(({ id }) => id)))
+  }
+
   async pendingHandoffDeletions(): Promise<HandoffDeletion[]> {
     const answer = await this.call('lists', { kind: 'handoff_deletion' })
     if (!answer) return []

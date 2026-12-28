@@ -215,6 +215,37 @@ describe('requests saved before the database', () => {
     expect(existsSync(requestsFile(dir))).toBe(false)
   })
 
+  it.each(['before', 'failed', 'after'])(
+    'never requeues completed fallback work when deletion stops %s commit',
+    async (cut) => {
+      const dir = await tempFolder('kettu-bot-storage-')
+      const records = flakyRecords(dir)
+      const store = openStorage(dir, records)
+      const queued = request(1, { status: 'queued', startedAt: null, endedAt: null })
+      const done = request(1, { updatedAt: 20, endedAt: 20, summary: 'Done' })
+      await store.saveRequests([queued])
+      records.down = true
+      expect(await store.saveRequests([done])).toBe(false)
+      records.down = cut === 'failed'
+      if (cut === 'failed') {
+        expect(await store.saveRequests([], [done.id])).toBe(false)
+      } else {
+        const commit = store.records.saveRequests.bind(store.records)
+        vi.spyOn(store.records, 'saveRequests').mockImplementationOnce(async (...args) => {
+          if (cut === 'after') await commit(...args)
+          throw new Error('Stopped')
+        })
+        await expect(store.saveRequests([], [done.id])).rejects.toThrow('Stopped')
+      }
+      await store.close()
+      for (let i = 0; i < 2; i++) {
+        const next = openStorage(dir)
+        expect(await next.loadRequests()).toMatchObject(cut === 'after' ? [] : [done])
+        await next.close()
+      }
+    },
+  )
+
   it('keeps unrelated writes when the fallback cannot drop deleted work', async () => {
     const dir = await tempFolder('kettu-bot-storage-')
     const records = flakyRecords(dir)
@@ -225,13 +256,12 @@ describe('requests saved before the database', () => {
     records.down = true
     expect(await store.saveRequests([removed, { ...kept, title: 'Pending' }])).toBe(false)
     records.down = false
-    const unblock = blockFileWrites(requestsFile(dir))
+    const file = store.requests as unknown as { dropFile(): Promise<void> }
+    vi.spyOn(file, 'dropFile').mockRejectedValueOnce(new Error('blocked removal'))
     const updated = { ...kept, title: 'Saved', updatedAt: 50 }
-    await expect(store.saveRequests([updated], [removed.id])).rejects.toThrow('blocked write')
+    await expect(store.saveRequests([updated], [removed.id])).rejects.toThrow('blocked removal')
     expect(await store.records.requests([kept.id])).toMatchObject([updated])
-    expect(await store.records.requests([removed.id])).toHaveLength(1)
-    unblock()
-    expect(await store.saveRequests([updated], [removed.id])).toBe(true)
+    expect(await store.records.requests([removed.id])).toHaveLength(0)
     await store.close()
     expect(await openStorage(dir).loadRequests()).toMatchObject([updated])
   })

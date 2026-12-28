@@ -1,7 +1,9 @@
 // The Bots' requests on disk: each is a row of the Bots' database, and the file they were all in
 // before is moved there, takes what the database cannot, and is left behind for older versions.
 
+import { existsSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
+import path from 'node:path'
 import type { BotPageCursor } from '@shared/bot-paging'
 import { BOT_TERMINAL_STATUSES, type BotRequest } from '@shared/bots'
 import { writeFileAtomic, type LogFn } from '../storage'
@@ -86,10 +88,20 @@ export class RequestStore implements RequestSource {
   async load(): Promise<LoadedRequests> {
     const held = await this.readFile()
     await this.rows.load()
+    const deleted = held && (await this.records.deletedRequests())
+    if (held && !deleted) {
+      // Only a legacy file with no database can safely stand alone.
+      const db = path.join(path.dirname(this.file), BOT_RECORDS_FILE)
+      if (existsSync(db)) throw new Error('Cannot check deleted work')
+    }
+    if (held && deleted?.size) {
+      held.requests = held.requests.filter(({ id }) => !deleted.has(id))
+    }
     const moved = held === null || (await this.moveIn(held.requests))
     if (held && moved) {
       await this.dropFile()
       await held.finish()
+      if (deleted?.size && !this.stuck) await this.records.removeList('request_deletion', '')
     }
     // Only what stays in memory is compared from here on.
     for (const { id } of held?.requests ?? []) this.records.forgetRequest(id)
@@ -198,40 +210,38 @@ export class RequestStore implements RequestSource {
     removed: readonly string[] = [],
     deletions?: readonly HandoffDeletion[],
   ): Promise<boolean> {
-    // A crash after the database commit must not import deleted work from the old file.
-    const updateFileFirst = this.inFile && removed.length > 0
     if (removed.length && this.stuck) {
       await this.records.saveRequests(requests)
       return false
     }
-    if (updateFileFirst) {
-      try {
-        await this.writeFallback(requests, removed)
-      } catch (error) {
-        // An unavailable file blocks deletion, but other work can still be saved.
-        await this.records.saveRequests(requests)
-        throw error
-      }
-    }
     const saved = await this.records.saveRequests(requests, removed, deletions)
-    if (!saved && !updateFileFirst) await this.writeFallback(requests, removed)
-    if (saved && this.inFile) await this.dropFile()
+    if (!saved) {
+      // Until commit the file may be the only copy of a completion. Keep it alongside new work.
+      const keep = new Set(removed)
+      const previous =
+        this.inFile && keep.size
+          ? (JSON.parse(await readFile(this.file, 'utf8')) as RequestsEnvelope).requests
+          : []
+      await this.writeFallback(requests, previous.filter(({ id }) => keep.has(id)))
+    } else {
+      if (this.inFile) await this.dropFile()
+      if (removed.length) await this.records.removeList('request_deletion', '')
+    }
     this.inFile = !saved
     return saved
   }
 
   private async writeFallback(
     requests: readonly BotRequest[],
-    removed: readonly string[],
+    retained: readonly BotRequest[],
   ): Promise<void> {
-    for (const id of removed) this.retryAgainst.delete(id)
     for (const request of requests) {
       const digest = this.records.savedRequestDigest(request.id)
       if (!digest) continue
       if (this.records.isRequestSaved(request)) this.retryAgainst.delete(request.id)
       else this.retryAgainst.set(request.id, digest)
     }
-    await this.writeFile(requests, Object.fromEntries(this.retryAgainst))
+    await this.writeFile([...requests, ...retained], Object.fromEntries(this.retryAgainst))
   }
 
   private async writeFile(
