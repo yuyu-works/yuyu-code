@@ -3,6 +3,8 @@
 
 import {
   AnswerNotShown,
+  AnswerPause,
+  askedRequestOf,
   DrawnItem,
   extractLastAgentMessage,
   inboxFilterMatches,
@@ -14,9 +16,11 @@ import {
   requestTakes,
   SecondTap,
   sendAnswer,
+  taskNeedKey,
 } from '@yuyu/kit';
 import type {
   AnswerCheck,
+  AskedRequest,
   ArtifactSummary,
   DecisionEntry,
   ElicitationFormValue,
@@ -26,7 +30,14 @@ import type {
   QuestionAnswer,
   TaskViewSummary,
 } from '@yuyu/kit';
-import type { AppStore } from '../state/AppStore';
+import type { AnswerOutcome, AppStore } from '../state/AppStore';
+import type { BotActionError } from '../state/BotActionFeedback';
+import {
+  evaluateAnswerOutcome,
+  formatRequestAnswerError,
+  isNotFoundAnswerError,
+} from '../state/RequestAnswerFeedback';
+import { HostRequestNotStarted, ownAnswers } from '../state/HostSessions';
 import type { RevisionTarget } from '../state/ArtifactRevision';
 import { backSteps } from '../state/BackSteps';
 import { pendingPlanKey } from '../state/RequestStore';
@@ -40,7 +51,8 @@ import { routineCopy } from '../theme/RoutineStrings';
 import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { ANSWER_WAIT_OPACITY, showSwitchedTitle } from './AnswerSwitch';
 import { EmbeddedArtifactViewer } from './ArtifactLinkHosts';
 import type { LinkedArtifact } from './ArtifactLinkHosts';
 import { BotChannelReplyCard, BotDeliveryCard, BotWorkRequestCard } from './BotThreadCardsV2';
@@ -81,10 +93,23 @@ export struct RequestSheet {
     return resolveProtectedPalette(this.isDark);
   }
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
   @Prop initialItemId: string = '';
   @Prop scopeHostId: string | null = null;
   @Prop inboxFilter: InboxNeedFilter = 'all';
   @State activeIndex: number = 0;
+  /** The request shown took the place of one handled elsewhere a moment ago; see `AnswerPause`. */
+  @State answersWait: boolean = false;
+  @State titleOpacity: number = 1;
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+    const item = this.current();
+    if (waits && !this.pause.isOpening && !this.pause.isRevealing && item !== undefined) {
+      const summary = needItemSummary(item, this.askStateFor(item), this.taskViewFor(item), this.lang);
+      showSwitchedTitle(this.getUIContext(), `${item.title}, ${summary}`, this.store.reduceMotion,
+        (opacity: number): void => { this.titleOpacity = opacity; });
+    }
+  });
   /** `NeedItem.id` of the item shown: it stays while others come and go around it. */
   @State shownId: string = '';
   /** The item on the screen, as its title tells; see `ReviewItemTitle`. */
@@ -96,8 +121,11 @@ export struct RequestSheet {
   @State compareHostId: string = '';
   @State compareSessionId: string = '';
   private compareItem: NeedItem | undefined = undefined;
+  private compareRequest: OpenRequest | undefined = undefined;
+  private closed: boolean = false;
   private compareCheck: AnswerCheck | undefined = undefined;
   private secondTap: SecondTap = new SecondTap();
+  private answering: boolean = false;
   @State private preview: LinkedArtifact | undefined = undefined;
   @State private previewOpen: boolean = false;
   private pendingLink: number | undefined = undefined;
@@ -107,11 +135,8 @@ export struct RequestSheet {
   onOpenSession: (sessionId: string) => void = () => {};
   onRevise?: (target: RevisionTarget, prompt: string) => void;
 
-  aboutToDisappear(): void {
-    this.cancelLink();
-  }
-
   aboutToAppear(): void {
+    this.closed = false;
     this.store.refreshPendingAsks();
     const list = this.items();
     if (this.initialItemId.length > 0) {
@@ -122,6 +147,8 @@ export struct RequestSheet {
     }
     this.shownId = this.current()?.id ?? '';
     this.secondTap.choose(this.shownAnswerId());
+    this.pause.setActive(this.hostForeground);
+    this.pauseIfMoved();
     this.ensureJustSaidLoaded();
   }
 
@@ -134,11 +161,40 @@ export struct RequestSheet {
     }
     const id = item?.id ?? '';
     if (this.activeIndex !== index) this.activeIndex = index;
+    this.pauseIfMoved();
     if (this.shownId === id) return;
     this.shownId = id;
     this.secondTap.show(this.shownAnswerId(), Date.now());
     this.justSaidExpanded = false;
     this.ensureJustSaidLoaded();
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.cancelLink();
+    this.pause.dispose();
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
+  private pauseIfMoved(): void {
+    const item = this.current();
+    this.pause.show(item === undefined ? undefined : this.askedOf(item));
+  }
+
+  private askedOf(item: NeedItem): AskedRequest {
+    const req = this.activeRequestOf(item);
+    if (req !== undefined) return askedRequestOf(item.sessionId ?? item.id, req);
+    if (item.task !== undefined) {
+      const view = this.taskViewFor(item);
+      const need = view !== undefined && view.needs.length > 0 ? view.needs[0] : undefined;
+      if (need !== undefined) {
+        return { key: `${item.id}\n${taskNeedKey(need)}`, answers: [], loading: false };
+      }
+    }
+    return { key: item.id, answers: [], loading: true };
   }
 
   private items(): NeedItem[] {
@@ -176,6 +232,8 @@ export struct RequestSheet {
     this.activeIndex = next;
     this.shownId = this.items()[next].id;
     this.secondTap.choose(this.shownAnswerId());
+    this.pause.choose();
+    this.pauseIfMoved();
     this.justSaidExpanded = false;
     this.ensureJustSaidLoaded();
   }
@@ -200,9 +258,9 @@ export struct RequestSheet {
   }
 
   /** Names the item together with what it asks; the title drawn for it carries this. */
-  private answerIdOf(item: NeedItem): string {
-    const request = this.activeRequestOf(item);
-    const id = `${item.id}\u0001${requestAnswerId(request)}`;
+  private answerIdOf(item: NeedItem, originalRequest?: OpenRequest): string {
+    const request = originalRequest ?? this.activeRequestOf(item);
+    const id = JSON.stringify([item.hostId, item.sessionId ?? '', item.id, requestAnswerId(request)]);
     const work = request?.entry?.botWorkRequest;
     const form = request?.entry?.genUi;
     const plan = work?.step?.permission ?? request?.entry?.permission;
@@ -274,9 +332,13 @@ export struct RequestSheet {
   private checkFor(item: NeedItem): AnswerCheck {
     const id = this.answerIdOf(item);
     const req = this.activeRequestOf(item);
+    const permission = JSON.stringify(req?.entry?.permission);
     return (sentTo: string): void => {
       const shown = this.current();
-      if (shown !== undefined && this.answerIdOf(shown) === id && this.drawn.id === id &&
+      if (this.closed) throw new AnswerNotShown('');
+      if (this.hostForeground && !this.answersWait && shown !== undefined && shown.hostOnline &&
+        this.answerIdOf(shown) === id && this.drawn.id === id &&
+        JSON.stringify(this.activeRequestOf(shown)?.entry?.permission) === permission &&
         req !== undefined && requestTakes(req, sentTo)) {
         // Without a word: the first tap was sent.
         if (this.secondTap.drops(id, Date.now())) throw new AnswerNotShown('');
@@ -290,17 +352,38 @@ export struct RequestSheet {
   }
 
   /** Sends an answer given on a card that does not take the check itself, then moves on. */
-  private async answerOnCard(item: NeedItem, send: (check: AnswerCheck) => Promise<void>): Promise<void> {
-    const request = this.activeRequestOf(item);
-    const formId = request?.kind === 'mcp_ask' ? request.entry?.permission?.requestId : undefined;
+  private async answerOnCard(item: NeedItem, send: (check: AnswerCheck) => Promise<AnswerOutcome>): Promise<void> {
+    if (this.closed || this.answering || this.answersWait || !this.hostForeground) return;
+    const req = this.activeRequestOf(item);
+    const key = this.answerIdOf(item);
+    this.answering = true;
     const original = this.askStateFor(item);
     try {
-      await send(this.checkFor(item));
+      const outcome = await send(this.checkFor(item));
+      if (this.closed || key !== this.shownAnswerId() || outcome === undefined) return;
+      const decision = evaluateAnswerOutcome(outcome, this.lang);
+      if (!decision.leaveRequest) {
+        if (item.sessionId !== undefined) this.store.clearActionIssue(item.sessionId);
+        if (decision.message.length > 0) {
+          this.store.showToast(decision.message, '', undefined, 'alert', 4.5);
+        }
+        return;
+      }
     } catch (err) {
-      if (err instanceof AnswerNotShown) return;
-      throw err as Error;
+      if (this.closed || key !== this.shownAnswerId() || err instanceof AnswerNotShown) return;
+      if (req?.kind === 'mcp_ask' && err instanceof HostRequestNotStarted) throw err;
+      if (isNotFoundAnswerError(err as Object)) {
+        this.store.showToast(this.store.requestsGoneText());
+        this.handleAnswered(item, req, original);
+        return;
+      }
+      if (item.sessionId !== undefined) this.store.clearActionIssue(item.sessionId);
+      this.store.showToast(formatRequestAnswerError(err as BotActionError, this.lang), '', undefined, 'alert', 4.5);
+      return;
+    } finally {
+      this.answering = false;
     }
-    this.handleAnswered(item, formId, original);
+    this.handleAnswered(item, req, original);
   }
 
   private lastAgentMessageFor(item: NeedItem): string {
@@ -323,11 +406,13 @@ export struct RequestSheet {
     return '#00' + this.approvalPalette().subtle.substring(1);
   }
 
-  private handleAnswered(item: NeedItem, formId?: string, original?: PendingSessionAskState): void {
+  private handleAnswered(item: NeedItem, req: OpenRequest | undefined, original?: PendingSessionAskState): void {
+    // A pending session can already have another first request when the old reply arrives.
+    if (this.closed || req === undefined || this.shownAnswerId() !== this.answerIdOf(item, req)) return;
     const index = this.safeIndex();
-    const req = this.activeRequestOf(item);
     if (item.sessionId !== undefined) {
-      this.store.markRequestAnsweredOptimistically(item.sessionId, req?.id, formId, original);
+      const formId = req.kind === 'mcp_ask' ? req.entry?.permission?.requestId : undefined;
+      this.store.markRequestAnsweredOptimistically(item.sessionId, req.id, formId, original);
     }
     this.justSaidExpanded = false;
     if (this.items().length === 0) {
@@ -486,9 +571,10 @@ export struct RequestSheet {
             this.onOpenSession(item.sessionId!);
           },
           check: this.checkFor(item),
-          onAnswered: (): void => this.handleAnswered(item),
+          onAnswered: (): void => this.handleAnswered(item, req),
           onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
             this.compareItem = item;
+            this.compareRequest = req;
             this.compareCheck = this.checkFor(item);
             this.compareDecision = decEntry;
             this.compareInitialOptionId = selectedOptionId;
@@ -508,7 +594,7 @@ export struct RequestSheet {
           online: item.hostOnline,
           isDark: this.isDark,
           onSubmit: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
-            this.answerOnCard(item, (check: AnswerCheck): Promise<void> =>
+            this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
               this.store.submitQuestion(item.sessionId!, requestId, answers, check)),
         });
       } else if (req.kind === 'mcp_ask' && req.entry?.permission !== undefined && item.sessionId !== undefined) {
@@ -520,10 +606,10 @@ export struct RequestSheet {
           online: item.hostOnline,
           isDark: this.isDark,
           onSubmitForm: (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> =>
-            this.answerOnCard(item, (check: AnswerCheck): Promise<void> =>
+            this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
               this.store.submitElicitationForm(item.sessionId!, requestId, values, check)),
           onRespondOption: (requestId: string, optionId: string): Promise<void> =>
-            this.answerOnCard(item, (check: AnswerCheck): Promise<void> =>
+            this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
               this.store.resolvePermission(item.sessionId!, requestId, optionId, undefined, check)),
         });
       } else if (req.kind === 'bot_channel_reply' && req.entry?.botChannelReply !== undefined) {
@@ -536,7 +622,7 @@ export struct RequestSheet {
           lang: this.lang,
           isDark: this.isDark,
           check: this.checkFor(item),
-          onAnswered: (): void => this.handleAnswered(item),
+          onAnswered: (): void => this.handleAnswered(item, req),
         });
       } else if (req.kind === 'bot_work_request' && req.entry?.botWorkRequest !== undefined &&
         item.sessionId !== undefined) {
@@ -555,7 +641,7 @@ export struct RequestSheet {
             this.onOpenSession(fid);
           },
           check: this.checkFor(item),
-          onAnswered: (): void => this.handleAnswered(item),
+          onAnswered: (): void => this.handleAnswered(item, req),
         });
       } else if (req.kind === 'bot_delivery' && req.entry?.botDelivery !== undefined) {
         BotDeliveryCard({
@@ -571,7 +657,7 @@ export struct RequestSheet {
             this.onOpenSession(fid);
           },
           check: this.checkFor(item),
-          onAnswered: (): void => this.handleAnswered(item),
+          onAnswered: (): void => this.handleAnswered(item, req),
         });
       } else if (req.kind === 'genui' && req.entry?.genUi !== undefined && item.sessionId !== undefined) {
         GenUiCard({
@@ -590,12 +676,12 @@ export struct RequestSheet {
             state: GenUiStateMap,
             label?: string,
             summary?: string,
-          ): Promise<void> => this.answerOnCard(item, (check: AnswerCheck): Promise<void> =>
-            sendAnswer(entryId, check, (): Promise<void> =>
+          ): Promise<void> => this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
+            sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
               this.store.genUiSubmit(item.sessionId!, entryId, action, state, label, summary))),
           onDismiss: (entryId: string): Promise<void> =>
-            this.answerOnCard(item, (check: AnswerCheck): Promise<void> =>
-              sendAnswer(entryId, check, (): Promise<void> => this.store.genUiDismiss(item.sessionId!, entryId))),
+            this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
+              sendAnswer(entryId, check, (): Promise<AnswerOutcome> => this.store.genUiDismiss(item.sessionId!, entryId))),
           onPromote: (entryId: string): Promise<string | undefined> =>
             this.store.genUiPromote(item.sessionId!, entryId),
         });
@@ -720,7 +806,8 @@ export struct RequestSheet {
             titleSize: 15,
             weight: FontWeight.Medium,
             drawn: this.drawn,
-          });
+          })
+            .opacity(this.titleOpacity);
           Row({ space: 5 }) {
             HostIcon({
               platform: item.hostPlatform,
@@ -750,6 +837,8 @@ export struct RequestSheet {
           this.NeedBody(item);
         }
         .width('100%')
+        .enabled(!this.answersWait)
+        .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
         .padding({ left: 16, right: 16, bottom: 12 });
       }
       .scrollBar(BarState.Off)
@@ -901,7 +990,7 @@ export struct RequestSheet {
           onAnswered: (): void => {
             const answered = this.compareItem;
             this.compareDecision = null;
-            if (answered !== undefined) this.handleAnswered(answered);
+            if (answered !== undefined) this.handleAnswered(answered, this.compareRequest);
           },
         });
       }

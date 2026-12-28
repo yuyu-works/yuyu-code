@@ -5,12 +5,17 @@ import { showAppAlert } from '../state/AppAlert';
 import { botLastWorkTimestamp } from '@yuyu/kit';
 import type { BotView } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import {
+  botActionFailedLead,
+  idleBotsKeepBatchLeads,
+} from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botV2Strings, relativeTimeText } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotAvatarView } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
+import { ToastOverlay } from './ToastOverlay';
 
 @Component
 export struct IdleBotsCleanupSheet {
@@ -21,6 +26,7 @@ export struct IdleBotsCleanupSheet {
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @State busyId: string = '';
+  @State busyAll: boolean = false;
 
   onDismiss: () => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
@@ -29,7 +35,12 @@ export struct IdleBotsCleanupSheet {
     this.closed = true;
   }
 
+  private hasAnyOnlineBot(): boolean {
+    return this.idleBots.some((b: BotView): boolean => this.store.isHostConnected(b.hostId));
+  }
+
   private async dismissAll(): Promise<void> {
+    if (this.busyAll || this.busyId.length > 0 || !this.hasAnyOnlineBot()) return;
     const byHost = new Map<string, string[]>();
     for (let i = 0; i < this.idleBots.length; i++) {
       const b = this.idleBots[i];
@@ -38,34 +49,84 @@ export struct IdleBotsCleanupSheet {
       byHost.set(b.hostId, arr);
     }
     const entries = Array.from(byHost.entries());
-    for (let i = 0; i < entries.length; i++) {
-      try {
-        await this.store.dismissIdleBots(entries[i][0], entries[i][1]);
-      } catch { /* ignore */ }
+    const leads = idleBotsKeepBatchLeads(this.lang);
+    this.busyAll = true;
+    try {
+      const outcome = await this.store.runBotBatchAction(
+        'bot:idle:dismissAll',
+        entries,
+        leads[0],
+        leads[1],
+        this.lang,
+        async (entry: [string, string[]]): Promise<void> => {
+          await this.store.dismissIdleBots(entry[0], entry[1]);
+        },
+        (entry: [string, string[]]): number => entry[1].length,
+      );
+      if (!this.closed && !outcome.skipped && outcome.failed === 0) {
+        this.onDismiss();
+      }
+    } finally {
+      this.busyAll = false;
     }
-    this.onDismiss();
   }
 
   private async dismissOne(bot: BotView): Promise<void> {
-    if (this.busyId.length > 0) return;
+    if (this.busyId.length > 0 || this.busyAll || !this.store.isHostConnected(bot.hostId)) return;
     this.busyId = bot.id;
     try {
-      await this.store.dismissIdleBots(bot.hostId, [bot.id]);
-    } catch { /* ignore */ }
-    this.busyId = '';
+      await this.store.runBotAction(
+        `bot:idle:keep:${bot.hostId}/${bot.id}`,
+        botActionFailedLead('bot_keep_idle', this.lang),
+        this.lang,
+        async (): Promise<void> => {
+          await this.store.dismissIdleBots(bot.hostId, [bot.id]);
+        },
+      );
+    } finally {
+      this.busyId = '';
+    }
   }
 
   private async pauseOne(bot: BotView): Promise<void> {
-    if (this.busyId.length > 0) return;
+    if (this.busyId.length > 0 || this.busyAll || !this.store.isHostConnected(bot.hostId)) return;
     this.busyId = bot.id;
     try {
-      await this.store.setBotPaused(bot.hostId, bot.id, true);
-      await this.store.dismissIdleBots(bot.hostId, [bot.id]);
-    } catch { /* ignore */ }
-    this.busyId = '';
+      const paused = await this.store.toggleBotPausedAction(bot.hostId, bot.id, true, this.lang);
+      if (paused) {
+        await this.store.runBotAction(
+          `bot:idle:keep:${bot.hostId}/${bot.id}`,
+          botActionFailedLead('bot_keep_idle', this.lang),
+          this.lang,
+          async (): Promise<void> => {
+            await this.store.dismissIdleBots(bot.hostId, [bot.id]);
+          },
+        );
+      }
+    } finally {
+      this.busyId = '';
+    }
+  }
+
+  private async deleteOne(bot: BotView): Promise<void> {
+    if (this.busyId.length > 0 || this.busyAll || !this.store.isHostConnected(bot.hostId)) return;
+    this.busyId = bot.id;
+    try {
+      await this.store.runBotAction(
+        `bot:idle:delete:${bot.hostId}/${bot.id}`,
+        botActionFailedLead('bot_delete', this.lang),
+        this.lang,
+        async (): Promise<void> => {
+          await this.store.deleteBot(bot.hostId, bot.id, true);
+        },
+      );
+    } finally {
+      this.busyId = '';
+    }
   }
 
   private confirmDeleteOne(bot: BotView): void {
+    if (this.busyId.length > 0 || this.busyAll || !this.store.isHostConnected(bot.hostId)) return;
     const s = botV2Strings(this.lang);
     const hostId = bot.hostId;
     const id = bot.id;
@@ -78,7 +139,8 @@ export struct IdleBotsCleanupSheet {
         value: s.deletePermanently,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.deleteBot(hostId, id, true).catch(() => {});
+          const next = current();
+          if (!this.closed && next !== undefined && next.name === bot.name) void this.deleteOne(next);
         },
       },
     }, (): boolean => !this.closed && current() !== undefined,
@@ -98,7 +160,8 @@ export struct IdleBotsCleanupSheet {
   }
 
   build() {
-    Column({ space: 10 }) {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column({ space: 10 }) {
       Row({ space: 8 }) {
         Text(botV2Strings(this.lang).cleanUpIdleBots)
           .fontSize(scaledFont(16.5, this.store.textSizeIndex))
@@ -110,6 +173,8 @@ export struct IdleBotsCleanupSheet {
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control)
+            .enabled(this.hasAnyOnlineBot() && !this.busyAll && this.busyId.length === 0)
+            .opacity(this.hasAnyOnlineBot() && !this.busyAll && this.busyId.length === 0 ? 1 : 0.45)
             .onClick((): void => { void this.dismissAll(); });
         }
         Stack({ alignContent: Alignment.Center }) {
@@ -178,7 +243,7 @@ export struct IdleBotsCleanupSheet {
                   .backgroundColor(this.palette.card)
                   .border({ width: 0.5, color: this.palette.line })
                   .borderRadius(9)
-                  .enabled(this.busyId.length === 0)
+                  .enabled(this.store.isHostConnected(bot.hostId) && this.busyId.length === 0 && !this.busyAll)
                   .onClick((): void => { void this.dismissOne(bot); });
 
                 if (!bot.paused) {
@@ -190,7 +255,7 @@ export struct IdleBotsCleanupSheet {
                     .backgroundColor(this.palette.card)
                     .border({ width: 0.5, color: this.palette.line })
                     .borderRadius(9)
-                    .enabled(this.busyId.length === 0)
+                    .enabled(this.store.isHostConnected(bot.hostId) && this.busyId.length === 0 && !this.busyAll)
                     .onClick((): void => { void this.pauseOne(bot); });
                 }
 
@@ -201,7 +266,7 @@ export struct IdleBotsCleanupSheet {
                   .fontColor(this.palette.dangerStrong)
                   .backgroundColor(this.palette.dangerTint)
                   .borderRadius(9)
-                  .enabled(this.busyId.length === 0)
+                  .enabled(this.store.isHostConnected(bot.hostId) && this.busyId.length === 0 && !this.busyAll)
                   .onClick((): void => this.confirmDeleteOne(bot));
               }
               .width('100%');
@@ -222,5 +287,15 @@ export struct IdleBotsCleanupSheet {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.card);
+
+      ToastOverlay({
+        palette: this.palette,
+        textSizeIndex: this.store.textSizeIndex,
+        bottomOffset: 24,
+        language: this.lang,
+      });
+    }
+    .width('100%')
+    .height('100%');
   }
 }

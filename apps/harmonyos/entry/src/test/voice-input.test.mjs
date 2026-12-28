@@ -4,6 +4,7 @@ import * as kit from '@yuyu/kit';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { prioritizeBotChats } from '../main/ets/state/BotHelpers.ts';
+import { settingsRouteIndex } from '../main/ets/state/SettingsTrail.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
@@ -770,10 +771,11 @@ test('failed services link to voice settings and only offer a usable fallback', 
 test('both session layouts and Bot chats open the voice subpage directly', () => {
   let page;
   const remember = props => { page = props; };
-  const { Index } = load('pages/Index.ets', { SessionDetailPage: remember, BotChatPage: remember });
+  const { Index } = load('pages/Index.ets', { SessionDetailPage: remember, BotChatPage: remember, settingsRouteIndex });
   for (const route of [{ kind: 'session' }, { kind: 'bot_chat', botId: 'bot' }, undefined]) {
     const routes = [];
     const shell = Object.assign(Object.create(Index.struct.prototype), {
+      navStack: [],
       store: { activeSessionId: 'mac/session' }, palette: () => ({}), strings: () => ({}),
       topRoute: () => route, activeBotId: '', currentTab: 0, showsSplitWorkbenchToggle: () => false,
       isDark: () => false, isSwarmPanelOpen: () => false,

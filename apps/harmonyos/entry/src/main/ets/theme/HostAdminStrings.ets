@@ -3,6 +3,7 @@
 // Memory, Agents/Harnesses/Providers, General/Sharing/OwnRelay/Plugins/Remote/Notifications,
 // and External Volume Folder Browsing.
 
+import type { RichAgentStatus } from '@yuyu/kit';
 import type { AppLanguage } from './Strings';
 
 export interface HostAdminStrings {
@@ -37,10 +38,6 @@ export interface HostAdminStrings {
 
   // HostView hub
   hostOverviewTitle: string;
-  renameHost: string;
-  renameHostTitle: string;
-  renameHostPlaceholder: string;
-  renameHostFootnote: string;
   hostStatRunning: string;
   hostStatNeedsYou: string;
   hostStatAll: string;
@@ -60,7 +57,6 @@ export interface HostAdminStrings {
   hostManageDiagnostics: string;
   hostManageSharing: string;
   hostManageRemote: string;
-  hostManageOwnRelay: string;
   hostManageUpdates: string;
   hostManagePlugins: string;
   hostManageNotifications: string;
@@ -132,8 +128,6 @@ export interface HostAdminStrings {
   proxyDirect: string;
   proxyCustom: string;
   proxyUrlPlaceholder: string;
-  mcpSectionTitle: string;
-  mcpEnabledLabel: string;
   dangerZoneTitle: string;
   removeAllSessions: string;
   removeAllSessionsConfirm: string;
@@ -234,7 +228,6 @@ export interface HostAdminStrings {
   updateOffPkg: string;
   updateManualDaemon: string;
   updateLinkOnly: string;
-  updateAutoDownload: string;
   updateChannelLabel: string;
   updateReleaseNotes: string;
 
@@ -316,7 +309,6 @@ export interface HostAdminStrings {
   agentDetailTitle: string;
   agentEnabledLabel: string;
   agentDefaultMode: string;
-  agentDefaultModel: string;
   agentBinaryPath: string;
   agentColorLabel: string;
   agentRenameAction: string;
@@ -351,13 +343,23 @@ export interface HostAdminStrings {
   agentCancelTask: string;
   agentAddCustom: string;
   agentCustomName: string;
-  agentCustomCommand: string;
-  agentCustomArgs: string;
   agentRemoveCustom: string;
   agentEnvironmentTitle: string;
   agentReloadEnvironment: string;
-  agentClaudeThinking: string;
   agentAutoCompact: string;
+  agentAddHarness: string;
+  agentAddFolder: string;
+  agentAddFolderNote: string;
+  agentAddOnComputer: string;
+  agentAddFailed: string;
+  agentBinaryNote: string;
+  agentCompactAuto: string;
+  agentCompactAutoLine: string;
+  agentCompactRange: string;
+  agentCompactTypeTokens: string;
+  agentCompactTypePercent: string;
+  agentCompactOwn: string;
+  changeFailed: string;
   agentCompactThreshold: string;
   agentInstalledBadge: string;
   agentMissingBadge: string;
@@ -369,13 +371,30 @@ export interface HostAdminStrings {
   generalPromptSuggestionsHint: string;
   generalDefaultAgent: string;
   generalShellPath: string;
-  generalLightModel: string;
   generalIdleRelease: string;
   generalIdleMinutes: string;
   generalGitSection: string;
-  generalDefaultBranch: string;
   generalWorktreeDir: string;
-  generalUsageAlerts: string;
+  generalLastUsedAgent: string;
+  generalIdleAuto: string;
+  generalIdleCustom: string;
+  generalIdleNever: string;
+  generalIdleRule: string;
+  generalShellOwn: string;
+  generalWorktreeBeside: string;
+  generalShellHint: string;
+  generalWorktreeHint: string;
+  generalSaved: string;
+  generalNotSaved: string;
+  generalRefused: string;
+  generalOnComputerOnly: string;
+  generalOn: string;
+  generalOff: string;
+  updateAutomatic: string;
+  updateAutomaticDownload: string;
+  updateAutomaticRestart: string;
+  updateAutomaticNotify: string;
+  updateAutomaticOff: string;
   generalCloudEnabled: string;
   generalWorkflowsEnabled: string;
 
@@ -397,20 +416,6 @@ export interface HostAdminStrings {
   sharingUnpublish: string;
   sharingCloudDisabledNotice: string;
 
-  ownRelayTitle: string;
-  ownRelayDescription: string;
-  ownRelayUrlLabel: string;
-  ownRelayUrlPlaceholder: string;
-  ownRelayAccessKeyLabel: string;
-  ownRelayAccessKeyPlaceholder: string;
-  ownRelayPinLabel: string;
-  ownRelayPasteLink: string;
-  ownRelayTestAction: string;
-  ownRelaySaveAction: string;
-  ownRelayRemoveAction: string;
-  ownRelayTestOk: string;
-  ownRelayInvalidUrl: string;
-  ownRelayActiveBadge: string;
 
   pluginsTitle: string;
   pluginsCheckUpdates: string;
@@ -429,25 +434,27 @@ export interface HostAdminStrings {
   pluginsScriptState: string;
 
   remoteActivityTitle: string;
-  remotePairNewDevice: string;
-  remoteClosePairing: string;
-  remotePairingCode: string;
-  remoteCopyPairingLink: string;
-  remotePendingApprovals: string;
-  remoteApprove: string;
-  remoteDeny: string;
   remoteDevicesTitle: string;
   remoteThisDevice: string;
   remoteRenameDevice: string;
-  remoteRemoveDevice: string;
   remoteActivityLogTitle: string;
   remoteActivityEmpty: string;
-  remoteConnectionActions: string;
+  remoteOnComputerNote: string;
+  ownRelayOnComputer: string;
+  remoteActivityFailed: string;
+  activityUntitled: string;
+  activityPaired: string;
+  activityConnected: string;
+  activityRenamed: string;
+  activityRemoved: string;
+  activitySessionCreated: string;
+  activitySessionArchived: string;
+  activitySessionDeleted: string;
+  activityTerminalOpened: string;
+  activityTerminalClosed: string;
   remoteRetryDirect: string;
   remoteRetryRelay: string;
   remoteMeasureRelays: string;
-  remoteResetAction: string;
-  remoteResetConfirm: string;
 
   notificationsTitle: string;
   notificationsSignedOutNotice: string;
@@ -508,10 +515,6 @@ const EN: HostAdminStrings = {
   hostOfflineNotice: 'Connect to this computer to view or change settings.',
 
   hostOverviewTitle: 'Computer',
-  renameHost: 'Rename',
-  renameHostTitle: 'Rename computer',
-  renameHostPlaceholder: 'Computer name',
-  renameHostFootnote: 'Shown across all paired devices.',
   hostStatRunning: 'Running',
   hostStatNeedsYou: 'Needs you',
   hostStatAll: 'All',
@@ -531,7 +534,6 @@ const EN: HostAdminStrings = {
   hostManageDiagnostics: 'Advanced & Diagnostics',
   hostManageSharing: 'Sharing & Publishing',
   hostManageRemote: 'Remote Access & Activity',
-  hostManageOwnRelay: 'Own Relay',
   hostManageUpdates: 'Updates',
   hostManagePlugins: 'Plugins',
   hostManageNotifications: 'Notifications',
@@ -601,8 +603,6 @@ const EN: HostAdminStrings = {
   proxyDirect: 'Direct',
   proxyCustom: 'Custom URL',
   proxyUrlPlaceholder: 'http://127.0.0.1:7890',
-  mcpSectionTitle: 'Yuyu Code MCP server',
-  mcpEnabledLabel: 'Expose Yuyu Code tools via MCP',
   dangerZoneTitle: 'Danger zone',
   removeAllSessions: 'Remove all sessions',
   removeAllSessionsConfirm: 'Permanently delete every session stored on this computer?',
@@ -631,7 +631,7 @@ const EN: HostAdminStrings = {
   reportOpenForm: 'Report a problem',
 
   computerUseTitle: 'Computer Use',
-  computerUseReadOnlyFootnote: 'Computer Use settings and OS permissions are managed directly on this computer for security.',
+  computerUseReadOnlyFootnote: 'Computer Use can be turned on or off here. The rest, and the system permissions, are changed on the computer.',
   computerUseEnabledRow: 'Computer Use',
   computerUsePauseOnUseRow: 'Pause when you move mouse or type',
   computerUseStopShortcutRow: 'Emergency stop shortcut',
@@ -701,7 +701,6 @@ const EN: HostAdminStrings = {
   updateOffPkg: 'Managed by package manager',
   updateManualDaemon: 'Run `yuyu update` on this daemon',
   updateLinkOnly: 'Manual installer download',
-  updateAutoDownload: 'Auto-download updates',
   updateChannelLabel: 'Release channel',
   updateReleaseNotes: 'Release notes',
 
@@ -781,8 +780,7 @@ const EN: HostAdminStrings = {
   agentDetailTitle: 'Agent',
   agentEnabledLabel: 'Enabled',
   agentDefaultMode: 'Default permission mode',
-  agentDefaultModel: 'Default model',
-  agentBinaryPath: 'Custom binary path',
+  agentBinaryPath: 'Program',
   agentColorLabel: 'Badge color',
   agentRenameAction: 'Display name',
   agentRenamed: 'Renamed',
@@ -814,15 +812,25 @@ const EN: HostAdminStrings = {
   agentViewTaskLog: 'View install log',
   agentTaskLogTitle: 'Harness task log',
   agentCancelTask: 'Cancel task',
-  agentAddCustom: 'Add custom agent',
+  agentAddCustom: 'Add agent',
   agentCustomName: 'Name',
-  agentCustomCommand: 'Command',
-  agentCustomArgs: 'Arguments (space-separated)',
-  agentRemoveCustom: 'Remove custom agent',
+  agentRemoveCustom: 'Remove agent',
   agentEnvironmentTitle: 'Host environment',
   agentReloadEnvironment: 'Reload shell PATH',
-  agentClaudeThinking: 'Always enable extended thinking',
   agentAutoCompact: 'Auto-compact context',
+  agentAddHarness: 'Harness',
+  agentAddFolder: 'Folder on the computer (optional)',
+  agentAddFolderNote: 'Its settings and sign-in are kept in this folder. Leave it empty for a new one.',
+  agentAddOnComputer: 'To add an agent, open Settings on the computer.',
+  agentAddFailed: "Couldn't add the agent.",
+  agentBinaryNote: 'Every {harness} agent uses it. To go back to the default, change it on the computer.',
+  agentCompactAuto: 'Auto',
+  agentCompactAutoLine: '{harness} decides when to compact.',
+  agentCompactRange: 'Enter a value from {min} to {max}.',
+  agentCompactTypeTokens: 'Such as 272K',
+  agentCompactTypePercent: 'Such as 85%',
+  agentCompactOwn: '{count} models have a value of their own. Change those on the computer.',
+  changeFailed: "Couldn't save the change.",
   agentCompactThreshold: 'Threshold (%)',
   agentInstalledBadge: 'Installed',
   agentMissingBadge: 'Not installed',
@@ -832,14 +840,31 @@ const EN: HostAdminStrings = {
   generalPromptSuggestions: 'Prompt suggestions',
   generalPromptSuggestionsHint: 'Suggest the next message after an agent reply.',
   generalDefaultAgent: 'Default agent',
-  generalShellPath: 'Shell PATH override',
-  generalLightModel: 'Model for lightweight tasks',
+  generalShellPath: 'Terminal shell',
   generalIdleRelease: 'Idle session release',
   generalIdleMinutes: 'Idle timeout (minutes)',
   generalGitSection: 'Git & Worktrees',
-  generalDefaultBranch: 'Default branch',
   generalWorktreeDir: 'Worktree folder',
-  generalUsageAlerts: 'Plan limit alerts',
+  generalLastUsedAgent: 'Last used',
+  generalIdleAuto: 'Automatic',
+  generalIdleCustom: "Computer's own values",
+  generalIdleNever: 'Never',
+  generalIdleRule: 'After {out} min out of view, or {in} min idle in view',
+  generalShellOwn: "The computer's own shell",
+  generalWorktreeBeside: 'Next to each project',
+  generalShellHint: 'The program the terminal starts, such as /bin/zsh.',
+  generalWorktreeHint: 'Where new worktrees go, such as /Users/me/worktrees.',
+  generalSaved: 'Saved',
+  generalNotSaved: 'Not saved: {fields}',
+  generalRefused: 'The computer refused it without saying why.',
+  generalOnComputerOnly: 'Change it on the computer.',
+  generalOn: 'On',
+  generalOff: 'Off',
+  updateAutomatic: 'Automatic updates',
+  updateAutomaticDownload: 'Download, install on quit',
+  updateAutomaticRestart: 'Download, install when I restart',
+  updateAutomaticNotify: 'Ask before downloading',
+  updateAutomaticOff: 'Off',
   generalCloudEnabled: 'Yuyu Code Cloud features',
   generalWorkflowsEnabled: 'Enable Workflows',
 
@@ -861,20 +886,6 @@ const EN: HostAdminStrings = {
   sharingUnpublish: 'Unpublish',
   sharingCloudDisabledNotice: 'Cloud features are turned off on this computer.',
 
-  ownRelayTitle: 'Own Relay',
-  ownRelayDescription: 'Route remote traffic through your self-hosted Yuyu Code relay server instead of or alongside the official relay.',
-  ownRelayUrlLabel: 'Relay URL',
-  ownRelayUrlPlaceholder: 'https://relay.example.com or #key=krk_...',
-  ownRelayAccessKeyLabel: 'Access key (optional)',
-  ownRelayAccessKeyPlaceholder: 'Shared relay access key',
-  ownRelayPinLabel: 'TLS SPKI pin (optional)',
-  ownRelayPasteLink: 'Paste relay link (#key=…&pin=… or yuyu://relay)',
-  ownRelayTestAction: 'Test connection',
-  ownRelaySaveAction: 'Save & enable',
-  ownRelayRemoveAction: 'Remove own relay',
-  ownRelayTestOk: 'Relay reachable',
-  ownRelayInvalidUrl: 'Enter a valid http(s):// host URL without a path or credentials.',
-  ownRelayActiveBadge: 'Configured',
 
   pluginsTitle: 'Plugins',
   pluginsCheckUpdates: 'Check updates',
@@ -893,25 +904,27 @@ const EN: HostAdminStrings = {
   pluginsScriptState: 'Script runtime',
 
   remoteActivityTitle: 'Remote Access & Activity',
-  remotePairNewDevice: 'Create pairing link',
-  remoteClosePairing: 'Close pairing link',
-  remotePairingCode: 'Verification code',
-  remoteCopyPairingLink: 'Copy pairing link',
-  remotePendingApprovals: 'Pending pairing requests',
-  remoteApprove: 'Approve',
-  remoteDeny: 'Decline',
   remoteDevicesTitle: 'Paired devices',
   remoteThisDevice: 'This device',
   remoteRenameDevice: 'Rename',
-  remoteRemoveDevice: 'Revoke',
   remoteActivityLogTitle: 'Recent activity (30 days)',
   remoteActivityEmpty: 'No remote activity recorded in the last 30 days.',
-  remoteConnectionActions: 'Connection tools',
+  remoteOnComputerNote: 'Adding a device with a code, changing relays, removing another device and resetting remote access are done on the computer.',
+  ownRelayOnComputer: 'Your own relay is set up on the computer.',
+  remoteActivityFailed: 'Could not read this computer’s activity.',
+  activityUntitled: 'Untitled session',
+  activityPaired: 'Added to this computer',
+  activityConnected: 'Connected',
+  activityRenamed: 'Renamed from {from} to {to}',
+  activityRemoved: 'Removed from this computer',
+  activitySessionCreated: 'Started “{title}”',
+  activitySessionArchived: 'Archived “{title}”',
+  activitySessionDeleted: 'Deleted “{title}”',
+  activityTerminalOpened: 'Opened a terminal',
+  activityTerminalClosed: 'Closed a terminal',
   remoteRetryDirect: 'Retry LAN',
   remoteRetryRelay: 'Retry relay',
   remoteMeasureRelays: 'Measure relays',
-  remoteResetAction: 'Reset remote identity',
-  remoteResetConfirm: 'Reset remote access on this computer? All paired devices will be disconnected.',
 
   notificationsTitle: 'Notifications',
   notificationsSignedOutNotice: 'Sign in on this computer to deliver push notifications.',
@@ -971,10 +984,6 @@ const ZH: HostAdminStrings = {
   hostOfflineNotice: '连接到此电脑后可查看或修改设置。',
 
   hostOverviewTitle: '电脑',
-  renameHost: '重命名',
-  renameHostTitle: '重命名电脑',
-  renameHostPlaceholder: '电脑名称',
-  renameHostFootnote: '将在所有已配对设备上同步显示。',
   hostStatRunning: '运行中',
   hostStatNeedsYou: '待处理',
   hostStatAll: '全部',
@@ -994,7 +1003,6 @@ const ZH: HostAdminStrings = {
   hostManageDiagnostics: '高级与诊断',
   hostManageSharing: '分享与发布',
   hostManageRemote: '远程访问与活动',
-  hostManageOwnRelay: '自建中继',
   hostManageUpdates: '更新',
   hostManagePlugins: '插件',
   hostManageNotifications: '通知',
@@ -1064,8 +1072,6 @@ const ZH: HostAdminStrings = {
   proxyDirect: '直连',
   proxyCustom: '自定义地址',
   proxyUrlPlaceholder: 'http://127.0.0.1:7890',
-  mcpSectionTitle: '鱼鱼 Code MCP 服务',
-  mcpEnabledLabel: '通过 MCP 提供鱼鱼 Code 工具',
   dangerZoneTitle: '危险操作',
   removeAllSessions: '清除全部会话',
   removeAllSessionsConfirm: '确定永久删除此电脑上的所有会话记录？',
@@ -1094,7 +1100,7 @@ const ZH: HostAdminStrings = {
   reportOpenForm: '反馈问题',
 
   computerUseTitle: '控制电脑',
-  computerUseReadOnlyFootnote: '出于安全考虑，控制电脑的开关与系统权限只能在电脑本机直接修改。',
+  computerUseReadOnlyFootnote: '可以在这里打开或关闭控制电脑；其余设置和系统权限只能在电脑上修改。',
   computerUseEnabledRow: '控制电脑',
   computerUsePauseOnUseRow: '键鼠操作时自动暂停',
   computerUseStopShortcutRow: '紧急停止快捷键',
@@ -1164,7 +1170,6 @@ const ZH: HostAdminStrings = {
   updateOffPkg: '由包管理器维护',
   updateManualDaemon: '请在该主机终端运行 yuyu update',
   updateLinkOnly: '需手动下载安装包',
-  updateAutoDownload: '自动下载更新',
   updateChannelLabel: '更新通道',
   updateReleaseNotes: '更新日志',
 
@@ -1244,8 +1249,7 @@ const ZH: HostAdminStrings = {
   agentDetailTitle: '智能体设置',
   agentEnabledLabel: '启用',
   agentDefaultMode: '默认权限模式',
-  agentDefaultModel: '默认模型',
-  agentBinaryPath: '自定义可执行路径',
+  agentBinaryPath: '程序',
   agentColorLabel: '标识颜色',
   agentRenameAction: '显示名称',
   agentRenamed: '已重命名',
@@ -1277,15 +1281,25 @@ const ZH: HostAdminStrings = {
   agentViewTaskLog: '查看安装日志',
   agentTaskLogTitle: '运行时任务日志',
   agentCancelTask: '取消任务',
-  agentAddCustom: '添加自定义智能体',
+  agentAddCustom: '添加智能体',
   agentCustomName: '名称',
-  agentCustomCommand: '启动命令',
-  agentCustomArgs: '命令参数（空格分隔）',
-  agentRemoveCustom: '删除自定义智能体',
+  agentRemoveCustom: '删除智能体',
   agentEnvironmentTitle: '主机环境',
   agentReloadEnvironment: '重载 Shell PATH',
-  agentClaudeThinking: '始终启用扩展思考',
   agentAutoCompact: '自动压缩上下文',
+  agentAddHarness: 'Harness',
+  agentAddFolder: '电脑上的文件夹（可不填）',
+  agentAddFolderNote: '它的设置和登录保存在这个文件夹里。不填就新建一个。',
+  agentAddOnComputer: '要添加智能体，请在电脑的设置里操作。',
+  agentAddFailed: '没能添加智能体。',
+  agentBinaryNote: '{harness} 的所有智能体都用它。要恢复默认，请在电脑上改。',
+  agentCompactAuto: '自动',
+  agentCompactAutoLine: '由 {harness} 决定什么时候压缩。',
+  agentCompactRange: '请输入 {min} 到 {max} 之间的数值。',
+  agentCompactTypeTokens: '如 272K',
+  agentCompactTypePercent: '如 85%',
+  agentCompactOwn: '{count} 个模型另设了数值，请在电脑上改。',
+  changeFailed: '没能保存改动。',
   agentCompactThreshold: '触发阈值（%）',
   agentInstalledBadge: '已安装',
   agentMissingBadge: '未安装',
@@ -1295,14 +1309,31 @@ const ZH: HostAdminStrings = {
   generalPromptSuggestions: '下一条消息建议',
   generalPromptSuggestionsHint: '智能体回复后预测你可能要发送的下一条消息。',
   generalDefaultAgent: '默认智能体',
-  generalShellPath: 'Shell PATH 覆盖',
-  generalLightModel: '轻量任务的模型',
+  generalShellPath: '终端 Shell',
   generalIdleRelease: '空闲会话自动释放',
   generalIdleMinutes: '空闲时长（分钟）',
   generalGitSection: 'Git 与 Worktree',
-  generalDefaultBranch: '默认分支',
   generalWorktreeDir: 'Worktree 目录',
-  generalUsageAlerts: '用量配额提醒',
+  generalLastUsedAgent: '上次用的',
+  generalIdleAuto: '自动',
+  generalIdleCustom: '按电脑上设的时间',
+  generalIdleNever: '从不',
+  generalIdleRule: '离开视图 {out} 分钟后，或在视图中空闲 {in} 分钟后',
+  generalShellOwn: '电脑自己的 Shell',
+  generalWorktreeBeside: '放在各项目旁边',
+  generalShellHint: '终端启动的程序，例如 /bin/zsh。',
+  generalWorktreeHint: '新的 Worktree 放在这里，例如 /Users/me/worktrees。',
+  generalSaved: '已保存',
+  generalNotSaved: '没有保存：{fields}',
+  generalRefused: '电脑拒绝了，没有说明原因。',
+  generalOnComputerOnly: '请在电脑上更改。',
+  generalOn: '已开启',
+  generalOff: '已关闭',
+  updateAutomatic: '自动更新',
+  updateAutomaticDownload: '自动下载，退出时安装',
+  updateAutomaticRestart: '自动下载，重启时安装',
+  updateAutomaticNotify: '下载前先问我',
+  updateAutomaticOff: '关闭',
   generalCloudEnabled: '鱼鱼 Code 云端功能',
   generalWorkflowsEnabled: '启用工作流',
 
@@ -1324,20 +1355,6 @@ const ZH: HostAdminStrings = {
   sharingUnpublish: '取消发布',
   sharingCloudDisabledNotice: '此电脑已关闭鱼鱼 Code 云端功能。',
 
-  ownRelayTitle: '自建中继',
-  ownRelayDescription: '通过你自行部署的鱼鱼 Code 中继服务器转发远程流量，可替代官方中继或与其并行。',
-  ownRelayUrlLabel: '中继地址',
-  ownRelayUrlPlaceholder: 'https://relay.example.com 或粘贴含 #key= 的链接',
-  ownRelayAccessKeyLabel: '访问密钥（可选）',
-  ownRelayAccessKeyPlaceholder: '共享中继访问密钥',
-  ownRelayPinLabel: 'TLS SPKI 指纹（可选）',
-  ownRelayPasteLink: '粘贴自建中继链接（#key=…&pin=… 或 yuyu://relay）',
-  ownRelayTestAction: '测试连通性',
-  ownRelaySaveAction: '保存并启用',
-  ownRelayRemoveAction: '移除自建中继',
-  ownRelayTestOk: '中继连接正常',
-  ownRelayInvalidUrl: '请输入合法的 http(s):// 主机地址（不含路径或账号密码）。',
-  ownRelayActiveBadge: '已配置',
 
   pluginsTitle: '插件',
   pluginsCheckUpdates: '检查更新',
@@ -1356,25 +1373,27 @@ const ZH: HostAdminStrings = {
   pluginsScriptState: '脚本运行状态',
 
   remoteActivityTitle: '远程访问与活动',
-  remotePairNewDevice: '生成配对链接',
-  remoteClosePairing: '关闭配对链接',
-  remotePairingCode: '核对码',
-  remoteCopyPairingLink: '复制配对链接',
-  remotePendingApprovals: '待审批设备请求',
-  remoteApprove: '批准',
-  remoteDeny: '拒绝',
   remoteDevicesTitle: '已配对设备',
   remoteThisDevice: '当前设备',
   remoteRenameDevice: '重命名',
-  remoteRemoveDevice: '吊销',
   remoteActivityLogTitle: '近期连接活动（30 天）',
   remoteActivityEmpty: '最近 30 天内无远程访问记录。',
-  remoteConnectionActions: '连接诊断',
+  remoteOnComputerNote: '用配对码添加设备、更改中继、移除其他设备和重置远程访问，都要在电脑上操作。',
+  ownRelayOnComputer: '自建中继要在电脑上设置。',
+  remoteActivityFailed: '无法读取这台电脑的活动记录。',
+  activityUntitled: '未命名会话',
+  activityPaired: '已添加到此电脑',
+  activityConnected: '已连接',
+  activityRenamed: '名称由 {from} 改为 {to}',
+  activityRemoved: '已从此电脑移除',
+  activitySessionCreated: '新建了「{title}」',
+  activitySessionArchived: '归档了「{title}」',
+  activitySessionDeleted: '删除了「{title}」',
+  activityTerminalOpened: '打开了终端',
+  activityTerminalClosed: '关闭了终端',
   remoteRetryDirect: '重试局域网',
   remoteRetryRelay: '重试中继',
   remoteMeasureRelays: '测速中继节点',
-  remoteResetAction: '重置远程身份',
-  remoteResetConfirm: '重置此电脑的远程访问身份？所有已配对设备都将断开并需重新配对。',
 
   notificationsTitle: '通知设置',
   notificationsSignedOutNotice: '请先在此电脑上登录鱼鱼 Code 账号以接收推送通知。',
@@ -1406,4 +1425,10 @@ const ZH: HostAdminStrings = {
 
 export function hostAdminStrings(language: AppLanguage): HostAdminStrings {
   return language === 'zh-CN' ? ZH : EN;
+}
+
+/** What the button that updates an agent says: which of the two programs it updates. */
+export function agentUpdateLabel(agent: RichAgentStatus, language: AppLanguage): string {
+  const s = hostAdminStrings(language);
+  return agent.updateRoute === 'cli' ? s.agentUpdateCliAction : s.agentUpdateAction;
 }

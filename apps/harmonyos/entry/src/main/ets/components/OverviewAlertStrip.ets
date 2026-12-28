@@ -6,7 +6,8 @@ import { isRunActive, isSessionAtWork } from '@yuyu/kit';
 import type { HarmonyUpdateSnapshot, HostSummary, RichAgentStatus } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { APP_UPDATE_STATE_KEY } from '../state/AppUpdateStore';
-import { usageLimitsFullest } from '../state/UsageLimitsModel';
+import { usageLimitsClosest } from '../state/UsageLimitsModel';
+import { usageLimitsPoolSubject, usageLimitsUsedUpText } from '../state/UsageLimitsFormat';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { fmtShortCountdown, overviewStrings } from '../theme/OverviewStrings';
@@ -149,32 +150,37 @@ export struct OverviewAlertStrip {
     const scopedCards = this.hostScope === null
       ? this.store.usageLimits.cards
       : this.store.usageLimits.cards.filter((c): boolean => c.hostId === this.hostScope);
-    const fullest = usageLimitsFullest(scopedCards, now);
-    if (fullest !== null) {
-      const pct = Math.min(100, Math.max(0, Math.round(fullest.window.percent)));
-      if (fullest.window.reached || pct >= QUOTA_ALERT_PERCENT) {
-        const resetsAt = fullest.window.limit.resetsAt;
+    const closest = usageLimitsClosest(scopedCards, now);
+    if (closest !== null) {
+      const lead = closest.summary.pools[0];
+      const quota = lead.window;
+      const subject = usageLimitsPoolSubject(closest.title, lead);
+      const pct = Math.min(100, Math.max(0, Math.round(quota.percent)));
+      if (quota.reached || pct >= QUOTA_ALERT_PERCENT) {
+        const resetsAt = quota.limit.resetsAt;
         const resetText = resetsAt !== undefined && resetsAt !== null && resetsAt > now
           ? fmtShortCountdown(resetsAt, now, this.lang)
           : '';
-        const text = fullest.window.reached
-          ? s.alertQuotaReached.replace('{name}', fullest.title)
+        const text = quota.reached
+          ? usageLimitsUsedUpText(closest, this.lang)
           : (resetText.length > 0
             ? s.alertQuotaHighReset
-              .replace('{name}', fullest.title)
+              .replace('{name}', subject)
               .replace('{pct}', `${pct}`)
               .replace('{reset}', resetText)
             : s.alertQuotaHigh
-              .replace('{name}', fullest.title)
+              .replace('{name}', subject)
               .replace('{pct}', `${pct}`));
-        const bucket = fullest.window.reached || pct >= 100 ? 'max' : `${Math.floor(pct / 5)}`;
+        const bucket = quota.reached || pct >= 100 ? 'max' : `${Math.floor(pct / 5)}`;
+        // A dismissed alert about one pool must not hide the one about the whole plan.
+        const scope = closest.summary.usedUp ? '' : ':pool';
         list.push({
-          id: `quota:${fullest.card.key}:${fullest.window.limit.window}:${bucket}`,
-          tone: fullest.window.reached || pct >= 95 ? 'danger' : 'warning',
+          id: `quota:${closest.card.key}:${quota.limit.window}:${bucket}${scope}`,
+          tone: quota.reached || pct >= 95 ? 'danger' : 'warning',
           text,
           actionLabel: s.alertQuotaAction,
           actionKind: 'usage',
-          targetHostId: fullest.card.hostId,
+          targetHostId: closest.card.hostId,
           targetHostIds: [],
         });
       }

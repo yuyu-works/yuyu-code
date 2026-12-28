@@ -681,7 +681,7 @@ export struct ConnectionSettings {
                   .fontSize(scaledFont(YuyuType.section.size, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3);
-                Text(relayComboStrings(this.strings.language).officialBadgePro)
+                Text(this.strings.language === 'zh-CN' ? '专属' : 'Dedicated')
                   .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.control)

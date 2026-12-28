@@ -47,7 +47,7 @@ export class NewBotProposal {
       card.id !== this.entryId || card.action !== 'create' || card.hasUnlistedChanges ||
       JSON.stringify(card.bot) !== this.original) return 'block';
     if (card.outcome !== undefined) return card.outcome.kind === 'expired' ? 'createOnly' : 'block';
-    if (card.expiresAt > 0 && card.expiresAt <= this.store.hostClockNow(this.hostId)) return 'createOnly';
+    if (card.expiresAt > 0 && this.store.onPhoneClock(this.hostId, card.expiresAt) <= Date.now()) return 'createOnly';
     if (this.expiresAt !== undefined && card.expiresAt !== this.expiresAt) return 'block';
     return 'createAndAnswer';
   }
@@ -59,7 +59,7 @@ export class NewBotProposal {
       if (action !== 'createAndAnswer') return action;
     }
     if (this.unreachable) return 'createOnly';
-    return this.expiresAt !== undefined && this.expiresAt > 0 && this.expiresAt <= this.store.hostClockNow(this.hostId)
+    return this.expiresAt !== undefined && this.expiresAt > 0 && this.store.onPhoneClock(this.hostId, this.expiresAt) <= Date.now()
       ? 'createOnly' : 'createAndAnswer';
   }
 

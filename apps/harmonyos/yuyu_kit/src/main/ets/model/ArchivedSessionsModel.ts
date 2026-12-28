@@ -2,7 +2,7 @@
 // facet counts, and date bucketing — ported 1:1 from Kettu for iOS ArchivedSessionsModel.swift.
 
 import type { SessionSummary } from './DomainModels';
-import { computeDateBucket } from './ProjectSessionOrder';
+import { computeDateBucket, projectGroupPath } from './ProjectSessionOrder';
 
 export type ArchivedProjectFilterKind = 'all' | 'project' | 'no_project';
 
@@ -74,15 +74,17 @@ export function filterArchivedSessions(
   query: string,
   projectName: (path: string) => string,
   agentName: (agentId: string) => string,
+  owners?: Map<string, string>,
 ): SessionSummary[] {
   const words = archivedQueryWords(query).map(normalizeForMatch);
   const out: SessionSummary[] = [];
   for (let i = 0; i < sessions.length; i++) {
     const summary = sessions[i];
+    const path = projectGroupPath(owners, summary.projectPath, summary.scratch);
     if (project.kind === 'no_project') {
-      if (summary.scratch !== true) continue;
+      if (path !== null) continue;
     } else if (project.kind === 'project') {
-      if (summary.scratch === true || summary.projectPath !== (project.path ?? '')) continue;
+      if (path !== project.path) continue;
     }
     if (agentId !== undefined && agentId.length > 0 && summary.agentId !== agentId) {
       continue;
@@ -149,15 +151,17 @@ export function archivedProjectFacets(
   sessions: ReadonlyArray<SessionSummary>,
   projectName: (path: string) => string,
   noProjectLabel: string = 'No project',
+  owners?: Map<string, string>,
 ): ArchivedProjectFacet[] {
   const countsByPath = new Map<string, number>();
   let scratchCount = 0;
   for (let i = 0; i < sessions.length; i++) {
     const s = sessions[i];
-    if (s.scratch === true) {
+    const path = projectGroupPath(owners, s.projectPath, s.scratch);
+    if (path === null) {
       scratchCount += 1;
     } else {
-      countsByPath.set(s.projectPath, (countsByPath.get(s.projectPath) ?? 0) + 1);
+      countsByPath.set(path, (countsByPath.get(path) ?? 0) + 1);
     }
   }
   const facets: ArchivedProjectFacet[] = [];

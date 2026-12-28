@@ -1,6 +1,6 @@
 import { UsageFormat } from '../components/UsageFormat';
 import { formattedPlanPercent, shownPlanPercent, usageLimitsLength, usageLimitsScope } from './UsageLimitsModel';
-import type { UsageExternalCard, PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsFullest, UsageLimitsWindow } from './UsageLimitsModel';
+import type { UsageExternalCard, PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsClosest, UsageLimitsPool, UsageLimitsFullest, UsageLimitsWindow } from './UsageLimitsModel';
 
 export function usageLimitsText(language: string, en: string, zh: string): string {
   return language === 'zh-CN' ? zh : en;
@@ -151,6 +151,27 @@ export function usageLimitsWindowName(limit: UsageLimitsWindow, language: string
   if (limit.window === 'monthly') return usageLimitsText(language, 'Monthly', '每月');
   if (limit.window === 'annual') return usageLimitsText(language, 'Annual', '每年');
   return limit.label;
+}
+
+/** Whose limit it is: the plan's name alone, or with the pool when only that one is meant. */
+export function usageLimitsPoolSubject(plan: string, pool: UsageLimitsPool): string {
+  return pool.name === null ? plan : `${plan} · ${pool.name}`;
+}
+
+/** What is used up: the whole plan, or the pool and the window of it. */
+export function usageLimitsUsedUpText(closest: UsageLimitsClosest, language: string): string {
+  if (closest.summary.usedUp) {
+    return usageLimitsText(language, `${closest.title} plan limit reached`, `${closest.title} 额度已达上限`);
+  }
+  const lead = closest.summary.pools[0];
+  const subject = usageLimitsPoolSubject(closest.title, lead);
+  // A provider's window has the provider in front of its id.
+  const window = lead.window.limit.window.split(':').slice(-1)[0];
+  const length = usageLimitsLength(window);
+  if (length === 18000000) return usageLimitsText(language, `${subject} 5-hour limit used up`, `${subject} 5 小时额度已用完`);
+  if (length === 604800000) return usageLimitsText(language, `${subject} weekly limit used up`, `${subject} 周额度已用完`);
+  if (window === 'monthly') return usageLimitsText(language, `${subject} monthly limit used up`, `${subject} 月额度已用完`);
+  return usageLimitsText(language, `${subject} limit used up`, `${subject} 额度已用完`);
 }
 
 export function usageLimitsFullestLine(

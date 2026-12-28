@@ -120,6 +120,7 @@ function fixture(props = {}, data = {}) {
   const noWrite = () => assert.fail('an overview must never answer a request or change the inbox');
   const store = {
     hosts, selectedHostId: 'a', isHostConnected: () => true, hostsUnread: false, unreadableHostIds: [],
+    onPhoneClock: (_hostId, at) => at,
     agentInboxState: { loadedHosts: { a: true, b: true } }, pendingAsksBySession: {},
     overviewResolvedRecords: [], overviewDeferredAt: {}, bots: [], botSessions: [], botRequests: [],
     overviewResolutionScope: id => id,

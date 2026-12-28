@@ -75,7 +75,7 @@ function interactiveCard() {
   }
 }
 
-function requestPanel(entry) {
+function requestPanel(t, entry) {
   let viewer;
   const scope = { ...parts, ...requests, botAsksText, GenUiCard: interactiveCard(),
     ArtifactViewerPage: props => { viewer = props; } };
@@ -112,6 +112,7 @@ function requestPanel(entry) {
     build() { if (visible) scope.RequestSheet.struct.prototype.build.call(this); },
   });
   let page = mount();
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
   function follow(whileOpen) {
     link(page).press();
     textOn(page);
@@ -128,6 +129,7 @@ function requestPanel(entry) {
       page.aboutToDisappear();
       visible = true;
       page = mount();
+      t.mock.timers.tick(kit.OPEN_PAUSE_MS);
     }
     textOn(page);
   }
@@ -135,8 +137,9 @@ function requestPanel(entry) {
     navigation, viewer: () => viewer };
 }
 
-test('the request sheet keeps plan feedback and mode while previewing a work link', () => {
-  const f = requestPanel(planEntry());
+test('the request sheet keeps plan feedback and mode while previewing a work link', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = requestPanel(t, planEntry());
   controls(f.page).find(c => c.label.includes('Second mode')).press();
   all(f.page, 'TextArea')[0].onChange[0]('Check the layout');
   f.follow();
@@ -147,10 +150,11 @@ test('the request sheet keeps plan feedback and mode while previewing a work lin
   assert.equal(mountedComponent(f.page, parts.PlanApprovalCard).feedbackText, '');
 });
 
-test('opening the artifact session or revising it keeps only edits for the pending plan', () => {
+test('opening the artifact session or revising it keeps only edits for the pending plan', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const direct of [false, true]) {
     const entry = direct ? planEntry().botWorkRequest.step : planEntry();
-    const f = requestPanel(entry);
+    const f = requestPanel(t, entry);
     const component = direct ? f.scope.RequestDock : parts.PlanApprovalCard;
     const values = () => {
       const card = mountedComponent(f.page, component);
@@ -182,8 +186,9 @@ test('opening the artifact session or revising it keeps only edits for the pendi
   }
 });
 
-test('plan drafts stay with the original computer, pairing, request, step and version', () => {
-  const f = requestPanel(planEntry());
+test('plan drafts stay with the original computer, pairing, request, step and version', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = requestPanel(t, planEntry());
   const pairingKey = f.store.hostPairingKey.bind(f.store);
   for (const change of [
     work => { work.workHostId = 'other'; },
@@ -206,8 +211,9 @@ test('plan drafts stay with the original computer, pairing, request, step and ve
   }
 });
 
-test('a restored plan cannot select a hidden mode or bring back answered edits', () => {
-  const f = requestPanel(planEntry());
+test('a restored plan cannot select a hidden mode or bring back answered edits', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = requestPanel(t, planEntry());
   controls(f.page).find(c => c.label.includes('Second mode')).press();
   all(f.page, 'TextArea')[0].onChange[0]('Keep these edits');
   const next = planEntry();
@@ -229,8 +235,9 @@ test('a restored plan cannot select a hidden mode or bring back answered edits',
   assert.deepEqual([card.feedbackText, card.selectedOptionId], ['', 'one']);
 });
 
-test('changing a step or paging away cancels the link even if the original plan returns', () => {
-  const f = requestPanel(planEntry());
+test('changing a step or paging away cancels the link even if the original plan returns', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = requestPanel(t, planEntry());
   link(f.page).press();
   f.refresh(planEntry('replacement'));
   textOn(f.page);
@@ -249,8 +256,9 @@ test('changing a step or paging away cancels the link even if the original plan 
   assert.equal(f.viewer(), undefined);
 });
 
-test('a late or unavailable plan link leaves the current request alone', () => {
-  const f = requestPanel(planEntry());
+test('a late or unavailable plan link leaves the current request alone', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = requestPanel(t, planEntry());
   all(f.page, 'TextArea')[0].onChange[0]('Review first');
   link(f.page).press();
   assert.equal(mountedComponent(f.page, parts.PlanApprovalCard)?.feedbackText, 'Review first');
@@ -290,7 +298,7 @@ test('the request sheet saves the last form edit on its original session while p
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const genUi = { id: 'form', title: 'Choose', status: 'waiting', stateJson: '{}', mode: 'spec',
     specBody: [{ type: 'input', bind: 'user' }, { type: 'markdown', text: markdown }] };
-  const f = requestPanel({ id: 'entry', kind: 'genui', genUi });
+  const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi });
   const change = all(f.page, 'TextInput')[0].onChange[0];
   change('first');
   change('latest');

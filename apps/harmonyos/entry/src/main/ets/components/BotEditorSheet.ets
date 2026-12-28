@@ -1,5 +1,6 @@
 // Create / Edit Bot sheet — 1:1 port of Kettu for iOS BotEditorSheet.swift.
 
+import { LengthMetrics } from '@kit.ArkUI';
 import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
@@ -9,6 +10,8 @@ import {
   botAvatarSwatchColor,
   defaultBotPalette,
   LEGACY_COMPATIBLE_BOT_AVATAR_PRESETS,
+  modelNameOnly,
+  namedModelChoices,
   PERMISSION_SCOPE_LEVELS,
   resolveBotAvatarPreset,
   sanitizeBotHandleInput,
@@ -24,12 +27,14 @@ import type {
   BotLimits,
   BotTargetRef,
   BotView,
-  ConfigChoice,
   HostSummary,
+  ModelWords,
+  NamedModelChoice,
   PermissionScopeLevel,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
+import { formatBotActionFailure } from '../state/BotActionFeedback';
+import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botPermissionSegment, botStrings } from '../theme/BotStrings';
@@ -39,7 +44,12 @@ import { botStarterTemplates } from './BotBadges';
 import type { BotStarterTemplate } from './BotBadges';
 import { BotProjectsSheet } from './BotProjectsSheet';
 import { YuyuButton } from './YuyuControls';
+import { ChoiceMenu } from './ChoiceMenu';
+import type { ChoiceMenuItem } from './ChoiceMenu';
+import { BotOptionPicker } from './BotGrantLevelPicker';
+import type { BotOptionChoice } from './BotGrantLevelPicker';
 import { YuyuIcon } from './YuyuIcon';
+import { ModelMenuItem, ModelNameLine } from './ComposerParts';
 
 @Component
 export struct BotEditorSheet {
@@ -153,18 +163,15 @@ export struct BotEditorSheet {
     return [{ id: this.agentId, name: this.agentId }];
   }
 
-  private modelChoicesFor(agentId: string): ConfigChoice[] {
-    return this.store.selectableModelChoices(
-      this.targetHostId(),
-      agentId,
-      agentId === this.agentId ? this.model : undefined,
-    );
+  private modelChoicesFor(agentId: string): NamedModelChoice[] {
+    const hostId = this.targetHostId();
+    const choices = this.store.selectableModelChoices(hostId, agentId, agentId === this.agentId ? this.model : undefined);
+    return namedModelChoices(choices, this.store.agentAccount(hostId, agentId));
   }
 
-  private harnessModelLabel(): string {
-    const formatted = this.store.formatModelChoiceLabel(this.targetHostId(), this.agentId, this.model);
-    if (formatted !== null) return formatted;
-    return this.store.agentNameForHost(this.targetHostId(), this.agentId);
+  private harnessModelWords(): ModelWords {
+    if (this.model.length > 0) return this.store.modelWordsFor(this.targetHostId(), this.agentId, this.model);
+    return modelNameOnly(this.store.agentNameForHost(this.targetHostId(), this.agentId));
   }
 
   private projectsSummaryLabel(): string {
@@ -211,6 +218,7 @@ export struct BotEditorSheet {
   }
 
   private async submit(): Promise<void> {
+    if (!this.canSubmit()) return;
     const trimmedName = this.nameText.trim();
     if (trimmedName.length === 0) return;
     const cleanHandle = sanitizeBotHandleInput(this.handleText);
@@ -255,7 +263,7 @@ export struct BotEditorSheet {
       this.onSaved(hostId, saved);
       this.onClose();
     } catch (error) {
-      this.errorMessage = (error as Error).message;
+      this.errorMessage = formatBotActionFailure('', error, this.lang);
     } finally {
       this.saving = false;
     }
@@ -293,39 +301,46 @@ export struct BotEditorSheet {
     }
   }
 
+  private hostPickerMenuItems(): ChoiceMenuItem[] {
+    const activeId = this.targetHostId();
+    return this.availableHosts().map((h: HostSummary): ChoiceMenuItem => ({
+      key: `host-${h.id}`,
+      label: h.name,
+      selected: h.id === activeId,
+      action: (): void => {
+        if (this.saving || !this.store.isHostConnected(h.id)) return;
+        this.selectedHostId = h.id;
+        this.ensurePresetCompatibleWithHost(h.id);
+        this.agentId = this.defaultAgentId(h.id);
+        this.model = '';
+        this.targets = [];
+        void this.store.refreshAgentOptions(h.id);
+      },
+    }));
+  }
+
   @Builder
   private HostPickerMenu() {
-    Menu() {
-      ForEach(this.availableHosts(), (h: HostSummary) => {
-        MenuItem({ content: (h.id === this.targetHostId() ? '✓ ' : '') + h.name })
-          .onClick((): void => {
-            this.selectedHostId = h.id;
-            this.ensurePresetCompatibleWithHost(h.id);
-            this.agentId = this.defaultAgentId(h.id);
-            this.model = '';
-            this.targets = [];
-            void this.store.refreshAgentOptions(h.id);
-          });
-      }, (h: HostSummary): string => h.id);
-    }
+    ChoiceMenu({ items: this.hostPickerMenuItems(), lang: this.lang });
   }
 
   @Builder
   private AgentModelMenu() {
     Menu() {
       ForEach(this.availableAgents(), (agent: LiveAgent) => {
-        MenuItem({ content: (this.agentId === agent.id && this.model.length === 0 ? '✓ ' : '') + `${agent.name} (${botStrings(this.lang).defaultLabel})` })
+        MenuItem(ModelMenuItem('', modelNameOnly(`${agent.name} (${botStrings(this.lang).defaultLabel})`),
+          this.agentId === agent.id && this.model.length === 0, this.palette))
           .onClick((): void => {
             this.agentId = agent.id;
             this.model = '';
           });
-        ForEach(this.modelChoicesFor(agent.id), (choice: ConfigChoice) => {
-          MenuItem({ content: (this.agentId === agent.id && this.model === choice.value ? '✓ ' : '') + `${agent.name} · ${choice.name}` })
+        ForEach(this.modelChoicesFor(agent.id), (choice: NamedModelChoice) => {
+          MenuItem(ModelMenuItem(agent.name, choice.words, this.agentId === agent.id && this.model === choice.value, this.palette))
             .onClick((): void => {
               this.agentId = agent.id;
               this.model = choice.value;
             });
-        }, (c: ConfigChoice): string => `${agent.id}::${c.value}`);
+        }, (c: NamedModelChoice): string => `${agent.id}::${c.value}`);
       }, (a: LiveAgent): string => a.id);
     }
   }
@@ -344,6 +359,15 @@ export struct BotEditorSheet {
       onClose: (): void => { this.projectsSheetOpen = false; },
       onApplyDraft: (updated: BotTargetRef[]): void => { this.targets = updated; },
     });
+  }
+
+  private permissionOptions(): BotOptionChoice[] {
+    const out: BotOptionChoice[] = [];
+    for (let i = 0; i < PERMISSION_SCOPE_LEVELS.length; i++) {
+      const lvl = PERMISSION_SCOPE_LEVELS[i];
+      out.push({ key: lvl, label: botPermissionSegment(lvl, this.lang) });
+    }
+    return out;
   }
 
   build() {
@@ -636,19 +660,27 @@ export struct BotEditorSheet {
               Text(botStrings(this.lang).homeComputer)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink);
-              Blank();
               if (!this.isEditing() && this.availableHosts().length > 1) {
                 Row({ space: 4 }) {
                   Text(this.targetHostName())
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink);
+                    .fontColor(this.palette.ink)
+                    .textAlign(TextAlign.End)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1);
                   YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
                 }
+                .layoutWeight(1)
                 .bindMenu(this.HostPickerMenu);
               } else {
                 Text(this.targetHostName())
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink2);
+                  .fontColor(this.palette.ink2)
+                  .textAlign(TextAlign.End)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1);
               }
             }
             .width('100%')
@@ -658,25 +690,24 @@ export struct BotEditorSheet {
             Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
             // Harness & model
-            Row({ space: 12 }) {
+            Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(8) } }) {
               Text(botStrings(this.lang).harnessAndModel)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink);
-              Blank();
-              Row({ space: 4 }) {
-                Text(this.harnessModelLabel())
-                  .fontSize(scaledFont(14, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
-              }
-              .constraintSize({ maxWidth: '58%' })
-              .bindMenu(this.AgentModelMenu);
+                .fontColor(this.palette.ink)
+                .flexGrow(1)
+                .flexShrink(0);
+              ModelNameLine({
+                words: this.harnessModelWords(),
+                textSize: scaledFont(14, this.store.textSizeIndex),
+                nameColor: this.palette.ink,
+                originColor: this.palette.ink3,
+              }).flexShrink(1);
+              YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint }).flexShrink(0);
             }
             .width('100%')
             .constraintSize({ minHeight: 46 })
-            .padding({ left: 14, right: 14, top: 11, bottom: 11 });
+            .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+            .bindMenu(this.AgentModelMenu);
 
             Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
@@ -707,24 +738,20 @@ export struct BotEditorSheet {
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink3);
-              Row({ space: 4 }) {
-                ForEach(PERMISSION_SCOPE_LEVELS, (lvl: PermissionScopeLevel) => {
-                  Text(botPermissionSegment(lvl, this.lang))
-                    .fontSize(scaledFont(13, this.store.textSizeIndex))
-                    .fontWeight(this.permissionLevel === lvl ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.permissionLevel === lvl ? this.palette.ink : this.palette.ink3)
-                    .textAlign(TextAlign.Center)
-                    .layoutWeight(1)
-                    .height(32)
-                    .borderRadius(8)
-                    .backgroundColor(this.permissionLevel === lvl ? this.palette.card : Color.Transparent)
-                    .onClick((): void => { this.permissionLevel = lvl; });
-                }, (lvl: PermissionScopeLevel): string => lvl);
-              }
-              .width('100%')
-              .padding(3)
-              .backgroundColor(this.palette.subtle)
-              .borderRadius(10);
+              BotOptionPicker({
+                options: this.permissionOptions(),
+                selectedKey: this.permissionLevel,
+                palette: this.palette,
+                textSizeIndex: this.store.textSizeIndex,
+                tray: true,
+                radius: 8,
+                gap: 4,
+                baseFontSize: 13,
+                vPadding: 5,
+                hPadding: 4,
+                minButtonHeight: 32,
+                onSelect: (key: string): void => { this.permissionLevel = key as PermissionScopeLevel; },
+              });
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)

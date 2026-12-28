@@ -449,3 +449,22 @@ export function extractComputerFromHostEvent(
   }
   return null;
 }
+
+/** The session that holds the computer, and what it does there. */
+export interface ComputerHolder {
+  sessionId: string;
+  state: SessionComputerUseState;
+}
+
+/** Looks through the sessions at work for the one that holds the computer; one that cannot be read is passed over. */
+export async function findComputerHolder(
+  sessionIds: string[],
+  read: (sessionId: string) => Promise<Object | null>,
+): Promise<ComputerHolder | undefined> {
+  for (const sessionId of sessionIds) {
+    const snapshot = await read(sessionId).catch((): Object | null => null);
+    const state = parseComputerFromSessionSnapshot(snapshot);
+    if (state !== null) return { sessionId, state };
+  }
+  return undefined;
+}

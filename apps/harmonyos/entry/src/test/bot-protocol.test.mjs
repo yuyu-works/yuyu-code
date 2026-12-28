@@ -12,6 +12,7 @@ import {
   parseBotHostTargets,
   parseBotLimits,
   parseBotList,
+  parseBotRequest,
   parseBotWorkspaceFileContent,
   parseBotWorkspaceList,
 } from '../main/ets/state/BotProtocol.ts';
@@ -480,4 +481,13 @@ test('BotProtocol keeps a pack avatar, and never sends an animal in its place', 
   assert.deepEqual(encodeBotChanges({ avatar }).avatar, wire);
   assert.equal(parseBotAvatar({ kind: 'pack', packId: 'p', avatarId: 'a', stateFiles: { idle: 'still.png' } }).file, 'still.png');
   assert.equal(parseBotAvatar({ kind: 'pack', packId: 'p', avatarId: 'a', file: 'a.png' }).pack?.mode, 'fullBleed');
+});
+
+test('parseBotRequest decodes failureSeen (false, true, and absent for older hosts)', () => {
+  const unseen = parseBotRequest({ id: 'r1', botId: 'b1', status: 'failed', error: 'Boom', failureSeen: false }, 'h1');
+  assert.equal(unseen?.failureSeen, false);
+  const seen = parseBotRequest({ id: 'r2', botId: 'b1', status: 'failed', error: 'Boom', failureSeen: true }, 'h1');
+  assert.equal(seen?.failureSeen, true);
+  const legacy = parseBotRequest({ id: 'r3', botId: 'b1', status: 'failed', error: 'Boom' }, 'h1');
+  assert.equal(legacy?.failureSeen, undefined);
 });

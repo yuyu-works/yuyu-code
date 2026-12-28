@@ -47,6 +47,8 @@ export interface HostLinkCallbacks {
   onState(signal: HostSignal, reason?: string): void;
   onConnected(host: PairedHost, resumed: boolean, deviceId: string): void;
   onReceive(raw: string): void;
+  /** An answer that comes in parts starts here, in line with the events around it; `onReceive` has it once it is whole. */
+  onAnswering?: (requestId: number) => void;
   onComputerLiveReady?(): void;
 }
 
@@ -1247,7 +1249,7 @@ export class HostLink {
       : baseRelayCount;
     const attemptTimeoutMs = 10000 + Math.max(0, relayCount - 1) * 2000;
     const arm = (): void => {
-      this.attemptTimer = setTimeout((): void => link.disconnect(new Error('Connection attempt timed out')),
+      this.attemptTimer = setTimeout((): void => link.timeoutAttempt(new Error('Connection attempt timed out')),
         attemptTimeoutMs);
     };
     arm();
@@ -1328,6 +1330,10 @@ export class HostLink {
         if (this.connection === link) this.receive(raw);
       },
       onPong: (): void => this.confirmRelayStability(link),
+      onAnswering: (wire: number): void => {
+        const id = this.connection === link ? this.inFlight.get(wire) : undefined;
+        if (id !== undefined) this.callbacks.onAnswering?.(id);
+      },
       onDisconnect: (error: Error): void => {
         if (this.connection === link) this.confirmRelayStability(link, true);
         if (this.standby === link) {
@@ -2300,10 +2306,10 @@ export class HostLink {
     });
   }
 
-  private maySend(request: LinkRequest, writing?: boolean): boolean {
+  private maySend(request: LinkRequest, writing?: boolean, unread: boolean = request.unread === true): boolean {
     if (request.canSend === undefined) return true;
     try {
-      return request.canSend(request.unread === true, writing);
+      return request.canSend(unread, writing);
     } catch {
       return false;
     }
@@ -2326,6 +2332,8 @@ export class HostLink {
           continue;
         }
         this.inFlight.delete(request.wire);
+        // The final frame gate must check the same resume as the queue gate.
+        const unread = request.unread === true;
         request.unread = false;
         request.wire = this.nextWire++;
         request.sentOn = link;
@@ -2337,7 +2345,7 @@ export class HostLink {
           // Once the request starts, finish its remaining frames even if the app locks.
           if (!request.awaitingWrite) return true;
           if (this.connection !== link || this.requests.get(id) !== request) return false;
-          if (!this.maySend(request, writing)) {
+          if (!this.maySend(request, writing, unread)) {
             this.cancelPending(id, 'offline');
             return false;
           }

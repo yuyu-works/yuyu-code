@@ -6,8 +6,8 @@ import { setImmediate } from 'node:timers/promises';
 
 const index = readFileSync(new URL('../main/ets/pages/Index.ets', import.meta.url), 'utf8');
 const bar = index.slice(index.indexOf('  // Light status-bar glyphs'), index.indexOf('  onBackPress():'));
-const createPage = new Function('AppStorage', 'MAIN_WINDOW_KEY',
-  stripTypeScriptTypes('class Page {\n' + bar + '\n}') + '\nreturn new Page();');
+const createPage = new Function('systemColorMode', 'resolveThemeColorModePolicy', 'AppStorage', 'MAIN_WINDOW_KEY',
+  stripTypeScriptTypes('class Page { store = { themePreference: "system" }; pinnedMode() { return null; }\n' + bar + '\n}') + '\nreturn new Page();').bind(null, { show() {} }, () => ({ effectiveOverride: null }));
 
 test('store bursts do not flood the window service during a desktop stream', async () => {
   const colors = [];

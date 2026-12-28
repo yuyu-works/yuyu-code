@@ -22,7 +22,7 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'bots.channelOwnerUnbind', 'bots.channelPairStart', 'bots.channelReplyAnswer', 'bots.channelTest',
   'bots.copyAsMySession', 'bots.create', 'bots.delete', 'bots.deleteChat', 'bots.deliveryAction',
   'bots.detachSession', 'bots.dismissIdle', 'bots.dispatch', 'bots.moveHome', 'bots.moveRequest',
-  'bots.moveToFront', 'bots.newChat', 'bots.reassign', 'bots.renameChat', 'bots.resetMain',
+  'bots.moveToFront', 'bots.newChat', 'bots.pin', 'bots.reassign', 'bots.renameChat', 'bots.resetMain',
   'bots.restoreChat', 'bots.retryPending', 'bots.sendChat', 'bots.sendMain', 'bots.setChatLevel',
   'bots.setDefaultChat', 'bots.setOrder', 'bots.setPaused', 'bots.setPersonal', 'bots.spaceAdd',
   'bots.unarchiveRequests', 'bots.update', 'bots.uploadAvatar', 'bots.webhookCreate', 'bots.webhookRemove',

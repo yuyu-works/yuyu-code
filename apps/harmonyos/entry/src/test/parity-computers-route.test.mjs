@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
 import { FileDrafts } from '../main/ets/state/FileDrafts.ts';
 import { openApp } from './app-store.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { hostRenamedText } from '../main/ets/yuyu/YuyuHostText.ts';
+import { yuyuAppText } from '../main/ets/yuyu/YuyuAppText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { RolesProtocol, rolesUnsupported } from '../main/ets/state/RolesProtocol.ts';
@@ -66,7 +68,7 @@ function mount(t, hostId = '') {
   let child;
   const parts = {
     ...kit, ...model, accountSession, HostCallError, RolesProtocol, rolesUnsupported,
-    rpcFailureWords, hostRenamedText, yuyuUiCopy, showAppToast: msg => messages.push(msg),
+    rpcFailureWords, hostRenamedText, yuyuAppText, yuyuUiCopy, showAppToast: msg => messages.push(msg),
     ...load('theme/HostAdminStrings.ets', kit), ...load('theme/Typography.ets'), emptyInstanceSnapshot: () => instance,
     emptyAccountComputers: () => ({ status: 'ready', computers: [] }),
     emptyOwnRelayComputers: () => ({ status: 'ready', computers: [] }),
@@ -439,7 +441,7 @@ test('a stale single discovery row refreshes instead of starting another round',
 function detailRename(f, hostId) {
   let menu;
   const { HostViewPage } = load('pages/HostViewPage.ets', {
-    ...f.parts, emptyRelaySnapshot: () => ({ rows: [] }), $r: id => id,
+    ...f.parts, SettingsScroll, emptyRelaySnapshot: () => ({ rows: [] }), $r: id => id,
     PageTitleBar: props => { menu = props.menu; },
   });
   const page = Object.assign(new HostViewPage.struct(), {

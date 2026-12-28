@@ -8,12 +8,14 @@ import {
 } from '@yuyu/kit';
 import type { BotChannelView, BotView } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { botActionFailedLead } from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botChannelStateText, botPlural, botReplyModeText, botStrings } from '../theme/BotStrings';
 import { scaledFont } from '../theme/Typography';
 import { BotMiniTag, BotPluginIconTile } from './BotBadges';
 import { YuyuIcon } from './YuyuIcon';
+import { SettingSwitch } from './SettingSwitch';
 
 @Component
 export struct BotChannelCompactRow {
@@ -25,7 +27,6 @@ export struct BotChannelCompactRow {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
-  @State busy: boolean = false;
   onSelect: () => void = () => {};
 
   private liveChannel(): BotChannelView {
@@ -117,17 +118,33 @@ export struct BotChannelCompactRow {
     return parts.join(' · ');
   }
 
-  private toggleChannel(enabled: boolean): void {
-    if (this.busy || !this.hostConnected()) return;
-    this.busy = true;
+  private toggleKey(): string {
     const ch = this.liveChannel();
     const lb = this.liveBot();
-    const task = lb !== undefined
-      ? this.store.bindBotChannel(ch.hostId, lb.id, ch.channelKey, { enabled })
-      : this.store.configureBotChannel(ch.hostId, ch.channelKey, { enabled });
-    void task.catch(() => {}).finally((): void => {
-      this.busy = false;
-    });
+    return lb !== undefined
+      ? `bot:channel:${ch.hostId}/${lb.id}/${ch.channelKey}:enabled`
+      : `bot:channel:${ch.hostId}/${ch.channelKey}:enabled`;
+  }
+
+  private toggleChannel(enabled: boolean): Promise<boolean> {
+    if (!this.hostConnected()) return Promise.resolve(false);
+    const ch = this.liveChannel();
+    const lb = this.liveBot();
+    if (lb !== undefined && (lb.hostId !== ch.hostId || this.store.botById(ch.hostId, lb.id) === undefined)) {
+      return Promise.resolve(false);
+    }
+    return this.store.runBotAction(
+      this.toggleKey(),
+      botActionFailedLead(enabled ? 'channel_enable' : 'channel_disable', this.lang),
+      this.lang,
+      async (): Promise<void> => {
+        if (lb !== undefined) {
+          await this.store.bindBotChannel(ch.hostId, lb.id, ch.channelKey, { enabled });
+        } else {
+          await this.store.configureBotChannel(ch.hostId, ch.channelKey, { enabled });
+        }
+      },
+    );
   }
 
   build() {
@@ -212,12 +229,13 @@ export struct BotChannelCompactRow {
         .borderRadius(9)
         .onClick((): void => this.onSelect());
       } else {
-        Toggle({ type: ToggleType.Switch, isOn: this.isEnabled() })
-          .selectedColor(this.palette.switchOn)
-          .enabled(this.hostConnected() && !this.busy)
-          .onChange((isOn: boolean): void => {
-            if (isOn !== this.isEnabled()) this.toggleChannel(isOn);
-          });
+        SettingSwitch({
+          on: this.isEnabled(),
+          usable: this.hostConnected() && !this.store.isBotActionBusy(this.toggleKey()),
+          onColor: this.palette.switchOn,
+          track: this.palette.track,
+          onSet: (isOn: boolean): Promise<boolean> => this.toggleChannel(isOn),
+        });
       }
     }
     .width('100%')
