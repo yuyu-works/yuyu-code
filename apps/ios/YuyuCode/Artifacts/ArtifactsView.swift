@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Every computer's artifacts by project, narrowed by kind, with the order and the other filters
 /// behind the bar's sliders; from a session's panel, only its project's, newest first. An offline
@@ -480,6 +480,8 @@ struct ArtifactsView: View {
       ForEach(items) { item in
         let isSelected = selecting && !item.copy && selectedIds.contains(item.id)
         let cardButton = Button {
+          // A second tap on a closing export menu can land on the card underneath.
+          guard !sharing.busy else { return }
           if selecting {
             toggleSelection(item.id)
           } else {

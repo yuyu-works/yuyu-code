@@ -321,6 +321,8 @@ final class ArtifactViewerModel {
     guard viewing, !stopped, failure == nil, currentPage === page,
       shown?.kind == .page, shown?.version == version, reloads == reload
     else { return }
+    // The old page's sheet may already be presenting when WebKit starts the new navigation.
+    if url == nil { exports.cancel() }
     exportPath = url.flatMap {
       ArtifactPrintPlan.webPath(
         $0, scheme: ArtifactWeb.scheme, origin: handler.origin, version: version, files: webFiles)
