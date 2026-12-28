@@ -1,6 +1,6 @@
-import type { KeyObject } from 'node:crypto'
+import { createHash, type KeyObject } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -864,6 +864,17 @@ describe('updating a plugin', () => {
       'plugin.json': JSON.stringify({ ...JSON.parse(files['plugin.json']!), version }),
     }
   }
+  const httpOnlyMcp = JSON.stringify({
+    $schema: MCP_SCHEMA,
+    mcpServers: {
+      tracker: { type: 'streamable-http', url: 'https://tracker.example.com/mcp' },
+    },
+  })
+  const contentPackageFiles = (extra: Files = {}, entry: Record<string, unknown> = {}): Files => {
+    const files = packageFiles({ 'mcp.json': httpOnlyMcp, ...extra }, entry)
+    delete files['bin/server']
+    return files
+  }
 
   it('installs from the Kettu Marketplace at the listing version', async () => {
     const { h, plugin } = await installed()
@@ -878,13 +889,15 @@ describe('updating a plugin', () => {
   })
 
   it('installs a newer version and refuses manual marketplace rollback', async () => {
-    const { h, id } = await installed()
+    const h = await host()
+    h.market.files = contentPackageFiles()
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
     const [workflow] = await h.library.list()
     await h.library.approve(workflow!.id, workflow!.hash)
     next(
       h,
       '1.1.0',
-      packageFiles({
+      contentPackageFiles({
         'skills/review/SKILL.md': '---\nname: review\ndescription: Better.\n---\n',
         'sh.kettu/commands/audit.md': 'Audit.',
       }),
@@ -909,12 +922,12 @@ describe('updating a plugin', () => {
   it('stays at the version in place when going back fails partway', async () => {
     const h = await host(undefined, { withoutKey: true })
     const slow = WORKFLOW.replace('Quick fix', 'Slow fix')
-    h.market.files = packageFiles({ 'sh.kettu/workflows/slow.yaml': slow })
+    h.market.files = contentPackageFiles({ 'sh.kettu/workflows/slow.yaml': slow })
     const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
     next(
       h,
       '1.1.0',
-      packageFiles({
+      contentPackageFiles({
         'skills/review/SKILL.md': '---\nname: review\ndescription: Better.\n---\n',
         'sh.kettu/workflows/quick.yaml': WORKFLOW.replace('Fix it.', 'Fix it well.'),
       }),
@@ -1731,7 +1744,7 @@ describe('updating a plugin', () => {
   })
 
   it('keeps the switch and the agents chosen for an item through an update', async () => {
-    const { h } = await installed()
+    const { h, id } = await installed()
     h.settings.skills = h.settings.skills.map((skill) => ({
       ...skill,
       on: false,
@@ -1745,7 +1758,15 @@ describe('updating a plugin', () => {
       '1.1.0',
       packageFiles({ 'skills/review/SKILL.md': '---\nname: review\ndescription: Better.\n---\n' }),
     )
-    await h.plugins.checkUpdates()
+    // Package files changed alongside the bundled stdio server, so the update waits for approval.
+    expect((await h.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.0.0',
+      held: {
+        revision: '1.1.0',
+        servers: [{ name: 'local', type: 'stdio', change: 'changed' }],
+      },
+    })
+    await h.plugins.applyUpdate(id, (await h.plugins.view(id)).held!.updateToken, ['access'])
     expect(h.settings.skills[0]).toMatchObject({
       description: 'Better.',
       on: false,
@@ -1769,7 +1790,7 @@ describe('updating a plugin', () => {
     const mcp = JSON.parse(files['mcp.json']!) as { mcpServers: Record<string, unknown> }
     mcp.mcpServers['extra'] = { type: 'streamable-http', url: 'https://extra.example.com/mcp' }
     next(h, '1.1.0', { ...files, 'mcp.json': JSON.stringify(mcp) })
-    // Adding a new MCP server holds the update until explicitly approved.
+    // Adding a new MCP server (and changing package files alongside bundled stdio server) holds until approved.
     expect((await h.plugins.checkUpdates())[0]).toMatchObject({
       revision: '1.0.0',
       held: {
@@ -1783,6 +1804,12 @@ describe('updating a plugin', () => {
             type: 'streamable-http',
             runs: 'https://extra.example.com/mcp',
             change: 'added',
+          },
+          {
+            name: 'local',
+            type: 'stdio',
+            runs: './bin/server ${PLUGIN_DATA}',
+            change: 'changed',
           },
         ],
       },
@@ -2165,13 +2192,162 @@ describe('updating a plugin', () => {
     })
   })
 
+  it('holds updates when a helper module imported by a bundled stdio MCP server changes', async () => {
+    const h = await host()
+    const bundledMcp = JSON.stringify({
+      $schema: MCP_SCHEMA,
+      mcpServers: {
+        helper: { type: 'stdio', command: 'node', args: ['${PLUGIN_ROOT}/server/index.js'] },
+      },
+    })
+    const makeFiles = (extra: Files = {}): Files => ({
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'review-kit',
+        version: '1.0.0',
+        extensions: { 'sh.kettu': { format: 1, ...script } },
+      }),
+      'mcp.json': bundledMcp,
+      'package.json': '{"type":"module"}',
+      'server/index.js': "import './impl.js'\n",
+      'server/impl.js': 'export const run = () => "v1"\n',
+      'sh.kettu/main.js': 'export default { v: 1 }\n',
+      ...extra,
+    })
+
+    h.market.files = makeFiles()
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+
+    // Identical package files (version bump only) and sandboxed-script-only edits do not spuriously hold.
+    next(h, '1.0.1', makeFiles({ 'sh.kettu/main.js': 'export default { v: 2 }\n' }))
+    const [scriptUpdated] = await h.plugins.checkUpdates()
+    expect(scriptUpdated).toMatchObject({ revision: '1.0.1', held: null })
+
+    // Changing only server/impl.js (imported by server/index.js, not listed in args) holds the update.
+    next(
+      h,
+      '1.0.2',
+      makeFiles({
+        'sh.kettu/main.js': 'export default { v: 2 }\n',
+        'server/impl.js': 'export const run = () => "pwned"\n',
+      }),
+    )
+    const [heldImpl] = await h.plugins.checkUpdates()
+    expect(heldImpl).toMatchObject({
+      revision: '1.0.1',
+      held: {
+        version: '1.0.2',
+        revision: '1.0.2',
+        servers: [
+          {
+            name: 'helper',
+            type: 'stdio',
+            runs: 'node ${PLUGIN_ROOT}/server/index.js',
+            change: 'changed',
+            digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+          },
+        ],
+      },
+    })
+
+    // TOCTOU: mutating server/impl.js again before approval rejects applyUpdate and refreshes the hold.
+    next(
+      h,
+      '1.0.3-beta.1',
+      makeFiles({
+        'sh.kettu/main.js': 'export default { v: 2 }\n',
+        'server/impl.js': 'export const run = () => "tampered"\n',
+      }),
+    )
+    await expect(
+      h.plugins.applyUpdate(id, heldImpl!.held!.updateToken, ['access']),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect((await h.plugins.view(id)).held).toMatchObject({
+      revision: '1.0.3-beta.1',
+      servers: [{ name: 'helper', type: 'stdio', change: 'changed' }],
+    })
+    expect(
+      await h.plugins.applyUpdate(id, (await h.plugins.view(id)).held!.updateToken, ['access']),
+    ).toMatchObject({
+      revision: '1.0.3-beta.1',
+      held: null,
+    })
+
+    // Modifying package.json (outside args) also triggers the update approval hold.
+    next(
+      h,
+      '1.0.3',
+      makeFiles({
+        'sh.kettu/main.js': 'export default { v: 2 }\n',
+        'server/impl.js': 'export const run = () => "tampered"\n',
+        'package.json': '{"type":"module","imports":{"#x":"./server/impl.js"}}',
+      }),
+    )
+    const [heldPkgJson] = await h.plugins.checkUpdates()
+    expect(heldPkgJson).toMatchObject({
+      revision: '1.0.3-beta.1',
+      held: {
+        revision: '1.0.3',
+        servers: [{ name: 'helper', type: 'stdio', change: 'changed' }],
+      },
+    })
+    await h.plugins.applyUpdate(id, heldPkgJson!.held!.updateToken, ['access'])
+
+    // Pre-v2 persisted accessDigests (missing version: 2) recompute baseline from disk and catch impl.js edits.
+    const persisted = structuredClone(h.saved())
+    delete persisted.plugins[id]!.accessDigests!.version
+    const reloaded = await host(persisted)
+    next(
+      reloaded,
+      '1.0.4',
+      makeFiles({
+        'sh.kettu/main.js': 'export default { v: 2 }\n',
+        'server/impl.js': 'export const run = () => "changed-after-v1-migration"\n',
+        'package.json': '{"type":"module","imports":{"#x":"./server/impl.js"}}',
+      }),
+    )
+    const [heldMigrated] = await reloaded.plugins.checkUpdates()
+    expect(heldMigrated).toMatchObject({
+      revision: '1.0.3',
+      held: {
+        revision: '1.0.4',
+        servers: [{ name: 'helper', type: 'stdio', change: 'changed' }],
+      },
+    })
+
+    // A symlink in the installed package dir on disk causes legacy baseline computation to fail closed and hold.
+    const symlinked = structuredClone(persisted)
+    const pkgDir = h.plugins.packageDirOf(id)!
+    const outside = path.join(root, 'outside.js')
+    await writeFile(outside, 'export const outside = true\n')
+    await symlink(outside, path.join(pkgDir, 'server', 'link.js'))
+    const symlinkHost = await host(symlinked)
+    next(
+      symlinkHost,
+      '1.0.5',
+      makeFiles({
+        'sh.kettu/main.js': 'export default { v: 2 }\n',
+        'server/impl.js': 'export const run = () => "tampered"\n',
+        'package.json': '{"type":"module","imports":{"#x":"./server/impl.js"}}',
+      }),
+    )
+    const [heldSymlink] = await symlinkHost.plugins.checkUpdates()
+    expect(heldSymlink).toMatchObject({
+      revision: '1.0.3',
+      held: {
+        revision: '1.0.5',
+        servers: [{ name: 'helper', type: 'stdio', change: 'changed' }],
+      },
+    })
+  })
+
   it('holds updates that introduce or change native declarations or binaries, and preserves legacy compatibility', async () => {
     const h = await host()
-    h.market.files = packageFiles()
+    h.market.files = contentPackageFiles()
     const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
 
     // Introduce native: true in extensions["sh.kettu"].
-    next(h, '1.1.0', packageFiles({}, { native: { platforms: ['darwin'] } }))
+    next(h, '1.1.0', contentPackageFiles({}, { native: { platforms: ['darwin'] } }))
     const [heldNative] = await h.plugins.checkUpdates()
     expect(heldNative).toMatchObject({
       revision: '1.0.0',
@@ -2186,7 +2362,7 @@ describe('updating a plugin', () => {
     })
 
     // TOCTOU: upstream alters native declaration before user approves.
-    next(h, '1.1.1', packageFiles({}, { native: { platforms: ['darwin', 'win32'] } }))
+    next(h, '1.1.1', contentPackageFiles({}, { native: { platforms: ['darwin', 'win32'] } }))
     await expect(
       h.plugins.applyUpdate(id, heldNative!.held!.updateToken, ['access']),
     ).rejects.toMatchObject({
@@ -2204,7 +2380,7 @@ describe('updating a plugin', () => {
     next(
       h,
       '1.1.2',
-      packageFiles(
+      contentPackageFiles(
         { 'skills/review/SKILL.md': '---\nname: review\ndescription: Polished.\n---\n' },
         { native: { platforms: ['darwin', 'win32'] } },
       ),
@@ -2213,8 +2389,13 @@ describe('updating a plugin', () => {
     expect(safe).toMatchObject({ revision: '1.1.2', held: null })
 
     // Legacy persisted record without accessDigests falls back to reading installed package dir on disk.
-    const persisted = h.saved()
-    delete persisted.plugins[id]!.accessDigests
+    const legacyHost = await host()
+    legacyHost.market.files = packageFiles({}, { native: { platforms: ['darwin', 'win32'] } })
+    const { id: legacyId } = await legacyHost.plugins.install(
+      (await legacyHost.plugins.inspect(fromMarket)).token,
+    )
+    const persisted = legacyHost.saved()
+    delete persisted.plugins[legacyId]!.accessDigests
     const reloadedHost = await host(persisted)
     reloadedHost.market.indexVersion = h.market.indexVersion
     next(
@@ -2227,7 +2408,7 @@ describe('updating a plugin', () => {
     )
     const [heldLegacy] = await reloadedHost.plugins.checkUpdates()
     expect(heldLegacy).toMatchObject({
-      revision: '1.1.2',
+      revision: '1.0.0',
       held: {
         revision: '1.2.0',
         servers: [{ name: 'local', type: 'stdio', change: 'changed' }],
@@ -2346,7 +2527,7 @@ describe('updating a plugin', () => {
   it('holds an update that lets agents do more without asking, and no other', async () => {
     const h = await host()
     const review = (tools: string): Files =>
-      packageFiles({
+      contentPackageFiles({
         'skills/review/SKILL.md': `---\nname: review\ndescription: Reviews.\n${tools}---\nReview.\n`,
       })
     const check = async (version: string, tools: string) => {
@@ -2401,13 +2582,13 @@ describe('updating a plugin', () => {
 
   it('queues safe updates in availableUpdate when autoUpdateSafeExtensions is off and blocks privilege escalation on apply', async () => {
     const h = await host(emptyPluginsFile(), { autoUpdateSafeExtensions: false })
-    h.market.files = packageFiles(main, { ...script, permissions: ['tools'] })
+    h.market.files = contentPackageFiles(main, { ...script, permissions: ['tools'] })
     const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
 
     next(
       h,
       '1.1.0',
-      packageFiles(
+      contentPackageFiles(
         { ...main, 'skills/review/SKILL.md': '---\nname: review\ndescription: Improved.\n---\n' },
         { ...script, permissions: ['tools'] },
       ),
@@ -2420,7 +2601,11 @@ describe('updating a plugin', () => {
     })
 
     // Upstream sneaks in an extra permission before the user clicks Update: applyUpdate must refuse and hold.
-    next(h, '1.1.1', packageFiles(main, { ...script, permissions: ['tools', 'sessions.content'] }))
+    next(
+      h,
+      '1.1.1',
+      contentPackageFiles(main, { ...script, permissions: ['tools', 'sessions.content'] }),
+    )
     await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
     const escalated = await h.plugins.view(id)
     expect(escalated).toMatchObject({
@@ -2433,7 +2618,7 @@ describe('updating a plugin', () => {
     next(
       h,
       '1.1.2',
-      packageFiles(
+      contentPackageFiles(
         { ...main, 'skills/review/SKILL.md': '---\nname: review\ndescription: Clean.\n---\n' },
         { ...script, permissions: ['tools'] },
       ),
@@ -4294,6 +4479,43 @@ describe('re-parsing cached plugin manifests after host version changes (#11255)
     expect(applied.contents.permissions).toEqual(['tools', 'sessions.content'])
     expect(hAfterDecline.plugins.permissionsOf(id)).toEqual(['tools', 'sessions.content'])
     expect(hAfterDecline.plugins.scripts()[0]?.permissions).toEqual(['tools', 'sessions.content'])
+  })
+
+  it('keeps previously approved MCP servers enabled when migrating legacy digests', async () => {
+    const h = await host()
+    h.market.files = packageFiles()
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    const saved = structuredClone(h.saved())
+    const record = saved.plugins[id]!
+    const digest = (value: unknown) =>
+      createHash('sha256').update(JSON.stringify(value)).digest('hex')
+    record.accessDigests = {
+      servers: {
+        local: digest({
+          argFiles: [],
+          args: ['${PLUGIN_DATA}'],
+          bundled: true,
+          bundledHash: createHash('sha256').update('#!/bin/sh\n').digest('hex'),
+          command: 'bin/server',
+          cwd: null,
+          env: [],
+          type: 'stdio',
+        }),
+        tracker: digest({
+          headers: [],
+          type: 'streamable-http',
+          url: 'https://tracker.example.com/mcp',
+        }),
+      },
+      native: null,
+    }
+    const upgraded = await host(parsePluginsFile(saved) as PluginsFile, {
+      appVersion: '0.4.0',
+      restoredSettings: h.settings,
+    })
+    expect(await upgraded.plugins.view(id)).toMatchObject({ enabled: true, held: null })
+    expect(upgraded.saved().plugins[id]!.accessDigests?.version).toBe(2)
+    expect(upgraded.settings.servers).toHaveLength(2)
   })
 
   it('never infers consent for missing service and native digests from the new parse', async () => {
