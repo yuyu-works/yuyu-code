@@ -42,6 +42,7 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
+import { withAlpha } from '../theme/PullColors';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import {
@@ -864,7 +865,7 @@ export struct NewBotPage {
             if (this.homeSwitchedNotice.length > 0) {
               ListItem() {
                 Row({ space: 8 }) {
-                  YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.att });
+                  YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.warning });
                   Text(this.homeSwitchedNotice)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)
@@ -872,9 +873,9 @@ export struct NewBotPage {
                 }
                 .width('100%')
                 .padding(12)
-                .backgroundColor(this.palette.attTint)
+                .backgroundColor(this.palette.warningTint)
                 .borderRadius(12)
-                .border({ width: 0.5, color: this.palette.attRing });
+                .border({ width: 0.5, color: withAlpha(this.palette.warning, 0.3) });
               }
             }
 
@@ -1146,7 +1147,7 @@ export struct NewBotPage {
           if (this.homeSwitchedNotice.length > 0) {
             ListItem() {
               Row({ space: 8 }) {
-                YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.att });
+                YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.warning });
                 Text(this.homeSwitchedNotice)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
@@ -1154,9 +1155,9 @@ export struct NewBotPage {
               }
               .width('100%')
               .padding(12)
-              .backgroundColor(this.palette.attTint)
+              .backgroundColor(this.palette.warningTint)
               .borderRadius(12)
-              .border({ width: 0.5, color: this.palette.attRing });
+              .border({ width: 0.5, color: withAlpha(this.palette.warning, 0.3) });
             }
           }
 

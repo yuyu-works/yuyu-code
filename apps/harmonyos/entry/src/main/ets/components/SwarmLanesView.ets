@@ -15,6 +15,7 @@ import { SecondTap, textShownWhole, visibleText } from '@yuyu/kit';
 import { formatSwarmDuration } from '../state/SwarmProtocol';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
+import { withAlpha } from '../theme/PullColors';
 import type { AppLanguage } from '../theme/Strings';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
@@ -218,9 +219,9 @@ export struct SwarmLanesView {
     if (this.isDark) {
       switch (status) {
         case 'running':
-          return { bg: '#300077FF', fg: '#4FB0FE', edge: '#994FB0FE' };
+          return { bg: withAlpha(this.palette.attDot, 0.12), fg: this.palette.att, edge: this.palette.attRing };
         case 'waiting':
-          return { bg: '#2DFB6A00', fg: '#FFB35C', edge: '#66FFB35C' };
+          return { bg: withAlpha(this.palette.attDot, 0.24), fg: this.palette.att, edge: this.palette.attRing };
         case 'failed':
           return { bg: '#33FF3523', fg: '#FF8A7A', edge: '#66FF8A7A' };
         case 'done':
@@ -230,9 +231,9 @@ export struct SwarmLanesView {
     }
     switch (status) {
       case 'running':
-        return { bg: '#E6F2FF', fg: '#0060E2', edge: '#800060E2' };
+        return { bg: withAlpha(this.palette.attDot, 0.09), fg: this.palette.att, edge: this.palette.attRing };
       case 'waiting':
-        return { bg: '#FEF1DC', fg: '#B45309', edge: '#66D97706' };
+        return { bg: withAlpha(this.palette.attDot, 0.18), fg: this.palette.att, edge: this.palette.attRing };
       case 'failed':
         return { bg: '#FDE8E6', fg: '#C83226', edge: '#66DC3F3A' };
       case 'done':
@@ -422,10 +423,10 @@ export struct SwarmLanesView {
         Text(fmtTemplate(this.copy().swarmLanesRunning, 'count', String(this.lanes.workingCount)))
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.control)
+          .fontColor(this.palette.att)
           .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
           .borderRadius(999)
-          .backgroundColor(this.palette.controlTint)
+          .backgroundColor(this.palette.attTint)
           .maxLines(1);
       }
 

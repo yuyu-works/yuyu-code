@@ -581,7 +581,7 @@ export struct ComputerLiveView {
           }.width('100%').padding({ top: 4 });
         } else if (this.windowState.olderHost) {
           // Older host fallback: preserve the classic status card without an endless spinner.
-          YuyuIcon({ icon: 'computer', iconSize: 30, tint: this.agentOperating() ? this.palette.fox : this.palette.control });
+          YuyuIcon({ icon: 'computer', iconSize: 30, tint: this.agentOperating() ? this.palette.fox : this.palette.ink3 });
           Text(formatLiveCopy(formatLiveCopy(this.copy().computerWorkingInApp, 'agent', this.agentName()), 'app', this.activeAppName()))
             .fontSize(15).fontWeight(600).fontColor(this.palette.ink).textAlign(TextAlign.Center);
           Text(formatLiveCopy(this.copy().computerWindowRunsLive, 'host', this.hostName()))
@@ -643,7 +643,7 @@ export struct ComputerLiveView {
           }
         } else {
           if (this.windowState.reason === undefined) {
-            TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 20 });
+            TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 20 });
           } else {
             YuyuIcon({ icon: 'computer', iconSize: 26, tint: this.palette.ink3 });
           }

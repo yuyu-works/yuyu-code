@@ -345,20 +345,20 @@ export struct NewSessionComposer {
           }
           if (this.workflowName.length > 0) {
             Row({ space: 5 }) {
-              YuyuIcon({ icon: 'flowchart', iconSize: 13, tint: this.palette.fox });
+              YuyuIcon({ icon: 'flowchart', iconSize: 13, tint: this.palette.control });
               Text(this.workflowName)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.fox)
+                .fontColor(this.palette.control)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .constraintSize({ maxWidth: 130 });
-              YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.fox });
+              YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.control });
             }
             .height(30)
             .padding({ left: 9, right: 8 })
             .borderRadius(15)
-            .backgroundColor(this.palette.attTint)
+            .backgroundColor(this.palette.controlTint)
             .alignItems(VerticalAlign.Center)
             .onClick((): void => this.onTapWorkflow());
           } else {

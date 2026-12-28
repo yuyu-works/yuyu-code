@@ -708,7 +708,7 @@ export struct UsageTabView {
     Column({ space: 10 }) {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
         Row({ space: 9 }) {
-          TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: this.font(14), reduceMotion: this.store.reduceMotion });
+          TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: this.font(14), reduceMotion: this.store.reduceMotion });
           Text(this.t('Reading the agents’ logs', '正在读取智能体的日志'))
             .fontSize(this.font(15)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).flexShrink(1);
         }.padding({ right: 6 })

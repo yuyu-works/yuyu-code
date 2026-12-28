@@ -2093,7 +2093,7 @@ export struct SearchMarketplace {
 
       if (this.discoverLoading && this.mergedDiscoverItems.length === 0) {
         Column({ space: 10 }) {
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
         }
         .width('100%')
         .padding({ top: 64 })
@@ -2101,7 +2101,7 @@ export struct SearchMarketplace {
         .layoutWeight(1);
       } else if (this.discoverFailed && this.mergedDiscoverItems.length === 0) {
         Column({ space: 12 }) {
-          YuyuIcon({ icon: 'alert', iconSize: 28, tint: this.palette.att });
+          YuyuIcon({ icon: 'alert', iconSize: 28, tint: this.palette.warning });
           Text(this.ms().discoverLoadFailed)
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink2)
@@ -2134,7 +2134,7 @@ export struct SearchMarketplace {
                   .fontColor(this.palette.ink3)
                   .layoutWeight(1);
                 if (this.remoteSearching) {
-                  TurnDots({ color: this.palette.control });
+                  TurnDots({ color: this.palette.ink3 });
                 }
               }
               .width('100%')
@@ -2243,7 +2243,7 @@ export struct SearchMarketplace {
                 if (this.discoverNext !== null) {
                   Row() {
                     if (this.discoverLoadingMore) {
-                      TurnDots({ color: this.palette.control });
+                      TurnDots({ color: this.palette.ink3 });
                     } else {
                       Button(this.ms().loadMore)
                         .type(ButtonType.Capsule)
@@ -2280,6 +2280,12 @@ export struct SearchMarketplace {
   }
 
   // MARK: - Rebuilt Installed Space (matching m-hos-installed.png, m-hos-add.png, i5-empty.png)
+
+  /** Whether the problem is a review that waits for the user, rather than a warning. */
+  private awaitsReview(item: MarketplaceInstalledItem): boolean {
+    const kind = item.attentionKind;
+    return kind === 'tools_changed' || kind === 'update_needs_approval' || kind === 'needs_approval';
+  }
 
   private attentionTagText(item: MarketplaceInstalledItem): string {
     const yc = yuyuUiCopy(this.strings.language);
@@ -2324,6 +2330,7 @@ export struct SearchMarketplace {
           .fontColor(this.palette.ink)
           .maxLines(1);
         MarketWarnTag({
+          waits: this.awaitsReview(item),
           text: this.attentionTagText(item),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
@@ -2370,6 +2377,7 @@ export struct SearchMarketplace {
 
         if (item.isProblem === true) {
           MarketWarnTag({
+            waits: this.awaitsReview(item),
             text: this.attentionTagText(item),
             palette: this.palette,
             textSizeIndex: this.store.textSizeIndex,
@@ -2561,7 +2569,7 @@ export struct SearchMarketplace {
         .scrollBar(BarState.Off);
       } else if (this.installedLoading && this.installedCountForCategory(this.installedCategory) === 0) {
         Column() {
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
         }
         .width('100%')
         .padding({ top: 64 })
@@ -2570,7 +2578,7 @@ export struct SearchMarketplace {
       } else {
         Scroll(this.installedScroller) {
           Column({ space: 16 }) {
-            // 1. Needs attention card (amber header with count, no left accent stripe)
+            // 1. Needs attention card (orange header with count, no left accent stripe)
             if (!this.isInstalledSearchActive() && this.problemItems().length > 0 && this.installedCategory === 'all') {
               Column({ space: 6 }) {
                 Row({ space: 6 }) {
@@ -2665,12 +2673,12 @@ export struct SearchMarketplace {
                 if (this.totalMoreInAgentsCount() > 0) {
                   Row({ space: 12 }) {
                     Stack({ alignContent: Alignment.Center }) {
-                      YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.control });
+                      YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.iconInk });
                     }
                     .width(30)
                     .height(30)
                     .borderRadius(15)
-                    .backgroundColor(this.palette.controlTint);
+                    .backgroundColor(this.palette.subtle);
 
                     Column({ space: 2 }) {
                       Text(this.moreInAgentsHeading())

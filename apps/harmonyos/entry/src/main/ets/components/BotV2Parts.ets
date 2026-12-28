@@ -32,13 +32,12 @@ import {
   deliveryStepTitle,
   grantLevelShort,
   grantLevelTitle,
-  grantLevelTone,
   relativeTimeText,
   sshLevelTitle,
-  sshLevelTone,
 } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { worktreeStrings } from '../theme/WorktreeStrings';
+import { botGrantTone, botSshTone } from '../yuyu/YuyuBotStatus';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
@@ -114,14 +113,14 @@ export struct BotGrantLevelPill {
     Text(this.compact ? grantLevelShort(this.level, this.lang) : grantLevelTitle(this.level, this.lang))
       .fontSize(scaledFont(this.compact ? 10.5 : 11.5, this.textSizeIndex))
       .fontWeight(FontWeight.Medium)
-      .fontColor(grantLevelTone(this.level, this.palette).ink)
+      .fontColor(botGrantTone(this.level, this.palette).ink)
       .padding({
         left: this.compact ? 6 : 8,
         right: this.compact ? 6 : 8,
         top: this.compact ? 2.5 : 3.5,
         bottom: this.compact ? 2.5 : 3.5,
       })
-      .backgroundColor(grantLevelTone(this.level, this.palette).tint)
+      .backgroundColor(botGrantTone(this.level, this.palette).tint)
       .borderRadius(999)
       .maxLines(1);
   }
@@ -138,9 +137,9 @@ export struct BotSshLevelPill {
     Text(sshLevelTitle(this.level, this.lang))
       .fontSize(scaledFont(11, this.textSizeIndex))
       .fontWeight(FontWeight.Medium)
-      .fontColor(sshLevelTone(this.level, this.palette).ink)
+      .fontColor(botSshTone(this.level, this.palette).ink)
       .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-      .backgroundColor(sshLevelTone(this.level, this.palette).tint)
+      .backgroundColor(botSshTone(this.level, this.palette).tint)
       .borderRadius(999)
       .maxLines(1);
   }
@@ -306,7 +305,7 @@ export struct BotDeliveryDetailBlock {
   private stepColor(state: BotDeliveryStepState): string {
     switch (state) {
       case 'done': return this.palette.online;
-      case 'running': return this.palette.control;
+      case 'running': return this.palette.fox;
       case 'failed': return this.palette.danger;
       default: return this.palette.disabled;
     }
@@ -397,7 +396,7 @@ export struct BotDeliveryDetailBlock {
           ForEach(this.delivery.steps, (step: BotDeliveryStep, idx: number) => {
             Row({ space: 8 }) {
               if (step.state === 'running') {
-                TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12, reduceMotion: this.reduceMotion });
+                TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 12, reduceMotion: this.reduceMotion });
               } else {
                 YuyuIcon({
                   icon: step.state === 'done' ? 'check-circle' : (step.state === 'failed' ? 'x-circle' : 'circle'),
@@ -442,7 +441,7 @@ export struct BotDeliveryDetailBlock {
           Text(this.s().deliveryUnfinishedNotice)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.att)
+            .fontColor(this.palette.warning)
             .width('100%');
           Row({ space: 8 }) {
             Button({ type: ButtonType.Normal }) {
@@ -487,7 +486,7 @@ export struct BotDeliveryDetailBlock {
           Text(this.s().deliveryUnfinishedNotice)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.att)
+            .fontColor(this.palette.warning)
             .width('100%');
         }
         Row({ space: 8 }) {
@@ -566,7 +565,7 @@ export struct BotDeliveryDetailBlock {
           Text(this.s().heldBeforeMerging)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.att)
+            .fontColor(this.palette.warning)
             .layoutWeight(1);
           Row({ space: 5 }) {
             if (this.spinnerAction === 'continue') {

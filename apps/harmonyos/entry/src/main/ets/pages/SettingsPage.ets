@@ -1758,7 +1758,7 @@ export struct SettingsPage {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1);
       if (this.store.starBusy) {
-        TurnDots({ color: this.palette.fox, dotGridSize: 16, phase: 'fetch', reduceMotion: this.store.reduceMotion });
+        TurnDots({ color: this.palette.ink3, dotGridSize: 16, phase: 'fetch', reduceMotion: this.store.reduceMotion });
       } else if (this.starred || this.store.isStarred()) {
         Text(this.strings.helpStarred)
           .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -1969,7 +1969,7 @@ export struct SettingsPage {
         .layoutWeight(1);
         TurnDots({
           phase: 'fetch',
-          color: this.livePalette().control,
+          color: this.livePalette().ink3,
           dotGridSize: 16,
           reduceMotion: this.store.reduceMotion,
         });

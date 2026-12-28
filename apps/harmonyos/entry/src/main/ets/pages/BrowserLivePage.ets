@@ -540,7 +540,7 @@ export struct BrowserLivePage {
       }.width('100%').padding({ left: 12, right: 12, bottom: 8 });
     } else if (this.tabRefresh === 'loading') {
       Stack() {
-        TurnDots({ phase: 'read', color: this.palette.control, dotGridSize: 24, reduceMotion: this.store.reduceMotion });
+        TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 24, reduceMotion: this.store.reduceMotion });
       }
       .margin({ bottom: 8 })
       .accessibilityGroup(true)
@@ -823,7 +823,7 @@ export struct BrowserLivePage {
 
       Divider().color(this.palette.lineSubtle);
 
-      // Purple `asks` banner (e.g., Sign in)
+      // `asks` banner (e.g., Sign in)
       if (this.currentTab()?.control === 'asks') {
         Row({ space: 8 }) {
           Text(this.currentTab()!.asks?.title ?? this.copy().signInThenDone)
@@ -831,8 +831,8 @@ export struct BrowserLivePage {
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-        .backgroundColor(this.palette.violetTint)
-        .border({ width: { bottom: 0.5 }, color: this.palette.violet });
+        .backgroundColor(this.palette.attTint)
+        .border({ width: { bottom: 0.5 }, color: this.palette.attRing });
       }
 
       // Main live browser stage

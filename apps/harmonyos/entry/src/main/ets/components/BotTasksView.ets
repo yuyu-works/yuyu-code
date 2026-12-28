@@ -1608,7 +1608,7 @@ export struct BotTasksView {
     Column({ space: 8 }) {
       Text(`${personalAgentCopy(this.lang).statusInterrupted} · ${personalAgentCopy(this.lang).interruptedNote}`)
         .fontSize(scaledFont(12, this.store.textSizeIndex))
-        .fontColor(this.palette.att);
+        .fontColor(this.palette.warning);
       Row({ space: 8 }) {
         Row({ space: 4 }) {
           if (this.isTaskSpinning(`retry:${req.id}`)) {
@@ -1649,7 +1649,7 @@ export struct BotTasksView {
       if (req.status === 'running') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 13,
           reduceMotion: this.store.reduceMotion,
         });
@@ -1765,7 +1765,7 @@ export struct BotTasksView {
       } else if (group === 'running') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 12,
           reduceMotion: this.store.reduceMotion,
         });

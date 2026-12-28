@@ -73,7 +73,7 @@ export struct HostLoadPage {
             .width('100%');
           } else if (this.loadState() === undefined) {
             Column({ space: 10 }) {
-              TurnDots({ phase: 'read', color: this.palette.control, dotGridSize: 22 });
+              TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 });
               Text(hostAdminStrings(this.strings.language).loadWaiting)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3);
@@ -108,15 +108,15 @@ export struct HostLoadPage {
 
             if (this.loadState()!.load.container) {
               Row({ space: 6 }) {
-                YuyuIcon({ icon: 'server', iconSize: 14, tint: this.palette.control });
+                YuyuIcon({ icon: 'server', iconSize: 14, tint: this.palette.iconInk });
                 Text(hostAdminStrings(this.strings.language).loadContainerBadge)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontWeight(600)
-                  .fontColor(this.palette.control);
+                  .fontColor(this.palette.ink2);
               }
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .borderRadius(12)
-              .backgroundColor(this.palette.controlTint);
+              .backgroundColor(this.palette.subtle);
             }
 
             HostLoadTiles({

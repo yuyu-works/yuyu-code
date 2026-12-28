@@ -660,7 +660,7 @@ export struct RequestSheet {
       Row({ space: 10 }) {
         TurnDots({
           phase: 'chase',
-          color: this.approvalPalette().attDot,
+          color: this.approvalPalette().ink3,
           dotGridSize: 14,
           reduceMotion: this.store.reduceMotion,
         });

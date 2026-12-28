@@ -73,12 +73,12 @@ export struct WorkflowSheet {
             // Regular chat session option
             Row({ space: 12 }) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'chat', iconSize: 17, tint: this.palette.control });
+                YuyuIcon({ icon: 'chat', iconSize: 17, tint: this.palette.iconInk });
               }
               .width(34)
               .height(34)
               .borderRadius(10)
-              .backgroundColor(this.palette.controlTint);
+              .backgroundColor(this.palette.subtle);
 
               Column({ space: 2 }) {
                 Text(workflowCopy(this.lang).workflowPickerChat)
@@ -127,12 +127,12 @@ export struct WorkflowSheet {
               (wf: WorkflowEntry) => {
                 Row({ space: 12 }) {
                   Stack({ alignContent: Alignment.Center }) {
-                    YuyuIcon({ icon: 'flowchart', iconSize: 17, tint: this.palette.fox });
+                    YuyuIcon({ icon: 'flowchart', iconSize: 17, tint: this.palette.ink2 });
                   }
                   .width(34)
                   .height(34)
                   .borderRadius(10)
-                  .backgroundColor(this.palette.attTint);
+                  .backgroundColor(this.palette.subtle);
 
                   Column({ space: 2 }) {
                     Text(workflowEntryShownName(wf, this.lang))
@@ -228,12 +228,12 @@ export struct TaskStepsCard {
       // Workflow header + dismiss
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'flowchart', iconSize: 17, tint: this.palette.fox });
+          YuyuIcon({ icon: 'flowchart', iconSize: 17, tint: this.palette.ink2 });
         }
         .width(32)
         .height(32)
         .borderRadius(9)
-        .backgroundColor(this.palette.attTint);
+        .backgroundColor(this.palette.subtle);
 
         Column({ space: 2 }) {
           Text(workflowEntryShownName(this.workflow, this.lang))

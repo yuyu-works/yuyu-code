@@ -232,12 +232,12 @@ export struct McpToolReviewSheet {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.isDeleteTag(tag)
                   ? this.palette.danger
-                  : (this.isReadOnlyTag(tag) ? this.palette.ink2 : this.palette.att))
+                  : (this.isReadOnlyTag(tag) ? this.palette.ink2 : this.palette.warning))
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                 .borderRadius(6)
                 .backgroundColor(this.isDeleteTag(tag)
                   ? this.palette.dangerTint
-                  : (this.isReadOnlyTag(tag) ? this.palette.subtle : this.palette.attTint))
+                  : (this.isReadOnlyTag(tag) ? this.palette.subtle : this.palette.warningTint))
                 .margin({ right: 5, bottom: 4 });
             }, (tag: string, idx: number): string => `${diff.name}-tag-${tag}-${idx}`);
           }

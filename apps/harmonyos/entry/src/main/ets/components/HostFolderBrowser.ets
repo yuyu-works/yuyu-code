@@ -244,7 +244,7 @@ export struct HostFolderBrowser {
     Row() {
       Row({ space: 12 }) {
         if (isDrivesSentinel(this.path)) {
-          YuyuIcon({ icon: 'database', iconSize: 19, tint: this.palette.control });
+          YuyuIcon({ icon: 'database', iconSize: 19, tint: this.palette.iconInk });
         } else {
           ProjectFolderMark({ markSize: 20 });
         }

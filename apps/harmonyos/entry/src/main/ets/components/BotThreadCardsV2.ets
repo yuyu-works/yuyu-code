@@ -171,7 +171,7 @@ export struct BotReceiptCard {
       if ((this.liveReq(job.requestId)?.status ?? job.status) === 'running') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 12,
           reduceMotion: this.store.reduceMotion,
         });
@@ -233,7 +233,7 @@ export struct BotReceiptCard {
   build() {
     Column({ space: 8 }) {
       Row({ space: 6 }) {
-        YuyuIcon({ icon: 'task-daily', iconSize: 14, tint: this.palette.primaryInk });
+        YuyuIcon({ icon: 'task-daily', iconSize: 14, tint: this.palette.iconInk });
         Text(this.entry.jobs.length === 1
           ? botV2Strings(this.lang).dispatchedOneTask
           : botV2Strings(this.lang).dispatchedManyTasks.replace('{n}', String(this.entry.jobs.length)))
@@ -417,7 +417,7 @@ export struct BotDeliveryCard {
         YuyuIcon({
           icon: 'pr',
           iconSize: 15,
-          tint: this.needsAttention() ? this.cardPalette().att : this.cardPalette().primaryInk,
+          tint: this.needsAttention() ? this.cardPalette().att : this.cardPalette().ink2,
         });
         Column({ space: 1 }) {
           Text(this.entry.title.length > 0 ? this.entry.title : this.entry.projectName)
@@ -589,7 +589,7 @@ export struct BotNoticeCard {
         if ((this.liveReq()?.status ?? this.entry.job.status) === 'running') {
           TurnDots({
             phase: 'chase',
-            color: this.palette.online,
+            color: this.palette.fox,
             dotGridSize: 11,
             reduceMotion: this.store.reduceMotion,
           });
@@ -2615,7 +2615,7 @@ export struct BotWorkReadOnlyBar {
           if (this.isRunning()) {
             TurnDots({
               phase: 'chase',
-              color: this.palette.online,
+              color: this.palette.fox,
               dotGridSize: 11,
               reduceMotion: this.store.reduceMotion,
             });

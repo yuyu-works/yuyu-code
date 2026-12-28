@@ -296,7 +296,7 @@ export struct WorkflowDetailPage {
         if (this.entry() === undefined) {
           Column({ space: 12 }) {
             if (this.hostOnline() && this.loadingFile) {
-              TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+              TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
             } else {
               Text(this.hostOnline() ? this.errorText : workflowCopy(this.lang).offline)
                 .fontSize(14)
@@ -436,10 +436,10 @@ export struct WorkflowDetailPage {
             Text(workflowApprovalLabel(e.approval, this.lang))
               .fontSize(11.5)
               .fontWeight(600)
-              .fontColor(workflowAwaitsApproval(e) ? this.palette.warning : this.palette.ok)
+              .fontColor(workflowAwaitsApproval(e) ? this.palette.att : this.palette.ok)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .borderRadius(8)
-              .backgroundColor(workflowAwaitsApproval(e) ? this.palette.warningTint : this.palette.successTint);
+              .backgroundColor(workflowAwaitsApproval(e) ? this.palette.attTint : this.palette.successTint);
           }
           .alignItems(VerticalAlign.Center);
 
@@ -517,13 +517,13 @@ export struct WorkflowDetailPage {
         if (workflowAwaitsApproval(e)) {
           Column({ space: 8 }) {
             Row({ space: 8 }) {
-              YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.warning });
+              YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.att });
               Text(e.approval === 'changed'
                 ? workflowCopy(this.lang).approvalChangedBannerTitle
                 : workflowCopy(this.lang).approvalNewBannerTitle)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor(this.palette.warning)
+                .fontColor(this.palette.att)
                 .layoutWeight(1);
             }
             .width('100%')
@@ -568,8 +568,8 @@ export struct WorkflowDetailPage {
           .width('100%')
           .padding(14)
           .borderRadius(14)
-          .backgroundColor(this.palette.warningTint)
-          .border({ width: 0.75, color: this.palette.warning })
+          .backgroundColor(this.palette.attTint)
+          .border({ width: 0.75, color: this.palette.attRing })
           .alignItems(HorizontalAlign.Start);
         } else if (this.wfFile?.text !== undefined) {
           Row({ space: 10 }) {

@@ -206,7 +206,7 @@ export struct MarketplacePublisherPage {
 
           if (this.loading && this.allItems().length === 0) {
             Row() {
-              TurnDots({ color: this.palette.control });
+              TurnDots({ color: this.palette.ink3 });
             }
             .width('100%')
             .justifyContent(FlexAlign.Center)

@@ -1762,7 +1762,7 @@ export struct NewSessionPage {
                 });
               } else {
                 Row({ space: 10 }) {
-                  YuyuIcon({ icon: 'flowchart', iconSize: 18, tint: this.palette.control });
+                  YuyuIcon({ icon: 'flowchart', iconSize: 18, tint: this.palette.iconInk });
                   Text(homeNewSessionStrings(this.lang()).chooseWorkflow)
                     .fontSize(scaledFont(15, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
@@ -1902,7 +1902,7 @@ export struct NewSessionPage {
         if (this.store.shouldShowStarPrompt() && this.prompt.trim().length === 0) {
           Row({ space: 8 }) {
             if (this.store.starBusy) {
-              TurnDots({ color: this.palette.fox, dotGridSize: 14, phase: 'fetch', reduceMotion: this.store.reduceMotion });
+              TurnDots({ color: this.palette.ink3, dotGridSize: 14, phase: 'fetch', reduceMotion: this.store.reduceMotion });
             } else {
               YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.fox });
             }

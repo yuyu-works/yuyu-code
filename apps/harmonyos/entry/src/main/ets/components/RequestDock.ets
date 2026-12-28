@@ -133,7 +133,8 @@ import { formatReportSubmitError } from '../yuyu/YuyuReportText';
 import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
-import { botV2Strings, grantLevelTitle, grantLevelTone, sshLevelTitle, sshLevelTone } from '../theme/BotV2Strings';
+import { botV2Strings, grantLevelTitle, sshLevelTitle } from '../theme/BotV2Strings';
+import { botGrantTone, botSshTone } from '../yuyu/YuyuBotStatus';
 import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { routineChangeActionHeading } from '../theme/RoutineStrings';
@@ -2755,15 +2756,15 @@ export struct RequestDock {
                           .fontColor(gl.grant.kind === 'mcp_tool'
                             ? this.approvalPalette().control
                             : (gl.grant.kind === 'ssh'
-                              ? sshLevelTone(gl.grant.level, this.approvalPalette()).ink
-                              : grantLevelTone(gl.grant.level, this.approvalPalette()).ink))
+                              ? botSshTone(gl.grant.level, this.approvalPalette()).ink
+                              : botGrantTone(gl.grant.level, this.approvalPalette()).ink))
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                           .borderRadius(999)
                           .backgroundColor(gl.grant.kind === 'mcp_tool'
                             ? this.approvalPalette().controlTint
                             : (gl.grant.kind === 'ssh'
-                              ? sshLevelTone(gl.grant.level, this.approvalPalette()).tint
-                              : grantLevelTone(gl.grant.level, this.approvalPalette()).tint));
+                              ? botSshTone(gl.grant.level, this.approvalPalette()).tint
+                              : botGrantTone(gl.grant.level, this.approvalPalette()).tint));
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Top);
@@ -2988,7 +2989,7 @@ export struct RequestDock {
           // Standard DockActions (primary bar + secondary row + extra options)
           if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.answer.kind === 'starting') {
             Row({ space: 8 }) {
-              TurnDots({ phase: 'chase', color: this.approvalPalette().control, dotGridSize: 16 });
+              TurnDots({ phase: 'chase', color: this.approvalPalette().ink3, dotGridSize: 16 });
               Text(requestStrings(this.lang).workflowStarting)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontColor(this.approvalPalette().ink2);

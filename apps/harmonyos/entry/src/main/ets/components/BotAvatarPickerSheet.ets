@@ -357,7 +357,7 @@ export struct BotAvatarPickerSheet {
           .layoutWeight(1);
       }
       if (this.uploading) {
-        TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
+        TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
       } else {
         Text(botV2Strings(this.lang).done)
           .fontSize(scaledFont(14, this.store.textSizeIndex))

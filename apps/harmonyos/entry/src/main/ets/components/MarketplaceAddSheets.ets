@@ -786,7 +786,7 @@ export struct MarketplaceAddGitHubSheet {
                       Text(perm.raw)
                         .fontSize(scaledFont(12.5, this.textSizeIndex))
                         .fontFamily(MONO_FONT_FAMILY)
-                        .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.att : this.palette.ink2))
+                        .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.warning : this.palette.ink2))
                         .layoutWeight(1);
                       PluginRiskLabel({
                         risk: perm.risk, language: this.strings.language,
@@ -1257,7 +1257,7 @@ export struct MarketplaceAddFolderSheet {
                   Row({ space: 10 }) {
                     Text(this.installedVersion ? this.ms().installSheetPluginReplaces.replace('{version}', this.installedVersion)
                       : marketControls(this.strings.language).replacePlugin)
-                      .fontColor(this.palette.att).layoutWeight(1);
+                      .fontColor(this.palette.warning).layoutWeight(1);
                     Checkbox().select(this.replaceAccepted)
                       .onChange((checked: boolean): void => { this.replaceAccepted = checked; });
                   }.width('100%');
@@ -1278,7 +1278,7 @@ export struct MarketplaceAddFolderSheet {
                         Text(perm.raw)
                           .fontSize(scaledFont(12.5, this.textSizeIndex))
                           .fontFamily(MONO_FONT_FAMILY)
-                          .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.att : this.palette.ink2))
+                          .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.warning : this.palette.ink2))
                           .layoutWeight(1);
                         PluginRiskLabel({
                           risk: perm.risk, language: this.strings.language,
@@ -1665,7 +1665,7 @@ export struct MarketplaceBuiltInSheet {
 
             if (this.loading) {
               Row() {
-                TurnDots({ color: this.palette.control });
+                TurnDots({ color: this.palette.ink3 });
               }
               .width('100%')
               .justifyContent(FlexAlign.Center)

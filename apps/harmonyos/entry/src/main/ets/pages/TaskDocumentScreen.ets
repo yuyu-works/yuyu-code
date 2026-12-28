@@ -462,7 +462,7 @@ export struct TaskDocumentScreen {
 
         if (this.loading) {
           Column({ space: 10 }) {
-            TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20, reduceMotion: this.store.reduceMotion });
+            TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20, reduceMotion: this.store.reduceMotion });
           }
           .width('100%')
           .layoutWeight(1)
@@ -634,10 +634,10 @@ export struct TaskDocumentScreen {
               Text(thr.resolvedAt !== null ? workflowCopy(this.lang).documentResolved : workflowCopy(this.lang).documentOpenComments)
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(thr.resolvedAt !== null ? this.palette.ok : this.palette.fox)
+                .fontColor(thr.resolvedAt !== null ? this.palette.ok : this.palette.control)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(6)
-                .backgroundColor(thr.resolvedAt !== null ? this.palette.successTint : this.palette.attTint);
+                .backgroundColor(thr.resolvedAt !== null ? this.palette.successTint : this.palette.controlTint);
             }
 
             if (thr.anchor.text.length > 0) {

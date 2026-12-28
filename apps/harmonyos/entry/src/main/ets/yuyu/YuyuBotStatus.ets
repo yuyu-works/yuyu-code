@@ -1,16 +1,19 @@
-// The state badge of a Bot's work, which tells work a restart interrupted from work that asks something (#408).
-// Kept under entry/src/main/ets/yuyu/ because upstream's badge only knows the status.
+// The state badge of a Bot's work, which tells work a restart interrupted from work that asks something (#408), and
+// the colors of its access levels. Kept under entry/src/main/ets/yuyu/ because upstream's badge only knows the status,
+// and its table of words, which every sync takes as it is, has colors that docs/colors.md gives another meaning.
 
 import { interruptedRoutineId, isBotRequestInterrupted } from '@yuyu/kit';
-import type { BotRequest, BotRequestStatus } from '@yuyu/kit';
+import type { BotGrantLevel, BotRequest, BotRequestStatus, BotSshGrantLevel } from '@yuyu/kit';
 import {
   botV2Strings,
+  grantLevelTone,
   notDoneDockSummaryText,
   notDoneMetaLineText,
   notDoneSingleSubtitleText,
   requestStatusBadge,
+  sshLevelTone,
 } from '../theme/BotV2Strings';
-import type { BotStatusBadgeSpec } from '../theme/BotV2Strings';
+import type { BotStatusBadgeSpec, BotTone } from '../theme/BotV2Strings';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { personalAgentCopy } from './YuyuPersonalAgentText';
@@ -53,10 +56,26 @@ export function botWorkStatusBadge(
   request: BotRequest | undefined,
 ): BotStatusBadgeSpec {
   if (status === 'waiting_user' && isBotRequestInterrupted(request)) {
-    return { text: personalAgentCopy(lang).statusInterrupted, ink: palette.att, tint: palette.attTint };
+    return { text: personalAgentCopy(lang).statusInterrupted, ink: palette.warning, tint: palette.warningTint };
   }
   if (status === 'failed' && interruptedRoutineId(request)) {
     return { text: personalAgentCopy(lang).statusInterrupted, ink: palette.ink2, tint: palette.subtle };
   }
-  return requestStatusBadge(status, palette, lang);
+  const badge = requestStatusBadge(status, palette, lang);
+  if (status === 'running') return { text: badge.text, ink: palette.att, tint: palette.attTint };
+  if (status === 'approval_timeout') {
+    return { text: badge.text, ink: palette.warning, tint: palette.warningTint };
+  }
+  return badge;
+}
+
+/** Wide access is a warning, which waits for no one. */
+export function botGrantTone(level: BotGrantLevel, palette: ThemePalette): BotTone {
+  if (level === 'full') return { ink: palette.warning, tint: palette.warningTint };
+  return grantLevelTone(level, palette);
+}
+
+export function botSshTone(level: BotSshGrantLevel, palette: ThemePalette): BotTone {
+  if (level === 'exec') return { ink: palette.warning, tint: palette.warningTint };
+  return sshLevelTone(level, palette);
 }

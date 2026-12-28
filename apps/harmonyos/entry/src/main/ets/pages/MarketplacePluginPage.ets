@@ -300,7 +300,7 @@ export struct MarketplacePluginPage {
 
   private permRiskColor(perm: PluginPermission): string {
     if (perm.risk === 'high') return this.palette.dangerStrong;
-    if (perm.risk === 'caution') return this.palette.att;
+    if (perm.risk === 'caution') return this.palette.warning;
     return this.palette.ink2;
   }
 
@@ -700,7 +700,7 @@ export struct MarketplacePluginPage {
 
       if (this.loading && this.currentPlugin() === null) {
         Column() {
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
         }
         .width('100%')
         .padding({ top: 72 })
@@ -825,6 +825,7 @@ export struct MarketplacePluginPage {
     if (p.held !== undefined) {
       Column({ space: 10 }) {
         MarketWarnTag({
+          waits: true,
           text: `${this.ms().pluginHeldUpdateTitle}${p.held.version !== undefined ? ` (v${p.held.version})` : ''}`,
           palette: this.palette,
           textSizeIndex: this.textSizeIndex,
@@ -1076,12 +1077,12 @@ export struct MarketplacePluginPage {
           .padding({ left: 4 });
         Row({ space: 12 }) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'database', iconSize: 16, tint: this.palette.control });
+            YuyuIcon({ icon: 'database', iconSize: 16, tint: this.palette.iconInk });
           }
           .width(34)
           .height(34)
           .borderRadius(10)
-          .backgroundColor(this.palette.controlTint);
+          .backgroundColor(this.palette.subtle);
 
           Column({ space: 2 }) {
             Text(this.ms().pluginWhereMemoryProvider)

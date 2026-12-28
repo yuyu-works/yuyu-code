@@ -10,10 +10,10 @@
 //   Layer 2 — Living Hero Fox (.syncLoad(true) for zero-flash handoff): nimble spring perch
 //             with playful head-tilt & micro-squash, serene poise levitation, and curved
 //             Bezier touchdown into WelcomeView's snow stage or luminous upward ascent
-//   Layer 3 — Front procedural Canvas: soft foreground champagne silk scarf wrapping across
+//   Layer 3 — Front procedural Canvas: soft foreground ice-blue silk scarf wrapping across
 //             the lower collar and cut-jewel 4-point diamond star motes
 //   Layer 4 — Editorial typography: staggered localized wordmark,
-//             center-expanding amber hairline rule, and localized tagline
+//             center-expanding blue hairline rule, and localized tagline
 
 import { AnimatorOptions, AnimatorResult, display } from '@kit.ArkUI';
 import { SERIF_FONT_FAMILY } from '../theme/Typography';
@@ -257,9 +257,9 @@ export struct LaunchSplash {
       ctx.globalAlpha = state.auraAlpha;
 
       this.drawEllipticalGlow(ctx, cx, h * 0.11, Math.max(w, h) * 0.44, 1.32, 0.84, pal.coolSkyStops);
-      const warmR = Math.max(minDim * 0.56, state.foxSize * 1.48) * state.auraScale;
-      this.drawEllipticalGlow(ctx, foxCx, foxCy + 4, warmR, 1.18, 0.92, pal.warmStops);
-      // Tighter warm cradle immediately behind the fox cheeks/ears for silhouette depth.
+      const brandR = Math.max(minDim * 0.56, state.foxSize * 1.48) * state.auraScale;
+      this.drawEllipticalGlow(ctx, foxCx, foxCy + 4, brandR, 1.18, 0.92, pal.brandStops);
+      // Tighter cradle immediately behind the fish for silhouette depth.
       this.drawEllipticalGlow(ctx, foxCx, foxCy + 2, state.foxSize * 0.78 * state.auraScale, 1.08, 0.98, pal.cradleStops);
 
       ctx.restore();
@@ -308,7 +308,7 @@ export struct LaunchSplash {
       return;
     }
 
-    // 1. Soft foreground champagne silk scarf wrapping across the lower collar (pure organza, no hard wire rim).
+    // 1. Soft foreground ice-blue silk scarf wrapping across the lower collar (pure organza, no hard wire rim).
     this.drawSilkRibbon(
       ctx,
       state.ribbonFront,
@@ -491,7 +491,7 @@ export struct LaunchSplash {
       const glow = ctx.createRadialGradient(tx, ty, 0, tx, ty, 13);
       glow.addColorStop(0, pal.ensoHeadCore);
       glow.addColorStop(0.35, pal.ensoHeadGlow);
-      glow.addColorStop(1, 'rgba(255, 160, 80, 0)');
+      glow.addColorStop(1, 'rgba(97, 156, 254, 0)');
       ctx.fillStyle = glow;
       ctx.beginPath();
       ctx.arc(tx, ty, 13, 0, Math.PI * 2);
@@ -539,9 +539,9 @@ export struct LaunchSplash {
   ): void {
     for (let i = 0; i < motes.length; i++) {
       const m = motes[i];
-      const coreColor = m.warm ? pal.moteWarmCore : pal.moteCoolCore;
-      const haloColor = m.warm ? pal.moteWarmHalo : pal.moteCoolHalo;
-      const zeroColor = m.warm ? pal.moteWarmZero : pal.moteCoolZero;
+      const coreColor = m.brand ? pal.moteBrandCore : pal.moteCoolCore;
+      const haloColor = m.brand ? pal.moteBrandHalo : pal.moteCoolHalo;
+      const zeroColor = m.brand ? pal.moteBrandZero : pal.moteCoolZero;
       const haloR = m.radius * (foreground ? 3.4 : 3.6);
 
       ctx.save();
@@ -573,7 +573,7 @@ export struct LaunchSplash {
           m.x,
           m.y,
           arm,
-          m.warm ? pal.starFillWarm : pal.starFillCool,
+          m.brand ? pal.starFillBrand : pal.starFillCool,
           pal.starCenter
         );
       }
@@ -603,7 +603,7 @@ export struct LaunchSplash {
       Column()
         .width('100%')
         .height('100%')
-        .backgroundColor(this.dark ? '#161210' : '#FFFFFF')
+        .backgroundColor(this.dark ? '#141416' : '#FFFFFF')
         .opacity(this.frame.backdropOpacity);
 
       // Layer 1: Back artistic Canvas (elliptical glow, 3 organza ribbons, sumi-e enso, pearls).
@@ -643,7 +643,7 @@ export struct LaunchSplash {
         .scale({ x: this.frame.foxScaleX, y: this.frame.foxScaleY })
         .rotate({ angle: this.frame.foxAngle });
 
-      // Layer 3: Front artistic Canvas (lower-collar champagne silk scarf & 4-point diamond stars).
+      // Layer 3: Front artistic Canvas (lower-collar ice-blue silk scarf & 4-point diamond stars).
       Canvas(this.frontCtx)
         .width('100%')
         .height('100%')
@@ -653,7 +653,7 @@ export struct LaunchSplash {
           this.beginTimelineIfReady(false);
         });
 
-      // Layer 4: Localized wordmark, golden hairline rule, and tagline.
+      // Layer 4: Localized wordmark, blue hairline rule, and tagline.
       Column() {
         Row({ space: 2.4 }) {
           Text(splashWordmarkPart(this.wordmark, 0))
@@ -701,7 +701,7 @@ export struct LaunchSplash {
         .accessibilityGroup(true)
         .accessibilityText(this.wordmark);
 
-        // Center-expanding warm amber hairline rule.
+        // Center-expanding blue hairline rule.
         Row()
           .width(this.frame.ruleWidth)
           .height(1.0)

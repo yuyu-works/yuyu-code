@@ -491,7 +491,7 @@ export struct EditProjectSheet {
               Column({ space: 0 }) {
                 // Primary root
                 Row({ space: 10 }) {
-                  YuyuIcon({ icon: this.project.isRepository ? 'branch' : 'folder', iconSize: 16, tint: this.palette.control });
+                  YuyuIcon({ icon: this.project.isRepository ? 'branch' : 'folder', iconSize: 16, tint: this.palette.iconInk });
                   Column({ space: 2 }) {
                     Row({ space: 6 }) {
                       Text(this.folderFallbackName())

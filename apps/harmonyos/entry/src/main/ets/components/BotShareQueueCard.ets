@@ -77,7 +77,7 @@ export struct BotShareQueueCard {
       if (item.status === 'sending') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.warning,
+          color: this.palette.ink3,
           dotGridSize: 15,
           reduceMotion: this.store.reduceMotion,
         })

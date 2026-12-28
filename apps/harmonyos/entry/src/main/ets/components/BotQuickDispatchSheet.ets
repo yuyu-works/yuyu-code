@@ -321,14 +321,14 @@ export struct BotQuickDispatchSheet {
     const lvl = this.capInfo().level;
     if (lvl === 'read') return this.palette.info;
     if (lvl === 'edit') return this.palette.primaryInk;
-    return this.palette.att;
+    return this.palette.warning;
   }
 
   private ceilingBg(): string {
     const lvl = this.capInfo().level;
     if (lvl === 'read') return this.palette.infoTint;
     if (lvl === 'edit') return this.palette.primaryBg;
-    return this.palette.attTint;
+    return this.palette.warningTint;
   }
 
   private handleDispatchResult(request: BotRequest): void {

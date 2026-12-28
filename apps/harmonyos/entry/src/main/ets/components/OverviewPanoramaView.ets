@@ -716,20 +716,20 @@ export struct OverviewPanoramaView {
     Row({ space: 10 }) {
       if (job.kind === 'workflow') {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'flowchart', iconSize: 15, tint: this.palette.fox });
+          YuyuIcon({ icon: 'flowchart', iconSize: 15, tint: this.palette.ink2 });
         }
         .width(32)
         .height(32)
         .borderRadius(16)
-        .backgroundColor(this.palette.attTint);
+        .backgroundColor(this.palette.subtle);
       } else if (job.kind === 'routine') {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'routines', iconSize: 15, tint: this.palette.control });
+          YuyuIcon({ icon: 'routines', iconSize: 15, tint: this.palette.ink2 });
         }
         .width(32)
         .height(32)
         .borderRadius(16)
-        .backgroundColor(this.palette.controlTint);
+        .backgroundColor(this.palette.subtle);
       } else {
         AgentBubble({
           agentId: job.agentId,
@@ -975,12 +975,12 @@ export struct OverviewPanoramaView {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'doc', iconSize: 14, tint: this.palette.control });
+          YuyuIcon({ icon: 'doc', iconSize: 14, tint: this.palette.iconInk });
         }
         .width(26)
         .height(26)
         .borderRadius(8)
-        .backgroundColor(this.palette.controlTint);
+        .backgroundColor(this.palette.subtle);
 
         Text(this.artifactKindLabel(art))
           .fontSize(scaledFont(11, this.textSizeIndex))
@@ -1148,14 +1148,14 @@ export struct OverviewPanoramaView {
         .fontColor(
           bot.status === 'needs_you'
             ? this.palette.attDot
-            : (bot.status === 'running' ? this.palette.control : this.palette.ink3)
+            : (bot.status === 'running' ? this.palette.att : this.palette.ink3)
         )
         .padding({ left: 8, right: 8, top: 3, bottom: 3 })
         .borderRadius(999)
         .backgroundColor(
           bot.status === 'needs_you'
             ? this.palette.attTint
-            : (bot.status === 'running' ? this.palette.controlTint : this.palette.subtle)
+            : (bot.status === 'running' ? this.palette.attTint : this.palette.subtle)
         );
     }
     .width('100%')

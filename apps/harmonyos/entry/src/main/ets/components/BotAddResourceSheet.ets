@@ -478,7 +478,7 @@ export struct BotAddResourceSheet {
 
               if (this.loadingSsh && this.sshServers().length === 0) {
                 Row() {
-                  TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 15, reduceMotion: this.store.reduceMotion });
+                  TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 15, reduceMotion: this.store.reduceMotion });
                 }
                 .width('100%')
                 .justifyContent(FlexAlign.Center)

@@ -713,7 +713,7 @@ export struct SessionPanelSheet {
               ListItem() {
                 Row({ space: 12 }) {
                   Stack({ alignContent: Alignment.Center }) {
-                    YuyuIcon({ icon: 'artifacts', iconSize: 18, tint: this.palette.control });
+                    YuyuIcon({ icon: 'artifacts', iconSize: 18, tint: this.palette.iconInk });
                   }
                   .width(36)
                   .height(36)

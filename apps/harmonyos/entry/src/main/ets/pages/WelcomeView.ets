@@ -685,13 +685,13 @@ export struct WelcomeView {
           YuyuIcon({
             icon,
             iconSize: 20,
-            tint: way === 'account' ? this.palette.fox : this.palette.control,
+            tint: this.palette.control,
           });
         }
         .width(40)
         .height(40)
         .borderRadius(11)
-        .backgroundColor(way === 'account' ? this.palette.attTint : this.palette.controlTint);
+        .backgroundColor(this.palette.controlTint);
 
         Column({ space: 2 }) {
           Row({ space: 7 }) {
@@ -934,7 +934,7 @@ export struct WelcomeView {
             Row({ space: 10 }) {
               TurnDots({
                 phase: 'chase',
-                color: this.palette.control,
+                color: this.palette.ink3,
                 dotGridSize: 16,
                 reduceMotion: this.store.reduceMotion,
               });
@@ -1258,7 +1258,7 @@ export struct WelcomeView {
       } else if (showWaiting) {
         TurnDots({
           phase: 'think',
-          color: this.palette.control,
+          color: this.palette.ink3,
           dotGridSize: 14,
           reduceMotion: this.store.reduceMotion,
         });

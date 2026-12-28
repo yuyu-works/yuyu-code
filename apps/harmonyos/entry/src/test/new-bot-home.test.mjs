@@ -161,6 +161,7 @@ function loadNewBotPage(extraParts = {}) {
     grantLevelShort: (lvl) => lvl,
     MONO_FONT_FAMILY: 'monospace',
     scaledFont: (size) => size,
+    withAlpha: (color) => color,
     botActionErrorWords: () => 'failed',
     personalAgentCopy: () => ({ personalSetupSetPersonalFailed: 'failed', jobActionFailed: 'failed' }),
     BOTTOM_INSET_KEY: 'bottomInset',

@@ -530,7 +530,7 @@ export struct HomeTreeSessionRow {
             strokeWidth: 2.2,
             okColor: this.palette.ok,
             foxColor: this.palette.fox,
-            amberColor: this.palette.limitWarn,
+            waitsColor: this.palette.attDot,
             dangerColor: this.palette.dangerStrong,
             trackColor: this.palette.ringTrack,
             offColor: this.palette.lineSubtle,

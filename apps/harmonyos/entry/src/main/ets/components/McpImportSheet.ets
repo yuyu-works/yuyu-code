@@ -1090,7 +1090,7 @@ export struct McpConnectSheet {
         .padding({ top: 12, bottom: 12 });
       } else if (this.loading) {
         Row({ space: 10 }) {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 18 });
           Text(this.ms().waitingForSignIn)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink2);
@@ -1171,7 +1171,7 @@ export struct McpConnectSheet {
           .width('100%');
 
         Row({ space: 8 }) {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 14 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 14 });
           Text(this.ms().waitingForSignIn)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontColor(this.palette.ink3);

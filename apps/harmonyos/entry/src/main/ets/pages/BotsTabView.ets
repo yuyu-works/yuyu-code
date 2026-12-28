@@ -329,7 +329,7 @@ export struct BotsTabView {
       .padding({ left: 16, right: 16 })
       .height('100%')
       .justifyContent(FlexAlign.Center)
-      .backgroundColor(bot.paused ? this.palette.online : this.palette.warning)
+      .backgroundColor(this.palette.info)
       .onClick((): void => {
         if (this.store.isHostConnected(bot.hostId)) {
           void this.store.setBotPaused(bot.hostId, bot.id, !bot.paused).catch(() => {});
@@ -388,7 +388,7 @@ export struct BotsTabView {
           Text(`${this.totalRunning()} ${botStrings(this.strings.language).working}`)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.success);
+            .fontColor(this.palette.att);
           if (this.hostsPhrase().length > 0) {
             Text(`· ${this.hostsPhrase()}`)
               .fontSize(scaledFont(15, this.store.textSizeIndex))

@@ -739,9 +739,9 @@ export struct BranchSheet {
                     }
                     if (branch.worktree !== undefined && branch.worktree.length > 0 && !branch.current) {
                       Text(this.copy().inWorktreeTag)
-                        .fontSize(10.5).fontColor(this.palette.warning)
+                        .fontSize(10.5).fontColor(this.palette.ink2)
                         .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                        .borderRadius(5).backgroundColor(this.palette.warningTint);
+                        .borderRadius(5).backgroundColor(this.palette.subtle);
                     }
                   }
                 }

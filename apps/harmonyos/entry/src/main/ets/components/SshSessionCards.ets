@@ -597,11 +597,11 @@ export struct SshAccessCard {
               Text(sshLevelLabel(this.entry.requestedLevel, this.lang))
                 .fontSize(scaledFont(11, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warning : this.approvalPalette().ok)
+                .fontColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warning : this.approvalPalette().ink2)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .margin({ right: 6, bottom: 2 })
                 .borderRadius(6)
-                .backgroundColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warningTint : this.approvalPalette().successTint);
+                .backgroundColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warningTint : this.approvalPalette().subtle);
 
               if (this.entry.groupLabel !== undefined && this.entry.groupLabel.length > 0) {
                 Text(visibleText(this.entry.groupLabel))
@@ -1791,10 +1791,10 @@ export struct SshAccessDock {
         Text(sshLevelLabel(this.entry.requestedLevel, this.lang))
           .fontSize(scaledFont(11, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warning : this.approvalPalette().ok)
+          .fontColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warning : this.approvalPalette().ink2)
           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
           .borderRadius(6)
-          .backgroundColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warningTint : this.approvalPalette().successTint);
+          .backgroundColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warningTint : this.approvalPalette().subtle);
 
         if (this.entry.groupLabel !== undefined && this.entry.groupLabel.length > 0) {
           Text(visibleText(this.entry.groupLabel))

@@ -2131,12 +2131,12 @@ export struct BotSettingsPage {
               if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 53 });
               Row({ space: 10 }) {
                 Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'mcp', iconSize: 15, tint: this.palette.control });
+                  YuyuIcon({ icon: 'mcp', iconSize: 15, tint: this.palette.iconInk });
                 }
                 .width(30)
                 .height(30)
                 .borderRadius(9)
-                .backgroundColor(this.palette.controlTint);
+                .backgroundColor(this.palette.subtle);
 
                 Column({ space: 1 }) {
                   Text(grant.tool)
@@ -2243,7 +2243,7 @@ export struct BotSettingsPage {
               YuyuIcon({
                 icon: isBotDefaultChat(this.bot()!, chat) ? 'star-filled' : 'chat',
                 iconSize: 14,
-                tint: isBotDefaultChat(this.bot()!, chat) ? this.palette.fox : this.palette.ink3,
+                tint: isBotDefaultChat(this.bot()!, chat) ? this.palette.control : this.palette.ink3,
               });
               Text(this.chatTitle(chat))
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -2414,11 +2414,11 @@ export struct BotSettingsPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(wh.authMode === 'none'
                   ? this.palette.warning
-                  : (wh.authMode === 'token' ? this.palette.control : this.palette.ink3))
+                  : (wh.authMode === 'token' ? this.palette.ink3 : this.palette.ink3))
                 .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
                 .backgroundColor(wh.authMode === 'none'
                   ? this.palette.warningTint
-                  : (wh.authMode === 'token' ? this.palette.controlTint : this.palette.subtle))
+                  : (wh.authMode === 'token' ? this.palette.subtle : this.palette.subtle))
                 .borderRadius(999);
 
               YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
@@ -2447,7 +2447,7 @@ export struct BotSettingsPage {
           ForEach(this.botRoutines(this.bot()!), (routine: Routine, idx: number) => {
             if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 40 });
             Row({ space: 10 }) {
-              YuyuIcon({ icon: 'routines', iconSize: 15, tint: routine.enabled ? this.palette.control : this.palette.ink3 });
+              YuyuIcon({ icon: 'routines', iconSize: 15, tint: routine.enabled ? this.palette.ink2 : this.palette.ink3 });
               Text(routine.name)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -2798,10 +2798,10 @@ export struct BotSettingsPage {
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
         Row({ space: 10 }) {
-          YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.warning });
+          YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 });
           Text(botV2Strings(this.lang()).resetDefaultChatAction)
             .fontSize(scaledFont(14, this.store.textSizeIndex))
-            .fontColor(this.palette.warning)
+            .fontColor(this.palette.ink)
             .layoutWeight(1);
         }
         .width('100%')

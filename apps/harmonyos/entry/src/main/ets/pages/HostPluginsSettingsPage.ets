@@ -511,7 +511,7 @@ export struct HostPluginsSettingsPage {
 
                   if (plugin.contents.memoryBackend !== undefined && plugin.contents.memoryBackend !== null) {
                     Row({ space: 8 }) {
-                      YuyuIcon({ icon: 'database', iconSize: 14, tint: this.palette.control });
+                      YuyuIcon({ icon: 'database', iconSize: 14, tint: this.palette.iconInk });
                       Column({ space: 2 }) {
                         Text(hostAdminStrings(this.strings.language).memoryProviderRowTitle)
                           .fontSize(scaledFont(13, this.store.textSizeIndex))

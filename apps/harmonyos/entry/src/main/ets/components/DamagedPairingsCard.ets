@@ -90,7 +90,7 @@ export struct DamagedPairingsCard {
   build() {
     Column({ space: 6 }) {
       Row({ space: 8 }) {
-        YuyuIcon({ icon: 'alert', iconSize: 18, tint: this.palette.att });
+        YuyuIcon({ icon: 'alert', iconSize: 18, tint: this.palette.warning });
         Text(this.heading())
           .fontSize(scaledFont(15, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
@@ -124,7 +124,7 @@ export struct DamagedPairingsCard {
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .padding(14)
-    .backgroundColor(this.palette.attTint)
+    .backgroundColor(this.palette.warningTint)
     .borderRadius(16);
   }
 }

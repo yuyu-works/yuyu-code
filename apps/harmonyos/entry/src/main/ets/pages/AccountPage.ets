@@ -408,7 +408,7 @@ export struct AccountPage {
                 if (this.companyAccountView().tone === 'progress') {
                   TurnDots({
                     phase: 'fetch',
-                    color: this.palette.control,
+                    color: this.palette.ink3,
                     dotGridSize: 22,
                     reduceMotion: this.store.reduceMotion,
                   });

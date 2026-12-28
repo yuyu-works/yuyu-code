@@ -278,7 +278,7 @@ export struct HomeTreeChildRow {
 
   private stateColor(state: ChildRenderState): string {
     if (state.kind === 'asks') return this.palette.att;
-    if (state.kind === 'needs_you') return this.palette.warning;
+    if (state.kind === 'needs_you') return this.palette.att;
     if (state.kind === 'done') return this.palette.success;
     if (state.kind === 'failed') return this.palette.dangerStrong;
     return this.palette.ink3;
@@ -496,7 +496,7 @@ export struct HomeTreeChildRow {
       } else if (resolveChildState(this.child, this.node, this.taskView(), this.strings).kind === 'needs_you') {
         Text(resolveChildState(this.child, this.node, this.taskView(), this.strings).needLabel ?? this.strings.taskNeedsYou)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
-          .fontColor(this.palette.warning)
+          .fontColor(this.palette.att)
           .maxLines(1);
       } else {
         YuyuIcon({ icon: 'timer', iconSize: 13, tint: this.palette.faint });
@@ -679,7 +679,7 @@ export struct HomeTaskNodeCard {
               bubbleColor: this.palette.subtle,
               okColor: this.palette.ok,
               foxColor: this.palette.fox,
-              amberColor: this.palette.attDot,
+              waitsColor: this.palette.attDot,
               dangerColor: this.palette.dangerStrong,
               trackColor: this.palette.ringTrack,
               offColor: this.palette.ringTrack,
@@ -966,7 +966,7 @@ export struct HomeSessionNodeCard {
                 .backgroundColor(this.palette.subtle);
               }
               if (this.session().worktree !== undefined) {
-                YuyuIcon({ icon: 'git-fork', iconSize: 12.5, tint: this.palette.control });
+                YuyuIcon({ icon: 'git-fork', iconSize: 12.5, tint: this.palette.faint });
               }
               if (this.store.isSessionMuted(this.session().id)) {
                 YuyuIcon({ icon: 'bell-off', iconSize: 12.5, tint: this.palette.faint });

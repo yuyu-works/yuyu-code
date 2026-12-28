@@ -33,7 +33,7 @@ export struct WorkflowRing {
         strokeWidth: this.line(),
         okColor: this.palette.ok,
         foxColor: this.palette.fox,
-        amberColor: this.palette.attDot,
+        waitsColor: this.palette.attDot,
         dangerColor: this.palette.dangerStrong,
         trackColor: this.palette.ringTrack,
         offColor: this.palette.ringTrack,
@@ -356,7 +356,8 @@ export struct WorkflowButton {
     Row({ space: 7 }) {
       if (this.busy) {
         TurnDots({
-          phase: 'chase', color: this.palette.fox, dotGridSize: 14, reduceMotion: this.reduceMotion || this.still,
+          phase: 'chase', color: this.primary ? this.palette.primaryInk : this.palette.ink, dotGridSize: 14,
+          reduceMotion: this.reduceMotion || this.still,
         });
       }
       Text(this.label)

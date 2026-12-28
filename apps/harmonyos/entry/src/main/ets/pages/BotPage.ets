@@ -596,7 +596,7 @@ export struct BotPage {
         if (this.chatIsRunning(chat)) {
           TurnDots({
             phase: 'chase',
-            color: this.palette.online,
+            color: this.palette.fox,
             dotGridSize: 14,
             reduceMotion: this.store.reduceMotion,
           });
@@ -609,7 +609,7 @@ export struct BotPage {
             tint: this.palette.ink2,
           });
         } else if (isBotDefaultChat(bot, chat)) {
-          YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.fox });
+          YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.control });
         } else {
           YuyuIcon({ icon: 'chat', iconSize: 15, tint: this.palette.ink3 });
         }

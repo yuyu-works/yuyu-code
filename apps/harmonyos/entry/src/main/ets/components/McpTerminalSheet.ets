@@ -361,7 +361,7 @@ export struct McpTerminalSheet {
                 if (row.changed > 0) {
                   Text(this.ms().terminalDriftCount.replace('{n}', String(row.changed)))
                     .fontSize(scaledFont(12, this.textSizeIndex))
-                    .fontColor(this.palette.att);
+                    .fontColor(this.palette.warning);
                 }
               }
               .alignItems(HorizontalAlign.Start)
@@ -388,8 +388,8 @@ export struct McpTerminalSheet {
                     .padding({ left: 12, right: 12 })
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.att)
-                    .backgroundColor(this.palette.attTint)
+                    .fontColor(this.palette.control)
+                    .backgroundColor(this.palette.controlTint)
                     .onClick((): void => {
                       this.openTargetMode(row.target, 'drift');
                     });

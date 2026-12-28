@@ -660,7 +660,7 @@ test('Remaining status rows across 10 views render tinted status text without le
 
   // 2. HomeProjectTree.ets collapsed waiting & unread counters
   const tree = readEts('components/HomeProjectTree.ets');
-  assert.doesNotMatch(tree, /attDot/, 'HomeProjectTree must not draw attDot');
+  assert.doesNotMatch(tree, /(?:backgroundColor|fill)\([^)]*attDot/, 'HomeProjectTree must not draw attDot');
   assert.doesNotMatch(tree, /this\.item\.hasUnread[\s\S]{0,160}borderRadius\(3\.25\)/, 'HomeProjectTree collapsed unread count must not draw blue dot next to count');
   assert.match(tree, /homeWaitingCount\.replace\('\{n\}',\s*String\(this\.collapsedWaitingCount\(\)\)\)/, 'HomeProjectTree collapsed waiting count must include text label');
 

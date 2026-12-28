@@ -314,7 +314,7 @@ export struct BotNewWebhookSheet {
                           .width(8)
                           .height(8)
                           .borderRadius(4)
-                          .backgroundColor(mode === 'none' ? this.palette.warning : this.palette.primaryBg);
+                          .backgroundColor(this.palette.primaryBg);
                       }
                     }
                     .width(16)
@@ -323,7 +323,7 @@ export struct BotNewWebhookSheet {
                     .border({
                       width: 1.2,
                       color: this.authMode === mode
-                        ? (mode === 'none' ? this.palette.warning : this.palette.primaryBg)
+                        ? this.palette.primaryBg
                         : this.palette.faint,
                     });
 
@@ -336,13 +336,13 @@ export struct BotNewWebhookSheet {
                   .width('100%')
                   .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                   .backgroundColor(this.authMode === mode
-                    ? (mode === 'none' ? this.palette.warningTint : this.palette.subtle)
+                    ? this.palette.subtle
                     : Color.Transparent)
                   .borderRadius(10)
                   .border({
                     width: 0.5,
                     color: this.authMode === mode
-                      ? (mode === 'none' ? this.palette.warning : this.palette.line)
+                      ? this.palette.line
                       : this.palette.lineSubtle,
                   })
                   .onClick((): void => { this.authMode = mode; });
@@ -791,7 +791,7 @@ export struct BotWebhookDetailPage {
                               .width(8)
                               .height(8)
                               .borderRadius(4)
-                              .backgroundColor(mode === 'none' ? this.palette.warning : this.palette.primaryBg);
+                              .backgroundColor(this.palette.primaryBg);
                           }
                         }
                         .width(16)
@@ -800,7 +800,7 @@ export struct BotWebhookDetailPage {
                         .border({
                           width: 1.2,
                           color: this.authModeDraft === mode
-                            ? (mode === 'none' ? this.palette.warning : this.palette.primaryBg)
+                            ? this.palette.primaryBg
                             : this.palette.faint,
                         });
 
@@ -813,13 +813,13 @@ export struct BotWebhookDetailPage {
                       .width('100%')
                       .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                       .backgroundColor(this.authModeDraft === mode
-                        ? (mode === 'none' ? this.palette.warningTint : this.palette.subtle)
+                        ? this.palette.subtle
                         : Color.Transparent)
                       .borderRadius(10)
                       .border({
                         width: 0.5,
                         color: this.authModeDraft === mode
-                          ? (mode === 'none' ? this.palette.warning : this.palette.line)
+                          ? this.palette.line
                           : this.palette.lineSubtle,
                       })
                       .onClick((): void => { this.authModeDraft = mode; });

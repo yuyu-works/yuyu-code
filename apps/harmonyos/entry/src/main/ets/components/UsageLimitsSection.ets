@@ -142,7 +142,7 @@ export struct UsageLimitsSection {
         Column({ space: 4 }) {
           Text(this.summary().split('\n')[0]).fontSize(scaledFont(16, this.textSizeIndex)).fontWeight(FontWeight.Medium)
             .fontColor(this.cards.some(card => card.subscription?.stoppedAt !== undefined) ?
-              this.palette.dangerStrong : this.palette.att);
+              this.palette.dangerStrong : this.palette.warning);
           Text(this.summary().split('\n')[1]).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);
         }.alignItems(HorizontalAlign.Start).padding({ left: 4, bottom: 5 }).accessibilityGroup(true);
       }
@@ -405,7 +405,7 @@ struct UsageLimitsCardView {
         } else {
           Row({ space: 7 }) {
             if (this.card.state === 'reading') {
-              TurnDots({ phase: 'fetch', color: this.palette.control, dotGridSize: 20 });
+              TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 20 });
             } else {
               UsageLimitsRings({ palette: this.palette, ringSize: 34 });
             }

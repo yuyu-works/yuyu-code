@@ -1676,7 +1676,7 @@ export struct HomeSessionsTab {
               bubbleColor: this.palette.subtle,
               okColor: this.palette.ok,
               foxColor: this.palette.fox,
-              amberColor: this.palette.attDot,
+              waitsColor: this.palette.attDot,
               dangerColor: this.palette.dangerStrong,
               trackColor: this.palette.ringTrack,
               offColor: this.palette.ringTrack,
@@ -1732,7 +1732,7 @@ export struct HomeSessionsTab {
               .layoutWeight(1);
 
             if (node.session !== undefined && node.session.worktree !== undefined) {
-              YuyuIcon({ icon: 'git-fork', iconSize: 12, tint: this.palette.control });
+              YuyuIcon({ icon: 'git-fork', iconSize: 12, tint: this.palette.faint });
             }
             if (node.session !== undefined && this.store.isSessionMuted(node.session.id)) {
               YuyuIcon({ icon: 'bell-off', iconSize: 12, tint: this.palette.faint });
@@ -1877,7 +1877,7 @@ export struct HomeSessionsTab {
         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontColor('#FFFFFF')
-        .backgroundColor(this.palette.warning)
+        .backgroundColor(this.palette.info)
         .borderRadius(10)
         .height('100%')
         .padding({ left: 12, right: 12 })
@@ -1908,7 +1908,7 @@ export struct HomeSessionsTab {
         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontColor('#FFFFFF')
-        .backgroundColor(this.palette.ink3)
+        .backgroundColor(this.palette.info)
         .borderRadius(10)
         .height('100%')
         .padding({ left: 12, right: 12 })

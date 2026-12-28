@@ -434,7 +434,7 @@ export struct ConnectionSettings {
               Row({ space: 5 }) {
                 if (this.regions.measuring && this.regions.relayOn) {
                   TurnDots({
-                    color: this.palette.control,
+                    color: this.palette.ink3,
                     dotGridSize: 12,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -626,7 +626,7 @@ export struct ConnectionSettings {
         Row({ space: 6 }) {
           if (this.regions.measuring) {
             TurnDots({
-              color: this.palette.control,
+              color: this.palette.ink3,
               dotGridSize: 13,
               reduceMotion: this.store.reduceMotion,
             });

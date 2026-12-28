@@ -467,7 +467,7 @@ export struct SessionBranchesSheet {
                           .borderRadius(999)
                           .backgroundColor(this.palette.controlTint);
                       } else if (this.switchingId === node.id) {
-                        TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12 });
+                        TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 12 });
                       }
                     }
                     .width('100%')
@@ -666,12 +666,12 @@ export struct SessionExportSheet {
         // File card preview
         Row({ space: 11 }) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'doc', iconSize: 19, tint: this.palette.control });
+            YuyuIcon({ icon: 'doc', iconSize: 19, tint: this.palette.iconInk });
           }
           .width(38)
           .height(38)
           .borderRadius(10)
-          .backgroundColor(this.palette.controlTint);
+          .backgroundColor(this.palette.subtle);
 
           Column({ space: 2 }) {
             Text(this.payload().filename)
@@ -1231,7 +1231,7 @@ export struct ForkChoiceSheet {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           if (this.busy) {
-            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 14 });
+            TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 14 });
           }
         }
         .width('100%')
@@ -1239,7 +1239,7 @@ export struct ForkChoiceSheet {
 
         if (this.hasGitProject) {
           Row({ space: 11 }) {
-            YuyuIcon({ icon: 'branch', iconSize: 18, tint: this.palette.control });
+            YuyuIcon({ icon: 'branch', iconSize: 18, tint: this.palette.iconInk });
             Column({ space: 2 }) {
               Text(sessionStrings(this.lang).forkInNewWorktree)
                 .fontSize(scaledFont(14.5, this.textSizeIndex))

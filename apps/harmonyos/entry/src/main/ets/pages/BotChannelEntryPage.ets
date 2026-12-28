@@ -123,7 +123,7 @@ export struct BotChannelEntryPage {
     const state = this.connection()?.state;
     if (state === 'connected') return this.palette.success;
     if (state === 'error') return this.palette.dangerStrong;
-    if (state === 'connecting' || state === 'reconnecting') return this.palette.warning;
+    if (state === 'reconnecting') return this.palette.warning;
     return this.palette.ink3;
   }
 
@@ -131,7 +131,7 @@ export struct BotChannelEntryPage {
     const state = this.connection()?.state;
     if (state === 'connected') return this.palette.successTint;
     if (state === 'error') return this.palette.dangerTint;
-    if (state === 'connecting' || state === 'reconnecting') return this.palette.warningTint;
+    if (state === 'reconnecting') return this.palette.warningTint;
     return this.palette.subtle;
   }
 

@@ -1146,7 +1146,7 @@ export struct ModelProvidersPage {
 
           if ((this.loading || (!this.loaded && this.loadFailure === null)) && this.providers.length === 0) {
             Row({ space: 10 }) {
-              TurnDots({ phase: 'fetch', color: this.palette.fox, dotGridSize: 14 })
+              TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 14 })
               Text(providersThemesStrings(this.lang).loading)
                 .fontSize(scaledFont(14, this.textScaleIndex))
                 .fontColor(this.palette.ink2)
@@ -2011,7 +2011,7 @@ export struct ModelProvidersPage {
           if (this.viewMode === 'list' && this.isOnline()) {
             Button({ type: ButtonType.Circle }) {
               if (this.loading) {
-                TurnDots({ phase: 'fetch', color: this.palette.control, dotGridSize: 13 })
+                TurnDots({ phase: 'fetch', color: this.palette.ink2, dotGridSize: 13 })
               } else {
                 YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
               }

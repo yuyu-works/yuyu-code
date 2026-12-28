@@ -419,7 +419,7 @@ export struct PairingRequestSheet {
 
       // D4 one-way authorization notice
       Row({ space: 8 }) {
-        YuyuIcon({ icon: 'info', iconSize: 15, tint: this.palette.control });
+        YuyuIcon({ icon: 'info', iconSize: 15, tint: this.palette.iconInk });
         Text(this.oneWayNoticeText())
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .lineHeight(scaledFont(17.5, this.store.textSizeIndex))

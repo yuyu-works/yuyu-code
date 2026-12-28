@@ -331,7 +331,7 @@ export struct OwnRelayDiscoveryCard {
     Column({ space: 0 }) {
       if (this.compact && !this.summary.configured && !this.expanded) {
         Row({ space: 10 }) {
-          YuyuIcon({ icon: 'relay', iconSize: 18, tint: this.palette.control });
+          YuyuIcon({ icon: 'relay', iconSize: 18, tint: this.palette.iconInk });
           Column({ space: 2 }) {
             Text(this.strings.ownDiscConfigureEntry)
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))

@@ -1163,7 +1163,7 @@ export struct RemoteAccessPage {
     if (st === 'error' || st === 'unreachable' || st === 'failed' || st === 'refused' || st === 'retrying') {
       return this.palette.danger;
     }
-    if (st === 'connecting' || st === 'starting' || st === 'conflict') return this.palette.warning;
+    if (st === 'conflict') return this.palette.warning;
     return this.palette.ink3;
   }
 
@@ -1174,7 +1174,7 @@ export struct RemoteAccessPage {
     if (st === 'error' || st === 'unreachable' || st === 'failed' || st === 'refused' || st === 'retrying') {
       return this.palette.dangerTint;
     }
-    if (st === 'connecting' || st === 'starting' || st === 'conflict') return this.palette.warningTint;
+    if (st === 'conflict') return this.palette.warningTint;
     return this.palette.subtle;
   }
 
@@ -1193,7 +1193,7 @@ export struct RemoteAccessPage {
       (own?.error !== undefined && own.error.length > 0)) {
       return this.palette.danger;
     }
-    if (own?.state === 'connecting' || own?.state === 'starting' || own?.state === 'conflict') {
+    if (own?.state === 'conflict') {
       return this.palette.warning;
     }
     return this.palette.ink3;
@@ -1208,7 +1208,7 @@ export struct RemoteAccessPage {
       (own?.error !== undefined && own.error.length > 0)) {
       return this.palette.dangerTint;
     }
-    if (own?.state === 'connecting' || own?.state === 'starting' || own?.state === 'conflict') {
+    if (own?.state === 'conflict') {
       return this.palette.warningTint;
     }
     return this.palette.subtle;
@@ -1216,7 +1216,7 @@ export struct RemoteAccessPage {
 
   private regionStatusInk(region: RemoteOfficialRegionItem): string {
     if (region.active) return this.palette.success;
-    if (region.state === 'connecting' || region.state === 'conflict') return this.palette.warning;
+    if (region.state === 'conflict') return this.palette.warning;
     if (region.state === 'retrying' || region.state === 'refused' ||
       region.state === 'error' || region.state === 'unreachable' || region.state === 'failed') {
       return this.palette.danger;
@@ -1226,7 +1226,7 @@ export struct RemoteAccessPage {
 
   private regionStatusTint(region: RemoteOfficialRegionItem): string {
     if (region.active) return this.palette.successTint;
-    if (region.state === 'connecting' || region.state === 'conflict') return this.palette.warningTint;
+    if (region.state === 'conflict') return this.palette.warningTint;
     if (region.state === 'retrying' || region.state === 'refused' ||
       region.state === 'error' || region.state === 'unreachable' || region.state === 'failed') {
       return this.palette.dangerTint;
@@ -1319,7 +1319,7 @@ export struct RemoteAccessPage {
 
                 if (this.loading || this.savingToggle) {
                   TurnDots({
-                    color: this.palette.control,
+                    color: this.palette.ink3,
                     dotGridSize: 16,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -1332,7 +1332,7 @@ export struct RemoteAccessPage {
 
             if (this.infoNotice.length > 0) {
               Row({ space: 9 }) {
-                YuyuIcon({ icon: 'info', iconSize: 16, tint: this.palette.control });
+                YuyuIcon({ icon: 'info', iconSize: 16, tint: this.palette.ink3 });
                 Text(this.infoNotice)
                   .fontSize(scaledFont(13, this.store.textSizeIndex))
                   .lineHeight(scaledFont(18.5, this.store.textSizeIndex))
@@ -2620,17 +2620,17 @@ export struct RemoteAccessPage {
               Text(relayComboStrings(this.strings.language).communityBadgeFree)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.success)
+                .fontColor(this.palette.ink2)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(this.palette.successTint)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
             } else if (entry.kind === 'own') {
               Text(relayComboStrings(this.strings.language).ownBadge)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.violet)
+                .fontColor(this.palette.ink2)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(this.palette.violetTint)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
               if (entry.ownConfig?.pin !== null && entry.ownConfig?.pin !== undefined) {
                 Text(this.strings.raOwnCertPinned)

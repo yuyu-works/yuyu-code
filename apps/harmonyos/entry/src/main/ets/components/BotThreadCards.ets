@@ -46,7 +46,8 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import { requestStrings } from '../theme/RequestStrings';
-import { botV2Strings, grantLevelTone, sshLevelTone } from '../theme/BotV2Strings';
+import { botV2Strings } from '../theme/BotV2Strings';
+import { botGrantTone, botSshTone } from '../yuyu/YuyuBotStatus';
 import type { ProposalPrefill } from '../yuyu/YuyuNewBotProposal';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
@@ -1010,14 +1011,14 @@ export struct BotChangeCard {
                       .fontColor(gl.grant.kind === 'mcp_tool'
                         ? this.palette.control
                         : (gl.grant.kind === 'ssh'
-                          ? sshLevelTone(gl.grant.level, this.palette).ink
-                          : grantLevelTone(gl.grant.level, this.palette).ink))
+                          ? botSshTone(gl.grant.level, this.palette).ink
+                          : botGrantTone(gl.grant.level, this.palette).ink))
                       .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
                       .backgroundColor(gl.grant.kind === 'mcp_tool'
                         ? this.palette.controlTint
                         : (gl.grant.kind === 'ssh'
-                          ? sshLevelTone(gl.grant.level, this.palette).tint
-                          : grantLevelTone(gl.grant.level, this.palette).tint))
+                          ? botSshTone(gl.grant.level, this.palette).tint
+                          : botGrantTone(gl.grant.level, this.palette).tint))
                       .borderRadius(999);
                   } else if (gl.grant.kind === 'mcp_tool') {
                     Text(botV2Strings(this.lang).alwaysAllowedBadge)

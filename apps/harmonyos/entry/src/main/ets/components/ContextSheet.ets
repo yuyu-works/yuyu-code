@@ -426,9 +426,10 @@ export struct ContextSheet {
 
   private mcpStateInfo(server: SessionMcpServer): McpStateDisplay | null {
     switch (server.state.kind) {
+      // color-role: a server that is up, not an agent at work
       case 'running': return { label: this.t('Connected', '已连接'), ink: this.palette.success, tint: this.palette.successTint };
       case 'idle': return { label: this.t('Idle', '空闲'), ink: this.palette.ink3, tint: this.palette.subtle };
-      case 'starting': return { label: this.t('Starting…', '正在启动…'), ink: this.palette.control, tint: this.palette.controlTint };
+      case 'starting': return { label: this.t('Starting…', '正在启动…'), ink: this.palette.ink3, tint: this.palette.subtle };
       case 'needs-sign-in': return { label: this.t('Needs sign-in', '需要登录'), ink: this.palette.warning, tint: this.palette.warningTint };
       case 'by-agent': return { label: this.t('Run by the agent', '由智能体运行'), ink: this.palette.ink3, tint: this.palette.subtle };
       case 'error':
@@ -1140,6 +1141,7 @@ export struct ContextSheet {
                       if (this.isRunning()) {
                         Text(this.t('Available once the turn ends', '本轮结束后生效'))
                           .fontSize(this.font(12))
+                          // color-role: the ink of the notice it stands in, which offers something new
                           .fontColor(this.palette.primaryInk)
                           .opacity(0.8);
                       }

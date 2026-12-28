@@ -607,6 +607,7 @@ test('SwarmLanesView folds 10-line command matching title, keeps scrollbar on, a
     ...parts,
     ...swarmProtocol,
     ...load('theme/WorkbenchSwarmStrings.ets', parts),
+    withAlpha: color => color,
     LengthMetricsUnit: { PX: 0 },
     RenderingContextSettings: class {},
     CanvasRenderingContext2D: class { resetTransform() {} clearRect() {} beginPath() {} moveTo() {} lineTo() {} stroke() {} setLineDash() {} bezierCurveTo() {} },

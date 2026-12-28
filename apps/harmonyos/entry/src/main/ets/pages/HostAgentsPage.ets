@@ -114,7 +114,7 @@ export struct HostAgentsPage {
   private ComputerCommands() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        YuyuIcon({ icon: 'terminal', iconSize: 18, tint: this.palette.control });
+        YuyuIcon({ icon: 'terminal', iconSize: 18, tint: this.palette.iconInk });
         Text(yuyuAgentText(this.strings.language).commands)
           .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink).layoutWeight(1);
@@ -132,7 +132,7 @@ export struct HostAgentsPage {
           Text(hostAdminStrings(this.strings.language).offline).fontColor(this.palette.ink2);
         } else {
           if (this.store.commandLoadsByHost[this.hostId]?.loading) {
-            TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+            TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
           } else if (this.store.commandLoadsByHost[this.hostId]?.error || this.store.commandsByHost[this.hostId] === undefined) {
             Text(this.commandFailure()).fontColor(this.palette.ink2);
             Button(hostAdminStrings(this.strings.language).retry)
@@ -200,7 +200,7 @@ export struct HostAgentsPage {
 
           // Harnesses & Environment shortcut row
           Row({ space: 10 }) {
-            YuyuIcon({ icon: 'wrench', iconSize: 18, tint: this.palette.control });
+            YuyuIcon({ icon: 'wrench', iconSize: 18, tint: this.palette.iconInk });
             Text(hostAdminStrings(this.strings.language).harnessesTitle)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
@@ -253,7 +253,7 @@ export struct HostAgentsPage {
                     .onClick((): void => this.onOpenAgent(agent.id));
 
                     if (agent.task?.status === 'running') {
-                      TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 15 });
+                      TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 15 });
                     } else {
                       AgentSwitch({
                         store: this.store, hostId: this.hostId, agentId: agent.id, agentName: agent.name,

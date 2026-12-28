@@ -118,12 +118,12 @@ export struct InstanceGatePage {
   private ServerRow(icon: string, name: string, note: string, onTap: () => void) {
     Row({ space: 12 }) {
       Stack({ alignContent: Alignment.Center }) {
-        YuyuIcon({ icon: icon, iconSize: 19, tint: this.palette().control });
+        YuyuIcon({ icon: icon, iconSize: 19, tint: this.palette().iconInk });
       }
       .width(40)
       .height(40)
       .borderRadius(11)
-      .backgroundColor(this.palette().controlTint)
+      .backgroundColor(this.palette().subtle)
       .accessibilityLevel('no');
 
       Column({ space: 2 }) {

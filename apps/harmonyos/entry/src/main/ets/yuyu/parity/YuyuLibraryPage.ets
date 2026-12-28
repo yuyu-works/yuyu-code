@@ -425,7 +425,7 @@ export struct YuyuLibraryPage {
         .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3);
       if (art.writing) {
         Text(artifactCopy(this.strings.language).writing).fontSize(this.font(TypeSize.facts))
-          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(10).padding(4);
+          .fontColor(this.palette.att).backgroundColor(this.palette.attTint).borderRadius(10).padding(4);
       }
     }.alignItems(HorizontalAlign.Start).width(164).padding(10).backgroundColor(this.palette.card)
     .borderRadius(HomeSize.selectedRadius).opacity(this.store.hostOnline(art.hostId) ? 1 : HomeSize.dimmed)

@@ -196,7 +196,7 @@ export struct BotCompactRow {
               .padding({ left: 6, right: 6 })
               .constraintSize({ minWidth: 20, minHeight: 20 })
               .textAlign(TextAlign.Center)
-              .backgroundColor(this.palette.dangerStrong)
+              .backgroundColor(this.palette.attDot)
               .borderRadius(999);
           } else if (this.bot.activeCount > 0 || this.bot.status === 'running') {
             TurnDots({
