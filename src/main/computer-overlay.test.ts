@@ -676,9 +676,7 @@ describe('ComputerOverlay', () => {
   })
 
   describe('remote pointer input over the label (#6119)', () => {
-    let settings = structuredClone(DEFAULT_SETTINGS)
     beforeEach(() => {
-      settings = structuredClone(DEFAULT_SETTINGS)
       vi.useFakeTimers()
     })
     afterEach(() => {
