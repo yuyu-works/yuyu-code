@@ -5,8 +5,8 @@
 //   - the tokens that carry a meaning, which keep their hue in light and in dark;
 //   - the colors drawn for a state: one that a stylesheet names in a selector or a property, and one
 //     that TypeScript, Swift, Kotlin or ArkTS names in the condition, the case, the key or the name
-//     a color stands under, or in the words or the icon that the color is for. A tone of the
-//     desktop, such as `variant="success"` on a badge, counts as the color it is drawn in;
+//     a color stands under, or in the words or the icon that the color is for. A tone, such as
+//     `variant="success"` on a badge or `tone: .fox` in Swift, counts as the color it is drawn in;
 //   - what fills a button, whatever state the button stands under: a stylesheet's background,
 //     SwiftUI's `tint` and ArkUI's `backgroundColor`.
 // A place with a reason to differ gives it in a comment on its line or the line above, or above the
@@ -93,7 +93,7 @@ const STATES = [
   {
     state: 'waiting for the user',
     words:
-      'needs (?:you|attention|input|approval)|asks|asking|awaiting(?: \\w+)?|waiting(?: for (?:you|user|approval))?',
+      'needs (?:you|attention|input|approval|reply)|asks|asking|awaiting(?: \\w+)?|waiting(?: for (?:you|user|approval))?',
     tones: 'ask|wait|needs',
     hues: ['orange'],
   },
@@ -288,6 +288,15 @@ function closing(shape, start) {
     else if (CLOSES.includes(shape[i]) && --depth === 0) return i
   }
   return shape.length
+}
+
+/** The bracket that `at` is in, or 0. @param {string} shape @param {number} at */
+function enclosing(shape, at) {
+  let i = at - 1
+  while (i > 0 && !OPENS.includes(shape[i])) {
+    i = (CLOSES.includes(shape[i]) ? opening(shape, i) : i) - 1
+  }
+  return Math.max(i, 0)
 }
 
 /** Whether the line break at `i` ends a statement. @param {string} shape @param {number} i */
@@ -502,8 +511,9 @@ function mistake(reasons, hues, statesOf = statesIn, label = { states: [], sure:
 }
 
 const ACTION = NAMED.filter(({ state }) => state === 'an action')
-/** A button, whose words may be in a catalog, and the colors of one. */
+/** A button, whose words may be in a catalog, the colors of one, and SwiftUI's style of one. */
 const BUTTON = /^\s*\w*Button(?:Defaults\.\w+)?\(/
+const BUTTON_STYLE = /\.buttonStyle\($/
 /**
  * A string, the icon a call draws, such as `YuyuIcon.Stop` or `icon: .stop`, or the name of its
  * words in a catalog, such as `this.strings.retry` or `taskCopy(lang).stopRun`.
@@ -521,12 +531,10 @@ const LABEL =
  * @param {number} at
  */
 function labelsOf(text, shape, at) {
-  let open = at - 1
-  while (open > 0 && !OPENS.includes(shape[open])) {
-    open = CLOSES.includes(shape[open]) ? opening(shape, open) - 1 : open - 1
-  }
+  const open = enclosing(shape, at)
   if (shape[open] !== '(') return { states: [], sure: false }
-  const call = text.slice(startOf(shape, open), closing(shape, open))
+  const from = startOf(shape, open)
+  const call = text.slice(from, closing(shape, open))
   const known = [...call.matchAll(LABEL)].map(([, double, single, icon, key]) => {
     if (key)
       return NAMED.filter(({ test, verb }) => test.test(wordsOf(key)) || verb.test(wordsOf(key)))
@@ -535,7 +543,7 @@ function labelsOf(text, shape, at) {
       : (double ?? single).toLowerCase().replace(/\s*(?:\u2026|\([^)]*\))$/, '')
     return NAMED.filter(({ label }) => label.test(words))
   })
-  if (BUTTON.test(call)) known.push(ACTION)
+  if (BUTTON.test(call) || BUTTON_STYLE.test(text.slice(0, from))) known.push(ACTION)
   return { states: [...new Set(known.flat())], sure: known.every((states) => states.length > 0) }
 }
 
@@ -715,12 +723,33 @@ const TONES = /** @type {const} */ ({
   red: 'error|danger|bad|red',
   blue: 'primary|recommended|blue',
 })
-/** @type {Hues} */
-const TONE_HUES = new Map(
-  Object.entries(TONES).flatMap(([hue, names]) =>
-    names.split('|').map((name) => [name, new Set([/** @type {Hue} */ (hue)])]),
-  ),
-)
+/** The same for the iOS app's `Tone`, whose `neutral` is gray. */
+const SWIFT_TONES = /** @type {const} */ ({
+  orange: 'fox',
+  yellow: 'warn',
+  green: 'ok',
+  red: 'bad',
+  blue: 'blue',
+  purple: 'violet|merged',
+})
+/** The names that Android and HarmonyOS give as text, such as `tone = "warn"`. */
+const TEXT_TONES = /** @type {const} */ ({
+  orange: 'att',
+  yellow: 'warn|warning',
+  green: 'ok|success',
+  red: 'danger',
+  blue: 'info',
+})
+/** @param {Record<string, string>} tones @returns {Hues} */
+const huesOf = (tones) =>
+  new Map(
+    Object.entries(tones).flatMap(([hue, names]) =>
+      names.split('|').map((name) => [name, new Set([/** @type {Hue} */ (hue)])]),
+    ),
+  )
+const TONE_HUES = huesOf(TONES)
+const SWIFT_TONE_HUES = huesOf(SWIFT_TONES)
+const TEXT_TONE_HUES = huesOf(TEXT_TONES)
 const TONE = /(?:(?:\b|-)[Tt]one(?:=|\??: *)|<Badge\b[^>]*?\svariant=)(?=(\{?))/g
 /** The last part of a translation's key, which names what it says: `t('tasks:state.needsYou')`. */
 const KEY = /\bt\w{0,8}\(\s*'(?:[\w-]+[:.])*([\w-]+)'/g
@@ -780,6 +809,72 @@ function toneProblems(text) {
     })
   })
   return [...dots, ...tones]
+}
+
+/**
+ * Where Swift gives a `Tone`: an argument, such as `tone: .fox`, a value of that type, or the block
+ * of what returns one, alone or beside its words, such as `("Update ready", .blue)`.
+ */
+const SWIFT_TONE =
+  /(?:\b|[a-z])[Tt]one: *(?!Tone\b)|(?::|->)\s*(?:Tone|\([^()]*\bTone\b[^()]*\))\??\s*(?:=\s*|(?=\{))/g
+/** A name in it: not one that is compared, called, or matched by a `case`. */
+const SWIFT_NAME = /(?<![\w)\]?.]|[=!]= )\.([a-z]+)\b(?![(.])/g
+
+/** @param {string} text the iOS app's code without comments @returns {Problem[]} */
+function swiftToneProblems(text) {
+  const shape = shapeOf(text)
+  /** @type {Map<number, string>} */
+  const tones = new Map()
+  for (const match of text.matchAll(SWIFT_TONE)) {
+    const start = match.index + match[0].length
+    let end = shape[start] === '{' ? closing(shape, start) : start
+    const ends = /one: *$/.test(match[0]) ? `,${CLOSES}` : CLOSES
+    while (end < shape.length && !ends.includes(shape[end])) {
+      if (shape[end] === '\n' && endsStatement(shape, end)) break
+      end = OPENS.includes(shape[end]) ? closing(shape, end) + 1 : end + 1
+    }
+    for (const { index, 1: name } of shape.slice(start, end).matchAll(SWIFT_NAME)) {
+      const at = start + index
+      const open = enclosing(shape, at)
+      const called = shape[open] === '(' && /\w$/.test(shape.slice(0, open)) && open >= start
+      if (!called && !/\bcase\b[^:{}]*$/.test(shape.slice(start, at))) tones.set(at, name)
+    }
+  }
+  return namedToneProblems(text, shape, tones, SWIFT_TONE_HUES)
+}
+
+/** Where Android and HarmonyOS give a tone as text: `tone = "ok"`, `t("Off") to "muted"`. */
+const TEXT_TONE = /(?:\btone(?: =|\??:)|\bto) (?=[^\n]*["'])/g
+
+/** @param {string} text the code of one of them without comments @returns {Problem[]} */
+function textToneProblems(text) {
+  /** @type {Map<number, string>} */
+  const tones = new Map()
+  for (const match of text.matchAll(TEXT_TONE)) {
+    const start = match.index + match[0].length
+    const line = text.slice(start, text.indexOf('\n', start))
+    for (const { index, 2: name } of line.matchAll(/(["'])(\w+)\1/g)) tones.set(start + index, name)
+  }
+  return namedToneProblems(text, shapeOf(text), tones, TEXT_TONE_HUES)
+}
+
+/**
+ * @param {string} text
+ * @param {string} shape
+ * @param {Map<number, string>} tones the names of tones, by where they stand
+ * @param {Hues} hues
+ * @returns {Problem[]}
+ */
+function namedToneProblems(text, shape, tones, hues) {
+  return [...tones].flatMap(([at, name]) => {
+    const wrong = mistake(
+      reasonsFor(text, shape, at),
+      hues.get(name),
+      statesIn,
+      labelsOf(text, shape, at),
+    )
+    return wrong ? [{ index: at, message: `The tone ${name} marks ${wrong}` }] : []
+  })
 }
 
 /** The pages outside the app, which bring a stylesheet with colors of their own. */
@@ -909,7 +1004,12 @@ export function checkColorRoles(root) {
         ...report(
           path,
           text,
-          [codeProblems, inkProblems, fillProblems].flatMap((problemsOf) =>
+          [
+            codeProblems,
+            inkProblems,
+            fillProblems,
+            client === 'ios' ? swiftToneProblems : textToneProblems,
+          ].flatMap((problemsOf) =>
             problemsOf(uncomment(text, CODE_COMMENT), PHONE_COLOR, hues[client]),
           ),
         ),

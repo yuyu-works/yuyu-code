@@ -2118,6 +2118,7 @@ private fun McpAdvancedSettingsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                // color-role: a server that is up, not an agent at work
                                 MarketStatusDot(tone = if (inst.running) "ok" else "idle")
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
