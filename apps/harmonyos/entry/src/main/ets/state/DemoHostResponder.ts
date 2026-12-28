@@ -181,6 +181,7 @@ export class DemoHostResponder {
   private activeThemeId: string = 'kettu-default';
   private installedThemes: JsonObj[];
   private routinesState: JsonObj[];
+  private readonly botsState: JsonObj;
   private syncEnabled: boolean = true;
   private syncLastAt: number;
   private memoryEnabled: boolean = true;
@@ -202,6 +203,7 @@ export class DemoHostResponder {
     this.fileTexts['entry/src/main/ets/components/BottomNavDock.ets'] = DEMO_SOURCE_FILE_BOTTOM_DOCK;
     this.installedThemes = this.buildInitialThemes();
     this.routinesState = this.buildInitialRoutines();
+    this.botsState = this.buildInitialBots();
     this.providers = this.buildInitialProviders();
     this.agentProviders = this.buildInitialAgentProviders();
   }
@@ -393,7 +395,9 @@ export class DemoHostResponder {
         this.decisionStatus = 'waiting';
         return { undone: true };
       case 'bots.list':
-        return this.botsList();
+        return this.botsState;
+      case 'bots.newChat':
+        return this.newBotChat(String(params['botId'] ?? ''));
       case 'bots.groups':
         return { pins: {} };
       case 'bots.pin':
@@ -437,8 +441,8 @@ export class DemoHostResponder {
       case 'routines.runs':
         return {
           runs: [
-            { id: 'run-1', routineId: String(params['routineId'] ?? 'rt-daily-pr'), status: 'completed', startedAt: this.baseNow - 3600000, endedAt: this.baseNow - 3542000, summary: 'Reviewed 6 PRs, zero blockers' },
-            { id: 'run-2', routineId: String(params['routineId'] ?? 'rt-daily-pr'), status: 'completed', startedAt: this.baseNow - 90000000, endedAt: this.baseNow - 89910000, summary: 'Reviewed 4 PRs, flagged 1 lint warning' },
+            { id: 'run-1', routineId: String(params['routineId'] ?? 'rt-daily-pr'), status: 'succeeded', startedAt: this.baseNow - 3600000, endedAt: this.baseNow - 3542000, output: 'Reviewed 6 PRs, zero blockers' },
+            { id: 'run-2', routineId: String(params['routineId'] ?? 'rt-daily-pr'), status: 'succeeded', startedAt: this.baseNow - 90000000, endedAt: this.baseNow - 89910000, output: 'Reviewed 4 PRs, flagged 1 lint warning' },
           ],
           hasMore: false,
         };
@@ -3321,7 +3325,7 @@ export class DemoHostResponder {
     return { answeredAt: now, undoUntil: now + 30000 };
   }
 
-  private botsList(): JsonObj {
+  private buildInitialBots(): JsonObj {
     const now = this.baseNow;
     if (this.isMac) {
       return {
@@ -3443,8 +3447,24 @@ export class DemoHostResponder {
     };
   }
 
+  private newBotChat(botId: string): JsonObj {
+    const bots = this.botsState['bots'] as JsonObj[];
+    const bot = bots.find((row: JsonObj): boolean => row['id'] === botId);
+    if (!bot) return {};
+    const chats = bot['chats'] as JsonObj[];
+    // As on the computer, the session starts with the first message. Reuse an empty chat.
+    const empty = chats.find((chat: JsonObj): boolean =>
+      chat['kind'] === 'user' && !chat['archived'] && !chat['sessionId']);
+    if (empty) return { chatId: empty['id'], bot };
+    const now = Date.now();
+    const chatId = 'demo-chat-' + botId + '-' + chats.length;
+    chats.push({ id: chatId, kind: 'user', sessionId: null, title: '', archived: false, createdAt: now, updatedAt: now });
+    bot['updatedAt'] = now;
+    return { chatId, bot };
+  }
+
   private botById(botId: string): JsonObj {
-    const list = this.botsList()['bots'] as JsonObj[];
+    const list = this.botsState['bots'] as JsonObj[];
     for (let i = 0; i < list.length; i++) {
       if (String(list[i]['id']) === botId) return { bot: list[i] };
     }

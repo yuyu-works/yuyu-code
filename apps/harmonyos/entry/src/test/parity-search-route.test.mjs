@@ -7,17 +7,19 @@ import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { parseBotList } from '../main/ets/state/BotProtocol.ts';
 import { ConversationLookup } from '../main/ets/state/ConversationLookup.ts';
 import { rawSessionId } from '../main/ets/state/DeviceCache.ts';
+import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { storageDestination } from '../main/ets/state/HostStorageProtocol.ts';
 import * as catalog from '../main/ets/state/SearchCatalog.ts';
 import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuSearchModel.ts';
+import { computersWords } from '../main/ets/yuyu/parity/YuyuComputersText.ts';
 import { searchWords } from '../main/ets/yuyu/parity/YuyuSearchText.ts';
 
 const { stringsFor } = load('theme/Strings.ets');
 const { LIGHT_PALETTE } = load('theme/Palette.ets', kit);
 const ui = { ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }), ...load('theme/Typography.ets') };
 const labels = Object.assign({}, ...[
-  'BotV2', 'Project', 'ProvidersThemes', 'HostAdmin', 'Session', 'Marketplace', 'TerminalDevices', 'WorkbenchSwarm',
+  'BotV2', 'Project', 'ProvidersThemes', 'HostAdmin', 'Session', 'Marketplace', 'TerminalDevices', 'WorkbenchSwarm', 'Routine',
 ].map(name => load('theme/' + name + 'Strings.ets', kit)));
 const instance = { activeId: 'local', initialized: true, policy: { allowPublicMarketplace: true } };
 const previews = load('components/ArtifactPreview.ets', {
@@ -25,7 +27,7 @@ const previews = load('components/ArtifactPreview.ets', {
 });
 const parts = {
   cachedArtifactPreview: previews.cachedArtifactPreview,
-  ...kit, ...catalog, ...model, ...labels, ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
+  ...kit, computersWords, ResponseType: { LongPress: 1 }, ...catalog, ...model, ...labels, ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
   ...ui, ...load('components/GlassParts.ets', ui), ConversationLookup, rawSessionId, voiceText, searchWords,
   backSteps: new BackSteps(), TEAM_INSTANCES: false, PersistentStorage: { persistProp() {} },
   emptyInstanceSnapshot: () => instance, SearchController: class { stopEditing() {} },
@@ -85,6 +87,50 @@ test('search keeps cached results beside loading, failed, offline and unsupporte
   assert.equal(store.selectedHostId, 'c');
 });
 
+test('routine search shows the next local run for both a cached list and a direct computer reply', async t => {
+  const at = new Date(2036, 5, 18, 15, 37).getTime();
+  const wire = new LiveSessions('b', 'Mac b');
+  const { page, store, child } = show(t, {
+    routines: [{ ...routine('a', 'Morning alarm'), nextRunAt: at - 3600000 }],
+    searchRoutines: async () => wire.receive({ type: 'response', id: wire.listRoutines().id,
+      result: { problem: null, routines: [{ ...routine('b', 'Other alarm'), nextRunAt: at }] } }).routines,
+  });
+  await tick();
+  type(page, 'alarm');
+  const label = host => controls(page).find(c => c.label.includes('Mac ' + host) && c.label.includes('alarm'))?.label ?? '';
+  assert.ok(label('a').endsWith(labels.formatRoutineDateTime(at - 3600000, 'en')), label('a'));
+  assert.ok(label('b').endsWith(labels.formatRoutineDateTime(at, 'en')), label('b'));
+  store.routines = [{ ...store.routines[0], nextRunAt: at + 3600000 }];
+  child.refresh();
+  assert.ok(label('a').endsWith(labels.formatRoutineDateTime(at + 3600000, 'en')), label('a'));
+  store.routines = [routine('a', 'Morning alarm')];
+  child.refresh();
+  assert.match(label('a'), /Routines · Mac a$/);
+});
+
+test('routine search replaces stale times with the stopped state and refreshes recent rows', async t => {
+  const at = new Date(2036, 5, 18, 15, 37).getTime();
+  const wire = new LiveSessions('b', 'Mac b');
+  const { page, child, store } = show(t, {
+    routines: [{ ...routine('a', 'Morning alarm'), enabled: false, nextRunAt: at }],
+    searchRoutines: async () => wire.receive({ type: 'response', id: wire.listRoutines().id,
+      result: { problem: null, routines: [{ ...routine('b', 'Other alarm'), state: 'paused', nextRunAt: at }] } }).routines,
+  }, { strings: stringsFor('zh-CN') });
+  await tick();
+  type(page, 'alarm');
+  const result = host => controls(page).find(c => c.label.includes('Mac ' + host) && c.label.includes('alarm'));
+  for (const host of ['a', 'b']) assert.match(result(host)?.label ?? '', /Mac [ab] · 停着$/, textOn(page));
+  result('a').press();
+  type(page, '');
+  assert.match(result('a').label, /停着$/);
+  store.routines = [{ ...store.routines[0], enabled: true }];
+  child.refresh();
+  assert.ok(result('a').label.endsWith('下次 ' + labels.formatRoutineDateTime(at, 'zh-CN')), result('a').label);
+  store.routines = [{ ...store.routines[0], state: 'paused', nextRunAt: undefined }];
+  child.refresh();
+  assert.match(result('a').label, /停着$/);
+});
+
 test('pressing one failure retries just that list and forwards the selected routine', async t => {
   const opened = [];
   const { page, store, calls } = show(t, {}, { onOpenRoutine: (...args) => opened.push(args) });
@@ -101,7 +147,7 @@ test('pressing one failure retries just that list and forwards the selected rout
 
 test('late routine lists cannot replace a new connection or account with the same computer id', async t => {
   const pending = [];
-  const { page, store, reconnect } = show(t, { searchRoutines: id => new Promise(resolve => pending.push(resolve)) });
+  const { page, store, reconnect } = show(t, { searchRoutines: () => new Promise(resolve => pending.push(resolve)) });
   reconnect('b');
   store.workflowOwner = () => 'other account';
   textOn(page);
@@ -152,6 +198,25 @@ test('a failed list is not an empty computer, an older one does not offer missin
   await tick();
   assert.doesNotMatch(textOn(page), /Mac a · Sessions · Could not read/);
   assert.deepEqual(store.failedListHosts, ['a']);
+});
+
+test('settings search indexes computer shortcuts in order and respects cloud policy and host support', async t => {
+  const opened = [];
+  const { page, child } = show(t, { hostDetailsByHost: { a: { configSync: true } } },
+    { onHostSettings: (...args) => opened.push(args) });
+  await tick();
+  textOn(page);
+  const ids = host => child.settings().filter(row => row.hostId === host).map(row => row.id);
+  assert.ok(!ids('a').includes('sync'));
+  child.instance = { ...instance, policy: { ...instance.policy, allowCloudSync: true } };
+  for (const id of ['network', 'permissions', 'developerTools', 'sync']) assert.ok(ids('a').includes(id), id);
+  assert.ok(!ids('b').includes('sync'));
+  assert.ok(ids('').indexOf('computers') > ids('').indexOf('storage'));
+  type(page, 'Git');
+  const hit = controls(page).find(c => /Git/.test(c.label) && c.label.includes('Mac a'));
+  assert.ok(hit, textOn(page));
+  hit.press();
+  assert.deepEqual(opened, [['a', 'developerTools', '']]);
 });
 
 test('the device settings index respects the host file probe, terminal policy and storage support', async t => {
@@ -231,6 +296,13 @@ test('an artifact tap belongs to the displayed account and connection', async t 
     press();
     assert.deepEqual(opened, []);
   }
+});
+
+test('project archive navigation keeps the host and path from search', t => {
+  const opened = [];
+  const { child } = show(t, {}, { onOpenArchived: (...args) => opened.push(args) });
+  child.onOpenArchived('b', '/shared');
+  assert.deepEqual(opened, [['b', '/shared']]);
 });
 
 async function savePreview(art, picture, dark = false) {
@@ -318,7 +390,7 @@ test('catalog reads: the first expansion inside a project reveals the next page 
   type(page, 'Plum');
   const project = controls(page).find(c => c.label.replaceAll(' ', '').includes('/plum'));
   assert.ok(project, textOn(page));
-  project.press();
+  controls(page).find(c => c.label === 'search').press();
   const count = () => child.display.groups.find(g => g.scope === 'sessions').rows.length;
   assert.equal(count(), 24);
   const more = () => controls(page).find(c => / 51$/.test(c.label)).press();

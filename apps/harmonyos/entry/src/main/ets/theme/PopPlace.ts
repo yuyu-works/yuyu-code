@@ -59,16 +59,18 @@ export interface PopLayout {
 const MARGIN: number = 12;
 
 /** Resolve both rectangles before drawing the first frame. A long page scrolls on the roomier side. */
-export function popLayout(anchor: PopAnchor, pageWidth: number, pageHeight: number): PopLayout {
+export function popLayout(anchor: PopAnchor, pageWidth: number, pageHeight: number, bottomInset: number = 0): PopLayout {
   const width = Math.min(pageWidth, Math.max(0, anchor.hostWidth - 2 * MARGIN));
   const left = anchor.x + (anchor.end ? anchor.width - width : 0);
   const x = Math.max(MARGIN, Math.min(left, anchor.hostWidth - width - MARGIN));
-  const above = Math.max(0, anchor.y - GAP - MARGIN);
-  const below = Math.max(0, anchor.hostHeight - anchor.y - anchor.height - GAP - MARGIN);
+  const bottom = Math.max(0, anchor.hostHeight - bottomInset);
+  const top = Math.min(anchor.y, bottom);
+  const above = Math.max(0, top - GAP - MARGIN);
+  const below = Math.max(0, bottom - anchor.y - anchor.height - GAP - MARGIN);
   const preferUp = anchor.prefer === undefined ? above > below : anchor.prefer === 'up';
   const up = (preferUp ? above : below) >= pageHeight ? preferUp : above > below;
   const height = Math.min(pageHeight, up ? above : below);
-  const y = up ? anchor.y - GAP - height : anchor.y + anchor.height + GAP;
+  const y = up ? top - GAP - height : anchor.y + anchor.height + GAP;
   const slice = anchor.width > 280 ? 44 : anchor.width;
   const startX = anchor.x + (anchor.end ? anchor.width - slice : 0);
   return {

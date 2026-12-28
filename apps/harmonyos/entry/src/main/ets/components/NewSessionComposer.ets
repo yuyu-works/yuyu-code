@@ -123,6 +123,7 @@ export struct NewSessionComposer {
   readDraftImage?: DraftImageReader;
   @Prop canAttach: boolean = false;
   @Prop enabledState: boolean = false;
+  @Prop blockedLabel: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
@@ -386,13 +387,22 @@ export struct NewSessionComposer {
             });
           }
           Row() {
-            SendFace({ ready: this.enabledState && !this.starting && attachmentsReady(this.items), starting: this.starting, palette: this.palette });
+            if (this.blockedLabel) {
+              Text(this.blockedLabel)
+                .fontSize(scaledFont(13, this.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .padding({ left: 8, right: 8 })
+                .constraintSize({ minHeight: 34 })
+                .borderRadius(17).backgroundColor(this.palette.selected);
+            } else {
+              SendFace({ ready: this.enabledState && !this.starting && attachmentsReady(this.items), starting: this.starting, palette: this.palette });
+            }
           }
           .onClick(() => {
             if (this.canStart()) this.onSend();
           })
           .enabled(this.enabledState && !this.starting && attachmentsReady(this.items))
-          .accessibilityText(this.strings.nsStartSession);
+          .accessibilityText(this.blockedLabel || this.strings.nsStartSession);
         }
         .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
         .width('100%')

@@ -144,6 +144,17 @@ export struct HostUpdatesPage {
     }
   }
 
+  @Builder
+  private DismissOffer() {
+    if (this.store.canDismissHostUpdate(this.hostId)) {
+      Button(hostAdminStrings(this.strings.language).updateDismiss)
+        .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
+        .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
+        .enabled(!this.store.hostUpdateBusy(this.hostId))
+        .onClick(this.update('dismiss'));
+    }
+  }
+
   build() {
     Column() {
       PageTitleBar({
@@ -244,7 +255,7 @@ export struct HostUpdatesPage {
                       if (this.status()!.confirmation!.choices.includes('whenIdle')) {
                         Button(hostAdminStrings(this.strings.language).updateRestartWhenIdle)
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
-                          .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                          .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                           .enabled(!this.store.hostUpdateBusy(this.hostId))
                           .onClick(this.update('whenIdle'));
                       }
@@ -272,14 +283,10 @@ export struct HostUpdatesPage {
                     Row({ space: 10 }) {
                       Button(hostAdminStrings(this.strings.language).updateRestartToInstall)
                         .height(42).borderRadius(12).layoutWeight(1).fontSize(scaledFont(14, this.store.textSizeIndex))
-                        .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .fontWeight(600).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick(this.update('restart'));
-                      Button(hostAdminStrings(this.strings.language).updateDismiss)
-                        .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                        .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
-                        .enabled(!this.store.hostUpdateBusy(this.hostId))
-                        .onClick(this.update('dismiss'));
+                      this.DismissOffer();
                     }.width('100%');
                   }.alignItems(HorizontalAlign.Start).width('100%');
                 } else if (this.status()!.stateKind === 'available') {
@@ -289,13 +296,14 @@ export struct HostUpdatesPage {
                     if ((this.status()!.availableMode ?? 'install') === 'install') {
                       Button(hostAdminStrings(this.strings.language).updateDownloadNow)
                         .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                        .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .fontWeight(600).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick(this.update('download'));
                     } else {
                       Text(hostAdminStrings(this.strings.language).updateLinkOnly)
                         .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                     }
+                    this.DismissOffer();
                   }.alignItems(HorizontalAlign.Start).width('100%');
                 } else if (this.status()!.stateKind === 'error') {
                   Text(this.status()!.errorMessage ?? yuyuUiCopy(this.strings.language).updateFailed)

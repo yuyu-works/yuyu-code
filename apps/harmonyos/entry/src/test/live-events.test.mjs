@@ -111,7 +111,9 @@ function published(event) {
 }
 
 test('every kind of event the app reads is named here, so a new one is checked too', () => {
-  const body = liveSource.slice(liveSource.indexOf('  receive(message: unknown)'), liveSource.indexOf('  private response('));
+  const start = liveSource.indexOf('  receive(message: unknown, forwardAgentStatus: boolean = false)');
+  assert.notEqual(start, -1);
+  const body = liveSource.slice(start, liveSource.indexOf('  private response('));
   const kinds = new Set([...body.matchAll(/event\.type === '([^']+)'/g)].map((m) => m[1]));
   assert.ok(kinds.size > 30);
   const known = [...Object.keys(EVENTS), ...SILENT, ...THREAD];

@@ -44,7 +44,8 @@ export function launch(parts = {}, abilityParts = {}) {
     onHostEvent() {}, loadAppearance() {}, loadOfflineBotShares() {}, syncNotificationsNow() {},
   };
   const { Index } = load('pages/Index.ets', {
-    ...kit, ...copy, SettingsScroll, settingsRouteIndex, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
+    // This harness mounts the classic tab controller unless a shell is supplied.
+    ...kit, ...copy, IOS_PARITY_UI: false, SettingsScroll, settingsRouteIndex, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
     emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: false }),
     notificationController: {}, updateSessionCard() {},
     closedShareSheet: () => ({}), deviceCache: () => null, botAvatarImageStore: {}, artifactTitles: {},

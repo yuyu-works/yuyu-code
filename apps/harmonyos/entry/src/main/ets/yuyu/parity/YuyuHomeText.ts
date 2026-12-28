@@ -11,6 +11,7 @@ export interface HomeWords {
   display: string;
   idleBots: string;
   mainChat: string;
+  ownerPending: string;
   pullRequest: string;
   pinned: string;
   projects: string;
@@ -40,6 +41,7 @@ export interface HomeWords {
 }
 
 const zh: HomeWords = {
+  ownerPending: 'Bot 归属还没读到',
   read: '已读', pin: '置顶', unpin: '取消置顶', archive: '归档', remove: '删除',
   onlyHost: '仅查看这台电脑', display: '显示选项', idleBots: '清理闲置 Bot', mainChat: '设为主对话', pullRequest: '打开 PR',
   notReached: '还没到', less: '收短', more: '展开', pinned: '已置顶', projects: '项目', noProject: '无项目', main: '主对话', chat: '对话',
@@ -51,6 +53,7 @@ const zh: HomeWords = {
 };
 
 const en: HomeWords = {
+  ownerPending: 'Bot owner unavailable',
   read: 'Read', pin: 'Pin', unpin: 'Unpin', archive: 'Archive', remove: 'Delete',
   onlyHost: 'Only this computer', display: 'Display options', idleBots: 'Clean up idle Bots',
   mainChat: 'Make main chat', pullRequest: 'Open PR',

@@ -1,3 +1,4 @@
+import { needCardIdentity } from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
@@ -308,7 +309,10 @@ test('forwarding a verified form to the original Bot session does not prompt aga
 async function formSheet(redirected) {
   const app = await connected();
   const { store } = app;
-  const { RequestSheet } = load('components/RequestSheet.ets', { ...kit, ...requestFeedback, ownAnswers, HostRequestNotStarted });
+  const { RequestSheet } = load('components/RequestSheet.ets', {
+    ...kit, ...requestFeedback, ownAnswers, HostRequestNotStarted, needCardIdentity,
+    securityLock: app.securityLock, accountSession: app.accountSession, accountScopeKey: () => 'test',
+  });
   store.workflowOwner = () => 'owner';
   store.swarmCoordinatorIdFor = () => null;
   store.markBotWorkDirectRestricted('h1/s');
@@ -329,6 +333,9 @@ async function formSheet(redirected) {
   const item = store.globalNeedItems()[0];
   let closed = 0;
   const sheet = Object.assign(new RequestSheet.struct(), { store, onDismiss: () => closed++ });
+  store.requestsCameUp = () => {};
+  store.openRequestSheet(item.id);
+  sheet.syncProtection();
   sheet.drawn.enter(sheet.answerIdOf(item));
   const submit = () => sheet.answerOnCard(item, check =>
     store.submitElicitationForm('h1/s', 'form', { choice: { kind: 'text', text: 'green' } }, check));

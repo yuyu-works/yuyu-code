@@ -643,6 +643,19 @@ class NotificationController {
     this.publishState();
   }
 
+  resetSoundChoices(): boolean {
+    if (!this.prefsStore) return false;
+    try {
+      this.prefsStore.putSync(KEY_SOUNDS, '');
+      void this.prefsStore.flush().catch((): void => {});
+    } catch {
+      return false;
+    }
+    this.sounds.clear();
+    this.publishState();
+    return true;
+  }
+
   private soundPlan(scenario: NotificationSoundScenario): NotificationSoundPlan {
     return notificationSoundPlan(this.soundChoice(scenario), themeSoundPlayer.hasSound(scenario));
   }

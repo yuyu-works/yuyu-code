@@ -162,6 +162,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     path: optStr(program?.path),
     version: optStr(cliObj.version) ?? optStr(program?.version) ?? optStr(cliObj.installed),
     latest: optStr(obj(cliObj.update)?.version),
+    updateCommand: optStr(obj(cliObj.update)?.command),
   } : undefined;
 
   // Until a package is installed, the host sends the version it would install.
@@ -265,8 +266,8 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
   const runs = cliObj !== undefined ? cli?.version : optStr(o.version);
   const carried = optStr(pkgUpdate?.cliVersion);
   // An update that brings no newer agent is named by the version of its package.
-  const latestVersion = cliUpdate ??
-    (obj(o.release) === undefined && carried !== undefined && carried !== runs ? carried : optStr(pkgUpdate?.adapterVersion));
+  const bringsProgram = obj(o.release) === undefined && carried !== undefined && carried !== runs;
+  const latestVersion = cliUpdate ?? (bringsProgram ? carried : optStr(pkgUpdate?.adapterVersion));
   const offered = latestVersion !== undefined;
   // With its checks off the computer marks every update as skipped, so that says nothing about this one.
   const checksOff = o.updateChecksOff === true;
@@ -320,6 +321,8 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     updateAvailable,
     updateOnOwnPage: updateAvailable || (offered && checksOff),
     updateRoute: cliUpdate !== undefined ? 'cli' : (offered ? 'package' : undefined),
+    programVersion: runs,
+    updateFromVersion: cliUpdate !== undefined || bringsProgram ? runs : releaseVersion ?? pkg?.version,
     latestVersion,
     updateSkipped: o.updateSkipped === true,
     supportsUninstall: typeof o.supportsUninstall === 'boolean'

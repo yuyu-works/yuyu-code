@@ -75,6 +75,7 @@ import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { MemorySourcePill, memoryStateSuffix } from './MemoryProviderParts';
 import { TurnDots } from './TurnDots';
+import { botWorkMetaText } from '../yuyu/YuyuBotStatus';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -614,7 +615,7 @@ export struct BotAVSegmentPreview {
                 .fontColor(this.palette.ink)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
-              Text(`${req.projectName} · ${relativeTimeText(req.updatedAt, this.lang)}`)
+              Text(botWorkMetaText([req.projectName, relativeTimeText(req.updatedAt, this.lang)]))
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .maxLines(1);
@@ -662,7 +663,7 @@ export struct BotAVSegmentPreview {
                 .fontColor(this.palette.ink)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
-              Text(`${req.projectName} · ${req.targetHostName}`)
+              Text(botWorkMetaText([req.projectName, req.targetHostName]))
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .maxLines(1);

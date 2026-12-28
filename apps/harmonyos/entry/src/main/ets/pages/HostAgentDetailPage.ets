@@ -65,7 +65,7 @@ struct AgentChoice {
       .constraintSize({ minHeight: 30 }).padding({ left: 12, right: 12, top: 4, bottom: 4 }).borderRadius(15)
       .margin({ right: 6, bottom: 6 })
       .fontSize(scaledFont(12.5, this.textStep))
-      .fontColor(this.chosen ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(this.chosen ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(this.chosen ? this.palette.control : this.palette.subtle)
       .enabled(this.usable)
       .onClick((): void => this.onChoose());
@@ -84,7 +84,7 @@ struct AgentSaveButton {
     Button(this.label)
       .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
       .fontSize(scaledFont(13.5, this.textStep)).fontWeight(600)
-      .fontColor(this.usable ? '#FFFFFF' : this.palette.ink3)
+      .fontColor(this.usable ? this.palette.onFill : this.palette.ink3)
       .backgroundColor(this.usable ? this.palette.control : this.palette.subtle)
       .enabled(this.usable)
       .onClick((): void => this.onSave());
@@ -231,7 +231,8 @@ export struct HostAgentDetailPage {
     return this.store.offersCodexDeviceSignInFor(this.hostId, this.agent());
   }
 
-  private isSignInExpired(agent: RichAgentStatus): boolean {
+  private isSignInExpired(agent: RichAgentStatus | undefined): boolean {
+    if (!agent) return false;
     return agent.signIn === 'expired' ||
       agent.credentialExpired === true ||
       (agent.signIn === 'required' && (agent.account !== undefined || (SUBSCRIPTION_DATES && !!agent.subscription)));
@@ -241,7 +242,8 @@ export struct HostAgentDetailPage {
     return prov.methods === undefined || prov.methods.some((m: AgentProviderMethod): boolean => m.type === 'key');
   }
 
-  private shouldShowAccountSection(agent: RichAgentStatus): boolean {
+  private shouldShowAccountSection(agent: RichAgentStatus | undefined): boolean {
+    if (!agent) return false;
     return (SUBSCRIPTION_DATES && (agent.subscription !== undefined || agent.credentialExpired === true)) ||
       agent.account !== undefined ||
       agent.supportsLogout ||
@@ -481,13 +483,23 @@ export struct HostAgentDetailPage {
     });
   }
 
+  private setupHint(): string {
+    const agent = this.agent();
+    return agent ? manualSetupHint(agent, this.strings.language) : '';
+  }
+
+  private updateLabel(): string {
+    const agent = this.agent();
+    return agent ? `${agentUpdateLabel(agent, this.strings.language)} ${agent.latestVersion ?? ''}` : '';
+  }
+
   @Builder
   private LogSheetModal() {
     // The open log keeps its last lines when the task ends, without a cancel action.
     if (this.agent() !== undefined) {
       HarnessLogSheet({
-        agentName: this.agent()!.name,
-        task: this.agent()!.task,
+        agentName: this.agent()?.name ?? '',
+        task: this.agent()?.task,
         palette: this.palette,
         language: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
@@ -505,8 +517,8 @@ export struct HostAgentDetailPage {
     return usageLimitsText(this.strings.language, en, zh);
   }
 
-  private plan(): UsageLimitsCard {
-    return agentSubscriptionCard(this.agent()!, this.hostId, this.hostName(), this.online(), this.store.usageLimitHosts);
+  private plan(initial: RichAgentStatus): UsageLimitsCard {
+    return agentSubscriptionCard(this.agent() ?? initial, this.hostId, this.hostName(), this.online(), this.store.usageLimitHosts);
   }
 
   private async checkPlan(): Promise<void> {
@@ -534,39 +546,41 @@ export struct HostAgentDetailPage {
   }
 
   @Builder
-  private Subscription() {
-    UsageSubscriptionPanel({
-      card: this.plan(), language: this.strings.language, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
-      loginNote: agentLoginNote(this.strings.language, this.offersCodexDeviceSignIn(), this.hostName()),
-      now: Date.now(), refreshing: this.checkingPlan, onRefresh: (): void => { void this.checkPlan(); },
-      onSave: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) =>
-        this.store.saveUsageSubscription(key, change, retry),
-    });
-    if (this.checkFailed) {
-      Text(this.t('Couldn’t check the plan. Try again.', '检查失败，请重试。'))
-        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
-    }
-    if (this.agent()?.subscription?.stoppedAt !== undefined || subscriptionRisk(this.plan(), Date.now()) === 'soon') {
-      Button(this.t('Choose another account', '换个账号'))
-        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
-        .backgroundColor(this.palette.controlTint).constraintSize({ minHeight: 44 })
-        .enabled(this.online()).onClick((): void => { this.choosingAccount = !this.choosingAccount; });
-      if (this.choosingAccount) {
-        if (this.offersCodexDeviceSignIn()) {
-          Button(this.t('Sign in with another account', '用另一个账号登录'))
-            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
-            .backgroundColor(this.palette.card).constraintSize({ minHeight: 44 }).enabled(this.online())
-            .onClick((): void => { this.showCodexSignInSheet = true; });
-        } else {
-          Text(this.t(`Sign in with another account on ${this.hostName()}.`, `到 ${this.hostName()} 上换个账号登录。`))
-            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+  private Subscription(initial: RichAgentStatus | undefined) {
+    if (initial !== undefined) {
+      UsageSubscriptionPanel({
+        card: this.plan(initial), language: this.strings.language, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+        loginNote: agentLoginNote(this.strings.language, this.offersCodexDeviceSignIn(), this.hostName()),
+        now: Date.now(), refreshing: this.checkingPlan, onRefresh: (): void => { void this.checkPlan(); },
+        onSave: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) =>
+          this.store.saveUsageSubscription(key, change, retry),
+      });
+      if (this.checkFailed) {
+        Text(this.t('Couldn’t check the plan. Try again.', '检查失败，请重试。'))
+          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
+      }
+      if (this.agent()?.subscription?.stoppedAt !== undefined || subscriptionRisk(this.plan(initial), Date.now()) === 'soon') {
+        Button(this.t('Choose another account', '换个账号'))
+          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+          .backgroundColor(this.palette.controlTint).constraintSize({ minHeight: 44 })
+          .enabled(this.online()).onClick((): void => { this.choosingAccount = !this.choosingAccount; });
+        if (this.choosingAccount) {
+          if (this.offersCodexDeviceSignIn()) {
+            Button(this.t('Sign in with another account', '用另一个账号登录'))
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+              .backgroundColor(this.palette.card).constraintSize({ minHeight: 44 }).enabled(this.online())
+              .onClick((): void => { this.showCodexSignInSheet = true; });
+          } else {
+            Text(this.t(`Sign in with another account on ${this.hostName()}.`, `到 ${this.hostName()} 上换个账号登录。`))
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+          }
+          ForEach(this.alternatives(), (other: RichAgentStatus) => {
+            Button(this.t(`View ${other.name}`, `查看${other.name}`))
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+              .backgroundColor(this.palette.card).constraintSize({ minHeight: 44 })
+              .onClick((): void => { this.onOpenAgent(other.id); });
+          }, (other: RichAgentStatus): string => other.id + '/' + this.store.hostAdminRevision);
         }
-        ForEach(this.alternatives(), (other: RichAgentStatus) => {
-          Button(this.t(`View ${other.name}`, `查看${other.name}`))
-            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
-            .backgroundColor(this.palette.card).constraintSize({ minHeight: 44 })
-            .onClick((): void => { this.onOpenAgent(other.id); });
-        }, (other: RichAgentStatus): string => other.id + '/' + this.store.hostAdminRevision);
       }
     }
   }
@@ -577,12 +591,12 @@ export struct HostAgentDetailPage {
       Text(hostAdminStrings(this.strings.language).agentEnabledLabel)
         .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
       AgentSwitch({
-        store: this.store, hostId: this.hostId, agentId: this.agentId, agentName: this.agent()!.name,
-        on: this.agent()!.enabled, usable: this.online() && !this.busy,
+        store: this.store, hostId: this.hostId, agentId: this.agentId, agentName: this.agent()?.name ?? '',
+        on: this.agent()?.enabled === true, usable: this.online() && !this.busy,
         palette: this.palette, language: this.strings.language,
       });
     }.width('100%');
-    if (this.agent()?.registered !== false) {
+    if (this.agent()?.registered !== false && this.agent() !== undefined) {
       Text(yuyuAgentText(this.strings.language).viewing.replace('{name}', this.accountLabel())).fontSize(scaledFont(13, this.store.textSizeIndex))
         .fontColor(this.palette.ink2).width('100%').margin({ top: 6 });
       if (this.store.hostSettingsByHost[this.hostId]?.general.defaultAgent !== undefined &&
@@ -612,16 +626,16 @@ export struct HostAgentDetailPage {
 
   @Builder
   private Account() {
-    if (this.shouldShowAccountSection(this.agent()!)) {
+    if (this.shouldShowAccountSection(this.agent())) {
       Column({ space: 10 }) {
         Text(hostAdminStrings(this.strings.language).agentAccountSection)
           .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
           .fontColor(this.palette.ink3).padding({ left: 4 });
         if (SUBSCRIPTION_DATES && this.agent()?.subscription) {
-          this.Subscription();
+          this.Subscription(this.agent());
         }
         Column({ space: 10 }) {
-          if (SUBSCRIPTION_DATES && this.isSignInExpired(this.agent()!) &&
+          if (SUBSCRIPTION_DATES && this.isSignInExpired(this.agent()) &&
             (!this.agent()?.subscription || this.agent()?.subscription?.stoppedAt !== undefined)) {
             Text(agentLoginNote(this.strings.language, this.offersCodexDeviceSignIn(), this.hostName()))
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
@@ -629,13 +643,13 @@ export struct HostAgentDetailPage {
           }
           Row() {
             Column({ space: 2 }) {
-              Text(this.agent()!.account?.signedIn && this.agent()!.signIn !== 'required' &&
-                this.agent()!.signIn !== 'expired' && (!SUBSCRIPTION_DATES || !this.agent()!.credentialExpired)
-                ? (this.agent()!.account?.label ?? hostAdminStrings(this.strings.language).agentSignedIn)
+              Text(this.agent()?.account?.signedIn && this.agent()?.signIn !== 'required' &&
+                this.agent()?.signIn !== 'expired' && (!SUBSCRIPTION_DATES || !this.agent()?.credentialExpired)
+                ? (this.agent()?.account?.label ?? hostAdminStrings(this.strings.language).agentSignedIn)
                 : hostAdminStrings(this.strings.language).agentNotSignedIn)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
-              if (this.agent()!.account?.plan !== undefined) {
-                Text(this.agent()!.account!.plan!).fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+              if (this.agent()?.account?.plan !== undefined) {
+                Text(this.agent()?.account?.plan ?? '').fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
               }
             }.alignItems(HorizontalAlign.Start).layoutWeight(1);
 
@@ -683,7 +697,7 @@ export struct HostAgentDetailPage {
             });
           }
 
-          if (SUBSCRIPTION_DATES && (this.agent()?.subscription || this.agent()?.account || this.isSignInExpired(this.agent()!))) {
+          if (SUBSCRIPTION_DATES && (this.agent()?.subscription || this.agent()?.account || this.isSignInExpired(this.agent()))) {
             Button(this.t('View limits for this account', '看这个账号的额度'))
               .width('100%').constraintSize({ minHeight: 44 })
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
@@ -696,7 +710,7 @@ export struct HostAgentDetailPage {
             Button(codexSignInText(this.strings.language).buttonLabel)
               .width('100%').height(40).borderRadius(10)
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
-              .fontColor(this.online() && !this.busy ? '#FFFFFF' : this.palette.ink3)
+              .fontColor(this.online() && !this.busy ? this.palette.onFill : this.palette.ink3)
               .backgroundColor(this.online() && !this.busy ? this.palette.control : this.palette.subtle)
               .enabled(this.online() && !this.busy)
               .onClick((): void => { this.showCodexSignInSheet = true; });
@@ -706,7 +720,7 @@ export struct HostAgentDetailPage {
               .width('100%');
           }
 
-          if (this.agent()!.account?.signedIn && this.agent()!.supportsLogout) {
+          if (this.agent()?.account?.signedIn && this.agent()?.supportsLogout) {
             Button(hostAdminStrings(this.strings.language).agentSignOut)
               .width('100%').height(38).borderRadius(10)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -751,7 +765,7 @@ export struct HostAgentDetailPage {
             .alignItems(HorizontalAlign.Start);
           } else {
             // Expired sign-in warning banner
-            if (!SUBSCRIPTION_DATES && this.isSignInExpired(this.agent()!)) {
+            if (!SUBSCRIPTION_DATES && this.isSignInExpired(this.agent())) {
               Row({ space: 8 }) {
                 YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.warning });
                 Text(providersThemesStrings(this.strings.language).agentExpiredBanner)
@@ -783,8 +797,8 @@ export struct HostAgentDetailPage {
                 Row() {
                   Text(hostAdminStrings(this.strings.language).agentRenameAction)
                     .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3).layoutWeight(1);
-                  if (this.agent()!.harnessName !== undefined && this.agent()!.harnessName !== this.agent()!.name) {
-                    Text(this.agent()!.harnessName!)
+                  if (this.agent()?.harnessName !== undefined && this.agent()?.harnessName !== this.agent()?.name) {
+                    Text(this.agent()?.harnessName ?? '')
                       .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                   }
                 }.width('100%');
@@ -804,7 +818,7 @@ export struct HostAgentDetailPage {
                     : hostAdminStrings(this.strings.language).save)
                     .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(600)
-                    .fontColor(this.canSaveName() ? '#FFFFFF' : this.palette.ink3)
+                    .fontColor(this.canSaveName() ? this.palette.onFill : this.palette.ink3)
                     .backgroundColor(this.canSaveName() ? this.palette.control : this.palette.subtle)
                     .enabled(this.canSaveName())
                     .onClick((): void => { void this.submitRename(); });
@@ -819,7 +833,7 @@ export struct HostAgentDetailPage {
               }.alignItems(HorizontalAlign.Start).width('100%');
 
               // The host colors only the agents added beside a harness's own.
-              if (this.agent()!.added) {
+              if (this.agent()?.added) {
                 Column({ space: 6 }) {
                   Text(hostAdminStrings(this.strings.language).agentColorLabel)
                     .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
@@ -842,12 +856,12 @@ export struct HostAgentDetailPage {
                 }.alignItems(HorizontalAlign.Start).width('100%');
               }
 
-              if (this.agent()!.takesProgram) {
+              if (this.agent()?.takesProgram) {
                 Column({ space: 6 }) {
                   Text(hostAdminStrings(this.strings.language).agentBinaryPath)
                     .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                   Row({ space: 8 }) {
-                    TextInput({ text: this.binaryDraft, placeholder: this.agent()!.program ?? yuyuAgentText(this.strings.language).binaryHint })
+                    TextInput({ text: this.binaryDraft, placeholder: this.agent()?.program ?? yuyuAgentText(this.strings.language).binaryHint })
                       .placeholderColor(this.palette.faint)
                       .height(40).borderRadius(10).backgroundColor(this.palette.subtle).layoutWeight(1)
                       .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink)
@@ -899,19 +913,19 @@ export struct HostAgentDetailPage {
             }
 
             // API key section
-            if (this.agent()!.supportsApiKey || this.agent()!.apiKey !== undefined) {
+            if (this.agent()?.supportsApiKey || this.agent()?.apiKey !== undefined) {
               Column({ space: 8 }) {
                 Text(hostAdminStrings(this.strings.language).agentApiKeySection)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
                   .fontColor(this.palette.ink3).padding({ left: 4 });
                 Row({ space: 8 }) {
                   Column({ space: 2 }) {
-                    Text(this.agent()!.apiKey?.set
-                      ? (this.agent()!.apiKey?.hint ?? hostAdminStrings(this.strings.language).agentApiKeySet)
+                    Text(this.agent()?.apiKey?.set
+                      ? (this.agent()?.apiKey?.hint ?? hostAdminStrings(this.strings.language).agentApiKeySet)
                       : hostAdminStrings(this.strings.language).agentApiKeyUnset)
                       .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
-                    if (this.agent()!.apiKey?.env !== undefined) {
-                      Text(this.agent()!.apiKey!.env!).fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                    if (this.agent()?.apiKey?.env !== undefined) {
+                      Text(this.agent()?.apiKey?.env ?? '').fontSize(scaledFont(11.5, this.store.textSizeIndex))
                         .fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
                     }
                   }.alignItems(HorizontalAlign.Start).layoutWeight(1);
@@ -919,15 +933,17 @@ export struct HostAgentDetailPage {
                   Button(hostAdminStrings(this.strings.language).agentSetApiKey)
                     .height(32).padding({ left: 10, right: 10 }).borderRadius(12)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                    .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                     .onClick((): void => {
+                      const agent = this.agent();
+                      if (!agent) return;
                       this.keyTargetProviderId = '';
-                      this.keyTargetTitle = `${this.agent()!.name} · ${hostAdminStrings(this.strings.language).agentApiKeySection}`;
-                      this.keyTargetEnv = this.agent()!.apiKey?.env ?? '';
+                      this.keyTargetTitle = `${agent.name} · ${hostAdminStrings(this.strings.language).agentApiKeySection}`;
+                      this.keyTargetEnv = agent.apiKey?.env ?? '';
                       this.showKeySheet = true;
                     });
 
-                  if (this.agent()!.apiKey?.set) {
+                  if (this.agent()?.apiKey?.set) {
                     Button(hostAdminStrings(this.strings.language).agentClearApiKey)
                       .height(32).padding({ left: 10, right: 10 }).borderRadius(12)
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -943,13 +959,13 @@ export struct HostAgentDetailPage {
             }
 
             // Providers section
-            if (this.agent()!.providers.length > 0) {
+            if ((this.agent()?.providers.length ?? 0) > 0) {
               Column({ space: 8 }) {
                 Text(hostAdminStrings(this.strings.language).agentProvidersSection)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
                   .fontColor(this.palette.ink3).padding({ left: 4 });
                 Column() {
-                  ForEach(this.agent()!.providers, (prov: AgentProviderInfo, idx: number) => {
+                  ForEach(this.agent()?.providers ?? [], (prov: AgentProviderInfo, idx: number) => {
                     Column() {
                       if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 14 });
                       Row({ space: 8 }) {
@@ -1011,7 +1027,7 @@ export struct HostAgentDetailPage {
                     Button(this.promptCacheLabel(ttl))
                       .height(30).padding({ left: 12, right: 12 }).borderRadius(15)
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                      .fontColor((this.claudeSettings?.promptCacheTtl ?? '') === ttl ? '#FFFFFF' : this.palette.ink2)
+                      .fontColor((this.claudeSettings?.promptCacheTtl ?? '') === ttl ? this.palette.onFill : this.palette.ink2)
                       .backgroundColor((this.claudeSettings?.promptCacheTtl ?? '') === ttl ? this.palette.control : this.palette.subtle)
                       .enabled(this.online() && !this.busy)
                       .onClick((): void => { void this.savePromptCache(ttl.length > 0 ? ttl : undefined); });
@@ -1027,9 +1043,9 @@ export struct HostAgentDetailPage {
 
             // Harness Install / Update / Task Log / Uninstall
             Column({ space: 8 }) {
-              if (this.agent()!.task !== undefined) {
+              if (this.agent()?.task !== undefined) {
                 Row({ space: 8 }) {
-                  if (this.agent()!.task!.status === 'running') {
+                  if (this.agent()?.task?.status === 'running') {
                     TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
                   }
                   Text(hostAdminStrings(this.strings.language).agentViewTaskLog)
@@ -1040,23 +1056,23 @@ export struct HostAgentDetailPage {
                 .onClick((): void => { this.showLogSheet = true; });
               }
 
-              if (this.agent()!.manualSetup !== undefined) {
-                Text(manualSetupHint(this.agent()!, this.strings.language))
+              if (this.agent()?.manualSetup !== undefined) {
+                Text(this.setupHint())
                   .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
-              } else if (!this.agent()!.installed && !this.agent()!.custom) {
+              } else if (this.agent()?.installed === false && !this.agent()?.custom) {
                 Button(hostAdminStrings(this.strings.language).agentInstallAction)
                   .width('100%').height(42).borderRadius(12)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
-                  .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                  .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                   .onClick((): void => { toastFailure(this.store.installHostAgentMethod(this.hostId, this.agentId), this.strings.language); });
-              } else if (this.agent()!.updateOnOwnPage) {
+              } else if (this.agent()?.updateOnOwnPage) {
                 Row({ space: 8 }) {
-                  Button(`${agentUpdateLabel(this.agent()!, this.strings.language)} ${this.agent()!.latestVersion ?? ''}`)
+                  Button(this.updateLabel())
                     .height(40).borderRadius(12).layoutWeight(1)
                     .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                    .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                     .onClick((): void => { toastFailure(this.store.updateHostAgent(this.hostId, this.agentId), this.strings.language); });
-                  if (this.agent()!.updateAvailable) {
+                  if (this.agent()?.updateAvailable) {
                     Button(hostAdminStrings(this.strings.language).agentSkipUpdate)
                       .height(40).padding({ left: 12, right: 12 }).borderRadius(12)
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
@@ -1066,7 +1082,7 @@ export struct HostAgentDetailPage {
                 }.width('100%');
               }
 
-              if (this.agent()!.registered === false && !this.agent()!.custom && this.agent()!.supportsUninstall) {
+              if (this.agent()?.registered === false && !this.agent()?.custom && this.agent()?.supportsUninstall) {
                 if (this.confirmRemove === this.uninstallTarget()) {
                   Row({ space: 10 }) {
                     Button(hostAdminStrings(this.strings.language).cancel)

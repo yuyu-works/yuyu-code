@@ -205,6 +205,7 @@ test('the way back to a Bot\'s conversation opens its chat, and its cards open t
   const session = { id: 'mac/chat', hostId: 'mac', bot: { botId: 'bot', role: 'main' } };
   const drawn = {};
   const { Index } = load('pages/Index.ets', {
+    IOS_PARITY_UI: false, backSteps: new BackSteps(),
     TaskScreen: props => { drawn.task = props; }, BotChatPage: props => { drawn.chat = props; },
     OverviewPage: props => { drawn.overview = props; }, SessionDetailPage: props => { drawn.session = props; },
     resolveThreadRefBotChat: (_, { bot, hostId }) => bot && { hostId, botId: bot.botId, chatId: chats[0].id },
@@ -254,6 +255,7 @@ test('the library plus opens workflow discovery for the selected computer and re
   let page;
   let market;
   const { Index } = load('pages/Index.ets', {
+    IOS_PARITY_UI: false, backSteps: new BackSteps(),
     WorkflowLibraryPage: props => {
       page = Object.assign(new WorkflowLibraryPage.struct(), props);
       page.aboutToAppear();
@@ -697,7 +699,11 @@ test('the workflow menu opens pin places and undoes archive at the original plac
   page.pinTarget = null;
   let undo;
   const calls = [];
-  store.archiveTaskClearingPin = async (...args) => { calls.push(args); return 'project'; };
+  store.archiveTaskClearingPin = async (host, task, remember) => {
+    calls.push([host, task]);
+    remember(() => true);
+    return 'project';
+  };
   store.showToast = (_text, _label, action) => { undo = action; };
   store.unarchiveTaskRestoringPin = async (...args) => { calls.push(args); return true; };
   actions.find(item => item.name === given.workflowCopy('en').archiveTask).action();

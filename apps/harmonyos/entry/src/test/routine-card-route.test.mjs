@@ -7,13 +7,13 @@ test('one detail destination stays on the legacy page except for a debug demo la
   for (const [debug, route, enabled] of [[false, 'routines', false], [true, '', false], [true, 'routines', true]]) {
     const actions = [];
     const { Index } = load('pages/Index.ets', {
-      ...cards, BuildProfile: { DEBUG: debug },
+      ...cards, IOS_PARITY_UI: false, BuildProfile: { DEBUG: debug },
       AppStorage: { get: key => key === 'kettu_demo_launch' ? JSON.stringify({ enabled: true, route }) : '' },
       RoutinePage: props => actions.push(['old', props]),
       YuyuRoutineCardPage: props => actions.push(['new', props]),
     });
     const page = Object.assign(Object.create(Index.struct.prototype), {
-      strings: () => ({ language: 'en' }), palette: () => ({}), isDark: () => false,
+      navStack: [], strings: () => ({ language: 'en' }), palette: () => ({}), isDark: () => false,
       popRoute: () => actions.push('back'), openSessionInStack: id => actions.push(id),
       openNewRoutine: (_, rt) => actions.push(rt.id),
       openBot: (host, id) => actions.push([host, id]), openArtifactViewer: art => actions.push(art.title),

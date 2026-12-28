@@ -95,6 +95,8 @@ import { MarketplacePluginPage } from './MarketplacePluginPage';
 import { MarketplacePublisherPage } from './MarketplacePublisherPage';
 import { MarketplaceSkillPage } from './MarketplaceSkillPage';
 import { MarketplaceYouPage } from './MarketplaceYouPage';
+import { accountSession } from '../state/AccountState';
+import { securityLock } from '../state/SecurityLockStore';
 import { HostCallError } from '../state/HostSessions';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
@@ -177,6 +179,11 @@ export struct SearchMarketplace {
   initialCategory: MarketplaceCategory = 'all';
   initialQuery: string = '';
   initialAddress: string = '';
+  initialItemId: string = '';
+  initialItemKind: string = '';
+  initialAnswer: boolean = false;
+  private pendingItem?: (sources: MarketplaceInstalledRawSources) => void;
+  private initialItemCurrent?: () => boolean;
   @Prop @Watch('linkContextChanged') locked: boolean = false;
   onLinkState: (address: string, hostId: string) => void = () => {};
   onBack: () => void = () => {};
@@ -290,6 +297,7 @@ export struct SearchMarketplace {
     themeStore.initialize();
     this.pendingAddress = this.initialAddress;
     this.activeHostId = this.pendingAddress.length > 0 ? this.hostId : resolveMarketplaceHostId(this.store.hosts, this.hostId);
+    if (this.initialItemId && !this.pendingAddress) this.prepareInitialItem();
     if (this.initialSpace === 'installed' ||
       (this.pendingAddress.length === 0 && !this.instanceState.policy.allowPublicMarketplace)) {
       this.primarySpace = 'installed';
@@ -314,6 +322,7 @@ export struct SearchMarketplace {
       }
       if (ev.type === 'market.publishedChanged') {
         if ((ev.raw as Record<string, Object>)['accountChanged'] === true) {
+          this.closeInitialItem();
           void this.reloadAllSpaces();
           return;
         }
@@ -336,7 +345,64 @@ export struct SearchMarketplace {
     }
   }
 
+  // Consume the route before any read. A cached list is useful for display but cannot open a target.
+  private prepareInitialItem(): void {
+    const id = this.initialItemId;
+    const kind = this.initialItemKind;
+    const answer = this.initialAnswer;
+    this.initialItemId = '';
+    this.initialItemKind = '';
+    this.initialAnswer = false;
+    this.initialSpace = 'installed';
+    if (this.locked || securityLock.snapshot().locked) return;
+    const host = this.hostId;
+    const gone = (): void => this.store.showToast(marketLinkNotice('gone', this.strings.language));
+    if (!host || host !== this.effectiveHostId() || !this.isCurrentHostOnline()) {
+      gone();
+      return;
+    }
+    const connection = this.store.hostConnectionGeneration(host);
+    const account = accountSession.sessionGeneration;
+    const owner = this.store.workflowOwner();
+    const instance = this.instanceState.activeId;
+    const locks = securityLock.lockCount;
+    const current = (): boolean => this.hostId === host && this.effectiveHostId() === host &&
+      this.primarySpace === 'installed' && this.isCurrentHostOnline() &&
+      connection === this.store.hostConnectionGeneration(host) && account === accountSession.sessionGeneration &&
+      owner === this.store.workflowOwner() && instance === this.instanceState.activeId &&
+      !this.locked && !securityLock.snapshot().locked && securityLock.lockCount === locks;
+    this.initialItemCurrent = current;
+    this.pendingItem = (sources: MarketplaceInstalledRawSources): void => {
+      if (!current()) {
+        this.closeInitialItem();
+        return;
+      }
+      const matches = buildInstalledSummary(sources).items.filter((item: MarketplaceInstalledItem): boolean =>
+        item.id === id && item.kind === kind);
+      if (matches.length !== 1) {
+        this.initialItemCurrent = undefined;
+        gone();
+        return;
+      }
+      if (answer) this.handleAttentionAction(matches[0]);
+      else this.openInstalledItemPage(matches[0]);
+    };
+  }
+
+  private closeInitialItem(): void {
+    if (!this.initialItemCurrent) return;
+    this.pendingItem = undefined;
+    this.initialItemCurrent = undefined;
+    this.reviewMcpOpen = false;
+    this.connectMcpOpen = false;
+    this.importAllOpen = false;
+    this.builtInSheetOpen = false;
+    this.selectedInstalledPluginId = '';
+    this.selectedInstalledSkillId = '';
+  }
+
   aboutToDisappear(): void {
+    this.closeInitialItem();
     this.stopLinkTimer();
     this.hostGeneration++;
     this.discoverGeneration++;
@@ -413,6 +479,7 @@ export struct SearchMarketplace {
   /** Smooth space switching: updates the sliding segment pill while keeping both spaces mounted. */
   private selectPrimarySpace(next: MarketplacePrimarySpace): void {
     if (this.primarySpace === next) return;
+    this.closeInitialItem();
     this.primarySpace = next;
     this.syncSegmentPill(true);
     this.spaceReveal = 1;
@@ -590,6 +657,7 @@ export struct SearchMarketplace {
   private selectHost(newHostId: string): void {
     this.hostSheetOpen = false;
     if (newHostId === this.activeHostId) return;
+    this.closeInitialItem();
     this.activeHostId = newHostId;
     this.query = '';
     this.installedQuery = '';
@@ -853,6 +921,9 @@ export struct SearchMarketplace {
         themeStore.applyHostThemes(targetHostId, this.currentHostName(), parseHostThemes(results[12]), this.store);
       }
       this.applyInstalledSources(read.sources);
+      const open = this.pendingItem;
+      this.pendingItem = undefined;
+      open?.(sources);
     } finally {
       if (current()) {
         this.installedLoading = false;
@@ -911,6 +982,7 @@ export struct SearchMarketplace {
   }
 
   private linkContextChanged(): void {
+    if (this.initialItemCurrent && !this.initialItemCurrent()) this.closeInitialItem();
     if (!this.instanceState.policy.allowPublicMarketplace && this.pendingAddress.length === 0) {
       this.clearSearchTimer();
       this.searchGeneration++;
@@ -964,6 +1036,7 @@ export struct SearchMarketplace {
   }
 
   private hostChanged(): void {
+    if (this.initialItemCurrent && !this.initialItemCurrent()) this.closeInitialItem();
     if (this.unsubHostEvents !== null &&
       (this.activeHostId !== this.effectiveHostId() || this.loadedOnline !== this.isCurrentHostOnline())) {
       void this.reloadAllSpaces();

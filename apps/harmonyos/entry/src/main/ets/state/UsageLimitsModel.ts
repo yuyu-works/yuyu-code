@@ -80,6 +80,18 @@ export interface UsageLimitsCapabilities {
   reports?: boolean;
 }
 
+export type PlanAccess = 'signedIn' | 'signIn' | 'verify' | 'other';
+
+// Only retain the action a quota error calls for. A certificate can expire too.
+export function planFailure(error: string): PlanAccess {
+  if (/verify|verification/i.test(error)) return 'verify';
+  if (/econn|enotfound|etimedout|eai_again|network|proxy|socket|timed out|timeout|fetch failed|getaddrinfo|tls|certificate/i.test(error)) {
+    return 'other';
+  }
+  return /401|403|unauthorized|unauthenticated|sign in|sign-in|signed out|log in|login|expired|invalid_grant|credential/i.test(error)
+    ? 'signIn' : 'other';
+}
+
 export interface UsageLimitsAgent {
   id: string;
   name: string;
@@ -97,6 +109,7 @@ export interface UsageLimitsAgent {
   subscription?: AgentSubscriptionInfo;
   credentialExpired?: boolean;
   officialDisabled?: boolean;
+  planAccess?: PlanAccess;
   signIn?: string;
   limitsError?: LimitsError;
 }
@@ -338,7 +351,7 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
       const group: SubscriptionMember[] = accountKey === null ? [{ place, agent }] : members.get(accountKey) ?? [];
       const hasStatus = subscriptions && group.some(item => item.agent.subscription !== undefined ||
         needsPlanLogin(item.agent) || item.agent.limitsError !== undefined || (item.agent.resets?.count ?? 0) > 0);
-      if (!hasStatus && limits.length === 0 && balances.length === 0) {
+      if (!hasStatus && !agent.planAccess && limits.length === 0 && balances.length === 0) {
         if (!used) continue;
         if (agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway' || agent.capabilities?.reports !== true) {
           unreported.push(agent);
@@ -355,7 +368,8 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
       }
       const key = accountKey === null ? localLimitsKey(host.id, agent) : id;
       const read = reads.get(key);
-      const state: UsageLimitsReadState = read === 'failed' ? 'failed' :
+      const failed = agent.planAccess !== undefined && agent.planAccess !== 'signedIn' && read !== 'reading';
+      const state: UsageLimitsReadState = read === 'failed' || failed ? 'failed' :
         limits.length > 0 || balances.length > 0 ? 'ready' : read === 'reading' ? 'reading' : 'notYet';
       const tier = planTier(agent.account);
       const card: UsageLimitsCard = {

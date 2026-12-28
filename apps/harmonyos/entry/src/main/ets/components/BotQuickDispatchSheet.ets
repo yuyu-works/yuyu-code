@@ -209,6 +209,7 @@ export struct BotQuickDispatchSheet {
     return !this.closed && !this.reviewing && this.attempt === undefined &&
       this.queuedOfflineRequest === undefined &&
       this.store.isHostConnected(this.hostId) &&
+      this.store.botById(this.hostId, this.bot.id) !== undefined &&
       this.capInfo().canDispatch &&
       this.selectedHost() !== undefined &&
       this.selectedProject() !== undefined &&

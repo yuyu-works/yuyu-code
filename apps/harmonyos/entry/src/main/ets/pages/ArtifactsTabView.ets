@@ -75,7 +75,11 @@ export struct ArtifactsTabView {
   @State private agents: string[] = [];
   @State private projects: string[] = [];
   @StorageLink('artifacts.sort') sortOrder: string = 'recent';
-  @StorageLink('artifacts.grouped') grouped: boolean = false;
+  @StorageLink('artifacts.grouped') savedGrouped: boolean = false;
+  @Prop grouped: boolean | undefined = undefined;
+  // An omitted scope follows Home. Library passes null when the user chose all computers.
+  @Prop scopeHostId: string | null = '';
+  @Prop scopeProject: string | undefined = undefined;
   @StorageLink('artifacts.opened') openTimes: string = '{}';
   @State private opened: Record<string, number> = {};
   @State private recentlyDeletedOpen: boolean = false;
@@ -100,6 +104,7 @@ export struct ArtifactsTabView {
   private ensureSharingStatus(): void {
     for (let i = 0; i < this.store.hosts.length; i++) {
       const h = this.store.hosts[i];
+      if (this.scopeHostId && h.id !== this.scopeHostId) continue;
       if (h.connection !== 'offline' && this.store.isHostCloudEnabled(h.id) && this.store.hostSharingByHost[h.id] === undefined) {
         void this.store.fetchSharingStatus(h.id).catch((): void => {});
       }
@@ -122,9 +127,24 @@ export struct ArtifactsTabView {
   private online(a: ArtifactSummary): boolean {
     return this.store.hosts.some((h: HostSummary): boolean => h.id === a.hostId && h.connection !== 'offline');
   }
-  private inScope(hostId: string): boolean { return this.store.selectedHostId === null || this.store.selectedHostId === hostId; }
+  private isGrouped(): boolean { return this.grouped ?? this.savedGrouped; }
+
+  private setGrouped(value: boolean): void {
+    if (this.grouped !== undefined || this.scopeHostId !== '') this.grouped = value;
+    else this.savedGrouped = value;
+  }
+
+  private inScope(hostId: string): boolean {
+    const scope = this.scopeHostId === '' ? this.store.selectedHostId : this.scopeHostId;
+    return scope === null || scope === hostId;
+  }
+
+  private includesArtifact(a: ArtifactSummary): boolean {
+    return this.inScope(a.hostId) && (this.scopeProject === undefined || (!a.scratch && a.project === this.scopeProject));
+  }
+
   private scope(): ArtifactSummary[] {
-    return this.store.artifacts.filter((a: ArtifactSummary): boolean => this.inScope(a.hostId));
+    return this.store.artifacts.filter((a: ArtifactSummary): boolean => this.includesArtifact(a));
   }
   private recent(a: ArtifactSummary): number { return Math.max(a.updatedAt, this.opened[this.artifactKey(a)] ?? 0); }
 
@@ -145,7 +165,7 @@ export struct ArtifactsTabView {
     const groups: Group[] = [];
     for (let i = 0; i < items.length; i++) {
       const a = items[i];
-      const key = this.grouped ? this.project(a) : '';
+      const key = this.isGrouped() ? this.project(a) : '';
       const last = groups.find((g: Group): boolean => g.key === key);
       if (last !== undefined) last.items.push(a);
       else groups.push({ key, items: [a] });
@@ -387,14 +407,14 @@ export struct ArtifactsTabView {
     items.push({
       key: 'layout-flat',
       label: c.layoutFlat,
-      selected: !this.grouped,
-      action: (): void => { this.grouped = false; },
+      selected: !this.isGrouped(),
+      action: (): void => { this.setGrouped(false); },
     });
     items.push({
       key: 'layout-project',
       label: c.layoutByProject,
-      selected: this.grouped,
-      action: (): void => { this.grouped = true; },
+      selected: this.isGrouped(),
+      action: (): void => { this.setGrouped(true); },
     });
     return items;
   }
@@ -572,7 +592,8 @@ export struct ArtifactsTabView {
             Image(agentMarkMedia(this.agent(a), this.dark) as Resource).width(13).height(13).objectFit(ImageFit.Contain);
           }
           Text(this.label(a.kind) + ' · v' + a.version + ' · ' + this.time(a) +
-            (this.store.selectedHostId === null && this.store.hosts.length > 1 ? ' · ' + a.hostName : ''))
+            ((this.scopeHostId === null || (this.scopeHostId === '' && this.store.selectedHostId === null)) &&
+              this.store.hosts.length > 1 ? ' · ' + a.hostName : ''))
             .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
           if (this.sharedIcon(a).length > 0) {
@@ -664,11 +685,11 @@ export struct ArtifactsTabView {
         YuyuIcon({
           icon: 'up-down',
           iconSize: 16,
-          tint: (this.grouped || this.sortOrder !== 'recent') ? this.palette.onFill : this.palette.ink2,
+          tint: (this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.onFill : this.palette.ink2,
         });
       }
       .width(32).height(32).borderRadius(16)
-      .backgroundColor((this.grouped || this.sortOrder !== 'recent') ? this.palette.inkFill : this.palette.subtle)
+      .backgroundColor((this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.inkFill : this.palette.subtle)
       .accessibilityText(this.word('排序和布局', 'Sort and layout'))
       .bindMenu(this.SortMenu);
     }.width('100%').padding({ left: 4 }).margin({ bottom: 14 });
@@ -701,6 +722,8 @@ export struct ArtifactsTabView {
   @Builder
   private RecentlyDeletedSheet() {
     RecentlyDeletedArtifactsPage({
+      scopeHostId: this.scopeHostId,
+      scopeProject: this.scopeProject,
       store: this.store,
       palette: this.palette,
       language: this.strings.language,
@@ -823,7 +846,7 @@ export struct ArtifactsTabView {
   }
 
   private deletedCount(): number {
-    return this.store.deletedArtifacts.filter((a: ArtifactSummary): boolean => this.inScope(a.hostId)).length;
+    return this.store.deletedArtifacts.filter((a: ArtifactSummary): boolean => this.includesArtifact(a)).length;
   }
 
   build() {
@@ -856,7 +879,7 @@ export struct ArtifactsTabView {
             .onChange((val: string): void => { this.titleQuery = val; });
 
           ForEach(this.groupedItems(), (group: Group) => {
-            if (this.grouped) {
+            if (this.isGrouped()) {
               Row({ space: 6 }) {
                 ProjectIconMark({
                   icon: this.store.projectIconFor(group.items[0].hostId, group.items[0].project),

@@ -7,6 +7,7 @@
 //   channel entries, routines, Private mode & handoff collaboration rules/exceptions, notifications,
 //   guardrails & limits, Move home computer, Export .zip, Reset default chat, and BotDeleteSheet.
 
+import { accountSession } from '../state/AccountState';
 import { showAppAlert } from '../state/AppAlert';
 import { securityLock } from '../state/SecurityLockStore';
 import {
@@ -181,6 +182,8 @@ export struct BotSettingsPage {
   @Prop @Watch('cancelPendingConfirmation') hostId: string;
   @Prop @Watch('cancelPendingConfirmation') botId: string;
   @Prop initialTab: BotSettingsTab = 'brain';
+  initialRow: string = '';
+  private openedAtRow: boolean = false;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -245,14 +248,20 @@ export struct BotSettingsPage {
 
   aboutToAppear(): void {
     const normalized = normalizeBotSettingsTab(this.initialTab);
-    this.activeSection = this.sectionForInitialTab(normalized);
+    if (!this.openedAtRow) this.activeSection = this.sectionForInitialTab(normalized);
     this.syncDraftsFromBot();
     void this.store.refreshAgentOptions(this.hostId);
     void this.store.refreshBotTargets(this.hostId);
     void this.store.refreshSshServers(this.hostId);
     void this.store.refreshRoutines(this.hostId);
     void this.loadAuxiliaryStats();
-    if (this.activeSection !== 'role') {
+    if (this.openedAtRow) return;
+    const row = this.initialRow;
+    this.initialRow = '';
+    if (row) {
+      this.openedAtRow = true;
+      this.locateRow(row);
+    } else if (this.activeSection !== 'role') {
       const target = this.activeSection;
       this.initScrollTimer = setTimeout((): void => {
         this.jumpToSection(target, false);
@@ -275,6 +284,78 @@ export struct BotSettingsPage {
       clearTimeout(this.initScrollTimer);
       this.initScrollTimer = -1;
     }
+  }
+
+  private rowAnchor(row: string): string {
+    return `bot-settings:${encodeURIComponent(this.hostId)}:${encodeURIComponent(this.botId)}:${row}`;
+  }
+
+  private rowSection(row: string): BotSettingsSectionKey | undefined {
+    switch (row) {
+      case 'identity': return 'role';
+      case 'agent': return 'model';
+      case 'projects':
+      case 'servers':
+      case 'workspace': return 'access';
+      case 'channels':
+      case 'webhooks':
+      case 'routines':
+      case 'others':
+      case 'guardrails': return 'whoCanCall';
+      case 'notifications': return 'notifications';
+      case 'limits': return 'limits';
+      case 'home': return 'computer';
+      case 'lifecycle': return 'pauseOrDelete';
+      default: return undefined;
+    }
+  }
+
+  private locateRow(row: string): void {
+    const section = this.rowSection(row);
+    if (!section || securityLock.snapshot().locked) return;
+    const host = this.hostId;
+    const bot = this.botId;
+    const owner = this.store.workflowOwner();
+    const account = accountSession.sessionGeneration;
+    const connection = this.store.hostConnectionGeneration(host);
+    const locks = securityLock.lockCount;
+    const current = (): boolean => !this.closed && this.hostId === host && this.botId === bot &&
+      this.store.workflowOwner() === owner && account === accountSession.sessionGeneration &&
+      this.store.hostConnectionGeneration(host) === connection && locks === securityLock.lockCount &&
+      !securityLock.snapshot().locked;
+    this.initScrollTimer = setTimeout((): void => {
+      if (!current() || !this.bot()) return;
+      if (row === 'routines' && !this.currentBotRoutines().length) {
+        this.store.showToast(botV2Strings(this.lang()).taskNotFound);
+        return;
+      }
+      if (row === 'identity') this.listScroller.scrollToIndex(0, false, ScrollAlign.START);
+      else this.jumpToSection(section, false);
+      if (section !== 'access' && section !== 'whoCanCall') return;
+      // The List lays out a whole section at a time. Measure the actual row after that layout.
+      this.initScrollTimer = setTimeout((): void => {
+        if (!current() || !this.bot()) return;
+        const context = this.getUIContext();
+        const components = context.getComponentUtils();
+        const view = components.getRectangleById(this.rowAnchor('list'));
+        let key = row;
+        if (row === 'servers' || row === 'projects') {
+          const grants = this.currentPlaceAndSshGrants();
+          const index = grants.findIndex((grant: BotGrant): boolean => (grant.kind === 'ssh') === (row === 'servers'));
+          if (index < 0 && grants.length > 0) {
+            const words = botV2Strings(this.lang());
+            this.store.showToast(row === 'servers' ? words.noSshGrantsYet :
+              words.noHostGrantsYet.replace('{name}', this.currentBotName()));
+            return;
+          }
+          key = index < 0 ? 'resources' : `grant:${index}:${row}`;
+        }
+        const item = components.getRectangleById(this.rowAnchor(key));
+        if (view.size.height > 0 && item.size.height > 0) {
+          this.listScroller.scrollBy(0, context.px2vp(item.windowOffset.y - view.windowOffset.y));
+        }
+      }, 60);
+    }, 120);
   }
 
   private sectionForInitialTab(tab: BotSettingsTab): BotSettingsSectionKey {
@@ -2381,6 +2462,7 @@ export struct BotSettingsPage {
       if (this.currentPlaceAndSshGrants().length === 0) {
         Column({ space: 8 }) {
           Text(botV2Strings(this.lang()).noResourcesGranted)
+            .id(this.rowAnchor('resources'))
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink);
@@ -2449,6 +2531,7 @@ export struct BotSettingsPage {
               .bindMenu(this.GrantLevelMenu(this.bot()!, botGrantId(grant)));
             }
             .width('100%')
+            .id(this.rowAnchor(`grant:${idx}:${grant.kind === 'ssh' ? 'servers' : 'projects'}`))
             .padding({ left: 13, right: 13, top: 11, bottom: 11 });
           }, (g: BotGrant, idx: number): string => `${this.hostId}/${this.botId}:${idx}:${botGrantKey(g)}`);
         }
@@ -2540,6 +2623,7 @@ export struct BotSettingsPage {
 
         Column({ space: 1 }) {
           Text(botV2Strings(this.lang()).filesTab)
+            .id(this.rowAnchor('workspace'))
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink);
@@ -2623,6 +2707,7 @@ export struct BotSettingsPage {
       // Installed chat channels
       Column({ space: 0 }) {
         Text(botV2Strings(this.lang()).channelsSection)
+          .id(this.rowAnchor('channels'))
           .fontSize(scaledFont(11.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink3)
@@ -2700,6 +2785,7 @@ export struct BotSettingsPage {
       Column({ space: 0 }) {
         Row() {
           Text(botV2Strings(this.lang()).webhooksHeader)
+            .id(this.rowAnchor('webhooks'))
             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink3)
@@ -2789,6 +2875,7 @@ export struct BotSettingsPage {
       if (this.currentBotRoutines().length > 0) {
         Column({ space: 0 }) {
           Text(botV2Strings(this.lang()).botRoutinesHeader)
+            .id(this.rowAnchor('routines'))
             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink3)
@@ -2832,6 +2919,7 @@ export struct BotSettingsPage {
         Row({ space: 10 }) {
           Column({ space: 2 }) {
             Text(botV2Strings(this.lang()).acceptHandoffsLabel)
+              .id(this.rowAnchor('others'))
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink);
             Text(botV2Strings(this.lang()).acceptHandoffsBody)
@@ -2860,6 +2948,7 @@ export struct BotSettingsPage {
         Row({ space: 10 }) {
           Column({ space: 2 }) {
             Text(botV2Strings(this.lang()).privateBotLabel)
+              .id(this.rowAnchor('guardrails'))
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink);
             Text(botV2Strings(this.lang()).privateBotBody)
@@ -3349,6 +3438,7 @@ export struct BotSettingsPage {
           .padding({ left: 14, right: 14, top: 4 })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          .id(this.rowAnchor('list'))
           .onScrollIndex((firstIndex: number): void => {
             if (firstIndex >= 1 && firstIndex <= SETTINGS_SECTION_KEYS.length) {
               const key = SETTINGS_SECTION_KEYS[firstIndex - 1];

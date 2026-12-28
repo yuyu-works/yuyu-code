@@ -11,12 +11,20 @@
 //   Mute/Unmute, Fork, New sub-session, Pull request, Copy resume command, Archive all / Archive only + confirm, Delete)
 // - Collapse all / Expand all includes Bots strip
 
+import { yuyuBotOrderStrings } from '../yuyu/YuyuBotOrderText';
+import { cardProject, homeBots, HomeSource } from '../yuyu/parity/YuyuHomeSource';
+import { workNode } from '../yuyu/parity/YuyuListActions';
+import { YuyuHomeRoute } from '../yuyu/parity/YuyuHomeRoute';
+import type { OpenBotChats } from '../yuyu/parity/YuyuHomeRoute';
+import type { HomeAction, HomeTarget } from '../yuyu/parity/YuyuHomeModel';
 import { common } from '@kit.AbilityKit';
 import {
   HOME_BOTS_COLLAPSED_KEY,
   HOME_PINNED_COLLAPSED_KEY,
   HOME_TREE_ROWS_SHOWN,
+  IOS_PARITY_UI,
   TEAM_INSTANCES,
+  activeProjectOwnerByPath,
   botFaceKey,
   botSortTimestamp,
   buildHomeGroups,
@@ -32,10 +40,12 @@ import {
   homeNodeTitle,
   homeNodeUnseen,
   homeProjectFoldKey,
+  homeProjectRunningCount,
   homeTreeProjectMeta,
   isProjectRowPinned,
   limitHomeTreeRows,
   orderProjectTreeNodes,
+  projectGroupPath,
   projectRowPinScope,
   projectRowPinnedAt,
   resolveHomeShowBots,
@@ -82,6 +92,7 @@ import { formatCount } from '../state/CountWords';
 import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
 import type { ThemePalette } from '../theme/Palette';
 import { pinStrings } from '../theme/PinStrings';
+import { projectRemovalSummary, removeProjectReading, removeProjectIncomplete } from '../yuyu/YuyuProjectToolsText';
 import { needsYouWords, projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { YuyuType, scaledFont } from '../theme/Typography';
@@ -179,6 +190,7 @@ export function homeGreeting(name: string, strings: YuyuStrings): string {
 interface EditProjectTarget {
   hostId: string;
   project: Project;
+  canSubmit?: () => boolean;
 }
 
 interface ImportProjectTarget {
@@ -196,6 +208,7 @@ interface WorktreeSettingsTarget {
 interface RemoveProjectTarget {
   request: number;
   scope: string;
+  offline: boolean;
   hostId: string;
   projectPath: string;
   projectName: string;
@@ -334,13 +347,21 @@ export struct HomeSessionsTab {
   @Prop transparentBackground: boolean = false;
   @Prop sidebarSectionIndex: number = -1;
   @Prop @Watch('syncDemoPinSession') demoPinSessionId: string = '';
+  @BuilderParam shellTopBar?: () => void;
+  @State private displayOpen: boolean = false;
+  @State private disclosure: string = '';
+  @State private toggleVersion: number = 0;
+  onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
+  onOpenBotChats: OpenBotChats = () => {};
+  onOpenHostUpdates: (id: string) => void = () => {};
+  onRepairPairing: () => void = () => {};
   onSelectSidebarSection: (index: number) => void = () => {};
   onSelectSession: (sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenProject: (hostId: string, projectPath: string | null) => void = () => {};
   onNewSessionInProject: (hostId: string, projectPath: string | null) => void = () => {};
   onOpenProjectPanel: (hostId: string, projectPath: string, panel: 'files' | 'changes' | 'artifacts') => void = () => {};
-  onOpenArchived: (hostId: string | null) => void = () => {};
+  onOpenArchived: (hostId: string | null, projectPath?: string) => void = () => {};
   onOpenHost: (hostId: string) => void = () => {};
   onAddComputer: () => void = () => {};
   onOpenBots: () => void = () => {};
@@ -374,6 +395,7 @@ export struct HomeSessionsTab {
   @State private tick: number = 0;
   private scroller: ListScroller = new ListScroller();
   private tickTimer: number = -1;
+  private readonly openedAt: number = Date.now();
   private snapshotCache: HomeSnapshotCache = new HomeSnapshotCache();
   private records: WorkflowRecords = new WorkflowRecords();
 
@@ -730,6 +752,10 @@ export struct HomeSessionsTab {
   }
 
   private hasVisibleBots(): boolean {
+    if (IOS_PARITY_UI) {
+      const selected = this.store.selectedHostId;
+      return this.store.bots.some(bot => !selected || selected === bot.hostId);
+    }
     return this.currentSnapshot().stripBots.length > 0;
   }
 
@@ -754,6 +780,11 @@ export struct HomeSessionsTab {
   }
 
   private archivedCountForProject(hostId: string, projectPath: string | null): number {
+    if (IOS_PARITY_UI) {
+      const owners = activeProjectOwnerByPath(this.store.projectsForHost(hostId));
+      return this.store.archivedSessions.filter((s: SessionSummary): boolean =>
+        s.hostId === hostId && projectGroupPath(owners, s.projectPath, s.scratch) === projectPath).length;
+    }
     let n = 0;
     for (let i = 0; i < this.store.archivedSessions.length; i++) {
       const s = this.store.archivedSessions[i];
@@ -844,6 +875,30 @@ export struct HomeSessionsTab {
       useHostOrder,
       this.store.homeFlatProjectOrder,
     );
+    if (action.kind !== 'flat_move') {
+      this.applyReorder(action);
+      return;
+    }
+    // flat_move: keep phone-local custom order synced via store.moveFlatProjects
+    const moving = items[from];
+    const movingPinned = isProjectRowPinned(moving);
+    let bandStart = -1;
+    let bandEnd = -1;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].project === undefined) continue;
+      if (isProjectRowPinned(items[i]) === movingPinned) {
+        if (bandStart < 0) bandStart = i;
+        bandEnd = i;
+      }
+    }
+    const clampedTo = Math.max(bandStart, Math.min(bandEnd, to));
+    if (clampedTo !== from) {
+      const shownIds = items.map((r: HomeProjectRowModel): string => r.id);
+      this.store.moveFlatProjects(shownIds, from, clampedTo);
+    }
+  }
+
+  private applyReorder(action: HomeProjectReorderAction): void {
     if (action.kind === 'noop') return;
     if (action.kind === 'pinned_order') {
       void this.store.setPinnedProjectOrderResult(action.hostId, action.order)
@@ -877,23 +932,7 @@ export struct HomeSessionsTab {
         });
       return;
     }
-    // flat_move: keep phone-local custom order synced via store.moveFlatProjects
-    const moving = items[from];
-    const movingPinned = isProjectRowPinned(moving);
-    let bandStart = -1;
-    let bandEnd = -1;
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].project === undefined) continue;
-      if (isProjectRowPinned(items[i]) === movingPinned) {
-        if (bandStart < 0) bandStart = i;
-        bandEnd = i;
-      }
-    }
-    const clampedTo = Math.max(bandStart, Math.min(bandEnd, to));
-    if (clampedTo !== from) {
-      const shownIds = items.map((r: HomeProjectRowModel): string => r.id);
-      this.store.moveFlatProjects(shownIds, from, clampedTo);
-    }
+    this.store.seedFlatProjectOrder(action.nextFlatOrder);
   }
 
   // MARK: - Pin targets, models & triggers
@@ -1072,37 +1111,44 @@ export struct HomeSessionsTab {
       project.path, project.name, project.archivedAt]);
   }
 
-  private currentRemoval(target: RemoveProjectTarget): boolean {
-    if (target.request !== this.removalRequest || securityLock.snapshot().locked ||
-      !this.store.isHostConnected(target.hostId)) return false;
+  private sameRemovalScope(target: RemoveProjectTarget): boolean {
+    if (target.request !== this.removalRequest || securityLock.snapshot().locked) return false;
     const project = this.store.hostProjectsByHost[target.hostId]?.find(p => p.path === target.projectPath);
     return !!project && target.scope === this.removalScope(target.hostId, project);
   }
 
-  private async beginRemoveProject(item: HomeProjectRowModel): Promise<void> {
-    if (item.project === undefined) return;
-    await this.prepareRemoval(item.hostId, item.project);
+  private currentRemoval(target: RemoveProjectTarget): boolean {
+    return !target.offline && this.store.isHostConnected(target.hostId) && this.sameRemovalScope(target);
   }
 
-  private async prepareRemoval(hostId: string, project: Project): Promise<void> {
+  private async beginRemoveProject(item: HomeProjectRowModel): Promise<void> {
+    if (item.project === undefined) return;
+    await this.prepareRemoval(item.hostId, item.project, item);
+  }
+
+  private async prepareRemoval(hostId: string, project: Project, row?: HomeProjectRowModel): Promise<void> {
     if (this.removeTarget || this.removingProject || securityLock.snapshot().locked) return;
     // Only the most recent selection may present a confirmation after reading running work.
     const target: RemoveProjectTarget = {
       request: ++this.removalRequest, scope: this.removalScope(hostId, project),
+      offline: !this.store.isHostConnected(hostId),
       hostId, projectPath: project.path, projectName: project.name,
       signature: '', runningIds: [], sessionCount: 0, archivedCount: 0, runningCount: 0,
     };
+    if (!IOS_PARITY_UI && target.offline && this.sameRemovalScope(target)) {
+      target.runningCount = row ? homeProjectRunningCount(row) : 0;
+      this.removeTarget = target;
+      return;
+    }
     if (!this.currentRemoval(target)) return;
     if (!this.store.projectRemovalImpact(hostId, project.path)) {
-      this.store.showToast(this.lang() === 'zh-CN' ? '项目和会话还没读全，正在重新读取。' :
-        'The project and session lists are incomplete. Reading them again.');
+      this.store.showToast(removeProjectReading(this.lang()));
     }
     const impact = await this.store.readProjectRemovalImpact(hostId, project.path,
       (): boolean => this.currentRemoval(target));
     if (!this.currentRemoval(target)) return;
     if (!impact) {
-      this.store.showToast(this.lang() === 'zh-CN' ? '会话还没读全，请稍后重试。' :
-        'The session list is incomplete. Try again shortly.');
+      this.store.showToast(removeProjectIncomplete(this.lang()));
       return;
     }
     target.signature = impact.signature;
@@ -1115,6 +1161,14 @@ export struct HomeSessionsTab {
 
   private async confirmRemoveProject(target: RemoveProjectTarget): Promise<void> {
     if (this.removeTarget?.request !== target.request || this.removingProject) return;
+    // A question shown from the offline cache cannot authorize removal after reconnecting.
+    if (target.offline) {
+      this.removeTarget = null;
+      if (this.sameRemovalScope(target)) {
+        this.store.showToast(projectStrings(this.lang()).couldNotRemoveProject, '', undefined, 'alert');
+      }
+      return;
+    }
     const selected = (): boolean => this.removeTarget?.request === target.request && this.currentRemoval(target);
     const current = (): boolean => selected() &&
       this.store.projectRemovalImpact(target.hostId, target.projectPath)?.signature === target.signature;
@@ -1142,13 +1196,6 @@ export struct HomeSessionsTab {
     if (!ok) {
       this.store.showToast(projectStrings(this.lang()).couldNotRemoveProject, '', undefined, 'alert');
     }
-  }
-
-  private removalSummary(target: RemoveProjectTarget): string {
-    const count = target.sessionCount;
-    if (this.lang() === 'zh-CN') return '将移除 ' + count + ' 个会话，其中 ' + target.archivedCount + ' 个已归档。';
-    return 'This removes ' + count + (count === 1 ? ' session' : ' sessions') +
-      ', including ' + target.archivedCount + ' archived.';
   }
 
   private openWorktreeSettingsFor(hostId: string, projectPath: string, projectName: string): void {
@@ -1410,6 +1457,25 @@ export struct HomeSessionsTab {
   // MARK: - Menus
 
   @Builder
+  private CardBotPins() {
+    Menu() {
+      ForEach(homeBots(this.store, this.store.selectedHostId ?? ''), (bot: BotView) => {
+        MenuItem({
+          content: this.isSeveral() ? bot.name + ' · ' + (this.store.hostById(bot.hostId)?.name ?? bot.hostId) : bot.name,
+          labelInfo: this.store.botPinOf(bot.hostId, bot.id) ? '✓' : '',
+        }).onClick((): void => {
+          const live = this.store.botById(bot.hostId, bot.id);
+          if (live && live.createdAt === bot.createdAt) this.handleBotMenuPin(live, false);
+        });
+      }, (bot: BotView): string => this.botPinSigForMenu(bot))
+    }
+  }
+
+  private botPinSigForMenu(bot: BotView): string {
+    return bot.hostId + '/' + bot.id + ':' + bot.name + ':' + (this.store.effectiveBotPinScope(bot.hostId, bot.id) ?? '');
+  }
+
+  @Builder
   private ProjectsDisplayMenu() {
     Menu() {
       // View mode: Project list vs Expanded tree
@@ -1476,13 +1542,26 @@ export struct HomeSessionsTab {
         })
           .onClick((): void => this.store.setHomeShowBots(!this.showBotsInMenu()));
 
-        if (this.hasCollapsibleSections()) {
+        if (IOS_PARITY_UI) {
+          MenuItem({ content: yuyuBotOrderStrings(this.lang()).allBots })
+            .onClick((): void => this.onOpenBots());
+        }
+        if (IOS_PARITY_UI && this.hasVisibleBots()) {
           MenuItem({
-            content: this.allCollapsibleSectionsCollapsed()
+            content: pinStrings(this.lang()).pinAction + ' Bot', labelInfo: '›',
+            builder: (): void => { this.CardBotPins(); },
+          });
+        }
+        if (IOS_PARITY_UI ? this.disclosure.length > 0 : this.hasCollapsibleSections()) {
+          MenuItem({
+            content: (IOS_PARITY_UI ? this.disclosure === 'expand' : this.allCollapsibleSectionsCollapsed())
               ? homeNewSessionStrings(this.lang()).expandAll
               : homeNewSessionStrings(this.lang()).collapseAll,
           })
-            .onClick((): void => this.toggleCollapseAllSections());
+            .onClick((): void => {
+              if (IOS_PARITY_UI) this.toggleVersion++;
+              else this.toggleCollapseAllSections();
+            });
         }
       }
 
@@ -1539,6 +1618,12 @@ export struct HomeSessionsTab {
             .onClick((): void => this.handleProjectMenuPin(item, fromPinned));
         }
 
+        if (IOS_PARITY_UI && item.project === undefined && this.archivedCountForProject(item.hostId, null) > 0) {
+          MenuItem({
+            content: homeNewSessionStrings(this.lang()).showArchivedCount.replace(
+              '{n}', String(this.archivedCountForProject(item.hostId, null))),
+          }).onClick((): void => this.onOpenArchived(item.hostId, ''));
+        }
         if (item.project !== undefined) {
           MenuItem({ content: homeNewSessionStrings(this.lang()).editProjectEllipsis })
             .onClick((): void => {
@@ -1555,7 +1640,10 @@ export struct HomeSessionsTab {
                 String(this.archivedCountForProject(item.hostId, item.project.path)),
               ),
             })
-              .onClick((): void => this.onOpenArchived(item.hostId));
+              .onClick((): void => {
+                if (IOS_PARITY_UI) this.onOpenArchived(item.hostId, item.project!.path);
+                else this.onOpenArchived(item.hostId);
+              });
           }
 
           MenuItem({ content: projectStrings(this.lang()).importSessionsEllipsis })
@@ -2882,10 +2970,12 @@ export struct HomeSessionsTab {
           .fontColor(this.palette.ink)
           .width('100%');
 
-        Text(this.removalSummary(target))
-          .fontSize(scaledFont(14, this.store.textSizeIndex))
-          .fontColor(this.palette.ink)
-          .width('100%');
+        if (!target.offline) {
+          Text(projectRemovalSummary(this.lang(), target.sessionCount, target.archivedCount))
+            .fontSize(scaledFont(14, this.store.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .width('100%');
+        }
 
         Text(projectStrings(this.lang()).removeProjectFolderStays.replace('{host}', this.store.hostById(target.hostId)?.name ?? target.hostId))
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -2983,8 +3073,111 @@ export struct HomeSessionsTab {
     .onClick((): void => this.onSelectSidebarSection(index));
   }
 
-  build() {
-    Stack({ alignContent: Alignment.Center }) {
+  private cardProjectRow(id: string, path: string | null): HomeProjectRowModel | undefined {
+    const home = new HomeSource().read(this.store, id, this.lang());
+    return cardProject(this.store, home, id, path, this.allHomeNodes());
+  }
+
+  private cardAction(target: HomeTarget, action: HomeAction): void {
+    const id = target.hostId;
+    if (action === 'onlyHost') this.store.pickComputer(id);
+    else if (action === 'computerSettings') this.onOpenHost(id);
+    else if (action === 'archived') this.onOpenArchived(id, target.noProject ? '' : target.path ?? undefined);
+    else if (action === 'bots') this.onOpenBots();
+    else if (action === 'newBot') this.onCreateBot(id);
+    else if (target.botId && !target.sessionId && !target.taskId) {
+      const bot = this.store.botById(id, target.botId);
+      if (!bot) return;
+      if (action === 'openBot') this.onOpenBot(id, bot.id);
+      else if (action === 'botTasks') this.onOpenBotAction(id, bot.id, 'tasks');
+      else if (action === 'botSettings') this.onOpenBotAction(id, bot.id, 'settings');
+      else if (action === 'personal' || action === 'unsetPersonal') {
+        if (this.store.isPersonalBot(bot) === (action === 'unsetPersonal')) {
+          void this.store.setPersonalBot(id, action === 'personal' ? bot.id : null).catch(() => {});
+        }
+      } else if ((action === 'resume' || action === 'pause') && bot.paused === (action === 'resume')) {
+        void this.store.toggleBotPausedAction(id, bot.id, action === 'pause', this.lang());
+      }
+    } else if (target.sessionId || target.taskId) {
+      let node = this.allHomeNodes().find(n => n.hostId === id &&
+        (target.taskId ? n.task?.id === target.taskId : n.session?.id === target.sessionId));
+      if (!node && target.sessionId && !target.taskId) {
+        const work = this.store.findSession(target.sessionId);
+        if (work && work.hostId === id && work.origin === 'bot_work' && !work.archivedAt) node = workNode(work);
+      }
+      if (!node) return;
+      if (action === 'read' || action === 'unread') {
+        if (homeNodeUnseen(node) === (action === 'read')) void this.toggleUnreadNode(node);
+      } else if (action === 'pin' || action === 'unpin') {
+        this.openNodePinPlaces(node, node.pinnedAt !== undefined);
+      } else if (action === 'archive' || action === 'archiveAll') {
+        void this.requestArchiveNode(node);
+      } else if (action === 'delete') {
+        this.dissolveNode(node);
+      } else if (node.session) {
+        const session = node.session;
+        if (action === 'rename') this.renameTarget = session;
+        else if (action === 'archiveOnly') void archiveSessionWithPinUndo(this.store, session.id, this.lang(), false);
+        else if (action === 'stop' && hasOpenTurn(session)) {
+          void this.store.sessionActionResult(session.id, 'cancel').then((result: ActionResult) => {
+            if (!result.ok) {
+              this.store.showToast(formatAppActionFailure('overview_stop_job', result.error, this.lang()), '', undefined, 'alert');
+            }
+          });
+        } else if (action === 'mute' || action === 'unmute') {
+          void this.store.toggleSessionMutedAction(session.id, action === 'mute', this.lang());
+        } else if (action === 'fork') {
+          void this.store.forkSession(session.id).then((next: string | null) => {
+            if (next) this.onSelectSession(next);
+          });
+        } else if (action === 'subSession') this.openNewSubSessionFor(session.id);
+        else if (action === 'copyResume') copyResumeCommandToClipboard(session, this.store, this.lang());
+        else if (action === 'pullRequest') {
+          const pr = primaryPullRequestOf(session);
+          if (pr) openPullRequestLink(this.uiContext(), pr.url);
+        }
+      }
+    } else {
+      const item = this.cardProjectRow(id, target.path);
+      if (!item) return;
+      const project = item.project;
+      if (action === 'allRead') void this.markProjectRead(item);
+      else if (action === 'pinProject' || action === 'unpinProject') {
+        if (project && (project.pinnedAt !== undefined) === (action === 'unpinProject')) {
+          this.handleProjectMenuPin(item, false);
+        }
+      } else if (project) {
+        if (action === 'editProject') {
+          this.editTarget = { hostId: id, project, canSubmit: this.store.projectEditGuard(id, project.path) };
+        } else if (action === 'worktree') this.openWorktreeSettingsFor(id, project.path, project.name);
+        else if (action === 'import') {
+          this.importTarget = { hostId: id, projectPath: project.path, projectName: project.name };
+        } else if (action === 'archiveProject') {
+          this.archiveProjectTarget = { hostId: id, projectPath: project.path, projectName: project.name };
+        } else if (action === 'removeProject') void this.beginRemoveProject(item);
+        else if (action === 'files' || action === 'changes' || action === 'artifacts') {
+          this.onOpenProjectPanel(id, project.path, action);
+        }
+      }
+    }
+  }
+
+  @Builder
+  private Shares() {
+    Column() {
+      if (this.store.hostsUnread || this.store.unreadableHostIds.length > 0) {
+        DamagedPairingsCard({ store: this.store, palette: this.palette, strings: this.strings });
+      }
+      if (this.waitingShares().length > 0) {
+        BotShareQueueCard({
+          store: this.store, shares: this.waitingShares(), palette: this.palette, lang: this.lang(),
+        });
+      }
+    }.width('100%');
+  }
+
+  @Builder
+  private ClassicList() {
       List({ space: this.isTreeMode() ? 0 : 8, scroller: this.scroller }) {
         if (this.sidebarSectionIndex >= 0) {
           ListItem() {
@@ -3443,12 +3636,53 @@ export struct HomeSessionsTab {
         }
       });
 
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (IOS_PARITY_UI === true) {
+        YuyuHomeRoute({
+          store: this.store, palette: this.palette, language: this.lang(), isDark: this.isDark,
+          topInset: this.topSpace, bottomInset: this.bottomSpace + this.store.requestBarHeight,
+          nowMs: this.openedAt + 30000 * this.tick,
+          topBar: this.shellTopBar, companyHome: (): void => { this.EmptyWorkspace(); },
+          pendingShares: (): void => { this.Shares(); },
+          onOpenSession: this.onSelectSession, onOpenTask: this.onOpenTask, onOpenProject: this.onOpenProject,
+          onNewSession: this.onNewSessionInProject, onOpenChat: this.onOpenChat, onOpenBotChats: this.onOpenBotChats,
+          onNewChat: (host: string, bot: string) => this.onOpenBotAction(host, bot, 'new_chat'),
+          onOpenSwarm: (id: string, member: SwarmSidebarMember) => this.openSwarmSidebarMember(id, member),
+          onAddComputer: this.onAddComputer, onRepairPairing: this.onRepairPairing, onOpenUpdates: this.onOpenHostUpdates,
+          toggleVersion: this.toggleVersion,
+          onOpenBot: this.onOpenBot, onPinBot: (bot: BotView) => this.handleBotMenuPin(bot, false),
+          onDisplayOptions: (disclosure: string) => {
+            this.disclosure = disclosure;
+            this.displayOpen = true;
+          },
+          onDockScroll: (delta: number, top: boolean) => {
+            this.scrolled = !top;
+            this.onScrollStateChange(!top);
+            this.onDockScroll(delta, top);
+          },
+          onReorder: (change: HomeProjectReorderAction) => this.applyReorder(change),
+          onAction: (target: HomeTarget, action: HomeAction) => this.cardAction(target, action),
+        });
+        if (this.displayOpen) {
+          Row().height(1).width(1).position({ x: '90%', y: this.topSpace })
+            .bindMenu(this.displayOpen, this.ProjectsDisplayMenu, {
+              onDisappear: () => { this.displayOpen = false; },
+            });
+        }
+      } else {
+        this.ClassicList();
+      }
+
       // Edit Project sheet
       if (this.editTarget !== null) {
         EditProjectSheet({
           store: this.store,
           hostId: this.editTarget.hostId,
           project: this.editTarget.project,
+          canSubmit: this.editTarget.canSubmit,
           palette: this.palette,
           strings: this.strings,
           isDark: this.isDark,
@@ -3456,9 +3690,9 @@ export struct HomeSessionsTab {
           onRequestRemove: (): void => {
             const target = this.editTarget;
             if (target === null) return;
-            const snap = this.currentSnapshot();
-            const match = snap.allDisplayedItems.find((r: HomeProjectRowModel): boolean =>
-              r.hostId === target.hostId && r.project?.path === target.project.path);
+            const match = IOS_PARITY_UI ? this.cardProjectRow(target.hostId, target.project.path) :
+              this.currentSnapshot().allDisplayedItems.find((r: HomeProjectRowModel): boolean =>
+                r.hostId === target.hostId && r.project?.path === target.project.path);
             if (match !== undefined) {
               void this.beginRemoveProject(match);
             } else {

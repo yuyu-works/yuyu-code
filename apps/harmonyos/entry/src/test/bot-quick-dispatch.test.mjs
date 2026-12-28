@@ -85,6 +85,17 @@ function button(page, label) {
   return action.press;
 }
 
+test('quick dispatch keeps typed work but cannot submit without a current Bot', async () => {
+  const { page, store, sent } = fixture();
+  const current = store.botById;
+  store.botById = () => undefined;
+  await page.submit();
+  assert.equal(sent.length, 0);
+  store.botById = current;
+  assert.equal(page.taskPrompt, '  Check the sample.  ');
+  assert.equal(page.canSubmit(), true);
+});
+
 test('a lost quick dispatch receipt never turns retry or another submit into a second job', async () => {
   const { page, sent, received, store } = fixture();
   const dispatch = button(page, 'Dispatch work session');

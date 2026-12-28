@@ -1,4 +1,5 @@
-import { formatDiskBytes } from '@yuyu/kit';
+import { formatDiskBytes, IOS_PARITY_UI } from '@yuyu/kit';
+import { YuyuStorageArchive } from '../yuyu/parity/YuyuArchiveBar';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -21,6 +22,8 @@ export struct HostStoragePage {
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
   onImport: () => void = () => {};
+  @Prop projectPath: string | null = null;
+  onOpenArchived: (hostId: string, projectPath: string | null) => void = () => {};
 
   @State revision: number = 0;
   private unsubscribe?: () => void;
@@ -161,6 +164,10 @@ export struct HostStoragePage {
       });
       Scroll() {
         Column({ space: 14 }) {
+          if (IOS_PARITY_UI === true) {
+            YuyuStorageArchive({ palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
+              onOpen: () => this.onOpenArchived(this.hostId, this.projectPath) });
+          }
           if (this.canImport()) {
             Row({ space: 12 }) {
               YuyuIcon({ icon: 'download', iconSize: 18, tint: this.palette.ink2 });

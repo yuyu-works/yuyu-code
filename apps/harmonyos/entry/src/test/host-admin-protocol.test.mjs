@@ -881,7 +881,7 @@ test('late drafts stay optional, and a different computer, account or page never
     const policy = kit.evaluateInstancePolicy(kit.createOfficialInstanceRecord(), '1.0.2', Date.now(), {});
     const accountSession = { state: { status: 'signedIn' }, sessionGeneration: 1 };
     const { HostReportPage } = load('pages/HostReportPage.ets', {
-      ...kit, ...copy, accountSession, accountScopeKey: () => 'official',
+      ...kit, ...copy, IOS_PARITY_UI: false, accountSession, accountScopeKey: () => 'official',
       instanceStore: { activePolicy: () => policy, activeScopeKey: () => 'official' },
     });
     let online = true;

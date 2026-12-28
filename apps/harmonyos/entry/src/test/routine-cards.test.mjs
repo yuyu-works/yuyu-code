@@ -310,7 +310,7 @@ test('the old route stays selected in release and in a normal debug launch', () 
   for (const [debug, json, expected] of [[false, launch, false], [true, '', false], [true, launch, true]]) {
     const picked = [];
     const { YuyuRoutinesRoute } = load('yuyu/parity/YuyuRoutinesRoute.ets', {
-      ...scope, BuildProfile: { DEBUG: debug }, AppStorage: { get: name => name === key ? json : '' },
+      ...scope, emptySecuritySnapshot: () => ({ locked: false }), BuildProfile: { DEBUG: debug }, AppStorage: { get: name => name === key ? json : '' },
       YuyuRoutinesPage: () => picked.push(false), YuyuRoutineCardsPage: () => picked.push(true),
     });
     const page = new YuyuRoutinesRoute.struct();

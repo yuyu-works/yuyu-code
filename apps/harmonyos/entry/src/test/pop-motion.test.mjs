@@ -124,6 +124,7 @@ test('a mounted menu follows appearance changes and remeasures the current subme
     assert.equal(item.fontSize[0], scaledFont(metrics.TypeSize.row, textSizeIndex));
     assert.equal(menu.title, 'Options');
   };
+  assert.equal(menu.activeMenuStep, menu.step);
   check(light);
   const width = menu.layout.card.width;
   update(dark);
@@ -132,7 +133,17 @@ test('a mounted menu follows appearance changes and remeasures the current subme
   update(light);
   check(light);
   assert.equal(menu.layout.card.width, width);
+  update({ bottomInset: 180 });
+  menu.fitContent(700);
+  assert.ok(menu.layout.card.y + menu.tall() <= button.hostHeight - 180);
+  menu.open = false;
+  menu.onWanted();
+  assert.equal(menu.activeMenuStep, 0);
+  menu.open = true;
+  menu.onWanted();
+  assert.ok(menu.activeMenuStep > 0);
   menu.aboutToDisappear();
+  assert.equal(menu.activeMenuStep, 0);
 });
 
 test('an interrupted exit leaves the new menu up and only live rows take taps', () => {
@@ -224,4 +235,19 @@ test('an interrupted exit leaves the new menu up and only live rows take taps', 
   assert.ok(menu.frame.opacity > 0 && menu.frame.opacity < 1);
   menu.aboutToDisappear();
   assert.equal(backSteps.covered, false);
+});
+
+test('tab menus scroll above the dock and request bar even in landscape or with wrapped text', () => {
+  const trigger = { ...button, y: 380, hostHeight: 800, prefer: 'down' };
+  assert.equal(popLayout(trigger, 260, 260, 90).up, false);
+  assert.equal(popLayout(trigger, 260, 260, 160).up, true);
+  for (const [hostHeight, y, inset, textHeight] of [[390, 238, 166, 560], [800, 230, 202, 940]]) {
+    const { card } = popLayout({ ...trigger, hostHeight, y }, 260, textHeight, inset);
+    assert.ok(card.y >= 12 && card.height > 0 && card.height < textHeight);
+    assert.ok(card.y + card.height <= hostHeight - inset);
+  }
+  for (const name of ['Home', 'Computers', 'Project', 'BotChats', 'Need', 'Library', 'Routines']) {
+    const page = readFileSync(new URL('../main/ets/yuyu/parity/Yuyu' + name + 'Page.ets', import.meta.url), 'utf8');
+    assert.match(page, /PopMenu\(\{\s*bottomInset: this.bottomInset,/, name);
+  }
 });

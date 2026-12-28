@@ -85,8 +85,8 @@ export struct HostLoadPage {
             // Host identity + Live status pill
             if (this.host() !== undefined) {
               Row({ space: 8 }) {
-                HostIcon({ platform: this.host()!.platform, iconSize: 16, tint: this.palette.ink2 });
-                Text(this.host()!.name)
+                HostIcon({ platform: this.host()?.platform ?? '', iconSize: 16, tint: this.palette.ink2 });
+                Text(this.host()?.name ?? '')
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink)

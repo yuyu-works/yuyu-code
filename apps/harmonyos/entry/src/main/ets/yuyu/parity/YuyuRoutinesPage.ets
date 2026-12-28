@@ -7,6 +7,7 @@ import { PopEntry, PopMenu } from '../../components/PopMenu';
 import { needItemSummary } from '../../components/RequestCopy';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
+import { securityLock } from '../../state/SecurityLockStore';
 import { BarSize, DrawerSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import type { PopAnchor } from '../../theme/PopPlace';
@@ -38,12 +39,15 @@ export interface RoutineReading extends RoutineSupport {
 @Component
 export struct YuyuRoutinesPage {
   @ObjectLink @Watch('update') store: AppStore;
+  @Prop @Watch('update') scopeHostId: string = '';
   @Prop @Watch('update') support: RoutineReading[] = [];
+  @Prop @Watch('update') pageVisible: boolean = true;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop topInset: number = 0;
+  @Prop root: boolean = false;
   @Prop bottomInset: number = 0;
   @Prop reduceMotion: boolean = false;
   onLeave: () => void = () => {};
@@ -65,6 +69,7 @@ export struct YuyuRoutinesPage {
   @State private menuOpen: boolean = false;
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   private menuKey: string = '';
+  private menuLocks: number = 0;
   private requested: Set<string> = new Set<string>();
 
   aboutToAppear(): void {
@@ -72,16 +77,19 @@ export struct YuyuRoutinesPage {
   }
 
   private hostsFailed(): boolean {
+    if (this.scopeHostId) return !this.store.hosts.some(h => h.id === this.scopeHostId);
     return this.store.hostsUnread || this.store.unreadableHostIds.length > 0;
   }
 
   private update(): void {
+    if (!this.pageVisible) return;
     this.select(this.view.selected);
   }
 
   private select(id: string): void {
     const previous = this.view.selected;
-    const hosts = this.store.hosts.map((h: HostSummary): RoutineComputer => {
+    const available = this.scopeHostId ? this.store.hosts.filter(h => h.id === this.scopeHostId) : this.store.hosts;
+    const hosts = available.map((h: HostSummary): RoutineComputer => {
       const phase = this.support.find(r => r.hostId === h.id)?.phase;
       return {
         id: h.id, name: h.name, online: this.store.isHostConnected(h.id),
@@ -93,8 +101,11 @@ export struct YuyuRoutinesPage {
       if (this.store.routinesUnsupportedByHost?.[row.hostId]) return { hostId: row.hostId, missing: ['routines.list'] };
       return row;
     });
-    this.view = routinesView(hosts, this.store.routines, id, support,
+    const view = routinesView(hosts, this.store.routines, id, support,
       this.store.globalNeedItems(), this.hostsFailed());
+    this.view = view;
+    // A project pins even an empty list and its New button to the originating computer.
+    if (this.scopeHostId) this.view.selected = this.scopeHostId;
     if (previous !== this.view.selected) {
       this.requested.clear();
       this.onScopeChange(this.view.selected);
@@ -112,6 +123,7 @@ export struct YuyuRoutinesPage {
   }
 
   private showMenu(row: RoutineCard): void {
+    if (securityLock.isLocked) return;
     const ui = this.getUIContext();
     const utils = ui.getComponentUtils();
     const stage = utils.getRectangleById('routines-stage');
@@ -119,6 +131,7 @@ export struct YuyuRoutinesPage {
     const button = utils.getRectangleById(trigger);
     if (!stage.size.width || !stage.size.height || !button.size.width || !button.size.height) return;
     this.menuKey = row.key;
+    this.menuLocks = securityLock.lockCount;
     this.anchor = {
       id: trigger, x: ui.px2vp(button.windowOffset.x - stage.windowOffset.x),
       y: ui.px2vp(button.windowOffset.y - stage.windowOffset.y),
@@ -155,9 +168,12 @@ export struct YuyuRoutinesPage {
     const c = routineCopy(this.language);
     const enabled = row.routine.enabled;
     const generation = this.actionGeneration;
+    const locks = this.menuLocks;
     return row.actions.map((action: RoutineAction): PopEntry => {
       const tap = (): void => {
-        if (generation === this.actionGeneration) this.perform(row.key, action, enabled);
+        if (generation === this.actionGeneration && !securityLock.isLocked && locks === securityLock.lockCount) {
+          this.perform(row.key, action, enabled);
+        }
       };
       if (action === 'run') return PopEntry.row(c.runNow, 'play', tap).enabled(row.canRun);
       if (action === 'toggle') return PopEntry.row(enabled ? c.turnOff : c.turnOn, 'power', tap).enabled(row.host.online);
@@ -198,6 +214,10 @@ export struct YuyuRoutinesPage {
       this.store.routineRunsFor(row.host.id, row.routine.id);
   }
 
+  private runLabel(status: string): string {
+    return routineRunStatusLabel(status === 'completed' ? 'succeeded' : status, this.language);
+  }
+
   private status(row: RoutineCard): string {
     const r = row.routine;
     const status = routineRowStatusLabel(r, this.language);
@@ -210,7 +230,7 @@ export struct YuyuRoutinesPage {
     const last = (row.history ? this.runs(row).find(run => !isRunActive(run.status)) : undefined) ?? r.lastRun;
     if (!last) return routinesWords(this.language).never;
     if (last.status === 'skipped') return routineSkippedRunSummary(last, this.language);
-    const label = routineRunStatusLabel(last.status, this.language);
+    const label = this.runLabel(last.status);
     const summary = (last.error?.message ?? last.output ?? '').trim().split('\n')[0];
     return summary ? label + ' · ' + summary : label;
   }
@@ -236,9 +256,9 @@ export struct YuyuRoutinesPage {
     ]);
   }
 
-  private color(status: string): string {
-    if (status === 'next') return '#00000000';
-    if (status === 'succeeded') return this.palette.ok;
+  private color(status: string): ResourceColor {
+    if (status === 'next') return Color.Transparent;
+    if (status === 'succeeded' || status === 'done' || status === 'completed') return this.palette.ok;
     if (isRunFailed(status)) return this.palette.limitBad;
     if (status === 'waiting') return this.palette.att;
     if (isRunActive(status)) return this.palette.fox;
@@ -248,13 +268,14 @@ export struct YuyuRoutinesPage {
   private stripLabel(row: RoutineCard): string {
     const names = this.marks(row).map((item: RoutineMark): string =>
       item.status === 'next' ? routineCopy(this.language).runNextScheduled :
-        routineRunStatusLabel(item.status, this.language));
+        this.runLabel(item.status));
     return routinesWords(this.language).past + ' · ' + names.join(' · ');
   }
 
   @Builder
-  private Caption(label: string) {
-    Text(label).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3);
+  private Caption(label: string, inSummary: boolean = false) {
+    Text(label).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3)
+      .accessibilityLevel(inSummary ? 'no' : 'auto');
   }
 
   @Builder
@@ -284,9 +305,10 @@ export struct YuyuRoutinesPage {
           });
         } else {
           AgentBubble({ agentId: row.routine.agentId, agentName: row.routine.agentId, isDark: this.isDark,
-            bubbleColor: this.palette.subtle, ink: this.palette.ink, bubbleSize: 24 });
+            bubbleColor: this.palette.subtle, ink: this.palette.ink, bubbleSize: 24 })
+            .accessibilityLevel('no-hide-descendants');
         }
-        Text(row.routine.name || row.routine.id).layoutWeight(1).fontColor(this.palette.ink)
+        Text(row.routine.name || row.routine.id).accessibilityLevel('no').layoutWeight(1).fontColor(this.palette.ink)
           .fontSize(scaledFont(TypeSize.row, this.textSizeIndex)).fontWeight(FontWeight.Medium);
         if (row.actions.length > 0) {
           GlassButton({ icon: 'more', label: stringsFor(this.language).ovMore + ' ' + row.routine.name,
@@ -296,10 +318,10 @@ export struct YuyuRoutinesPage {
       }
       .width('100%');
       if (this.when(row.routine)) {
-        Text(this.when(row.routine)).fontColor(this.palette.ink2)
+        Text(this.when(row.routine)).accessibilityLevel('no').fontColor(this.palette.ink2)
           .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex));
       }
-      this.Caption(this.schedule(row));
+      this.Caption(this.schedule(row), true);
       if (this.marks(row).length > 0) {
         this.Strip(row);
       }
@@ -307,31 +329,37 @@ export struct YuyuRoutinesPage {
         Row({ space: 8 }) {
           Text(this.status(row)).layoutWeight(1).fontColor(this.palette.att)
             .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex));
-          YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.att });
+          YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.att })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width('100%').constraintSize({ minHeight: BarSize.button }).padding(10)
         .backgroundColor(this.palette.attTint).borderRadius(12)
-        .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.status(row))
+        .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.status(row))
         .onClick((): void => this.openRun(row));
       } else if (this.status(row)) {
         Text(this.status(row)).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex))
-          .fontColor(this.palette.ink2).padding(6).backgroundColor(this.palette.subtle).borderRadius(9);
+          .fontColor(this.palette.ink2).padding(6).backgroundColor(this.palette.subtle).borderRadius(9).accessibilityLevel('no');
       }
       if (row.routine.unseen.ended || row.routine.unseen.failed) {
-        this.Caption(routinesWords(this.language).unread);
+        this.Caption(routinesWords(this.language).unread, true);
       }
       if (row.sessionId) {
         Row() {
           Text(routineCopy(this.language).openRun).fontColor(this.palette.control)
             .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex));
         }
-        .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
+        .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
         .accessibilityText(routineCopy(this.language).openRun)
         .onClick((): void => this.onOpenSession(row.host.id, row.sessionId));
       }
     }
-    .width('100%').alignItems(HorizontalAlign.Start).padding(BarSize.edge)
+    .width('100%').alignItems(HorizontalAlign.Start).constraintSize({ minHeight: BarSize.button }).padding(BarSize.edge)
     .backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius).opacity(row.host.online ? 1 : 0.55)
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityText([row.routine.name || row.routine.id, this.when(row.routine), this.schedule(row),
+      this.status(row), row.routine.unseen.ended || row.routine.unseen.failed ? routinesWords(this.language).unread : '']
+      .filter((part: string): boolean => !!part).join(', '))
     .onAppear((): void => this.readHistory(row))
     .onClick((): void => this.onOpenRoutine(row.host.id, row.routine.id))
     .gesture(LongPressGesture().onAction((): void => { if (row.actions.length) this.showMenu(row); }));
@@ -341,7 +369,7 @@ export struct YuyuRoutinesPage {
   private Filter(id: string, label: string) {
     Text(id ? label : stringsFor(this.language).ovChipAll + ' ' + this.view.total).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex))
       .fontColor(this.view.selected === id ? this.palette.primaryInk : this.palette.ink)
-      .constraintSize({ minHeight: BarSize.button }).padding({ left: 14, right: 14, top: 6, bottom: 6 })
+      .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button }).padding({ left: 14, right: 14, top: 6, bottom: 6 })
       .backgroundColor(this.view.selected === id ? this.palette.primaryBg : this.palette.card)
       .borderRadius(DrawerSize.groupRadius).accessibilityRole(AccessibilityRoleType.BUTTON)
       .accessibilityText(id ? label : stringsFor(this.language).ovChipAll + ' ' + this.view.total)
@@ -365,16 +393,19 @@ export struct YuyuRoutinesPage {
   @Builder
   private Example(example: RoutineExample) {
     Row({ space: 12 }) {
-      YuyuIcon({ icon: example.icon, iconSize: 19, tint: this.palette.ink2 });
+      YuyuIcon({ icon: example.icon, iconSize: 19, tint: this.palette.ink2 })
+        .accessibilityLevel('no-hide-descendants');
       Column({ space: 4 }) {
         Text(example.name).fontSize(scaledFont(TypeSize.row, this.textSizeIndex)).fontColor(this.palette.ink);
         this.Caption(formatRoutineSchedule(example.schedule, this.language) + ' · ' +
           routinePermissionLabel(example.scope, undefined, this.language));
       }
       .layoutWeight(1).alignItems(HorizontalAlign.Start);
-      YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint });
+      YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint })
+        .accessibilityLevel('no-hide-descendants');
     }
-    .width('100%').padding(BarSize.edge).backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
+    .width('100%').constraintSize({ minHeight: BarSize.button }).padding(BarSize.edge)
+      .backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
     .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick((): void => this.onNewRoutine(this.view.selected, example));
   }
@@ -387,7 +418,8 @@ export struct YuyuRoutinesPage {
         Text(projectStrings(this.language).addComputer).fontColor(this.palette.control)
           .fontSize(scaledFont(TypeSize.row, this.textSizeIndex));
       }
-      .padding(BarSize.edge).backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
+      .constraintSize({ minHeight: BarSize.button }).padding(BarSize.edge)
+      .backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
       .accessibilityText(projectStrings(this.language).addComputer).accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick(this.onAddComputer);
     } else if (this.view.empty && this.view.canCreate) {
@@ -401,7 +433,8 @@ export struct YuyuRoutinesPage {
         Text(routinesWords(this.language).write).fontSize(scaledFont(TypeSize.row, this.textSizeIndex))
           .fontColor(this.palette.control);
       }
-      .padding(BarSize.edge).backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
+      .constraintSize({ minHeight: BarSize.button }).padding(BarSize.edge)
+      .backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
       .accessibilityText(routinesWords(this.language).write).accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => this.onNewRoutine(this.view.selected));
     } else if (this.view.empty) {
@@ -418,10 +451,15 @@ export struct YuyuRoutinesPage {
   @Builder
   private Top() {
     Row({ space: BarSize.gap }) {
-      GlassButton({ icon: 'back', label: stringsFor(this.language).back, palette: this.palette,
-        isDark: this.isDark, onTap: this.onLeave });
-      Text(routineCopy(this.language).routinesTitle).layoutWeight(1)
-        .fontSize(scaledFont(TypeSize.tabTitle, this.textSizeIndex)).fontWeight(FontWeight.Bold)
+      if (!this.root) {
+        GlassButton({ icon: 'back', label: stringsFor(this.language).back, palette: this.palette,
+          isDark: this.isDark, onTap: this.onLeave });
+      }
+      Text(this.scopeHostId ? routinesWords(this.language).computerTitle : routineCopy(this.language).routinesTitle)
+        .layoutWeight(1)
+        .maxFontSize(scaledFont(TypeSize.tabTitle, this.textSizeIndex)).minFontSize(Math.min(16, scaledFont(TypeSize.tabTitle, this.textSizeIndex)))
+        .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD).fontWeight(FontWeight.Bold)
         .fontColor(this.palette.ink);
       GlassButton({ icon: 'refresh', label: stringsFor(this.language).acctRefresh, palette: this.palette,
         isDark: this.isDark, onTap: (): void => this.onRefresh(this.view.selected) });
@@ -433,36 +471,54 @@ export struct YuyuRoutinesPage {
     .width('100%').constraintSize({ minHeight: BarSize.top });
   }
 
+  private reading(): boolean {
+    return this.view.notes.some(note => note.state === 'reading');
+  }
+
+  private canPull(): boolean {
+    return !this.menuOpen && !this.reading() && this.store.hosts.some(host =>
+      (!this.view.selected || host.id === this.view.selected) && this.store.isHostConnected(host.id) &&
+      !this.support.find(row => row.hostId === host.id)?.missing.includes('routines.list'));
+  }
+
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      Scroll() {
-        Column({ space: 12 }) {
-          this.Top();
-          if (this.view.filters.length) {
-            this.Filters();
-          }
-          this.Empty();
-          ForEach(this.view.rows, (row: RoutineCard) => {
-            this.Card(row);
-          }, (row: RoutineCard): string => this.cardKey(row));
-          if (this.view.rows.length > 0) {
-            Text(routinesWords(this.language).legend).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3);
-            if (this.view.percents.length > 0) {
-              Text(this.footnote()).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3);
+      Refresh({ refreshing: this.reading() }) {
+        Scroll() {
+          Column({ space: 12 }) {
+            this.Top();
+            if (this.view.filters.length) {
+              this.Filters();
             }
+            this.Empty();
+            ForEach(this.view.rows, (row: RoutineCard) => {
+              this.Card(row);
+            }, (row: RoutineCard): string => this.cardKey(row));
+            if (this.view.rows.length > 0) {
+              Text(routinesWords(this.language).legend).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3);
+              if (this.view.percents.length > 0) {
+                Text(this.footnote()).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3);
+              }
+            }
+            if (this.hostsFailed()) {
+              Text(routinesWords(this.language).hostsFailed).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3);
+            }
+            ForEach(this.view.notes, (note: RoutineNote) => {
+              this.Caption(this.note(note));
+            }, (note: RoutineNote): string => note.host.id + '/' + this.note(note));
           }
-          if (this.hostsFailed()) {
-            Text(routinesWords(this.language).hostsFailed).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3);
-          }
-          ForEach(this.view.notes, (note: RoutineNote) => {
-            this.Caption(this.note(note));
-          }, (note: RoutineNote): string => note.host.id + '/' + this.note(note));
+          .constraintSize({ maxWidth: 760 }).width('100%').alignItems(HorizontalAlign.Start)
+          .padding({ left: BarSize.edge, right: BarSize.edge, top: this.topInset, bottom: this.bottomInset + 24 });
         }
-        .constraintSize({ maxWidth: 760 }).width('100%').alignItems(HorizontalAlign.Start)
-        .padding({ left: BarSize.edge, right: BarSize.edge, top: this.topInset, bottom: this.bottomInset + 24 });
+        .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
       }
-      .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off);
-      PopMenu({
+      .width('100%').height('100%')
+      .pullToRefresh(this.canPull())
+      .onRefreshing((): void => {
+        if (this.canPull()) this.onRefresh(this.view.selected);
+      })
+      .accessibilityLevel(this.menuOpen ? 'no-hide-descendants' : 'auto');
+      PopMenu({ bottomInset: this.bottomInset,
         anchor: this.anchor, entries: (): PopEntry[] => this.entries(), palette: this.palette, isDark: this.isDark,
         textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu, reduceMotion: this.reduceMotion,
         open: this.menuOpen, onClose: (): void => { this.menuOpen = false; },

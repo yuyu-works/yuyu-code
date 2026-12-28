@@ -9,6 +9,7 @@ import {
   extractLastAgentMessage,
   inboxFilterMatches,
   inboxNeedCategoryOf,
+  IOS_PARITY_UI,
   pagerIndex,
   planBuildOptions,
   planFeedbackOption,
@@ -31,6 +32,9 @@ import type {
   TaskViewSummary,
 } from '@yuyu/kit';
 import type { AnswerOutcome, AppStore } from '../state/AppStore';
+import { accountScopeKey, accountSession } from '../state/AccountState';
+import { securityLock } from '../state/SecurityLockStore';
+import { needCardIdentity } from '../yuyu/parity/YuyuNeedModel';
 import type { BotActionError } from '../state/BotActionFeedback';
 import {
   evaluateAnswerOutcome,
@@ -60,7 +64,7 @@ import { DecisionCompareSheet } from './DecisionCards';
 import { ElicitationCard } from './ElicitationCards';
 import { HostIcon } from './HostIcon';
 import { YuyuIcon } from './YuyuIcon';
-import { QuestionCard } from './QuestionCard';
+import { QuestionCard, QuestionDraft } from './QuestionCard';
 import { NeedSourceMark } from './RequestBar';
 import { needItemSummary } from './RequestCopy';
 import { ReviewItemTitle } from './ReviewItemTitle';
@@ -95,6 +99,14 @@ export struct RequestSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
   @Prop initialItemId: string = '';
+  // An inline card never pages to a neighbour, even when its request disappears.
+  inlineCurrent?: () => boolean;
+  onOpenArtifactLink?: (url: string, host: string) => void;
+  questionDraft?: QuestionDraft;
+  @Prop @Watch('syncProtection') inlineVisible: boolean = true;
+  @BuilderParam inlineTask?: (item: NeedItem, view: TaskViewSummary) => void;
+  private protectedPage: string = '';
+  private pagerCurrent?: () => boolean;
   @Prop scopeHostId: string | null = null;
   @Prop inboxFilter: InboxNeedFilter = 'all';
   @State activeIndex: number = 0;
@@ -137,7 +149,7 @@ export struct RequestSheet {
 
   aboutToAppear(): void {
     this.closed = false;
-    this.store.refreshPendingAsks();
+    if (!this.inlineCurrent) this.store.refreshPendingAsks();
     const list = this.items();
     if (this.initialItemId.length > 0) {
       const found = list.findIndex((it: NeedItem): boolean => it.id === this.initialItemId);
@@ -145,11 +157,53 @@ export struct RequestSheet {
         this.activeIndex = found;
       }
     }
-    this.shownId = this.current()?.id ?? '';
+    this.shownId = this.pagerId(this.current());
     this.secondTap.choose(this.shownAnswerId());
     this.pause.setActive(this.hostForeground);
     this.pauseIfMoved();
+    this.syncProtection();
     this.ensureJustSaidLoaded();
+  }
+
+  private pagerStamp(item: NeedItem | undefined): string {
+    if (this.closed || !this.store.requestSheetOpen || !item?.hostOnline || !this.hostForeground ||
+      !this.store.inForeground || securityLock.isLocked) return '';
+    const request = this.activeRequestOf(item);
+    if (!request) return '';
+    const home = item.botHomeHostId;
+    return JSON.stringify([this.store.requestSheetVisit, accountScopeKey(), accountSession.sessionGeneration,
+      this.store.workflowOwner(), securityLock.lockCount, this.store.hostPairingKey(item.hostId),
+      this.store.hostConnectionGeneration(item.hostId), home ? this.store.hostPairingKey(home) : '',
+      home ? this.store.hostConnectionGeneration(home) : 0, needCardIdentity(item), item.request ? undefined : request]);
+  }
+
+  // A swipe back to the same request starts a new visit. Unrelated inbox updates do not.
+  private protectPager(): void {
+    const item = this.closed ? undefined : this.current();
+    const stamp = this.pagerStamp(item);
+    if (stamp === this.protectedPage) return;
+    this.pagerCurrent = undefined;
+    this.protectedPage = stamp;
+    if (this.closed) return;
+    this.redraws++;
+    if (!stamp || !item) return;
+    const request = this.activeRequestOf(item);
+    const current = (): boolean => {
+      if (this.pagerCurrent !== current || this.answersWait || this.pagerStamp(this.current()) !== stamp) return false;
+      const state = this.askStateFor(item);
+      return !state?.loading && !state?.failure && !state?.answeredHere &&
+        !state?.answeredRequestIds?.includes(request?.id ?? '') &&
+        (!item.sessionId || !this.store.readingPendingAsks(item.sessionId));
+    };
+    this.pagerCurrent = current;
+  }
+
+  // A source opened over this page answers the same request with its own checks.
+  private syncProtection(): void {
+    if (IOS_PARITY_UI && !this.inlineCurrent) {
+      this.protectPager();
+      return;
+    }
   }
 
   /** Stays on the item shown, or takes the one in its place once it is gone. */
@@ -159,9 +213,10 @@ export struct RequestSheet {
     if (this.pendingLink !== undefined && (!item || this.linkAnswerId !== this.answerIdOf(item))) {
       this.resetPreview();
     }
-    const id = item?.id ?? '';
+    const id = this.pagerId(item);
     if (this.activeIndex !== index) this.activeIndex = index;
     this.pauseIfMoved();
+    if (IOS_PARITY_UI && !this.inlineCurrent) this.protectPager();
     if (this.shownId === id) return;
     this.shownId = id;
     this.secondTap.show(this.shownAnswerId(), Date.now());
@@ -177,6 +232,7 @@ export struct RequestSheet {
 
   onForegroundChanged(): void {
     this.pause.setActive(this.hostForeground);
+    if (IOS_PARITY_UI && !this.inlineCurrent) this.protectPager();
   }
 
   private pauseIfMoved(): void {
@@ -197,10 +253,26 @@ export struct RequestSheet {
     return { key: item.id, answers: [], loading: true };
   }
 
+  private pagerId(item?: NeedItem): string {
+    if (!item) return '';
+    return this.scopeHostId === null && this.store.requestSheetGroup ?
+      this.store.requestSheetKey(item.hostId, item.id) : item.id;
+  }
+
   private items(): NeedItem[] {
     const raw = this.scopeHostId !== null
       ? this.store.globalNeedItems([this.scopeHostId])
       : this.store.globalNeedItems();
+    if (this.inlineCurrent) {
+      const match = raw.filter(item => item.hostId === this.scopeHostId && item.id === this.initialItemId);
+      return match.length === 1 ? match : [];
+    }
+    const group = this.scopeHostId === null ? this.store.requestSheetGroup : null;
+    if (group) {
+      // A pending session placeholder can expand into several requests during the read.
+      return raw.filter((item: NeedItem): boolean => group.has(this.pagerId(item)) ||
+        (!!item.sessionId && group.has(this.store.requestSheetKey(item.hostId, item.sessionId))));
+    }
     if (this.inboxFilter === 'all') return raw;
     return raw.filter((item: NeedItem): boolean =>
       inboxFilterMatches(inboxNeedCategoryOf(item.request, item.session?.needsYouReason), this.inboxFilter));
@@ -212,10 +284,10 @@ export struct RequestSheet {
     if (this.shownId.length > 0) {
       // A session is listed by its requests once they are read.
       const expanded = list.findIndex((it: NeedItem): boolean =>
-        it.id === this.shownId || it.id.startsWith(`${this.shownId}::`));
+        this.pagerId(it) === this.shownId || this.pagerId(it).startsWith(`${this.shownId}::`));
       if (expanded >= 0) return expanded;
     }
-    return pagerIndex(list.map((it: NeedItem): string => it.id), this.shownId, this.activeIndex);
+    return pagerIndex(list.map((it: NeedItem): string => this.pagerId(it)), this.shownId, this.activeIndex);
   }
 
   private current(): NeedItem | undefined {
@@ -230,10 +302,11 @@ export struct RequestSheet {
     this.resetPreview();
     const next = (this.safeIndex() + delta + len) % len;
     this.activeIndex = next;
-    this.shownId = this.items()[next].id;
+    this.shownId = this.pagerId(this.items()[next]);
     this.secondTap.choose(this.shownAnswerId());
     this.pause.choose();
     this.pauseIfMoved();
+    if (IOS_PARITY_UI && !this.inlineCurrent) this.protectPager();
     this.justSaidExpanded = false;
     this.ensureJustSaidLoaded();
   }
@@ -331,12 +404,14 @@ export struct RequestSheet {
   /** Goes along with an answer of `item` to where it is sent, and stops it there when another item is shown. */
   private checkFor(item: NeedItem): AnswerCheck {
     const id = this.answerIdOf(item);
+    const pager = this.pagerCurrent;
     const req = this.activeRequestOf(item);
     const permission = JSON.stringify(req?.entry?.permission);
     return (sentTo: string): void => {
       const shown = this.current();
-      if (this.closed) throw new AnswerNotShown('');
-      if (this.hostForeground && !this.answersWait && shown !== undefined && shown.hostOnline &&
+      if (this.closed || (IOS_PARITY_UI && !this.inlineCurrent && !pager?.())) throw new AnswerNotShown('');
+      if ((!this.inlineCurrent || (this.inlineVisible && this.inlineCurrent())) && this.hostForeground && !this.answersWait &&
+        shown !== undefined && shown.hostOnline &&
         this.answerIdOf(shown) === id && this.drawn.id === id &&
         JSON.stringify(this.activeRequestOf(shown)?.entry?.permission) === permission &&
         req !== undefined && requestTakes(req, sentTo)) {
@@ -356,12 +431,16 @@ export struct RequestSheet {
     if (this.closed || this.answering || this.answersWait || !this.hostForeground) return;
     const req = this.activeRequestOf(item);
     const key = this.answerIdOf(item);
+    const draft = req?.kind === 'questions' ? this.questionDraft : undefined;
     this.answering = true;
     const original = this.askStateFor(item);
     try {
       const outcome = await send(this.checkFor(item));
-      if (this.closed || key !== this.shownAnswerId() || outcome === undefined) return;
+      if (outcome === undefined) return;
       const decision = evaluateAnswerOutcome(outcome, this.lang);
+      // The reply can arrive after a disconnect has removed this card.
+      if (decision.leaveRequest) draft?.discard();
+      if (this.closed || key !== this.shownAnswerId()) return;
       if (!decision.leaveRequest) {
         if (item.sessionId !== undefined) this.store.clearActionIssue(item.sessionId);
         if (decision.message.length > 0) {
@@ -370,6 +449,8 @@ export struct RequestSheet {
         return;
       }
     } catch (err) {
+      const gone = isNotFoundAnswerError(err as Object);
+      if (gone) draft?.discard();
       if (this.closed || key !== this.shownAnswerId() || err instanceof AnswerNotShown) return;
       if (req?.kind === 'mcp_ask' && err instanceof HostRequestNotStarted) throw err;
       if (isNotFoundAnswerError(err as Object)) {
@@ -394,6 +475,8 @@ export struct RequestSheet {
   }
 
   private ensureJustSaidLoaded(): void {
+    // The list uses cached context. Only the single open pager fetches extra output.
+    if (this.inlineCurrent) return;
     const item = this.current();
     if (item === undefined || item.sessionId === undefined || !item.hostOnline) return;
     const req = this.activeRequestOf(item);
@@ -408,7 +491,8 @@ export struct RequestSheet {
 
   private handleAnswered(item: NeedItem, req: OpenRequest | undefined, original?: PendingSessionAskState): void {
     // A pending session can already have another first request when the old reply arrives.
-    if (this.closed || req === undefined || this.shownAnswerId() !== this.answerIdOf(item, req)) return;
+    if (this.closed || req === undefined || this.shownAnswerId() !== this.answerIdOf(item, req) ||
+      (this.inlineCurrent && !this.inlineCurrent())) return;
     const index = this.safeIndex();
     if (item.sessionId !== undefined) {
       const formId = req.kind === 'mcp_ask' ? req.entry?.permission?.requestId : undefined;
@@ -442,6 +526,10 @@ export struct RequestSheet {
     const id = this.answerIdOf(item);
     return (url: string, workHostId?: string): void => {
       if (id !== this.drawn.id || id !== this.shownAnswerId()) return;
+      if (this.inlineCurrent && this.onOpenArtifactLink) {
+        if (this.inlineVisible && this.inlineCurrent()) this.onOpenArtifactLink(url, workHostId || item.hostId);
+        return;
+      }
       const link = this.store.openArtifactLink(url, workHostId || item.hostId,
         (art: ArtifactSummary, inTrash: boolean, place: string): void => {
           if (link !== this.pendingLink || id !== this.shownAnswerId()) return;
@@ -586,6 +674,7 @@ export struct RequestSheet {
       } else if (req.kind === 'questions' && req.entry?.question !== undefined && item.sessionId !== undefined) {
         QuestionCard({
           question: req.entry.question,
+          draft: this.questionDraft,
           agentId: item.session?.agentId ?? '',
           agentName: item.session?.agentName ?? '',
           palette: this.approvalPalette(),
@@ -873,7 +962,45 @@ export struct RequestSheet {
     .width('100%');
   }
 
-  build() {
+  @Builder
+  private InlineCard(item: NeedItem) {
+    Column({ space: 8 }) {
+      Row({ space: 10 }) {
+        NeedSourceMark({
+          store: this.store, item: item, markSize: 34, palette: this.approvalPalette(), isDark: this.isDark,
+          showAskDot: false, ringColor: this.approvalPalette().card,
+        });
+        Column({ space: 3 }) {
+          ReviewItemTitle({
+            title: item.title, itemId: this.answerIdOf(item), palette: this.approvalPalette(),
+            textSizeIndex: this.textSizeIndex, titleSize: 15, weight: FontWeight.Medium, drawn: this.drawn,
+          });
+          Text(this.headerSubtitle(item)).fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.approvalPalette().ink3);
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+        YuyuIcon({ icon: 'external', iconSize: 14, tint: this.approvalPalette().ink2 });
+      }
+      .width('100%').constraintSize({ minHeight: 44 })
+      .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityText(item.title + ' ' + this.jumpLabel(item))
+      .onClick((): void => this.onOpenItem(item));
+      Column() {
+        if (this.inlineTask && item.task && item.hostOnline && this.taskViewFor(item)?.needs.length) {
+          this.inlineTask(item, this.taskViewFor(item)!);
+        } else {
+          this.NeedBody(item);
+        }
+      }
+      .width('100%').enabled(item.hostOnline && !this.answersWait)
+      .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1);
+    }
+    .width('100%').padding({ left: 15, right: 15, top: 10, bottom: 14 })
+    .backgroundColor(this.approvalPalette().card).borderRadius(24)
+    .border({ width: 0.5, color: this.approvalPalette().line });
+  }
+
+  @Builder
+  private Pager() {
     Stack({ alignContent: Alignment.Bottom }) {
       Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
@@ -972,27 +1099,7 @@ export struct RequestSheet {
       }
 
       if (this.compareDecision !== null) {
-        DecisionCompareSheet({
-          store: this.store,
-          hostId: this.compareHostId,
-          fullSessionId: this.compareSessionId,
-          entry: this.compareDecision,
-          initialOptionId: this.compareInitialOptionId,
-          online: this.current()?.hostOnline ?? true,
-          palette: this.approvalPalette(),
-          lang: this.lang,
-          textSizeIndex: this.textSizeIndex,
-          isDark: this.isDark,
-          onDismiss: (): void => {
-            this.compareDecision = null;
-          },
-          check: this.compareCheck,
-          onAnswered: (): void => {
-            const answered = this.compareItem;
-            this.compareDecision = null;
-            if (answered !== undefined) this.handleAnswered(answered, this.compareRequest);
-          },
-        });
+        this.Compare();
       }
     }
     .width('100%')
@@ -1003,5 +1110,48 @@ export struct RequestSheet {
       backgroundColor: this.palette.card,
       onWillAppear: (): void => backSteps.notifyCover(),
     });
+  }
+
+  @Builder
+  private Compare() {
+    if (this.compareDecision !== null) {
+      DecisionCompareSheet({
+        store: this.store,
+        hostId: this.compareHostId,
+        fullSessionId: this.compareSessionId,
+        entry: this.compareDecision,
+        initialOptionId: this.compareInitialOptionId,
+        online: this.current()?.hostOnline ?? true,
+        palette: this.approvalPalette(),
+        lang: this.lang,
+        textSizeIndex: this.textSizeIndex,
+        isDark: this.isDark,
+        onDismiss: (): void => {
+          this.compareDecision = null;
+        },
+        check: this.compareCheck,
+        onAnswered: (): void => {
+          const answered = this.compareItem;
+          this.compareDecision = null;
+          if (answered !== undefined) this.handleAnswered(answered, this.compareRequest);
+        },
+      });
+    }
+  }
+
+  build() {
+    if (this.inlineCurrent) {
+      Column() {
+        ForEach(this.items(), (item: NeedItem) => {
+          this.InlineCard(item);
+        }, (item: NeedItem): string => this.revisionOf(item) +
+          (item.task ? JSON.stringify([this.taskViewFor(item)?.summary.updatedAt, this.taskViewFor(item)?.needs]) : ''));
+      }.width('100%')
+      .bindContentCover(this.compareDecision !== null, this.Compare, {
+        onDisappear: (): void => { this.compareDecision = null; },
+      });
+    } else {
+      this.Pager();
+    }
   }
 }

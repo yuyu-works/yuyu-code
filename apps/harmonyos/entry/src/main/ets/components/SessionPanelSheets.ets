@@ -765,6 +765,10 @@ export struct SessionPanelSheet {
           isDark: this.isDark,
           ownToasts: !this.embedded,
           onClose: (): void => { this.detailArtifact = undefined; },
+          onOpenSession: (fullId: string): void => {
+            this.onClose();
+            this.onOpenSession(fullId);
+          },
         });
       }
       .width('100%')

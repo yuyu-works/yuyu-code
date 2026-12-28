@@ -4,6 +4,8 @@
 
 import { showAppAlert } from '../state/AppAlert';
 import {
+  IOS_PARITY_UI,
+  RoutinePromptEdit,
   isRoutineRunActive,
   routineRowStatus,
   scheduleProblem,
@@ -46,6 +48,8 @@ import {
   routineRunStatusLabel,
   routineSkippedRunSummary,
 } from '../theme/RoutineStrings';
+import { YuyuRoutineRequests } from '../yuyu/parity/YuyuRoutineRequests';
+import type { RoutineQuestionDrafts } from '../yuyu/parity/YuyuRoutineRequests';
 import { routinePausedRunText, yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { agentMarkMedia } from '../components/AgentMark';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -129,6 +133,7 @@ export struct RoutinePage {
   @ObjectLink @Watch('routineListChanged') store: AppStore;
   @Prop hostId: string = '';
   @Prop routineId: string = '';
+  @Prop pageVisible: boolean = true;
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop palette: ThemePalette;
@@ -136,6 +141,9 @@ export struct RoutinePage {
   @Prop isDark: boolean = false;
   onBack: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
+  onRunSession?: (hostId: string, fullId: string) => void;
+  questionDrafts?: RoutineQuestionDrafts;
   onDuplicate: (routine: Routine) => void = () => {};
 
   @State editingPrompt: string = '';
@@ -519,12 +527,24 @@ export struct RoutinePage {
     this.runningNow = true;
     this.errorText = '';
     try {
-      const run = await this.store.runRoutineNow(this.hostId, this.routineId);
+      const host = this.hostId;
+      const routine = this.routineId;
+      const open = this.onRunSession;
+      const locks = IOS_PARITY_UI ? securityLock.lockCount : 0;
+      const pairing = IOS_PARITY_UI ? this.store.hostPairingKey(host) : '';
+      const connection = IOS_PARITY_UI ? this.store.hostConnectionGeneration(host) : 0;
+      const run = await this.store.runRoutineNow(host, routine);
       if (run !== undefined) {
         this.runs = [run].concat(this.runs.filter((r: RoutineRun): boolean => r.id !== run.id));
         if (run.sessionId !== undefined && run.sessionId.length > 0) {
-          const fullId = run.sessionId.includes('/') ? run.sessionId : `${this.hostId}/${run.sessionId}`;
-          this.onOpenSession(fullId);
+          const fullId = run.sessionId.includes('/') ? run.sessionId : `${host}/${run.sessionId}`;
+          if (!IOS_PARITY_UI) {
+            this.onOpenSession(fullId);
+          } else if (this.pageVisible && host === this.hostId && routine === this.routineId && this.hostOnline() &&
+            locks === securityLock.lockCount && pairing === this.store.hostPairingKey(host) &&
+            connection === this.store.hostConnectionGeneration(host)) {
+            open?.(host, fullId);
+          }
         }
       }
     } catch (e) {
@@ -903,6 +923,17 @@ export struct RoutinePage {
           .backgroundColor(this.palette.card)
           .border({ width: 0.75, color: this.palette.lineSubtle });
 
+          if (IOS_PARITY_UI && this.pageVisible && !this.store.requestSheetOpen &&
+            $$.rt.activeRun?.status === 'waiting' && $$.rt.activeRun.sessionId) {
+            YuyuRoutineRequests({
+              store: this.store, hostId: this.hostId, routineId: this.routineId, palette: this.palette,
+              routeDrafts: this.questionDrafts,
+              lang: this.lang, isDark: this.isDark, onOpenSession: this.onOpenSession,
+              onOpenArtifactLink: this.onOpenArtifactLink,
+            });
+          }
+
+          // Prompt section (auto-saves on blur, no bottom bar or explicit Save button)
           // Auto-save on blur. Keep recovery actions beside an unsaved prompt.
           Column({ space: 6 }) {
             Text(routineCopy(this.lang).sectionPrompt)

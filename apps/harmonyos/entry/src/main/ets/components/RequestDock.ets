@@ -1309,17 +1309,17 @@ export struct RequestDock {
           break;
         }
         case 'settings':
-          outcome = await this.store.answerSettingsChange(this.sessionId, req.entryId, actionId === 'change' ? 'change' : 'keep');
+          outcome = await this.store.answerSettingsChange(this.sessionId, req.entryId, actionId === 'change' ? 'change' : 'keep', this.check);
           break;
         case 'surface':
-          outcome = await this.store.answerSurfaceAccess(this.sessionId, req.entryId, actionId === 'allow' ? 'allow' : 'deny');
+          outcome = await this.store.answerSurfaceAccess(this.sessionId, req.entryId, actionId === 'allow' ? 'allow' : 'deny', this.check);
           break;
         case 'file_access':
           outcome = await this.store.declineFileAccess(this.sessionId, req.entryId);
           break;
         case 'device':
           outcome = await this.store.answerDeviceAccess(
-            this.sessionId, req.entryId, actionId === 'always' ? 'always' : (actionId === 'deny' ? 'deny' : 'session'));
+            this.sessionId, req.entryId, actionId === 'always' ? 'always' : (actionId === 'deny' ? 'deny' : 'session'), this.check);
           break;
         case 'project_mcp': {
           const choice = actionId === 'all' ? 'all' : (actionId === 'skip' ? 'skip' : 'use');
@@ -1339,6 +1339,7 @@ export struct RequestDock {
             req.entry?.botChange?.bot.keepSessions,
             undefined,
             decision === 'confirm' ? ['tools'] : undefined,
+            this.check,
           );
           outcome = {};
           break;
@@ -1368,6 +1369,7 @@ export struct RequestDock {
               : minBotGrantLevel(this.botGrantLevel, botTargetAccessRequestedLevel(e)),
             registerProject,
             decision !== 'decline' ? ['handoff'] : undefined,
+            this.check,
           );
           outcome = {};
           break;
