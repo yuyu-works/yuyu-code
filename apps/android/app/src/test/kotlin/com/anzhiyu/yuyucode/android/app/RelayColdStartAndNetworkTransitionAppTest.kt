@@ -263,8 +263,8 @@ class RelayColdStartAndNetworkTransitionAppTest {
         // Seamless handoff Wi-Fi (101L) -> 5G (202L): onAvailable(202L) fires RECOVERED; stale onLost(101L) is ignored.
         val handoff = filter.onAvailable(202L, cellularOnly = true, nowMs = 12_000L)
         assertEquals(Transition.RECOVERED, handoff.transition)
-        assertTrue(handoff.cellularOnly)
-        assertEquals(Transition.NONE, filter.onLost(101L, cellularOnly = true, nowMs = 12_050L).transition)
+        assertEquals(true, handoff.cellularOnly)
+        assertEquals(Transition.NONE, filter.onLost(101L, nowMs = 12_050L).transition)
         // Baseline LinkProperties for new network 202L does not double-trigger.
         assertEquals(
             Transition.NONE,
@@ -272,10 +272,10 @@ class RelayColdStartAndNetworkTransitionAppTest {
         )
 
         // True loss of active network 202L -> LOST, then recovery on 303L -> RECOVERED.
-        assertEquals(Transition.LOST, filter.onLost(202L, cellularOnly = false, nowMs = 20_000L).transition)
+        assertEquals(Transition.LOST, filter.onLost(202L, nowMs = 20_000L).transition)
         val recovered = filter.onAvailable(303L, cellularOnly = false, nowMs = 22_000L)
         assertEquals(Transition.RECOVERED, recovered.transition)
-        assertFalse(recovered.cellularOnly)
+        assertEquals(false, recovered.cellularOnly)
 
         // Case B: Cold start offline (initialNetworkHandle == null) -> first onAvailable MUST fire RECOVERED.
         val offlineStart = NetworkTransitionFilter(
@@ -283,6 +283,94 @@ class RelayColdStartAndNetworkTransitionAppTest {
             initialCellularOnly = false,
         )
         assertEquals(Transition.RECOVERED, offlineStart.onAvailable(404L, cellularOnly = true, nowMs = 500L).transition)
+    }
+
+    @Test
+    fun `only the current network can fill in missing capabilities`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = true)
+        val handoff = filter.onAvailable(2L, cellularOnly = null, nowMs = 100L)
+        assertEquals(Transition.RECOVERED, handoff.transition)
+        assertNull(handoff.cellularOnly)
+        assertTrue(filter.onCapabilitiesChanged(1L, false, 110L).stale)
+        assertTrue(filter.onLinkPropertiesChanged(1L, "old", false, 120L).stale)
+        assertTrue(filter.onLost(1L, 130L).stale)
+        assertNull(filter.onAvailable(2L, null, 140L).cellularOnly)
+
+        val wifi = filter.onCapabilitiesChanged(2L, false, 150L)
+        assertFalse(wifi.stale)
+        assertEquals(Transition.NONE, wifi.transition)
+        assertEquals(false, wifi.cellularOnly)
+        assertEquals(wifi, filter.onCapabilitiesChanged(2L, false, 160L))
+        assertEquals(wifi, filter.onLinkPropertiesChanged(2L, "new", false, 2_000L))
+        assertEquals(Transition.CHANGED, filter.onCapabilitiesChanged(2L, true, 2_010L).transition)
+        assertEquals(Transition.LOST, filter.onLost(2L, 2_020L).transition)
+        assertTrue(filter.onCapabilitiesChanged(2L, false, 2_030L).stale)
+        assertTrue(filter.onLinkPropertiesChanged(2L, "new", false, 2_040L).stale)
+    }
+
+    @Test
+    fun `learning the initial transport does not signal another handoff`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = null)
+        assertNull(filter.onAvailable(1L, null, 100L).cellularOnly)
+        val cellular = filter.onCapabilitiesChanged(1L, true, 110L)
+        assertEquals(Transition.NONE, cellular.transition)
+        assertEquals(true, cellular.cellularOnly)
+        assertEquals(Transition.RECOVERED, filter.onAvailable(2L, null, 120L).transition)
+        val wifi = filter.onLinkPropertiesChanged(2L, "wifi", false, 130L)
+        assertEquals(Transition.NONE, wifi.transition)
+        assertEquals(false, wifi.cellularOnly)
+        assertEquals(wifi, filter.onAvailable(2L, false, 140L))
+        assertEquals(wifi, filter.onLinkPropertiesChanged(2L, "wifi", null, 150L))
+        assertNull(filter.onCapabilitiesChanged(2L, null, 160L).cellularOnly)
+        assertEquals(wifi, filter.onLinkPropertiesChanged(2L, "wifi", false, 2_000L))
+    }
+
+    @Test
+    fun `queued cellular capabilities cannot resume a trial on another network or on a quick return`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = null)
+        val cellular = filter.onCapabilitiesChanged(1L, true, 100L)
+        val wifi = filter.onAvailable(2L, false, 110L)
+
+        // Only networkChanged should reach the host if the main queue drains now.
+        assertEquals(listOf(wifi), listOf(cellular, wifi).mapNotNull(filter::forDelivery))
+
+        // Even the handle and type match again, but the old update is still obsolete.
+        val back = filter.onAvailable(1L, true, 120L)
+        assertEquals(Transition.RECOVERED, back.transition)
+        assertEquals(listOf(back), listOf(cellular, wifi, back).mapNotNull(filter::forDelivery))
+    }
+
+    @Test
+    fun `loss invalidates queued Wi-Fi without swallowing a later recovery`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = null)
+        val wifi = filter.onCapabilitiesChanged(1L, false, 100L)
+        val lost = filter.onLost(1L, 110L)
+        assertEquals(Transition.LOST, lost.transition)
+        assertEquals(listOf(lost), listOf(wifi, lost).mapNotNull(filter::forDelivery))
+        assertNull(filter.forDelivery(filter.onCapabilitiesChanged(1L, false, 120L)))
+
+        val recovery = filter.onAvailable(1L, false, 130L)
+        assertEquals(listOf(recovery), listOf(wifi, lost, recovery).mapNotNull(filter::forDelivery))
+    }
+
+    @Test
+    fun `same network Wi-Fi fills in a pending handoff and survives duplicate callbacks`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = true)
+        val handoff = filter.onAvailable(2L, null, 100L)
+        val wifi = filter.onCapabilitiesChanged(2L, false, 110L)
+        filter.onAvailable(2L, false, 120L)
+        filter.onLost(1L, 130L)
+        assertEquals(handoff.copy(cellularOnly = false), filter.forDelivery(handoff))
+        assertEquals(wifi, filter.forDelivery(wifi))
+
+        val cellular = filter.onCapabilitiesChanged(2L, true, 140L)
+        assertEquals(Transition.CHANGED, cellular.transition)
+        assertEquals(listOf(cellular), listOf(handoff, wifi, cellular).mapNotNull(filter::forDelivery))
+
+        val unknown = filter.onCapabilitiesChanged(2L, null, 150L)
+        val restored = filter.onCapabilitiesChanged(2L, false, 160L)
+        assertNull(filter.forDelivery(unknown))
+        assertEquals(restored, filter.forDelivery(restored))
     }
 
     @Test
