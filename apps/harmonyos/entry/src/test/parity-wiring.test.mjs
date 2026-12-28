@@ -219,6 +219,67 @@ test('the desktop locks before new page actions are consumed, leaving legacy rou
   }
 });
 
+test('the status bar follows the visible page in both palettes and widths', () => {
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    for (const width of [390, 1366]) {
+      const { page, store } = phone(true);
+      page.viewportWidth = width;
+      page.palette = () => palette;
+      for (const tab of [0, 1, 2, 3]) {
+        page.currentTab = tab;
+        assert.equal(page.statusBarBackground(), palette.desk);
+      }
+      page.currentTab = 0;
+      for (const kind of ['you', 'need', 'search', 'usage']) {
+        page.pushShell({ kind });
+        assert.equal(page.statusBarBackground(), palette.desk, kind);
+        page.popRoute();
+      }
+      store.activeSessionId = 'a/s';
+      page.navStack = [{ id: 1, kind: 'session', sessionId: 'a/s' }];
+      assert.equal(page.statusBarBackground(), palette.app);
+      page.pushShell({ kind: 'search' });
+      assert.equal(page.statusBarBackground(), palette.desk);
+      page.popRoute();
+      assert.equal(page.statusBarBackground(), palette.app);
+      page.navStack = [];
+      if (width === 1366) assert.equal(page.statusBarBackground(), palette.app);
+      store.activeSessionId = null;
+      page.security.locked = true;
+      assert.equal(page.statusBarBackground(), palette.app);
+      page.security.locked = false;
+      store.showsOnboarding = true;
+      assert.equal(page.statusBarBackground(), palette.app);
+      store.showsOnboarding = false;
+      page.navStack = [{ id: 3, kind: 'host_desktop' }];
+      assert.equal(page.statusBarBackground(), palette.app);
+    }
+    const classic = phone(false).page;
+    classic.palette = () => palette;
+    assert.equal(classic.statusBarBackground(), palette.app);
+    classic.navStack = [{ id: 1, kind: 'task_detail' }];
+    assert.equal(classic.statusBarBackground(), palette.desk);
+  }
+});
+
+test('the frame owns the top inset for both creation forms in compact and split layouts', () => {
+  for (const width of [390, 1366]) {
+    const insets = [];
+    const { page } = phone(true, {
+      NewSessionPage: props => insets.push(['create', props.topInset]),
+      NewSubSessionPage: props => insets.push(['child', props.topInset]),
+    });
+    page.viewportWidth = width;
+    page.topInset = 42;
+    for (const kind of ['create', 'newSubSession']) {
+      page.navStack = [{ id: 1, kind, sessionId: 'a/s' }];
+      page.build = () => page.ShellLayout();
+      textOn(page);
+    }
+    assert.deepEqual(insets, [['create', 0], ['child', 0]]);
+  }
+});
+
 test('off keeps all legacy tabs, split session selection, settings, links and notifications', async () => {
   assert.equal(kit.IOS_PARITY_UI, false);
   const { page, calls, store, shortcut, link } = phone(false);

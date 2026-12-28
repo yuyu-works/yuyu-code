@@ -5036,6 +5036,24 @@ struct Index {
     }
   }
 
+  private statusBarBackground(): string {
+    const top = this.topRoute();
+    const colors = this.palette();
+    if (this.security.locked || this.store.showsOnboarding || this.isGated() || top?.kind === 'host_desktop') {
+      return colors.app;
+    }
+    if (top?.kind === 'task_detail' && !this.showsLostSource && !this.isSplitLayout()) return colors.desk;
+    if (!this.useShellTabs()) return colors.app;
+    if (!top) {
+      const thread = this.currentTab === 0 && this.isSplitLayout() &&
+        (this.store.activeSessionId !== null || this.activeBotId.length > 0);
+      return thread ? colors.app : colors.desk;
+    }
+    const page = top.parity?.kind;
+    return page === 'you' || page === 'need' || page === 'search' || page === 'usage' ||
+      page === 'library' || page === 'routines' || page === 'computers' ? colors.desk : colors.app;
+  }
+
   private coversVoiceInput(): boolean {
     const layout = this.layoutMetrics();
     return this.editCard !== null || this.computerPickerOpen || this.showingShortcuts || this.shareView.open || this.certOverlayOpen ||
@@ -5301,8 +5319,7 @@ struct Index {
       .height('100%')
       .padding(this.store.showsOnboarding || this.isGated() || this.topRoute()?.kind === 'host_desktop' ? 0 : { top: this.topInset })
       // The strip under the status bar goes on with the page below it.
-      .backgroundColor(this.topRoute()?.kind === 'task_detail' && !this.showsLostSource && !this.isSplitLayout()
-        ? this.palette().desk : this.palette().app)
+      .backgroundColor(this.statusBarBackground())
       .onAreaChange((_oldArea, newArea) => {
         this.phoneScreen = hasPhoneScreen();
         if (typeof newArea.width === 'number' && newArea.width > 0) {
