@@ -105,6 +105,8 @@ import {
 } from './display-wake'
 import { lockHostScreen, type ScreenLocker } from './screen-lock'
 import { ScreenLockNotices } from './screen-lock-notices'
+import { PRIVACY_SCREEN } from '@shared/yuyu/features'
+import { PrivacyScreen } from './privacy-screen'
 import { RemoteDrag } from './window-drag'
 
 /** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
@@ -428,6 +430,17 @@ export class RemoteDesktopHostService {
   private readonly platform: NodeJS.Platform
   private readonly log: NativePluginLogger
   private readonly bridge: RemoteDesktopPluginBridge
+  private readonly privacy = new PrivacyScreen(
+    async () => {
+      const { program, supported } = this.deps
+      if (!PRIVACY_SCREEN || !supported || !program || !this.isTurnedOn() || this.disposed) return
+      await this.ensurePluginStarted(program)
+      if (!this.disposed) return this.bridge.cover
+      return undefined
+    },
+    () => this.deps.getSettings(),
+    async () => (await import('./privacy-picture-system')).localPictures(),
+  )
   private readonly ownsBridge: boolean
   private readonly lockScreen: ScreenLocker
   private readonly wakeDisplay: DisplayWaker
@@ -1573,6 +1586,13 @@ export class RemoteDesktopHostService {
         }
         return this.handleRequestPermission(record.permission)
       }
+
+      case 'remoteDesktop.privacyInfo':
+        return this.privacy.info()
+      case 'remoteDesktop.choosePrivacyPicture':
+        return this.privacy.choose()
+      case 'remoteDesktop.previewPrivacy':
+        return this.privacy.preview()
 
       case 'remoteDesktop.disconnectAll':
         await this.disconnectByOwner()

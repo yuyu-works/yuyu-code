@@ -194,6 +194,14 @@ export type RemoteDesktopPermissionKind = (typeof REMOTE_DESKTOP_PERMISSION_KIND
 export const PRIVACY_LOOKS = ['clock', 'black', 'picture'] as const
 export type PrivacyLook = (typeof PRIVACY_LOOKS)[number]
 
+export function privacyTime(date: Date): string {
+  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+    .formatToParts(date)
+    .filter(({ type }) => type === 'hour' || type === 'minute')
+    .map(({ value }) => value)
+    .join(':')
+}
+
 /** Host-side persistent Remote Desktop settings slice (`settings.remoteDesktop`). */
 export interface RemoteDesktopSettings {
   enabled: boolean
@@ -621,6 +629,18 @@ export interface RemoteDesktopLocalContract {
     params: { permission: RemoteDesktopPermissionKind }
     result: RemoteDesktopHostStatus
   }
+  'remoteDesktop.privacyInfo': {
+    params: Record<string, never>
+    result: { supported: boolean; thumbnail: string | null }
+  }
+  'remoteDesktop.choosePrivacyPicture': {
+    params: Record<string, never>
+    result: string | null
+  }
+  'remoteDesktop.previewPrivacy': {
+    params: Record<string, never>
+    result: void
+  }
   'remoteDesktop.disconnectAll': {
     params: Record<string, never> | undefined
     result: { ok: true }
@@ -652,6 +672,9 @@ export const REMOTE_DESKTOP_REMOTE_METHODS = [
 export const REMOTE_DESKTOP_LOCAL_METHODS = [
   'remoteDesktop.probePermissions',
   'remoteDesktop.requestPermission',
+  'remoteDesktop.privacyInfo',
+  'remoteDesktop.choosePrivacyPicture',
+  'remoteDesktop.previewPrivacy',
   'remoteDesktop.disconnectAll',
 ] as const satisfies readonly RemoteDesktopLocalMethod[]
 

@@ -1,7 +1,9 @@
 import { app, BrowserWindow, dialog, nativeImage } from 'electron'
 import { writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
-import { t } from '../i18n'
+import { remote as en } from '@shared/locales/en/settings.json'
+import { remote as zh } from '@shared/locales/zh-CN/settings.json'
+import { locale, t } from '../i18n'
 import {
   convertMacPicture,
   PrivacyPictures,
@@ -74,6 +76,8 @@ export function localPictures() {
     thumbnail,
   )
   return {
+    locale: locale(),
+    hint: (locale() === 'zh-CN' ? zh : en).remoteDesktop.privacy.hint,
     current: () => store.current(),
     async choose(): Promise<string | null> {
       const options: Electron.OpenDialogOptions = {
