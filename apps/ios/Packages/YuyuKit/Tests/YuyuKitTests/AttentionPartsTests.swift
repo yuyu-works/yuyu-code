@@ -89,6 +89,37 @@ private func notification(_ kind: String, _ parts: JSONValue?, _ more: [String: 
     }
   }
 
+  @Test(arguments: ["permission", "waiting"], ["想运行 pnpm test", "Wants to run pnpm test"])
+  func approvesPendingCommand(kind: String, body: String) throws {
+    let entry = ThreadEntry(json: [
+      "kind": "tool", "id": "t", "title": "Shell", "toolKind": "execute", "status": "pending",
+      "content": [], "locations": [], "rawInput": #"{"command":"pnpm test"}"#,
+      "permission": [
+        "requestId": "r-1", "risk": "safe",
+        "options": [
+          ["id": "once", "kind": "allow_once", "name": "Allow once"],
+          ["id": "deny", "kind": "reject_once", "name": "Deny"],
+        ],
+      ],
+    ])
+    for localized in [false, true] {
+      var fields: JSONObject = [
+        "requestId": "r-1", "actionKind": "execute", "body": .string(body),
+        "actions": [
+          "allow": ["optionId": "once", "label": "Allow once"], "deny": ["optionId": "deny", "label": "Deny"],
+        ],
+      ]
+      if kind == "waiting" { fields["count"] = 1 }
+      if localized { fields["bodyTemplate"] = ["key": "attention.wantsToRun", "params": ["command": "pnpm test"]] }
+      let parts: JSONValue? = localized ? ["kind": "run", "command": "pnpm test"] : nil
+      let push = try content(kind, parts, fields)
+      let notice = try #require(kind == "waiting" ? LiveActivityShown(push).answer : PushNotice(push))
+      #expect(notice.allow == "once")
+      let id = try #require(notice.requestId)
+      #expect(PushNotice.checkNotificationAllow(entries: [entry], requestId: id) == .allow)
+    }
+  }
+
   @Test func leavesTheAnswersToTheHost() throws {
     let answers: [String: JSONValue] = [
       "requestId": "r-1", "agentId": "codex",

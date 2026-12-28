@@ -46,8 +46,6 @@ extension NotificationsModel {
       ) { client, _, checkHost in
         if allow {
           let liveEntries = try await InlineRequest.entries(client, sessionId)
-          try InlineRequest.checkAllow(
-            notice, entries: liveEntries, folder: sessionFolder, option: optionId, widget: revalidateWidget)
           if revalidateWidget {
             switch SessionsSnapshot.Row.revalidateWidgetAllow(
               entries: liveEntries,
@@ -581,8 +579,7 @@ extension NotificationsModel {
   }
 }
 
-/// A card is a snapshot. Compare the actual text and the one-time choice as well as its ids
-/// before dispatch. A new request can occupy exactly the same space on the Lock Screen.
+/// Re-read waiting requests before answering a notification, Live Activity or widget.
 private nonisolated enum InlineRequest {
   static func entries(_ client: HostClient, _ session: String) async throws -> [ThreadEntry] {
     do {
@@ -609,30 +606,6 @@ private nonisolated enum InlineRequest {
     guard let tool = matches.first else { throw HostRequestError(code: "not_found", message: "") }
     guard matches.count == 1 else { throw InlineApprovalRejected() }
     return tool
-  }
-
-  static func checkAllow(
-    _ notice: PushNotice, entries: [ThreadEntry], folder: String?, option: String, widget: Bool
-  ) throws {
-    let tool = try pending(notice, entries)
-    guard tool.commandInput == nil, let permission = tool.permission, permission.commandPreview == nil,
-      permission.questions?.isEmpty != false,
-      permission.plan == nil, permission.elicitation == nil,
-      let selected = permission.options.first(where: { $0.id == option }),
-      selected.kind == .allowOnce, !selected.choosesFullAccess,
-      let shown = notice.requestText, PushNotice.allowsRemoteQuickApproval(shown)
-    else { throw InlineApprovalRejected() }
-    let line = AskedSubject(tool, folder: folder).line
-    if widget {
-      guard shown.utf8.elementsEqual(line.utf8) else { throw InlineApprovalRejected() }
-    } else {
-      guard LiveActivityShown.allowsLocalInlineApproval(for: tool, folder: folder) else {
-        throw InlineApprovalRejected()
-      }
-      // Live Activity cards remove exactly this lead-in before drawing the command.
-      let command = shown.hasPrefix("Run ") ? String(shown.dropFirst(4)) : shown
-      guard command.utf8.elementsEqual(line.utf8) else { throw InlineApprovalRejected() }
-    }
   }
 
   static func checkQuestion(_ notice: PushNotice, _ client: HostClient, choice: Int? = nil) async throws {
