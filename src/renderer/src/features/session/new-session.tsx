@@ -32,7 +32,6 @@ import { resolveBotHomeHost } from '@shared/new-session-targets'
 import {
   providerEffortOptionId,
   resolveAgentDefaultProviderView,
-  resolveProviderEffortOption,
   supportsModelProviders,
 } from '@shared/agent-providers'
 import {
@@ -163,7 +162,7 @@ import {
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showDraftProvider } from '@renderer/stores/shown-provider'
-import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
+import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
@@ -289,14 +288,17 @@ import {
   type NoAgentReason,
 } from './new-session/start-options'
 import {
-  applyRole,
+  overrideRole,
+  resolveRoleDraft,
   roleStarted,
   suggestedAgent,
   toggleRole,
   useRoleChoice,
+  useStartRole,
+  type RoleNotice,
 } from './new-session/role-choice'
 import { usePreparedCommands } from './new-session/use-prepared-commands'
-import { useStartConfig } from './new-session/use-start-config'
+import { resolveStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
 import {
   chooseWorkflowPermissionMode,
@@ -1120,7 +1122,7 @@ function DraftComposer({
         : null,
     [parent, agentId, parentConfig, cachedEntry?.config],
   )
-  const config = useStartConfig(agentId, undefined, hostId, inheritedMode)
+  const { roles, role } = useStartRole(hostId, workflowMode)
   const providerState = useAgentProviderConfig(hostId, agentId)
   const { providers: hostProviders, config: agentProviderConfig } = providerState
   // 记录用户在当前 (hostId, agentId) 下显式选中的服务商或官方登录；未选时为 undefined。
@@ -1167,44 +1169,42 @@ function DraftComposer({
     if (!paneId || !agentId) return
     return showDraftProvider(paneId, { hostId, agentId, providerId: shownProviderId })
   }, [paneId, hostId, agentId, shownProviderId])
-  // The role chosen for the next session, which a workflow's steps replace with their own.
-  const roles = useYuyuRoles(hostId)
-  useEffect(() => {
-    void loadYuyuRoles(hostId)
-  }, [hostId])
-  const roleRef = useRoleChoice((s) => s.ref)
-  const role = workflowMode ? null : (roles.find((r) => r.ref === roleRef) ?? null)
-  const roleAgents = useMemo(() => (onAgents ?? []).filter(canStart), [onAgents])
-  useEffect(() => {
-    if (role) applyRole(role, agentId, roleAgents, hostId, config)
-  }, [role, agentId, roleAgents, hostId, config])
-  const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
-  const activePicks = useAgentOptionsStore((s) =>
-    agentId ? picksOf(s, hostId, agentId) : undefined,
+  const roleAgents = useMemo(() => menuAgents(onAgents ?? []), [onAgents])
+  const overrides = useRoleChoice((s) => s.overrides)
+  const manual = useAgentOptionsStore((s) => (agentId ? picksOf(s, hostId, agentId) : undefined))
+  const readyConfig = useAgentOptionsStore((s) =>
+    agentId ? preparedFor(s, hostId, agentId)?.summary?.prepared : undefined,
   )
-  const rawEffort = agentId
-    ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
-    : undefined
-  const effort = useMemo<SelectOption | undefined>(() => {
-    if (!agentId) return undefined
-    const harnessId = harnessOf(agentId)
-    const providerRecord = displayProvider
-      ? hostProviders.find((p) => p.id === displayProvider.providerId)
-      : undefined
-    const effortOptId = providerEffortOptionId(harnessId)
-    const picked =
-      effortOptId && typeof activePicks?.[effortOptId] === 'string'
-        ? (activePicks[effortOptId] as string)
-        : undefined
-    return resolveProviderEffortOption({
-      harnessId,
-      providerView: displayProvider,
-      providerRecord,
-      knownLevels: cachedEntry?.levels,
-      fallbackOption: rawEffort,
-      pickedValue: picked,
-    })
-  }, [agentId, displayProvider, rawEffort, hostProviders, activePicks, cachedEntry?.levels])
+  const draftFor = useCallback(
+    (entry: typeof cachedEntry, picks: typeof manual, prepared: typeof readyConfig) =>
+      resolveRoleDraft(
+        role,
+        agentId,
+        roleAgents,
+        hostId,
+        overrides,
+        picks,
+        (values) => resolveStartConfig(entry, values, prepared, inheritedMode, !!role),
+        agentId && displayProvider
+          ? {
+              harnessId: harnessOf(agentId),
+              providerView: displayProvider,
+              providerRecord: hostProviders.find((p) => p.id === displayProvider.providerId),
+              knownLevels: entry?.levels,
+            }
+          : null,
+      ),
+    [agentId, displayProvider, hostId, hostProviders, inheritedMode, overrides, role, roleAgents],
+  )
+  const draft = useMemo(
+    () => draftFor(cachedEntry, manual, readyConfig),
+    [draftFor, cachedEntry, manual, readyConfig],
+  )
+  const { config } = draft
+  const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
+  const effort = config?.find(
+    (o): o is SelectOption => o.category === 'thought_level' && isSelect(o),
+  )
   // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
   const sessionPick = useMemo<StepPick | null>(() => {
     if (!agentId) return null
@@ -1499,7 +1499,9 @@ function DraftComposer({
       const entry = optionsOn(optionsState, hostId)[activeAgentId]
       const prepared = preparedFor(optionsState, hostId, activeAgentId)
       const preparedList = prepared?.summary?.prepared?.config
-      const picks = picksOf(optionsState, hostId, activeAgentId)
+      const latest = picksOf(optionsState, hostId, activeAgentId)
+      const resolvedDraft = draftFor(entry, latest, prepared?.summary?.prepared)
+      const picks = resolvedDraft.picks
       // Include the prepared session's effective values under any unsettled picks so sessions that
       // cannot adopt it (such as new worktrees or roles) keep one-off choices like permission mode.
       const baseOptions =
@@ -1508,6 +1510,9 @@ function DraftComposer({
               startMode: true,
               inheritedMode,
               prepared: preparedList,
+              role: !!role,
+              localModel: resolvedDraft.localModel,
+              provider: !!providerEffortId,
             })
           : null
       const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
@@ -1874,6 +1879,7 @@ function DraftComposer({
 
   // The role's suggested agent, when this computer has it, is the tray's agent; the user may change it.
   const chooseRole = (picked: YuyuRole, suggested: AgentId | null) => {
+    if (sending.current) return
     toggleRole(picked.ref)
     if (useRoleChoice.getState().ref !== null && suggested && paneId) {
       choosePaneAgent(paneId, suggested)
@@ -1978,14 +1984,25 @@ function DraftComposer({
     return targetConfig?.some((o) => o.id === optionId && o.category === 'thought_level') ?? false
   }
 
-  // New session's picks only change what the session starts with, which the send reads.
-  const pick = (optionId: string, value: string | boolean) => {
-    if (agentId) {
-      const sendToPrepared = !(
-        displayProvider !== null && isProviderEffortOption(agentId, optionId)
-      )
-      setOption(hostId, agentId, optionId, value, { sendToPrepared })
+  const pickDraftOption = (
+    targetId: AgentId,
+    optionId: string,
+    value: string | boolean,
+    onProvider = false,
+  ) => {
+    const level = isProviderEffortOption(targetId, optionId)
+    const localModel = targetId === agentId && draft.localModel
+    if (role) {
+      if (level) overrideRole('effort', hostId, targetId)
+      if (targetId === agentId && model?.id === optionId) overrideRole('model', hostId, targetId)
     }
+    setOption(hostId, targetId, optionId, value, {
+      sendToPrepared: !(level && (onProvider || localModel)),
+      roleModel: localModel && !onProvider,
+    })
+  }
+  const pick = (optionId: string, value: string | boolean) => {
+    if (agentId) pickDraftOption(agentId, optionId, value, displayProvider !== null)
     return Promise.resolve(true)
   }
   const mode: SelectOption | undefined = useMemo(() => {
@@ -2032,7 +2049,7 @@ function DraftComposer({
         ? { left: [], right: [], all: [] }
         : composerExtraSelectOptions(
             config,
-            { modeId: rawMode?.id, modelId: model?.id, effortId: rawEffort?.id },
+            { modeId: rawMode?.id, modelId: model?.id, effortId: effort?.id },
             { workflowMode },
           ),
     [
@@ -2044,7 +2061,7 @@ function DraftComposer({
       config,
       rawMode?.id,
       model?.id,
-      rawEffort?.id,
+      effort?.id,
     ],
   )
   const modeControl = useModeControl(mode, pickMode, { scopeKey: modeScopeKey })
@@ -2106,11 +2123,13 @@ function DraftComposer({
     modelOptionId,
     pendingOptions,
   }: UnifiedModelPick): void => {
+    if (sending.current) return
     for (const [optId, optVal] of Object.entries(pendingOptions)) {
-      setOption(hostId, nextAgentId, optId, optVal)
+      pickDraftOption(nextAgentId, optId, optVal)
     }
     if (modelOptionId && modelValue !== null) {
-      setOption(hostId, nextAgentId, modelOptionId, modelValue)
+      if (role && nextAgentId !== agentId) overrideRole('model', hostId, nextAgentId)
+      pickDraftOption(nextAgentId, modelOptionId, modelValue)
     }
     if (nextAgentId !== agentId) {
       choose(nextAgentId)
@@ -2123,13 +2142,14 @@ function DraftComposer({
     pendingOptions: Record<string, string | boolean>,
   ): void => {
     const selectingProvider = Boolean(selection.provider && selection.protocol)
+    if (sending.current) return
+    if (role) overrideRole('model', hostId, targetAgentId)
     if (selectingProvider) {
       const effortId = providerEffortOptionId(harnessOf(targetAgentId))
       if (effortId) clearOptionRefused(hostId, targetAgentId, effortId)
     }
     for (const [optId, optVal] of Object.entries(pendingOptions)) {
-      const sendToPrepared = !(selectingProvider && isProviderEffortOption(targetAgentId, optId))
-      setOption(hostId, targetAgentId, optId, optVal, { sendToPrepared })
+      pickDraftOption(targetAgentId, optId, optVal, selectingProvider)
     }
     const targetKey = `${hostId ?? ''}:${targetAgentId}`
     const targetModelOptId =
@@ -2152,13 +2172,14 @@ function DraftComposer({
       return
     }
     setDraftProviderState({ key: targetKey, value: null })
-    if (targetModelOptId) setOption(hostId, targetAgentId, targetModelOptId, selection.modelId)
+    if (targetModelOptId) pickDraftOption(targetAgentId, targetModelOptId, selection.modelId)
     if (targetAgentId !== agentId) choose(targetAgentId)
   }
 
   const stableKeyDown = useStableCallback(onKeyDown)
   const stableChooseRole = useStableCallback(chooseRole)
   const stableClearRole = useCallback(() => {
+    if (sending.current) return
     roleStarted()
     requestAnimationFrame(() => editor.current?.focus())
   }, [editor])
@@ -2589,7 +2610,13 @@ function DraftComposer({
             )
           ))}
         {!inBotMode && agentId && role && (
-          <RoleNotices role={role} agentId={agentId} agents={roleAgents} hostId={hostId} />
+          <RoleNotices
+            role={role}
+            agentId={agentId}
+            agents={roleAgents}
+            hostId={hostId}
+            notices={draft.notices}
+          />
         )}
         {!inBotMode && agentId && <StartNotices agentId={agentId} hostId={hostId} />}
         {!inBotMode && stopped && !(noAgent && guide) && (
@@ -2612,14 +2639,15 @@ function RoleNotices({
   agentId,
   agents,
   hostId,
+  notices,
 }: {
   role: YuyuRole
   agentId: AgentId
   agents: readonly { id: AgentId }[]
   hostId: string | null
+  notices: RoleNotice[]
 }) {
   const { t } = useTranslation('session')
-  const notices = useRoleChoice((s) => s.notices)
   const { agent } = role.suggests
   const lines = [
     ...(agent && !suggestedAgent(agents, agent)
