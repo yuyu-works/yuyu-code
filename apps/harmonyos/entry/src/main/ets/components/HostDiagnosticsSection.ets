@@ -12,11 +12,15 @@ import {
 } from '@yuyu/kit';
 import type { HostDiagnosticsStatus, RecordedSpan } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import { formatBotActionFailure } from '../state/BotActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
+import { SettingSwitch } from './SettingSwitch';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 
@@ -30,14 +34,16 @@ export struct HostDiagnosticsBanners {
   onStopAndReport: (span?: RecordedSpan) => void = () => {};
   onOpenDiagnostics: () => void = () => {};
 
-  @State nowMs: number = Date.now();
+  /** Now by the clock of the computer, which set these times. */
+  @State nowMs: number = 0;
   @State stopping: boolean = false;
   private ticker: number = -1;
 
   aboutToAppear(): void {
+    this.nowMs = this.store.hostClockNow(this.hostId);
     this.ticker = setInterval((): void => {
       if (this.diag()?.recording !== undefined) {
-        this.nowMs = Date.now();
+        this.nowMs = this.store.hostClockNow(this.hostId);
       }
     }, 1000);
   }
@@ -142,17 +148,19 @@ export struct HostDiagnosticsSection {
   @Prop textSizeIndex: number = 2;
   onOpenReport: (span?: RecordedSpan) => void = () => {};
 
-  @State nowMs: number = Date.now();
+  /** Now by the clock of the computer, which set these times. */
+  @State nowMs: number = 0;
   @State busy: boolean = false;
   @State confirmDeleteVerbose: boolean = false;
   @State confirmRestartNormally: boolean = false;
   private ticker: number = -1;
 
   aboutToAppear(): void {
+    this.nowMs = this.store.hostClockNow(this.hostId);
     void this.store.refreshHostDiagnostics(this.hostId).catch((): void => {});
     this.ticker = setInterval((): void => {
       if (this.diag()?.recording !== undefined) {
-        this.nowMs = Date.now();
+        this.nowMs = this.store.hostClockNow(this.hostId);
       }
     }, 1000);
   }
@@ -166,6 +174,13 @@ export struct HostDiagnosticsSection {
     const _rev = this.store.hostAdminRevision;
     void _rev;
     return this.store.hostDiagnosticsByHost[this.hostId] ?? {};
+  }
+
+  /** Until when the computer keeps detailed records, which is one of its settings. */
+  private verboseUntil(): number | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    return this.store.hostSettingsByHost[this.hostId]?.diagnostics?.verboseUntil;
   }
 
   private isDesktopHost(): boolean {
@@ -188,28 +203,27 @@ export struct HostDiagnosticsSection {
   private async toggleRecording(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
+    const wasRecording = this.diag().recording !== undefined;
     try {
-      if (this.diag().recording !== undefined) {
+      if (wasRecording) {
         const res = await this.store.stopDiagnosticsRecording(this.hostId);
         this.onOpenReport(res?.span);
       } else {
         await this.store.startDiagnosticsRecording(this.hostId);
-        this.nowMs = Date.now();
+        this.nowMs = this.store.hostClockNow(this.hostId);
       }
-    } catch {
-      // Host unavailable.
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  private async toggleVerbose(next: boolean): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await this.store.setDiagnosticsVerbose(this.hostId, next);
-    } catch {
-      // Ignore error.
+    } catch (error) {
+      showAppToast(
+        formatAppActionFailure(
+          wasRecording ? 'diagnostics_stop_recording' : 'diagnostics_start_recording',
+          error as BotActionError,
+          this.language,
+        ),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
     } finally {
       this.busy = false;
     }
@@ -221,8 +235,8 @@ export struct HostDiagnosticsSection {
     try {
       await this.store.clearDiagnosticsVerbose(this.hostId);
       this.confirmDeleteVerbose = false;
-    } catch {
-      // Ignore error.
+    } catch (error) {
+      showAppToast(formatBotActionFailure('', error as BotActionError, this.language), '', undefined, 'alert');
     } finally {
       this.busy = false;
     }
@@ -234,8 +248,8 @@ export struct HostDiagnosticsSection {
     try {
       await this.store.restartHostNormally(this.hostId);
       this.confirmRestartNormally = false;
-    } catch {
-      // Ignore error.
+    } catch (error) {
+      showAppToast(formatBotActionFailure('', error as BotActionError, this.language), '', undefined, 'alert');
     } finally {
       this.busy = false;
     }
@@ -306,28 +320,30 @@ export struct HostDiagnosticsSection {
             Text(hostAdminStrings(this.language).detailedRecordsTitle)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontColor(this.palette.ink);
-            Text(isHostVerboseActive(this.diag(), this.nowMs)
-              ? `${hostVerboseHoursLeft(this.diag(), this.nowMs)} ${hostAdminStrings(this.language).detailedRecordsHoursLeft}`
+            Text(isHostVerboseActive(this.verboseUntil(), this.nowMs)
+              ? `${hostVerboseHoursLeft(this.verboseUntil(), this.nowMs)} ${hostAdminStrings(this.language).detailedRecordsHoursLeft}`
               : hostAdminStrings(this.language).detailedRecordsSubtitle)
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(isHostVerboseActive(this.diag(), this.nowMs) ? this.palette.control : this.palette.ink3);
+              .fontColor(isHostVerboseActive(this.verboseUntil(), this.nowMs) ? this.palette.control : this.palette.ink3);
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1);
 
-          Toggle({ type: ToggleType.Switch, isOn: isHostVerboseActive(this.diag(), this.nowMs) })
-            .selectedColor(this.palette.switchOn)
-            .enabled(!this.busy)
-            .onChange((isOn: boolean): void => {
-              if (isOn !== isHostVerboseActive(this.diag(), this.nowMs)) {
-                void this.toggleVerbose(isOn);
-              }
-            });
+          SettingSwitch({
+            on: isHostVerboseActive(this.verboseUntil(), this.nowMs),
+            usable: !this.busy,
+            onColor: this.palette.switchOn, track: this.palette.track,
+            onSet: async (isOn: boolean): Promise<void> => {
+              await this.store.setDiagnosticsVerbose(this.hostId, isOn);
+              this.nowMs = Date.now();
+              this.confirmDeleteVerbose = false;
+            },
+          });
         }
         .padding({ left: 14, right: 14, top: 10, bottom: 10 })
         .width('100%');
 
-        if (isHostVerboseActive(this.diag(), this.nowMs)) {
+        if (this.diag().canClearVerbose === true && !isHostVerboseActive(this.verboseUntil(), this.nowMs)) {
           Divider().color(this.palette.lineSubtle).margin({ left: 14 });
           if (this.confirmDeleteVerbose) {
             Column({ space: 8 }) {

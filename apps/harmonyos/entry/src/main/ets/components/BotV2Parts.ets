@@ -61,10 +61,7 @@ export function copyPlainText(text: string, toastMessage: string = ''): void {
   }
 }
 
-/**
- * Decodes a Base64url `.zip` Bot export archive and lets the user save it via DocumentViewPicker
- * (falling back to the app cache directory when the picker is unavailable).
- */
+/** A saved archive can authorize deletion. Only a complete write to the chosen destination counts. */
 export async function saveBotExportZip(
   context: common.UIAbilityContext,
   exported: BotExportResult,
@@ -74,32 +71,19 @@ export async function saveBotExportZip(
     throw new Error('Invalid archive payload');
   }
   const safeName = exported.fileName.length > 0 ? exported.fileName : 'bot-backup.zip';
+  const saveOpts = new picker.DocumentSaveOptions();
+  saveOpts.newFileNames = [safeName];
+  saveOpts.fileSuffixChoices = ['.zip'];
+  const uris = await new picker.DocumentViewPicker(context).save(saveOpts);
+  if (uris.length === 0 || uris[0].length === 0) return '';
+  const file = await fileIo.open(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
   try {
-    const saveOpts = new picker.DocumentSaveOptions();
-    saveOpts.newFileNames = [safeName];
-    saveOpts.fileSuffixChoices = ['.zip'];
-    const uris = await new picker.DocumentViewPicker(context).save(saveOpts);
-    if (uris.length > 0) {
-      const targetUri = uris[0];
-      const file = await fileIo.open(targetUri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      try {
-        await fileIo.write(file.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-      } finally {
-        await fileIo.close(file);
-      }
-      return safeName;
-    }
-    return '';
-  } catch {
-    const fallbackPath = `${context.cacheDir}/${safeName}`;
-    const file = await fileIo.open(fallbackPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-    try {
-      await fileIo.write(file.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-    } finally {
-      await fileIo.close(file);
-    }
-    return safeName;
+    const written = await fileIo.write(file.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    if (written !== bytes.byteLength) throw new Error('Incomplete archive');
+  } finally {
+    await fileIo.close(file);
   }
+  return safeName;
 }
 
 @Component

@@ -212,6 +212,7 @@ export function parseProviderModel(raw: unknown, defaultSource?: string): Provid
     name: optStr(o.name),
     enabled: bool(o.enabled, true),
     contextWindow: optNum(o.contextWindow) ?? optNum(o.contextLength) ?? optNum(o.context),
+    codexKeepsWindow: optBool(o.codexKeepsWindow),
     maxOutput: optNum(o.maxOutput) ?? optNum(o.maxOutputTokens),
     pricing: parsePricing(o.price ?? o.pricing),
     custom: source !== undefined ? source === 'custom' : optBool(o.custom),

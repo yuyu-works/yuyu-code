@@ -29,6 +29,7 @@ import type { YuyuStrings } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { connectionSponsorStrings } from '../ConnectionStrings';
 import { hostStorageStrings } from '../HostStorageStrings';
+import { yuyuAppText } from '../YuyuAppText';
 import { devicePreviewText } from '../YuyuDeviceText';
 import { hostFilesCopy } from '../YuyuHostFilesText';
 import { yuyuInstanceCopy } from '../YuyuInstanceText';
@@ -248,7 +249,7 @@ export struct YuyuComputersPage {
       case 'details': line.title = s.hostsDetails; line.icon = 'info'; break;
       case 'archived': line.title = h.hostManageArchived; line.icon = 'archive-box'; break;
       case 'newSession': line.title = w.newHere; line.icon = 'new-session'; break;
-      case 'rename': line.title = h.renameHost; line.icon = 'edit'; break;
+      case 'rename': line.title = yuyuAppText(s.language).renameHost; line.icon = 'edit'; break;
       case 'retry': line.title = s.hostsReconnect; line.icon = 'refresh'; break;
       case 'remove': line.title = s.hostsRemoveFromDevice; line.icon = 'unlink'; line.danger = true; break;
     }

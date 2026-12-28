@@ -49,9 +49,22 @@ export interface DiscoveryConfirmRequest {
   code: string;
   startedAt: number;
   expiresAt: number;
+  /** How long it had left when the computer sent it, for a reader whose clock is not its own. */
+  remainingMs?: number;
   deviceConfirmed: boolean;
   transcript?: DiscoveryTranscript;
   group?: DiscoveryPairGroup;
+}
+
+/**
+ * When a request that came at `arrivedMs` ends by this phone's clock: from the time it had left, or
+ * by the computer's own time from a computer that does not say.
+ */
+export function discoveryEndsAt(request: DiscoveryConfirmRequest, arrivedMs: number): number {
+  if (request.remainingMs === undefined) {
+    return request.expiresAt;
+  }
+  return arrivedMs + Math.min(request.remainingMs, Math.max(0, request.expiresAt - request.startedAt));
 }
 
 export interface DiscoveryClosedRequest {
@@ -326,6 +339,10 @@ export function parseDiscoveryRequestEvent(raw: unknown): DiscoveryRequestEvent 
       expiresAt,
       deviceConfirmed,
     };
+    const remainingMs = req['remainingMs'];
+    if (typeof remainingMs === 'number' && Number.isFinite(remainingMs) && remainingMs >= 0) {
+      confirm.remainingMs = remainingMs;
+    }
     if (transcript !== undefined) {
       confirm.transcript = transcript;
     }

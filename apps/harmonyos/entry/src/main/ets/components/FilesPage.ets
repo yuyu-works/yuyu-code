@@ -23,6 +23,7 @@ import {
 } from '@yuyu/kit';
 import type { FileTreeRow, GitChangedFileItem, HighlightSpan, IgnoredFileTree, ProjectFolderList } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import { isTrashUnavailableError } from '../state/GitFilesProtocol';
 import { HostCallError } from '../state/HostSessions';
 import { HostFileExport } from '../state/HostFileTransfer';
@@ -391,7 +392,7 @@ export struct FilesPage {
         this.changesMap = map;
       }
     } catch (err) {
-      if (!keepTree && current()) this.errorText = err instanceof Error ? err.message : String(err);
+      if (!keepTree && current()) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       if (version === this.loadVersion) this.loading = false;
     }
@@ -1285,13 +1286,12 @@ export struct FilesPage {
           else action.dismiss();
         },
       });
-      Column().width(0).height(0).bindSheet($$this.promptOpen, this.PromptDialogSheet, {
-        onWillAppear: (): void => backSteps.notifyCover(),
-        height: SheetSize.MEDIUM, showClose: false,
+      Column().width(0).height(0).bindSheet($$this.promptOpen, this.PromptDialogSheet, { height: SheetSize.MEDIUM,
+        onWillAppear: (): void => backSteps.notifyCover(), showClose: false,
       });
       Column().width(0).height(0).bindSheet($$this.deleteConfirmOpen, this.DeleteConfirmSheet, {
         onWillAppear: (): void => backSteps.notifyCover(),
-        height: SheetSize.MEDIUM, showClose: false,
+        height: SheetSize.FIT_CONTENT, showClose: false,
       });
     }
     .width('100%').height('100%');

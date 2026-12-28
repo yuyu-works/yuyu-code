@@ -1,3 +1,8 @@
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
+import * as choiceMenu from '../main/ets/state/ChoiceMenuModel.ts';
+import { PublishedNotices } from '../main/ets/state/PublishedNotices.ts';
+import { formatBotCount } from '../main/ets/state/BotCountText.ts';
+import * as botFeedback from '../main/ets/state/BotActionFeedback.ts';
 // The share sheet, the notification of a finished job and a Bot's settings (#408), pressed through on the
 // app's own store. Every request is judged by the host's own checks.
 
@@ -21,7 +26,6 @@ import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefus
 import { personalAgentCopy, shareFailureReason, shareFailureText, shareFailureTitle } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { teamForPage, teamInFront } from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import { teamOverviewRows } from '../main/ets/yuyu/YuyuTeamViewText.ts';
-import { waitingNotification } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { openApp } from './app-store.mjs';
 
 const { createValidators } = await hostModule('agent-host/validate.ts');
@@ -51,6 +55,7 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
   const told = [];
   const removed = [];
   const app = openApp(new Map(), {
+    ...botFeedback, LiveHost: { pairingKey: id => id },
     showAppToast: (message) => told.push(message),
     cleanupStagedShareFiles: (uris) => removed.push(...uris),
     SharedFileError: class extends Error {}, botActionErrorWords, shareFailureText, shareRefusal,
@@ -410,8 +415,7 @@ test('a share that takes the place of another is the one on screen', () => {
 function phone(mac) {
   const published = [];
   const system = {
-    ...parts, ...noticeAnswers, waitingNotification, notificationPermissionOption,
-    canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
+    ...parts, ...noticeAnswers, PublishedNotices, notificationPermissionOption, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
     NOTIFICATION_STATE_KEY: 'n', NOTIFICATION_INLINE_REPLY_KEY: 'r',
     preferences: { getPreferencesSync: () => ({ getSync: (_, or) => or, putSync() {}, flush: async () => {} }) },
     util: { generateRandomUUID: () => `button-${published.length}` },
@@ -521,7 +525,8 @@ test('a finished job without an artifact opens its chat, also without an assista
 let switches = [];
 const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
   securityLock: { mayChooseFullAccess: async () => true }, ...accessText,
-  ...parts, HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
+  ...parts, ...load('components/ChoiceMenu.ets', choiceMenu), friendlyErrorWords, formatBotCount, ...botFeedback,
+  HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
   botHandoffState: botHelpers.botHandoffState, botHasDeliveryRules: () => false, movedBotChatsText,
 });
 

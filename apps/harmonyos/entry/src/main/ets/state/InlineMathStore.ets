@@ -1,17 +1,50 @@
+// ArkUI AppStorage bridge for off-screen KaTeX math rendering (inline and display blocks) and PixelMap caching.
 
 import { image } from '@kit.ImageKit';
 import {
+  appendInlineMathWidthBucket,
   argbHexToCssColor,
   buildInlineMathKey,
+  computeEffectiveFontVp,
+  computeMathSnapshotSize,
   fitInlineMathSize,
+  formulaExpectsVisibleInk,
   InlineMathCache,
   InlineMathCacheEntry,
   InlineMathRequest,
   MAX_INLINE_MATH_TRANSIENT_RETRIES,
+  MAX_MATH_SNAPSHOT_PIXELS,
+  mathWidthBucket,
+  maxInlineMathWidthVp,
+  resolveMathContainerWidthVp,
+  sentinelRgbForToken,
+  verifyMathSnapshotBuffer,
 } from './InlineMathCache';
+import type { MathSnapshotSize, SentinelRgb, SnapshotPixelFormat, SnapshotVerifyResult } from './InlineMathCache';
 
-export { argbHexToCssColor, buildInlineMathKey, fitInlineMathSize };
-export type { InlineMathCacheEntry, InlineMathRequest };
+export {
+  appendInlineMathWidthBucket,
+  argbHexToCssColor,
+  buildInlineMathKey,
+  computeEffectiveFontVp,
+  computeMathSnapshotSize,
+  fitInlineMathSize,
+  formulaExpectsVisibleInk,
+  MAX_MATH_SNAPSHOT_PIXELS,
+  mathWidthBucket,
+  maxInlineMathWidthVp,
+  resolveMathContainerWidthVp,
+  sentinelRgbForToken,
+  verifyMathSnapshotBuffer,
+};
+export type {
+  InlineMathCacheEntry,
+  InlineMathRequest,
+  MathSnapshotSize,
+  SentinelRgb,
+  SnapshotPixelFormat,
+  SnapshotVerifyResult,
+};
 
 export const INLINE_MATH_REVISION_KEY = 'kettu_inline_math_revision';
 export const INLINE_MATH_ACTIVE_KEY = 'kettu_inline_math_active';
@@ -23,7 +56,7 @@ class InlineMathStore {
   private wakeupHandler: (() => void) | undefined = undefined;
 
   constructor() {
-    this.cache = new InlineMathCache<image.PixelMap>(96, (pm: image.PixelMap): void => {
+    this.cache = new InlineMathCache<image.PixelMap>(128, (pm: image.PixelMap): void => {
       try {
         void pm.release().catch((): void => {});
       } catch {
@@ -84,11 +117,17 @@ class InlineMathStore {
     }
   }
 
-  request(tex: string, colorHex: string, fontSizeVp: number, dark: boolean): string {
+  request(
+    tex: string,
+    colorHex: string,
+    fontSizeVp: number,
+    dark: boolean,
+    display: boolean = false,
+  ): string {
     const cleanTex = tex.trim();
-    const key = buildInlineMathKey(cleanTex, colorHex, fontSizeVp, dark);
+    const key = buildInlineMathKey(cleanTex, colorHex, fontSizeVp, dark, display);
     if (cleanTex.length === 0) return key;
-    const queued = this.cache.request(cleanTex, colorHex, fontSizeVp, dark);
+    const queued = this.cache.request(cleanTex, colorHex, fontSizeVp, dark, display);
     if (queued) {
       this.clearRetryTimer(key);
       this.notifyWakeup();
@@ -125,7 +164,8 @@ class InlineMathStore {
       clearTimeout(timer);
     }
     this.retryTimers.clear();
-    if (this.cache.retryRetainedTransientFailures()) {
+    const retried = this.cache.retryRetainedTransientFailures();
+    if (retried || this.cache.hasPending()) {
       this.notifyWakeup();
     }
   }
@@ -138,11 +178,19 @@ class InlineMathStore {
     } catch {}
   }
 
-  resolveFailed(key: string, errorStart: number, isParseError: boolean): void {
+  resolveFailed(key: string, errorStart: number, isParseError: boolean, errorMessage?: string): void {
     if (isParseError) {
       this.clearRetryTimer(key);
     }
-    const rev = this.cache.resolveFailed(key, errorStart, isParseError);
+    const rev = this.cache.resolveFailed(key, errorStart, isParseError, errorMessage);
+    try {
+      AppStorage.setOrCreate<number>(INLINE_MATH_REVISION_KEY, rev);
+    } catch {}
+  }
+
+  resolveSourceFallback(key: string): void {
+    this.clearRetryTimer(key);
+    const rev = this.cache.resolveSourceFallback(key);
     try {
       AppStorage.setOrCreate<number>(INLINE_MATH_REVISION_KEY, rev);
     } catch {}

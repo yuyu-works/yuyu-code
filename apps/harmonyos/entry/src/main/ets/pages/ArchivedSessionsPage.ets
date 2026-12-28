@@ -4,6 +4,7 @@
 // Dust-Dissolve deletion, and Select batch mode with floating Liquid Glass bar.
 
 import {
+  activeProjectOwnerByPath,
   archivedAgentFacets,
   archivedFilterAll,
   archivedFilterNoProject,
@@ -111,6 +112,11 @@ export struct ArchivedSessionsPage {
     });
   }
 
+  private projectOwners(): Map<string, string> | undefined {
+    if (this.initialHostId === null) return undefined;
+    return activeProjectOwnerByPath(this.store.projectsForHost(this.initialHostId));
+  }
+
   private filtered(): SessionSummary[] {
     return filterArchivedSessions(
       this.scopedAll(),
@@ -119,6 +125,7 @@ export struct ArchivedSessionsPage {
       this.query,
       (p: string): string => this.resolveProjectName(p),
       (a: string): string => this.resolveAgentName(a),
+      this.projectOwners(),
     );
   }
 
@@ -131,6 +138,7 @@ export struct ArchivedSessionsPage {
       this.scopedAll(),
       (p: string): string => this.resolveProjectName(p),
       projectStrings(this.lang()).noProject,
+      this.projectOwners(),
     );
   }
 

@@ -7,6 +7,7 @@
 //   bot_change entry via answerBotChange(..., 'confirm', undefined, created.id) and navigates to BotPage.
 
 import { showAppAlert } from '../state/AppAlert';
+import { LengthMetrics } from '@kit.ArkUI';
 import {
   BOT_DEFAULT_CHAT_LEVEL,
   BOT_EXAMPLE_SPECS,
@@ -22,6 +23,7 @@ import {
   reconcileNewBotAgent,
   reconcileNewBotHome,
   resolveBotChangeOriginAnswer,
+  modelNameOnly,
   sanitizeBotHandleInput,
   shouldSetCreatedBotAsPersonal,
   standardBotLimits,
@@ -38,8 +40,11 @@ import type {
   ConfigChoice,
   HostSummary,
   NewBotHostChoice,
+  ModelWords,
+  NamedModelChoice,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
@@ -76,10 +81,13 @@ import { BotAvatarPickerSheet } from '../components/BotAvatarPickerSheet';
 import { BotAvatarView } from '../components/BotAvatarView';
 import { BotMiniTag } from '../components/BotBadges';
 import { BotGrantLevelPill, BotSshLevelPill } from '../components/BotV2Parts';
+import { ChoiceMenu } from '../components/ChoiceMenu';
+import type { ChoiceMenuItem } from '../components/ChoiceMenu';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
+import { ModelMenuItem, ModelNameLine } from '../components/ComposerParts';
 
 @Component
 export struct NewBotPage {
@@ -470,9 +478,9 @@ export struct NewBotPage {
     return choices.filter((c: ConfigChoice): boolean => !isDefaultChoice(c));
   }
 
-  private currentModelLabel(): string {
-    if (this.model.length === 0) return botV2Strings(this.lang()).agentDefault;
-    return this.store.formatModelChoiceLabel(this.hostId, this.agentId, this.model) ?? this.model;
+  private currentModelWords(): ModelWords {
+    if (this.model.length === 0) return modelNameOnly(botV2Strings(this.lang()).agentDefault);
+    return this.store.modelWordsFor(this.hostId, this.agentId, this.model);
   }
 
   private currentEffortLabel(): string {
@@ -527,8 +535,8 @@ export struct NewBotPage {
       this.presentNextFullAccessConfirm();
       return;
     }
-    const locks = securityLock.lockCount;
     const targetHostId = this.hostId;
+    const locks = securityLock.lockCount;
     const targetHostName = this.store.hostById(targetHostId)?.name;
     const originHostId = this.originHostId;
     const prefill = this.prefill;
@@ -644,7 +652,7 @@ export struct NewBotPage {
       this.createError = setAsPersonal
         ? botActionErrorWords(error as Error, trimmedName, personalAgentCopy(this.lang()).jobActionFailed,
           this.lang(), targetHostName)
-        : (error as Error).message;
+        : friendlyErrorWords(error, this.lang());
     } finally {
       this.creating = false;
     }
@@ -660,46 +668,56 @@ export struct NewBotPage {
     }
   }
 
+  private hostMenuItems(): ChoiceMenuItem[] {
+    return this.onlineHosts().map((h: HostSummary): ChoiceMenuItem => ({
+      key: `nh-${h.id}`,
+      label: visibleInlineText(h.name),
+      selected: this.hostId === h.id,
+      action: (): void => {
+        if (this.store.isHostConnected(h.id)) this.selectHomeHost(h);
+      },
+    }));
+  }
+
   private homeHostDisplayName(hostId: string): string {
     return visibleInlineText(this.store.hostById(hostId)?.name ?? hostId);
   }
 
   @Builder
   private HostMenu() {
-    Menu() {
-      ForEach(this.onlineHosts(), (h: HostSummary) => {
-        MenuItem({ content: (this.hostId === h.id ? '✓ ' : '') + visibleInlineText(h.name) })
-          .onClick((): void => {
-            this.selectHomeHost(h);
-          });
-      }, (h: HostSummary): string => h.id);
-    }
+    ChoiceMenu({ items: this.hostMenuItems(), lang: this.lang() });
+  }
+
+  private agentMenuItems(): ChoiceMenuItem[] {
+    return this.hostAgents().map((a: LiveAgent): ChoiceMenuItem => ({
+      key: `na-${a.id}`,
+      label: visibleInlineText(a.name),
+      selected: this.agentId === a.id,
+      action: (): void => {
+        if (this.creating || !this.hostAgents().some((agent: LiveAgent): boolean => agent.id === a.id)) return;
+        this.agentId = a.id;
+        this.model = '';
+        this.effort = '';
+      },
+    }));
   }
 
   @Builder
   private AgentMenu() {
-    Menu() {
-      ForEach(this.hostAgents(), (a: LiveAgent) => {
-        MenuItem({ content: (this.agentId === a.id ? '✓ ' : '') + a.name })
-          .onClick((): void => {
-            this.agentId = a.id;
-            this.model = '';
-            this.effort = '';
-          });
-      }, (a: LiveAgent): string => a.id);
-    }
+    ChoiceMenu({ items: this.agentMenuItems(), lang: this.lang() });
   }
 
   @Builder
   private ModelMenu() {
     Menu() {
-      MenuItem({ content: (this.model.length === 0 ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
+      MenuItem(ModelMenuItem('', modelNameOnly(botV2Strings(this.lang()).agentDefault),
+        this.model.length === 0, this.palette))
         .onClick((): void => {
           this.model = '';
           this.effort = '';
         });
-      ForEach(this.modelChoices(), (c: ConfigChoice) => {
-        MenuItem({ content: (this.model === c.value ? '✓ ' : '') + c.name })
+      ForEach(this.store.startModelWords(this.hostId, this.agentId), (c: NamedModelChoice) => {
+        MenuItem(ModelMenuItem('', c.words, this.model === c.value, this.palette))
           .onClick((): void => {
             this.model = c.value;
             const nextEffort = this.store.selectableEffortOption(this.hostId, this.agentId, c.value);
@@ -711,20 +729,33 @@ export struct NewBotPage {
               this.effort = '';
             }
           });
-      }, (c: ConfigChoice): string => `nm-${c.value}`);
+      }, (c: NamedModelChoice): string => `nm-${c.value}`);
     }
+  }
+
+  private effortMenuItems(): ChoiceMenuItem[] {
+    const items: ChoiceMenuItem[] = [{
+      key: 'ne-default',
+      label: botV2Strings(this.lang()).agentDefault,
+      selected: this.effort.length === 0,
+      action: (): void => { this.effort = ''; },
+    }];
+    const choices = this.effortChoices();
+    for (let i = 0; i < choices.length; i++) {
+      const c = choices[i];
+      items.push({
+        key: `ne-${c.value}`,
+        label: c.name,
+        selected: this.effort === c.value,
+        action: (): void => { this.effort = c.value; },
+      });
+    }
+    return items;
   }
 
   @Builder
   private EffortMenu() {
-    Menu() {
-      MenuItem({ content: (this.effort.length === 0 ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
-        .onClick((): void => { this.effort = ''; });
-      ForEach(this.effortChoices(), (c: ConfigChoice) => {
-        MenuItem({ content: (this.effort === c.value ? '✓ ' : '') + c.name })
-          .onClick((): void => { this.effort = c.value; });
-      }, (c: ConfigChoice): string => `ne-${c.value}`);
-    }
+    ChoiceMenu({ items: this.effortMenuItems(), lang: this.lang() });
   }
 
   private grantLabel(g: BotGrant): string {
@@ -829,7 +860,11 @@ export struct NewBotPage {
                   .layoutWeight(1);
                 Text(this.homeHostDisplayName(this.hostId))
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink3);
+                  .fontColor(this.palette.ink3)
+                  .textAlign(TextAlign.End)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1);
                 YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
               }
               .width('100%')
@@ -1059,7 +1094,11 @@ export struct NewBotPage {
                   .layoutWeight(1);
                 Text(this.homeHostDisplayName(this.hostId))
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink3);
+                  .fontColor(this.palette.ink3)
+                  .textAlign(TextAlign.End)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1);
                 YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
               }
               .width('100%')
@@ -1072,11 +1111,14 @@ export struct NewBotPage {
               Row({ space: 8 }) {
                 Text(botV2Strings(this.lang()).agentLabel)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
-                  .layoutWeight(1);
+                  .fontColor(this.palette.ink);
                 Text(this.store.agentNameForHost(this.hostId, this.agentId))
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink3);
+                  .fontColor(this.palette.ink3)
+                  .textAlign(TextAlign.End)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1);
                 YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
               }
               .width('100%')
@@ -1085,15 +1127,19 @@ export struct NewBotPage {
 
               if (this.modelChoices().length > 0) {
                 Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
-                Row({ space: 8 }) {
+                Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(8) } }) {
                   Text(botV2Strings(this.lang()).modelLabel)
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)
-                    .layoutWeight(1);
-                  Text(this.currentModelLabel())
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                  YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
+                    .flexGrow(1)
+                    .flexShrink(0);
+                  ModelNameLine({
+                    words: this.currentModelWords(),
+                    textSize: scaledFont(13.5, this.store.textSizeIndex),
+                    nameColor: this.palette.ink2,
+                    originColor: this.palette.ink3,
+                  }).flexShrink(1);
+                  YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint }).flexShrink(0);
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 13, bottom: 13 })
@@ -1105,11 +1151,14 @@ export struct NewBotPage {
                 Row({ space: 8 }) {
                   Text(botV2Strings(this.lang()).effortLabel)
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink)
-                    .layoutWeight(1);
+                    .fontColor(this.palette.ink);
                   Text(this.currentEffortLabel())
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
+                    .fontColor(this.palette.ink3)
+                    .textAlign(TextAlign.End)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1);
                   YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
                 }
                 .width('100%')

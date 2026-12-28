@@ -37,6 +37,11 @@ import type {
 import { resolveRevisionTarget, RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
+import { friendlyErrorWords } from '../state/ErrorWords';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
+import { sessionStrings } from '../theme/SessionStrings';
+import { ToastOverlay } from '../components/ToastOverlay';
 import {
   parseArtifactConsentAsk,
   parseArtifactConsentSettledEvent,
@@ -68,6 +73,8 @@ import {
   ArtifactCommentsSheet,
   ArtifactVersionsSheet,
 } from '../components/ArtifactSheets';
+import { ChoiceMenu } from '../components/ChoiceMenu';
+import type { ChoiceMenuItem } from '../components/ChoiceMenu';
 import { ShareSheetHost } from '../yuyu/share/ShareSheet';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
@@ -113,6 +120,7 @@ export struct ArtifactViewerPage {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  @Prop ownToasts: boolean = true;
   @Prop initialSheet: string = '';
   @Prop associatedBotId: string = '';
   @Prop resultSessionId: string = '';
@@ -606,7 +614,7 @@ export struct ArtifactViewerPage {
           this.errorText = '';
         } else {
           this.sourceOffline = false;
-          this.errorText = err instanceof Error ? err.message : String(err);
+          this.errorText = friendlyErrorWords(err, this.language);
           if (handedBack) {
             this.errorText = botActionErrorWords(
               err instanceof Error ? err : new Error(''), '', this.paCopy().resultFileOpenFailed, this.language,
@@ -804,25 +812,81 @@ export struct ArtifactViewerPage {
     }
   }
 
-  private moreMenu(): MenuElement[] {
-    const items: MenuElement[] = [];
+  private async restoreArtifactFromViewer(): Promise<void> {
+    const store = this.store;
+    const art = this.art;
+    const lang = this.language;
+    const copy = this.copy();
+    try {
+      await store.changeArtifact(art, 'undelete');
+      store.showToast(copy.artifactRestored);
+      this.onClose();
+    } catch (error) {
+      store.showToast(
+        formatAppActionFailure('artifact_restore', error as BotActionError, lang),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
+    }
+  }
+
+  private async trashArtifactFromViewer(): Promise<void> {
+    const store = this.store;
+    const art = this.art;
+    const lang = this.language;
+    const copy = this.copy();
+    const title = this.displayTitle();
+    const retryRestore = async (): Promise<void> => {
+      try {
+        await store.changeArtifact(art, 'undelete');
+      } catch (error) {
+        store.showToast(
+          formatAppActionFailure('artifact_restore', error as BotActionError, lang),
+          sessionStrings(lang).retryAction,
+          (): void => { void retryRestore(); },
+          'alert',
+          5,
+        );
+      }
+    };
+    try {
+      await store.changeArtifact(art, 'delete');
+      store.showToast(
+        artifactMovedToTrashMessage(title, lang),
+        copy.undo,
+        (): void => { void retryRestore(); },
+      );
+      this.onClose();
+    } catch (error) {
+      store.showToast(
+        formatAppActionFailure('artifact_delete', error as BotActionError, lang),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
+    }
+  }
+
+  private moreMenuItems(): ChoiceMenuItem[] {
+    const items: ChoiceMenuItem[] = [];
     const copy = this.copy();
     if (this.inTrash) {
       items.push({
-        value: copy.restore,
-        action: (): void => {
-          void this.store.changeArtifact(this.art, 'undelete').then((): void => {
-            this.store.showToast(copy.artifactRestored);
-            this.onClose();
-          });
-        },
+        key: 'restore',
+        label: copy.restore,
+        action: (): void => { void this.restoreArtifactFromViewer(); },
       });
       return items;
     }
     const kind = this.resolvedKind();
     if (kind === 'page') {
       items.push({
-        value: (this.desktopView ? '✓ ' : '') + copy.desktopView,
+        key: 'desktop-view',
+        label: copy.desktopView,
+        selected: this.desktopView,
         action: (): void => {
           this.desktopView = !this.desktopView;
           void this.loadContent();
@@ -831,7 +895,9 @@ export struct ArtifactViewerPage {
     }
     if (kind === 'document') {
       items.push({
-        value: (this.showDocumentSource ? '✓ ' : '') + copy.showSource,
+        key: 'show-source',
+        label: copy.showSource,
+        selected: this.showDocumentSource,
         action: (): void => {
           this.showDocumentSource = !this.showDocumentSource;
         },
@@ -840,37 +906,39 @@ export struct ArtifactViewerPage {
     if (this.publishedEntry !== undefined) {
       const pub = this.publishedEntry;
       items.push({
-        value: copy.openInBrowser,
+        key: 'open-browser',
+        label: copy.openInBrowser,
         action: (): void => { void openPublishedArtifactInBrowser(this.store, this.art, pub); },
       });
       items.push({
-        value: copy.copyLink,
+        key: 'copy-link',
+        label: copy.copyLink,
         action: (): void => { void copyPublishedArtifactLink(this.store, this.art, this.language, pub); },
       });
     }
     const remoteProxy = this.isRemoteProxiedDeliverable();
     const exportsPdf = this.store.hostSupportsPersonalAgent(this.art.hostId);
     if (!remoteProxy && this.store.isHostCloudEnabled(this.art.hostId)) {
-      items.push({ value: copy.shareEllipsis, action: (): void => { this.shareOpen = true; } });
+      items.push({ key: 'share', label: copy.shareEllipsis, action: (): void => { this.shareOpen = true; } });
     }
-    items.push({ value: copy.versionHistory, action: (): void => { this.versionsOpen = true; } });
+    items.push({ key: 'versions', label: copy.versionHistory, action: (): void => { this.versionsOpen = true; } });
     if (kind === 'document') {
-      items.push({ value: copy.exportWord, action: (): void => { void this.handleExport('docx'); } });
-      items.push({ value: copy.exportMarkdown, action: (): void => { void this.handleExport('md'); } });
-      if (exportsPdf) items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
+      items.push({ key: 'export-docx', label: copy.exportWord, action: (): void => { void this.handleExport('docx'); } });
+      items.push({ key: 'export-md', label: copy.exportMarkdown, action: (): void => { void this.handleExport('md'); } });
+      if (exportsPdf) items.push({ key: 'export-pdf', label: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     } else if (kind === 'slides') {
-      items.push({ value: copy.exportPowerPoint, action: (): void => { void this.handleExport('pptx'); } });
-      if (exportsPdf) items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
+      items.push({ key: 'export-pptx', label: copy.exportPowerPoint, action: (): void => { void this.handleExport('pptx'); } });
+      if (exportsPdf) items.push({ key: 'export-pdf', label: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     } else if (kind === 'sheet') {
-      items.push({ value: copy.exportExcel, action: (): void => { void this.handleExport('xlsx'); } });
-      items.push({ value: copy.exportCsv, action: (): void => { void this.handleExport('csv'); } });
-      items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
+      items.push({ key: 'export-xlsx', label: copy.exportExcel, action: (): void => { void this.handleExport('xlsx'); } });
+      items.push({ key: 'export-csv', label: copy.exportCsv, action: (): void => { void this.handleExport('csv'); } });
+      items.push({ key: 'export-pdf', label: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     } else if (!remoteProxy) {
-      items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
+      items.push({ key: 'export-pdf', label: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     }
     if (!remoteProxy) {
       items.push({
-        value: copy.rename,
+        key: 'rename', label: copy.rename,
         action: (): void => {
           this.renameInput = this.displayTitle();
           this.renaming = true;
@@ -879,7 +947,8 @@ export struct ArtifactViewerPage {
     }
     if (!remoteProxy && this.hasOwnerSession()) {
       items.push({
-        value: copy.openItsSession,
+        key: 'open-session',
+        label: copy.openItsSession,
         action: (): void => {
           const fullSid = `${this.art.hostId}/${this.art.sessionId}`;
           this.onClose();
@@ -888,28 +957,25 @@ export struct ArtifactViewerPage {
       });
     }
     items.push({
-      value: copy.reload,
+      key: 'reload',
+      label: copy.reload,
       action: (): void => {
         void this.loadContent();
       },
     });
     if (!remoteProxy) {
       items.push({
-        value: copy.moveToTrash,
-        action: (): void => {
-          const title = this.displayTitle();
-          void this.store.changeArtifact(this.art, 'delete').then((): void => {
-            this.store.showToast(
-              artifactMovedToTrashMessage(title, this.language),
-              copy.undo,
-              (): void => { void this.store.changeArtifact(this.art, 'undelete'); },
-            );
-            this.onClose();
-          });
-        },
+        key: 'trash',
+        label: copy.moveToTrash,
+        action: (): void => { void this.trashArtifactFromViewer(); },
       });
     }
     return items;
+  }
+
+  @Builder
+  private MoreMenu() {
+    ChoiceMenu({ items: this.moreMenuItems(), lang: this.language });
   }
 
   @Builder
@@ -1053,7 +1119,7 @@ export struct ArtifactViewerPage {
             .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
             .clip(true)
             .justifyContent(FlexAlign.Center)
-            .bindMenu(this.moreMenu());
+            .bindMenu(this.MoreMenu);
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 12, bottom: 10 })
@@ -1066,7 +1132,7 @@ export struct ArtifactViewerPage {
         if (this.inTrash) {
           Row() {
             Row({ space: 10 }) {
-              Text(`${this.copy().deletedNotice} · ${artifactDaysLeftInTrash(this.art.deletedAt)} ${this.zh() ? '天后清除' : 'days left'}`)
+              Text(`${this.copy().deletedNotice} · ${artifactDaysLeftInTrash(this.art.deletedAt, this.store.hostClockNow(this.art.hostId))} ${this.zh() ? '天后清除' : 'days left'}`)
                 .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).maxLines(1);
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 4 }) {
@@ -1076,12 +1142,7 @@ export struct ArtifactViewerPage {
               }
               .height(30).padding({ left: 10, right: 12 }).borderRadius(15)
               .backgroundColor(this.palette.subtle)
-              .onClick((): void => {
-                void this.store.changeArtifact(this.art, 'undelete').then((): void => {
-                  this.store.showToast(this.copy().artifactRestored);
-                  this.onClose();
-                });
-              });
+              .onClick((): void => { void this.restoreArtifactFromViewer(); });
             }
             .padding({ left: 14, right: 6, top: 5, bottom: 5 })
             .borderRadius(999)
@@ -1377,6 +1438,21 @@ export struct ArtifactViewerPage {
 
       if (this.renaming) {
         this.RenameModal();
+      }
+      if (this.ownToasts) {
+        Column() {
+          ToastOverlay({
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+            bottomOffset: 24,
+            language: this.language,
+          });
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.End)
+        .alignItems(HorizontalAlign.Center)
+        .hitTestBehavior(HitTestMode.None);
       }
       Column().width(0).height(0).bindSheet($$this.commentsOpen, this.CommentsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.versionsOpen, this.VersionsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });

@@ -411,6 +411,15 @@ export function defaultAgentInboxAnswerLabel(
   return trimmedText.length > 0 ? trimmedText : (zh ? '已回复' : 'Replied');
 }
 
+/** The button beside the main one; none when it would do the same as the main one. */
+export function homeMessageSecondary(
+  item: AgentInboxItem,
+  primary: HomeMessagePrimaryAction,
+): 'archive' | 'decline' | undefined {
+  if (item.kind === 'failed') return primary === 'archive' ? undefined : 'archive';
+  return homeMessageViewModeOf(item) === 'approval' ? 'decline' : undefined;
+}
+
 export function resolveHomeMessagePrimary(
   item: AgentInboxItem,
   draft: HomeMessageDraft,

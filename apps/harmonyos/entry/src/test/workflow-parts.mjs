@@ -1,3 +1,5 @@
+import { evaluateAnswerOutcome } from '../main/ets/state/RequestAnswerFeedback.ts';
+import { ownAnswers } from '../main/ets/state/HostSessions.ts';
 // What a workflow's cards and pages are made of: their words, their rules and the small parts they share. A test
 // loads a page with these, and gives its own stand-in for whatever it wants to look at or press.
 
@@ -21,14 +23,15 @@ import * as words from '../main/ets/yuyu/YuyuWorkflowWords.ts';
 const FILES = [
   'theme/Metrics', 'theme/PullColors', 'theme/Typography', 'theme/ArtifactStrings', 'theme/BotV2Strings',
   'theme/HomeNewSessionStrings', 'theme/ProjectStrings', 'theme/SessionStrings', 'theme/Strings',
-  'theme/WorkflowStrings', 'theme/WorktreeStrings', 'components/GlassParts', 'components/TaskRing',
+  'theme/PinStrings', 'theme/WorkflowStrings', 'theme/WorktreeStrings', 'components/GlassParts', 'components/TaskRing',
   'components/WorkflowCardParts',
 ];
 
 /** Everything by its name. `given` takes the place of what has the same name, also inside the parts. */
 export function workflowParts(given = {}) {
   const parts = {
-    ...kit, mayHaveArrived, WorkflowStepOver, partsWords, pendingErrorMessage, rpcFailureWords, ...page, ...record, ...returned, ...run, ...source, ...suggestion,
+    ...kit, ownAnswers, evaluateAnswerOutcome, scaledFont: n => n, ANSWER_WAIT_OPACITY: 0.5,
+    mayHaveArrived, WorkflowStepOver, partsWords, pendingErrorMessage, rpcFailureWords, ...page, ...record, ...returned, ...run, ...source, ...suggestion,
     ...text, ...words, agentMarkMedia: () => null, LengthMetrics: { vp: n => n },
     // The clock of a page that is drawn only for a test would keep the test from ending.
     setInterval: () => -1, clearInterval() {},
