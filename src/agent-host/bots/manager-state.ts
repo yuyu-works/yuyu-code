@@ -3,9 +3,10 @@
 import type { AgentId } from '@shared/agents'
 import type { BotRequest, BotWorkPermissionAnswer } from '@shared/bots'
 import type { ErrorTemplate, MessageTemplate } from '@shared/message-templates'
-import type { FromDevice, SessionInterrupted, StopReason } from '@shared/thread'
+import type { FromDevice, FromSession, SessionInterrupted, StopReason } from '@shared/thread'
 import type { TurnOrigin } from '../turn-origin'
 import type { BotMainTurnSlot } from './storage'
+import type { WebhookWaitingCall } from './webhook-sessions'
 
 /**
  * Coalesces concurrent/in-flight atomic ledger writes so N rapid mutations share at most one
@@ -256,6 +257,15 @@ export function beginRework(
   if (request.escalatedEntryId !== undefined) request.escalatedEntryId = null
   if (request.escalatedSessionId !== undefined) request.escalatedSessionId = null
   return snapshot
+}
+
+export interface WorkSendOptions {
+  from?: FromSession
+  now?: boolean
+  webhookSend?: WebhookWaitingCall['send']
+  checkSender?: () => void
+  /** Undo only fields this send still owns, before saving or showing the result. */
+  undoSend?: (restored: boolean, snapshot: BotRequestReworkSnapshot) => void
 }
 
 export type MainTurnSlot = BotMainTurnSlot

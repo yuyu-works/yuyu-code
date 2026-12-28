@@ -4,12 +4,17 @@
 import type { BotPageCursor } from '@shared/bot-paging'
 
 /** Lists the host holds whole and saves entry by entry. */
-export type BotListKind = 'chat' | 'channel_group' | 'channel_peer'
+export type BotListKind = 'chat' | 'channel_group' | 'channel_peer' | 'handoff_deletion'
 
 export interface BotListRow {
   id: string
   at: number
   json: string
+}
+
+/** A deleted request's links until the hand-off file records the deletion. */
+export interface HandoffDeletion extends BotListRow {
+  requestId: string
 }
 
 /** Where a request came from, which the host keeps at hand for every one. */
@@ -88,7 +93,10 @@ export interface BotRecordCalls {
       starts: BotRequestStart[]
     }
   }
-  saveRequests: { params: { put: BotRequestRow[]; remove: string[] }; result: null }
+  saveRequests: {
+    params: { put: BotRequestRow[]; remove: string[]; deletions?: readonly HandoffDeletion[] }
+    result: null
+  }
   requests: { params: { ids: string[] }; result: StoredRequest[] }
   /** Those whose content does not say the id they have, as when it was cut short. */
   unnamedRequests: { params: Record<string, never>; result: StoredRequest[] }

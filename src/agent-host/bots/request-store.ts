@@ -8,7 +8,7 @@ import { writeFileAtomic, type LogFn } from '../storage'
 import type { UnreadableEntries, UnreadableEntry } from '../unreadable'
 import type { UnreadableRows } from '../unreadable-rows'
 import type { BotRecords } from './bot-records'
-import type { BotRequestStart } from './records/calls'
+import type { BotRequestStart, HandoffDeletion } from './records/calls'
 import { BOT_RECORDS_FILE } from './records/db'
 import type { RequestSource } from './request-ledger'
 import { requestForStorage } from './request-times'
@@ -117,15 +117,13 @@ export class RequestStore implements RequestSource {
       requests.flatMap((request) => {
         const before = saved.get(request.id)
         if (!before) return request
-        // A published correction can share the pending send's timestamp. Replay it only
-        // if the database still has exactly the row that the failed write would replace.
+        // An id can be reused on a slower clock. A failed correction belongs only to
+        // its original row, even when its timestamp looks newer than the replacement.
         const expected = this.retryAgainst.get(request.id)
-        if (
-          request.updatedAt === before.updatedAt &&
-          expected !== undefined &&
-          this.records.savedRequestDigest(request.id) === expected
-        )
-          return request
+        if (expected !== undefined) {
+          if (this.records.savedRequestDigest(request.id) !== expected) return []
+          if (request.updatedAt === before.updatedAt) return request
+        }
         return request.updatedAt > before.updatedAt ? unclipped(request, before) : []
       }),
     )
@@ -195,19 +193,45 @@ export class RequestStore implements RequestSource {
    * Saves the requests that changed and removes those deleted. While the database takes none, the
    * file holds every request in memory; false then.
    */
-  async save(requests: readonly BotRequest[], removed: readonly string[] = []): Promise<boolean> {
-    const saved = await this.records.saveRequests(requests, removed)
-    if (!saved) {
-      for (const request of requests) {
-        const digest = this.records.savedRequestDigest(request.id)
-        if (!digest) continue
-        if (this.records.isRequestSaved(request)) this.retryAgainst.delete(request.id)
-        else this.retryAgainst.set(request.id, digest)
+  async save(
+    requests: readonly BotRequest[],
+    removed: readonly string[] = [],
+    deletions?: readonly HandoffDeletion[],
+  ): Promise<boolean> {
+    // A crash after the database commit must not import deleted work from the old file.
+    const updateFileFirst = this.inFile && removed.length > 0
+    if (removed.length && this.stuck) {
+      await this.records.saveRequests(requests)
+      return false
+    }
+    if (updateFileFirst) {
+      try {
+        await this.writeFallback(requests, removed)
+      } catch (error) {
+        // An unavailable file blocks deletion, but other work can still be saved.
+        await this.records.saveRequests(requests)
+        throw error
       }
-      await this.writeFile(requests, Object.fromEntries(this.retryAgainst))
-    } else if (this.inFile) await this.dropFile()
+    }
+    const saved = await this.records.saveRequests(requests, removed, deletions)
+    if (!saved && !updateFileFirst) await this.writeFallback(requests, removed)
+    if (saved && this.inFile) await this.dropFile()
     this.inFile = !saved
     return saved
+  }
+
+  private async writeFallback(
+    requests: readonly BotRequest[],
+    removed: readonly string[],
+  ): Promise<void> {
+    for (const id of removed) this.retryAgainst.delete(id)
+    for (const request of requests) {
+      const digest = this.records.savedRequestDigest(request.id)
+      if (!digest) continue
+      if (this.records.isRequestSaved(request)) this.retryAgainst.delete(request.id)
+      else this.retryAgainst.set(request.id, digest)
+    }
+    await this.writeFile(requests, Object.fromEntries(this.retryAgainst))
   }
 
   private async writeFile(

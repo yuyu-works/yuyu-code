@@ -17,6 +17,15 @@ export function requestTimes(request: TimedRequest): RequestTimes | undefined {
   return request[times]
 }
 
+export function completedAfterWait(request: BotRequest, ended: number | null | undefined): boolean {
+  const wait = requestTimes(request)?.wait
+  return (
+    typeof ended === 'number' &&
+    ended > (wait?.since ?? request.updatedAt) &&
+    ended !== wait?.priorTurnEndedAt
+  )
+}
+
 export function noteInterruptedWait(
   request: TimedRequest,
   since: number,

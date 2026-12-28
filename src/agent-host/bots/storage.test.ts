@@ -215,6 +215,27 @@ describe('requests saved before the database', () => {
     expect(existsSync(requestsFile(dir))).toBe(false)
   })
 
+  it('keeps unrelated writes when the fallback cannot drop deleted work', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const records = flakyRecords(dir)
+    const store = openStorage(dir, records)
+    const removed = request(1)
+    const kept = request(2)
+    await store.saveRequests([removed, kept])
+    records.down = true
+    expect(await store.saveRequests([removed, { ...kept, title: 'Pending' }])).toBe(false)
+    records.down = false
+    const unblock = blockFileWrites(requestsFile(dir))
+    const updated = { ...kept, title: 'Saved', updatedAt: 50 }
+    await expect(store.saveRequests([updated], [removed.id])).rejects.toThrow('blocked write')
+    expect(await store.records.requests([kept.id])).toMatchObject([updated])
+    expect(await store.records.requests([removed.id])).toHaveLength(1)
+    unblock()
+    expect(await store.saveRequests([updated], [removed.id])).toBe(true)
+    await store.close()
+    expect(await openStorage(dir).loadRequests()).toMatchObject([updated])
+  })
+
   it('repeat a move that stopped before the file went without losing a later change', async () => {
     const dir = await tempFolder('kettu-bot-storage-')
     writeOlderRequests(dir, [request(1), request(2)])
@@ -228,7 +249,7 @@ describe('requests saved before the database', () => {
     expect(loaded.find(({ id }) => id === 'req-1')?.title).toBe('Later')
   })
 
-  it.each(['fallback', 'changed', 'legacy'])(
+  it.each(['fallback', 'changed', 'legacy', 'reused'])(
     'recovers an equal-time correction only against the original database row (%s)',
     async (kind) => {
       const dir = await tempFolder('kettu-bot-storage-')
@@ -250,10 +271,16 @@ describe('requests saved before the database', () => {
         requests: [restored, other],
       })
       await store.close()
-      const changed = { ...running, title: 'Changed after fallback' }
+      const changed =
+        kind === 'reused'
+          ? request(1, { title: 'New work', createdAt: 50, updatedAt: 60 })
+          : { ...running, title: 'Changed after fallback' }
       const independent = { ...other, title: 'Independent edit' }
       const writer = openStorage(dir)
-      await writer.saveRequests(kind === 'changed' ? [changed, independent] : [independent])
+      if (kind === 'reused') await writer.saveRequests([], [running.id])
+      await writer.saveRequests(
+        kind === 'changed' || kind === 'reused' ? [changed, independent] : [independent],
+      )
       await writer.close()
       const expected = kind === 'fallback' ? restored : kind === 'legacy' ? running : changed
       for (let i = 0; i < 2; i++) {

@@ -93,7 +93,6 @@ import {
   type BotGrantHold,
   type BotGrantLevel,
   type BotWorkOrigin,
-  type BotHandoffView,
   type BotMoveFile,
   type BotRequest,
   type BotSpaceList,
@@ -132,7 +131,7 @@ import { UnreadableRows } from '../unreadable-rows'
 import { BotRecords, localBotRecords, type BotListEntry } from './bot-records'
 import type { BotRecordStore } from './records/calls'
 import { BOT_RECORDS_FILE } from './records/db'
-import { readHandoffLedger, type HandoffLedger } from './handoff-ledger'
+import { readHandoffLedger, type HandoffHistoryEntry, type HandoffLedger } from './handoff-ledger'
 import { RequestStore } from './request-store'
 import { parseRequestTimes } from './request-times'
 import { sweepTempFolder, type TempSweep, type TempSweepOptions } from './temp-sweep'
@@ -265,6 +264,8 @@ export interface BotHandoffRecord {
   phase: BotHandoffPhase
   /** Ordered BotRequest IDs dispatched by the Bot on behalf of this handoff. */
   requestIds: string[]
+  /** Deleted links still count as gaps when deciding whose work this was. */
+  deletedRequestIds?: string[]
   /** Settled nested child hand-offs spawned during this hand-off's main turns. */
   childHandoffs?: BotChildHandoffOutcome[]
   /** Highest level work for this hand-off may run at: no wider than the session that handed it. */
@@ -575,7 +576,7 @@ interface HandoffsEnvelope {
   version: 1
   handoffs: BotHandoffRecord[]
   /** Absent from files written before hand-offs were kept once they ended. */
-  history?: BotHandoffView[]
+  history?: HandoffHistoryEntry[]
   /** Settled nested child hand-offs keyed by parent work request ID until that request finishes. */
   requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>
 }
@@ -1773,16 +1774,12 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
   ) {
     return null
   }
-  const seen = new Set<string>()
-  const requestIds: string[] = []
-  if (Array.isArray(o.requestIds)) {
-    for (const item of o.requestIds) {
-      if (typeof item === 'string' && item.length > 0 && !seen.has(item)) {
-        seen.add(item)
-        requestIds.push(item)
-      }
-    }
-  }
+  const linked = new Set(stringList(o.requestIds).filter(Boolean))
+  const requestIds = [...linked]
+  if (typeof o.requestId === 'string' && o.requestId) linked.add(o.requestId)
+  const deletedRequestIds = [...new Set(stringList(o.deletedRequestIds))].filter((id) =>
+    linked.has(id),
+  )
   const childHandoffs = parseChildHandoffOutcomes(o.childHandoffs)
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
@@ -1821,6 +1818,7 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     prompt,
     phase: o.phase,
     requestIds,
+    ...(deletedRequestIds.length ? { deletedRequestIds } : {}),
     ...(childHandoffs.length > 0 ? { childHandoffs } : {}),
     // A hand-off saved before levels existed stays read-only rather than reaching the grant.
     callerLevel: isBotGrantLevel(o.callerLevel) ? o.callerLevel : 'read',
@@ -1863,7 +1861,7 @@ function parseChain(raw: unknown, fromBotId: string | null, botId: string): stri
   return chain
 }
 
-function parseHandoffView(raw: unknown): BotHandoffView | null {
+function parseHandoffView(raw: unknown): HandoffHistoryEntry | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
   if (
@@ -2933,8 +2931,8 @@ export class BotStorage {
     return (await this.requests.load()).requests
   }
 
-  saveRequests(requests: readonly BotRequest[], removed?: readonly string[]): Promise<boolean> {
-    return this.requests.save(requests, removed)
+  saveRequests(...args: Parameters<RequestStore['save']>): Promise<boolean> {
+    return this.requests.save(...args)
   }
 
   /**
@@ -3012,7 +3010,7 @@ export class BotStorage {
   /** Atomically persists in-flight @Bot handoffs ordered by creation time, and those that ended. */
   async saveHandoffs(
     handoffs: readonly BotHandoffRecord[],
-    history: readonly BotHandoffView[] = [],
+    history: readonly HandoffHistoryEntry[] = [],
     requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>,
   ): Promise<void> {
     if (this.handoffsStuck) return
