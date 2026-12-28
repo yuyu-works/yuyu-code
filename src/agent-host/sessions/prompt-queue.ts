@@ -327,11 +327,15 @@ export function reportBatchAt(
   if (batch[index]?.from?.ended) return { id: batch[0]!.id, index, size: batch.length }
 }
 
-/** Takeovers and Git updates never start work. Only a targeted retry can cross a plan. */
+/**
+ * Takeovers, Git updates and results of workflows never start work. Only a targeted retry can cross
+ * a plan.
+ */
 export function retryTail(thread: ThreadState, targeted: boolean) {
   return thread.order.findLast((id) => {
     const kind = thread.byId[id]?.kind
-    return kind !== 'takeover' && kind !== 'git' && (!targeted || kind !== 'plan')
+    if (kind === 'takeover' || kind === 'git' || kind === 'task_delivery') return false
+    return !targeted || kind !== 'plan'
   })
 }
 

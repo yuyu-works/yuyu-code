@@ -133,9 +133,10 @@ describe('emptyReplyPrompt', () => {
   })
 })
 
-describe('a line about where a reply went', () => {
-  const line = other('bot_channel_reply')
-
+describe.each([
+  ['a line about where a reply went', other('bot_channel_reply')],
+  ["a workflow's result", other('task_delivery')],
+])('%s', (_, line) => {
   it('hides no empty reply, before its end or after it', () => {
     expect(empty(user('ask'), line, thought, end())).toBe(true)
     expect(empty(user('ask'), thought, end(), line)).toBe(true)

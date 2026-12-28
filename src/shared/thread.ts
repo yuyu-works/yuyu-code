@@ -3719,7 +3719,8 @@ function trailingTurnNotice(state: Pick<ThreadState, 'order' | 'byId'>) {
   let planAfter = false
   for (let i = state.order.length - 1; i >= 0; i--) {
     const entry = state.byId[state.order[i]!]
-    if (!entry || entry.kind === 'git') continue
+    // A workflow's result comes from beside the conversation and answers no message of it.
+    if (!entry || entry.kind === 'git' || entry.kind === 'task_delivery') continue
     // A plan can arrive after a failed turn. A card answer, although hidden, starts new work.
     if (entry.kind === 'plan') {
       planAfter = true
