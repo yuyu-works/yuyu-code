@@ -61,7 +61,7 @@ import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { SessionRow } from './session-row'
 import { setSidebarTabStopKey } from './tab-stop-store'
-import { TaskRow } from './task-row'
+import { TaskRow } from './task-row-part'
 import { useActivitySessions } from './use-activity-sessions'
 
 const ACTIVITY_WAITING_GROUP = 'activity:waiting'

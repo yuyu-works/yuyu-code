@@ -217,7 +217,10 @@ export class BranchWorktrees {
     return { projectPath: task.projectPath, record, into: [...new Set(into)] }
   }
 
-  /** Removes merged and dropped branch worktrees; the task's own stays with its branch. */
+  /**
+   * Removes merged and dropped branch worktrees; the task's own stays with its branch. Of a task the
+   * user stopped they all stay, as Stop says, until the user removes them.
+   */
   async clean(task: TaskRecord): Promise<void> {
     const worktrees = this.host.worktrees()
     if (!worktrees) return
@@ -225,7 +228,10 @@ export class BranchWorktrees {
     for (const lane of task.lanes) {
       if (lane.id === MAIN || !lane.worktree || task.status === 'running') continue
       if (lane.state !== 'merged' && lane.state !== 'abandoned') continue
-      const result = await this.remove(worktrees, task, lane, lane.worktree)
+      const result =
+        task.status === 'cancelled'
+          ? await this.look(worktrees, task, lane, lane.worktree)
+          : await this.remove(worktrees, task, lane, lane.worktree)
       if (result) done.push({ lane, result })
     }
     if (done.length === 0) return
@@ -234,6 +240,20 @@ export class BranchWorktrees {
       for (const { lane, result } of done) changed = this.settle(lane, result) || changed
       if (changed && this.host.tasks.get(task.id) === task) this.host.save(task)
     })
+  }
+
+  /** What a worktree that stays holds; null when that cannot be told. */
+  private async look(
+    worktrees: TaskWorktreeRemoval,
+    task: TaskRecord,
+    lane: LaneRecord,
+    record: WorktreeRecord,
+  ): Promise<BranchRemoval | null> {
+    const target = this.target(task, lane, record)
+    const state = await worktrees.inspect(target).catch(() => null)
+    if (!state) return null
+    if (!state.exists && !state.unlisted && !state.unreachable) return { removed: true }
+    return { removed: false, kept: worktreeHolds(target.projectPath, record, state) }
   }
 
   /** Removes the worktree of one branch whose task is gone or never got to it. */

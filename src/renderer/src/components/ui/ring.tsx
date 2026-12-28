@@ -159,7 +159,8 @@ export function StepRing(props: StepRingProps) {
 
 function KettuStepRing({ steps, size = 14, className }: StepRingProps) {
   const count = steps.length
-  const gap = count > 12 ? 0 : 0.2
+  // Its round caps take most of the gap, which must still show at 14 px.
+  const gap = count > 12 ? 0 : 0.227
   const point = (angle: number): string =>
     `${(8 + 6 * Math.cos(angle)).toFixed(2)} ${(8 + 6 * Math.sin(angle)).toFixed(2)}`
   return (
@@ -172,7 +173,7 @@ function KettuStepRing({ steps, size = 14, className }: StepRingProps) {
       className={`shrink-0 fill-none ${className ?? ''}`}
     >
       {steps.map((step, i) => {
-        const look = `[stroke-linecap:round] [stroke-width:2.4] ${step.look}`
+        const look = `[stroke-linecap:round] [stroke-width:2] ${step.look}`
         if (count === 1) return <circle key={i} cx="8" cy="8" r="6" className={look} />
         const from = (i / count) * 2 * Math.PI - Math.PI / 2 + gap
         const to = ((i + 1) / count) * 2 * Math.PI - Math.PI / 2 - gap
