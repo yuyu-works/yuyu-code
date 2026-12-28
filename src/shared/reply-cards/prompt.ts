@@ -27,7 +27,6 @@ const BUILT_IN = [
   'says how much of a limit is used: ui usage (What | Used | Limit | Note)',
   'lists findings, causes or features, each with a line of its own: ui points (Point | Why | Figure)',
   'gives the details of one thing, such as a server, an order or a setup: ui facts (Name | Value)',
-  'compares items across several columns: ui table (one item per row)',
   'points to pull requests, issues, pages or sources: ui links (Name | URL | State | Note)',
   'says which files changed: ui files (Path | +added \u2212removed | Note)',
   "tells what happened when, or a day's schedule: ui timeline (Time or 09:00-10:00 | What | Detail | State)",

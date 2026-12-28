@@ -343,7 +343,10 @@ it('follows the built-in reply card setting in each new session', async () => {
   const cards = service['deps'].replyCards!
   await update({ replyCards: 'auto' })
   const automatic = await (await open()).chat('Compare the results')
-  for (const kind of REPLY_CARD_KINDS) expect(automatic).toContain(`ui ${kind}`)
+  for (const kind of REPLY_CARD_KINDS) {
+    if (kind !== 'table') expect(automatic).toContain(`ui ${kind}`)
+  }
+  expect(automatic).not.toContain('ui table')
   expect(automatic).toContain('Use one without being asked')
   expect(automatic).not.toMatch(/ui [\w-]+\//)
   expect(cards()).toEqual({ mode: 'auto', offers: [] })
