@@ -907,6 +907,7 @@ interface PendingHostSwitch {
 
 interface AttentionSound {
   kind?: string;
+  items?: Object[];
 }
 
 export type HostEventListener = (hostId: string, event: HostWireEvent) => void;
@@ -17220,7 +17221,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   allowsHostSound(hostId: string, event: HostWireEvent): boolean {
     // Expiry uses its own notification category, even when the host supplies a sound scenario.
     if (event.type === 'host:attention' && (event.raw as AttentionSound)?.kind === 'subscription-expiry') {
-      return this.allowsLocalNotification(hostId, 'subscriptionExpiry');
+      // A withdrawal still needs to reach the controller after the category was muted.
+      const items = (event.raw as AttentionSound).items;
+      return (SUBSCRIPTION_DATES && Array.isArray(items) && items.length === 0) ||
+        this.allowsLocalNotification(hostId, 'subscriptionExpiry');
     }
     const scenario = parseHostSoundScenario(event.type, event.raw);
     if (scenario === null) return false;
