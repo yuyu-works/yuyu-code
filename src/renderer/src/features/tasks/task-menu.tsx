@@ -1,38 +1,27 @@
 import { useRef, useState, type CSSProperties } from 'react'
 import {
   Archive03Icon,
+  BookmarkAdd01Icon,
   Delete02Icon,
   LinkSquare02Icon,
   PencilEdit02Icon,
   PinIcon,
   PinOffIcon,
+  SidebarRightIcon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { HostParams } from '@shared/agent-host'
 import type { TaskSummary } from '@shared/workflow'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '@renderer/components/ui/dropdown-menu'
-import { toast } from '@renderer/components/ui/toast'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { UnreadMenuItem } from '@renderer/features/sidebar/unread-menu-item'
-import { errorMessage, host, taskHost } from '@renderer/lib/host'
+import { errorMessage, taskHost } from '@renderer/lib/host'
 import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
-import { useTasksStore } from '@renderer/stores/tasks'
 import { openTask, useViewStore } from '@renderer/stores/view'
 import { archiveTask, updateTask } from './actions'
 
@@ -43,12 +32,18 @@ import { archiveTask, updateTask } from './actions'
 export function TaskMenuItems({
   task,
   place = 'row',
+  details,
+  onSaveWorkflow,
   onRename,
   onCancel,
   onDelete,
 }: {
   task: TaskSummary
   place?: 'row' | 'page'
+  /** On its page: the sheet beside it with a step's details. */
+  details?: { open: boolean; onToggle: () => void }
+  /** On the page of one that followed a workflow no library has: keeps that workflow. */
+  onSaveWorkflow?: () => void
   onRename?: () => void
   onCancel: () => void
   onDelete: () => void
@@ -85,6 +80,23 @@ export function TaskMenuItems({
           </DropdownMenuItem>
         )}
       </DropdownMenuGroup>
+      {(details || onSaveWorkflow) && (
+        <DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          {details && (
+            <DropdownMenuItem onClick={details.onToggle}>
+              <MenuGlyph icon={SidebarRightIcon} />
+              {t(details.open ? 'inspector.hide' : 'inspector.show')}
+            </DropdownMenuItem>
+          )}
+          {onSaveWorkflow && (
+            <DropdownMenuItem onClick={onSaveWorkflow}>
+              <MenuGlyph icon={BookmarkAdd01Icon} />
+              {t('workbench.saveWorkflow')}
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuGroup>
+      )}
       <DropdownMenuGroup>
         <DropdownMenuSeparator />
         {running ? (
@@ -106,80 +118,6 @@ export function TaskMenuItems({
         )}
       </DropdownMenuGroup>
     </>
-  )
-}
-
-/** Cancels a running task after a confirmation: its steps at work stop, and nothing is removed. */
-export function CancelTaskDialog({
-  task,
-  archive,
-  open,
-  onOpenChange,
-  onCancelStart,
-  onCancelled,
-  onCancelSettled,
-}: {
-  task: TaskSummary
-  archive?: HostParams<'tasks.cancel'>['archive']
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onCancelStart?: (task: TaskSummary) => boolean | void
-  onCancelled?: (task: TaskSummary) => void
-  onCancelSettled?: (task: TaskSummary) => void
-}) {
-  const { t } = useTranslation(['tasks', 'common'])
-  const mayArchive =
-    archive === 'if-no-output' &&
-    !task.steps.some((step) => step.state === 'done') &&
-    !task.needKinds?.includes('review')
-  const inFlightIdsRef = useRef<Set<string>>(new Set())
-  const cancel = async () => {
-    const target = task
-    if (inFlightIdsRef.current.has(target.id)) return
-    if (onCancelStart?.(target) === false) {
-      onOpenChange(false)
-      return
-    }
-    inFlightIdsRef.current.add(target.id)
-    onOpenChange(false)
-    try {
-      await useTasksStore.getState().request(taskHost(target.id), () =>
-        host('tasks.cancel', {
-          taskId: target.id,
-          ...(archive ? { archive } : {}),
-        }),
-      )
-      onCancelled?.(target)
-    } catch (error) {
-      toast(errorMessage(error))
-    } finally {
-      inFlightIdsRef.current.delete(target.id)
-      onCancelSettled?.(target)
-    }
-  }
-  return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t('menu.cancelTitle', { title: task.title })}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {mayArchive
-              ? task.branch
-                ? t('menu.cancelArchiveBodyBranch')
-                : t('menu.cancelArchiveBody')
-              : task.branch
-                ? t('menu.cancelBodyBranch')
-                : t('menu.cancelBody')}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>{t('menu.keepRunning')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => void cancel()}>
-            {t('menu.cancelConfirm')}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   )
 }
 

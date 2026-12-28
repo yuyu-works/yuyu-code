@@ -854,6 +854,7 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   codex: 'Codex',
   opencode: 'OpenCode',
   pi: 'Pi',
+  profer: 'Profer',
   auggie: 'Auggie CLI',
   codebuddy: 'Codebuddy Code',
   deepagents: 'DeepAgents',

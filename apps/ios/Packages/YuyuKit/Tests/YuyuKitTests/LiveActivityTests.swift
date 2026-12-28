@@ -167,6 +167,24 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     #expect(!shown.hasContent)
   }
 
+  @Test func keepsTheProtectedCommandOnTheLockScreenAndIsland() throws {
+    let tool: ToolEntry = try JSONValue.object([
+      "id": "t", "toolKind": "execute", "status": "pending", "locations": [], "content": [],
+      "title": "PKG_AUTH=hidden pwd", "rawInput": "PKG_AUTH=hidden pwd",
+      "permission": ["requestId": "r", "options": [], "commandPreview": "PKG_AUTH=<redacted> pwd"],
+    ]).decode()
+    let line = AskedSubject(tool).externalLine
+    let activity = try #require(
+      content([
+        "kind": "waiting", "count": 1, "sessionId": "s", "title": "Session", "body": .string("Run \(line)"),
+        "actionKind": "execute", "requestId": "r",
+      ]))
+    let shown = LiveActivityShown(activity)
+    #expect(shown.text == "Run PKG_AUTH=<redacted> pwd")
+    #expect(shown.text?.contains("hidden") == false)
+    #expect(shown.title?.contains("hidden") != true)
+  }
+
   @Test func showsTheWaitingCountAndTheNewestRequestsAnswers() throws {
     let waiting = try #require(
       content([

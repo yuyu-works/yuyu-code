@@ -1,0 +1,139 @@
+/* The workflow a conversation handed work to: one card, in one place, from the first step to the
+   result. Sizes follow the thread's text; every color is one of the thread's. */
+
+.k-wfc {
+  container-type: inline-size;
+  margin: 4px 0;
+  border-radius: calc(var(--radius) * 7 / 3);
+  font-size: var(--text-control);
+  line-height: var(--text-control--line-height);
+  color: var(--thread-ink);
+  background: var(--thread-card);
+  box-shadow: var(--thread-card-shadow);
+}
+.k-wfc > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+}
+.k-wfc__tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 4 / 3);
+  color: var(--thread-ink);
+  background: var(--bg-subtle);
+}
+.k-wfc__title {
+  flex: 1;
+  min-width: 0;
+}
+.k-wfc__title > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-wfc__title > b {
+  font-weight: var(--weight-medium);
+}
+.k-wfc__title i {
+  font-style: normal;
+}
+.k-wfc__title[data-quiet] > b {
+  font-weight: 400;
+  color: var(--thread-text);
+}
+.k-wfc__title[data-quiet] > b > :is(i, strong) {
+  font-weight: var(--weight-medium);
+  color: var(--thread-ink);
+}
+.k-wfc__title[data-quiet] > b > strong {
+  font-weight: var(--weight-semibold);
+}
+.k-wfc__title > small {
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-muted);
+}
+.k-wfc__title > small > strong {
+  font-weight: var(--weight-medium);
+  color: var(--warning);
+}
+.k-wfc__title > small > strong[data-tone='bad'] {
+  color: var(--danger);
+}
+.k-wfc__side {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-muted);
+}
+.k-wfc__side > [data-turn-dots] {
+  margin: 0 4px;
+}
+.k-wfc__acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+.k-wfc__btn.k-wfc__btn {
+  border-radius: var(--button-radius-sm);
+}
+
+/* What it came to, on the title's left edge. */
+.k-wfc__body {
+  padding: 0 12px 12px calc(22px + 28px * var(--ui-scale));
+}
+.k-wfc__body > p {
+  margin: -1px 0 11px;
+  font-size: var(--thread-prose-size);
+  line-height: 1.57;
+  overflow-wrap: anywhere;
+}
+.k-wfc__body > footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.k-wfc__body > .k-outs + footer {
+  margin-top: 12px;
+}
+.k-wfc__body > footer > small {
+  margin-left: auto;
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
+.k-wfc__body > footer > .k-wfc__btn:first-child:last-child {
+  margin-left: calc(-11px * var(--ui-scale));
+}
+.k-wfc__note {
+  margin: 10px 0 0;
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+
+/* A narrow pane: what to do goes under what it is. */
+@container (max-width: 460px) {
+  .k-wfc > header {
+    flex-wrap: wrap;
+  }
+  .k-wfc > header > .k-wfc__acts {
+    width: 100%;
+    padding-left: calc(10px + 28px * var(--ui-scale));
+  }
+  .k-wfc__body {
+    padding-left: 12px;
+  }
+}

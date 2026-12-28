@@ -20,6 +20,7 @@ import {
 import {
   Alert02Icon,
   ComputerIcon,
+  ComputerProtectionIcon,
   DashboardSpeed01Icon,
   EyeIcon,
   FullScreenIcon,
@@ -42,6 +43,7 @@ import {
   type RemoteDesktopSize,
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
+import { privacyButton } from '@shared/remote-desktop-privacy'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import {
@@ -83,6 +85,7 @@ import {
   sendRemoteDesktopKeyEvent,
   setRemoteDesktopDocumentHidden,
   takeOverRemoteDesktopSession,
+  toggleRemoteDesktopPrivacy,
   toggleRemoteDesktopReadOnly,
   useRemoteDesktopSessionsStore,
   type RemoteDesktopAttachOptions,
@@ -282,6 +285,14 @@ export function RemoteDesktopViewer({
   const viewerError = session?.viewerError ?? null
   const consent = session?.relayConsent
   const viewerId = session?.viewerId ?? null
+  const privacy = session?.privacy
+  const privacyControl = privacy && privacyButton(privacy, phase === 'live' && viewerId !== null)
+  const privacyTitle =
+    privacy?.state === 'on'
+      ? privacy.removable
+        ? undefined
+        : t('viewer.privacyScreenRestricted')
+      : t('viewer.privacyScreenHint', { host: displayName })
   const hostStats = session?.hostStats ?? null
   const clipboardNotice = phase === 'live' ? (session?.clipboardNotice ?? null) : null
   const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
@@ -532,6 +543,11 @@ export function RemoteDesktopViewer({
     [hostId],
   )
 
+  const handleTogglePrivacy = (): void => {
+    blur()
+    toggleRemoteDesktopPrivacy(hostId)
+  }
+
   const handleToggleCaptureShortcuts = useCallback(() => {
     blur()
     setCaptureShortcuts((v) => !v)
@@ -699,6 +715,7 @@ export function RemoteDesktopViewer({
       fullscreen.active,
       showShortcutAccess,
     ].join('|'),
+    !!privacy,
   )
   const fullscreenLabel = t(fullscreen.active ? 'viewer.exitFullscreen' : 'viewer.fullscreen')
   const toggleFullscreen = (): void => {
@@ -878,6 +895,22 @@ export function RemoteDesktopViewer({
             <span>{t('viewer.readOnly')}</span>
           </button>
 
+          {privacyControl && (
+            <button
+              type="button"
+              className="k-rd-toggle-btn k-rd-bar-privacy"
+              data-active={privacyControl.pressed}
+              aria-pressed={privacyControl.pressed}
+              aria-label={t('viewer.privacyScreen')}
+              title={privacyTitle}
+              disabled={privacyControl.disabled}
+              onClick={handleTogglePrivacy}
+            >
+              <Icon icon={ComputerProtectionIcon} size={13} />
+              <span>{t('viewer.privacyScreen')}</span>
+            </button>
+          )}
+
           {move && (
             <button
               type="button"
@@ -977,6 +1010,17 @@ export function RemoteDesktopViewer({
                   {showShortcutAccess && <ShortcutAccess menu />}
                 </>
               )}
+              {privacyControl && folded.includes('privacy') && (
+                <DropdownMenuCheckboxItem
+                  checked={privacyControl.pressed}
+                  disabled={privacyControl.disabled}
+                  title={privacyTitle}
+                  onCheckedChange={handleTogglePrivacy}
+                >
+                  <Icon icon={ComputerProtectionIcon} size={15} />
+                  {t('viewer.privacyScreen')}
+                </DropdownMenuCheckboxItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -984,6 +1028,15 @@ export function RemoteDesktopViewer({
       </header>
 
       <div className="k-rd-banners">
+        {privacyControl?.warning && (
+          <div className="k-rd-banner" data-tone="warning" role="status">
+            <span className="k-rd-banner__lead">
+              <Icon icon={Alert02Icon} size={15} />
+              <span>{t('viewer.privacyScreenFailed', { host: displayName })}</span>
+            </span>
+          </div>
+        )}
+
         {otherController && (
           <div className="k-rd-banner" role="status">
             <span className="k-rd-banner__lead">
