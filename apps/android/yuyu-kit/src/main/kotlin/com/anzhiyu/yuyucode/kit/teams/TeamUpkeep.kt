@@ -40,7 +40,9 @@ internal class TeamUpkeep(
 
     private suspend fun handOver(toEach: suspend (project: String?, id: String, device: ChainDevice) -> Unit) {
         for ((id, device) in letIn) {
-            for (project in listOf(null) + session.projects.keys) toEach(project, TeamIds.textOfHex(id), device)
+            for (project in listOf(null) + session.projects.keys) {
+                if (project !in session.saved.leavingProjects) toEach(project, TeamIds.textOfHex(id), device)
+            }
         }
     }
 
@@ -66,7 +68,7 @@ internal class TeamUpkeep(
         val teamState = session.ledger!!.state!!
         for (place in session.saved.unwrapped) {
             val project = place.takeIf { it != WHOLE_TEAM }
-            if (isStopped(project)) continue
+            if (isStopped(project) || project in session.saved.leavingProjects) continue
             val state = session.ledgerOf(project)?.state ?: continue
             // Only who may write there can do this.
             val isAllowed = if (project == null) TeamChain.manager(state, me) else TeamChain.lead(state, teamState, me)
