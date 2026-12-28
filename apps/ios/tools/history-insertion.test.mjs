@@ -202,6 +202,12 @@ final class ThreadListScroller {
   }
   var panGestureRecognizer = Pan()
   var update: () -> Void = {}
+  var pendingHeight: CGFloat?
+  func layoutIfNeeded() {
+    guard let height = pendingHeight else { return }
+    pendingHeight = nil
+    contentSize.height += height
+  }
   var window: Int? = 1
   var isTracking = false, isDragging = false, isDecelerating = false
   var hasUncommittedUpdates = false, visible = false
@@ -939,5 +945,67 @@ await Replay().trim()
     'reading true',
     'live 0',
     'stopped 87',
+  ])
+})
+
+test('repeated manual returns follow a growing reply and its new parts before display', () => {
+  const results = replay(`
+extension Replay {
+  func secondSwipe() {
+    let state = scrollState, list = listScroller
+    state.landed = true
+    list.visible = true
+    list.adjustedContentInset = (116, 162)
+    list.bounds.size.height = 874
+    // A second swipe begins while already following, cancelling the previous observer.
+    state.phase = .interacting
+    state.dragging = true
+    state.panned(-59, began: true)
+    list.isTracking = true
+    list.isDragging = true
+    move(to: -8.7, top: 9720.7)
+    move(to: -126, top: 9838)
+    list.isTracking = false
+    list.isDragging = false
+    list.isDecelerating = true
+    state.phase = .decelerating
+    state.dragging = false
+    move(to: -127.3, top: 9839.3)
+    list.update()
+    // The bounce is already returning when 149 pt of new output arrives.
+    list.contentOffset.y = 9671
+    list.contentSize.height = 10457
+    print("coasting", abs(list.gap) < 0.1)
+    list.isDecelerating = false
+    state.phase = .idle
+    finishedScrolling()
+    list.contentOffset.y += list.gap
+    list.update()
+    list.contentSize.height += 27
+    print("next line", abs(list.gap) < 0.1)
+    list.contentOffset.y += list.gap
+    // The data source has split the reply, but its new last part has no cell yet.
+    list.added += 1
+    list.pendingHeight = 68
+    list.update()
+    print("split", list.pendingHeight == nil, abs(list.gap) < 0.1)
+    list.hasUncommittedUpdates = true
+    list.added += 1
+    list.pendingHeight = 54
+    list.update()
+    print("pending", list.pendingHeight != nil)
+    list.hasUncommittedUpdates = false
+    list.update()
+    print("committed", list.pendingHeight == nil, abs(list.gap) < 0.1)
+  }
+}
+Replay().secondSwipe()
+`)
+  assert.deepEqual(results, [
+    'coasting true',
+    'next line true',
+    'split true true',
+    'pending true',
+    'committed true true',
   ])
 })

@@ -239,8 +239,19 @@ final class ThreadListScroller {
     endSize = list.observe(\.contentSize, options: [.new]) { _, _ in
       MainActor.assumeIsolated { correctGrowth() }
     }
-    // A batch still in progress at notification time must wait for a safe update.
-    let updates = UIUpdateLink(view: list) { _, _ in correctGrowth() }
+    // A split reply can already count its new part while the preceding cell still
+    // occupies its space. Finish that layout before display, outside the size callback.
+    var rows = list.numberOfSections > 0 ? list.numberOfItems(inSection: 0) : 0
+    let updates = UIUpdateLink(view: list) { [weak self, weak list] _, _ in
+      correctGrowth()
+      guard let self, let list, self.endUpdates != nil, !list.hasUncommittedUpdates,
+        !self.hasActiveTouch(list), !list.isScrollAnimating, list.numberOfSections > 0
+      else { return }
+      let count = list.numberOfItems(inSection: 0)
+      guard count != rows else { return }
+      rows = count
+      list.layoutIfNeeded()
+    }
     endUpdates = updates
     updates.isEnabled = true
   }

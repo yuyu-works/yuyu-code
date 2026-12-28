@@ -63,7 +63,7 @@ private final class ScrollTracking {
 
   func checkReturnToEnd(_ scroller: ThreadListScroller) {
     cancelMotion()
-    guard !following, !hurried else { return }
+    guard !hurried else { return }
     let visit = self.visit
     endCheck = scroller.confirmEnd { [weak self] in
       guard let self, self.visit == visit, self.phase == .idle, !self.dragging, !self.hurried, self.motion == nil
@@ -2968,9 +2968,11 @@ private struct SessionListScrollModifier: ViewModifier {
         #endif
         let coasting = scrollState.phase == .decelerating && !scrollState.following
         let coastingUp = coasting && scrollState.motion != .later && scrollState.motion != .reachedEnd
-        // UIKit can already be coasting while SwiftUI still reports interaction.
-        if !scrollState.following, scrollState.motion == .later, !scrollState.hurried, new <= 2, new < oldToEnd,
-          scroll.offset > old.offset, listScroller.coastingAtEnd
+        // A second swipe cancels the growth observer even if it starts at the end.
+        // At release the bounce can already be moving away from the end.
+        let approachingEnd = new < oldToEnd && scroll.offset > old.offset
+        if scrollState.motion == .later, !scrollState.hurried, new <= 2,
+          scrollState.following || approachingEnd, listScroller.coastingAtEnd
         {
           // Remember the actual return until idle. A new pan cancels it like any other motion.
           scrollState.motion = .reachedEnd
