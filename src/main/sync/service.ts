@@ -89,6 +89,7 @@ import { differingHostKeys } from './ssh-bookmarks'
 
 import {
   CONFIG_FILE_MODE,
+  failSafePersistedConfig,
   loadSyncConfigFile,
   writeSyncConfigFile,
   type PersistedSyncConfig,
@@ -1914,7 +1915,15 @@ export class ConfigSyncService {
       await mkdir(dirname(path), { recursive: true, mode: 0o700 })
       if (acct) {
         if (acct.configBlocked) throw new Error(acct.configNotice!)
-        await writeSyncConfigFile(path, serialized, acct.configSource)
+        try {
+          await writeSyncConfigFile(path, serialized, acct.configSource)
+        } catch (error) {
+          // The pending edit may have relaxed a policy. Discard queued edits too.
+          acct.config = failSafePersistedConfig()
+          acct.configBlocked = true
+          acct.configNotice = 'Sync preferences could not be saved. Restart to reload them.'
+          throw error
+        }
         acct.configSource = serialized
         acct.configNotice = null
       } else {

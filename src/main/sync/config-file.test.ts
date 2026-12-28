@@ -153,10 +153,20 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
     await setup.setAutoTrustKeyHandoff(false)
     await setup.setRequireExecutableGate(true)
     await setup.setDomainEnabled('secrets', false)
-    setup.stop()
-
     const corruptPayload = '{"version": 1, "enabled": true, BROKEN_JSON'
     await writeFile(configPath, corruptPayload, { mode: 0o600 })
+    try {
+      await expect(setup.setAutoTrustKeyHandoff(true)).rejects.toThrow()
+      await expect(setup.setRequireExecutableGate(false)).rejects.toThrow()
+      expect(await setup.getState()).toMatchObject({
+        enabled: false,
+        autoTrustPairedKeyHandoff: false,
+        requireExecutableGate: true,
+      })
+      expect(await readFile(configPath, 'utf8')).toBe(corruptPayload)
+    } finally {
+      setup.stop()
+    }
 
     // 2. Restart with invalid JSON: must warn, quarantine, fail closed, and not rewrite config.json.
     const warnings: string[] = []
