@@ -136,7 +136,7 @@ export async function runPrGuide({
         collectPartialFileCommits(projectPath, check.paths).length &&
         !canScopeGitWrite(projectPath)
       ) {
-        return failed('commit', i18n.t('shell:surfaces.list.off.webComputer'))
+        return failed('commit', i18n.t('tasks:hostTooOld'))
       }
     }
     advance({ selection })
@@ -167,7 +167,7 @@ export async function runPrGuide({
     if (paths.length > 0) {
       const partialFiles = collectPartialFileCommits(projectPath, paths)
       if (partialFiles.length && !canScopeGitWrite(projectPath)) {
-        return failed('commit', i18n.t('shell:surfaces.list.off.webComputer'))
+        return failed('commit', i18n.t('tasks:hostTooOld'))
       }
       const committed = await runGitOperation(projectPath, {
         kind: 'commit',

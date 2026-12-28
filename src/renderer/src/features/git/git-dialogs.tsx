@@ -555,6 +555,10 @@ function SaveStashForm({
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
     if (!canSave) return
+    if (isPartial && !canScopeGitWrite(projectPath)) {
+      setError(i18n.t('tasks:hostTooOld'))
+      return
+    }
     setError(null)
     const trimmed = message.trim()
     const scoped =
@@ -628,7 +632,7 @@ function SaveStashForm({
           }
         />
       )}
-      {unsupported && <FailureText log={i18n.t('shell:surfaces.list.off.webComputer')} />}
+      {unsupported && <FailureText log={i18n.t('tasks:hostTooOld')} />}
       {error !== null && <FailureText log={error} />}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" size="md" disabled={isStashing} />}>

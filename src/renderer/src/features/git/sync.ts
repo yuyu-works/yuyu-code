@@ -2,13 +2,15 @@
 // failed operation is said in the user's terms. Pure, so the rules are tested on their own.
 
 import { pullRequestTargetOf, type GitStatus, type GitTools, type PushTarget } from '@shared/git'
+import { hostKnownSince, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
+import { hostVersionOf } from '@renderer/lib/workflow-host-save'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import type { FailedOperation, GitOperationRequest } from '@renderer/stores/git'
 
-// Older hosts may ignore optional fields and write every change. Until a remote host can
-// advertise scoped writes, only the desktop's own host is known to honor those fields.
+// Older hosts can ignore the selection and write every change.
 export function canScopeGitWrite(projectPath: string): boolean {
-  return hostOfPath(projectPath) === null && window.kettu.client === 'desktop'
+  const version = hostVersionOf(hostOfPath(projectPath))
+  return version === null || hostKnownSince(version, SINCE_KETTU_0_1_109)
 }
 
 export type OperationKind = 'fetch' | 'pull' | 'push' | 'publishBranch' | 'publishRepo'

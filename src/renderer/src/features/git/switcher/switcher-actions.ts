@@ -214,64 +214,43 @@ export async function performBranchSwitch(
   const willStash = stashFirst || (target.create && target.bringChanges === false && hasChanges)
   const includeUntracked = options?.includeUntracked ?? hasUntracked
 
-  const keepChangesHere = target.create && target.bringChanges === false
-  if (
-    (stashFirst || keepChangesHere || target.remote !== undefined) &&
-    !canScopeGitWrite(projectPath)
-  ) {
-    return { kind: 'failed', detail: i18n.t('shell:surfaces.list.off.webComputer') }
+  const scoped = canScopeGitWrite(projectPath)
+  if (!scoped && (target.remote !== undefined || target.remoteBranch !== undefined)) {
+    return { kind: 'failed', detail: i18n.t('tasks:hostTooOld') }
   }
 
-  if (target.create && target.from !== undefined) {
-    if (willStash) {
-      const stashed = await runGitOperation(projectPath, {
-        kind: 'stashPush',
-        ...(includeUntracked ? { includeUntracked: true } : {}),
-      })
-      if (!stashed) {
-        const log = gitFailureText(
-          useGitStore.getState().failed[projectPath],
-          i18n.t('git:failure.busy'),
-        )
-        return { kind: 'failed', detail: lastLine(log) || log }
-      }
-    }
-    const created = await runCreateBranchFromCommit(projectPath, {
-      branch: target.branch,
-      from: target.from,
+  const from = target.create ? target.from : undefined
+  // Creating from history and switching on older hosts both need a separate stash.
+  const stashSeparately = willStash && (!scoped || from !== undefined)
+  if (stashSeparately) {
+    const stashed = await runGitOperation(projectPath, {
+      kind: 'stashPush',
+      ...(includeUntracked ? { includeUntracked: true } : {}),
     })
-    if (created.ok) {
-      return {
-        kind: 'switched',
-        branch: target.branch,
-        created: true,
-        stashed: willStash,
-      }
+    if (!stashed) {
+      const log = gitFailureText(
+        useGitStore.getState().failed[projectPath],
+        i18n.t('git:failure.busy'),
+      )
+      return { kind: 'failed', detail: lastLine(log) || log }
     }
-    if (willStash) {
-      const detail = errorMessage(created.error)
-      return {
-        kind: 'stashedThenFailed',
-        branch: target.branch,
-        stashRef: 'stash@{0}',
-        detail: lastLine(detail) || detail,
-      }
-    }
-    return classifyFailure(projectPath, target.branch, created.error)
   }
 
-  const res = await runBranchSwitch(projectPath, {
-    kind: 'switch',
-    branch: target.branch,
-    create: target.create,
-    ...(target.remote !== undefined ? { remote: target.remote } : {}),
-    ...(target.remoteBranch !== undefined ? { remoteBranch: target.remoteBranch } : {}),
-    ...(stashFirst ? { stash: true } : {}),
-    ...(willStash && includeUntracked ? { includeUntracked: true } : {}),
-    ...(target.create && target.bringChanges !== undefined
-      ? { bringChanges: target.bringChanges }
-      : {}),
-  })
+  const res =
+    from !== undefined
+      ? await runCreateBranchFromCommit(projectPath, { branch: target.branch, from })
+      : await runBranchSwitch(projectPath, {
+          kind: 'switch',
+          branch: target.branch,
+          create: target.create,
+          ...(target.remote !== undefined ? { remote: target.remote } : {}),
+          ...(target.remoteBranch !== undefined ? { remoteBranch: target.remoteBranch } : {}),
+          ...(scoped && stashFirst ? { stash: true } : {}),
+          ...(scoped && willStash && includeUntracked ? { includeUntracked: true } : {}),
+          ...(scoped && target.create && target.bringChanges !== undefined
+            ? { bringChanges: target.bringChanges }
+            : {}),
+        })
 
   if (res.ok) {
     return {
@@ -282,5 +261,14 @@ export async function performBranchSwitch(
     }
   }
 
+  if (stashSeparately) {
+    const detail = errorMessage(res.error)
+    return {
+      kind: 'stashedThenFailed',
+      branch: target.branch,
+      stashRef: 'stash@{0}',
+      detail: lastLine(detail) || detail,
+    }
+  }
   return classifyFailure(projectPath, target.branch, res.error)
 }

@@ -28,6 +28,7 @@ import {
 } from '@renderer/features/files/operations'
 import { FilesDiff } from '@renderer/features/files/files-diff'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { i18n } from '@renderer/lib/i18n'
 import { fileManagerName } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { diffId, openFile, refreshFiles } from '@renderer/stores/files'
@@ -178,7 +179,10 @@ export function ChangesPage({
       ]
       if (tickedPaths.length > 0 && (!afterClear.edited || afterClear.message.trim() === '')) {
         const partialFiles = collectPartialFileCommits(projectPath, tickedPaths)
-        if (partialFiles.length > 0 && !canScopeGitWrite(projectPath)) return
+        if (partialFiles.length > 0 && !canScopeGitWrite(projectPath)) {
+          updateCommitBox(projectPath, { problem: i18n.t('tasks:hostTooOld') })
+          return
+        }
         void generateCommitMessage(projectPath, tickedPaths, {
           quiet: true,
           onConflict: () => refreshFiles(projectPath),
@@ -645,12 +649,13 @@ export function ChangesPage({
       const allTicked =
         tickable.length > 0 &&
         folderCheckState(tickable, (file) => (leftOutSet.has(file) ? 'off' : 'on')) === 'on'
+      const supportsSelection = canScopeGitWrite(projectPath)
       const canStash =
         !blocked &&
         status.head.oid !== null &&
         cleanSelected.length > 0 &&
         running === null &&
-        canScopeGitWrite(projectPath)
+        supportsSelection
       const canDiscard = !discardBlocked && cleanSelected.length > 0
       const allPaths = selectedFiles.map((file) => hostFilePath(repoRoot, file.path)).join('\n')
 
@@ -671,7 +676,11 @@ export function ChangesPage({
           {cleanSelected.length > 0 && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuItem disabled={!canStash} onClick={() => stashMany(cleanSelected)}>
+              <DropdownMenuItem
+                disabled={!canStash}
+                title={supportsSelection ? undefined : i18n.t('tasks:hostTooOld')}
+                onClick={() => stashMany(cleanSelected)}
+              >
                 <Glyph icon={ArchiveArrowDownIcon} size={14} />
                 {t('pane.changes.stashManyEllipsis', { count: cleanSelected.length })}
               </DropdownMenuItem>
