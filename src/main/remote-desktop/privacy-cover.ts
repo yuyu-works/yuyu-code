@@ -77,7 +77,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
   private dirty = false
   // A missing acknowledgement cannot prove that the helper released input.
   private mayBeCovered = false
-  private sentCover = false
+  private coverWrite: 'none' | 'previous' | 'current' = 'none'
   private hadCover = false
   private releaseLocked = false
   private stopping = false
@@ -240,6 +240,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
 
   request(v: V, on: boolean, ownerReadOnly = false) {
     if (!this.supported || v.caller.kind === 'agent' || !this.host?.viewers().includes(v)) return
+    if (on && !ownerReadOnly) this.finishReleaseReplies()
     this.report(v).replies++
     if (on && !ownerReadOnly && (this.state !== 'on' || this.target === 'release')) {
       const retry = this.target === 'show' && this.state === 'failed'
@@ -306,19 +307,23 @@ export class PrivacyCover<V extends PrivacyViewer> {
     this.publish()
   }
 
-  private show(channel: ScreenCover) {
-    // Finish outstanding release replies before starting the next controller's own wait.
+  private finishReleaseReplies() {
     if (this.target === 'release' && this.pending) this.settle(this.state)
+  }
+
+  private show(channel: ScreenCover) {
+    this.finishReleaseReplies()
     this.target = 'show'
     this.wait()
     if (!this.channel) {
       this.channel = channel
       this.handoff = this.previewJob?.take()
-      this.sentCover = this.mayBeCovered = !!this.handoff
+      this.mayBeCovered = !!this.handoff
+      if (this.handoff) this.coverWrite = 'previous'
       const offState = channel.onState((state) => {
         if (!state) return this.lost(channel)
-        // During handoff even a successful event can still belong to the preview.
-        if (this.handoff || this.stopping || this.target === 'release') return
+        // A preview or a retiring cover can still report success before the new write.
+        if (this.coverWrite !== 'current' || this.stopping) return
         this.mayBeCovered = !released(state)
         this.version++
         this.outcome(state.ok)
@@ -368,6 +373,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
     if (this.stopping || !this.channel || this.target === 'release') return
     const dismiss = this.lockFailed
     this.clearLock()
+    if (this.coverWrite === 'current') this.coverWrite = 'previous'
     this.releaseLocked = locked
     this.target = 'release'
     if (dismiss) this.host?.changed()
@@ -399,7 +405,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
         const channel = this.channel
         if (this.target === 'release') {
           // Empty displays do not clear the helper's instructions for the next hotplug.
-          if (this.sentCover)
+          if (this.coverWrite !== 'none')
             await this.remove(channel, () => channel !== this.channel || this.target !== 'release')
           if (channel !== this.channel) continue
           this.mayBeCovered = false
@@ -422,7 +428,8 @@ export class PrivacyCover<V extends PrivacyViewer> {
           clearTimeout(this.minute)
           if (content.clock)
             this.minute = setTimeout(() => this.refresh(), 60000 - (Date.now() % 60000))
-          this.sentCover = this.mayBeCovered = true
+          this.coverWrite = 'current'
+          this.mayBeCovered = true
           const result = await channel.set({
             on: true,
             lockIfHostGone: true,
@@ -456,7 +463,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
     this.target = 'idle'
     this.stopping = false
     this.mayBeCovered = false
-    this.sentCover = false
+    this.coverWrite = 'none'
     this.hadCover = false
     this.startedBy = undefined
     this.fallback = undefined
