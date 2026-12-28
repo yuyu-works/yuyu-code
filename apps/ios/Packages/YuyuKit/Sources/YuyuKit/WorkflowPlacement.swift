@@ -75,8 +75,8 @@ public enum WorkflowPlacement {
     var below: [String: [Row]] = [:]
     var moved = Set<String>()
     for row in rows {
-      guard let run = task(row), run.status == .running, let source = run.from?.sessionId, source != id(row),
-        ids.contains(source)
+      guard let run = task(row), run.status == .running, run.effectivePinScope != .project,
+        let source = run.from?.sessionId, source != id(row), ids.contains(source)
       else { continue }
       below[source, default: []].append(row)
       moved.insert(id(row))

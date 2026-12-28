@@ -354,7 +354,8 @@ private struct SuggestionProgress: View {
               Group {
                 if case .add(_, let version) = progress.item {
                   let note = Text("· version \(version)")
-                    .yuyuFont(.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.threadMuted)
+                    .font(Typography.scaled(13, relativeTo: .footnote, protected: true))
+                    .foregroundStyle(Palette.threadMuted)
                   Text("\(Text(verbatim: text)) \(note)")
                 } else {
                   Text(verbatim: text)

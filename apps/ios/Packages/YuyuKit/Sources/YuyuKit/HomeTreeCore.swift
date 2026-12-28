@@ -761,7 +761,7 @@ public enum HomeProjectGrouping {
   }
 
   private static func paired(_ nodes: [HomeTreeNode]) -> [HomeTreeNode] {
-    WorkflowPlacement.blocks(nodes, id: { $0.id }, task: { $0.effectivePinScope == .project ? nil : $0.task }).flatMap(\.self)
+    WorkflowPlacement.blocks(nodes, id: { $0.id }, task: { $0.task }).flatMap(\.self)
   }
 
   private static func latestFirst(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {

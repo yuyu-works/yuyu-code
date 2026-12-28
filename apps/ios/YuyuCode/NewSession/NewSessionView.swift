@@ -553,7 +553,8 @@ struct NewSessionView: View {
     let sameHost = saved?.hostId == nil || saved?.hostId == target.hostId
     let shared =
       saved.map { draft, _ in
-        !draft.surfaces.isEmpty || draft.hasSharedFiles || draft.appliedShares?.isEmpty == false || draft.items.contains { $0.shareKey != nil }
+        !draft.surfaces.isEmpty || draft.hasSharedFiles || draft.appliedShares?.isEmpty == false
+          || draft.items.contains { $0.shareKey != nil }
       } ?? false
     if let saved, !supplied, target.carried == nil || sameHost,
       !shared || (saved.hostId.flatMap(app.host) != nil && (target.hostId == nil || target.hostId == saved.hostId))
@@ -1475,7 +1476,9 @@ struct NewSessionView: View {
     appliedShares = Set(saved.draft.appliedShares ?? [])
     guard let owner = saved.hostId.flatMap(app.host) else { return }
     hostId = target.hostId ?? owner.id
-    guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty || !saved.draft.surfaces.isEmpty else { return }
+    guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty || !saved.draft.surfaces.isEmpty else {
+      return
+    }
     let restored = DraftAttachments(host: owner, kept: true)
     restored.restore(saved.draft)
     drafts = restored
@@ -1494,10 +1497,12 @@ struct NewSessionView: View {
     let items = drafts?.saved.items ?? []
     let documents = drafts?.saved.surfaces.filter { DraftAttachments.isDocument($0.ref) } ?? []
     let snapshot = SessionDraft(
-      text: prompt, items: items, surfaces: documents, appliedShares: Array(appliedShares), sharedFiles: drafts?.sharedFiles ?? [])
+      text: prompt, items: items, surfaces: documents, appliedShares: Array(appliedShares),
+      sharedFiles: drafts?.sharedFiles ?? [])
     let store = app.draftStore
     let owner =
-      items.isEmpty && documents.isEmpty && snapshot.sharedFiles.isEmpty ? (appliedShares.isEmpty ? nil : place?.id) : drafts?.host?.id
+      items.isEmpty && documents.isEmpty && snapshot.sharedFiles.isEmpty
+      ? (appliedShares.isEmpty ? nil : place?.id) : drafts?.host?.id
     store.saveNewSession(snapshot, on: owner)
     guard let pending = awaitingPlacement, let place, owner == place.id,
       app.canPlace(pending, on: place), !snapshot.isEmpty

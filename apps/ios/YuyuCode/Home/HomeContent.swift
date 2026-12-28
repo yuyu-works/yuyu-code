@@ -192,7 +192,9 @@ struct HomeContent: Equatable {
           let scope = node.effectivePinScope
           return scope == nil || scope == .project ? shownNode(node) : nil
         }
-        if nodes.isEmpty && ((item.project == nil && !item.isPinned && item.workflowHistory.isEmpty) || only != .all) { return nil }
+        if nodes.isEmpty && ((item.project == nil && !item.isPinned && item.workflowHistory.isEmpty) || only != .all) {
+          return nil
+        }
         let total = item.nodes.count { $0.effectivePinScope == nil || $0.effectivePinScope == .project }
         var project = HomeProject(host: item.host, project: item.project, nodes: nodes, sessionCount: total)
         project.workflowHistory = item.workflowHistory

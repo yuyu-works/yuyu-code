@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// The fold key of Home's top Pinned section in `HomeFolds`.
 let homePinnedFoldKey = "home:pinned"

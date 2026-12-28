@@ -178,6 +178,9 @@ private func makeProject(
       summaries: [source.id: source, other.id: other],
       tasks: Dictionary(uniqueKeysWithValues: runs.map { ($0.id, $0) }), projects: [])
     #expect(Set(tree.nodes.map(\.id)) == [source.id, other.id])
+    #expect(runs.allSatisfy { $0.inWorkflowHistory([source.id: source]) })
+    let tasks = Dictionary(uniqueKeysWithValues: runs.map { ($0.id, $0) })
+    #expect(WorkflowPlacement.latest(tasks, source: source.id) == nil)
   }
 
   @Test func whatAStepStartedStaysInHomeAfterItsWorkflowLeftTheList() throws {
@@ -273,6 +276,8 @@ private func makeProject(
     let project = makeProject(path: "/sample", name: "Sample")
     let pinned = HomeProjectGrouping.rows(homeTree: tree(), projects: [project], noProject: nil)
     #expect(pinned.first?.nodes.map(\.id) == [run.id, recent.id, source.id, older.id])
+    let blocks = WorkflowPlacement.blocks(tree(), id: { $0.id }, task: { $0.task })
+    #expect(blocks.allSatisfy { $0.count == 1 })
     run.pinnedAt = nil
     run.pinScope = nil
 
