@@ -1,6 +1,6 @@
 // 验证 Bot 的 bot.json 与 ROLE.md 解耦落盘、磁盘新鲜度刷新及外部编辑冲突保护（#4639）。
 
-import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
@@ -99,6 +99,7 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
   let dir: string
   let manager: BotManager
   let events: HostEvent[]
+  const notices: string[] = []
   let warnings: string[]
   let dirtySessions: string[]
   let origin: 'outside' | 'owner' | undefined
@@ -114,6 +115,7 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
   beforeEach(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-role-guard-'))
     events = []
+    notices.length = 0
     warnings = []
     dirtySessions = []
     origin = 'outside'
@@ -137,6 +139,9 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
       addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
       updateHandoffEntry: vi.fn(),
       addBotEvent: vi.fn(),
+      addNotice: (_, notice) => {
+        notices.push(notice.title)
+      },
       markBotContextDirty: vi.fn((sessionId: string) => {
         dirtySessions.push(sessionId)
       }),
@@ -216,7 +221,7 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     expect((await manager.get(id)).roleProposal).toBeUndefined()
   })
 
-  it('lets a local edit supersede a proposal from background work', async () => {
+  it('reviews the latest edit after background work', async () => {
     origin = undefined
     const { id, turn, file } = await roleTurn()
     await turn('ready', true)
@@ -227,8 +232,112 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     expect(view.roleProposal?.markdown).toBe('background')
     await writeFile(file, 'editor')
     await expect(manager.answerRoleProposal(id, view.roleProposal!.id, true)).rejects.toThrow()
+    const latest = await manager.get(id)
+    expect(latest.roleMarkdown).toBe('approved')
+    expect(latest.roleProposal?.markdown).toBe('editor')
+    await manager.answerRoleProposal(id, latest.roleProposal!.id, true)
+    expect((await manager.get(id)).roleMarkdown).toBe('editor')
+    await writeFile(file, 'later')
+    expect((await manager.get(id)).roleMarkdown).toBe('editor')
+    expect((await manager.get(id)).roleProposal?.markdown).toBe('later')
+  })
+
+  it('reviews a role written after an outside turn is ready', async () => {
+    const { id, file, turn, sessionId } = await roleTurn()
+    await turn('ready')
+    await writeFile(file, 'late draft')
+    expect(await manager.mainContextPreamble(id, sessionId)).toContain('approved')
+    expect((await manager.exportPersonasForSync())[0]?.roleMarkdown).toBe('approved')
+    const view = await manager.get(id)
+    expect(view.roleMarkdown).toBe('approved')
+    expect(view.roleProposal?.markdown).toBe('late draft')
+    await vi.waitFor(() => {
+      expect(
+        events.some(
+          (e) => e.type === 'bot.changed' && e.bot.roleProposal?.id === view.roleProposal!.id,
+        ),
+      ).toBe(true)
+      expect(notices.filter((title) => title.includes('ROLE.md'))).toHaveLength(1)
+    })
+    await manager.answerRoleProposal(id, view.roleProposal!.id, false)
+    await writeFile(file, 'another draft')
+    expect((await manager.get(id)).roleProposal?.markdown).toBe('another draft')
+  })
+
+  it('accepts edits in a clean owner turn and keeps its new baseline', async () => {
+    const { id, file, turn } = await roleTurn()
+    await turn('ready')
+    origin = 'owner'
+    await turn('running')
+    await writeFile(file, 'mine')
+    expect((await manager.get(id)).roleMarkdown).toBe('mine')
+    await writeFile(file, 'final')
+    await turn('ready')
+    await writeFile(file, 'later')
+    expect((await manager.get(id)).roleMarkdown).toBe('final')
+    expect((await manager.get(id)).roleProposal?.markdown).toBe('later')
+  })
+
+  it('reviews an owner turn that starts with a different file', async () => {
+    const { id, file, turn } = await roleTurn()
+    await turn('ready')
+    await writeFile(file, 'before')
+    origin = 'owner'
+    await turn('running')
+    await writeFile(file, 'during')
+    await turn('ready')
+    expect((await manager.get(id)).roleMarkdown).toBe('approved')
+    expect((await manager.get(id)).roleProposal?.markdown).toBe('during')
+  })
+
+  it('reviews an owner turn overlapping an outside child', async () => {
+    const { id, file, turn } = await roleTurn()
+    await turn('ready')
+    origin = 'owner'
+    await turn('running')
+    await manager.roleTurns.begin('child', 'outside')
+    await manager.roleTurns.finish('child')
+    await turn('running')
+    await writeFile(file, 'overlap')
+    await turn('ready')
+    expect((await manager.get(id)).roleMarkdown).toBe('approved')
+    expect((await manager.get(id)).roleProposal?.markdown).toBe('overlap')
+  })
+
+  it('accepts editor changes on a Bot with only owner turns', async () => {
+    origin = 'owner'
+    const { id, file, turn } = await roleTurn()
+    await turn('ready')
+    await writeFile(file, 'editor')
+    const view = await manager.get(id)
+    expect(view.roleMarkdown).toBe('editor')
+    expect(view.roleProposal).toBeUndefined()
+  })
+
+  it('accepts editor changes after restarting with a finished outside turn', async () => {
+    const { id, file, turn } = await roleTurn()
+    await turn('ready')
+    await manager.dispose()
+    await startManager()
+    await writeFile(file, 'editor')
     expect((await manager.get(id)).roleMarkdown).toBe('editor')
     expect((await manager.get(id)).roleProposal).toBeUndefined()
+  })
+
+  it('keeps a direct Bot settings edit as a draft when the app saves', async () => {
+    const { id, turn } = await roleTurn()
+    await writeFile(botJsonOf(id), '{"description":"proposed"}')
+    await manager.update(id, { description: 'from settings' })
+    await turn('ready')
+    const folder = path.join(dir, 'state', 'bot-settings-review')
+    const draft = (await readdir(folder)).find(
+      (name) => name.startsWith(id) && name.endsWith('.draft'),
+    )
+    expect(draft).toBeDefined()
+    expect(await readFile(path.join(folder, draft!), 'utf8')).toBe('{"description":"proposed"}')
+    expect(
+      notices.some((message) => message.includes('bot.json') && message.includes(folder)),
+    ).toBe(true)
   })
 
   it('uses role edits made in the user-sent turn immediately', async () => {
@@ -309,6 +418,9 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     await manager.update(id, { roleMarkdown: 'settings' })
     await expect(manager.answerRoleProposal(id, proposal.id, true)).rejects.toThrow()
     expect((await manager.get(id)).roleMarkdown).toBe('settings')
+    await writeFile(file, 'late draft')
+    expect((await manager.get(id)).roleMarkdown).toBe('settings')
+    expect((await manager.get(id)).roleProposal?.markdown).toBe('late draft')
   })
 
   it('protects a role edited after a partial restore across restart and remote replay', async () => {

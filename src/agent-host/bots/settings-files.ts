@@ -21,8 +21,9 @@ async function read(file: string): Promise<string | null> {
 }
 
 export class BotSettingsFiles {
-  private readonly folder: string
+  readonly folder: string
   private readonly held = new Map<string, { saved: Saved; users: Set<string> }>()
+  private readonly drafted = new Set<string>()
   private tail = Promise.resolve()
   private recovered?: Promise<void>
 
@@ -50,15 +51,21 @@ export class BotSettingsFiles {
     return path.join(this.folder, key + '.saved')
   }
 
+  private async keepDraft(key: string, saved: Saved) {
+    const disk = await read(this.file(key))
+    if (disk === saved.text || disk === saved.next) return
+    if (disk !== null) {
+      const draft = path.join(this.folder, key + '-' + randomUUID() + '.draft')
+      await writeFileAtomic(draft, disk, 0o600)
+    }
+    return disk
+  }
+
   private async restore(key: string, saved: Saved) {
     const file = this.file(key)
-    const disk = await read(file)
-    const changed = disk !== saved.text && disk !== saved.next
+    const disk = await this.keepDraft(key, saved)
+    const changed = disk !== undefined
     if (changed) {
-      if (disk !== null) {
-        const draft = path.join(this.folder, key + '-' + randomUUID() + '.draft')
-        await writeFileAtomic(draft, disk, 0o600)
-      }
       if ((await read(file)) !== disk) throw new Error('Settings changed during review')
       if (saved.text === null) await rm(file, { force: true })
       else await writeFileAtomic(file, saved.text, 0o600)
@@ -104,7 +111,8 @@ export class BotSettingsFiles {
       const changes: string[] = []
       for (const [key, held] of this.held) {
         if (!held.users.delete(session) || held.users.size) continue
-        if (await this.restore(key, held.saved)) changes.push(path.basename(this.file(key)))
+        const changed = await this.restore(key, held.saved)
+        if (this.drafted.delete(key) || changed) changes.push(path.basename(this.file(key)))
         this.held.delete(key)
       }
       return changes
@@ -113,6 +121,7 @@ export class BotSettingsFiles {
 
   forget(id: string) {
     return this.queue(async () => {
+      this.drafted.delete(id)
       if (this.held.delete(id)) await rm(this.backup(id), { force: true })
     })
   }
@@ -122,6 +131,7 @@ export class BotSettingsFiles {
       const held = this.held.get(key)
       const file = this.file(key)
       if (!held) return writeFileAtomic(file, contents, undefined, commit)
+      if ((await this.keepDraft(key, held.saved)) !== undefined) this.drafted.add(key)
       // The host may stop between publishing the new file and recording that it was saved.
       await writeFileAtomic(
         this.backup(key),

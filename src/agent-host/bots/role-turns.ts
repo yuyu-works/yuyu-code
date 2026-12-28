@@ -17,11 +17,27 @@ interface Host {
 }
 
 export class RoleTurns {
-  private readonly active = new Map<string, { ids: string[]; ready: Promise<void> }>()
+  private readonly active = new Map<string, { ids: string[]; ready: Promise<void>; own: boolean }>()
   private readonly waiting = new Set<string>()
   private timer?: ReturnType<typeof setTimeout>
 
-  constructor(private readonly host: Host) {}
+  constructor(private readonly host: Host) {
+    host.reviews.onLateProposal = (id, role, first) => {
+      const bot = host.bots.get(id)
+      if (bot)
+        void this.publish(bot, role, first).catch((error) => host.deps.log('warn', String(error)))
+    }
+  }
+
+  private async publish(bot: Bot, role: BotRoleSnapshot, first: boolean) {
+    await this.host.changed(bot, role)
+    if (bot.mainSessionId && first) {
+      await this.host.deps.sessions.addNotice?.(bot.mainSessionId, {
+        severity: 'info',
+        title: t('roleReview'),
+      })
+    }
+  }
 
   recoverSettings() {
     return this.host.settings.recover()
@@ -33,7 +49,7 @@ export class RoleTurns {
 
   begin(sessionId: string, origin?: TurnOrigin): Promise<void> | undefined {
     const previous = this.active.get(sessionId)
-    if (previous) return previous.ready
+    if (previous && !previous.own) return previous.ready
     const {
       deps: { sessions },
       reviews,
@@ -43,14 +59,17 @@ export class RoleTurns {
     const turn = sessions.turnOrigin?.(sessionId)
     if (!id && origin !== 'outside' && turn !== 'outside') return
     const source = leastTrusted(turn, this.host.origin(sessionId))
-    if (isOwnOrigin(source) && (origin === undefined || isOwnOrigin(origin))) return
+    const own = isOwnOrigin(source) && (origin === undefined || isOwnOrigin(origin))
+    if (own && previous) return previous.ready
     const ids = id && bots.has(id) ? [id] : [...bots.keys()]
     if (!ids.length) return
-    const ready = Promise.all([
-      this.host.settings.begin(sessionId, ids),
-      ...ids.map((botId) => reviews.begin(botId, sessionId)),
-    ]).then(() => {})
-    this.active.set(sessionId, { ids, ready })
+    const ready = own
+      ? Promise.all(ids.map((botId) => reviews.beginOwner(botId, sessionId))).then(() => {})
+      : Promise.all([
+          this.host.settings.begin(sessionId, ids),
+          ...ids.map((botId) => reviews.begin(botId, sessionId)),
+        ]).then(() => {})
+    this.active.set(sessionId, { ids, ready, own })
     return ready
   }
 
@@ -68,7 +87,9 @@ export class RoleTurns {
       this.waiting.delete(sessionId)
       return this.begin(sessionId)
     }
-    if (!this.active.has(sessionId) || status === 'starting') return
+    const active = this.active.get(sessionId)
+    if (!active || status === 'starting') return
+    if (active.own) return this.finish(sessionId)
     if (workPending || sessions.hasRunningWork?.(sessionId)) {
       if (sessions.hasRunningWork) {
         this.waiting.add(sessionId)
@@ -96,6 +117,7 @@ export class RoleTurns {
   }
 
   dispose() {
+    this.host.reviews.onLateProposal = undefined
     if (this.timer) clearTimeout(this.timer)
     this.waiting.clear()
   }
@@ -109,29 +131,31 @@ export class RoleTurns {
     const snapshots = active.ids.map((id) => ({
       id,
       before: reviews.proposal(id),
-      snapshot: reviews.finish(id, sessionId).catch((error) => {
+      snapshot: (active.own
+        ? reviews.finishOwner(id, sessionId)
+        : reviews.finish(id, sessionId)
+      ).catch((error) => {
         deps.log('warn', String(error))
       }),
     }))
-    const settings = await this.host.settings.finish(sessionId).catch((error) => {
-      deps.log('warn', String(error))
-      return []
-    })
+    const settings = active.own
+      ? []
+      : await this.host.settings.finish(sessionId).catch((error) => {
+          deps.log('warn', String(error))
+          return []
+        })
     for (const { id, before, snapshot } of snapshots) {
       const role = await snapshot
       const bot = bots.get(id)
       if (!bot || !role) continue
-      await this.host.changed(bot, role)
+      await this.publish(bot, role, !active.own && !before && !!reviews.proposal(id))
       if (bot.mainSessionId && settings.length) {
         await deps.sessions.addNotice?.(bot.mainSessionId, {
           severity: 'warning',
-          title: t('settingsReview', { files: settings.join(', ') }),
-        })
-      }
-      if (bot.mainSessionId && !before && reviews.proposal(id)) {
-        await deps.sessions.addNotice?.(bot.mainSessionId, {
-          severity: 'info',
-          title: t('roleReview'),
+          title: t('settingsReview', {
+            files: settings.join(', '),
+            folder: this.host.settings.folder,
+          }),
         })
       }
     }

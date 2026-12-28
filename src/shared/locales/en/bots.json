@@ -3,10 +3,10 @@
     "full": "View proposed role",
     "empty": "Empty role",
     "title": "Review ROLE.md changes",
-    "description": "Work triggered from outside proposed these changes. The approved role stays in use until you accept.",
+    "description": "This role changed during or after an outside task. You or the task may have made the edits. Review the differences below.",
     "desktop": "Review this change on the Bot’s home computer.",
-    "accept": "Apply changes",
-    "reject": "Keep current role"
+    "accept": "Use this version",
+    "reject": "Keep the original"
   },
   "title": "Bots",
   "newBot": "New Bot",

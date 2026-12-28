@@ -23,7 +23,11 @@ export class RoleProposals {
   private readonly reviews = new Map<string, Review>()
   private readonly loaded = new Set<string>()
   private readonly writers = new Map<string, Set<string>>()
+  // Membership lasts for this host run. The set holds owner turns that started on
+  // the approved file and have not overlapped any outside writer.
+  private readonly guarded = new Map<string, Set<string>>()
   private readonly tails = new Map<string, Promise<void>>()
+  onLateProposal?: (id: string, role: BotRoleSnapshot, first: boolean) => void
 
   constructor(
     private readonly root: string,
@@ -54,6 +58,14 @@ export class RoleProposals {
       this.reviews.delete(id)
     }
     this.loaded.add(id)
+  }
+
+  private async settle(id: string, base: string, proposal?: Proposal) {
+    const review = { base, active: this.writers.has(id), proposal }
+    if (review.active || proposal) return this.store(id, review)
+    const previous = this.reviews.get(id)
+    if (previous?.active || previous?.proposal) await this.store(id)
+    if (this.guarded.has(id)) this.reviews.set(id, review)
   }
 
   private async load(id: string): Promise<void> {
@@ -87,15 +99,22 @@ export class RoleProposals {
     return { markdown, id: hashRoleMarkdown(JSON.stringify([id, nonce, review.base, markdown])) }
   }
 
-  private async current(id: string): Promise<BotRoleSnapshot> {
+  private async current(id: string, ownerStarting?: string): Promise<BotRoleSnapshot> {
     await this.load(id)
     const disk = await this.files.read(id)
     const review = this.reviews.get(id)
     if (!review) return disk
     const hash = hashRoleMarkdown(review.base)
+    const owners = this.guarded.get(id)
     if (!review.active) {
-      if (hash !== disk.hash) await this.store(id)
-      return disk
+      if (hash === disk.hash) {
+        if (ownerStarting) owners?.add(ownerStarting)
+        return disk
+      }
+      if (!owners || owners.size > 0) {
+        await this.settle(id, disk.markdown)
+        return disk
+      }
     }
     if (this.writers.has(id)) {
       // Keep intermediate writes on disk so that subsequent edits see the whole draft.
@@ -106,15 +125,36 @@ export class RoleProposals {
     if (disk.hash !== hash) {
       proposal = { id: randomUUID(), markdown: disk.markdown }
       // Write the proposal before restoring the file. Either step can be interrupted.
-      await this.store(id, { ...review, proposal })
+      await this.store(id, { ...review, active: true, proposal })
       snapshot = await this.files.save(id, review.base, { expectedHash: disk.hash })
     }
-    await this.store(id, proposal ? { base: review.base, active: false, proposal } : undefined)
+    await this.settle(id, review.base, proposal)
+    // A late edit can first surface on a context read, without another turn ending.
+    if (!review.active && proposal) this.onLateProposal?.(id, snapshot, !review.proposal)
     return snapshot
   }
 
   read(id: string) {
     return this.queue(id, () => this.current(id))
+  }
+
+  beginOwner(id: string, sessionId: string) {
+    return this.queue(id, async () => {
+      if (this.guarded.has(id)) await this.current(id, sessionId)
+    })
+  }
+
+  finishOwner(id: string, sessionId: string) {
+    return this.queue(id, async () => {
+      const owners = this.guarded.get(id)
+      if (!owners || this.writers.has(id)) return
+      try {
+        const role = await this.current(id)
+        if (owners.has(sessionId)) return role
+      } finally {
+        owners.delete(sessionId)
+      }
+    })
   }
 
   begin(id: string, sessionId: string) {
@@ -124,6 +164,7 @@ export class RoleProposals {
         writers.add(sessionId)
         return
       }
+      this.guarded.get(id)?.clear()
       const approved = await this.current(id)
       if (approved.hash !== hashRoleMarkdown(approved.markdown)) throw roleConflictError()
       const review = {
@@ -131,6 +172,7 @@ export class RoleProposals {
         active: true,
         proposal: this.reviews.get(id)?.proposal,
       }
+      this.guarded.set(id, new Set())
       this.writers.set(id, new Set([sessionId]))
       this.reviews.set(id, review)
       await this.store(id, review)
@@ -161,8 +203,7 @@ export class RoleProposals {
         }
         throw error
       })
-      if (review)
-        await this.store(id, review.active ? { active: true, base: saved.markdown } : undefined)
+      if (review) await this.settle(id, saved.markdown)
       return saved
     })
   }
@@ -175,7 +216,7 @@ export class RoleProposals {
       const saved = accept
         ? await this.files.save(id, review.proposal.markdown, { expectedHash: base.hash })
         : base
-      await this.store(id, review.active ? { active: true, base: saved.markdown } : undefined)
+      await this.settle(id, saved.markdown)
       return saved
     })
   }
@@ -183,6 +224,7 @@ export class RoleProposals {
   remove(id: string) {
     return this.queue(id, async () => {
       this.writers.delete(id)
+      this.guarded.delete(id)
       if (this.reviews.has(id)) await this.store(id)
       this.loaded.delete(id)
     })
