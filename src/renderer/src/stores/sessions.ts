@@ -79,7 +79,7 @@ import {
   projectSessionSort,
   useProjectsStore,
 } from './projects'
-import { listedTasks, pinnedTasks, taskExpanded } from './tasks'
+import { buildSidebarRows, listedTasks, pinnedTasks, taskExpanded } from './tasks'
 import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './view'
 
 interface SessionsStore {
@@ -3378,21 +3378,6 @@ export type SidebarRow =
 /** A row that stands for one session or one task. */
 export type ListedRow = Extract<SidebarRow, { kind: 'session' | 'task' }>
 
-function buildSidebarRows(
-  nodes: readonly SessionNode[],
-  tasks: readonly TaskSummary[],
-): ListedRow[] {
-  const byId = new Map(nodes.map((node) => [node.summary.id, node.summary]))
-  return [
-    ...nodes.map((node): ListedRow => ({ kind: 'session', id: node.summary.id, node })),
-    ...tasks
-      .filter(
-        (task) => !workflowInHistory(task, task.from ? byId.get(task.from.sessionId) : undefined),
-      )
-      .map((task): ListedRow => ({ kind: 'task', id: task.id, task })),
-  ]
-}
-
 export function sidebarRows(
   nodes: readonly SessionNode[],
   tasks: readonly TaskSummary[],
@@ -3404,7 +3389,7 @@ export function sidebarRows(
   )
 }
 
-/** Latest activity first, as a project's group lists its rows; a task counts its conversation's. */
+/** Latest activity first, as a project's group lists its rows. */
 export const byActivity = (row: SidebarRow): number => -rowUpdatedAt(row)
 
 /** In the order they were pinned, as Pinned lists its rows. */
