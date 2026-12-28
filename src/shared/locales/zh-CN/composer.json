@@ -656,7 +656,7 @@
     "emptyProject": "此项目暂无文件",
     "noFolderMatch": "此目录中无匹配文件",
     "noFileMatch": "没有匹配的文件",
-    "bots": "Bots",
+    "bots": "Bot",
     "botsDirectHint": "句首 @ 直达 Bot",
     "delegateAgents": "智能体委派",
     "delegateAgentsHint": "启动子会话",

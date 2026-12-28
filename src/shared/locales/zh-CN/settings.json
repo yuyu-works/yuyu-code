@@ -37,7 +37,7 @@
     "system-permissions": "系统权限",
     "project-config": "项目配置授权",
     "workflows": "工作流",
-    "bots": "Bots",
+    "bots": "Bot",
     "devtools": "开发工具",
     "permissions": "权限",
     "migration": "导入与迁移",
@@ -2560,13 +2560,13 @@
       }
     },
     "bots": {
-      "group": "Bots",
+      "group": "Bot",
       "note": "可选防跑飞限额对这台电脑上所有 Bot 共同生效。",
       "keywords": "bot bots 协调 派发 并发 交接",
       "unlimited": "无限制",
       "invalid": "留空表示无限制，或填 {{min}} 到 {{max}} 之间的整数。",
       "manage": {
-        "name": "管理 Bots",
+        "name": "管理 Bot",
         "description": "创建常驻 Bot 统筹项目，并接入 Telegram、飞书、GitHub 与定时任务。"
       },
       "maxConcurrent": {
