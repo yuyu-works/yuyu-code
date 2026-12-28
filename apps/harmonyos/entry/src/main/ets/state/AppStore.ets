@@ -7415,8 +7415,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.saveListsToCache(hostId);
   }
 
+  private olderBotRequest(current: BotRequest | undefined, incoming: BotRequest): boolean {
+    return current !== undefined && incoming.updatedAt < current.updatedAt;
+  }
+
   private upsertBotRequest(req: BotRequest): void {
     const prev = this.botRequests.find((r: BotRequest): boolean => r.hostId === req.hostId && r.id === req.id);
+    if (this.olderBotRequest(prev, req)) return;
     const filtered = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === req.hostId && r.id === req.id));
     this.botRequests = filtered.concat([req]).sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
     this.maybeNotifyBotRequestDelivered(prev, req);
@@ -8380,10 +8385,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private upsertBotRequests(hostId: string, updated: BotRequest[]): void {
     if (updated.length === 0) return;
-    const ids = new Set<string>();
-    for (let i = 0; i < updated.length; i++) ids.add(updated[i].id);
-    const filtered = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === hostId && ids.has(r.id)));
-    this.botRequests = filtered.concat(updated).sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
+    const incoming = new Map<string, BotRequest>();
+    for (let i = 0; i < updated.length; i++) {
+      const req = updated[i];
+      if (!this.olderBotRequest(incoming.get(req.id), req)) incoming.set(req.id, req);
+    }
+    const kept = this.botRequests.filter((current: BotRequest): boolean => {
+      if (current.hostId !== hostId) return true;
+      const next = incoming.get(current.id);
+      if (next === undefined) return true;
+      if (!this.olderBotRequest(current, next)) return false;
+      incoming.delete(current.id);
+      return true;
+    });
+    if (incoming.size === 0) return;
+    this.botRequests = kept.concat(Array.from(incoming.values()))
+      .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
     this.saveListsToCache(hostId);
   }
 
