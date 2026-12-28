@@ -543,7 +543,7 @@ function copyBrowserPagesPhase1(
 
 function copyPromptStashPhase1(
   storage: Storage,
-  index: OwnershipIndex,
+  resolve: (bareId: string) => string | null,
   pending: Record<string, string>,
 ): void {
   const parsed = parseJson(storage.getItem(PROMPT_STASH_KEY))
@@ -552,13 +552,9 @@ function copyPromptStashPhase1(
   if (!Array.isArray(items)) return
 
   const existingIds = new Set<string>()
-  const existingScopedScopes = new Set<string>()
   for (const item of items) {
     const rec = item as { id?: unknown; scopeKey?: unknown } | null
     if (typeof rec?.id === 'string') existingIds.add(rec.id)
-    if (typeof rec?.scopeKey === 'string' && rec.scopeKey.includes('kettu-host:')) {
-      existingScopedScopes.add(rec.scopeKey)
-    }
   }
 
   const additions: unknown[] = []
@@ -575,13 +571,13 @@ function copyPromptStashPhase1(
     } else {
       continue
     }
-    const hostId = inferredRemoteHost(index, bareId)
+    const hostId = resolve(bareId)
     if (hostId === null) continue
     pending[bareId] = hostId
     const scopedId = sessionKey(hostId, bareId)
     const scopedScopeKey = isSub ? `${STASH_SUB_PREFIX}${scopedId}` : scopedId
     const copyId = migratedStashCopyId(hostId, rec.id)
-    if (existingIds.has(copyId) || existingScopedScopes.has(scopedScopeKey)) continue
+    if (existingIds.has(copyId)) continue
     existingIds.add(copyId)
     additions.push({ ...rec, id: copyId, scopeKey: scopedScopeKey })
   }
@@ -636,7 +632,7 @@ export function migrateSessionStorage(storage: Storage): boolean {
   if (viewObj) migrateViewStoragePhase1(storage, viewObj, index, pending)
   copyPrefixedKeysPhase1(storage, index, pending)
   copyBrowserPagesPhase1(storage, index, pending)
-  copyPromptStashPhase1(storage, index, pending)
+  copyPromptStashPhase1(storage, (id) => inferredRemoteHost(index, id), pending)
   if (unsavedGuards.has(storage)) return false
 
   try {
@@ -756,39 +752,41 @@ function cleanupBrowserPagesPhase2(
 
 function cleanupPromptStashPhase2(
   storage: Storage,
+  deferred: Record<string, string>,
   remoteOnly: ReadonlyMap<string, string>,
 ): boolean {
+  // A stash write during the local lookup can trim copies at the regular item limit.
+  // Refill missing copies and verify the persisted rows, including their contents, before removal.
+  const pending: Record<string, string> = {}
+  copyPromptStashPhase1(storage, (id) => remoteOnly.get(id) ?? null, pending)
   const parsed = parseJson(storage.getItem(PROMPT_STASH_KEY))
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
-  const items = (parsed as { items?: unknown }).items
-  if (!Array.isArray(items)) return false
-
-  const existingScopes = new Set<string>()
-  for (const item of items) {
-    const scope = (item as { scopeKey?: unknown } | null)?.scopeKey
-    if (typeof scope === 'string') existingScopes.add(scope)
+  const items = (parsed as { items?: unknown } | null)?.items
+  if (!Array.isArray(items)) {
+    Object.assign(deferred, pending)
+    return false
   }
 
+  const copies = new Map(items.map((item) => [item?.id, item]))
   const nextItems = items.filter((item) => {
-    const scope = (item as { scopeKey?: unknown } | null)?.scopeKey
-    if (typeof scope !== 'string' || !scope) return true
-    if (scope.startsWith(STASH_SUB_PREFIX)) {
-      const bareParent = scope.slice(STASH_SUB_PREFIX.length)
-      const hostId = remoteOnly.get(bareParent)
-      if (!hostId) return true
-      return !existingScopes.has(`${STASH_SUB_PREFIX}${sessionKey(hostId, bareParent)}`)
-    }
-    const hostId = remoteOnly.get(scope)
-    if (!hostId) return true
-    return !existingScopes.has(sessionKey(hostId, scope))
+    const scope = item?.scopeKey
+    if (typeof scope !== 'string' || typeof item.id !== 'string') return true
+    const sub = scope.startsWith(STASH_SUB_PREFIX)
+    const bare = sub ? scope.slice(STASH_SUB_PREFIX.length) : scope
+    const host = remoteOnly.get(bare)
+    if (!host) return true
+    const id = migratedStashCopyId(host, item.id)
+    const scopeKey = (sub ? STASH_SUB_PREFIX : '') + sessionKey(host, bare)
+    if (JSON.stringify(copies.get(id)) === JSON.stringify({ ...item, id, scopeKey })) return false
+    deferred[bare] = host
+    return true
   })
 
   if (nextItems.length === items.length) return false
-  ;(parsed as { items: unknown[] }).items = nextItems
   try {
-    storage.setItem(PROMPT_STASH_KEY, JSON.stringify(parsed))
+    storage.setItem(PROMPT_STASH_KEY, JSON.stringify({ ...(parsed as object), items: nextItems }))
     return true
   } catch {
+    Object.assign(deferred, pending)
     return false
   }
 }
@@ -926,7 +924,7 @@ export async function finalizeSessionStorageMigration(
     }
     cleanupPrefixedKeysPhase2(storage, remoteOnly)
     cleanupBrowserPagesPhase2(storage, remoteOnly)
-    changedPromptStash = cleanupPromptStashPhase2(storage, remoteOnly)
+    changedPromptStash = cleanupPromptStashPhase2(storage, deferred, remoteOnly)
     migratedLastSessionId = cleanupViewStoragePhase2(storage, remoteOnly)
   }
 

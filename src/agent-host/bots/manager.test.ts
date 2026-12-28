@@ -6807,9 +6807,7 @@ describe('BotManager queueBehind wake-up when predecessor ends during chat title
     }
     const queuedAfter = await afterDispatch
 
-    const { draining } = manager as unknown as { draining: Map<string, Promise<void>> }
-    const pendingDrain = draining.get(bot.id)
-    if (pendingDrain) await pendingDrain
+    await (manager as unknown as { drainQueue: (id: string) => Promise<void> }).drainQueue(bot.id)
 
     const work = await manager.workOf(bot.id)
     expect(work.find((r) => r.id === queuedWriter.id)).toMatchObject({

@@ -1676,7 +1676,12 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     // Its clock runs ahead, past the time it would wait.
     let clock = Date.now()
     const now = () => (clock += 20_000)
-    const h = await setup([limited], { continueAfterLimit: true }, { now })
+    // Each clock read advances 20s. Keep the idle timer out of the simulated reset window.
+    const h = await setup(
+      [limited],
+      { continueAfterLimit: true },
+      { now, timings: { releaseHiddenMs: 3600000 } },
+    )
     await h.started('work')
     expect(await heard(h, 'work')).toEqual([expect.stringMatching(/^The plan limit .* has reset/)])
     await h.finish('work')

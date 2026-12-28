@@ -62,7 +62,9 @@ describe.each(['en', 'zh-CN'] as const)('New role (%s)', (locale) => {
     expect(box('slugLabel').value).toBe('custom-role')
     const hint = document.querySelector('.kro-field__hint .k-mid-path')
     expect(hint?.getAttribute('title')).toBe('marketplace/roles/custom-role.md')
-    const [before, after] = t('slugHint', { file: 'custom-role.md' }).split('custom-role.md')
+    const [before, after] = t('slugHint', { path: 'marketplace/roles/custom-role.md' }).split(
+      'marketplace/roles/custom-role.md',
+    )
     expect(hint?.parentElement?.textContent).toContain(before)
     expect(hint?.parentElement?.textContent).toContain(after)
     expect(save().disabled).toBe(false)

@@ -194,7 +194,7 @@ async function bootMainServices(
 ): Promise<MainStartupRig> {
   const settings = await SettingsStore.load(dir)
   const appState = await AppStateStore.load(dir)
-  const accountBase = 'https://www.kettu.sh'
+  const accountBase = 'https://code.anzhiyu.com'
   const networkGate = createDesktopNetworkGate(() => settings.get(), accountBase)
   const { modeSelected, cloudOn, marketCatalogOn } = networkGate
   const rawFetch = (url: string, init?: RequestInit): Promise<Response> =>
@@ -238,7 +238,9 @@ async function bootMainServices(
 
   const signedIn = () => account.status().state === 'signed-in'
   const accountInUse = () => cloudOn() && signedIn()
-  const mainRelay = new RelayFeatures(() => readRelayFeatures('https://relay.kettu.sh'))
+  const mainRelay = new RelayFeatures(() =>
+    readRelayFeatures('https://yuyu-code-relay.anzhiyu.com'),
+  )
   const relayToken = new RelayToken({
     current: (refused) => account.currentToken(refused),
     exchange: async () => ((await mainRelay.has('relay-tokens')) ? account.relayToken() : null),
@@ -493,7 +495,7 @@ describe('fresh onboarding network isolation in main process', () => {
     expect(await readAccount(accountFile(dir), () => {})).not.toBeNull()
   })
 
-  it('checks updates only from GitHub immediately after selecting Local mode, never contacting Kettu', async () => {
+  it('checks updates only from GitHub immediately after selecting Local mode, without contacting cloud services', async () => {
     rig = await bootMainServices(dir, { withOfflineExtension: true })
     await vi.advanceTimersByTimeAsync(2 * 60_000)
     expect(networkState.recorded).toEqual([])
@@ -503,38 +505,30 @@ describe('fresh onboarding network isolation in main process', () => {
     await waitForCondition(
       () =>
         networkState.recorded.some((req) =>
-          req.url.startsWith('https://github.com/KettuAI/Kettu/releases/'),
+          req.url.startsWith('https://github.com/yuyu-works/yuyu-code/releases/'),
         ) &&
         networkState.recorded.some((req) =>
           req.url.startsWith(
-            'https://github.com/KettuAI/plugins/releases/download/dynamic-island-latest/',
-          ),
-        ) &&
-        networkState.recorded.some((req) =>
-          req.url.startsWith(
-            'https://api.github.com/repos/KettuAI/browser-extension/releases/latest',
+            'https://github.com/yuyu-works/native-plugins/releases/download/dynamic-island-latest/',
           ),
         ),
     )
 
-    const kettuRequests = networkState.recorded.filter((req) => isYuyuServiceUrl(req.url))
-    expect(kettuRequests).toEqual([])
+    const cloudRequests = networkState.recorded.filter((req) => isYuyuServiceUrl(req.url))
+    expect(cloudRequests).toEqual([])
     const urls = networkState.recorded.map((req) => req.url)
-    expect(urls.some((url) => url.startsWith('https://github.com/KettuAI/Kettu/releases/'))).toBe(
-      true,
-    )
+    expect(
+      urls.some((url) => url.startsWith('https://github.com/yuyu-works/yuyu-code/releases/')),
+    ).toBe(true)
     expect(
       urls.some((url) =>
         url.startsWith(
-          'https://github.com/KettuAI/plugins/releases/download/dynamic-island-latest/',
+          'https://github.com/yuyu-works/native-plugins/releases/download/dynamic-island-latest/',
         ),
       ),
     ).toBe(true)
-    expect(
-      urls.some((url) =>
-        url.startsWith('https://api.github.com/repos/KettuAI/browser-extension/releases/latest'),
-      ),
-    ).toBe(true)
+    expect(urls.some((url) => url.includes('browser-extension'))).toBe(false)
+    expect(urls.every((url) => url.startsWith('https://github.com/yuyu-works/'))).toBe(true)
   })
 
   it('catches up startup checks and account refresh immediately after selecting Account mode', async () => {
@@ -554,46 +548,56 @@ describe('fresh onboarding network isolation in main process', () => {
     await waitForCondition(
       () =>
         networkState.recorded.some((req) =>
-          req.url.startsWith('https://download.kettu.sh/sources.json'),
-        ) &&
-        networkState.recorded.some((req) =>
-          req.url.startsWith('https://download.kettu.sh/latest/download/latest-mac.yml'),
+          req.url.startsWith('https://yuyu-code-download.anzhiyu.com/sources.json'),
         ) &&
         networkState.recorded.some((req) =>
           req.url.startsWith(
-            'https://download.kettu.sh/native-plugins/sh.kettu.dynamic-island/latest/manifest.json',
+            'https://yuyu-code-download.anzhiyu.com/latest/download/latest-mac.yml',
           ),
         ) &&
         networkState.recorded.some((req) =>
-          req.url.startsWith('https://download.kettu.sh/browser-extension/latest.json'),
+          req.url.startsWith(
+            'https://yuyu-code-download.anzhiyu.com/native-plugins/sh.kettu.dynamic-island/latest/manifest.json',
+          ),
         ) &&
         networkState.recorded.some((req) =>
-          req.url.startsWith('https://www.kettu.sh/api/oauth/token'),
+          req.url.startsWith(
+            'https://yuyu-code-download.anzhiyu.com/browser-extension/latest.json',
+          ),
+        ) &&
+        networkState.recorded.some((req) =>
+          req.url.startsWith('https://code.anzhiyu.com/api/oauth/token'),
         ),
     )
 
     const urls = networkState.recorded.map((req) => req.url)
-    expect(urls.some((url) => url.startsWith('https://download.kettu.sh/sources.json'))).toBe(true)
+    expect(
+      urls.some((url) => url.startsWith('https://yuyu-code-download.anzhiyu.com/sources.json')),
+    ).toBe(true)
     expect(
       urls.some((url) =>
-        url.startsWith('https://download.kettu.sh/latest/download/latest-mac.yml'),
+        url.startsWith('https://yuyu-code-download.anzhiyu.com/latest/download/latest-mac.yml'),
       ),
     ).toBe(true)
     expect(
       urls.some((url) =>
         url.startsWith(
-          'https://download.kettu.sh/native-plugins/sh.kettu.dynamic-island/latest/manifest.json',
+          'https://yuyu-code-download.anzhiyu.com/native-plugins/sh.kettu.dynamic-island/latest/manifest.json',
         ),
       ),
     ).toBe(true)
     expect(
-      urls.some((url) => url.startsWith('https://download.kettu.sh/browser-extension/latest.json')),
+      urls.some((url) =>
+        url.startsWith('https://yuyu-code-download.anzhiyu.com/browser-extension/latest.json'),
+      ),
     ).toBe(true)
-    expect(urls.some((url) => url.startsWith('https://www.kettu.sh/api/oauth/token'))).toBe(true)
+    expect(urls.some((url) => url.startsWith('https://code.anzhiyu.com/api/oauth/token'))).toBe(
+      true,
+    )
   })
 
   it('keeps legacy upgraded Account and Local installs receiving updates normally on startup', async () => {
-    // Pre-onboarding user (no onboarding or cloud keys): receives normal Kettu + GitHub updates.
+    // Pre-onboarding user (no onboarding or cloud keys): receives normal Yuyu Code + GitHub updates.
     await writeFile(
       join(dir, 'settings.json'),
       JSON.stringify({ version: 1, initialSetup: { done: true }, general: { language: 'en' } }),
@@ -604,7 +608,7 @@ describe('fresh onboarding network isolation in main process', () => {
 
     expect(
       networkState.recorded.some((req) =>
-        req.url.startsWith('https://download.kettu.sh/sources.json'),
+        req.url.startsWith('https://yuyu-code-download.anzhiyu.com/sources.json'),
       ),
     ).toBe(true)
 
@@ -613,7 +617,7 @@ describe('fresh onboarding network isolation in main process', () => {
     networkState.recorded.length = 0
     networkState.autoUpdater = new FakeAutoUpdater()
 
-    // Completed Local-mode user: receives GitHub-only updates with zero Kettu requests.
+    // Completed Local-mode user: receives GitHub-only updates with zero cloud requests.
     await writeFile(
       join(dir, 'settings.json'),
       JSON.stringify({
@@ -630,7 +634,7 @@ describe('fresh onboarding network isolation in main process', () => {
     expect(networkState.recorded.filter((req) => isYuyuServiceUrl(req.url))).toEqual([])
     expect(
       networkState.recorded.some((req) =>
-        req.url.startsWith('https://github.com/KettuAI/Kettu/releases/'),
+        req.url.startsWith('https://github.com/yuyu-works/yuyu-code/releases/'),
       ),
     ).toBe(true)
   })

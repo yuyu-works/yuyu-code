@@ -2199,7 +2199,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
     await settle()
-    const firstRead = refreshes.find((request) => request.method.startsWith('sessions.'))
+    const firstRead = refreshes.find((request) => request.method === 'sessions.open')
     expect(firstRead).toBeDefined()
     await act(async () => {
       firstRead!.fail(Object.assign(new Error('offline'), { code: 'host_offline' }))
@@ -2330,7 +2330,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
     await settle()
-    const firstRead = refreshes.find((request) => request.method.startsWith('sessions.'))!
+    const firstRead = refreshes.find((request) => request.method === 'sessions.open')!
     await act(async () => {
       firstRead.fail(Object.assign(new Error('offline'), { code: 'host_offline' }))
       await settle()

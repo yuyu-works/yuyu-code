@@ -131,7 +131,18 @@ export async function applyRememberedEffortStart(params: {
     modelKeyForRemember(live.record, config),
     modelOpt,
   )
-  const restored = supportedRememberedEffort(thoughtOpt, saved)
+  // A role may already be active while the user's last manual model is different.
+  // Use its flat choice only for that exact starting model, never for another provider.
+  const last =
+    saved === undefined && modelOpt && !live.record.provider
+      ? optionsStore?.rememberedOf(live.record.agentId)
+      : undefined
+  const manual =
+    modelOpt && last && last[modelOpt.id] === modelOpt.value ? last[thoughtOpt.id] : undefined
+  const restored = supportedRememberedEffort(
+    thoughtOpt,
+    saved ?? (typeof manual === 'string' ? manual : undefined),
+  )
   if (restored === null || thoughtOpt.value === restored) return null
   try {
     const next = mergeConfig(

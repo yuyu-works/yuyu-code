@@ -608,7 +608,7 @@ describe('limit-rejection notifications across failure and reply paths', () => {
     for (const [agentId, expectedReason] of [
       ['codex', 'limit'],
       ['cursor', 'limit'],
-      ['claude-code', 'failed'],
+      ['claude-code', 'limit'],
     ] as const) {
       clock += 1_000
       const created = await sessions.create({
@@ -680,7 +680,7 @@ describe('limit-rejection notifications across failure and reply paths', () => {
     for (const [sessionId, expectedReason] of [
       ['detached-codex', 'limit'],
       ['detached-cursor', 'limit'],
-      ['detached-claude', 'failed'],
+      ['detached-claude', 'limit'],
     ] as const) {
       clock += 1_000
       await sessions.prompt(sessionId, [{ type: 'text', text: 'run' }])

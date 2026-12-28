@@ -776,7 +776,7 @@ describe('the task engine', () => {
       '    prompt: Front.',
       '    prompt: Front.\n    tools:\n      mcp: [docs]\n      skills: [review-kit]',
     )
-    const h = await harness({ workflows: { parallel } })
+    const h = await harness({ workflows: { parallel },known:{mcp:['docs'],skills:['review-kit']} })
     const task = await h.start('parallel')
     const session = h.sessionOf(task.id, 'split')
     await h.engine.report(session, done)

@@ -614,6 +614,7 @@ describe('context estimates', () => {
     expect(await connection.readContextEstimates(sessionId, '/repo')).toEqual({
       skills: [],
       mcpServers: [{ name: 'files', tokens: 0 }],
+      toolsOnDemand: true,
     })
     expect(calls).toBe(2)
     expect(logs.some((entry) => entry.includes('Codex'))).toBe(true)
@@ -6367,7 +6368,14 @@ describe('limits and subagents', () => {
     expect(
       parent.effects.filter((e) => e.kind === 'subagent' && e.sessionId === 'child-2'),
     ).toEqual([
-      { kind: 'subagent', sessionId: 'child-2', canCancel: true, title: 'Worker2' },
+      {
+        kind: 'subagent',
+        sessionId: 'child-2',
+        canCancel: true,
+        title: 'Worker2',
+        effort: 'medium',
+        model: 'gpt-6.1-sol',
+      },
       { kind: 'subagent', sessionId: 'child-2', state: { kind: 'running' } },
       {
         kind: 'subagent',

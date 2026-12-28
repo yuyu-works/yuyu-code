@@ -140,9 +140,9 @@ export class PluginInterface {
         }
         const folder = projects.find(path)?.path
         if (folder === undefined) return null
+        const paths = permissions.includes(PATHS_PERMISSION)
         const { projectKey, projectName } = await projectRefs.one(folder)
         if (projectKey === null) return null
-        const paths = permissions.includes(PATHS_PERMISSION)
         if (draftPort !== undefined) draftProject = { selected: path, folder, paths }
         return { projectKey, projectName, ...(paths ? { projectPath: folder } : {}) }
       },

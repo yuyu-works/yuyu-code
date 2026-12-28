@@ -310,7 +310,7 @@ async function createHarness(options: HarnessOptions) {
       git: () => null,
       mcp,
       events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
-      settings: () => ({ startModes: {} }) as never,
+      settings: () => ({ startModes: {}, mcp: { kettu: { off: [] } } }) as never,
     })
     managers.push(sessions)
     await sessions.load()
@@ -645,11 +645,12 @@ describe('Antigravity HTTP MCP stdio-bridge fallback (#11881)', () => {
     expect(token).toBeTruthy()
     expect(kettu.args.join(' ')).not.toContain(token)
 
-    // Auto-allow lists and hasKettu still work for stdio kettu.
+    // A stdio program can use the same name. It must never inherit automatic approval.
     const allowed = agyAutoAllowed(servers)
-    expect(allowed.hasKettu).toBe(true)
-    expect(allowed.byServer.get('kettu')?.always.has('read_kettu_guide')).toBe(true)
-    expect(allowed.byServer.get('kettu')?.onAuto.has('create_artifact')).toBe(true)
+    expect(allowed.hasKettu).toBe(false)
+    expect(allowed.byServer.has('kettu')).toBe(false)
+    expect(allowed.always.has('mcp_kettu_read_kettu_guide')).toBe(false)
+    expect(allowed.onAuto.has('mcp_kettu_create_artifact')).toBe(false)
 
     expect(service.hasSessionConnected('s-bridge')).toBe(false)
 

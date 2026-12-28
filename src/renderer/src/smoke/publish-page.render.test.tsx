@@ -184,8 +184,11 @@ it('asks for nothing the service does not take: a category, or English beside Ch
     expect(screen.queryByRole('button', { name: '分类' })).toBeNull()
     expect(screen.queryByRole('button', { name: '语言' })).toBeNull()
     expect(document.body.textContent).not.toContain('English')
-    const bar = within(screen.getByRole('region', { name: '发布栏' }))
-    const publish = bar.getByRole<HTMLButtonElement>('button', { name: '发布' })
+    const actions = screen
+      .getAllByRole<HTMLButtonElement>('button', { name: '发布' })
+      .filter((button) => button.matches('.mkt-b--p'))
+    expect(actions).toHaveLength(1)
+    const publish = actions[0]!
     expect(publish.disabled).toBe(false)
   } finally {
     endPublishFlow(id)

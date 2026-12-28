@@ -7446,7 +7446,11 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     await library.load()
 
     const loaded = library.get('legacy-relay')!
-    expect(loaded.models[0]?.price).toEqual({ currency: 'USD', input: 2.5, output: 10 })
+    expect(loaded.models.find((model) => model.id === 'model-legacy-price')?.price).toEqual({
+      currency: 'USD',
+      input: 2.5,
+      output: 10,
+    })
 
     const updatedModels = loaded.models.map((m) =>
       m.id === 'model-edited'

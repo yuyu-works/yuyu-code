@@ -1,5 +1,7 @@
 // What a search finds: people first, then what is here already, then each kind, the best first.
 
+import { extractMarketErrorDetail } from '@shared/marketplace-discover'
+import { ErrorDetailsDisclosure } from './catalog-failure'
 import { useMemo, type ReactNode } from 'react'
 import { ArrowRight01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -205,8 +207,18 @@ export function SearchPage({
           </CardGrid>
         )}
         {scope && (moreError || more) && (
-          <div className="mkt-end">
-            {moreError ? t('notes.communityMore', { error: moreError }) : t('market.search.more')}
+          <div
+            className={moreError ? 'mkt-end mx-pager-error' : 'mkt-end'}
+            role={moreError ? 'status' : undefined}
+          >
+            {moreError ? (
+              <>
+                {t('pagination.loadError')}
+                <ErrorDetailsDisclosure detail={extractMarketErrorDetail(moreError)} />
+              </>
+            ) : (
+              t('market.search.more')
+            )}
             <MarketButton
               busy={loadingMore}
               onClick={() => void useMarketplaceStore.getState().loadMoreCommunity(scope)}

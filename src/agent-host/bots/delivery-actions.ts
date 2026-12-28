@@ -738,7 +738,11 @@ export class DeliveryActions {
     return data?.result === 'gone' ? 'gone' : 'kept'
   }
 
-  async recheckUndeliveredWorktree(request: BotRequest, fetched?: Set<string>): Promise<void> {
+  async recheckUndeliveredWorktree(
+    request: BotRequest,
+    fetched?: Set<string>,
+    duringSweep = false,
+  ): Promise<void> {
     if (!this.isRecheckableUndeliveredWork(request)) return
     if (this.host.deliveryCleaning.has(request.id) || this.host.goesOn(request)) return
     if (this.workSessionCleanupHold(request) !== null) return
@@ -746,11 +750,9 @@ export class DeliveryActions {
       this.host.cleanedUndeliveredWorktrees.has(request.id) ||
       (request.targetHostId === null &&
         this.host.deps.sessions.worktreeState?.(request.sessionId!) === 'removed')
+    // A sweep archives once, after the complete session-use and restore checks.
     if (alreadyRemoved) {
-      const latest = this.host.requests.get(request.id)
-      if (latest && this.canAutoArchiveFinishedWork(latest)) {
-        await this.maybeAutoArchiveFinishedWork(latest)
-      }
+      if (!duringSweep) await this.archiveRecheckedWork(request)
       return
     }
     this.host.deliveryCleaning.add(request.id)
@@ -771,11 +773,14 @@ export class DeliveryActions {
     } finally {
       this.host.deliveryCleaning.delete(request.id)
     }
-    if (gone) {
-      const latest = this.host.requests.get(request.id)
-      if (latest && this.canAutoArchiveFinishedWork(latest)) {
-        await this.maybeAutoArchiveFinishedWork(latest)
-      }
+    if (gone && !duringSweep) await this.archiveRecheckedWork(request)
+  }
+
+  private async archiveRecheckedWork(request: BotRequest): Promise<void> {
+    if (!this.canAutoArchiveFinishedWork(request)) return
+    const state = await this.freeWorkState(request)
+    if (state && (state.restoredAt ?? 0) <= (state.lastTurnEndedAt ?? 0)) {
+      await this.maybeAutoArchiveFinishedWork(request, true)
     }
   }
 
@@ -851,7 +856,7 @@ export class DeliveryActions {
     if (held !== null && held !== 'context') return true
     if (this.host.deps.sessions.workState) {
       const state = this.host.deps.sessions.workState(sessionId)
-      if (!state || state.archivedAt != null || isWorkStateInUse(state)) return true
+      if (!state || isWorkStateInUse(state)) return true
     }
     return false
   }
@@ -1101,7 +1106,7 @@ export class DeliveryActions {
       )
       for (const request of undelivered) {
         if (this.host.disposed()) return
-        await this.recheckUndeliveredWorktree(request, fetched)
+        await this.recheckUndeliveredWorktree(request, fetched, true)
       }
       for (const request of [...this.host.requests.values()]) {
         if (this.host.disposed()) return

@@ -797,7 +797,7 @@ describe.each(['en', 'zh-CN'] as const)(
       await settle()
       expect(screen.getByText(isZh ? '搜索没有完成' : 'Couldn’t finish the search')).toBeTruthy()
       expect(view2.container.textContent).not.toContain(
-        isZh ? '没有找到“ab”' : 'Nothing found for “ab”',
+        isZh ? '没有找到「ab」' : 'Nothing matches “ab”',
       )
       cleanup()
 
@@ -842,7 +842,7 @@ describe.each(['en', 'zh-CN'] as const)(
     })
 
     it('keeps short offline searches pending instead of flashing nothing found during cold load and retry', async () => {
-      const nothingFoundText = isZh ? '没有找到“ab”' : 'Nothing found for “ab”'
+      const nothingFoundText = isZh ? '没有找到「ab」' : 'Nothing matches “ab”'
       const searchFailedTitle = isZh ? '搜索没有完成' : 'Couldn’t finish the search'
 
       // 1. Catalog off + short query: cold load and Retry while catalog request is pending must never flash Nothing found.
@@ -1043,7 +1043,7 @@ describe.each(['en', 'zh-CN'] as const)(
       })
       const localWfView = render(<MarketplacePage item={null} tab="workflow" />)
       await settle()
-      const wfRetryBtn = screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })
+      const wfRetryBtn = screen.getByRole('button', { name: retryLabel })
       localRetryMocks.workflowsCalls.mockClear()
       fireEvent.click(wfRetryBtn)
       await settle()
@@ -1098,7 +1098,7 @@ describe.each(['en', 'zh-CN'] as const)(
       const themesView = render(<MarketplacePage item={null} tab="installed" subtab="themes" />)
       await settle()
       const inUseCard = themesView.container.querySelector('.mkt-use')
-      expect(inUseCard?.querySelector('p')?.textContent).toBe(isZh ? '内置' : 'Built in')
+      expect(inUseCard?.querySelector(':scope > div:last-child > p')?.textContent).toBe(isZh ? '内置' : 'Built in')
       expect(inUseCard?.querySelector('.mkt-tag')?.textContent).toBe(isZh ? '使用中' : 'In use')
       expect(chip(themesView.container, appearanceLabel).querySelector('small')?.textContent).toBe('0')
       cleanup()

@@ -985,12 +985,17 @@ describe('Bot webhook entries', () => {
     // 1. First call fails with busy/conflict while duplicate is waiting -> duplicate receives the
     // same rate_limited answer, and a later retry can route fresh.
     const first = signedCall(webhookId, secret, { run: 101 })
-    const dispatchSpy = vi.spyOn(manager, 'dispatch').mockImplementationOnce(async () => {
-      await new Promise<void>((r) => {
-        releaseCreate = r
+    const dispatchSpy = vi
+      .spyOn(
+        manager as unknown as { dispatchInternal: typeof manager.dispatch },
+        'dispatchInternal',
+      )
+      .mockImplementationOnce(async () => {
+        await new Promise<void>((r) => {
+          releaseCreate = r
+        })
+        throw new HostError('conflict', 'busy')
       })
-      throw new HostError('conflict', 'busy')
-    })
     try {
       const pBusy1 = manager.handleWebhookCall(first)
       await vi.waitFor(() => expect(releaseCreate).toBeTypeOf('function'))

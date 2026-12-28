@@ -1640,7 +1640,7 @@ function ComposerInner({
   // only, when the focus is nowhere in use, as after New session's composer gave way to it.
   const focused = usePane()?.focused ?? true
   const ready = status === 'ready'
-  const takesFocus = useArrivalFocus()
+  const takesFocus = useArrivalFocus(sessionId)
   useEffect(() => {
     // A phone raises its keyboard only when the box is tapped.
     if (!focused || starting || phone) return

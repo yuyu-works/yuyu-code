@@ -202,6 +202,8 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'appearance.sidebar-remoteDesktop',
   'appearance.sidebar-plugin-pages',
   'appearance.toolbar-plugin-buttons',
+  'account.plan',
+  'appearance.effort-translated',
   'account.devices',
   'account.storage',
   'account.points',

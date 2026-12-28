@@ -1942,6 +1942,8 @@ export class PluginsService {
    */
   holdRecalled(): Promise<void> {
     return this.queued(async () => {
+      // An unread list registers nothing. read() applies holds before a later recovery is announced.
+      if (this.unread && !this.data) return
       const records = Object.values((await this.load()).plugins)
       if (!(await this.recalls.holdBack(records, (record) => this.touch(record)))) return
       this.deps.workflows.changed()

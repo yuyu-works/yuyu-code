@@ -120,7 +120,7 @@
       "ddi-not-mounted": "The developer disk image is not mounted",
       "not-paired": "Trust this computer on the device",
       "camera-in-use": "An app on the device is using the camera or microphone",
-      "permission": "Allow Camera and Microphone in System Settings › Privacy & Security"
+      "permission": "Allow Camera and Microphone under Privacy & Security in macOS System Settings"
     }
   },
   "remoteDesktop": {

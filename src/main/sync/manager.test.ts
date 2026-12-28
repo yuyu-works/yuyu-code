@@ -6267,7 +6267,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       reported: { name: 'Sample' },
     }
 
-    // 1. Seed cloud with older-client forms (no LATER_FIELDS), then sync a newer device holding them.
+    // Sync current fields to a new device before an older writer strips fields it cannot read.
     a.adapter.modelProviders.set('openai', {
       ...makeProvider(url),
       endpointsModified: true,
@@ -6283,6 +6283,13 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       makeRoutine({ keepAllRunSessions: true, hold: { outside: true, level: 'read' } }),
     )
     await a.sync()
+    await b.sync()
+    expect(b.keys()).toEqual({ openai: key })
+    expect(b.adapter.secretsVault?.providerKeyAddresses).toBeUndefined()
+    expect(b.adapter.modelProviders.get('openai')).toMatchObject({
+      endpointsModified: true,
+      routeId: 'cn',
+    })
     await sendBackWithout(
       a,
       vault,
@@ -6293,7 +6300,19 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
         delete (v.models as ProviderModel[])[0]!.priceCleared
       },
     )
-    await sendBackWithout(a, vault, 'secrets', PROVIDER_KEY, ['addresses'])
+    // Key use is scoped by origins and local approval, never by copying local address grants.
+    const { masterKey } = (await a.keyStore.loadKey('acc-9136'))!
+    const stored = vault.stored('secrets', PROVIDER_KEY)!
+    const payload = decryptSyncJson<{ value: unknown; laterFields?: object }>({
+      masterKey,
+      accountId: 'acc-9136',
+      domain: 'secrets',
+      itemId: stored.itemId,
+      schemaVersion: stored.schemaVersion,
+      ciphertext: stored.ciphertext!,
+    })
+    expect(payload.value).not.toHaveProperty('addresses')
+    expect(payload.laterFields ?? {}).not.toHaveProperty('addresses')
     await sendBackWithout(a, vault, 'optional', routineId, ['keepAllRunSessions', 'hold'])
 
     // Device C joins with all newer LATER_FIELDS while cloud holds the older-client subset.
@@ -6332,7 +6351,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       hold: { outside: true, level: 'read' },
     })
 
-    // Device B (empty) and Device A converge to Device C's newer fields with zero oscillation.
+    // All three devices keep the fields they know without uploading in a loop.
     await b.sync()
     await a.sync()
     for (const each of [a, b, c]) {
@@ -6341,20 +6360,18 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
         endpointsModified: true,
         routeId: 'cn',
       })
-      expect(each.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
+      expect(each.adapter.secretsVault?.providerKeyAddresses).toEqual(
+        each === b ? undefined : { openai: [url] },
+      )
       expect(each.adapter.routines.get(routineId)).toMatchObject({
         keepAllRunSessions: true,
         hold: { outside: true, level: 'read' },
       })
     }
 
-    // 2. Concurrent edits on LATER_FIELDS across two new devices surface conflicts instead of silent overwrite.
-    a.adapter.modelProviders.set('openai', {
-      ...a.adapter.modelProviders.get('openai')!,
-      routeId: 'us',
-    })
+    // Concurrent edits to the key and routine must conflict. Address grants stay local.
     a.adapter.secretsVault = {
-      providerKeys: { openai: key },
+      providerKeys: { openai: 'key-a-000000000002' },
       providerKeyAddresses: { openai: ['https://a.example.com/v1'] },
     }
     a.adapter.routines.set(
@@ -6362,12 +6379,8 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       makeRoutine({ keepAllRunSessions: false, hold: { outside: true, level: 'read' } }),
     )
 
-    b.adapter.modelProviders.set('openai', {
-      ...b.adapter.modelProviders.get('openai')!,
-      routeId: 'eu',
-    })
     b.adapter.secretsVault = {
-      providerKeys: { openai: key },
+      providerKeys: { openai: 'key-b-000000000002' },
       providerKeyAddresses: { openai: ['https://b.example.com/v1'] },
     }
     b.adapter.routines.set(
@@ -6378,12 +6391,11 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     await a.sync()
     const bConflictSync = await b.sync()
     expect(bConflictSync.conflicts.map((conflict) => conflict.itemId).sort()).toEqual([
-      PROVIDER,
       PROVIDER_KEY,
       routineId,
     ])
     // Local edits on Device B were preserved while waiting for conflict resolution.
-    expect(b.adapter.modelProviders.get('openai')?.routeId).toBe('eu')
+    expect(b.keys()).toEqual({ openai: 'key-b-000000000002' })
     expect(b.adapter.secretsVault?.providerKeyAddresses).toEqual({
       openai: ['https://b.example.com/v1'],
     })
@@ -6398,11 +6410,30 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     }
     await b.sync()
     await a.sync()
+    // Resolve the provider separately: a provider conflict defers its dependent key.
+    a.adapter.modelProviders.set('openai', {
+      ...a.adapter.modelProviders.get('openai')!,
+      routeId: 'us',
+      name: 'Provider A',
+    })
+    b.adapter.modelProviders.set('openai', {
+      ...b.adapter.modelProviders.get('openai')!,
+      routeId: 'eu',
+      name: 'Provider B',
+    })
+    await a.sync()
+    const providerConflict = await b.sync()
+    expect(providerConflict.conflicts.map((c) => c.itemId)).toEqual([PROVIDER])
+    expect(b.adapter.modelProviders.get('openai')?.routeId).toBe('eu')
+    await b.manager.resolveConflict(providerConflict.conflicts[0]!.id, 'local')
+    await b.sync()
+    await a.sync()
     for (const each of [a, b]) {
       expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
       expect(each.adapter.modelProviders.get('openai')?.routeId).toBe('eu')
+      expect(each.keys()).toEqual({ openai: 'key-b-000000000002' })
       expect(each.adapter.secretsVault?.providerKeyAddresses).toEqual({
-        openai: ['https://b.example.com/v1'],
+        openai: [each === a ? 'https://a.example.com/v1' : 'https://b.example.com/v1'],
       })
       expect(each.adapter.routines.get(routineId)).toMatchObject({
         keepAllRunSessions: true,

@@ -1013,7 +1013,7 @@ export class AcpConnection implements AgentConnection {
   /** Session removal capabilities captured at `initialize`, reused on deferred router updates. */
   private initCapabilities: Pick<
     AgentInit['capabilities'],
-    'closeSession' | 'deleteSession'
+    'closeSession' | 'deleteSession' | 'authStatus'
   > | null = null
   /** Latest authoritative `_kettu/router_capabilities` payload from the session router, if any. */
   private routerCapabilitiesMeta: Record<string, unknown> | null = null
@@ -2217,11 +2217,7 @@ export class AcpConnection implements AgentConnection {
 
   /** 判断当前连接是否属于 Antigravity（含多账号实例），其工具调用与能力探测有专属适配。 */
   private get agy(): boolean {
-    return (
-      !this.fakeAgentProcess &&
-      this.hooks.agentId !== undefined &&
-      harnessOf(this.hooks.agentId) === 'antigravity'
-    )
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'antigravity'
   }
 
   private get doubao(): boolean {
@@ -3440,6 +3436,7 @@ export class AcpConnection implements AgentConnection {
       this.agy && versionAtLeast(result.version, ANTIGRAVITY_ACP_USAGE_VERSION)
     this.canCloseSession = result.capabilities.closeSession
     this.initCapabilities = {
+      authStatus: result.capabilities.authStatus,
       closeSession: result.capabilities.closeSession,
       deleteSession: result.capabilities.deleteSession,
     }
@@ -8150,7 +8147,8 @@ export class AcpConnection implements AgentConnection {
     if (this.version === null || compareVersions(this.version, ANTIGRAVITY_TIER_VERSION) < 0) return
     const plan = antigravityTier(meta)
     const tier = antigravityTierMultiple(meta)
-    if (plan) {
+    // A hidden session only reports a plan. Never let it replace an authoritative auth/status.
+    if (plan && !this.initCapabilities?.authStatus) {
       this.hooks.account({
         kind: 'account',
         label: plan,

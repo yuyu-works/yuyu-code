@@ -1,7 +1,8 @@
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 // What the publish page writes, checked by the requests it makes: a README draft goes only to the
 // language it was written for, and the folder's draft keeps only what is not on the listing yet.
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PublishPlan } from '@shared/agent-host'
 import {
@@ -252,9 +253,14 @@ describe('the draft of a listing whose edits save at once', () => {
     await click('button', 'Confirm')
     await click('button', 'Publish 1.1.0')
     await act(async () => {
-      fireEvent.change(screen.getByRole('textbox', { name: 'What changed' }), {
-        target: { value: 'Faster' },
-      })
+      const dialogs = queryProtectedOverlayLayers('[role="dialog"]')
+      expect(dialogs).toHaveLength(1)
+      fireEvent.change(
+        within(dialogs[0] as HTMLElement).getByRole('textbox', { name: 'What changed' }),
+        {
+          target: { value: 'Faster' },
+        },
+      )
     })
     await pause()
     expect(sent('market.saveDraftEdits').at(-1)).toMatchObject({

@@ -97,8 +97,8 @@ describe('fresh onboarding network isolation in agent-host', () => {
       globalThis.fetch(url, init)
     const cloudOn = () => effectiveDesktopCloudEnabled(store.get())
     const marketCatalogOn = () => effectiveDesktopMarketplaceCatalogEnabled(store.get())
-    const accountFetch = guardYuyuFetch(rawFetch, cloudOn, ['https://www.kettu.sh'])
-    const publicMarketFetch = guardYuyuFetch(rawFetch, cloudOn, ['https://www.kettu.sh'], {
+    const accountFetch = guardYuyuFetch(rawFetch, cloudOn, ['https://code.anzhiyu.com'])
+    const publicMarketFetch = guardYuyuFetch(rawFetch, cloudOn, ['https://code.anzhiyu.com'], {
       publicMarketplace: marketCatalogOn,
     })
 
@@ -124,7 +124,7 @@ describe('fresh onboarding network isolation in agent-host', () => {
         }
         if (message.type !== 'host:market-call') return
         void runMarketCall(message.call, {
-          base: 'https://www.kettu.sh',
+          base: 'https://code.anzhiyu.com',
           fetch: accountFetch,
           anonymousFetch: publicMarketFetch,
           withToken: () => Promise.reject(new Error('signed_out')),
@@ -175,7 +175,7 @@ describe('fresh onboarding network isolation in agent-host', () => {
     ).toBe(true)
   })
 
-  it('catches up Kettu recalls, harnesses, and providers manifests immediately after selecting Account mode', async () => {
+  it('fetches harnesses and providers after Account mode without contacting the disabled recall service', async () => {
     const { store, buildSettings, host: started } = await startFreshDesktopHost()
     await vi.advanceTimersByTimeAsync(2 * 60_000)
     expect(recorded).toEqual([])
@@ -185,8 +185,8 @@ describe('fresh onboarding network isolation in agent-host', () => {
     await flushMicrotasks()
 
     const urls = recorded.map((req) => req.url)
-    expect(urls).toContain('https://www.kettu.sh/api/v1/marketplace/plugin-recalls')
-    expect(urls).toContain('https://download.kettu.sh/harnesses.json')
-    expect(urls).toContain('https://download.kettu.sh/providers.json')
+    expect(urls.some((url) => url.includes('plugin-recalls'))).toBe(false)
+    expect(urls).toContain('https://yuyu-code-download.anzhiyu.com/harnesses.json')
+    expect(urls).toContain('https://yuyu-code-download.anzhiyu.com/providers.json')
   })
 })

@@ -1426,6 +1426,7 @@ type RetryResult = NonNullable<HostResult<'sessions.retry'>>
 const PREPARED_CREATE_PARAMS: ReadonlySet<string> = new Set<keyof CreateParams>([
   'agentId',
   'projectPath',
+  'projectOwner',
   'parentId',
   'provider',
   'options',
@@ -1448,6 +1449,9 @@ function fitsPreparedSession(params: CreateParams): boolean {
   )
 }
 export class SessionManager {
+  // Unsubscribing drops the driver thread. A session without stored history still needs to
+  // re-evaluate automatic speed against the provider address on the next open.
+  private readonly inheritedRelayTier = new WeakSet<SessionRecord>()
   private readonly records = new Map<string, SessionRecord>()
   /** 按会话 ID 缓存单条记录的紧凑 JSON，避免大索引每次落盘对数千条记录重复 JSON.stringify。 */
   private readonly serializedRecords = new Map<string, string>()
@@ -13007,7 +13011,8 @@ export class SessionManager {
       ...(keptSpeed
         ? { followRelayTier: false, initialServiceTier: record.config?.[keptSpeed] }
         : providerLaunch?.codexThreadConfig &&
-            opening?.thread.session.config.some((o) => o.inheritedServiceTier)
+            (opening?.thread.session.config.some((o) => o.inheritedServiceTier) ||
+              (!opening?.thread.session.config.length && this.inheritedRelayTier.has(record)))
           ? { followRelayTier: true }
           : {}),
       ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
@@ -19412,6 +19417,23 @@ export class SessionManager {
       (own || option.category === 'mode') &&
       !isRoleSuggestion(suggestions, option, options[id])
     let held = from
+    // A role's model is temporary. A manual effort override belongs to the user's
+    // normal starting model, and the role's suggested effort never becomes a preference.
+    const rememberChoice = (option: ConfigOption, config: readonly ConfigOption[]) => {
+      const meta = rememberMetaFor(live.record)
+      if (meta || !suggestions) return meta
+      if (option.category === 'model' && suggestions.effort) return { roleEffort: true }
+      const model = config.find((o) => o.category === 'model')
+      if (
+        option.category === 'thought_level' &&
+        model &&
+        isRoleSuggestion(suggestions, model, model.value)
+      ) {
+        const manual = this.deps.options?.rememberedOf(agentId)[model.id]
+        if (typeof manual === 'string') return { modelKey: manual }
+      }
+      return meta
+    }
     const current = (): ConfigOption[] => held ?? live.thread.session.config
     const hasExplicitThoughtLevel = hasExplicitThoughtLevelOption(options, [
       ...current(),
@@ -19508,7 +19530,7 @@ export class SessionManager {
             activeOption,
             value,
             this.configForOptionRemember(live, activeConfig),
-            rememberMetaFor(live.record),
+            rememberChoice(activeOption, activeConfig),
           )
         }
         continue
@@ -19593,7 +19615,7 @@ export class SessionManager {
             activeOption,
             value,
             this.configForOptionRemember(live, next),
-            rememberMetaFor(live.record),
+            rememberChoice(activeOption, next),
           )
         } else if (!restore && !live.record.provider) this.deps.options?.seen(agentId, next)
       } catch (error) {
@@ -48106,6 +48128,9 @@ export class SessionManager {
       }
       this.libraryChanges.clearHint(live)
       if (live.saved) this.persist(live)
+      if (live.thread.session.config.some((o) => o.inheritedServiceTier))
+        this.inheritedRelayTier.add(live.record)
+      else this.inheritedRelayTier.delete(live.record)
       if (options?.keepQueueState) this.releasedQueues.note(live)
       if (live.unloadedRecoveryPromise) await live.unloadedRecoveryPromise.catch(() => {})
       if (live.unloadedStoredRetry && live.saved && !this.stopped) {

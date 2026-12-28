@@ -3182,6 +3182,10 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(extA.attached.has(sharedNumericTabId)).toBe(true)
     expect(extB.attached.has(sharedNumericTabId)).toBe(false)
 
+    const staleSession = (external as unknown as { sessions: Map<string, unknown> }).sessions.get(
+      's-work',
+    )
+    expect(staleSession).toBeDefined()
     // Disconnect prof-a while prof-b stays alive (and even when prof-b is the default profile).
     server.setDefaultInstanceId('prof-b')
     extA.close()
@@ -3221,6 +3225,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
         >
       }
     ).sessions
+    // Disconnect clears the live entry. Model a late request with the original stale binding.
+    sessionsMap.set('s-work', staleSession as NonNullable<ReturnType<typeof sessionsMap.get>>)
     const workSession = sessionsMap.get('s-work')!
     workSession.ownedTabs = [tabAId]
     workSession.allowedTabs.add(tabAId)

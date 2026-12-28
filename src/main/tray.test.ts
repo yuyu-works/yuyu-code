@@ -57,7 +57,7 @@ vi.mock('node:child_process', () => ({
 vi.mock('electron', () => ({
   app: {
     isPackaged: false,
-    name: 'Kettu',
+    name: 'Yuyu Code',
     getAppPath: () => '/app',
   },
   Menu: {
@@ -314,7 +314,7 @@ describe('YuyuTray startup and theme refresh resilience', () => {
 })
 
 describe('YuyuTray macOS menu accelerators', () => {
-  it('resolves customized shortcuts for New session and never labels Open Kettu with Cmd+O', () => {
+  it('resolves customized shortcuts for New session and never labels Open Yuyu Code with Cmd+O', () => {
     let overrides: CustomShortcutOverrides = {}
     let toggleWindow = ''
     const tray = new YuyuTray({
@@ -330,9 +330,9 @@ describe('YuyuTray macOS menu accelerators', () => {
       }
 
       const initial = popUp()
-      const openInitial = initial.find((item) => item.label === 'Open Kettu')
+      const openInitial = initial.find((item) => item.label === 'Open Yuyu Code')
       const newSessionInitial = initial.find((item) => item.label === 'New session')
-      const quitInitial = initial.find((item) => item.label === 'Quit Kettu')
+      const quitInitial = initial.find((item) => item.label === 'Quit Yuyu Code')
       expect(openInitial?.accelerator).toBeUndefined()
       expect(newSessionInitial).toMatchObject({
         accelerator: 'Cmd+N',
@@ -349,7 +349,7 @@ describe('YuyuTray macOS menu accelerators', () => {
       tray.updateMenu()
 
       const updated = popUp()
-      const openUpdated = updated.find((item) => item.label === 'Open Kettu')
+      const openUpdated = updated.find((item) => item.label === 'Open Yuyu Code')
       const newSessionUpdated = updated.find((item) => item.label === 'New session')
       expect(openUpdated).toMatchObject({
         accelerator: 'Alt+Space',
@@ -360,10 +360,10 @@ describe('YuyuTray macOS menu accelerators', () => {
         registerAccelerator: false,
       })
 
-      // Clearing toggleWindow removes the Open Kettu accelerator again.
+      // Clearing toggleWindow removes the Open Yuyu Code accelerator again.
       toggleWindow = ''
       tray.updateMenu()
-      expect(popUp().find((item) => item.label === 'Open Kettu')?.accelerator).toBeUndefined()
+      expect(popUp().find((item) => item.label === 'Open Yuyu Code')?.accelerator).toBeUndefined()
     } finally {
       tray.stop()
     }

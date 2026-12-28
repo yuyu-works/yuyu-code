@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   BUILTIN_THEME_ID,
@@ -54,6 +55,12 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+function replaceDialog() {
+  const dialogs = queryProtectedOverlayLayers('[role="alertdialog"]')
+  expect(dialogs).toHaveLength(1)
+  return dialogs[0] as HTMLElement
+}
+
 it('asks before replacing an existing theme when undoing a removal hits a name conflict', async () => {
   installMarketplace.mockResolvedValue({
     status: 'conflict',
@@ -88,13 +95,13 @@ it('asks before replacing an existing theme when undoing a removal hits a name c
 
   await waitFor(() => expect(installMarketplace).toHaveBeenCalledWith('ocean12345', { use: true }))
 
-  const dialog = await screen.findByRole('alertdialog')
+  const dialog = await waitFor(replaceDialog)
   expect(dialog.textContent).toContain('Ocean')
   expect(replace).not.toHaveBeenCalled()
 
-  fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Replace' }))
   await waitFor(() => expect(replace).toHaveBeenCalledWith('replace-tok-1'))
-  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  await waitFor(() => expect(queryProtectedOverlayLayers('[role="alertdialog"]')).toHaveLength(0))
 })
 
 it('keeps the existing theme untouched when canceling the conflict replace dialog', async () => {
@@ -128,10 +135,10 @@ it('keeps the existing theme untouched when canceling the conflict replace dialo
   fireEvent.click(undo)
 
   await waitFor(() => expect(installMarketplace).toHaveBeenCalledWith('ocean12345', { use: false }))
-  await screen.findByRole('alertdialog')
+  const dialog = await waitFor(replaceDialog)
 
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(queryProtectedOverlayLayers('[role="alertdialog"]')).toHaveLength(0))
   expect(replace).not.toHaveBeenCalled()
 })
 
@@ -167,8 +174,8 @@ it('shows an error toast when confirming replacement after an undo conflict fail
   const undo = await screen.findByRole('button', { name: 'Undo' })
   fireEvent.click(undo)
 
-  await screen.findByRole('alertdialog')
-  fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
+  const dialog = await waitFor(replaceDialog)
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Replace' }))
 
   await waitFor(() => expect(replace).toHaveBeenCalledWith('replace-tok-3'))
   await waitFor(() => expect(document.body.textContent).toContain('unreadable'))

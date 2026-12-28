@@ -100,7 +100,7 @@ class FakeTray extends EventEmitter {
 
 vi.mock('electron', () => {
   const app = Object.assign(electronState.appEmitter, {
-    name: 'Kettu',
+    name: 'Yuyu Code',
     isPackaged: false,
     getAppPath: () => '/app',
     relaunch: (...args: unknown[]) => electronState.relaunch(...args),
@@ -221,8 +221,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('Restart Kettu entry points and QuitFlow integration', () => {
-  it('places Restart Kettu beside Quit Kettu in the macOS app menu and routes clicks through QuitFlow.restart', async () => {
+describe('Restart Yuyu Code entry points and QuitFlow integration', () => {
+  it('places Restart Yuyu Code beside Quit Yuyu Code in the macOS app menu and routes clicks through QuitFlow.restart', async () => {
     const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
     try {
       const { quit } = makeQuitFlow()
@@ -246,8 +246,8 @@ describe('Restart Kettu entry points and QuitFlow integration', () => {
       const appSubmenuEn = electronState.appMenuTemplate?.[0]
         ?.submenu as MenuItemConstructorOptions[]
       const labelsEn = appSubmenuEn.map((item) => item.label)
-      const restartIndexEn = labelsEn.indexOf('Restart Kettu')
-      const quitIndexEn = labelsEn.indexOf('Quit Kettu')
+      const restartIndexEn = labelsEn.indexOf('Restart Yuyu Code')
+      const quitIndexEn = labelsEn.indexOf('Quit Yuyu Code')
       expect(restartIndexEn).toBeGreaterThan(-1)
       expect(restartIndexEn).toBe(quitIndexEn - 1)
 
@@ -256,8 +256,8 @@ describe('Restart Kettu entry points and QuitFlow integration', () => {
       const appSubmenuZh = electronState.appMenuTemplate?.[0]
         ?.submenu as MenuItemConstructorOptions[]
       const labelsZh = appSubmenuZh.map((item) => item.label)
-      const restartIndexZh = labelsZh.indexOf('重启 Kettu')
-      const quitIndexZh = labelsZh.indexOf('退出 Kettu')
+      const restartIndexZh = labelsZh.indexOf('重启鱼鱼 Code')
+      const quitIndexZh = labelsZh.indexOf('退出鱼鱼 Code')
       expect(restartIndexZh).toBeGreaterThan(-1)
       expect(restartIndexZh).toBe(quitIndexZh - 1)
 
@@ -276,7 +276,7 @@ describe('Restart Kettu entry points and QuitFlow integration', () => {
     }
   })
 
-  it('places Restart Kettu beside Quit Kettu in tray menus on macOS, Windows, and Linux', async () => {
+  it('places Restart Yuyu Code beside Quit Yuyu Code in tray menus on macOS, Windows, and Linux', async () => {
     for (const platform of ['darwin', 'win32', 'linux'] as const) {
       const { quit } = makeQuitFlow()
       const restartSpy = vi.spyOn(quit, 'restart')
@@ -299,8 +299,8 @@ describe('Restart Kettu entry points and QuitFlow integration', () => {
         ;(tray as unknown as { popUpMenu(): void }).popUpMenu()
       }
       const itemsEn = electronState.lastTrayTemplate ?? []
-      const restartIdxEn = itemsEn.findIndex((item) => item.label === 'Restart Kettu')
-      const quitIdxEn = itemsEn.findIndex((item) => item.label === 'Quit Kettu')
+      const restartIdxEn = itemsEn.findIndex((item) => item.label === 'Restart Yuyu Code')
+      const quitIdxEn = itemsEn.findIndex((item) => item.label === 'Quit Yuyu Code')
       expect(restartIdxEn, platform).toBeGreaterThan(-1)
       expect(restartIdxEn, platform).toBe(quitIdxEn - 1)
 
@@ -310,8 +310,8 @@ describe('Restart Kettu entry points and QuitFlow integration', () => {
         ;(tray as unknown as { popUpMenu(): void }).popUpMenu()
       }
       const itemsZh = electronState.lastTrayTemplate ?? []
-      const restartIdxZh = itemsZh.findIndex((item) => item.label === '重启 Kettu')
-      const quitIdxZh = itemsZh.findIndex((item) => item.label === '退出 Kettu')
+      const restartIdxZh = itemsZh.findIndex((item) => item.label === '重启鱼鱼 Code')
+      const quitIdxZh = itemsZh.findIndex((item) => item.label === '退出鱼鱼 Code')
       expect(restartIdxZh, platform).toBeGreaterThan(-1)
       expect(restartIdxZh, platform).toBe(quitIdxZh - 1)
 
@@ -410,7 +410,7 @@ describe('Restart Kettu entry points and QuitFlow integration', () => {
     expect(electronState.showMessageBox).toHaveBeenCalledTimes(1)
     const options = electronState.showMessageBox.mock.calls[0]?.[0] as
       Electron.MessageBoxOptions | undefined
-    expect(options?.message).toBe('Restart Kettu?')
+    expect(options?.message).toBe('Restart Yuyu Code?')
     expect(options?.detail).toContain('Your sessions and drafts come back after it.')
     expect(options?.buttons).toEqual(['Cancel', 'Restart'])
     expect(electronState.relaunch).not.toHaveBeenCalled()

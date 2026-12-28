@@ -6125,7 +6125,6 @@ export class AgentHost {
         host.threads !== null &&
         ((storedTaskIds === null && !threadsBackedUp) ||
           (storedTaskIds !== null && storedTaskIds.some((id) => !tasksById.has(id))))
-      if (!host.damaged.has('workflow-suggestions')) await host.workflowSuggestions.sweep()
     }
     const tasksStep = await startup.run('tasks', loadTasks, {
       onLateSuccess: async () => {
@@ -6215,6 +6214,15 @@ export class AgentHost {
       }
     }
     options.send({ type: 'host:ready' })
+    // Let task drafts claim their texts first, without keeping the host from answering.
+    const sweepSuggestions = async () => {
+      if (tasksStep.timedOut) await tasksStep.settled
+      if (!host.tasksUnread && !host.damaged.has('workflow-suggestions'))
+        await host.workflowSuggestions.sweep()
+    }
+    void sweepSuggestions().catch(() =>
+      writeLog('warn', 'host', 'Could not clean up workflow suggestions'),
+    )
     host.subscriptionNotices?.changed()
     void host.writeConnect()
     host.reminders.start()

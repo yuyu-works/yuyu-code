@@ -1348,7 +1348,7 @@ export class AgentOptionsStore {
     option: ConfigOption,
     value: string | boolean,
     config: readonly ConfigOption[],
-    meta?: { modelKey?: string | null },
+    meta?: { modelKey?: string | null; roleEffort?: boolean },
   ): void {
     const current = this.byAgent.get(agentId)
     if (!current) return
@@ -1367,7 +1367,11 @@ export class AgentOptionsStore {
       if (peer !== null) delete remembered[peer]
       // Drop stale cross-model flat `thought_level` memory when switching models so the target
       // model uses its own per-model preference or default rather than leaking across models.
-      if (option.category === 'model' && current.remembered[option.id] !== value) {
+      if (
+        option.category === 'model' &&
+        current.remembered[option.id] !== value &&
+        !meta?.roleEffort
+      ) {
         for (const candidate of [...current.config, ...config, ...Object.values(current.levels)]) {
           if (candidate.category === 'thought_level') delete remembered[candidate.id]
         }

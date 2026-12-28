@@ -207,6 +207,7 @@ export interface PushSenderOptions {
 }
 
 interface Entry {
+  accountGeneration: number
   job: PushJob
   /** A rejection belongs to the registration that supplied the token. */
   apns: NonNullable<DevicePush['target']>['apns']
@@ -310,6 +311,7 @@ const REFUSALS: readonly string[] = [
 ] satisfies PushRefusal[]
 
 export class PushSender {
+  private accountGeneration = 0
   private readonly queues = new Map<string, Entry[]>()
   /** 每台设备当前正在发送或退避重试中的在途条目，支持被同键新推送立即中止。 */
   private readonly active = new Map<string, Entry>()
@@ -390,7 +392,7 @@ export class PushSender {
   tokenChanged(): void {
     if (this.stopped) return
     if (this.isSignedOut()) {
-      this.clearDeferred('signed-out')
+      this.accountChanged()
       return
     }
     this.pruneDeferredEnds()
@@ -399,8 +401,15 @@ export class PushSender {
     this.flushDeferred()
   }
 
-  /** Discards deferred `end` pushes when the user signs out or switches accounts. */
+  /** A refreshed token may replay this account's jobs, but a new login must never inherit them. */
   accountChanged(): void {
+    this.accountGeneration++
+    this.queues.clear()
+    for (const entry of this.active.values()) {
+      entry.cancelled = true
+      entry.abort.abort()
+    }
+    this.active.clear()
     this.clearDeferred('signed-out')
   }
 
@@ -494,6 +503,7 @@ export class PushSender {
     }
     const queue = this.queues.get(deviceId) ?? []
     queue.push({
+      accountGeneration: this.accountGeneration,
       job,
       apns,
       key,
@@ -602,7 +612,7 @@ export class PushSender {
   private flushDeferred(): void {
     if (this.stopped || !this.options.token()) return
     if (this.isSignedOut()) {
-      this.clearDeferred('signed-out')
+      this.accountChanged()
       return
     }
     this.pruneDeferredEnds()
@@ -610,7 +620,9 @@ export class PushSender {
     const entries = [...this.deferredEnds.values()]
     this.deferredEnds.clear()
     this.clearDeferredExpiryTimer()
+    const generation = this.accountGeneration
     for (const deferred of entries) {
+      if (this.accountGeneration !== generation) return
       const device = this.options.device(deferred.deviceId)
       if (!device?.push.target) continue
       if (!deferred.tokenAlreadyDropped) {
@@ -743,6 +755,7 @@ export class PushSender {
       }
       if (
         !this.stopped &&
+        entry.accountGeneration === this.accountGeneration &&
         entry.job.type === 'activity' &&
         entry.job.action === 'start' &&
         !entry.delivered &&
@@ -778,6 +791,7 @@ export class PushSender {
     attemptNumber: number,
   ): Promise<Failure | null> {
     const device = this.options.device(deviceId)
+    if (entry.accountGeneration !== this.accountGeneration) return { retry: false }
     const accessToken = this.options.token()
     if (!device || isUnsupportedRichActivity(entry.job, device.push)) {
       return { retry: false }
@@ -834,6 +848,7 @@ export class PushSender {
       )
         return { retry: false }
     }
+    if (entry.accountGeneration !== this.accountGeneration) return { retry: false }
     const sentAt = this.now()
     entry.uncertainDelivery = true
     const response = await this.fetch(`${url}${PUSH_PATH}`, {
@@ -842,6 +857,7 @@ export class PushSender {
       body,
       signal: AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), entry.abort.signal]),
     })
+    if (entry.accountGeneration !== this.accountGeneration) return { retry: false }
     if (response.ok) {
       entry.delivered = true
       this.options.accepted?.(entry.job)
@@ -863,6 +879,7 @@ export class PushSender {
     }
     entry.uncertainDelivery = false
     const refusal = await refusalOf(response)
+    if (entry.accountGeneration !== this.accountGeneration) return { retry: false }
     if (response.status === 410 || refusal === 'unregistered') {
       if (
         expiry &&

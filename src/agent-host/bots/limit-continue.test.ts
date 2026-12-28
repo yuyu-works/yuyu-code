@@ -425,7 +425,12 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     // The turn hits the 5-hour limit while the worktree is completely clean.
     h.pendingTurns
       .shift()!
-      .reject(new AgentRequestError('agent_error', 'Rate limit reached for 5-hour window.'))
+      .reject(
+        new AgentRequestError(
+          'agent_error',
+          'You have reached your usage limit for the 5-hour window.',
+        ),
+      )
 
     await vi.waitFor(async () => {
       const req = await h.requestOf(bot.id, first.id)
@@ -535,7 +540,12 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
 
     h.pendingTurns
       .shift()!
-      .reject(new AgentRequestError('agent_error', 'Rate limit reached for 5-hour window.'))
+      .reject(
+        new AgentRequestError(
+          'agent_error',
+          'You have reached your usage limit for the 5-hour window.',
+        ),
+      )
 
     await vi.waitFor(async () => {
       expect((await h.requestOf(bot.id, first.id)).continuesAt).toBe(resetsAt)
@@ -594,7 +604,12 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
 
     h.pendingTurns
       .shift()!
-      .reject(new AgentRequestError('agent_error', 'Rate limit reached for 5-hour window.'))
+      .reject(
+        new AgentRequestError(
+          'agent_error',
+          'You have reached your usage limit for the 5-hour window.',
+        ),
+      )
     await vi.waitFor(async () => {
       expect((await h.requestOf(bot.id, first.id)).continuesAt).toBe(resetsAt)
     })
@@ -655,7 +670,12 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
 
     h.pendingTurns
       .shift()!
-      .reject(new AgentRequestError('agent_error', 'Rate limit reached for 5-hour window.'))
+      .reject(
+        new AgentRequestError(
+          'agent_error',
+          'You have reached your usage limit for the 5-hour window.',
+        ),
+      )
     await vi.waitFor(async () => {
       expect((await h.requestOf(bot.id, first.id)).continuesAt).toBe(resetsAt)
     })
@@ -717,7 +737,12 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
 
     h1.pendingTurns
       .shift()!
-      .reject(new AgentRequestError('agent_error', 'Rate limit reached for 5-hour window.'))
+      .reject(
+        new AgentRequestError(
+          'agent_error',
+          'You have reached your usage limit for the 5-hour window.',
+        ),
+      )
     await vi.waitFor(async () => {
       expect((await h1.requestOf(bot.id, first.id)).continuesAt).toBe(resetsAt)
     })

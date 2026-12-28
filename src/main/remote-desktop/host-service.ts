@@ -2025,13 +2025,9 @@ export class RemoteDesktopHostService {
           viewer.dataLaneVideo = null
         }
       }
-      // Replay cached avcC config (if available) and request a fresh keyframe once accepted.
-      const afterAccept = (): void => {
-        if (laneClosed || viewer.closing) return
-        if (caller.rdSessionId !== undefined && (!viewer.dataLaneControl || viewer.dataLaneVideo)) {
-          sink.close()
-          return
-        }
+      // A media port buffers writes until the ack and limits. Pair it now so even a
+      // keyframe arriving during the handshake goes to the new port, not the old one.
+      const pairVideo = () => {
         const wasOnDataLane = viewer.dataLaneVideo !== null || !viewer.portEntry
         viewer.dataLaneVideo?.close()
         viewer.dataLaneVideo = Object.assign(sink, { controlId: viewer.dataLaneControl?.id })
@@ -2051,6 +2047,22 @@ export class RemoteDesktopHostService {
         const alreadyStarted = !viewer.pendingStart
         viewer.dataLaneWaitingForKeyframe = alreadyStarted
         viewer.dataLaneNeedsConfig = alreadyStarted
+      }
+      if (sink.media) pairVideo()
+      const afterAccept = (): void => {
+        if (laneClosed || viewer.closing) return
+        if (sink.media) {
+          if (viewer.dataLaneVideo !== sink) return
+        } else {
+          if (
+            caller.rdSessionId !== undefined &&
+            (!viewer.dataLaneControl || viewer.dataLaneVideo)
+          ) {
+            sink.close()
+            return
+          }
+          pairVideo()
+        }
         if (viewer.pendingStart && viewer.lastConfigPacket) {
           void sink.write(encodeRemoteDesktopVideoFrame(viewer.lastConfigPacket)).catch(() => {})
         }

@@ -41,6 +41,7 @@ const NOW = new Date(2026, 11, 26, 12, 0, 0).getTime()
 function req(over: Partial<BotRequest>): BotRequest {
   return {
     id: 'req-1',
+    source: { kind: 'chat' },
     botId: 'b-1',
     title: 'Nightly job',
     status: 'failed',

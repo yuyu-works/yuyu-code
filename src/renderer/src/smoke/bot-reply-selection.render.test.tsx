@@ -1,3 +1,4 @@
+import { EXTERNAL_BOTS } from '@renderer/features/bots/external/settings-pages'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -251,9 +252,15 @@ describe('reply selection actions across session types (#11490)', () => {
     )
     await settle()
     guard.expectNoCrash('external Bot workbench')
-    expect(container.textContent).toContain('Muse account')
+    if (!EXTERNAL_BOTS) {
+      expect(container.textContent).toContain('Bot temporarily unavailable')
+      expect(container.querySelector('[contenteditable=true],textarea')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    } else {
+      expect(container.textContent).toContain('Muse account')
 
-    await selectAgentReply(container)
+      await selectAgentReply(container)
+    }
     expect(screen.queryByRole('button', { name: 'Quote' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull()
   })
@@ -288,10 +295,16 @@ describe('reply selection actions across session types (#11490)', () => {
     )
     await settle()
     guard.expectNoCrash('unreachable external Bot workbench')
-    expect(container.textContent).toContain('Muse does not answer')
-    expect(screen.getByPlaceholderText('You can send messages once it is connected')).toBeTruthy()
+    if (!EXTERNAL_BOTS) {
+      expect(container.textContent).toContain('Bot temporarily unavailable')
+      expect(container.querySelector('[contenteditable=true],textarea')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    } else {
+      expect(container.textContent).toContain('Muse does not answer')
+      expect(screen.getByPlaceholderText('You can send messages once it is connected')).toBeTruthy()
 
-    await selectAgentReply(container)
+      await selectAgentReply(container)
+    }
     expect(screen.queryByRole('button', { name: 'Quote' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull()
   })

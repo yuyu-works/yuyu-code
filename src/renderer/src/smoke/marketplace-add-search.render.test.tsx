@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MarketInspectGithubResult, MarketInspectLocalResult } from '@shared/market-inspect'
 import type { CatalogSkill, MarketSkill } from '@shared/marketplace'
@@ -80,6 +81,11 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+function addDialog() {
+  const dialogs = queryProtectedOverlayLayers('[role="dialog"]')
+  expect(dialogs).toHaveLength(1)
+  return within(dialogs[0] as HTMLElement)
+}
 describe('SmartAddDialog GitHub URL binding (#11429)', () => {
   it('invalidates previous scan results, selection, and errors when the URL changes or clears', async () => {
     applyLanguage('en')
@@ -110,36 +116,36 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
     )
     await settle()
 
-    const input = screen.getByPlaceholderText(/owner\/repo/i) as HTMLInputElement
-    const scanButton = screen.getByRole('button', { name: 'Look' })
+    const input = addDialog().getByPlaceholderText(/owner\/repo/i) as HTMLInputElement
+    const scanButton = addDialog().getByRole('button', { name: 'Look' })
 
     fireEvent.change(input, { target: { value: 'acme/repo-a' } })
     fireEvent.click(scanButton)
     await settle()
 
-    expect(screen.getByText('skill-a')).toBeTruthy()
-    const continueBtn = screen.getByRole('button', { name: /^install/i })
+    expect(addDialog().getByText('skill-a')).toBeTruthy()
+    const continueBtn = addDialog().getByRole('button', { name: /^install/i })
     expect((continueBtn as HTMLButtonElement).disabled).toBe(false)
 
     // Editing to repo B without looking again clears old results and leaves nothing to install.
     fireEvent.change(input, { target: { value: 'acme/repo-b' } })
-    expect(screen.queryByText('skill-a')).toBeNull()
-    expect(screen.queryByRole('button', { name: /^install/i })).toBeNull()
+    expect(addDialog().queryByText('skill-a')).toBeNull()
+    expect(addDialog().queryByRole('button', { name: /^install/i })).toBeNull()
 
     // Scanning an unknown repo shows an error, which clears immediately when the URL is cleared.
     fireEvent.change(input, { target: { value: 'acme/missing' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Look' }))
+    fireEvent.click(addDialog().getByRole('button', { name: 'Look' }))
     await settle()
-    expect(screen.getByRole('alert').textContent).toContain('Repo not found')
+    expect(addDialog().getByRole('alert').textContent).toContain('Repo not found')
     fireEvent.change(input, { target: { value: '' } })
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(addDialog().queryByRole('alert')).toBeNull()
 
     // Re-scanning repo B allows submitting only repo B.
     fireEvent.change(input, { target: { value: 'acme/repo-b' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Look' }))
+    fireEvent.click(addDialog().getByRole('button', { name: 'Look' }))
     await settle()
-    expect(screen.getByText('skill-b')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /^install/i }))
+    expect(addDialog().getByText('skill-b')).toBeTruthy()
+    fireEvent.click(addDialog().getByRole('button', { name: /^install/i }))
     expect(onInstallGithubItems).toHaveBeenCalledTimes(1)
     expect(onInstallGithubItems).toHaveBeenCalledWith(repoB.items, repoB.canonicalUrl)
   })
@@ -204,9 +210,9 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
     )
     await settle()
 
-    const input = screen.getByPlaceholderText(/owner\/repo/i) as HTMLInputElement
+    const input = addDialog().getByPlaceholderText(/owner\/repo/i) as HTMLInputElement
     fireEvent.change(input, { target: { value: 'acme/repo-a' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Look' }))
+    fireEvent.click(addDialog().getByRole('button', { name: 'Look' }))
 
     // Change to subpath URL while A is in flight, then reject A — stale error must not show.
     fireEvent.change(input, { target: { value: subpathUrl } })
@@ -214,13 +220,13 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
       scanA.reject(new Error('Network timeout on A'))
       await Promise.resolve()
     })
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(addDialog().queryByRole('alert')).toBeNull()
 
     // Scan subpath URL, toggle Select all, and submit both items.
-    fireEvent.click(screen.getByRole('button', { name: 'Look' }))
+    fireEvent.click(addDialog().getByRole('button', { name: 'Look' }))
     await settle()
-    fireEvent.click(screen.getByRole('button', { name: /select all/i }))
-    fireEvent.click(screen.getByRole('button', { name: 'Install 2' }))
+    fireEvent.click(addDialog().getByRole('button', { name: /select all/i }))
+    fireEvent.click(addDialog().getByRole('button', { name: 'Install 2' }))
     expect(onInstallGithubItems).toHaveBeenCalledTimes(1)
     expect(onInstallGithubItems).toHaveBeenCalledWith(multi.items, subpathUrl)
   })
@@ -255,13 +261,13 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
     )
     await settle()
 
-    const input = screen.getByPlaceholderText(/owner\/repo/i) as HTMLInputElement
+    const input = addDialog().getByPlaceholderText(/owner\/repo/i) as HTMLInputElement
     fireEvent.change(input, { target: { value: 'acme/repo-a' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Look' }))
+    fireEvent.click(addDialog().getByRole('button', { name: 'Look' }))
 
     // Edit to repo B while repo A is still scanning.
     fireEvent.change(input, { target: { value: 'acme/repo-b' } })
-    const scanButton = screen.getByRole('button', { name: 'Look' }) as HTMLButtonElement
+    const scanButton = addDialog().getByRole('button', { name: 'Look' }) as HTMLButtonElement
     expect(scanButton.disabled).toBe(false)
 
     // Start scanning repo B, then resolve stale scan A first.
@@ -270,17 +276,17 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
       scanA.resolve(repoA)
       await Promise.resolve()
     })
-    expect(screen.queryByText('skill-a')).toBeNull()
+    expect(addDialog().queryByText('skill-a')).toBeNull()
 
     // Now resolve scan B: only B appears and submits.
     await act(async () => {
       scanB.resolve(repoB)
       await Promise.resolve()
     })
-    expect(screen.getByText('skill-b')).toBeTruthy()
-    expect(screen.queryByText('skill-a')).toBeNull()
+    expect(addDialog().getByText('skill-b')).toBeTruthy()
+    expect(addDialog().queryByText('skill-a')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: /^install/i }))
+    fireEvent.click(addDialog().getByRole('button', { name: /^install/i }))
     expect(onInstallGithubItems).toHaveBeenCalledTimes(1)
     expect(onInstallGithubItems).toHaveBeenCalledWith(repoB.items, repoB.canonicalUrl)
   })
@@ -321,25 +327,25 @@ describe('SmartAddDialog local file errors and cancel (#11364)', () => {
     )
     await settle()
 
-    const chooseFileBtn = screen.getByRole('button', { name: 'Choose' })
+    const chooseFileBtn = addDialog().getByRole('button', { name: 'Choose' })
 
     // Cancelling the file picker shows no error.
     nextPick = () => Promise.resolve(null)
     fireEvent.click(chooseFileBtn)
     await settle()
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(addDialog().queryByRole('alert')).toBeNull()
 
     // Selecting an invalid JSON file surfaces a readable alert inside the Add dialog.
     nextPick = () => Promise.resolve('/tmp/broken.json')
     fireEvent.click(chooseFileBtn)
     await settle()
-    expect(screen.getByRole('alert').textContent).toContain('JSON')
+    expect(addDialog().getByRole('alert').textContent).toContain('JSON')
 
     // Picker rejection is also caught and shown inside the Add dialog.
     nextPick = () => Promise.reject(new Error('File picker unavailable'))
     fireEvent.click(chooseFileBtn)
     await settle()
-    expect(screen.getByRole('alert').textContent).toContain('File picker unavailable')
+    expect(addDialog().getByRole('alert').textContent).toContain('File picker unavailable')
   })
 })
 

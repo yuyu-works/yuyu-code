@@ -2355,7 +2355,13 @@ describe('switchBranch with expectedHead (#1222)', () => {
 
     const result = await service.switchBranch(wt, 'fix/loose', true, looseHead)
 
-    expect(result.status.head).toEqual({ branch: 'fix/loose', oid: looseHead, detached: false })
+    expect(result.status.head).toEqual({
+      merge: false,
+      pushed: false,
+      branch: 'fix/loose',
+      oid: looseHead,
+      detached: false,
+    })
     expect(gitSync(wt, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/loose')
     expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/loose')).toBe(looseHead)
     expect(gitSync(fixture.repo, 'symbolic-ref', 'HEAD')).toBe(mainHeadBefore)
@@ -2379,7 +2385,13 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect(gitSync(wt, 'branch', '--list', 'fix/bad-oid')).toBe('')
 
     const normal = await service.switchBranch(wt, 'fix/normal', true)
-    expect(normal.status.head).toEqual({ branch: 'fix/normal', oid: looseHead, detached: false })
+    expect(normal.status.head).toEqual({
+      merge: false,
+      pushed: false,
+      branch: 'fix/normal',
+      oid: looseHead,
+      detached: false,
+    })
   })
 
   it('attaches the new branch in the main worktree on Git < 2.46 without touching index, files, or leaving HEAD.lock', async () => {
@@ -2411,6 +2423,8 @@ describe('switchBranch with expectedHead (#1222)', () => {
     const result = await service.switchBranch(fixture.repo, 'fix/legacy-main', true, detachedHead)
 
     expect(result.status.head).toEqual({
+      merge: false,
+      pushed: false,
       branch: 'fix/legacy-main',
       oid: detachedHead,
       detached: false,
@@ -2449,6 +2463,8 @@ describe('switchBranch with expectedHead (#1222)', () => {
     const result = await service.switchBranch(wt, 'fix/legacy-wt', true, looseHead)
 
     expect(result.status.head).toEqual({
+      merge: false,
+      pushed: false,
       branch: 'fix/legacy-wt',
       oid: looseHead,
       detached: false,
@@ -2569,6 +2585,8 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect(headAfterBlockedCheckout).toBe(looseHead)
 
     expect(result.status.head).toEqual({
+      merge: false,
+      pushed: false,
       branch: 'fix/legacy-locked',
       oid: looseHead,
       detached: false,

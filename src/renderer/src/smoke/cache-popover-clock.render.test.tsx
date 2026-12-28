@@ -1,3 +1,4 @@
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -171,7 +172,7 @@ describe('Clock snapshot stability under advancing clocks', () => {
     })
     await settle()
 
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    expect(queryProtectedOverlayLayers('[role="dialog"]')).toHaveLength(1)
     guard.expectNoCrash('DiscoveryRequestDialog ExpiresIn under advancing performance.now()')
   })
 })

@@ -252,8 +252,9 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
     })
     expect(await currentMode(sessions, fullRun.id)).toBe('bypassPermissions')
     const fullTarget = targets.get((await sessions.open(fullRun.id)).session.acpSessionId!)!
-    expect(await askWithTimeout(fullTarget, makeToolRequest('cb-bash', 'execute'))).toBe(true)
-    expect(await askWithTimeout(fullTarget, makeToolRequest('cb-other', 'other'))).toBe(true)
+    // A routine is not an owner-direct session. Its bypass mode must not answer host approval cards.
+    expect(await askWithTimeout(fullTarget, makeToolRequest('cb-bash', 'execute'))).toBe(false)
+    expect(await askWithTimeout(fullTarget, makeToolRequest('cb-other', 'other'))).toBe(false)
     expect(
       await askWithTimeout(
         fullTarget,

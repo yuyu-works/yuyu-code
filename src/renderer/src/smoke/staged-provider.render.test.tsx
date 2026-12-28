@@ -270,6 +270,7 @@ describe('handoff from a closed session (#11332)', () => {
     // Pending role on the same closed session must also carry the chosen own model option.
     calls = []
     cleanup()
+    endHandover(SESSION)
     dropStagedSwitch(SESSION)
     writeDraft(SESSION, 'Review this')
     requestOverride = (method) => {
@@ -573,7 +574,7 @@ describe('staged own model on the button and picker (#11333)', () => {
     expect(trigger().textContent).not.toContain('GPT-5.8 Codex')
     expect(trigger().textContent).toContain('ChatGPT')
     expect(trigger().textContent).not.toContain('DeepSeek')
-    expect(trigger().textContent).toContain('Extra high')
+    expect(trigger().textContent).toContain('Xhigh')
     expect(trigger().textContent).toContain('Fast')
     expect(trigger().textContent).toContain('1M')
 
@@ -585,7 +586,7 @@ describe('staged own model on the button and picker (#11333)', () => {
       '[role="option"][aria-selected="true"]',
     )
     expect(selectedOption?.getAttribute('aria-label')).toContain('GPT-5.9 Codex')
-    expect(document.body.textContent).toContain('Extra high')
+    expect(document.body.textContent).toContain('Xhigh')
 
     // Pick another own model (GPT-5.8 Codex): button & menu update and drop unsupported speed.
     await act(async () => {
@@ -652,7 +653,7 @@ describe('staged own model on the button and picker (#11333)', () => {
     await pressSend()
     await settle()
     expect(sent()).toEqual(['sessions.switchAgent'])
-    expect(calls.at(-1)?.params).toMatchObject({
+    expect(calls.findLast((call) => call.method === 'sessions.switchAgent')?.params).toMatchObject({
       provider: null,
       options: { model: 'gpt-5.9-codex', reasoning_effort: 'high' },
     })

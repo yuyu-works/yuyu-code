@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
 import type { AgentStatus } from '@shared/agent-host'
@@ -135,9 +136,18 @@ afterEach(() => {
 
 const connecting = (host: ReturnType<typeof makeHost>) =>
   host.useMarketplace.getState().connecting[CATALOG_SERVER.id]
-// The dialog's module loads on first use, so a button of it can take a moment to be there.
-const press = async (name: string) =>
-  fireEvent.click(await screen.findByRole('button', { name }, { timeout: 10_000 }))
+function connectDialog() {
+  const dialogs = queryProtectedOverlayLayers('[role="dialog"]')
+  expect(dialogs).toHaveLength(1)
+  return dialogs[0] as HTMLElement
+}
+
+// The dialog loads on first use and lives in the protected layer.
+const press = async (name: string) => {
+  const scope =
+    name === 'Connect Notes' ? screen : within(await waitFor(connectDialog, { timeout: 10_000 }))
+  fireEvent.click(await scope.findByRole('button', { name }, { timeout: 10_000 }))
+}
 
 /** The host's word that a sign-in ended without one. */
 const fail = (host: ReturnType<typeof makeHost>, loginId: string) =>
@@ -164,22 +174,28 @@ it('clears failed connect state when closing the dialog so reopening starts over
 
   // The button in the failure panel closes the dialog, and so does the one in its corner.
   const ways = [
-    () => fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!),
-    () => fireEvent.click(document.querySelector('[data-slot="dialog-close"], .mkt-box__x')!),
+    () =>
+      fireEvent.click(within(connectDialog()).getAllByRole('button', { name: 'Close' }).at(-1)!),
+    () =>
+      fireEvent.click(connectDialog().querySelector('[data-slot="dialog-close"], .mkt-box__x')!),
   ]
   for (const [index, close] of ways.entries()) {
     await press('Connect Notes')
     await press('Connect in browser')
     await waitFor(() => expect(connecting(host)?.phase).toBe('waiting'))
     await fail(host, `login-${index + 1}`)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy())
+    await waitFor(() =>
+      expect(within(connectDialog()).getByRole('button', { name: 'Retry' })).toBeTruthy(),
+    )
     close()
     expect(connecting(host)).toBeUndefined()
   }
 
   await press('Connect Notes')
-  expect(await screen.findByRole('button', { name: 'Connect in browser' })).toBeTruthy()
-  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  expect(
+    await within(await waitFor(connectDialog)).findByRole('button', { name: 'Connect in browser' }),
+  ).toBeTruthy()
+  expect(within(connectDialog()).queryByRole('button', { name: 'Retry' })).toBeNull()
 })
 
 it('keeps the agents a server is limited to when signing in again and retrying', async () => {
@@ -203,7 +219,9 @@ it('keeps the agents a server is limited to when signing in again and retrying',
   await press('Connect in browser')
   await waitFor(() => expect(connecting(host)?.phase).toBe('waiting'))
   await fail(host, 'login-1')
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy())
+  await waitFor(() =>
+    expect(within(connectDialog()).getByRole('button', { name: 'Retry' })).toBeTruthy(),
+  )
   await press('Retry')
   await waitFor(() => expect(connecting(host)?.phase).toBe('waiting'))
   expect(agents()).toEqual(['claude-code'])
@@ -213,7 +231,9 @@ it('keeps the agents a server is limited to when signing in again and retrying',
   await fail(host, 'login-2')
   await waitFor(() => expect(connecting(host)?.phase).toBe('failed'))
   await press('Connect Notes')
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy())
+  await waitFor(() =>
+    expect(within(connectDialog()).getByRole('button', { name: 'Retry' })).toBeTruthy(),
+  )
   await press('Retry')
   await waitFor(() => expect(connecting(host)?.phase).toBe('waiting'))
   expect(agents()).toEqual(['claude-code'])
