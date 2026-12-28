@@ -290,6 +290,8 @@ export function addedAgentId(harness: HarnessId, name: string, taken: readonly s
 
 /** The harnesses whose agents take a start mode: the permission mode new sessions start in. */
 export const START_MODE_HARNESSES: readonly HarnessId[] = [
+  'qoder',
+  'qoder-cn',
   'claude-code',
   'codex',
   'deepseek',
@@ -340,13 +342,20 @@ export function takesOptionalPermissionModes(id: AgentId): boolean {
   return OPTIONAL_PERMISSION_MODE_HARNESSES.includes(harnessOf(id))
 }
 
-/** Whether `value` can be the agent's start mode: any mode id, full access included. */
+export const QODER_MODES = ['default', 'acceptEdits', 'auto', 'yolo'] as const
+
+export function isQoder(harness: HarnessId): boolean {
+  return harness === 'qoder' || harness === 'qoder-cn'
+}
+
+/** Whether `value` can be the agent's start mode, full access included. */
 export function isStartMode(id: AgentId, value: unknown): value is string {
   return (
     takesStartMode(id) &&
     typeof value === 'string' &&
     value.length > 0 &&
-    value.length <= START_MODE_CHARS
+    value.length <= START_MODE_CHARS &&
+    (!isQoder(harnessOf(id)) || QODER_MODES.some((mode) => mode === value))
   )
 }
 

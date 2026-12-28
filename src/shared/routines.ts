@@ -38,6 +38,8 @@ const SCOPE_ASKING_MODES: Partial<
 > = {
   'claude-code': { read: 'default', edit: 'default', commands: 'default' },
   codex: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
+  qoder: { read: 'default', edit: 'default', commands: 'default' },
+  'qoder-cn': { read: 'default', edit: 'default', commands: 'default' },
   codebuddy: { read: 'default', edit: 'default', commands: 'default' },
   antigravity: { read: 'default', edit: 'default', commands: 'default' },
   grok: { read: 'default', edit: 'default', commands: 'default' },

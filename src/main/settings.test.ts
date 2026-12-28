@@ -540,6 +540,16 @@ describe('the mode new sessions start in', () => {
     antigravity: 'dangerously-skip-permissions',
   }
 
+  it('stores Qoder modes and rejects unselectable values', async () => {
+    const startModes = { qoder: 'yolo', 'qoder-cn': 'acceptEdits' }
+    await save({ version: 1, startModes })
+    expect((await SettingsStore.load(dir)).get().startModes).toEqual(startModes)
+    expect(validateSettingsPatch({ startModes })).toEqual({ startModes })
+    for (const mode of ['unknown', 'plan', 'dontAsk', 'bypassPermissions']) {
+      expect(() => validateSettingsPatch({ startModes: { 'qoder-cn': mode } })).toThrow()
+    }
+  })
+
   it('keeps any mode the user chose on load, full access included', async () => {
     await save({ version: 1, startModes: { ...modes, opencode: 'build' } })
     expect((await SettingsStore.load(dir)).get().startModes).toEqual(modes)
