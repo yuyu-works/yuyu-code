@@ -73,7 +73,7 @@ export function retryTaskLists(taskId: string): void {
 }
 
 /** Opens a task a conversation on `hostId` started, which may be on no list that was read. */
-export function openTaskOn(taskId: string, hostId: string | null, flow = true): void {
+export function openTaskOn(taskId: string, hostId: string | null, flow = false): void {
   if (hostId !== null && !useTasksStore.getState().summaries[taskId]) learnTaskHost(taskId, hostId)
   openTask(taskId, { flow })
 }

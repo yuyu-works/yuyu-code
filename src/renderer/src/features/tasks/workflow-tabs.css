@@ -1,0 +1,92 @@
+/* The switch between a conversation and its workflow: the title row's own height, with the icons
+   and the inset the titles beside it have. */
+
+.ui-segc.ui-segc.k-tabs {
+  --ui-segc-px: 10.5px;
+  --ui-segc-icon: calc(14px * var(--ui-scale));
+}
+.k-tabs__label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.k-tabs__label > span {
+  max-width: min(calc(300px * var(--ui-scale)), 34cqi);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-tabs__label > em {
+  font-size: var(--text-small);
+  font-style: normal;
+  font-weight: 400;
+  color: var(--shell-muted);
+}
+.k-tabs__label > em[data-tone='wait'] {
+  color: var(--warning);
+}
+.k-tabs__label > em[data-tone='bad'] {
+  color: var(--danger);
+}
+
+/* In a narrow bar the conversation's name gives way, down to its icon; the workflow's half stays
+   whole. The control sets the width of its options itself. */
+.k-tabs .ui-segc__track {
+  max-width: 100%;
+}
+.k-tabs .ui-segc__opt:has(.k-tabs__mark) {
+  flex: 0 1 auto;
+  min-width: calc(14px * var(--ui-scale) + 21px);
+  width: auto !important;
+}
+.k-tabs .ui-segc__opt:has(.k-tabs__mark) :is(.ui-segc__content, .ui-segc__label) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+/* With no room for three characters the name goes away whole instead of being cut through a letter:
+   it wraps onto a second line, which is not shown. */
+.k-tabs .ui-segc__opt:has(.k-tabs__mark) .ui-segc__label {
+  display: flex;
+  flex-wrap: wrap;
+  height: 1lh;
+  overflow: hidden;
+}
+.k-tabs .ui-segc__opt:has(.k-tabs__mark) .ui-segc__label::before {
+  content: '';
+  height: 1lh;
+}
+.k-tabs .ui-segc__opt:has(.k-tabs__mark) .k-tabs__label {
+  flex: 1 1 3em;
+  min-width: 0;
+  max-width: max-content;
+}
+@container top-bar (max-width: 460px) {
+  .k-tabs__label > em {
+    display: none;
+  }
+}
+
+.ui-segc__opt:not([data-active]) .k-tabs__mark {
+  opacity: 0.6;
+  filter: grayscale(1);
+}
+
+/* The bar around it: the switch starts where a title's icon does, is never cut below both halves
+   without the conversation's name, and what else the title offers waits for the pointer or the
+   keyboard, in room that is kept for it. */
+.k-tabbed.k-tabbed {
+  min-width: calc(172px * var(--ui-scale));
+  margin-left: calc(-9px * var(--ui-scale));
+}
+@media (hover: hover) {
+  .k-tabbed .ks-title-more {
+    opacity: 0;
+    transition:
+      opacity var(--duration-sm) ease,
+      color var(--duration-sm) ease;
+  }
+  .k-tabbed:hover .ks-title-more,
+  .k-tabbed .ks-title-more:is(:focus-visible, [data-popup-open]) {
+    opacity: 1;
+  }
+}

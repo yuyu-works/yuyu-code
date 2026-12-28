@@ -1344,7 +1344,10 @@ export function bootstrap(): Promise<unknown> {
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)
         botsHostClosed(hostId)
-        tasksHostClosed(hostId)
+        tasksHostClosed(
+          hostId,
+          useHostsStore.getState().status?.hosts?.some((h) => h.id === hostId && !h.removed),
+        )
         agentInboxHostClosed(hostId)
         remindersHostClosed(hostId)
         hostLoadClosed(hostId)
@@ -1369,6 +1372,10 @@ export function bootstrap(): Promise<unknown> {
         closeUnlistedPanes(waitingSessions)
       }
       if (state.status !== null) {
+        for (const host of previous.status?.hosts ?? []) {
+          if (!host.removed && !state.status.hosts?.some((h) => h.id === host.id && !h.removed))
+            tasksHostClosed(host.id)
+        }
         if (previous.status === null) void tellDamagedRecords(null)
         const selfNameChanged =
           previous.status === null || state.status.self.name !== previous.status.self.name
