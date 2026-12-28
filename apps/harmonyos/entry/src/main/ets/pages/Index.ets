@@ -5052,6 +5052,9 @@ struct Index {
         (this.store.activeSessionId !== null || this.activeBotId.length > 0);
       return thread ? colors.app : colors.desk;
     }
+    if ((top.kind === 'project' || top.kind === 'noProject' || top.kind === 'host_sessions') && !top.computerList) {
+      return colors.desk;
+    }
     const page = top.parity?.kind;
     return page === 'you' || page === 'need' || page === 'search' || page === 'usage' ||
       page === 'library' || page === 'routines' || page === 'computers' ? colors.desk : colors.app;
