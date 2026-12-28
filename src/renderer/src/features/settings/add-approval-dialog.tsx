@@ -1,7 +1,7 @@
 // Main's questions about a computer no dialog of this window is adding, each in a dialog of its
-// own. Mounted once for the window, so there is someone to hear every question from the start.
+// own.
 
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { AddConfirmation } from '@shared/remote/hosts'
 import type { PairQuestion } from '@shared/yuyu/pair-approvals'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
@@ -9,7 +9,7 @@ import { css as securityCss } from '@renderer/components/affect/settings-securit
 import { Dialog } from '@renderer/components/ui/dialog'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { useHostsStore } from '@renderer/stores/hosts'
-import { approvals, dismissStray, useStrayApprovals } from '@renderer/stores/pair-approvals'
+import { dismissStray, useStrayApprovals } from '@renderer/stores/pair-approvals'
 import { closeRequest } from './pair-close'
 import { PairExpiredStep, PairQuestionStep, type QuestionAbout } from './pair-steps'
 import { SettingsDialogContent } from './settings-dialog'
@@ -21,7 +21,6 @@ export function AddApprovalDialog() {
   // The last one stays drawn while the dialog closes.
   const [shown, setShown] = useState(stray)
   if (stray !== null && stray !== shown) setShown(stray)
-  useEffect(() => approvals.listen(), [])
   return (
     <Dialog
       protected

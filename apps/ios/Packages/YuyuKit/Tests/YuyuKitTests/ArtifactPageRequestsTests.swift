@@ -38,6 +38,25 @@ struct ArtifactPageRequestsTests {
     load.respond(response, data: Data([1]))
     #expect(task.events == (step == "response" ? ["response"] : ["response", "data"]))
     #expect(!load.active)
+    #expect(!page.hasPendingLoads)
+  }
+
+  @Test func pendingResourcesBelongToOnePage() throws {
+    let page = ArtifactPageRequests()
+    let other = ArtifactPageRequests()
+    let image = SchemeTask()
+    let font = SchemeTask()
+    let load = try #require(page.start(image))
+    _ = try #require(page.start(font))
+    _ = try #require(other.start(SchemeTask()))
+    #expect(page.hasPendingLoads)
+    page.stop(font)
+    #expect(page.hasPendingLoads)
+    load.respond(response, data: Data([1]))
+    #expect(!page.hasPendingLoads)
+    #expect(other.hasPendingLoads)
+    other.invalidate()
+    #expect(!other.hasPendingLoads)
   }
 
   @Test func terminationDuringStreamFinish() throws {

@@ -780,11 +780,8 @@ export class UsageLimits {
       // 强制刷新限额时顺带主动刷新 Codex 账号令牌，确保订阅套餐变更后名称立即更新。
       try {
         await connection.readAuthStatus({ force: true })
-      } catch (error) {
-        this.host.deps.diagnostics.log(
-          'warn',
-          `${slot.name}: auth/status failed: ${(error as Error).message}`,
-        )
+      } catch {
+        this.host.deps.diagnostics.log('warn', 'Codex auth/status read failed')
       }
     }
     if (slot.def.id === 'codex' && slot.signIn === 'required') {
@@ -899,10 +896,11 @@ export class UsageLimits {
         const status = failed instanceof UsageReadError ? failed.status : undefined
         // A failed count read is told only where credits were shown, or the sign-in ran out.
         error = status === 401 ? 'sign-in-expired' : resets ? 'failed' : null
-        const message = failed instanceof Error ? failed.message : String(failed)
         this.host.deps.diagnostics.log(
           'warn',
-          `${slot.name}: the reset credits read failed: ${message}`,
+          error === 'sign-in-expired'
+            ? 'Codex reset credits sign-in expired'
+            : 'Codex reset credits read failed',
         )
       }
     }
