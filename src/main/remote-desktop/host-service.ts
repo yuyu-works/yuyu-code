@@ -7,6 +7,15 @@ import {
   type RemoteDesktopLanePortMessage,
   viewerCapabilities,
 } from './lane-port'
+import {
+  asRecord,
+  ownerDisconnected,
+  replacesOf,
+  requireViewerId,
+  toPortError,
+  transportHintFromVia,
+  viewerNotActive,
+} from './host-requests'
 import { DesktopPermissions } from './permission-service'
 import { ComputerLiveAccess } from './computer-live-access'
 import { desktopReason } from '@shared/message-templates'
@@ -32,7 +41,7 @@ import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import { portError } from '@shared/hosts-text'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { PortChannel } from '@shared/port-channel'
-import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
+import { PortRequestError, type ToPort } from '@shared/port-rpc'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import type { ComputerLiveCheck } from '@shared/remote/computer-live-port'
 import type { MuxStream } from '@shared/remote/stream-mux'
@@ -82,7 +91,6 @@ import {
   type RemoteDesktopPermissionKind,
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
-  type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
 import { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
@@ -109,6 +117,8 @@ import {
 import { lockHostScreen, type ScreenLocker } from './screen-lock'
 import { ScreenLockNotices } from './screen-lock-notices'
 import { PRIVACY_SCREEN } from '@shared/yuyu/features'
+import type { RemoteDesktopPrivacyNoticeCode } from '@shared/remote-desktop-privacy'
+import type { PrivacyPass } from './privacy-cover'
 import { PrivacyScreen } from './privacy-screen'
 import { RemoteDrag } from './window-drag'
 
@@ -175,6 +185,8 @@ export interface RemoteDesktopHostServiceDeps {
   /** Session-scoped assertion preventing idle display sleep while viewers are actively streaming. */
   displaySleepBlocker?: DisplaySleepBlocker
   cleanPrivacyPictures?(): Promise<void>
+  onPrivacyInput?(): void
+  onPrivacyApplied?(): void
   /** Retry intervals (ms) between `rd.probe` polls after waking a sleeping macOS display. */
   wakeRetryDelaysMs?: readonly number[]
   /** Injectable plugin bridge (defaults to `LocalRemoteDesktopPluginBridge`). */
@@ -369,88 +381,17 @@ const SILENT_LOG: NativePluginLogger = {
   error: () => {},
 }
 
-function asRecord(params: unknown): Record<string, unknown> {
-  if (params === undefined || params === null) return {}
-  if (typeof params !== 'object' || Array.isArray(params)) {
-    throw new PortRequestError({ code: 'invalid_params', message: 'params must be an object' })
-  }
-  return params as Record<string, unknown>
-}
-
-function requireViewerId(record: Record<string, unknown>): string {
-  const id = record.viewerId
-  if (typeof id !== 'string' || id.trim().length === 0 || id.length > 128) {
-    throw new PortRequestError({
-      code: 'invalid_params',
-      message: 'viewerId must be a non-empty string',
-    })
-  }
-  return id
-}
-
-function transportHintFromVia(via: RemoteDesktopCaller['via']): RemoteDesktopTransportHint {
-  if (via === 'p2p') return 'p2p'
-  if (via === 'relay') return 'relay'
-  return 'direct'
-}
-
-function toPortError(error: unknown): PortError {
-  if (error instanceof PortRequestError) {
-    return {
-      code: error.code,
-      message: error.message,
-      ...(error.data !== undefined ? { data: error.data } : {}),
-    }
-  }
-  return {
-    code: 'internal',
-    message: error instanceof Error && error.message ? error.message : String(error),
-  }
-}
-
 /** Most viewers the owner's decisions are kept for; the oldest go first. */
 const MAX_OWNER_DECISIONS = 128
-/** The longest viewer id a device may name in `replaces`, as for a viewer over a node. */
-const MAX_REPLACES_LENGTH = 128
 
 /** What the owner did at this computer to a viewer. */
 type OwnerDecision = 'disconnected' | 'read-only'
-
-function replacesOf(value: unknown): string | null {
-  const id = typeof value === 'string' ? value.trim() : ''
-  return id && id.length <= MAX_REPLACES_LENGTH ? id : null
-}
-
-const viewerNotActive = (viewerId: string): PortRequestError =>
-  new PortRequestError({
-    code: 'not_found',
-    message: `Remote Desktop viewer "${viewerId}" is not active`,
-    data: desktopReason('rd_viewer_not_active', 'viewer_not_active'),
-  })
-
-const ownerDisconnected = (): PortRequestError =>
-  new PortRequestError({
-    code: 'forbidden',
-    message: 'The owner of this computer disconnected this Remote Desktop session',
-    data: desktopReason('rd_owner_disconnected', 'owner_disconnected'),
-  })
 
 export class RemoteDesktopHostService {
   private readonly platform: NodeJS.Platform
   private readonly log: NativePluginLogger
   private readonly bridge: RemoteDesktopPluginBridge
-  private readonly privacy = new PrivacyScreen(
-    async () => {
-      const { program, supported } = this.deps
-      if (!PRIVACY_SCREEN || !supported || !program || !this.isTurnedOn() || this.disposed) return
-      await this.permissions.start(program)
-      if (!this.disposed) return this.bridge.cover
-      return undefined
-    },
-    () => this.deps.getSettings(),
-    async () => (await import('./privacy-picture-system')).localPictures(),
-    (message) => this.log.warn(message),
-  )
+  private readonly privacy: PrivacyScreen<ViewerRecord>
   private readonly ownsBridge: boolean
   private readonly lockScreen: ScreenLocker
   private readonly wakeDisplay: DisplayWaker
@@ -524,7 +465,10 @@ export class RemoteDesktopHostService {
     this.screenLock = new ScreenLockNotices({
       isScreenLocked: deps.isScreenLocked,
       lockChanged: () => {
-        if (!this.disposed) this.syncClipboard()
+        if (this.disposed) return
+        this.syncClipboard()
+        this.privacy.cover.lockChanged(this.screenLock.locked === true)
+        if (this.privacy.cover.covered) this.syncIndicator()
       },
       viewers: () => [...this.viewers.values()],
       notice: (viewer, code, message) => this.emitNoticeToViewer(viewer, code, message),
@@ -543,12 +487,38 @@ export class RemoteDesktopHostService {
       this.ownsBridge = true
     }
 
+    this.privacy = new PrivacyScreen<ViewerRecord>(
+      async () => {
+        const { program, supported } = this.deps
+        if (!PRIVACY_SCREEN || !supported || !program || !this.isTurnedOn() || this.disposed) return
+        await this.permissions.start(program)
+        if (!this.disposed) return this.bridge.cover
+        return undefined
+      },
+      () => this.deps.getSettings(),
+      async () => (await import('./privacy-picture-system')).localPictures(),
+      (message) => this.log.warn(message),
+      {
+        channel: () => (PRIVACY_SCREEN ? this.bridge.cover : undefined),
+        viewers: () => [...this.viewers.values()],
+        windows: this.platform === 'win32',
+        lock: this.lockScreen,
+        ask: () => this.screenLock.ask(),
+        idle: () => this.permissions.idle(),
+        changed: () => this.syncIndicator(),
+        reveal: () => deps.onPrivacyInput?.(),
+        applied: () => deps.onPrivacyApplied?.(),
+        send: (v, m) => this.sendDataLaneControl(v, m),
+        notice: (v, code, message) => this.emitNoticeToViewer(v, code, message),
+      },
+    )
+
     this.permissions = new DesktopPermissions(deps, {
       platform: this.platform,
       bridge: this.bridge,
       enabled: () => !this.disposed && this.isTurnedOn(),
       epoch: () => this.probeEpoch,
-      busy: () => this.viewers.size > 0 || this.openingViewers > 0,
+      busy: () => this.viewers.size > 0 || this.openingViewers > 0 || this.privacy.cover.busy,
       state: () => this.pluginState,
       update: (state, probed) => {
         this.pluginState = state
@@ -704,12 +674,30 @@ export class RemoteDesktopHostService {
     }
   }
 
-  /** Current top-of-screen indicator state, or null when no remote desktop viewer is connected. */
+  /** The top-of-screen indicator can outlive the last viewer during local recovery. */
   getIndicatorState(): RemoteDesktopIndicatorState | null {
+    if (this.privacy.cover.lockFailed)
+      return {
+        mode: 'view',
+        covered: true,
+        lockFailed: true,
+        deviceName: '',
+        viewerCount: this.viewers.size,
+      }
     if (this.viewers.size === 0) return null
     const controller = this.activeControllerInfo()
+    const covered = this.privacy.cover.covered
+    if (
+      covered &&
+      (this.screenLock.locked ||
+        !controller ||
+        controller.callerKind === 'agent' ||
+        controller.via === 'local')
+    )
+      return null
     if (controller) {
       return {
+        ...(covered ? { covered: true } : {}),
         mode: 'control',
         deviceId: controller.deviceId,
         deviceName: controller.deviceName,
@@ -732,9 +720,18 @@ export class RemoteDesktopHostService {
     }
   }
 
+  privacyPass(pass: PrivacyPass) {
+    this.privacy.cover.pass(pass)
+  }
+
+  resumePrivacy() {
+    this.privacy.cover.refresh()
+  }
+
   /** Notified by main when `settings.remoteDesktop` changes. */
   onSettingsChanged(next: RemoteDesktopSettings): void {
     if (!next.enabled) void this.stopProgram()
+    else this.privacy.cover.settingsChanged()
     this.syncClipboard()
     for (const viewer of this.viewers.values()) {
       if (!viewer.ownModifierMap && viewer.mapPrimaryModifier !== next.smartModifierMap) {
@@ -1402,6 +1399,7 @@ export class RemoteDesktopHostService {
     if (controller) {
       this.recordReadOnly(controller)
       controller.mode = 'view'
+      this.privacy.cover.sync()
       const agentSession = this.agentByViewerId.get(controller.viewerId)
       if (agentSession) {
         this.agentControls.takeOver(agentSession.key)
@@ -1428,6 +1426,7 @@ export class RemoteDesktopHostService {
 
   /** Ends every viewer because the owner asked for it here, so none comes back by itself. */
   disconnectByOwner(): Promise<void> {
+    this.privacy.cover.reclaim()
     this.ownerDisconnects++
     for (const viewer of this.viewers.values()) this.recordDecision(viewer, 'disconnected')
     return this.disconnectAll('host_disconnected')
@@ -1501,6 +1500,8 @@ export class RemoteDesktopHostService {
     )
     this.activeControllerId = null
     this.viewers.clear()
+    const covered = this.privacy.cover.handlesLock
+    this.privacy.cover.sync(reason === 'disabled' || reason === 'plugin_stopped' ? 'stop' : 'owner')
     this.screenLock.left()
 
     const isUserStop = reason === 'kicked_by_owner' || reason === 'host_disconnected'
@@ -1554,7 +1555,7 @@ export class RemoteDesktopHostService {
     this.syncIndicator()
     this.broadcastStatus()
 
-    if (hadRemoteController && this.deps.getSettings().autoLockOnDisconnect) {
+    if (!covered && hadRemoteController && this.deps.getSettings().autoLockOnDisconnect) {
       await Promise.resolve(this.lockScreen()).catch(() => {})
     }
   }
@@ -2252,9 +2253,14 @@ export class RemoteDesktopHostService {
         height: targetViewer.height,
         activeController: this.activeControllerInfo(),
         agentOperator: this.currentAgentOperator(),
-        capabilities: viewerCapabilities(this.pluginState.capabilities, sink),
+        capabilities: viewerCapabilities(
+          this.pluginState.capabilities,
+          sink,
+          this.privacy.cover.supported,
+        ),
         clipboard: targetViewer.clipboard && this.sharesClipboard(),
       })
+      this.privacy.cover.ready(targetViewer)
       this.syncClipboard()
       if (this.deps.isScreenLocked) void this.screenLock.ask()
     }
@@ -2304,6 +2310,13 @@ export class RemoteDesktopHostService {
     }
 
     switch (parsed.type) {
+      case 'session.setPrivacy':
+        this.privacy.cover.request(
+          viewer,
+          parsed.on,
+          this.decisionOn(viewer.caller, viewer.viewerId) === 'read-only',
+        )
+        return
       case 'clipboard': {
         if (viewer.mode !== 'control' || !viewer.clipboard || this.screenLock.locked) return
         this.syncClipboard()
@@ -2649,6 +2662,8 @@ export class RemoteDesktopHostService {
       await this.pauseAgentComputerUseIfNeeded()
     }
 
+    if (this.privacy.cover.supported && !viewer.closing) await this.privacy.cover.open(viewer)
+
     // An open can resume after `disconnectAll` has detached the viewer.
     const dropped = this.viewers.get(viewerId) !== viewer
     if (this.disposed || isAborted?.() || viewer.closing || dropped) {
@@ -2739,6 +2754,7 @@ export class RemoteDesktopHostService {
         })
       }
 
+      this.privacy.cover.sync()
       const controlWrite = this.sendPluginControl(
         viewer,
         { type: 'session.setMode', mode: 'control' },
@@ -2774,6 +2790,7 @@ export class RemoteDesktopHostService {
       }
       if (viewer.mode !== 'view') {
         viewer.mode = 'view'
+        this.privacy.cover.sync()
         const release = this.releaseTrackedKeys(viewer)
         const modeWrite = this.sendPluginControl(viewer, {
           type: 'session.setMode',
@@ -2878,9 +2895,14 @@ export class RemoteDesktopHostService {
             mode: viewer.mode,
             activeController: this.activeControllerInfo(),
             agentOperator: this.currentAgentOperator(),
-            capabilities: viewerCapabilities(this.pluginState.capabilities, viewer.dataLaneControl),
+            capabilities: viewerCapabilities(
+              this.pluginState.capabilities,
+              viewer.dataLaneControl,
+              this.privacy.cover.supported,
+            ),
             clipboard: viewer.clipboard && this.sharesClipboard(),
           })
+          if (viewer.dataLaneControl) this.privacy.cover.ready(viewer)
           // The helper is ready before it captures anything, so this holds with no picture too.
           void this.screenLock.connected(viewer)
           break
@@ -3289,6 +3311,9 @@ export class RemoteDesktopHostService {
       viewer.caller.kind !== 'agent'
 
     this.viewers.delete(viewer.viewerId)
+    const covered = this.privacy.cover.handlesLock
+    const aborted = options?.allowAutoLock === false && !viewer.tookControl
+    this.privacy.cover.sync(aborted ? 'abort' : 'change', viewer)
     this.screenLock.left()
     const agentSession = this.agentByViewerId.get(viewer.viewerId)
     if (agentSession) {
@@ -3323,7 +3348,8 @@ export class RemoteDesktopHostService {
     this.broadcastStatus()
 
     if (
-      (options?.allowAutoLock !== false || viewer.tookControl) &&
+      !covered &&
+      !aborted &&
       wasRemoteController &&
       this.activeControllerId === null &&
       this.deps.getSettings().autoLockOnDisconnect
@@ -4443,9 +4469,13 @@ export class RemoteDesktopHostService {
 
   private emitNoticeToViewer(
     viewer: ViewerRecord,
-    code: RemoteDesktopNoticeCode,
+    code: RemoteDesktopNoticeCode | RemoteDesktopPrivacyNoticeCode,
     message: string,
   ): void {
+    if (code === 'privacy_covered' || code === 'privacy_uncovered') {
+      this.sendDataLaneControl(viewer, { type: 'notice', code, message })
+      return
+    }
     if (code === 'no_active_display') viewer.noActiveDisplayNotified = true
     this.emitToViewer(viewer, {
       type: 'remoteDesktop.notice',

@@ -26,7 +26,6 @@ import {
   shell,
   systemPreferences,
   webContents,
-  type MessagePortMain,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp } from '@electron-toolkit/utils'
@@ -170,7 +169,7 @@ import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { MAX_PINNED_MODELS, type HostEvent } from '@shared/agent-host'
 import { DYNAMIC_ISLAND_PLUGIN_ID, PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
-import type { PortChannel } from '@shared/port-channel'
+import { portChannelOf } from './remote-desktop/message-port'
 import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
@@ -1427,6 +1426,7 @@ async function start(): Promise<void> {
   let remoteDesktopRef: RemoteDesktopHostService | null = null
   const computerOverlay = new ComputerOverlay({
     control: (sessionId, action) => agentHost.computerControl(sessionId, action),
+    privacyPass: (pass) => remoteDesktopRef?.privacyPass(pass),
     remoteDesktopControl: (action) => {
       if (action === 'rd-read-only') {
         void remoteDesktopRef?.demoteActiveControllerToReadOnly()
@@ -1648,6 +1648,8 @@ async function start(): Promise<void> {
     getComputerHold: () => computerHold,
     pauseComputerUse: (sessionId) => agentHost.computerControl(sessionId, 'take-over'),
     onIndicatorChange: (indicator) => computerOverlay.setRemoteDesktop(indicator),
+    onPrivacyInput: () => computerOverlay.revealPrivacy(),
+    onPrivacyApplied: () => computerOverlay.raisePrivacy(),
     onPointerInput: (event, onPrimaryDisplay) =>
       computerOverlay.remotePointerInput(event, onPrimaryDisplay),
     ...hostSystem,
@@ -1658,18 +1660,6 @@ async function start(): Promise<void> {
   })
   remoteDesktopRef = remoteDesktop
   followScreenLock((locked) => remoteDesktop.onScreenLockChanged(locked))
-
-  function portChannelOf<T = unknown>(port: MessagePortMain): PortChannel<T> {
-    return {
-      send: (message) => port.postMessage(message),
-      onMessage: (listener) => {
-        port.on('message', (event) => listener(event.data as T))
-        port.start()
-      },
-      onClose: (listener) => port.on('close', listener),
-      close: () => port.close(),
-    }
-  }
 
   const formerPluginGone = retireFormerPlugin(
     nativePluginsDir,
@@ -4209,6 +4199,7 @@ async function start(): Promise<void> {
     broadcastPowerState()
   })
   const resumeConnections = (jumpMs?: number): void => {
+    remoteDesktop.resumePrivacy()
     betaVerification.resume()
     idleSleepBlocker.setOnBattery(readOnBattery())
     broadcastPowerState()
