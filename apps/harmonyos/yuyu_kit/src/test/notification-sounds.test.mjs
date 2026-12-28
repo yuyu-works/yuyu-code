@@ -10,7 +10,7 @@ import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts'
 import { SessionCardFeed } from '../../../entry/src/main/ets/form/SessionCardFeed.ts';
 import { launch } from '../../../entry/src/test/external-arrival.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
-import { subscriptionNotice } from '../../../entry/src/main/ets/state/SubscriptionNotices.ts';
+import * as subscriptionAlerts from '../../../entry/src/main/ets/state/SubscriptionNotices.ts';
 import * as words from '../../../entry/src/main/ets/yuyu/YuyuSoundText.ts';
 import { waitingNotification } from '../../../entry/src/main/ets/yuyu/YuyuWaitingText.ts';
 import { notificationPermissionOption } from '../../../entry/src/main/ets/state/NotificationActions.ts';
@@ -25,6 +25,7 @@ const rawfile = new URL('../../../entry/src/main/resources/rawfile/', import.met
 function controller({ themed = [], refuse = () => false, dates = false } = {}) {
   const published = [];
   const notices = [];
+  const cancelled = [];
   const played = [];
   const stored = new Map();
   const timers = [];
@@ -34,13 +35,14 @@ function controller({ themed = [], refuse = () => false, dates = false } = {}) {
     flush: async () => {},
   }) };
   const parts = {
-    ...kit, subscriptionNotice, SUBSCRIPTION_DATES: dates, preferences, canIUse: () => true, hilog: { warn() {} },
+    ...kit, ...subscriptionAlerts, SUBSCRIPTION_DATES: dates, preferences, canIUse: () => true, hilog: { warn() {} },
     AppStorage: { setOrCreate() {} }, ...noticeAnswers, notificationPermissionOption, waitingNotification,
     util: { generateRandomUUID: () => `button-${ids++}` },
     wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async (info) => info },
     NOTIFICATION_STATE_KEY: 'n',
     notificationManager: {
       addSlot: async () => {}, isNotificationEnabledSync: () => true, SlotType: {}, ContentType: {},
+      cancel: async id => { cancelled.push(id); },
       publish: async (request) => {
         if (refuse(request)) throw new Error('refused');
         notices.push(request);
@@ -60,7 +62,7 @@ function controller({ themed = [], refuse = () => false, dates = false } = {}) {
     made.initialize({});
     return made;
   };
-  return { start, published, notices, played, runTimers: () => timers.splice(0).forEach((run) => run()) };
+  return { start, published, notices, cancelled, played, runTimers: () => timers.splice(0).forEach((run) => run()) };
 }
 
 test('the choices are kept, and unknown ones are left on the default', () => {
@@ -212,7 +214,9 @@ test('live subscription alerts use the host switch, the existing tones and a pri
     phone.runTimers();
   };
   for (const choices of [{}, { subscriptionExpiry: false }]) await deliver(event, { ...host, choices });
-  await deliver({ ...event, front: { local: true } });
+  for (const front of [undefined, { local: false }, { local: true }]) await deliver({ ...event, front });
+  assert.deepEqual(phone.published, []);
+  host.choices.onlyAway = false;
   await deliver({ ...event, level: 'bad' });
   await deliver({ ...event, key: '' });
   assert.deepEqual(phone.published, []);
@@ -321,7 +325,12 @@ test('host subscription snapshots reach the paired usage card once and withdrawa
   admin.attention(event);
   await new Promise(setImmediate);
   assert.equal(phone.notices.length, 1);
+  const priorCancellations = phone.cancelled.length;
+  store.hostNotificationsByHost.one.choices.subscriptionExpiry = false;
   admin.attention(withdrawal);
+  await new Promise(setImmediate);
+  assert.deepEqual(phone.cancelled.slice(priorCancellations), [phone.notices[0].id]);
+  store.hostNotificationsByHost.one.choices.subscriptionExpiry = true;
   admin.attention(event);
   receive({ type: 'host:attention', kind: event.kind, key: item.key, level: event.level, agentId: agent.id });
   await new Promise(setImmediate);
@@ -333,6 +342,113 @@ test('host subscription snapshots reach the paired usage card once and withdrawa
   page.consumeDeepLink();
   assert.deepEqual(store.usageHosts().map(host => host.id), ['one']);
   assert.equal(page.currentTab, 3);
+});
+
+const expiryHost = { hostId: 'one', hostName: 'Studio', language: 'en', agents: [],
+  choices: { subscriptionExpiry: true, onlyAway: false, details: true } };
+const expired = { kind: 'subscription-expiry', level: 'stopped', key: 'first',
+  items: [{ key: 'first', agentId: 'codex' }], agentId: 'codex' };
+const withdrawn = { kind: 'subscription-expiry', level: 'soon', key: 'empty', items: [], title: '', body: '' };
+
+test('an explicit empty subscription snapshot reaches the controller on both wire paths', () => {
+  const wire = new LiveSessions('one', 'Studio');
+  const flat = { type: 'host:attention', ...withdrawn };
+  for (const event of [flat, { type: 'attention', attention: withdrawn }]) {
+    assert.deepEqual(wire.receive({ type: 'event', event })?.hostEvent,
+      { type: 'host:attention', raw: event.attention ?? flat });
+  }
+});
+
+test('withdrawal while creating a tap releases only that computer’s pending subscription keys', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  const other = { ...expiryHost, hostId: 'two' };
+  const send = (raw, host = expiryHost) => app.handleHostSoundEvent('host:attention', raw, host);
+  const second = { ...expired, key: 'second', items: [{ key: 'second' }] };
+  assert.equal(send(expired), true);
+  assert.equal(send(second, other), true);
+  send(withdrawn);
+  await new Promise(setImmediate);
+  assert.deepEqual(phone.notices.map(n => n.wantAgent.wants[0].parameters.homeCard), ['usage/two']);
+  assert.ok(!phone.cancelled.includes(phone.notices[0].id));
+  assert.equal(send(expired), true);
+  await new Promise(setImmediate);
+  assert.equal(phone.notices.length, 2);
+  send(withdrawn);
+  await new Promise(setImmediate);
+  assert.equal(phone.cancelled.at(-1), phone.notices[1].id);
+  assert.equal(send(expired), false);
+});
+
+test('a late tap cannot revive a withdrawn subscription or release its replacement', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  const make = app.createWantAgent.bind(app);
+  let release;
+  app.createWantAgent = () => new Promise(resolve => { release = resolve; });
+  const send = raw => app.handleHostSoundEvent('host:attention', raw, expiryHost);
+  assert.equal(send(expired), true);
+  send(withdrawn);
+  app.createWantAgent = make;
+  assert.equal(send(expired), true);
+  await new Promise(setImmediate);
+  release({});
+  await new Promise(setImmediate);
+  assert.equal(phone.notices.length, 1);
+  assert.equal(send(expired), false);
+});
+
+test('withdrawal waits for a publish in flight and runs before a fresh alert', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  const steps = [];
+  let finish;
+  app.publishRequest = async () => {
+    steps.push('post');
+    if (steps.length === 1) await new Promise(resolve => { finish = resolve; });
+    return true;
+  };
+  app.cancelById = async () => { steps.push('cancel'); };
+  const send = raw => app.handleHostSoundEvent('host:attention', raw, expiryHost);
+  send(expired);
+  await new Promise(setImmediate);
+  send(withdrawn);
+  send(expired);
+  await new Promise(setImmediate);
+  assert.deepEqual(steps, ['post']);
+  finish();
+  await new Promise(setImmediate);
+  assert.deepEqual(steps, ['post', 'cancel', 'post']);
+});
+
+test('withdrawal during a refused tone prevents the fallback publish', async () => {
+  let app;
+  const phone = controller({ dates: true, refuse: request => {
+    if (request.sound === undefined) return false;
+    app.handleHostSoundEvent('host:attention', withdrawn, expiryHost);
+    return true;
+  } });
+  app = phone.start();
+  app.setSoundChoice('error', 'basso');
+  app.handleHostSoundEvent('host:attention', expired, expiryHost);
+  await new Promise(setImmediate);
+  assert.deepEqual(phone.notices, []);
+});
+
+test('mixed subscription snapshots deduplicate each item at its own level across computers', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  const soon = { key: 'second', agentId: 'other', soon: { days: 3 } };
+  const batch = { kind: expired.kind, level: 'stopped', key: 'batch', keys: ['first', 'second'],
+    items: [expired.items[0], soon] };
+  const send = raw => app.handleHostSoundEvent('host:attention', raw, { ...expiryHost, hostId: 'two' });
+  assert.equal(app.handleHostSoundEvent('host:attention', batch, expiryHost), true);
+  await new Promise(setImmediate);
+  assert.equal(send({ ...expired, key: soon.key, level: 'soon', items: [soon] }), false);
+  assert.equal(send(expired), false);
+  assert.equal(send({ ...expired, key: soon.key, items: [{ key: soon.key }] }), true);
+  await new Promise(setImmediate);
+  assert.equal(phone.notices.length, 2);
 });
 
 test('nested attention accepts only subscription alerts and never borrows outer fields', () => {
@@ -365,7 +481,7 @@ test('a subscription tap after the profile changes opens only its paired compute
   assert.equal(store.selectedHostId, 'one');
   assert.equal(page.currentTab, 3);
   for (const fields of [{}, { route: 'bad' }, { keys: ['two', 'three'] }]) {
-    const notice = subscriptionNotice({ ...event, ...fields }, source, true, new Set());
+    const notice = subscriptionAlerts.subscriptionNotice({ ...event, ...fields }, source, true, new Set());
     assert.deepEqual(notice.link, { kind: 'usage', hostId: 'one' });
   }
 });

@@ -10,12 +10,15 @@ export interface SubscriptionNoticeSource {
   language: string;
 }
 
-interface SubscriptionFront {
-  local?: boolean;
+interface SubscriptionItem {
+  key: string;
+  soon?: Object;
 }
 
 interface SubscriptionEvent {
-  front?: SubscriptionFront;
+  items?: SubscriptionItem[];
+  title?: string;
+  body?: string;
   key?: string;
   keys?: string[];
   level?: string;
@@ -46,24 +49,44 @@ function safeName(name: string | undefined, fallback: string, source: Subscripti
   return text;
 }
 
+export function subscriptionWithdrawal(raw: Object): boolean {
+  const event = raw as SubscriptionEvent;
+  return Array.isArray(event.items) && event.items.length === 0 && event.level === 'soon' &&
+    typeof event.key === 'string' && event.key.trim().length > 0 && event.title === '' && event.body === '' &&
+    event.agentId === undefined && event.keys === undefined;
+}
+
+// A mixed snapshot is marked stopped if even one subscription stopped. The rest can still be soon.
+function subscriptionKeys(event: SubscriptionEvent): string[] {
+  const keys: Set<string> = new Set();
+  if (event.items !== undefined) {
+    if (!Array.isArray(event.items)) return [];
+    for (const item of event.items) {
+      if (!item || typeof item.key !== 'string' || !item.key.trim()) return [];
+      keys.add((item.soon ? 'soon/' : 'stopped/') + item.key);
+    }
+  } else if (Array.isArray(event.keys)) {
+    for (const key of event.keys) {
+      if (typeof key === 'string' && key.trim()) keys.add(event.level + '/' + key);
+    }
+  } else {
+    keys.add(event.level + '/' + event.key);
+  }
+  return Array.from(keys);
+}
+
 export function subscriptionNotice(raw: Object, source: SubscriptionNoticeSource,
   showDetails: boolean, seen: Set<string>): SubscriptionNotice | undefined {
   const event = raw as SubscriptionEvent;
   const choices = source.choices;
-  // Presence filtering belongs to the host. A local desktop viewer also confirms presence.
+  // Unlike a push filtered by the host, a live snapshot cannot establish desktop absence.
   if (!source.hostId || /[/@＠\s\x00-\x1f]/.test(source.hostId) ||
-    !choices?.subscriptionExpiry || (choices.onlyAway && event.front?.local === true) ||
+    !choices?.subscriptionExpiry || choices.onlyAway ||
     (event.level !== 'soon' && event.level !== 'stopped') ||
     typeof event.key !== 'string' || !event.key.trim()) return undefined;
-  const stopped = event.level === 'stopped';
-  const all: string[] = [event.key];
-  if (Array.isArray(event.keys)) {
-    for (const key of event.keys) {
-      if (typeof key === 'string' && key.trim()) all.push(key);
-    }
-  }
-  const keys = Array.from(new Set(all)).map(key => event.level + '/' + key);
-  if (seen.has(keys[0]) || (keys.length > 1 && keys.slice(1).every(key => seen.has(key)))) return undefined;
+  const keys = subscriptionKeys(event).filter(key => !seen.has(key));
+  if (keys.length === 0) return undefined;
+  const stopped = keys.some(key => key.startsWith('stopped/'));
   const zh = source.language.toLowerCase().startsWith('zh');
   const heading = subscriptionExpiryTitle(source.language);
   const computer = safeName(source.hostName, zh ? '电脑' : 'Computer', source, event.route);
@@ -81,12 +104,12 @@ export function subscriptionNotice(raw: Object, source: SubscriptionNoticeSource
       (zh ? label + '的订阅快到期了' : label + ' subscription expires soon');
     text = stopped ? (zh ? '没续费，或者扣款没成。' : 'The plan wasn’t renewed or payment failed.') :
       (zh ? '打开账号查看到期日和自动续费设置。' : 'Check the expiry date and automatic renewal settings.');
-  } else if (detail && keys.length > 1) {
-    const count = keys.slice(1).filter(key => !seen.has(key)).length;
+  } else if (detail && event.keys !== undefined) {
+    const count = keys.length;
     title = zh ? `${count} 个账号要你处理` : count === 1 ? '1 account needs your attention' :
       `${count} accounts need your attention`;
     text = zh ? '打开套餐限额查看详情。' : 'Open plan limits for details.';
   }
-  return { link, keys: keys.filter(key => !seen.has(key)), title, text, stopped,
+  return { link, keys, title, text, stopped,
     additionalText: detail ? heading + ' · ' + computer : computer };
 }

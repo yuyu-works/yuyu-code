@@ -1,3 +1,4 @@
+import { subscriptionWithdrawal } from './SubscriptionNotices';
 import { parsePluginLinks } from './PluginPanelProtocol';
 import type { PluginLinkDecl } from './PluginPanelProtocol';
 import { parseBrowserTabsRpcResult } from './MobileDeviceProtocol';
@@ -2553,7 +2554,7 @@ function attentionUpdate(event: WireObject): LiveSessionUpdate | null {
   if (!notice || (nested && notice.kind !== 'subscription-expiry')) return null;
   // An empty snapshot withdraws pending alerts. Older flat events can omit the snapshot.
   if (notice.kind === 'subscription-expiry' && notice.items !== undefined &&
-    (!Array.isArray(notice.items) || notice.items.length === 0)) return null;
+    (!Array.isArray(notice.items) || (notice.items.length === 0 && !subscriptionWithdrawal(notice)))) return null;
   return { hostEvent: { type: 'host:attention', raw: notice } };
 }
 
