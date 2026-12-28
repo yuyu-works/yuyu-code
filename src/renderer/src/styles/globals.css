@@ -977,7 +977,6 @@ span[data-slot='spinner'] {
   & .ui-as-mic[aria-pressed='true'],
   & .ui-gt__fill,
   & .ui-ts__spin,
-  & .k-ov-dot,
   & .ksw-board-toggle__pulse,
   & .kettu-host-mark__dot[data-state='connecting'],
   & .kettu-wave__front,
