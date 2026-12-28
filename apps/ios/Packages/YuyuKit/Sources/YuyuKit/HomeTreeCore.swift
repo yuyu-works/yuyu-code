@@ -461,12 +461,25 @@ public enum HomeTreeBuilder {
     index.endedWorkflows = latest.filter { $0.value.inWorkflowHistory(summaries) }
 
     let liveTasks = tasks.values.filter { $0.archivedAt == nil && !$0.inWorkflowHistory(summaries) }
-    let stepSessions = Set(tasks.values.flatMap { $0.steps.compactMap(\.sessionId) })
+    let steps = Set(tasks.values.flatMap { $0.steps.compactMap(\.sessionId) })
+    let listedSteps = Set(liveTasks.flatMap { $0.steps.compactMap(\.sessionId) })
+
+    // It shows below the session that started it, or, started by a step's agent, below that step's
+    // workflow for as long as that has a row.
+    func hasParentRow(_ summary: SessionSummary) -> Bool {
+      var seen: Set<String> = [summary.id]
+      var parent = summary.parentId
+      while let id = parent, seen.insert(id).inserted {
+        if steps.contains(id) { return listedSteps.contains(id) }
+        guard let above = summaries[id], above.origin == .subagent else { break }
+        parent = above.parentId
+      }
+      return summary.parentId.map { summaries[$0] != nil } ?? false
+    }
 
     var nodes: [HomeTreeNode] = []
     for summary in summaries.values where summary.origin == .user && !isArchived(summary.id, summaries: summaries) {
-      if let parent = summary.parentId, summaries[parent] != nil || stepSessions.contains(parent) { continue }
-      nodes.append(sessionNode(summary, summaries: summaries, index: index))
+      if !hasParentRow(summary) { nodes.append(sessionNode(summary, summaries: summaries, index: index)) }
     }
     for task in liveTasks {
       nodes.append(taskNode(task, summaries: summaries, index: index))

@@ -171,6 +171,30 @@ private func makeProject(
     #expect(Set(tree.nodes.map(\.id)) == [source.id, other.id])
   }
 
+  @Test func whatAStepStartedStaysInHomeAfterItsWorkflowLeftTheList() throws {
+    let source = try makeSession(id: "source", projectPath: "/sample", scratch: false)
+    let step = try makeSession(id: "step", projectPath: "/sample", scratch: false, origin: .task)
+    let helper = try makeSession(
+      id: "helper", projectPath: "/sample", scratch: false, parentId: step.id, origin: .subagent)
+    let own = try makeSession(id: "own", projectPath: "/sample", scratch: false, parentId: step.id)
+    let deeper = try makeSession(id: "deeper", projectPath: "/sample", scratch: false, parentId: helper.id)
+    let below = try makeSession(id: "below", projectPath: "/sample", scratch: false, parentId: own.id)
+    var run = try makeTask(
+      id: "run", projectPath: "/sample", title: "Import", status: .running, running: true, fromSessionId: source.id,
+      stepSessionId: step.id, stepState: .running)
+    // The step's own session is read only once its page was open.
+    for read in [[step, helper], []] {
+      let sessions = Dictionary(uniqueKeysWithValues: ([source, own, deeper, below] + read).map { ($0.id, $0) })
+      func rows() -> Set<String> {
+        Set(HomeTreeBuilder.build(summaries: sessions, tasks: [run.id: run], projects: []).nodes.map(\.id))
+      }
+      run.status = .running
+      #expect(rows() == (read.isEmpty ? [source.id, run.id, deeper.id] : [source.id, run.id]))
+      run.status = .cancelled
+      #expect(rows() == [source.id, own.id, deeper.id])
+    }
+  }
+
   @Test func runningWorkflowStaysWithItsConversationInEveryGroup() throws {
     let day = 86_400_000.0
     let noon = 1_798_200_000_000.0
