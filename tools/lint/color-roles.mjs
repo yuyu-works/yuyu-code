@@ -8,7 +8,8 @@
 //     a color stands under, or in the words or the icon that the color is for. A tone, such as
 //     `variant="success"` on a badge or `tone: .fox` in Swift, counts as the color it is drawn in;
 //   - what fills a button, whatever state the button stands under: a stylesheet's background,
-//     SwiftUI's `tint` and ArkUI's `backgroundColor`.
+//     SwiftUI's `tint` and ArkUI's `backgroundColor`;
+//   - the ink on a filled blue control in the phone apps.
 // A place with a reason to differ gives it in a comment on its line or the line above, or above the
 // rule in a stylesheet: `color-role: <reason>`. A comment that excuses nothing is refused as well.
 //
@@ -681,6 +682,97 @@ function choicesOf(value) {
     : [['', value]]
 }
 
+/** The end of an argument or a chain of modifiers. @param {string} shape @param {number} i */
+function endOf(shape, i) {
+  while (i < shape.length && !CLOSES.includes(shape[i]) && !',;'.includes(shape[i])) {
+    if (shape[i] === '\n' && endsStatement(shape, i)) break
+    i = OPENS.includes(shape[i]) ? closing(shape, i) + 1 : i + 1
+  }
+  return i
+}
+
+/** @param {string} value */
+function phoneChoices(value) {
+  const kotlin = /^if\s*\((.+?)\)\s+(\S+)\s+else\s+(.+)$/.exec(value.trim())
+  return kotlin ? choicesOf(kotlin[1] + ' ? ' + kotlin[2] + ' : ' + kotlin[3]) : choicesOf(value)
+}
+
+const WHITE =
+  /^(?:Color\.White|(?:Color)?\.white|Color\((?:hex:\s*0x[fF]{6}|0x[fF]{8})\)|['"]#(?:[fF]{3}|(?:(?!00)[\da-fA-F]{2})?[fF]{6})['"])$/
+const INK =
+  /\.(?:foregroundStyle|foregroundColor|fontColor|loadingInk|tint|fill|background(?:Color)?)\(|\b(?:color|contentColor|tint)\s*[:=]\s*/g
+
+/**
+ * Look at the element, then its parents. Stop even at an unknown background: an outer
+ * control does not tell us which ink a picture or a nested card takes.
+ *
+ * @param {string} text
+ * @param {string} shape
+ * @param {number} at
+ * @param {string} when
+ */
+function onControl(text, shape, at, when) {
+  for (let level = 0; level < 8 && at > 0; level++) {
+    const start = startOf(shape, at)
+    const head = shape.slice(start, at)
+    if (/\b(?:func|fun|class|struct|build)\b|\b(?:border|stroke|shadow)$/.test(head)) break
+    const element = withoutBlocks(text.slice(start, endOf(shape, at)))
+    const outline = shapeOf(element)
+    if (/\bImage\([\s\S]*\.overlay\b|\.background\b(?!\()/.test(outline)) break
+    const ground =
+      /\.(?:background(?:Color)?|fill)\(|\bcontainerColor\s*=\s*/.exec(outline) ??
+      (/^\s*Surface\(/.test(outline) ? /\bcolor\s*=\s*/.exec(outline) : null) ??
+      (outline.includes('.borderedProminent') ? /\.tint\(/.exec(outline) : null)
+    if (ground) {
+      const from = ground.index + ground[0].length
+      const value = element.slice(from, endOf(outline, from))
+      return phoneChoices(value).some(
+        ([on, color]) =>
+          (!on || !when || on.trim() === when.trim()) &&
+          /^(?:\w+\.)*\w+(?:\(\))?\.control$/.test(color.trim()),
+      )
+    }
+    at = enclosing(shape, start)
+  }
+  return false
+}
+
+/** @param {string} text without comments @returns {Problem[]} */
+function whiteProblems(text) {
+  if (!/\.white\b|Color\.White\b|[fF]{3}/.test(text)) return []
+  const shape = shapeOf(text)
+  /** @type {Problem[]} */
+  const problems = []
+  for (const match of shape.matchAll(INK)) {
+    const from = match.index + match[0].length
+    const value = text.slice(from, endOf(shape, from))
+    for (const [when, ink] of phoneChoices(value)) {
+      if (!WHITE.test(ink.trim())) continue
+      // A dot or a minus has its own white fill. Look behind it, at the parent.
+      let at = match[0].startsWith('.') ? from - 1 : enclosing(shape, match.index)
+      if (/^\.(?:fill|background)/.test(match[0])) {
+        const start = startOf(shape, match.index)
+        const mark = shape.slice(start, match.index)
+        at = enclosing(shape, start)
+        // A white card with children is a ground in its own right.
+        if (match[0] === '.backgroundColor(' && mark.includes('{')) continue
+        if (match[0] === '.background(') {
+          if (!/\bModifier\b.*\.(?:size|height)\(/s.test(mark)) continue
+          if (/^\s*\{/.test(shape.slice(closing(shape, at) + 1))) continue
+          at = enclosing(shape, at)
+        }
+      }
+      if (!onControl(text, shape, at, when)) continue
+      problems.push({
+        index: from + value.indexOf(ink.trim()),
+        message: 'white is only for pictures and dark grounds: on control take onFill',
+      })
+      break
+    }
+  }
+  return problems
+}
+
 /**
  * Words in `primaryInk`, the ink of the light tint, on the filled blue, where they can hardly be
  * read. Both are modifiers of one element, as in SwiftUI and ArkUI.
@@ -696,11 +788,7 @@ function inkProblems(text) {
       /^\s*(?:this\.)?\w*[Pp]alette(?:\(\))?\.primaryInk\s*$/.test(ink),
     )
     if (inks.length === 0) return []
-    let end = open
-    while (end < shape.length && !CLOSES.includes(shape[end])) {
-      if (shape[end] === '\n' && endsStatement(shape, end)) break
-      end = OPENS.includes(shape[end]) ? closing(shape, end) + 1 : end + 1
-    }
+    const end = endOf(shape, open)
     const element = withoutBlocks(text.slice(startOf(shape, index), end))
     const grounds = [...element.matchAll(/\.background(?:Color)?\(/g)].flatMap((ground) => {
       const from = ground.index + ground[0].length
@@ -1024,6 +1112,7 @@ export function checkColorRoles(root) {
           [
             codeProblems,
             inkProblems,
+            whiteProblems,
             fillProblems,
             client === 'ios' ? swiftToneProblems : textToneProblems,
           ].flatMap((problemsOf) =>
