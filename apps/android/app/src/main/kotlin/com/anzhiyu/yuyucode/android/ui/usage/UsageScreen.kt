@@ -220,6 +220,7 @@ internal data class PlanCardItem(
     val isProvider: Boolean = false,
     val status: PlanStatus,
     val harness: String,
+    val color: String? = null,
 ) {
     val balanceTotal: BalanceTotal? get() = balances.total
 }
@@ -231,11 +232,12 @@ internal fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
         hosts = hosts.map { HostPlanSnapshot(hostId = it.id, agents = it.state.value.agents) },
     )
     return sources.map { source ->
+        val primary = hostsById[source.primaryHostId]?.state?.value?.agents?.firstOrNull { it.id == source.agentId }
         PlanCardItem(
             cardKey = if (subscriptionPlansEnabled) planRouteKey(source.cardKey) else source.cardKey,
             status = source.status,
-            harness = hostsById[source.primaryHostId]?.state?.value?.agents
-                ?.firstOrNull { it.id == source.agentId }?.harnessId ?: source.agentId.substringBefore('~'),
+            harness = primary?.harnessId ?: source.agentId.substringBefore('~'),
+            color = if (subscriptionPlansEnabled) primary?.color else null,
             agentId = source.agentId,
             title = source.title,
             subtitle = source.subtitle,
@@ -754,11 +756,6 @@ fun UsageTabScreen(
                     item(key = "plan_limits_section") {
                         val latestPlanRead = remember(planCards) { planCards.mapNotNull { it.readAt }.maxOrNull() }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (subscriptionPlansEnabled) {
-                                Column(Modifier.padding(horizontal = 20.dp)) {
-                                    PlanAttentionSummary(planCards, LocalDate.now())
-                                }
-                            }
                             PlanLimitsHeaderRow(
                                 title = YuyuStrings.t("Plan limits"),
                                 count = planCards.size,
@@ -1198,7 +1195,10 @@ private fun UsageHelloHeader(
             maxLines = if (largeUsageText) Int.MAX_VALUE else 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (fullest != null) {
+        val today = LocalDate.now()
+        if (subscriptionPlansEnabled && planCards.any { it.status.attention(today) != null }) {
+            PlanAttentionSummary(planCards, today)
+        } else if (fullest != null) {
             val (card, window) = fullest
             val pools = card.limits.planSummary(nowMs)?.pools.orEmpty()
             val shownPct = window.shownPercent(displayMode)
@@ -1300,7 +1300,7 @@ private fun PlanLimitsHeaderRow(
     UsageRow(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(start = if (subscriptionPlansEnabled) 20.dp else 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1310,17 +1310,17 @@ private fun PlanLimitsHeaderRow(
         ) {
             Text(
                 text = if (count != null) "$title  $count" else title,
-                style = YuyuType.section.tabular,
+                style = if (subscriptionPlansEnabled) YuyuType.button.tabular else YuyuType.section.tabular,
                 color = colors.ink2,
-                maxLines = usageLineLimit,
+                maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    style = YuyuType.tag.tabular,
+                    style = if (subscriptionPlansEnabled) YuyuType.facts.tabular.copy(fontSize = 12.sp) else YuyuType.tag.tabular,
                     color = colors.ink3,
-                    maxLines = usageLineLimit,
+                    maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -3673,7 +3673,7 @@ fun PlanLimitsDetailScreen(
                     text = card?.title ?: trU(isZh, "Plan limits", "套餐限额"),
                     style = YuyuType.navTitle,
                     color = colors.ink,
-                    maxLines = usageLineLimit,
+                    maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
                 card?.subtitle?.let { sub ->
@@ -3681,7 +3681,7 @@ fun PlanLimitsDetailScreen(
                         text = sub,
                         style = YuyuType.facts,
                         color = colors.ink3,
-                        maxLines = usageLineLimit,
+                        maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -3691,6 +3691,7 @@ fun PlanLimitsDetailScreen(
                 icon = YuyuIcon.Refresh,
                 style = YuyuButtonStyle.Primary,
                 compact = true,
+                maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else 1,
                 loading = refreshing || actions?.press?.shows == true,
                 enabled = if (subscriptionPlansEnabled) {
                     card?.hosts?.any { it.isOnline } == true && actions?.press?.waits != true
@@ -3750,7 +3751,9 @@ fun PlanLimitsDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        if (heroRatios.isNotEmpty()) {
+                        if (subscriptionPlansEnabled && card.status.unavailable) {
+                            ConcentricLimitRings(ratios = listOf(0f, 0f), size = 62.dp, strokeWidth = 5.5.dp)
+                        } else if (heroRatios.isNotEmpty()) {
                             ConcentricLimitRings(
                                 ratios = heroRatios,
                                 size = 62.dp,
@@ -3766,17 +3769,17 @@ fun PlanLimitsDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                AgentMark(card.agentId, size = 18.dp)
+                                AgentMark(card.agentId, size = 18.dp, color = card.color)
                                 Text(
                                     text = card.title,
                                     style = YuyuType.navTitle,
                                     color = colors.ink,
-                                    maxLines = usageLineLimit,
+                                    maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                                 card.planTier?.let { tier ->
-                                    YuyuTag(
+                                    if (subscriptionPlansEnabled) PlanTier(tier) else YuyuTag(
                                         text = tier,
                                         color = colors.ink2,
                                         background = colors.subtle,
@@ -3804,33 +3807,50 @@ fun PlanLimitsDetailScreen(
 
                 if (actions != null) {
                     Column(Modifier.padding(horizontal = 16.dp)) {
-                        SubscriptionPanel(app, card, onNavigate, sharedActions = actions)
-                        if (card.status == PlanStatus()) PlanActionError(card, actions)
+                        if (card.status == PlanStatus()) {
+                            PlanActionError(card, actions)
+                        } else {
+                            YuyuCard(Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+                                SubscriptionPanel(app, card, onNavigate, sharedActions = actions)
+                            }
+                        }
                     }
                 }
 
                 // 2. 完整限额窗口列表（按全套餐 / 单模型分组）
-                if (groups.isNotEmpty()) {
+                if (subscriptionPlansEnabled && card.status.subscription?.stopped != null) {
+                    YuyuSectionHeader(title = YuyuStrings.t("Usage windows"))
+                    YuyuCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        Text(YuyuStrings.t("Limits are unavailable after the plan ends"),
+                            style = YuyuType.facts, fontSize = 14.sp, color = colors.ink2)
+                        card.status.lastReadingText(LocalDate.now())?.let {
+                            Text(it, style = YuyuType.facts.tabular, color = colors.ink3)
+                        }
+                    }
+                } else if (groups.isNotEmpty()) {
                     groups.forEachIndexed { groupIdx, group ->
                         val headerTitle = planDetailGroupHeaderTitle(
                             group = group,
                             hasTimedBasePool = hasTimedBasePool,
                             isZh = isZh,
                         )
+                        val displaySwitch: (@Composable () -> Unit)? = if (groupIdx == 0) {
+                            {
+                                PlanLimitDisplaySwitch(
+                                    mode = appState.planLimitDisplayMode,
+                                    onSelect = { app.setPlanLimitDisplayMode(it) },
+                                )
+                            }
+                        } else null
+                        val stackSwitch = largeUsageText
                         YuyuSectionHeader(
                             title = headerTitle,
                             count = group.windows.size,
-                            trailing = if (groupIdx == 0) {
-                                {
-                                    PlanLimitDisplaySwitch(
-                                        mode = appState.planLimitDisplayMode,
-                                        onSelect = { app.setPlanLimitDisplayMode(it) },
-                                    )
-                                }
-                            } else {
-                                null
-                            },
+                            trailing = if (stackSwitch) null else displaySwitch,
                         )
+                        if (stackSwitch && displaySwitch != null) {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { displaySwitch() }
+                        }
 
                         YuyuCard(
                             modifier = Modifier
@@ -4040,14 +4060,14 @@ fun PlanLimitsDetailScreen(
                                             text = ref.hostName,
                                             style = YuyuType.rowTitle,
                                             color = colors.ink,
-                                            maxLines = usageLineLimit,
+                                            maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             text = trU(isZh, "as $agentNaming", "作为 $agentNaming"),
                                             style = YuyuType.facts,
                                             color = colors.ink3,
-                                            maxLines = usageLineLimit,
+                                            maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
@@ -4128,7 +4148,7 @@ private fun PlanWindowDetailRow(
                     text = localizedPlanLimitLabel(window.limit).ifBlank { shortWindowLabel(window.limit, isZh) },
                     style = YuyuType.rowTitle,
                     color = colors.ink,
-                    maxLines = usageLineLimit,
+                    maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (window.reached) {
