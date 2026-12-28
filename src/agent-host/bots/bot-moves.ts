@@ -604,6 +604,7 @@ export class BotMoves {
       return
     const keepFiles = bot.relocatedTo?.keepFiles === true
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
+    await rm(this.pendingFile(bot.id), { force: true })
     await this.host.removeBotRecord(bot.id, {
       kind: 'moved',
       hostId,

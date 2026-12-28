@@ -1036,6 +1036,7 @@ describe('moving workspace entries, verification and pack avatars', () => {
       expect(caught, label).not.toBeNull()
       expect(caught!.message, label).toContain('laptop')
       expect(caught!.message, label).toContain(srcBotDir)
+      expect(await readdir(srcBotDir), label).not.toContain('move-out.json')
 
       // Only one Bot is active (on laptop), even after restarting studio, and original files stay on disk.
       expect(await has(laptop), label).toBe(true)
