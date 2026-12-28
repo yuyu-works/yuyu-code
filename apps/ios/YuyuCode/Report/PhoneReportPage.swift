@@ -41,7 +41,10 @@ struct PhoneReportPage: View {
   @State private var packing = false
   @State private var assistantPreview: URL?
   @State private var assistantConsent = false
-  @State private var checkFeedback = false
+  @State private var checkManualFeedback = false
+  private var checkFeedback: Bool {
+    draftID == nil ? checkManualFeedback : bundle?.review.needsFeedbackCheck == true
+  }
   /// What goes once packed, for the user to look over.
   @State private var bundle: PhoneBundle?
   @State private var packed: [(host: HostModel, report: DeviceReport)] = []
@@ -444,7 +447,11 @@ struct PhoneReportPage: View {
           tableName: "Yuyu"
         )
         Button {
-          checkFeedback = false
+          if draftID == nil {
+            checkManualFeedback = false
+          } else {
+            bundle.review.confirmMissing()
+          }
         } label: {
           Text("I checked and the report is missing", tableName: "Yuyu")
         }
@@ -724,7 +731,7 @@ struct PhoneReportPage: View {
         self.bundle = nil
       } catch is ReportUnconfirmed {
         assistantConsent = false
-        checkFeedback = true
+        if draftID == nil { checkManualFeedback = true }
       } catch {
         if visible, current { failure = Self.failure(error) }
       }

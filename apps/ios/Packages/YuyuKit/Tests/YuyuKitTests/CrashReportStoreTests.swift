@@ -256,6 +256,43 @@ extension CrashReportStoreTests {
     #expect(device.launch().draft == nil)
   }
 
+  @Test func aLostReceiptBlocksOnlyItsOwnDraftUntilChecked() async throws {
+    let device = try Device()
+    defer { device.clear() }
+    let store = device.interrupted()
+    let a = try #require(store.draft)
+    try store.keep(ended: a.date.addingTimeInterval(-60), json: Data("{}".utf8))
+    let b = try #require(store.drafts.first { $0.id != a.id })
+    let account = await AccountSetup().signedIn()
+    let notes = ReportNotes(owner: account.pairingAccount)
+    func review(_ draft: CrashReportStore.Draft?) -> CrashReportStore.Review {
+      store.review(includingFiles: false, draft: draft, note: "Ordinary report", notes: notes)
+    }
+
+    var uploads: [String] = []
+    for draft in [a, b, a] {
+      #expect(review(draft).needsFeedbackCheck == uploads.contains(draft.id))
+      await #expect(throws: ReportUnconfirmed.self) {
+        try await review(draft).submit {
+          uploads.append(draft.id)
+          throw ReportUnconfirmed()
+        }
+      }
+    }
+    #expect(uploads == [a.id, b.id])
+    #expect(review(a).needsFeedbackCheck)
+    #expect(review(b).needsFeedbackCheck)
+    #expect(!review(nil).needsFeedbackCheck)
+    let ordinary = try await review(nil).submit { "KR-123ABC" }
+    #expect(ordinary == "KR-123ABC")
+    review(b).confirmMissing()
+    #expect(!review(b).needsFeedbackCheck)
+    #expect(review(a).needsFeedbackCheck)
+    review(a).confirmMissing()
+    let receipt = try await review(a).submit { "KR-123DEF" }
+    #expect(receipt == "KR-123DEF")
+  }
+
   @Test func switchingAccountsInvalidatesAReviewedUpload() async throws {
     let setup = AccountSetup()
     let account = await setup.signedIn()
