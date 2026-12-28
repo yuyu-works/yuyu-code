@@ -1324,6 +1324,8 @@ final class RemoteDesktopStream {
       openLegacyRpcStream(routeKind: route, generation: gen)
 
     case .asking:
+      privacyTask?.cancel()
+      privacy.reconnecting()
       isAskingHost = true
       cancelNodeSwitch()
 

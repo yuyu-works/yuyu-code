@@ -34,7 +34,7 @@
         privacy.ready(.init(names: [RemoteDesktopCapabilities.privacyScreen]))
         if has("covered") { privacy.changed(.on, removable: true) }
         if has("uncovered") { privacy.changed(.failed, removable: false) }
-        if has("reconnecting") { privacy.reconnecting() }
+        if has("reconnecting") || has("asking") { privacy.reconnecting() }
       }
       return privacy
     }
