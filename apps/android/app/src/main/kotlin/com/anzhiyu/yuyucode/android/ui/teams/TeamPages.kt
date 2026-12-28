@@ -105,8 +105,8 @@ internal fun TeamRoute(
     }
     val isReached = app.activeTeamLine(known) == TeamLine.OPEN
     when (route) {
-        is AppRoute.TeamProject -> ProjectScreen(app, view, route.project, isReached, onBack, onNavigate)
-        is AppRoute.TeamMembers -> MembersScreen(app, view, onBack)
+        is AppRoute.TeamProject -> ProjectScreen(app, activity, view, route.project, isReached, onBack, onNavigate)
+        is AppRoute.TeamMembers -> MembersScreen(app, activity, view, onBack)
         is AppRoute.TeamResources -> ResourcesScreen(app, view, server, isReached, onBack, onNavigate)
         is AppRoute.TeamResource -> ResourceScreen(app, view, route, onBack)
         is AppRoute.TeamDevices -> DevicesScreen(app, activity, view, onBack)
@@ -117,6 +117,7 @@ internal fun TeamRoute(
 @Composable
 private fun ProjectScreen(
     app: AppModel,
+    activity: AppCompatActivity,
     view: TeamView,
     id: String,
     isReached: Boolean,
@@ -124,8 +125,12 @@ private fun ProjectScreen(
     onNavigate: (AppRoute) -> Unit,
 ) {
     val project = view.projects.firstOrNull { it.id == id }
-    when {
-        project == null -> NoticeScreen(
+    if (project == null) {
+        if (id in view.pendingProjectLeaves) {
+            LaunchedEffect(Unit) { onBack() }
+            return
+        }
+        NoticeScreen(
             title = view.title,
             icon = YuyuIcon.Folder,
             heading = YuyuTeamStrings.t("You’re no longer in this project"),
@@ -135,6 +140,10 @@ private fun ProjectScreen(
             ),
             onBack = onBack,
         )
+        return
+    }
+    val leave = rememberLeaveButton(app, activity, view, project)
+    when {
         project.name == null && project.stop == null -> {
             val renewal = rememberKeyRenewal(app, view, project.id)
             val isBroken = project.access == TeamAccess.BROKEN
@@ -149,12 +158,13 @@ private fun ProjectScreen(
                     } else {
                         TeamPageButton(YuyuTeamStrings.t("Try again"), YuyuButtonStyle.Primary, onClick = app.teams::readSoon)
                     },
+                    leave,
                 ),
                 note = renewal.note,
                 onBack = onBack,
             )
         }
-        else -> ProjectPage(app, view, project, isReached, onBack, onNavigate)
+        else -> ProjectPage(app, view, project, isReached, onBack, onNavigate, leave)
     }
 }
 
@@ -241,6 +251,7 @@ private fun ProjectPage(
     isReached: Boolean,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    leave: TeamPageButton,
 ) {
     val stop = project.stop
     // What was not read is shown as still to come while it can, and otherwise not at all.
@@ -340,6 +351,7 @@ private fun ProjectPage(
                 }
             }
         }
+        item(key = "leave_project") { LeaveButton(leave) }
     }
 }
 
@@ -349,8 +361,9 @@ private val TeamRepositoryView.title: String
         .drop(1).takeLast(2).joinToString(" / ").ifEmpty { address }
 
 @Composable
-private fun MembersScreen(app: AppModel, view: TeamView, onBack: () -> Unit) {
+private fun MembersScreen(app: AppModel, activity: AppCompatActivity, view: TeamView, onBack: () -> Unit) {
     val now = rememberNow()
+    val leave = rememberLeaveButton(app, activity, view)
     SettingsLazyPage(
         title = YuyuTeamStrings.t("Members & approvals"),
         subtitle = view.title,
@@ -388,6 +401,7 @@ private fun MembersScreen(app: AppModel, view: TeamView, onBack: () -> Unit) {
                 }
             }
         }
+        item(key = "leave_team") { LeaveButton(leave) }
     }
 }
 

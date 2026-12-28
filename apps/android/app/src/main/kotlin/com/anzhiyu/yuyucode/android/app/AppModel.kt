@@ -113,6 +113,7 @@ import com.anzhiyu.yuyucode.android.widget.WidgetSnapshotStore
 import com.anzhiyu.yuyucode.android.widget.buildWidgetPlanHostInput
 import com.anzhiyu.yuyucode.android.widget.carryInvalidations
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
+import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineTextDrafts
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetRequest
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
 import com.anzhiyu.yuyucode.kit.account.AccountClientInfo
@@ -483,6 +484,7 @@ class AppModel(val context: Context) {
 
     val deviceCache: DeviceCache get() = activeScope.deviceCache
     val drafts: DraftStore get() = activeScope.drafts
+    internal val routineDrafts: RoutineTextDrafts get() = activeScope.routineDrafts
     internal val newSessionDrafts: NewSessionDrafts get() = activeScope.newSessionDrafts
     /** What waits for a Bot on the server in use. It stays with that server when another takes its place. */
     val pendingBotShares: PendingBotShareStore get() = activeScope.pendingBotShares
@@ -511,7 +513,12 @@ class AppModel(val context: Context) {
         scope = scope,
     )
     val fleetUpdates = FleetUpdateController(this)
-    val requests = RequestStore(scope, onAsksRead = ::dropGoneApproval)
+    val requests = RequestStore(
+        scope, hostById = ::hostById, onAsksRead = ::dropGoneApproval,
+        onRoutineRemoved = { host, id ->
+            if (hostById(host.id) === host) routineDrafts.remove(host.id, id)
+        },
+    )
     val agentInbox = AgentInboxStore(scope)
     val pairingRequests: PairingRequestsController = PairingRequestsController(
         scope = scope,
@@ -1039,6 +1046,7 @@ class AppModel(val context: Context) {
                         }
                         return@collect
                     }
+                    if (transition.notifyAccountChanged) targetScope.clearRoutineDrafts()
                     val signedIn = status is AccountStatus.SignedIn
                     val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
                         previousAccountId = lastSettledAccountId,
@@ -1389,6 +1397,12 @@ class AppModel(val context: Context) {
         liveUpdates.cancel()
 
         val nextScope = prepared ?: instanceManager.createScope(target)
+        if (previousScope.instance.key == target.key && prepared == null) {
+            // Rebuilding the same server after a certificate change keeps the sign-in.
+            nextScope.routineDrafts = previousScope.routineDrafts
+        } else {
+            previousScope.clearRoutineDrafts()
+        }
         activeScope = nextScope
         nextScope.regions.cellularOnly = lastCellularOnly
         nextScope.account.setForeground(foregroundState.isInForeground())
@@ -1594,18 +1608,17 @@ class AppModel(val context: Context) {
         activeScope.relayAccess { !_state.value.localMode && _state.value.relayEnabled }
 
     /** 根据当前默认网络能力判断是否处于仅蜂窝移动网络（无 Wi-Fi / 以太网 / VPN）。 */
-    private fun isCellularOnlyCapabilities(caps: NetworkCapabilities?): Boolean {
-        if (caps == null) return false
+    private fun isCellularOnlyCapabilities(caps: NetworkCapabilities?): Boolean? {
+        if (caps == null) return null
         val hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
         val hasLocalOrVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-        return hasCellular && !hasLocalOrVpn
-    }
-
-    private fun isCellularOnlyNetwork(cm: ConnectivityManager): Boolean {
-        val active = cm.activeNetwork ?: return false
-        return isCellularOnlyCapabilities(cm.getNetworkCapabilities(active))
+        return when {
+            hasLocalOrVpn -> false
+            hasCellular -> true
+            else -> null
+        }
     }
 
     private fun linkPropertiesFingerprint(lp: LinkProperties): String {
@@ -1644,22 +1657,20 @@ class AppModel(val context: Context) {
     }
 
     private fun handleNetworkTransition(
+        filter: NetworkTransitionFilter,
         decision: NetworkTransitionFilter.Decision,
         nextReadAheadNetwork: ThreadReadAhead.Network?,
-        capabilitiesKnown: Boolean = true,
     ) {
+        if (decision.stale) return
         val previous = lastCellularOnly
-        lastCellularOnly = when {
-            decision.transition == NetworkTransitionFilter.Transition.LOST -> null
-            capabilitiesKnown -> decision.cellularOnly
-            decision.transition == NetworkTransitionFilter.Transition.NONE -> previous
-            else -> null
-        }
-        if (previous != lastCellularOnly) scope.launch {
-            val cellular = lastCellularOnly
-            pairingOwners.values.forEach { it.setCellularOnly(cellular) }
-            if (decision.transition == NetworkTransitionFilter.Transition.NONE) {
-                hostModels.values.forEach { it.remote?.setCellularOnly(cellular) }
+        lastCellularOnly = decision.cellularOnly
+        val transitioned = decision.transition != NetworkTransitionFilter.Transition.NONE
+        // A handoff can supersede a queued pairing update even when the type stays the same.
+        if (transitioned || previous != decision.cellularOnly) scope.launch {
+            val current = filter.forDelivery(decision) ?: return@launch
+            pairingOwners.values.forEach { it.setCellularOnly(current.cellularOnly) }
+            if (!transitioned) {
+                hostModels.values.forEach { it.remote?.setCellularOnly(current.cellularOnly) }
             }
         }
         when (readAheadNetworkTracker.onNetworkTransition(nextReadAheadNetwork, decision.transition)) {
@@ -1667,7 +1678,7 @@ class AppModel(val context: Context) {
             ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY -> scope.launch { updateReadAheadEligibility() }
             ReadAheadNetworkTracker.Action.NETWORK_CHANGED -> scope.launch { notifyReadAheadNetworkChanged() }
         }
-        if (decision.transition == NetworkTransitionFilter.Transition.NONE) return
+        if (!transitioned) return
         val recoveredOrChanged = decision.transition == NetworkTransitionFilter.Transition.RECOVERED ||
             decision.transition == NetworkTransitionFilter.Transition.CHANGED
         // ConnectivityManager 回调运行在 binder 线程，需切回主线程读取 hostModels，并在 IO 线程清理旧连接池
@@ -1685,7 +1696,9 @@ class AppModel(val context: Context) {
         }
         scope.launch {
             companyServerMonitor.checkNow()
-            hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = lastCellularOnly) }
+            filter.forDelivery(decision)?.let { current ->
+                hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = current.cellularOnly) }
+            }
             if (recoveredOrChanged) {
                 if (foregroundState.isInForeground()) scope.launch { account.wake() }
                 lastAutoHealAtMs = 0L
@@ -1701,10 +1714,8 @@ class AppModel(val context: Context) {
         val initialCapabilities = runCatching {
             initialNetwork?.let { cm.getNetworkCapabilities(it) }
         }.getOrNull()
-        val initialCellular = runCatching {
-            initialCapabilities?.let { isCellularOnlyCapabilities(it) } ?: false
-        }.getOrDefault(false)
-        lastCellularOnly = initialCellular.takeIf { initialCapabilities != null }
+        val initialCellular = isCellularOnlyCapabilities(initialCapabilities)
+        lastCellularOnly = initialCellular
         readAheadNetworkTracker.onNetworkTransition(
             next = snapshotReadAheadNetwork(cm, initialNetwork, initialCapabilities),
             transition = NetworkTransitionFilter.Transition.NONE,
@@ -1735,40 +1746,20 @@ class AppModel(val context: Context) {
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
-                        val cellular = runCatching {
-                            isCellularOnlyCapabilities(caps)
-                        }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
                         val decision = filter.onAvailable(
                             networkHandle = network.networkHandle,
-                            cellularOnly = cellular,
+                            cellularOnly = isCellularOnlyCapabilities(caps),
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps), caps != null)
+                        handleNetworkTransition(filter, decision, snapshotReadAheadNetwork(cm, network, caps))
                     }
 
                     override fun onLost(network: Network) {
-                        val cellular = runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false)
                         val decision = filter.onLost(
                             networkHandle = network.networkHandle,
-                            cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        val nextReadAhead = if (decision.transition == NetworkTransitionFilter.Transition.LOST) {
-                            null
-                        } else {
-                            val active = runCatching { cm.activeNetwork }.getOrNull()
-                                ?.takeUnless { it.networkHandle == network.networkHandle }
-                            if (active != null) {
-                                snapshotReadAheadNetwork(
-                                    cm,
-                                    active,
-                                    runCatching { cm.getNetworkCapabilities(active) }.getOrNull(),
-                                )
-                            } else {
-                                readAheadNetworkTracker.current
-                            }
-                        }
-                        handleNetworkTransition(decision, nextReadAhead, capabilitiesKnown = false)
+                        handleNetworkTransition(filter, decision, null)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -1779,22 +1770,19 @@ class AppModel(val context: Context) {
                             cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, networkCapabilities))
+                        handleNetworkTransition(filter, decision, snapshotReadAheadNetwork(cm, network, networkCapabilities))
                     }
 
                     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                         val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
-                        val cellular = runCatching {
-                            isCellularOnlyCapabilities(caps)
-                        }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
                         val fingerprint = runCatching { linkPropertiesFingerprint(linkProperties) }.getOrNull()
                         val decision = filter.onLinkPropertiesChanged(
                             networkHandle = network.networkHandle,
                             linkFingerprint = fingerprint,
-                            cellularOnly = cellular,
+                            cellularOnly = isCellularOnlyCapabilities(caps),
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps), caps != null)
+                        handleNetworkTransition(filter, decision, snapshotReadAheadNetwork(cm, network, caps))
                     }
                 },
             )

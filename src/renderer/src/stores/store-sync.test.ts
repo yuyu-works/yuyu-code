@@ -23893,6 +23893,920 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(checks()).toBe(2)
     })
 
+    it('limits a download-only batch to capable hosts', async () => {
+      const request = vi.fn()
+      installKettuBridge(request)
+      const downloadOnly = vi.fn(async () => {})
+      window.kettu.updates.downloadOnly = downloadOnly
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { computeFleetSummary, startFleetUpdateAll, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      const available = makeUpdateStatus({
+        phase: 'available',
+        state: { kind: 'available', version: '0.1.86', mode: 'install' },
+      })
+      useHostsStore.setState({
+        status: {
+          self: { deviceId: 'local', name: 'Mac', platform: 'darwin', version: '0.1.85' },
+          hosts: [makeRemoteHost('remote', 'PC', '0.1.85')],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({ status: available })
+      useFleetUpdatesStore.setState({
+        strategy: 'downloadOnly',
+        hostInfos: { remote: makeHostInfo('PC', '0.1.85') },
+        remoteStatuses: { remote: available },
+      })
+
+      expect(computeFleetSummary(NOW).counts.triggerable).toBe(1)
+      await startFleetUpdateAll()
+      await updateFleetNode('remote', { joinBatch: true })
+      expect(downloadOnly).toHaveBeenCalledExactlyOnceWith()
+      expect(window.kettu.updates.download).not.toHaveBeenCalled()
+      expect(request).not.toHaveBeenCalled()
+      expect(useFleetUpdatesStore.getState().batchMembers).toEqual({ __self__: true })
+
+      await updateFleetNode(null)
+      expect(window.kettu.updates.download).toHaveBeenCalledExactlyOnceWith()
+      expect(useFleetUpdatesStore.getState().batchMembers).toEqual({})
+
+      useUpdatesStore.setState({
+        status: makeUpdateStatus({
+          phase: 'downloading',
+          state: { kind: 'downloading', version: '0.1.86', manual: false, percent: 20 },
+        }),
+      })
+      await startFleetUpdateAll()
+      expect(downloadOnly).toHaveBeenCalledTimes(2)
+      expect(request).not.toHaveBeenCalled()
+    })
+
+    it('sends only the dedicated request to capable remotes in a mixed download-only batch', async () => {
+      const available = makeUpdateStatus({
+        phase: 'available',
+        state: { kind: 'available', version: '0.1.86', mode: 'install' },
+      })
+      const ready = makeUpdateStatus({
+        phase: 'ready',
+        state: { kind: 'ready', version: '0.1.86' },
+      })
+      const background = makeUpdateStatus({
+        phase: 'downloading',
+        state: { kind: 'downloading', version: '0.1.86', manual: false, percent: 51 },
+      })
+      const request = vi.fn(async () => ready)
+      installKettuBridge(request)
+      window.kettu.updates.downloadOnly = vi.fn(async () => {})
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { computeFleetSummary, startFleetUpdateAll, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      const legacy = { ...makeHostInfo('PC', '0.1.85'), remoteUpdateFlow: true }
+      const capable = { ...legacy, remoteDownloadOnly: true }
+      const remoteStatuses = {
+        available,
+        background,
+        ready,
+        legacy: available,
+        unknown: available,
+        disabled: available,
+        ssh: available,
+        owned: {
+          ...ready,
+          initiator: { kind: 'remote' as const, deviceId: 'other', deviceName: 'PC' },
+        },
+        manual: {
+          ...background,
+          state: { kind: 'downloading' as const, version: '0.1.86', manual: true, percent: 51 },
+        },
+        readOnly: { ...available, readOnly: true },
+        link: { ...available, mode: 'link' as const },
+      }
+      useHostsStore.setState({
+        status: {
+          self: { deviceId: 'local', name: 'Mac', platform: 'darwin', version: '0.1.85' },
+          hosts: Object.keys(remoteStatuses).map((id) =>
+            makeRemoteHost(id, id, '0.1.85', id === 'ssh' ? { ssh: { target: 'test' } } : {}),
+          ),
+        } as never,
+      })
+      useUpdatesStore.setState({ status: available })
+      useFleetUpdatesStore.setState({
+        strategy: 'downloadOnly',
+        hostInfos: {
+          available: capable,
+          ready: capable,
+          background: capable,
+          owned: capable,
+          manual: capable,
+          readOnly: capable,
+          link: capable,
+          disabled: { ...capable, remoteDownloadOnly: false },
+          ssh: { ...capable, updates: false },
+          legacy,
+        },
+        remoteStatuses,
+      })
+      expect(computeFleetSummary(NOW).counts.triggerable).toBe(4)
+      await startFleetUpdateAll()
+      for (const id of [
+        'legacy',
+        'disabled',
+        'ssh',
+        'unknown',
+        'owned',
+        'manual',
+        'readOnly',
+        'link',
+      ]) {
+        await updateFleetNode(id, { joinBatch: true })
+      }
+      expect(window.kettu.updates.downloadOnly).toHaveBeenCalledOnce()
+      expect(window.kettu.hosts.updateSsh).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(3)
+      for (const id of ['available', 'background', 'ready']) {
+        expect(request).toHaveBeenCalledWith(id, 'updates.downloadOnly', undefined)
+        expect(useFleetUpdatesStore.getState().remoteStatuses[id]).toEqual(ready)
+      }
+      expect(useFleetUpdatesStore.getState().batchMembers).toEqual({
+        __self__: true,
+        available: true,
+        background: true,
+        ready: true,
+      })
+      // The manual transfer on a different computer does not belong to this batch.
+      const { cancelFleetBatch } = await import('./fleet-updates')
+      await cancelFleetBatch()
+      expect(request).toHaveBeenCalledTimes(3)
+      await updateFleetNode('ready')
+      expect(request).toHaveBeenLastCalledWith('ready', 'updates.restart', undefined)
+    })
+
+    it('keeps remote download-only progress ahead of the reply and renegotiates on reconnect', async () => {
+      const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+      const request = vi.fn(() => pending.promise)
+      installKettuBridge(request)
+      const { useHostsStore } = await import('./hosts')
+      const { updateFleetNode, fleetHostEvent, fleetHostClosed, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      useHostsStore.setState({
+        status: {
+          self: { deviceId: 'local', name: 'Mac', platform: 'darwin', version: '0.1.85' },
+          hosts: [makeRemoteHost('pc', 'PC', '0.1.85')],
+        } as never,
+      })
+      const available = makeUpdateStatus({
+        phase: 'available',
+        state: { kind: 'available', mode: 'install', version: '0.1.86' },
+      })
+      useFleetUpdatesStore.setState({
+        strategy: 'downloadOnly',
+        hostInfos: { pc: { ...makeHostInfo('PC', '0.1.85'), remoteDownloadOnly: true } },
+        remoteStatuses: { pc: available },
+        autoSyncMembers: { pc: true },
+      })
+      const start = updateFleetNode('pc', { joinBatch: true })
+      expect(useFleetUpdatesStore.getState().autoSyncMembers).toEqual({})
+      useFleetUpdatesStore.setState({ strategy: 'now' })
+      const owner = {
+        requestId: 'remote-1',
+        initiator: { kind: 'remote' as const, deviceId: 'local', deviceName: 'Mac' },
+      }
+      const ready = makeUpdateStatus({
+        ...owner,
+        phase: 'ready',
+        state: { kind: 'ready', version: '0.1.86' },
+      })
+      fleetHostEvent('pc', { type: 'updates.changed', status: ready })
+      pending.resolve(
+        makeUpdateStatus({
+          ...owner,
+          phase: 'downloading',
+          state: { kind: 'downloading', manual: true, percent: 0, version: '0.1.86' },
+        }),
+      )
+      await start
+      expect(useFleetUpdatesStore.getState().remoteStatuses.pc).toEqual(ready)
+      fleetHostClosed('pc')
+      useFleetUpdatesStore.setState({ strategy: 'downloadOnly', remoteStatuses: { pc: available } })
+      await updateFleetNode('pc', { joinBatch: true })
+      expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
+    })
+
+    describe('remote batch ownership', () => {
+      const info = {
+        ...makeHostInfo('PC', '0.1.85'),
+        remoteUpdateFlow: true,
+        remoteDownloadOnly: true,
+        remoteCancelByRequest: true,
+      }
+      const available = makeUpdateStatus({
+        phase: 'available',
+        state: { kind: 'available', version: '0.1.86', mode: 'install' },
+      })
+
+      function transfer(deviceId: string, requestId: string, ready = false) {
+        return makeUpdateStatus({
+          initiator: { kind: 'remote', deviceId, deviceName: deviceId },
+          requestId,
+          phase: ready ? 'ready' : 'downloading',
+          state: ready
+            ? { kind: 'ready', version: '0.1.86' }
+            : { kind: 'downloading', version: '0.1.86', percent: 30, manual: true },
+        })
+      }
+
+      async function setupBatch(strategy: 'whenIdle' | 'downloadOnly' = 'whenIdle', ids = ['pc']) {
+        const request = vi.fn()
+        installKettuBridge(request)
+        const { useHostsStore } = await import('./hosts')
+        const { useUpdatesStore } = await import('./updates')
+        const fleet = await import('./fleet-updates')
+        useHostsStore.setState({
+          status: {
+            self: { deviceId: 'B', name: 'Mac', platform: 'darwin', version: '0.1.85' },
+            hosts: ids.map((id) => makeRemoteHost(id, id.toUpperCase(), '0.1.85')),
+          } as never,
+        })
+        useUpdatesStore.setState({ status: makeUpdateStatus() })
+        fleet.useFleetUpdatesStore.setState({
+          strategy,
+          hostInfos: Object.fromEntries(ids.map((id) => [id, info])),
+          remoteStatuses: Object.fromEntries(ids.map((id) => [id, available])),
+        })
+        const changed = (status: ReturnType<typeof makeUpdateStatus>) =>
+          fleet.fleetHostEvent('pc', { type: 'updates.changed', status })
+        return { fleet, request, changed }
+      }
+
+      it.each(['broadcast', 'reconnect'])(
+        'leaves a package staged by another device ready after single-host cancellation (%s)',
+        async (source) => {
+          const { fleet, request, changed } = await setupBatch()
+          const downloading = transfer('B', 'install')
+          // Cancellation acknowledges the call before the updater stops the transfer.
+          request.mockResolvedValueOnce(downloading).mockResolvedValueOnce(downloading)
+          await fleet.startFleetUpdateAll()
+          expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+          await fleet.cancelFleetNode('pc')
+          expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancel', undefined)
+          expect(fleet.useFleetUpdatesStore.getState().batchMembers).toEqual({})
+          const ready = transfer('A', 'stage', true)
+          if (source === 'broadcast') {
+            changed(ready)
+          } else {
+            fleet.fleetHostClosed('pc')
+            request.mockResolvedValueOnce(info).mockResolvedValueOnce(ready)
+            await fleet.syncRemoteHostUpdates('pc')
+          }
+          expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.pc).toEqual(ready)
+          expect(request).not.toHaveBeenCalledWith('pc', 'updates.restart', undefined)
+          await fleet.restartFleetNodeNow('pc')
+          expect(request).toHaveBeenLastCalledWith('pc', 'updates.restart', undefined)
+        },
+      )
+
+      it('does not cancel a competing transfer after a download-only conflict', async () => {
+        const { fleet, request, changed } = await setupBatch('downloadOnly')
+        request.mockRejectedValueOnce(Object.assign(new Error('conflict'), { code: 'conflict' }))
+        await fleet.startFleetUpdateAll()
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBe('conflict')
+        expect(fleet.useFleetUpdatesStore.getState().batchMembers).toEqual({})
+        changed(transfer('A', 'stage'))
+        await fleet.cancelFleetBatch()
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
+      })
+
+      it('does not claim a competing transfer while the download-only reply is pending', async () => {
+        const { fleet, request, changed } = await setupBatch('downloadOnly')
+        const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        request.mockReturnValueOnce(pending.promise)
+        const start = fleet.startFleetUpdateAll()
+        const other = transfer('A', 'other')
+        changed(other)
+        await fleet.cancelFleetBatch()
+        pending.resolve(transfer('B', 'stage'))
+        await start
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
+        expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.pc).toEqual(other)
+      })
+
+      it.each(['whenIdle', 'downloadOnly'] as const)(
+        'stops the matching %s download once its direct reply arrives',
+        async (strategy) => {
+          const { fleet, request, changed } = await setupBatch(strategy)
+          const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+          request.mockReturnValueOnce(pending.promise)
+          const start = fleet.startFleetUpdateAll()
+          const own = transfer('B', 'own')
+          changed(own)
+          await fleet.cancelFleetBatch()
+          expect(request).toHaveBeenCalledTimes(1)
+          expect(fleet.useFleetUpdatesStore.getState().batchActive).toBe(false)
+          pending.resolve(own)
+          await start
+          expect(request).toHaveBeenCalledTimes(2)
+          expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancelRequest', {
+            requestId: 'own',
+          })
+          changed(transfer('B', 'own', true))
+          expect(request).toHaveBeenCalledTimes(2)
+        },
+      )
+
+      describe.each(['whenIdle', 'downloadOnly'] as const)('%s early cancellation', (strategy) => {
+        const own = transfer('B', 'own')
+        const offer = { ...available, initiator: own.initiator, requestId: 'own' }
+        const outcome = {
+          kind: 'cancelled',
+          code: 'user_cancelled',
+          requestId: 'own',
+          at: NOW,
+        } as const
+        const cancelled = makeUpdateStatus({ ...offer, phase: 'cancelled', outcome })
+
+        it.each(['accepted', 'downloading'] as const)(
+          'keeps the cancellation on a late %s reply without hiding a rejection on another host',
+          async (phase) => {
+            const { fleet, request, changed } = await setupBatch(strategy, ['pc', 'other'])
+            const pending = Promise.withResolvers<typeof available>()
+            request.mockImplementation((id: string) =>
+              id === 'pc' ? pending.promise : Promise.resolve(offer),
+            )
+            const start = fleet.startFleetUpdateAll()
+            changed(cancelled)
+            pending.resolve(phase === 'accepted' ? { ...offer, phase } : own)
+            await start
+            const state = fleet.useFleetUpdatesStore.getState()
+            expect(state.remoteStatuses.pc).toEqual(cancelled)
+            expect(state.localErrors).toEqual({ other: 'update_not_started' })
+            expect(state.batchMembers).toEqual({})
+            expect(fleet.computeFleetSummary(NOW).nodes.find((n) => n.id === 'pc')?.phase).toBe(
+              'available',
+            )
+            expect(request).toHaveBeenCalledTimes(2)
+          },
+        )
+
+        it.each([
+          ['another device', { initiator: transfer('A', 'own').initiator }],
+          ['an older request', { requestId: 'old', outcome: null }],
+          ['an older outcome', { outcome: { ...outcome, requestId: 'old' } }],
+        ] as const)('does not credit a cancellation from %s', async (_, overrides) => {
+          const { fleet, request, changed } = await setupBatch(strategy)
+          const pending = Promise.withResolvers<typeof available>()
+          request.mockReturnValueOnce(pending.promise)
+          const start = fleet.startFleetUpdateAll()
+          changed({ ...cancelled, ...overrides })
+          pending.resolve(own)
+          await start
+          expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBe('update_not_started')
+        })
+      })
+
+      it.each(['reply', 'broadcast'])(
+        'stops both downloads even when the slow host first responds by %s after Stop',
+        async (first) => {
+          const { fleet, request } = await setupBatch('whenIdle', ['fast', 'slow'])
+          const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+          const slow = transfer('B', 'slow-download')
+          request.mockImplementation(async (id: string, method: string) => {
+            if (method === 'updates.download') {
+              return id === 'slow' ? pending.promise : transfer('B', 'fast-download')
+            }
+            return { ...available, phase: 'cancelled' }
+          })
+          const start = fleet.startFleetUpdateAll()
+          await Promise.resolve()
+          const statuses = fleet.useFleetUpdatesStore.getState().remoteStatuses
+          expect(statuses.fast.phase).toBe('downloading')
+          expect(statuses.slow).toBe(available)
+          await fleet.cancelFleetBatch()
+          expect(request).toHaveBeenLastCalledWith('fast', 'updates.cancelRequest', {
+            requestId: 'fast-download',
+          })
+          if (first === 'broadcast') {
+            fleet.fleetHostEvent('slow', { type: 'updates.changed', status: slow })
+          }
+          pending.resolve(slow)
+          await start
+          expect(request).toHaveBeenLastCalledWith('slow', 'updates.cancelRequest', {
+            requestId: 'slow-download',
+          })
+          expect(request).toHaveBeenCalledTimes(4)
+          expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.slow.phase).toBe('cancelled')
+        },
+      )
+
+      describe.each(['whenIdle', 'downloadOnly'] as const)('%s pending status read', (strategy) => {
+        const method = strategy === 'downloadOnly' ? 'updates.downloadOnly' : 'updates.download'
+
+        async function startWithPendingRead() {
+          const { fleet, request } = await setupBatch(strategy, ['fast', 'slow'])
+          const read = Promise.withResolvers<typeof available>()
+          const download = Promise.withResolvers<typeof available>()
+          request.mockImplementation((id: string, action: string) => {
+            if (action === 'host.info') return Promise.resolve(info)
+            if (action === 'updates.status') return read.promise
+            if (action === method) {
+              return id === 'slow' ? download.promise : Promise.resolve(transfer('B', 'fast-id'))
+            }
+            return Promise.resolve({ ...available, phase: 'cancelled' })
+          })
+          const refresh = fleet.syncRemoteHostUpdates('slow')
+          await Promise.resolve()
+          expect(request).toHaveBeenLastCalledWith('slow', 'updates.status', undefined)
+          const start = fleet.startFleetUpdateAll()
+          expect(request).toHaveBeenCalledWith('slow', method, undefined)
+          // The same offer decoded again with a different key order.
+          const repeatedOffer: typeof available = {
+            ...available,
+            state: { mode: 'install', version: '0.1.86', kind: 'available' },
+          }
+          const finishRead = async (status = repeatedOffer) => {
+            read.resolve(status)
+            await refresh
+            const { fast } = fleet.useFleetUpdatesStore.getState().remoteStatuses
+            expect(fast.phase).toBe('downloading')
+          }
+          const broadcast = (status: typeof available) =>
+            fleet.fleetHostEvent('slow', { type: 'updates.changed', status })
+          const stops = () =>
+            request.mock.calls.filter(([, action]) => action.startsWith('updates.cancel'))
+          return { fleet, start, broadcast, download, stops, finishRead }
+        }
+
+        async function startWithRefresh() {
+          const batch = await startWithPendingRead()
+          await batch.finishRead()
+          expect(batch.fleet.useFleetUpdatesStore.getState().remoteStatuses.slow).toEqual(available)
+          return batch
+        }
+
+        it('stops both downloads when progress overtakes the status read', async () => {
+          const { fleet, start, broadcast, download, stops, finishRead } =
+            await startWithPendingRead()
+          broadcast({ ...transfer('B', 'slow-id'), progress: 60 })
+          await finishRead()
+          download.resolve(transfer('B', 'slow-id'))
+          await start
+          const { slow } = fleet.useFleetUpdatesStore.getState().remoteStatuses
+          await fleet.cancelFleetBatch()
+          expect(stops()).toEqual([
+            ['fast', 'updates.cancelRequest', { requestId: 'fast-id' }],
+            ['slow', 'updates.cancelRequest', { requestId: 'slow-id' }],
+          ])
+          expect(slow.progress).toBe(60)
+        })
+
+        it('keeps a new install when its acceptance overtakes the status read', async () => {
+          const { fleet, start, broadcast, download, stops, finishRead } =
+            await startWithPendingRead()
+          const install = transfer('B', 'new-install', true)
+          broadcast({ ...install, phase: 'accepted' })
+          await finishRead()
+          download.resolve(transfer('B', 'slow-id'))
+          await start
+          const { slow } = fleet.useFleetUpdatesStore.getState().remoteStatuses
+          const restarting = { ...install, phase: 'restarting' } as const
+          broadcast(restarting)
+          expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.slow).toEqual(restarting)
+          expect(slow).toEqual({ ...install, phase: 'accepted' })
+          await fleet.cancelFleetBatch()
+          expect(stops()).toEqual([['fast', 'updates.cancelRequest', { requestId: 'fast-id' }]])
+        })
+
+        it('accepts a different request first reported by the status read', async () => {
+          const { fleet, start, broadcast, download, stops, finishRead } =
+            await startWithPendingRead()
+          const own = transfer('B', 'slow-id')
+          broadcast(own)
+          const replacement = transfer('B', 'replacement')
+          await finishRead(replacement)
+          download.resolve(own)
+          await start
+          expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.slow).toEqual(replacement)
+          await fleet.cancelFleetBatch()
+          expect(stops()).toEqual([['fast', 'updates.cancelRequest', { requestId: 'fast-id' }]])
+        })
+
+        it.each(['broadcast', 'reply'])(
+          'stops the slow download after a repeated offer and a late %s',
+          async (first) => {
+            const { fleet, start, broadcast, download, stops } = await startWithRefresh()
+            await fleet.cancelFleetBatch()
+            if (first === 'broadcast') broadcast(transfer('B', 'slow-id'))
+            expect(stops()).toEqual([['fast', 'updates.cancelRequest', { requestId: 'fast-id' }]])
+            download.resolve(transfer('B', 'slow-id'))
+            await start
+            expect(stops()).toEqual([
+              ['fast', 'updates.cancelRequest', { requestId: 'fast-id' }],
+              ['slow', 'updates.cancelRequest', { requestId: 'slow-id' }],
+            ])
+          },
+        )
+
+        it('keeps the direct reply actionable when it arrives before Stop', async () => {
+          const { fleet, start, download, stops } = await startWithRefresh()
+          download.resolve(transfer('B', 'slow-id'))
+          await start
+          await fleet.cancelFleetBatch()
+          expect(stops()).toEqual([
+            ['fast', 'updates.cancelRequest', { requestId: 'fast-id' }],
+            ['slow', 'updates.cancelRequest', { requestId: 'slow-id' }],
+          ])
+        })
+
+        it.each([
+          ['another request', transfer('B', 'different')],
+          ['another device', transfer('A', 'slow-id')],
+          [
+            'a legacy download',
+            makeUpdateStatus({ phase: undefined, state: transfer('B', 'old').state }),
+          ],
+          ['a changed offer', { ...available, state: { ...available.state, version: '0.1.87' } }],
+        ] as const)('respects %s at Stop even if the latest event matches', async (_, other) => {
+          const { fleet, start, broadcast, download, stops } = await startWithRefresh()
+          broadcast(other)
+          await fleet.cancelFleetBatch()
+          broadcast(transfer('B', 'slow-id'))
+          download.resolve(transfer('B', 'slow-id'))
+          await start
+          expect(stops()).toEqual([['fast', 'updates.cancelRequest', { requestId: 'fast-id' }]])
+        })
+
+        it('does not stop a download that finished ahead of the reply', async () => {
+          const { fleet, start, broadcast, download, stops } = await startWithRefresh()
+          await fleet.cancelFleetBatch()
+          const ready = transfer('B', 'slow-id', true)
+          broadcast(ready)
+          download.resolve(transfer('B', 'slow-id'))
+          await start
+          expect(stops()).toEqual([['fast', 'updates.cancelRequest', { requestId: 'fast-id' }]])
+          expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.slow).toEqual(ready)
+        })
+      })
+
+      it.each(['conflict', 'forbidden', 'other device', 'other request', 'replaced'])(
+        'drops a pending stop on %s',
+        async (reason) => {
+          const { fleet, request, changed } = await setupBatch()
+          const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+          request.mockReturnValueOnce(pending.promise)
+          const start = fleet.startFleetUpdateAll()
+          changed(transfer('B', 'own'))
+          await fleet.cancelFleetBatch()
+          if (reason === 'replaced') changed(transfer('B', 'new'))
+          if (reason === 'conflict' || reason === 'forbidden') {
+            pending.reject(Object.assign(new Error(reason), { code: reason }))
+          } else {
+            pending.resolve(
+              transfer(
+                reason === 'other device' ? 'A' : 'B',
+                reason === 'other request' ? 'new' : 'own',
+              ),
+            )
+          }
+          await start
+          expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+        },
+      )
+
+      it('discards a delayed stop after the local device changes', async () => {
+        const { fleet, request, changed } = await setupBatch()
+        const { useHostsStore } = await import('./hosts')
+        const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        request.mockReturnValueOnce(pending.promise)
+        const start = fleet.startFleetUpdateAll()
+        const own = transfer('B', 'own')
+        changed(own)
+        await fleet.cancelFleetBatch()
+        const status = useHostsStore.getState().status!
+        useHostsStore.setState({ status: { ...status, self: { ...status.self, deviceId: 'C' } } })
+        pending.resolve(own)
+        await start
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+      })
+
+      it('keeps a replacement batch when a stopped download answers late', async () => {
+        const { fleet, request, changed } = await setupBatch()
+        const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        const current = transfer('B', 'new')
+        request.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(current)
+        const start = fleet.startFleetUpdateAll()
+        changed(transfer('B', 'old'))
+        await fleet.cancelFleetBatch()
+        changed(available)
+        await fleet.startFleetUpdateAll()
+        pending.resolve(transfer('B', 'old'))
+        await start
+        changed(transfer('B', 'old'))
+        expect(request).toHaveBeenCalledTimes(2)
+        expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.pc).toEqual(current)
+        await fleet.cancelFleetBatch()
+        expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancelRequest', {
+          requestId: 'new',
+        })
+      })
+
+      it.each(['before', 'after'])(
+        'keeps the new request cancellable after a late download %s its reply',
+        async (timing) => {
+          const { fleet, request, changed } = await setupBatch()
+          const old = transfer('B', 'old')
+          const current = transfer('B', 'current')
+          request.mockResolvedValueOnce(old)
+          await fleet.startFleetUpdateAll()
+          changed({ ...available, phase: 'cancelled', requestId: 'old', initiator: old.initiator })
+          request.mockResolvedValueOnce(current)
+          const start = fleet.startFleetUpdateAll()
+          if (timing === 'before') changed(old)
+          await start
+          if (timing === 'after') changed(old)
+          expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.pc).toEqual(current)
+          await fleet.cancelFleetBatch()
+          expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancelRequest', {
+            requestId: 'current',
+          })
+        },
+      )
+
+      it('keeps a newer batch member when an earlier request fails late', async () => {
+        const { fleet, request } = await setupBatch('downloadOnly')
+        const first = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        request.mockReturnValueOnce(first.promise).mockResolvedValueOnce(transfer('B', 'second'))
+        const start = fleet.startFleetUpdateAll()
+        await fleet.updateFleetNode('pc', { joinBatch: true })
+        first.reject(new Error('conflict'))
+        await start
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBeUndefined()
+        await fleet.cancelFleetBatch()
+        expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancelRequest', {
+          requestId: 'second',
+        })
+      })
+
+      it.each([
+        ['A', 'install'],
+        ['B', 'other'],
+      ])('requires both device and request before auto-restart (%s, %s)', async (device, id) => {
+        const { fleet, request, changed } = await setupBatch()
+        request.mockResolvedValueOnce(transfer('B', 'install'))
+        await fleet.startFleetUpdateAll()
+        changed(transfer(device, id, true))
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+      })
+
+      it('does not cancel a newer request on the same device', async () => {
+        const { fleet, request, changed } = await setupBatch('downloadOnly')
+        request.mockResolvedValueOnce(transfer('B', 'stage'))
+        await fleet.startFleetUpdateAll()
+        changed(transfer('B', 'other'))
+        await fleet.cancelFleetBatch()
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
+      })
+
+      it.each(['before', 'after'])(
+        'warns without sending an unscoped stop when a legacy download answers %s Stop',
+        async (timing) => {
+          const { fleet, request, changed } = await setupBatch()
+          fleet.useFleetUpdatesStore.setState({ hostInfos: { pc: makeHostInfo('PC', '0.1.85') } })
+          const download = makeUpdateStatus({ phase: undefined, state: transfer('B', 'old').state })
+          const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+          request.mockReturnValueOnce(pending.promise)
+          const start = fleet.startFleetUpdateAll()
+          changed(download)
+          if (timing === 'before') {
+            pending.resolve(download)
+            await start
+          }
+          await fleet.cancelFleetBatch()
+          if (timing === 'after') pending.resolve(download)
+          await start
+          expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+          expect(toastMock).toHaveBeenCalledWith(expect.stringContaining('PC'), undefined, {
+            tone: 'warning',
+          })
+          expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.pc).toBe(download)
+          changed({ ...download })
+          expect(request).toHaveBeenCalledTimes(1)
+        },
+      )
+
+      it('uses only a scoped stop for an acknowledged ID without a capability flag', async () => {
+        const { fleet, request } = await setupBatch('downloadOnly')
+        fleet.useFleetUpdatesStore.setState({
+          hostInfos: { pc: { ...info, remoteCancelByRequest: undefined } },
+        })
+        request.mockResolvedValueOnce(transfer('B', 'stage'))
+        await fleet.startFleetUpdateAll()
+        await fleet.cancelFleetBatch()
+        expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancelRequest', {
+          requestId: 'stage',
+        })
+      })
+
+      it('keeps a replacement package ready when the host rejects a stale stop', async () => {
+        const { fleet, request, changed } = await setupBatch()
+        const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        request.mockResolvedValueOnce(transfer('B', 'old')).mockReturnValueOnce(pending.promise)
+        await fleet.startFleetUpdateAll()
+        const stop = fleet.cancelFleetBatch()
+        expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancelRequest', {
+          requestId: 'old',
+        })
+        const ready = transfer('A', 'new', true)
+        changed(ready)
+        pending.reject(Object.assign(new Error('stale request'), { code: 'conflict' }))
+        await stop
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBeUndefined()
+        expect(fleet.useFleetUpdatesStore.getState().remoteStatuses.pc).toBe(ready)
+        expect(fleet.computeFleetSummary(NOW).nodes.find((n) => n.id === 'pc')?.phase).toBe('ready')
+      })
+
+      it('reports a failed stop after more progress on the same download', async () => {
+        const { fleet, request, changed } = await setupBatch()
+        const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        const own = transfer('B', 'own')
+        request.mockResolvedValueOnce(own).mockReturnValueOnce(pending.promise)
+        await fleet.startFleetUpdateAll()
+        const stop = fleet.cancelFleetBatch()
+        changed({ ...own, progress: 60 })
+        pending.reject(new Error('Could not stop'))
+        await stop
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBe('Could not stop')
+      })
+
+      it('does not downgrade a refused cancellation to the older unscoped method', async () => {
+        const { fleet, request } = await setupBatch()
+        request.mockResolvedValueOnce(transfer('B', 'own'))
+        await fleet.startFleetUpdateAll()
+        fleet.useFleetUpdatesStore.setState({
+          hostInfos: { pc: { ...info, remoteCancelByRequest: false } },
+        })
+        await fleet.cancelFleetBatch()
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+      })
+
+      it('never falls back to an unscoped stop when the host lacks the new method', async () => {
+        const { fleet, request, changed } = await setupBatch()
+        fleet.useFleetUpdatesStore.setState({
+          hostInfos: { pc: { ...info, remoteCancelByRequest: undefined } },
+        })
+        const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        request
+          .mockReturnValueOnce(pending.promise)
+          .mockRejectedValueOnce(new Error('Unknown method'))
+        const start = fleet.startFleetUpdateAll()
+        changed(transfer('B', 'own'))
+        await fleet.cancelFleetBatch()
+        pending.resolve(transfer('B', 'own'))
+        await start
+        expect(request.mock.calls).toEqual([
+          ['pc', 'updates.download', undefined],
+          ['pc', 'updates.cancelRequest', { requestId: 'own' }],
+        ])
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBe('Unknown method')
+      })
+
+      it('waits for the matching download reply before acting on an early ready event', async () => {
+        const { fleet, request, changed } = await setupBatch()
+        const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
+        request.mockReturnValueOnce(pending.promise)
+        const start = fleet.startFleetUpdateAll()
+        changed(transfer('B', 'install', true))
+        expect(request).toHaveBeenCalledTimes(1)
+        pending.resolve(transfer('B', 'install'))
+        await start
+        expect(request).toHaveBeenCalledTimes(2)
+        expect(request).toHaveBeenLastCalledWith('pc', 'updates.restart', undefined)
+      })
+    })
+
+    it('keeps remote download-only retries separate from standalone installs', async () => {
+      const available = makeUpdateStatus({
+        phase: 'available',
+        state: { kind: 'available', version: '0.1.86', mode: 'install' },
+      })
+      const request = vi.fn().mockRejectedValue(new Error('Unknown method'))
+      installKettuBridge(request)
+      const { useHostsStore } = await import('./hosts')
+      const { retryFleetNode, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      const capable = { ...makeHostInfo('PC', '0.1.85'), remoteDownloadOnly: true }
+      useHostsStore.setState({
+        status: { hosts: [makeRemoteHost('pc', 'PC', '0.1.85')] } as never,
+      })
+      useFleetUpdatesStore.setState({
+        strategy: 'downloadOnly',
+        hostInfos: { pc: capable },
+        remoteStatuses: { pc: available },
+      })
+      await updateFleetNode('pc', { joinBatch: true })
+      expect(useFleetUpdatesStore.getState().localErrors.pc).toBe('Unknown method')
+      useFleetUpdatesStore.setState({ strategy: 'now', hostInfos: {} })
+      await retryFleetNode('pc')
+      expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.downloadOnly', undefined)
+      const failed = makeUpdateStatus({
+        phase: 'failed',
+        state: { kind: 'error', manual: true, message: 'Server unreachable' },
+        outcome: { kind: 'failed', code: 'download_failed', at: NOW },
+      })
+      useFleetUpdatesStore.setState({ hostInfos: { pc: capable }, remoteStatuses: { pc: failed } })
+      request.mockResolvedValueOnce(
+        makeUpdateStatus({
+          phase: 'ready',
+          state: { kind: 'ready', version: '0.1.86' },
+        }),
+      )
+      await retryFleetNode('pc')
+      expect(request.mock.calls).toEqual([
+        ['pc', 'updates.downloadOnly', undefined],
+        ['pc', 'updates.downloadOnly', undefined],
+      ])
+      useFleetUpdatesStore.setState({ strategy: 'downloadOnly', remoteStatuses: { pc: available } })
+      await updateFleetNode('pc')
+      await retryFleetNode('pc')
+      expect(request.mock.calls.slice(2)).toEqual([
+        ['pc', 'updates.download', undefined],
+        ['pc', 'updates.download', undefined],
+      ])
+    })
+
+    it('claims a cached ready update for a download-only batch', async () => {
+      installKettuBridge(vi.fn())
+      window.kettu.updates.downloadOnly = vi.fn(async () => {})
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { startFleetUpdateAll, useFleetUpdatesStore } = await import('./fleet-updates')
+      useHostsStore.setState({
+        status: {
+          self: { deviceId: 'local', name: 'Mac', platform: 'darwin', version: '0.1.85' },
+          hosts: [],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        dialogOpen: false,
+        status: makeUpdateStatus({ phase: 'ready', state: { kind: 'ready', version: '0.1.86' } }),
+      })
+      useFleetUpdatesStore.setState({ strategy: 'downloadOnly' })
+      await startFleetUpdateAll()
+      expect(window.kettu.updates.downloadOnly).toHaveBeenCalledExactlyOnceWith()
+      expect(window.kettu.updates.download).not.toHaveBeenCalled()
+      expect(useUpdatesStore.getState().dialogOpen).toBe(false)
+    })
+
+    it.each([false, true])(
+      'retries the original local download intent (batch: %s)',
+      async (joinBatch) => {
+        installKettuBridge(vi.fn())
+        const { useUpdatesStore } = await import('./updates')
+        const { updateFleetNode, retryFleetNode, useFleetUpdatesStore } =
+          await import('./fleet-updates')
+        const { updates } = window.kettu
+        updates.downloadOnly = vi.fn(async () => {})
+        const original = joinBatch ? updates.downloadOnly : updates.download
+        vi.mocked(original).mockRejectedValueOnce(new Error('Download failed'))
+        useFleetUpdatesStore.setState({ strategy: 'downloadOnly' })
+        useUpdatesStore.setState({
+          status: makeUpdateStatus({
+            phase: 'available',
+            state: { kind: 'available', version: '0.1.86', mode: 'install' },
+          }),
+        })
+        await updateFleetNode(null, { joinBatch })
+        useUpdatesStore.setState({
+          status: makeUpdateStatus({
+            phase: 'failed',
+            state: { kind: 'error', message: 'Download failed', manual: true },
+          }),
+        })
+        await retryFleetNode(null)
+        expect(original).toHaveBeenCalledTimes(2)
+        expect(joinBatch ? updates.download : updates.downloadOnly).not.toHaveBeenCalled()
+        expect(useFleetUpdatesStore.getState().batchActive).toBe(joinBatch)
+      },
+    )
+
+    it('never falls back if the download-only bridge is missing', async () => {
+      installKettuBridge(vi.fn())
+      const { useUpdatesStore } = await import('./updates')
+      const { updateFleetNode, useFleetUpdatesStore } = await import('./fleet-updates')
+      useUpdatesStore.setState({
+        status: makeUpdateStatus({
+          phase: 'available',
+          state: { kind: 'available', version: '0.1.86', mode: 'install' },
+        }),
+      })
+      useFleetUpdatesStore.setState({ strategy: 'downloadOnly' })
+      await updateFleetNode(null, { joinBatch: true })
+      expect(window.kettu.updates.download).not.toHaveBeenCalled()
+      expect(useFleetUpdatesStore.getState().batchActive).toBe(false)
+    })
+
     it('opens the restart dialog when Retry follows a failed install of a ready update (#8491)', async () => {
       installKettuBridge(vi.fn())
       const { useHostsStore } = await import('./hosts')

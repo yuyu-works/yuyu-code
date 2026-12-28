@@ -10024,16 +10024,6 @@
         }
       }
     },
-    "A run is already going. Runs due meanwhile are skipped, and the time it waits doesn’t count toward its time limit.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已经有一次运行在进行。期间到点的运行会跳过，它等你的时间不算进时限。"
-          }
-        }
-      }
-    },
     "A run is already going. Runs due meanwhile are skipped.": {
       "localizations": {
         "zh-Hans": {
@@ -78753,16 +78743,6 @@
         }
       }
     },
-    "What its runs may do without asking. A run stops at the time limit, not counting the time it waits for you.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "它的运行不用问就能做的事。运行到时限就会停止，等你的时间不算在内。"
-          }
-        }
-      }
-    },
     "What its runs may do without asking. Nothing runs until you create the routine.": {
       "localizations": {
         "zh-Hans": {
@@ -106249,16 +106229,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "定时任务会按时把一段提示词发给智能体，电脑上的鱼鱼 Code 需要开着。"
-          }
-        }
-      }
-    },
-    "A run asks you before anything else. It stops at the time limit, not counting the time it waits for you.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "除此之外的事，运行时都会先问你。到时限就停止，等你的时间不算在内。"
           }
         }
       }

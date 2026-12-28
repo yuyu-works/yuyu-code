@@ -60,6 +60,8 @@ export interface SessionDraft {
   /** Identify a Bot draft across retries, even if the destination write outlives its flush. */
   botDraftVersion?: string;
   movedBotVersion?: string;
+  /** The server and account using the original first-message key. */
+  firstOwner?: string;
   /** A write may succeed even when its flush fails. Match retries by inbox item. */
   importedShares?: DraftShare[];
   text: string;
@@ -74,7 +76,7 @@ export interface SessionDraft {
   shareSends?: SharedSessionSend[];
   refs?: ContentRefItem[];
   options?: DraftOptions;
-  /** The send of what is in the box, when no answer came to it. Dropped once the box is empty. */
+  /** An unanswered first Bot send belongs to its chat even when the box is empty. */
   pending?: PendingSend;
   /** Messages on their way from the box, saved so that none is lost when the app is stopped now. */
   outgoing?: HeldMessage[];
@@ -87,8 +89,12 @@ export interface DraftStorage {
   read(id: string): string;
   /** Null removes the saved draft. */
   write(id: string, encoded: string | null): Promise<void>;
-  /** Enumerate inside the same queue as writes, including records never loaded here. */
+  /** Retire this pairing before allowing its old records to be collected. */
   removePrefix(prefix: string): Promise<void>;
+  /** Durable stores must isolate the old records before committing a local removal. */
+  forgetPairing?(prefix: string, forget: () => Promise<boolean>): Promise<boolean>;
+  /** Retry only the cleanup, without retiring the current pairing. */
+  retryCleanup?(failed: (prefix: string) => void): void;
 }
 
 /** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
@@ -96,6 +102,40 @@ export type DraftProblem = 'draft' | 'invalid' | 'delivery';
 
 export function firstMessageDraftId(hostId: string, botId: string, chatId: string): string {
   return `${hostId}/bot-chat/${botId}/${chatId}`;
+}
+
+export function isFirstBotSend(id: string, send: PendingSend | undefined): boolean {
+  return send !== undefined && id.startsWith(firstMessageDraftId(id.split('/')[0], send.scope, ''));
+}
+
+interface FirstBotDelivery {
+  remainingText: string;
+  fileIds: string[];
+}
+
+/** Match the delivered part of sentMessage, even when the entire follow-up has changed. */
+export function firstBotDelivery(id: string, draft: SessionDraft): FirstBotDelivery | undefined {
+  const send = draft.pending;
+  if (!send || !isFirstBotSend(id, send)) return undefined;
+  let parts: Object[];
+  try {
+    parts = JSON.parse(send.message) as Object[];
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parts) || typeof parts[0] !== 'string' || !Array.isArray(parts[1]) ||
+    !parts[1].every((key: Object): boolean => typeof key === 'string')) return undefined;
+  const original = parts[0];
+  let remainingText = draft.text;
+  if (send.firstFollowUp !== null && remainingText.trim() === original) {
+    remainingText = '';
+  } else if (typeof send.firstFollowUp === 'string') {
+    // The joined follow-up can be edited in full.
+    const text = remainingText.trimStart();
+    const split = text.indexOf('\n\n', original.length);
+    if (split >= 0 && text.slice(0, split).trimEnd() === original) remainingText = text.slice(split + 2);
+  }
+  return { remainingText, fileIds: parts[1] as string[] };
 }
 
 export function refKey(ref: ContentRefItem): string {
@@ -133,7 +173,7 @@ export function canHold(item: HeldMessage): boolean {
 }
 
 // What was on its way when the app was stopped, or taken from the outbox, may have arrived.
-function withUnanswered(draft: SessionDraft): SessionDraft {
+function withUnanswered(id: string, draft: SessionDraft): SessionDraft {
   const unsure = (item: HeldMessage): HeldMessage => withSessionChanges(item, {
     sending: false, send: item.send === undefined ? undefined : withSessionChanges(item.send, { unsure: true }) });
   const outgoing = (draft.outgoing ?? []).map(unsure);
@@ -145,6 +185,18 @@ function withUnanswered(draft: SessionDraft): SessionDraft {
   const first = outgoing[0];
   if (outgoing.length === 1 && boxIsEmpty(next)) {
     return withSessionChanges(next, { text: first.text, attachments: first.attachments, refs: first.refs, pending: first.send });
+  }
+  // Like a button timeout, a restart must keep the first Bot request out of the session queue.
+  // A receipt can then retire just the original prefix and leave the follow-up in its chat.
+  const send = first.send;
+  if (outgoing.length === 1 && send && isFirstBotSend(id, send)) {
+    const joined = first.text.length > 0 && next.text.length > 0;
+    return withSessionChanges(next, {
+      text: joined ? `${first.text}\n\n${next.text}` : first.text || next.text,
+      attachments: (first.attachments ?? []).concat(next.attachments ?? []),
+      refs: withRefs(first.refs ?? [], next.refs ?? []),
+      pending: joined ? withSessionChanges(send, { firstFollowUp: next.text }) : send,
+    });
   }
   // The rest wait in the outbox. One that cannot is put back as text, which `load` reports.
   return withSessionChanges(next, { held: outgoing.map((item: HeldMessage): HeldMessage => canHold(item) ? item
@@ -283,6 +335,7 @@ function decodeStoredDraft(value: StoredDraft): SessionDraft {
     (value.sharedFileIds !== undefined && (!Array.isArray(value.sharedFileIds) ||
       value.sharedFileIds.some((id: string): boolean => typeof id !== 'string'))) ||
     (value.attachmentHost !== undefined && typeof value.attachmentHost !== 'string') ||
+    (value.firstOwner !== undefined && typeof value.firstOwner !== 'string') ||
     (value.outgoing !== undefined && !Array.isArray(value.outgoing)) ||
     value.held.concat(value.outgoing ?? []).some((message: HeldMessage): boolean => !isObject(message) ||
       !validRecords(message.attachments) || typeof message.id !== 'string' || typeof message.text !== 'string' ||
@@ -372,18 +425,20 @@ export class ComposerDrafts {
   private readonly automaticHosts: Set<string> = new Set();
   private readonly dirty: Set<string> = new Set();
   private readonly deleting: Set<string> = new Set();
-  private readonly deletingHosts: Set<string> = new Set();
   private readonly moves: Map<string, Promise<boolean>> = new Map();
   private readonly recovered?: (id: string, draft: SessionDraft) => void;
+  private readonly autoSaving?: (id: string, write: Promise<boolean>) => void;
   private readonly timers: Map<string, number> = new Map();
   private openId: string | null = null;
 
   constructor(storage: DraftStorage, problem: (id: string, problem: DraftProblem) => void, delay: number = 1000,
-    recovered?: (id: string, draft: SessionDraft) => void) {
+    recovered?: (id: string, draft: SessionDraft) => void,
+    autoSaving?: (id: string, write: Promise<boolean>) => void) {
     this.storage = storage;
     this.problem = problem;
     this.delay = delay;
     this.recovered = recovered;
+    this.autoSaving = autoSaving;
   }
 
   private read(id: string): SessionDraft | undefined {
@@ -396,7 +451,7 @@ export class ComposerDrafts {
       this.moveInvalid(id, encoded);
       return undefined;
     }
-    draft = withUnanswered(draft);
+    draft = withUnanswered(id, draft);
     const uncertain = draft.held.filter((item: HeldMessage): boolean => item.sending === true);
     if (uncertain.length > 0) {
       draft = withSessionChanges(draft, {
@@ -446,6 +501,20 @@ export class ComposerDrafts {
 
   isUnread(id: string): boolean { return this.unread.has(id); }
 
+  /** Keep the old chat key for its owner. A second account can have its own draft on the same host. */
+  firstDraftKey(id: string, owner: string): string {
+    const draft = this.load(id);
+    if (draft.firstOwner === owner) return id;
+    const scoped = `${id}/${owner}`;
+    if (draft.firstOwner !== undefined) return scoped;
+    // The original draft may have been sent while this account was away.
+    const other = this.load(scoped);
+    if (this.isUnread(scoped) || draftHasContent(other) || other.pending !== undefined) return scoped;
+    this.replace(id, withSessionChanges(draft, { firstOwner: owner }));
+    if (draft.pending || draftHasContent(draft)) void this.save(id);
+    return id;
+  }
+
   needsDiscardConfirmation(id: string): boolean {
     if (this.unread.has(id) || this.moves.has(id)) return true;
     try {
@@ -456,7 +525,7 @@ export class ComposerDrafts {
   }
 
   private removing(id: string): boolean {
-    return this.deleting.has(id) || this.deletingHosts.has(id.slice(0, id.indexOf('/') + 1));
+    return this.deleting.has(id);
   }
 
   /** Retry only on a write or an explicit action, never on a render or an options refresh. */
@@ -471,9 +540,14 @@ export class ComposerDrafts {
     let draft: SessionDraft;
     try {
       const saved = this.read(id);
+      if (edits.firstOwner && saved?.firstOwner && edits.firstOwner !== saved.firstOwner) {
+        this.problem(id, 'draft');
+        return false;
+      }
       if (!saved) draft = edits;
       else if (this.automaticHosts.has(id) && !draftHasContent(edits)) draft = saved;
       else draft = recoverDraft(saved, edits);
+      if (edits.firstOwner && !draft.firstOwner) draft = withSessionChanges(draft, { firstOwner: edits.firstOwner });
     } catch {
       this.problem(id, 'draft');
       return false;
@@ -578,7 +652,13 @@ export class ComposerDrafts {
   change(id: string, changes: Partial<SessionDraft>): SessionDraft {
     if (this.removing(id)) return this.load(id);
     let next = withSessionChanges(this.load(id), changes);
-    if (next.pending !== undefined && boxIsEmpty(next)) next = withSessionChanges(next, { pending: undefined });
+    if (next.pending && next.text.length === 0 && isFirstBotSend(id, next.pending)) {
+      // The request still needs confirmation, but even an identical retyped message is a new draft.
+      const pending = withSessionChanges(next.pending, { firstFollowUp: null });
+      next = withSessionChanges(next, { pending });
+    } else if (next.pending && boxIsEmpty(next)) {
+      next = withSessionChanges(next, { pending: undefined });
+    }
     this.drafts.set(id, next);
     if (this.unread.has(id) && Object.keys(changes).every((key: string): boolean => key === 'options')) return next;
     this.automaticHosts.delete(id);
@@ -591,7 +671,7 @@ export class ComposerDrafts {
   /** The options to show again with a draft. Those of a message sent or emptied since are dropped. */
   restoreOptions(id: string, uploadHost?: string): DraftOptions | undefined {
     const draft = this.load(id);
-    if (activeDraftHasContent(draft)) return draft.options;
+    if (activeDraftHasContent(draft) || isFirstBotSend(id, draft.pending)) return draft.options;
     // A live upload has no attachment record yet when the editor reopens.
     if (uploadHost !== undefined && draft.attachmentHost === uploadHost && draft.options?.hostId === uploadHost) {
       return draft.options;
@@ -600,10 +680,15 @@ export class ComposerDrafts {
     return undefined;
   }
 
+  private autoSave(id: string): void {
+    const write = this.save(id);
+    this.autoSaving?.(id, write);
+  }
+
   flush(id: string): void {
     if (this.deleting.has(id)) void this.discard(id);
     else if (this.dirty.has(id) || this.timers.has(id) ||
-      (this.unread.has(id) && draftHasContent(this.load(id)))) void this.save(id);
+      (this.unread.has(id) && draftHasContent(this.load(id)))) this.autoSave(id);
   }
 
   flushAll(): void {
@@ -612,7 +697,7 @@ export class ComposerDrafts {
     for (const id of this.dirty) pending.add(id);
     for (const id of this.deleting) pending.add(id);
     for (const id of pending) this.flush(id);
-    for (const prefix of this.deletingHosts) void this.discardPrefix(prefix);
+    this.storage.retryCleanup?.((prefix: string): void => this.problem(prefix, 'draft'));
   }
 
   private cancelTimer(id: string): void {
@@ -642,14 +727,26 @@ export class ComposerDrafts {
     }
   }
 
-  async discardPrefix(prefix: string): Promise<void> {
-    this.deletingHosts.add(prefix);
+  clearPrefix(prefix: string): void {
     for (const id of this.drafts.keys()) {
-      if (id.startsWith(prefix)) this.clear(id);
+      if (id.startsWith(prefix)) {
+        this.clear(id);
+        this.deleting.delete(id);
+      }
     }
+  }
+
+  async forgetPairing(prefix: string, forget: () => Promise<boolean>): Promise<boolean> {
+    if (this.storage.forgetPairing) return this.storage.forgetPairing(prefix, forget);
+    if (!await forget()) return false;
+    await this.discardPrefix(prefix);
+    return true;
+  }
+
+  async discardPrefix(prefix: string): Promise<void> {
+    this.clearPrefix(prefix);
     try {
       await this.storage.removePrefix(prefix);
-      this.deletingHosts.delete(prefix);
     } catch {
       this.problem(prefix, 'draft');
     }
@@ -664,7 +761,8 @@ export class ComposerDrafts {
       const move = this.moves.get(id);
       if (move !== undefined && (!await move || this.removing(id))) return false;
       const draft = this.load(id);
-      await this.storage.write(id, draftHasContent(draft) ? JSON.stringify(draft) : null);
+      const keep = draftHasContent(draft) || isFirstBotSend(id, draft.pending);
+      await this.storage.write(id, keep ? JSON.stringify(draft) : null);
       if (this.drafts.get(id) === draft) this.dirty.delete(id);
       return true;
     } catch {
@@ -675,6 +773,6 @@ export class ComposerDrafts {
 
   private schedule(id: string): void {
     clearTimeout(this.timers.get(id));
-    this.timers.set(id, setTimeout((): void => { void this.save(id); }, this.delay));
+    this.timers.set(id, setTimeout((): void => this.autoSave(id), this.delay));
   }
 }

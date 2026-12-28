@@ -2,7 +2,12 @@
 // ('main') and paired desktop apps (by port id), so any connected client can list and reference
 // them without leaking across sessions or leaving stale tabs after a window or app disconnects.
 
-import { sameSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
+import { randomUUID } from 'node:crypto'
+import {
+  sameSessionBrowserTabs,
+  type BrowserTabSelection,
+  type SessionBrowserTab,
+} from '@shared/browser'
 
 /** Source id used for the host's own desktop window reports over the main control channel. */
 export const MAIN_BROWSER_SOURCE = 'main'
@@ -10,6 +15,9 @@ export const MAIN_BROWSER_SOURCE = 'main'
 interface ReportedEntry {
   tabs: SessionBrowserTab[]
   seq: number
+  revision?: number
+  /** Desktop-local id to the id shown to viewers for the lifetime of this open tab. */
+  viewerIds?: Map<string, string>
 }
 
 export interface SessionBrowserTabsChange {
@@ -26,10 +34,25 @@ export class SessionBrowserTabs {
   private readonly sessionsBySource = new Map<string, Set<string>>()
   private seq = 0
 
+  /** Page references from a list name the same tab as the desktop's local id. */
+  viewerId(source: string, sessionId: string, tabId: string): string | undefined {
+    return this.bySession.get(sessionId)?.get(source)?.viewerIds?.get(tabId)
+  }
+
+  /** Resolve a phone pick only against the bound desktop, never against a fallback list. */
+  selection(source: string, sessionId: string, viewerId: string): BrowserTabSelection | null {
+    const entry = this.bySession.get(sessionId)?.get(source)
+    if (!entry?.revision || !entry.viewerIds) return null
+    for (const [tabId, id] of entry.viewerIds) {
+      if (id === viewerId) return { sessionId, tabId, revision: entry.revision, order: ++this.seq }
+    }
+    return null
+  }
+
   /**
    * Effective browser tabs for `sessionId`. Prefers `preferredSource` when it holds tabs (matching
-   * where browser tool calls currently route); otherwise falls back to the most recently updated
-   * source that holds tabs.
+   * where browser tool calls currently route). Keep the read-only fallback for older desktops,
+   * but never offer another desktop's selectable tabs in place of the bound desktop's.
    */
   list(sessionId: string, preferredSource?: string | null): SessionBrowserTab[] {
     const sources = this.bySession.get(sessionId)
@@ -40,7 +63,7 @@ export class SessionBrowserTabs {
     }
     let best: ReportedEntry | null = null
     for (const entry of sources.values()) {
-      if (entry.tabs.length === 0) continue
+      if (entry.tabs.length === 0 || (preferredSource && entry.revision)) continue
       if (!best || entry.seq > best.seq) best = entry
     }
     return best ? cloneTabs(best.tabs) : []
@@ -65,7 +88,26 @@ export class SessionBrowserTabs {
         sources = new Map()
         this.bySession.set(sessionId, sources)
       }
-      sources.set(source, { tabs: cloneTabs(tabs), seq: ++this.seq })
+      const reported = cloneTabs(tabs)
+      const revision = reported.find((tab) => tab.active)?.selectionRevision
+      const previous = sources.get(source)
+      if (
+        previous?.revision !== undefined &&
+        revision !== undefined &&
+        revision < previous.revision
+      )
+        return null
+      // Phones echo only the id. Different desktops can both call their second tab "t2".
+      // Keep each id stable across title, navigation and selection updates on the same desktop.
+      const viewerIds = revision ? new Map<string, string>() : undefined
+      for (const tab of reported) {
+        delete tab.selectionRevision
+        if (!viewerIds) continue
+        const id = previous?.viewerIds?.get(tab.id) ?? randomUUID()
+        viewerIds.set(tab.id, id)
+        tab.id = id
+      }
+      sources.set(source, { tabs: reported, seq: ++this.seq, revision, viewerIds })
       let sessions = this.sessionsBySource.get(source)
       if (!sessions) {
         sessions = new Set()
