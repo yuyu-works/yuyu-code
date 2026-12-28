@@ -4,16 +4,15 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as botModel from '../main/ets/yuyu/parity/YuyuBotChatsModel.ts';
-import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import * as homeText from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as project from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
+import { workflowParts } from './workflow-parts.mjs';
 
 const scope = {
-  ...kit, ...words, scaledFont: (size, index) => index === 6 ? size * 1.32 : size,
-  agentMarkMedia: () => null, popMenuOptions: () => ({}),
-  ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
+  ...workflowParts({ scaledFont: (size, index) => index === 6 ? size * 1.32 : size }), ...words,
+  popMenuOptions: () => ({}),
 };
 scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
 const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', scope);
@@ -103,8 +102,7 @@ Object.assign(scope, project, home, homeText, {
     for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i), i);
   },
 });
-for (const path of ['theme/ProjectStrings', 'theme/HomeNewSessionStrings', 'theme/BotV2Strings',
-  'theme/SessionStrings', 'theme/RequestStrings', 'components/RequestCopy',
+for (const path of ['theme/RequestStrings', 'components/RequestCopy', 'components/WorkflowRecord',
   'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuProjectListPage']) {
   Object.assign(scope, load(path + '.ets', scope));
 }
@@ -216,7 +214,7 @@ test('one batch contributes three running sessions or all its sessions to the da
   }
 });
 
-Object.assign(scope, botModel, { partsWords });
+Object.assign(scope, botModel);
 const { YuyuBotChatsPage } = load('yuyu/parity/YuyuBotChatsPage.ets', scope);
 const chat = (id, extra = {}) => ({
   id, kind: 'user', title: id, sessionId: id, createdAt: now, updatedAt: now, archived: false, ...extra,
@@ -421,15 +419,17 @@ test('workflow progress expands in the same card, and only steps with sessions c
       onOpenSession: (...args) => chosen.push(args), onOpenTask: (...args) => chosen.push(args),
     });
     const label = display.language === 'en' ? 'Step 2 of 3' : '第 2 步，共 3 步';
+    const unfold = () => controls(page).find(c => c.label.startsWith(' · 2/3 chevron-')).press();
     assert.equal(all(page, 'Canvas').length, 1);
+    assert.ok(all(page, 'Row').some(row => row.accessibilityText?.[0] === label));
     assert.doesNotMatch(textOn(page), /Review by hand/);
-    press(page, label);
+    unfold();
     assert.match(textOn(page), /Outline.*Publish.*(Round 2|第 2 轮).*Review by hand/);
     assert.equal(all(page, 'Circle').filter(c => c.width?.[0] === 14).length, 1);
     assert.equal(controls(page).some(c => c.label.includes('Review by hand')), false);
     press(page, 'Outline');
     press(page, display.language === 'en' ? 'Round 2' : '第 2 轮');
-    press(page, label);
+    unfold();
     assert.doesNotMatch(textOn(page), /Outline/);
     press(page, 'Export');
     assert.deepEqual(chosen, [['a', 'a/first'], ['a', 'a/second'], ['a', 'workflow']]);

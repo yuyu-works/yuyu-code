@@ -12,6 +12,7 @@ import * as requestStore from '../main/ets/state/RequestStore.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
 import { openApp } from './app-store.mjs';
+import { workflowParts } from './workflow-parts.mjs';
 
 const HOST_A = 'host-mac-studio';
 const HOST_B = 'host-mac-mini';
@@ -287,6 +288,7 @@ test('ProjectBotsAtWorkSheet drops avatar and Open button after first frame when
 });
 
 const projectParts = {
+  ...workflowParts(),
   ...baseParts,
   botWorkAskedInChats: () => new Set(),
   openRequestHeadline: () => '',

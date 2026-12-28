@@ -65,6 +65,12 @@ import { NewSubSessionPage } from './NewSubSessionPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
+import { WorkflowMovedNotice, WorkflowRecordList } from '../components/WorkflowRecord';
+import { backSteps } from '../state/BackSteps';
+import { movedNotice, recordLabel, RECORD_SINCE_KEY, WorkflowRecords } from '../yuyu/YuyuWorkflowRecord';
+import type { RecordedWorkflow } from '../yuyu/YuyuWorkflowRecord';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
+import { asksToStart } from '../yuyu/YuyuWorkflowSuggestion';
 
 interface ProjectPinWireParams {
   path: string | null;
@@ -117,7 +123,10 @@ export struct ProjectPage {
   @State renameTarget: SessionSummary | null = null;
   @State archiveChildrenAsk: ArchiveChildrenAsk | null = null;
   @State subSessionParentId: string = '';
+  @State private recordShown: boolean = false;
+  @StorageLink(RECORD_SINCE_KEY) recordSince: number = 0;
   @State private nowMs: number = Date.now();
+  private records: WorkflowRecords = new WorkflowRecords();
   private scroller: ListScroller = new ListScroller();
   private tickTimer: number = -1;
 
@@ -189,7 +198,7 @@ export struct ProjectPage {
       .filter((s: SessionSummary): boolean => s.hostId === this.hostId && !dustSessions.has(s.id));
     const tasks = this.store.tasks
       .filter((t): boolean => t.hostId === this.hostId && !dustTasks.has(`${t.hostId}/task/${t.id}`));
-    const groups = buildHomeGroups(sessions, tasks, this.store.taskSessions, this.hostId);
+    const groups = buildHomeGroups(sessions, tasks, this.store.taskSessions, this.hostId, this.store.unlistedSessions());
     return groups.needsYou.concat(groups.running).concat(groups.recent);
   }
 
@@ -255,6 +264,15 @@ export struct ProjectPage {
       }
     }
     return n;
+  }
+
+  private recorded(): RecordedWorkflow[] {
+    return this.records.read(this.store.tasks, this.store.archivedSessions, this.store.botSessions,
+      this.store.subSessions, this.store.sessions).of(this.hostId, this.activePath);
+  }
+
+  private movedLines(): string[] {
+    return this.searchQuery.trim().length > 0 ? [] : movedNotice(this.recorded(), this.recordSince, this.lang());
   }
 
   private waitingElsewhere(): number {
@@ -334,6 +352,8 @@ export struct ProjectPage {
     if (sid === undefined) return '';
     const askState = this.store.pendingAsksBySession[sid];
     if (askState === undefined || askState.requests.length === 0) return '';
+    // Its row already says so.
+    if (asksToStart(askState.requests)) return '';
     return openRequestHeadline(askState.requests[0], node.projectPath, this.hostName(), this.lang());
   }
 
@@ -1109,6 +1129,15 @@ export struct ProjectPage {
 
         // Grouped sessions list
         List({ space: 4, scroller: this.scroller }) {
+          if (this.movedLines().length > 0) {
+            ListItem() {
+              WorkflowMovedNotice({
+                lines: this.movedLines(), palette: this.palette, language: this.lang(),
+                textSizeIndex: this.store.textSizeIndex, onRead: (): void => { this.recordSince = 0; },
+              });
+            }
+            .padding({ left: 16, right: 16, top: 4, bottom: 4 });
+          }
           if (this.sessionGroups().length === 0) {
             ListItem() {
               Column({ space: 8 }) {
@@ -1209,6 +1238,34 @@ export struct ProjectPage {
             }, (group: ProjectSessionGroup): string => `${group.key}:${group.nodes.length}`);
           }
 
+          // Workflows that were stopped or gave their result back
+          if (this.recorded().length > 0) {
+            ListItem() {
+              Row({ space: 10 }) {
+                YuyuIcon({ icon: 'flowchart', iconSize: 16, tint: this.palette.ink3 });
+                Text(returnCopy(this.lang()).record)
+                  .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink2)
+                  .layoutWeight(1);
+                Text(String(this.recorded().length))
+                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+              .borderRadius(14)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .alignItems(VerticalAlign.Center)
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(recordLabel(this.recorded().length, this.lang()))
+              .onClick((): void => { this.recordShown = true; });
+            }
+            .padding({ left: 16, right: 16, top: 12 });
+          }
+
           // Archived sessions count row at foot
           if (this.archivedCountInProject() > 0) {
             ListItem() {
@@ -1231,7 +1288,7 @@ export struct ProjectPage {
               .alignItems(VerticalAlign.Center)
               .onClick((): void => this.onOpenArchived(this.hostId, this.activePath));
             }
-            .padding({ left: 16, right: 16, top: 12 });
+            .padding({ left: 16, right: 16, top: this.recorded().length > 0 ? 4 : 12 });
           }
 
           // Safe bottom room for floating ProjectNewSessionBar
@@ -1399,6 +1456,23 @@ export struct ProjectPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.palette.app);
+    .backgroundColor(this.palette.app)
+    .bindSheet($$this.recordShown, this.RecordSheet, {
+      height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
+      onWillAppear: (): void => backSteps.notifyCover(),
+    });
+  }
+
+  @Builder
+  private RecordSheet() {
+    WorkflowRecordList({
+      runs: this.recorded(), faint: !this.hostOnline(), palette: this.palette, language: this.lang(),
+      isDark: this.isDark, textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
+      onClose: (): void => { this.recordShown = false; },
+      onOpen: (taskId: string): void => {
+        this.recordShown = false;
+        if (this.onOpenTask !== undefined) this.onOpenTask(this.hostId, taskId);
+      },
+    });
   }
 }
