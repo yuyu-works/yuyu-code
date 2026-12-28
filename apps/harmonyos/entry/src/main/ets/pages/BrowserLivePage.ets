@@ -905,7 +905,7 @@ export struct BrowserLivePage {
                   .width('100%').height('100%').objectFit(ImageFit.Contain);
               } else {
                 Column({ space: 10 }) {
-                  YuyuIcon({ icon: 'globe', iconSize: 28, tint: this.palette.control });
+                  YuyuIcon({ icon: 'globe', iconSize: 28, tint: this.palette.ink3 });
                   Text(this.tabTitleOf(this.currentTab()!))
                     .fontSize(15).fontWeight(600).fontColor(this.palette.ink).textAlign(TextAlign.Center)
                     .maxLines(2);

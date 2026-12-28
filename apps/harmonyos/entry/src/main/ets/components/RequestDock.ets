@@ -2754,14 +2754,14 @@ export struct RequestDock {
                           .fontSize(scaledFont(10.5, this.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(gl.grant.kind === 'mcp_tool'
-                            ? this.approvalPalette().control
+                            ? this.approvalPalette().ink2
                             : (gl.grant.kind === 'ssh'
                               ? botSshTone(gl.grant.level, this.approvalPalette()).ink
                               : botGrantTone(gl.grant.level, this.approvalPalette()).ink))
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                           .borderRadius(999)
                           .backgroundColor(gl.grant.kind === 'mcp_tool'
-                            ? this.approvalPalette().controlTint
+                            ? this.approvalPalette().subtle
                             : (gl.grant.kind === 'ssh'
                               ? botSshTone(gl.grant.level, this.approvalPalette()).tint
                               : botGrantTone(gl.grant.level, this.approvalPalette()).tint));

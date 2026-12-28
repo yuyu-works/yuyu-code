@@ -310,7 +310,7 @@ export struct HostDiagnosticsSection {
               ? `${hostVerboseHoursLeft(this.diag(), this.nowMs)} ${hostAdminStrings(this.language).detailedRecordsHoursLeft}`
               : hostAdminStrings(this.language).detailedRecordsSubtitle)
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(isHostVerboseActive(this.diag(), this.nowMs) ? this.palette.control : this.palette.ink3);
+              .fontColor(this.palette.ink3);
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1);

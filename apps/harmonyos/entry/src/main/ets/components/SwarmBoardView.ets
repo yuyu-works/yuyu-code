@@ -407,7 +407,7 @@ export struct SwarmBoardView {
             Text(this.copy().swarmBoardLive)
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink3)
               .maxLines(1)
               .padding({ left: 6 })
               .flexShrink(0);

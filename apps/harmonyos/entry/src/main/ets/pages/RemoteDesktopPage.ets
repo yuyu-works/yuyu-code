@@ -824,7 +824,7 @@ struct DesktopStage {
   private RelayNotice() {
     Scroll() {
       Column({ space: 18 }) {
-        YuyuIcon({ icon: 'relay', iconSize: 32, tint: this.palette.control });
+        YuyuIcon({ icon: 'relay', iconSize: 32, tint: this.palette.iconInk });
         Text(this.copy().rdAsk.replace('%s', () => this.switchPrompt || this.info.approval))
           .fontSize(21).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center).fontColor(this.palette.ink);
         Text(this.copy().rdPrivacy).fontSize(15).fontColor(this.palette.ink2).lineHeight(23);

@@ -1009,13 +1009,13 @@ export struct BotChangeCard {
                       .fontSize(scaledFont(11, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(gl.grant.kind === 'mcp_tool'
-                        ? this.palette.control
+                        ? this.palette.ink2
                         : (gl.grant.kind === 'ssh'
                           ? botSshTone(gl.grant.level, this.palette).ink
                           : botGrantTone(gl.grant.level, this.palette).ink))
                       .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
                       .backgroundColor(gl.grant.kind === 'mcp_tool'
-                        ? this.palette.controlTint
+                        ? this.palette.subtle
                         : (gl.grant.kind === 'ssh'
                           ? botSshTone(gl.grant.level, this.palette).tint
                           : botGrantTone(gl.grant.level, this.palette).tint))
@@ -1024,9 +1024,9 @@ export struct BotChangeCard {
                     Text(botV2Strings(this.lang).alwaysAllowedBadge)
                       .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.control)
+                      .fontColor(this.palette.ink2)
                       .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                      .backgroundColor(this.palette.controlTint)
+                      .backgroundColor(this.palette.subtle)
                       .borderRadius(999);
                   } else if (gl.grant.kind === 'ssh') {
                     BotSshLevelPill({

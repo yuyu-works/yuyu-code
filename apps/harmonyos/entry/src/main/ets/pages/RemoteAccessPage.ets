@@ -2096,10 +2096,10 @@ export struct RemoteAccessPage {
                         : remoteInboxDefaultBadge(this.strings.language))
                         .fontSize(scaledFont(11, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.inboxIsCustomDir() ? this.palette.primaryInk : this.palette.ink3)
+                        .fontColor(this.palette.ink3)
                         .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                         .borderRadius(999)
-                        .backgroundColor(this.inboxIsCustomDir() ? this.palette.primaryBg : this.palette.subtle);
+                        .backgroundColor(this.palette.subtle);
                     }
                     .width('100%');
 
@@ -2136,7 +2136,7 @@ export struct RemoteAccessPage {
                 if (this.inboxActiveTransferCount() > 0) {
                   Text(remoteInboxActiveTransfersText(this.strings.language, this.inboxActiveTransferCount()))
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.primaryInk)
+                    .fontColor(this.palette.ink2)
                     .width('100%');
 
                   Divider().color(this.palette.lineSubtle).strokeWidth(0.5);

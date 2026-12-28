@@ -562,7 +562,7 @@ export struct ComputerLiveView {
     Scroll() {
       Column({ space: 12 }) {
         if (this.windowState.pendingNodeName.length > 0) {
-          YuyuIcon({ icon: 'relay', iconSize: 28, tint: this.palette.control });
+          YuyuIcon({ icon: 'relay', iconSize: 28, tint: this.palette.iconInk });
           Text(formatLiveCopy(this.ui().approveNodeTitle, 'name', this.windowState.pendingNodeName))
             .fontSize(16).fontWeight(600).fontColor(this.palette.ink).textAlign(TextAlign.Center);
           Text(this.ui().approveNodePrivacy)

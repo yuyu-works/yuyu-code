@@ -423,9 +423,9 @@ export struct ArtifactVersionsSheet {
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
                     if (v.version === this.headVersion) {
                       Text(this.copy().latestTag).fontSize(10.5).fontWeight(600)
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.ink2)
                         .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-                        .borderRadius(6).backgroundColor(this.palette.controlTint);
+                        .borderRadius(6).backgroundColor(this.palette.subtle);
                     }
                   }
                   Text(v.author !== undefined

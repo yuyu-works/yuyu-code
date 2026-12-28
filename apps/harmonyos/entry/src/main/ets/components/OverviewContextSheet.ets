@@ -378,7 +378,7 @@ export struct OverviewContextSheet {
               Text(msg.isUser ? overviewStrings(this.lang).sheetYou : overviewStrings(this.lang).sheetAgent)
                 .fontSize(scaledFont(11, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(msg.isUser ? this.palette.control : this.palette.ink3);
+                .fontColor(msg.isUser ? this.palette.ink2 : this.palette.ink3);
               if (containsArtifactLink(msg.text)) {
                 MarkdownText({
                   blocks: parseMarkdown(msg.text),

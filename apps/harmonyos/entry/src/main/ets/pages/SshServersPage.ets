@@ -1829,7 +1829,7 @@ export struct SshServersPage {
                   Text(rec.action)
                     .fontSize(scaledFont(12, this.textScaleIndex))
                     .fontWeight(600)
-                    .fontColor(rec.action === 'host_key_mismatch' ? this.palette.danger : this.palette.control)
+                    .fontColor(rec.action === 'host_key_mismatch' ? this.palette.danger : this.palette.ink2)
                   if (rec.serverAlias !== undefined) {
                     Text(` · ${rec.serverAlias}`)
                       .fontSize(scaledFont(13, this.textScaleIndex))

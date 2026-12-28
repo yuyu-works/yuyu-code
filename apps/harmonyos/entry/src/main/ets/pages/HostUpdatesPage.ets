@@ -214,10 +214,10 @@ export struct HostUpdatesPage {
                   }
                 } else if (this.store.hostUpdateAccepted(this.hostId)) {
                   Text(updateProcessingText(this.strings.language))
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 } else if (effectiveUpdatePhase(this.status()!) === 'restarting' || trackerIsRestarting(this.tracker())) {
                   Text(hostAdminStrings(this.strings.language).updateRestarting)
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 } else if (this.status()!.stateKind === 'off') {
                   Text(this.status()!.offReason === 'development'
                     ? hostAdminStrings(this.strings.language).updateOffDev

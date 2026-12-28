@@ -1170,14 +1170,14 @@ export struct BotWorkHeaderPill {
 
   build() {
     Row({ space: 6 }) {
-      YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.control });
+      YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.ink2 });
       Text(this.botName.length > 0 ? this.botName : sessionStrings(this.lang).botWorkHeaderLabel)
         .fontSize(scaledFont(12, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.control)
+        .fontColor(this.palette.ink)
         .maxLines(1);
       if (this.canTap) {
-        YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.control });
+        YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.ink3 });
       }
     }
     .padding({ left: 10, right: this.canTap ? 8 : 10, top: 5, bottom: 5 })
