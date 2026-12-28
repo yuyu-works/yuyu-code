@@ -1236,7 +1236,7 @@ export class RequestCards {
       this.host.touch(live.id)
       this.host.updateBadge()
     }
-    resolve?.(answer)
+    resolve?.(device && answer.decision === 'change' ? { ...answer, remote: true } : answer)
   }
 
   /**
