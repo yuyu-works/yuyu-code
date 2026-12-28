@@ -3,6 +3,7 @@ import {
   type BrowserOriginDecision,
   type BrowserCallAnswer,
   parseSessionBrowserTabs,
+  SESSION_BROWSER_TAB_LIMITS,
 } from '@shared/browser'
 import {
   none,
@@ -114,6 +115,10 @@ export function computerValidators(): ValidatorsOf<
       return { sessionId: sessionId(o), outcome: o.outcome }
     },
     'browser.tabs': (params) => ({ sessionId: sessionId(fields(params)) }),
+    'browser.selectTab': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), tabId: string(o, 'tabId', SESSION_BROWSER_TAB_LIMITS.id) }
+    },
     'browser.reportTabs': (params) => {
       const o = fields(params)
       const tabs = parseSessionBrowserTabs(o.tabs)

@@ -1132,6 +1132,7 @@ async function start(): Promise<void> {
   }
   const browserTabsReporter = new BrowserTabsReporter({
     hostOf: browserSessionHostOf,
+    selectTab: (sessionId, tabId) => browserViewsRef.current?.selectTab(sessionId, tabId),
     reportLocal: (sessionId, tabs) => hostRef.current?.browserTabs(sessionId, tabs),
     syncLocal: (sessions) => hostRef.current?.syncBrowserTabs(sessions),
     reportRemote: (hostId, sessionId, tabs) =>
@@ -1833,7 +1834,7 @@ async function start(): Promise<void> {
     onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
     onSyncedDataChanged: () => configSyncRef?.localChanged(),
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
-    browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
+    ...browserTabsReporter.localHostHandlers(),
     browserBoundSessions: () =>
       externalBrowser
         .boundSessionIds()
@@ -2422,6 +2423,7 @@ async function start(): Promise<void> {
   )
   const hostSessions: HostSessions = new HostSessions({
     browserCall: (hostId, call) => void remoteBrowser.call(hostId, call),
+    selectBrowserTab: (hostId, event) => browserTabsReporter.selectTab(hostId, event),
     originDecided: (hostId, event) => remoteBrowser.originDecided(hostId, event),
     browserEvent: (hostId, event) => remoteBrowser.browserEvent(hostId, event),
     attention: (hostId, sent) => {
