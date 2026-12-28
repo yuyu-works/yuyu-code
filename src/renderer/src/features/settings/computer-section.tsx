@@ -1,9 +1,11 @@
+import { productName } from '@shared/yuyu/brand'
 import { useCallback, useEffect, useState } from 'react'
 import { Cursor01Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { ComputerApp, ComputerUseStatus } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
+import { permissionDescription } from '@renderer/lib/mac-permissions'
 import { macControlPermission } from '@shared/yuyu/mac-permissions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { errorMessage } from '@renderer/lib/host'
@@ -190,7 +192,11 @@ export function buildComputerUseSection({
         ? t('computer.groups.permissionsRemote')
         : t('computer.groups.permissions'),
     {
-      note: showMacPermissions ? <GroupNote>{t('computer.permission.note')}</GroupNote> : undefined,
+      note: showMacPermissions ? (
+        <GroupNote>
+          {i18n.t('yuyu:macGuide.note', { name: productName(currentLocale()) })}
+        </GroupNote>
+      ) : undefined,
     },
   )
   const allowed = group('allowed-apps', t('computer.groups.allowedApps'), {
@@ -247,11 +253,14 @@ export function buildComputerUseSection({
           {
             id: 'accessibility',
             setting: 'computer-use.accessibility',
-            ...(remote && {
-              description: i18n.t('yuyu:macControl', {
-                names: macControlPermission(currentLocale()),
-              }),
-            }),
+            description: permissionDescription(
+              remote
+                ? i18n.t('yuyu:macControl', { names: macControlPermission(currentLocale()) })
+                : t('computer.accessibility.description'),
+              'accessibility',
+              status?.accessibility === 'granted',
+              remote,
+            ),
             group: permissions,
             render: () =>
               remote ? (
@@ -266,6 +275,12 @@ export function buildComputerUseSection({
           },
           {
             id: 'screen-recording',
+            description: permissionDescription(
+              t('computer.screenRecording.description'),
+              'screen-recording',
+              status?.screenRecording === 'granted',
+              remote,
+            ),
             setting: 'computer-use.screen-recording',
             group: permissions,
             render: () =>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { SquareLock02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ComputerUseStatus } from '@shared/computer-use'
+import { permissionDescription } from '@renderer/lib/mac-permissions'
 import { macControlPermission } from '@shared/yuyu/mac-permissions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -86,6 +87,12 @@ export function useSystemPermissionsSection(): SectionDef | null {
   const rows: RowDef[] = [
     {
       id: 'full-disk-access',
+      description: permissionDescription(
+        t('systemPermissions.fullDiskAccess.description'),
+        'full-disk-access',
+        status?.fullDiskAccess === 'granted',
+        remote,
+      ),
       setting: 'system-permissions.full-disk-access',
       group,
       render: () => (
@@ -100,9 +107,14 @@ export function useSystemPermissionsSection(): SectionDef | null {
     {
       id: 'accessibility',
       setting: 'system-permissions.accessibility',
-      ...(remote && {
-        description: i18n.t('yuyu:macControl', { names: macControlPermission(currentLocale()) }),
-      }),
+      description: permissionDescription(
+        remote
+          ? i18n.t('yuyu:macControl', { names: macControlPermission(currentLocale()) })
+          : t('systemPermissions.accessibility.description'),
+        'accessibility',
+        status?.accessibility === 'granted',
+        remote,
+      ),
       group,
       render: () => (
         <SystemPermissionControl
@@ -115,6 +127,12 @@ export function useSystemPermissionsSection(): SectionDef | null {
     },
     {
       id: 'screen-recording',
+      description: permissionDescription(
+        t('systemPermissions.screenRecording.description'),
+        'screen-recording',
+        status?.screenRecording === 'granted',
+        remote,
+      ),
       setting: 'system-permissions.screen-recording',
       group,
       render: () => (

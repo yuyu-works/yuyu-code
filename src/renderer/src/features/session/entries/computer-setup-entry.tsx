@@ -1,4 +1,6 @@
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { currentLocale } from '@renderer/lib/i18n'
+import { permissionGuide } from '@renderer/lib/mac-permissions'
+import { productName } from '@shared/yuyu/brand-text'
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   CheckmarkCircle02Icon,
@@ -119,7 +121,7 @@ function Picture({ step, waiting }: { step: ComputerSetupStep; waiting: boolean 
         <Icon icon={glyph} size={12} />
         <span className="truncate">{t(`computerSetup.${step}.pane`)}</span>
       </span>
-      <PictureRow icon={<BrandIcon size={12} />} label={PRODUCT_NAME} on marked />
+      <PictureRow icon={<BrandIcon size={12} />} label={productName(currentLocale())} on marked />
       <PictureRow icon={blank} label="" on />
     </div>
   )
@@ -222,6 +224,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
     )
   }
 
+  const guide = step === 'enable' ? null : permissionGuide(step, here)
   const index = entry.steps.indexOf(step)
   const granting = step !== 'enable' && asked.has(step)
   // 开关步骤（enable）可在任意已配对客户端远程开启，仅系统级权限授权受 OS 限制须在目标主机本机完成
@@ -295,6 +298,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
                 {canAct
                   ? `${t(`computerSetup.${step}.body`, { agent: agentName })}${note ? ` ${note}` : ''}`
                   : t('computerSetup.elsewhereBody', { agent: agentName })}
+                {guide && <> {guide.description}</>}
                 {entry.workSessionId && entry.workSessionTitle && (
                   <>
                     {' '}
@@ -333,7 +337,9 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
             preview={
               canAct ? (
                 <div className="ks-setup__body">
-                  <Picture step={step} waiting={granting} />
+                  {(guide?.kind !== 'control' || granting) && (
+                    <Picture step={step} waiting={granting} />
+                  )}
                   <div className="ks-setup__steps">
                     <span className="ks-plan__label">
                       {t('computerSetup.step', { n: index + 1, count: entry.steps.length })}
