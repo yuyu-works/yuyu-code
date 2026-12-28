@@ -412,7 +412,7 @@ export class BotMoves {
       })
     const memory = memoryDir ? await collect(memoryDir, 'memory') : []
     const workspace = await collect(this.host.storage.workspaceDir(botId), 'workspace')
-    return { memory, workspace }
+    return { memory, workspace, memoryDir }
   }
 
   private async move(bot: Bot, hostId: string, skipUnread?: string): Promise<void> {
@@ -469,7 +469,7 @@ export class BotMoves {
     const avatar: BotMoveBundle['avatar'] = primaryAvatarFile
       ? (collectedAvatars.find((entry) => entry.fileName === primaryAvatarFile) ?? null)
       : null
-    const { memory, workspace } = await this.collectFiles(
+    const { memory, workspace, memoryDir } = await this.collectFiles(
       bot.id,
       budget,
       BOT_MOVE_MAX_BYTES,
