@@ -3,12 +3,12 @@ package com.anzhiyu.yuyucode.android.app
 /**
  * Filters raw `ConnectivityManager.NetworkCallback` events so initial registration callbacks,
  * duplicate `onAvailable` calls for the same network handle, unchanged `LinkProperties` renewals,
- * and stale `onLost` callbacks for superseded networks do not evict HTTP pools or interrupt
+ * and stale callbacks for superseded networks do not evict HTTP pools or interrupt
  * cold-start relay dials.
  */
 internal class NetworkTransitionFilter(
     private val initialNetworkHandle: Long?,
-    initialCellularOnly: Boolean,
+    initialCellularOnly: Boolean?,
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
 ) {
     enum class Transition {
@@ -27,96 +27,102 @@ internal class NetworkTransitionFilter(
 
     data class Decision(
         val transition: Transition,
-        val cellularOnly: Boolean,
+        val cellularOnly: Boolean?,
+        val generation: Long,
+        val stale: Boolean = false,
     )
 
+    private var generation = 0L
     private var activeNetworkHandle: Long? = initialNetworkHandle
     private var sawInitialAvailable: Boolean = false
-    private var lastCellularOnly: Boolean = initialCellularOnly
+    private var lastCellularOnly: Boolean? = initialCellularOnly
     private var lastNotifyAtMs: Long = 0L
     private var lastLinkFingerprint: String? = null
 
-    fun onAvailable(networkHandle: Long, cellularOnly: Boolean, nowMs: Long): Decision = synchronized(this) {
+    private fun decision(transition: Transition, stale: Boolean = false): Decision {
+        if (transition != Transition.NONE) generation++
+        return Decision(transition, lastCellularOnly, generation, stale)
+    }
+
+    // A queued handoff can learn its own transport, but never borrow the next network's.
+    @Synchronized
+    fun forDelivery(decision: Decision): Decision? {
+        if (decision.stale || decision.generation != generation) return null
+        if (decision.cellularOnly == lastCellularOnly) return decision
+        if (decision.transition == Transition.NONE) return null
+        return decision.copy(cellularOnly = lastCellularOnly)
+    }
+
+    fun onAvailable(networkHandle: Long, cellularOnly: Boolean?, nowMs: Long): Decision = synchronized(this) {
         if (!sawInitialAvailable && initialNetworkHandle != null && networkHandle == initialNetworkHandle) {
             sawInitialAvailable = true
-            lastCellularOnly = cellularOnly
+            if (cellularOnly != null) lastCellularOnly = cellularOnly
             lastNotifyAtMs = nowMs
-            return@synchronized Decision(Transition.NONE, cellularOnly)
+            return@synchronized decision(Transition.NONE)
         }
         sawInitialAvailable = true
         if (activeNetworkHandle == networkHandle) {
-            val flipped = cellularOnly != lastCellularOnly
-            lastCellularOnly = cellularOnly
-            if (flipped) {
-                lastNotifyAtMs = nowMs
-                return@synchronized Decision(Transition.CHANGED, cellularOnly)
-            }
-            return@synchronized Decision(Transition.NONE, cellularOnly)
+            return@synchronized updateCapabilities(cellularOnly ?: lastCellularOnly, nowMs)
         }
         activeNetworkHandle = networkHandle
         lastLinkFingerprint = null
         lastCellularOnly = cellularOnly
         lastNotifyAtMs = nowMs
-        Decision(Transition.RECOVERED, cellularOnly)
+        decision(Transition.RECOVERED)
     }
 
-    fun onLost(networkHandle: Long, cellularOnly: Boolean, nowMs: Long): Decision = synchronized(this) {
-        if (activeNetworkHandle != null && activeNetworkHandle != networkHandle) {
-            // Stale onLost for a previously superseded network must not disrupt the new active network.
-            return@synchronized Decision(Transition.NONE, lastCellularOnly)
-        }
+    fun onLost(networkHandle: Long, nowMs: Long): Decision = synchronized(this) {
+        if (networkHandle != activeNetworkHandle) return@synchronized staleDecision()
         sawInitialAvailable = true
         activeNetworkHandle = null
         lastLinkFingerprint = null
-        lastCellularOnly = cellularOnly
+        lastCellularOnly = null
         lastNotifyAtMs = nowMs
-        Decision(Transition.LOST, cellularOnly)
+        decision(Transition.LOST)
     }
 
-    fun onCapabilitiesChanged(networkHandle: Long, cellularOnly: Boolean, nowMs: Long): Decision = synchronized(this) {
-        if (activeNetworkHandle != null && activeNetworkHandle != networkHandle) {
-            return@synchronized Decision(Transition.NONE, lastCellularOnly)
-        }
-        if (cellularOnly == lastCellularOnly) {
-            return@synchronized Decision(Transition.NONE, lastCellularOnly)
-        }
+    fun onCapabilitiesChanged(networkHandle: Long, cellularOnly: Boolean?, nowMs: Long): Decision = synchronized(this) {
+        if (networkHandle != activeNetworkHandle) return@synchronized staleDecision()
+        updateCapabilities(cellularOnly, nowMs)
+    }
+
+    private fun staleDecision() = decision(Transition.NONE, stale = true)
+
+    // Learning the type for the first time is not a change of transport.
+    private fun updateCapabilities(cellularOnly: Boolean?, nowMs: Long): Decision {
+        val previous = lastCellularOnly
         lastCellularOnly = cellularOnly
+        if (previous == null || cellularOnly == null || previous == cellularOnly) {
+            return decision(Transition.NONE)
+        }
         lastNotifyAtMs = nowMs
-        Decision(Transition.CHANGED, cellularOnly)
+        return decision(Transition.CHANGED)
     }
 
     fun onLinkPropertiesChanged(
         networkHandle: Long,
         linkFingerprint: String?,
-        cellularOnly: Boolean,
+        cellularOnly: Boolean?,
         nowMs: Long,
     ): Decision = synchronized(this) {
-        if (activeNetworkHandle != null && activeNetworkHandle != networkHandle) {
-            return@synchronized Decision(Transition.NONE, lastCellularOnly)
-        }
-        if (lastLinkFingerprint == null && linkFingerprint != null) {
-            // First LinkProperties callback after registration or handoff establishes the baseline.
+        if (networkHandle != activeNetworkHandle) return@synchronized staleDecision()
+        // A snapshot lookup can fail even after the current network reported its capabilities.
+        val currentType = cellularOnly ?: lastCellularOnly
+        val sameLink = linkFingerprint == lastLinkFingerprint
+        val flipped = lastCellularOnly != null && currentType != lastCellularOnly
+        if (linkFingerprint != null && (lastLinkFingerprint == null || (sameLink && !flipped))) {
             lastLinkFingerprint = linkFingerprint
-            val flipped = cellularOnly != lastCellularOnly
-            lastCellularOnly = cellularOnly
-            if (flipped) {
-                lastNotifyAtMs = nowMs
-                return@synchronized Decision(Transition.CHANGED, cellularOnly)
-            }
-            return@synchronized Decision(Transition.NONE, lastCellularOnly)
-        }
-        if (linkFingerprint != null && linkFingerprint == lastLinkFingerprint && cellularOnly == lastCellularOnly) {
-            return@synchronized Decision(Transition.NONE, lastCellularOnly)
+            return@synchronized updateCapabilities(currentType, nowMs)
         }
         if (lastNotifyAtMs != 0L && (nowMs - lastNotifyAtMs) < debounceMs) {
             if (linkFingerprint != null) lastLinkFingerprint = linkFingerprint
-            lastCellularOnly = cellularOnly
-            return@synchronized Decision(Transition.NONE, lastCellularOnly)
+            lastCellularOnly = currentType
+            return@synchronized decision(Transition.NONE)
         }
         if (linkFingerprint != null) lastLinkFingerprint = linkFingerprint
         lastCellularOnly = cellularOnly
         lastNotifyAtMs = nowMs
-        Decision(Transition.CHANGED, cellularOnly)
+        decision(Transition.CHANGED)
     }
 
     companion object {

@@ -1,5 +1,6 @@
 import ActivityKit
 import Observation
+import Synchronization
 import UIKit
 import UserNotifications
 import WidgetKit
@@ -158,6 +159,14 @@ final class NotificationsModel {
   }
 
   @ObservationIgnored private(set) weak var app: AppModel?
+  // A standalone account can outlive a cold wake or a switch to another server.
+  @ObservationIgnored private nonisolated let answerGeneration = Mutex(0)
+
+  func answerIsCurrent() -> @Sendable () -> Bool {
+    let generation = answerGeneration.withLock { $0 }
+    return { [self] in answerGeneration.withLock { $0 == generation } }
+  }
+
   @ObservationIgnored private var waiting: [CheckedContinuation<AppModel, Never>] = []
   @ObservationIgnored private var deviceToken: String?
   @ObservationIgnored let activities = LiveActivities()
@@ -249,6 +258,7 @@ final class NotificationsModel {
   /// (never during unchosen first launch, Local mode, or private internal-egress instances).
   func attach(_ app: AppModel) {
     guard self.app == nil else { return }
+    answerGeneration.withLock { $0 += 1 }
     self.app = app
     waiting.forEach { $0.resume(returning: app) }
     waiting = []
@@ -297,6 +307,7 @@ final class NotificationsModel {
 
   /// Resets cached per-host notification state when switching server instances.
   func resetForInstanceSwitch() {
+    answerGeneration.withLock { $0 += 1 }
     lastOverview = nil
     for task in followed.values { task.cancel() }
     followed.removeAll()
@@ -904,11 +915,22 @@ extension HostModel {
 struct TimedOut: Error {}
 
 /// The work's result, or `TimedOut` once `limit` passes first.
-func withTimeout<T: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
-  try await withThrowingTaskGroup(of: T.self) { group in
-    group.addTask { try await work() }
+func withTimeout<T: Sendable>(
+  _ limit: Duration, answer: NotificationAnswerScope? = nil, _ work: @escaping @Sendable () async throws -> T
+) async throws -> T {
+  // The timer and the queued answer need the same cutoff even if either child starts late.
+  let pending = answer.map { (scope: $0, deadline: ContinuousClock.now + limit) }
+  return try await withThrowingTaskGroup(of: T.self) { group in
     group.addTask {
-      try await Task.sleep(for: limit)
+      guard let pending else { return try await work() }
+      return try await NotificationAnswerScope.$current.withValue(pending) { try await work() }
+    }
+    group.addTask {
+      if let pending {
+        try await Task.sleep(until: pending.deadline, clock: .continuous)
+      } else {
+        try await Task.sleep(for: limit)
+      }
       throw TimedOut()
     }
     defer { group.cancelAll() }
