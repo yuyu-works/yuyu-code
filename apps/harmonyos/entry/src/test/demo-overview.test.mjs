@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { parseBotList, parseBotNewChatResult } from '../main/ets/state/BotProtocol.ts';
 import { DEMO_LINUX_HOST_ID, DEMO_MAC_HOST_ID, DemoHostResponder } from '../main/ets/state/DemoHostResponder.ts';
 
@@ -40,5 +41,27 @@ test('new demo chats open on the selected Bot and survive a refresh without dupl
     assert.deepEqual(bots().find(bot => bot.id === selected.id).chats, [...selected.chats, chat]);
     assert.deepEqual(bots().slice(0, -1), before.slice(0, -1));
     assert.equal(parseBotNewChatResult(call('bots.newChat', { botId: 'removed' }), host), undefined);
+  }
+});
+
+test('disabled agents stay with the current demo computer until the demo restarts', () => {
+  for (const host of [DEMO_MAC_HOST_ID, DEMO_LINUX_HOST_ID]) {
+    const wire = new LiveSessions(host, 'Demo');
+    const responder = new DemoHostResponder(host);
+    const send = request => wire.receive(JSON.parse(responder.handle(JSON.stringify(request))));
+    const settings = () => send(wire.getHostSettings()).hostSettings;
+    const enabled = () => send(wire.listAgents()).richAgents.find(agent => agent.id === 'codex').enabled;
+    const initial = settings();
+    assert.deepEqual(initial.disabledAgents, []);
+    assert.equal(enabled(), true);
+    const patch = { disabledAgents: ['codex'] };
+    assert.deepEqual(send(wire.updateHostSettings(patch)).hostSettings, { ...initial, ...patch });
+    assert.equal(enabled(), false);
+    send(wire.updateHostSettings({ general: { promptSuggestions: false } }));
+    assert.deepEqual(settings(), { ...initial, ...patch });
+    assert.deepEqual(computer(host)('settings.get').disabledAgents, []);
+    send(wire.updateHostSettings({ disabledAgents: [] }));
+    assert.deepEqual(settings(), initial);
+    assert.equal(enabled(), true);
   }
 });
