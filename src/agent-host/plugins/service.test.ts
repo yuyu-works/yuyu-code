@@ -1018,8 +1018,9 @@ describe('updating a plugin', () => {
     const h = await host(undefined, { withoutKey: true })
     h.market.attack = 'unsigned'
     h.market.official = true
+    h.market.files = contentPackageFiles()
     const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
-    next(h, '1.1.0', packageFiles({ 'sh.kettu/commands/audit.md': 'Audit.' }))
+    next(h, '1.1.0', contentPackageFiles({ 'sh.kettu/commands/audit.md': 'Audit.' }))
     expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
       revision: '1.1.0',
       previous: { version: '1.0.0', revision: '1.0.0' },
@@ -4509,7 +4510,7 @@ describe('re-parsing cached plugin manifests after host version changes (#11255)
       },
       native: null,
     }
-    const upgraded = await host(parsePluginsFile(saved) as PluginsFile, {
+    const upgraded = await host(parsePluginsFile({ ...saved }) as PluginsFile, {
       appVersion: '0.4.0',
       restoredSettings: h.settings,
     })
