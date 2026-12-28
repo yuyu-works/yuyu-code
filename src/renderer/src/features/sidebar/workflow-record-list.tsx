@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import type { TaskSummary } from '@shared/workflow'
 import { GlideList } from '@renderer/components/glide-list'
+import { stepAt } from '@renderer/features/tasks/current-step'
 import { endedText } from '@renderer/features/tasks/ended-text'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { openWorkflowRecord } from '@renderer/features/tasks/workflow-record'
@@ -41,7 +42,7 @@ function RecordRow({ task }: { task: TaskSummary }) {
       ? t('return.returned')
       : task.status === 'dropped'
         ? t('return.ended')
-        : t('return.cut', { at: task.at ?? 1 }),
+        : t('return.cut', { at: stepAt(task) }),
     endedText(task.endedAt ?? task.updatedAt, now),
     source && t('return.startedFrom', { name: sessionTitle(source) }),
   ]

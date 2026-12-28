@@ -7,6 +7,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { openTaskOn } from '@renderer/stores/task-absence'
 import { openSession } from '@renderer/stores/view'
+import { stepAt } from './current-step'
 import { TaskRing } from './task-ring'
 import type { SourceState } from './use-workflow-source'
 import './workflow-tabs.css'
@@ -90,7 +91,7 @@ export function WorkflowTabs({
           label: (
             <span className="k-tabs__label">
               {running
-                ? t('return.tab.running', { at: task.at ?? 1, total: task.steps.length })
+                ? t('return.tab.running', { at: stepAt(task), total: task.steps.length })
                 : t(task.status === 'done' ? 'return.tab.done' : 'return.tab.stopped')}
               {running && (task.error || task.needsYou) && (
                 <em data-tone={task.error ? 'bad' : 'wait'}>

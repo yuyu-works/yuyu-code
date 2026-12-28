@@ -51,6 +51,7 @@ import {
   stepRowStatus,
   taskRowStatus,
 } from '@renderer/features/tasks/model'
+import { stepAt } from '@renderer/features/tasks/current-step'
 import { StepTitleDisplay } from '@renderer/features/tasks/step-title'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { TaskCard } from '@renderer/features/tasks/task-card'
@@ -251,7 +252,7 @@ export const TaskRow = memo(function TaskRow({
   const stepCount = steps.length
   const progress =
     folded && task.status === 'running' && task.at !== null
-      ? { at: task.at, total: task.steps.length }
+      ? { at: stepAt(task), total: task.steps.length }
       : null
   const tabStop = useIsSessionTabStop(task.id, !tabStopDisabled)
   // Archive is the second tool where the menu offers it, never on a computer that is away.

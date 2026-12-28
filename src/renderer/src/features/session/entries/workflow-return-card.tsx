@@ -9,11 +9,12 @@ import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { CancelTaskDialog } from '@renderer/features/tasks/cancel-task-dialog'
+import { currentStep, stepAt } from '@renderer/features/tasks/current-step'
 import { OutputRows } from '@renderer/features/tasks/outputs'
 import { useOutputs } from '@renderer/features/tasks/use-outputs'
 import { endedText } from '@renderer/features/tasks/ended-text'
 import { stepTitle } from '@renderer/features/tasks/model'
-import { conclusionOf, currentStep, stepDoing } from '@renderer/features/tasks/step-lines'
+import { conclusionOf, stepDoing } from '@renderer/features/tasks/step-lines'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
 import { withPart } from '@renderer/features/tasks/with-part'
@@ -33,6 +34,8 @@ import { readDraft, writeDraft } from '../composer/drafts'
 import { TurnDots } from '../turn-dots'
 import { WrittenMenu, WrittenNote } from './written-workflow'
 import './workflow-return-card.css'
+
+const MINUTE = 60_000
 
 interface Props {
   sessionId: string
@@ -196,7 +199,7 @@ function Running({
   )
   const unread = !away && !stepSession && !step?.hostId ? (step?.sessionId ?? '') : ''
   useTaskSessions(task.id, unread, !!unread)
-  const at = task.at ?? 1
+  const at = stepAt(task)
   const total = task.steps.length
   const name = step ? stepTitle(view?.workflow, step.id, step.name) : task.title
   const waits = task.error ? t('page.stuck') : task.needsYou ? t('return.waiting') : null
@@ -281,7 +284,9 @@ function Ended({
   const status = task?.status ?? entry?.status ?? 'cancelled'
   const name = <i title={task?.title ?? entry?.title}>{task?.title ?? entry?.title}</i>
   const steps = entry?.steps ?? task?.at ?? 1
+  const at = task ? stepAt(task) : steps
   const endedAt = task?.endedAt
+  const took = entry?.durationMs ?? (task && endedAt ? endedAt - task.createdAt : null)
   const tile = task ? <TaskRing task={task} size={16} /> : <Glyph icon={WORKFLOW_ICON} size={15} />
   const rows = outputs.length > 0 && (
     <OutputRows
@@ -318,7 +323,8 @@ function Ended({
       (slot) => t(stopped ? 'return.stopped' : 'return.dropped', { title: slot }),
       name,
     )
-    if (stopped && steps <= 1 && known && outputs.length === 0)
+    // One that ran for longer may have changed files without handing anything in.
+    if (stopped && steps <= 1 && known && outputs.length === 0 && (took ?? 0) < 2 * MINUTE)
       return <Frame quiet tile={tile} title={title} sub={t('return.empty')} actions={again} />
     const step = task && currentStep(task)
     const why = entry?.conclusion || conclusionOf(view)
@@ -328,11 +334,11 @@ function Ended({
           {stopped
             ? step
               ? t('return.stoppedAt', {
-                  at: steps,
+                  at,
                   step: stepTitle(view?.workflow, step.id, step.name),
                 })
-              : t('return.stoppedAtStep', { at: steps })
-            : (why ?? t('return.droppedAt', { at: steps }))}
+              : t('return.stoppedAtStep', { at })
+            : (why ?? t('return.droppedAt', { at }))}
         </p>
         {rows}
         <footer>
@@ -346,7 +352,6 @@ function Ended({
   }
 
   const result = outputs.find((item) => item.kind === 'document')
-  const took = entry?.durationMs ?? (task && endedAt ? endedAt - task.createdAt : null)
   return (
     <Frame
       quiet

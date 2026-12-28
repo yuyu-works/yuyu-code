@@ -5,6 +5,7 @@ import type { AgentId } from '@shared/thread'
 import type { TaskStepSummary, TaskSummary, TaskView } from '@shared/workflow'
 import { displayActivityText } from '@shared/yuyu/tool-labels'
 import { i18n } from '@renderer/lib/i18n'
+import { wasCut } from './current-step'
 import { latestRound } from './model'
 
 /** Its first line with words in it, without the Markdown that would open one. */
@@ -13,24 +14,12 @@ export function firstLine(text: string | null | undefined): string | null {
   return line?.replace(/^\s*(?:#{1,6}\s+|[-*+>]\s+|\d+[.)]\s+)/, '').trim() || null
 }
 
-/** The step the workflow is at: the one at work or waiting, else the furthest that started. */
-export function currentStep(task: TaskSummary): TaskStepSummary | undefined {
-  return (
-    task.steps.find(
-      (step) => step.state === 'running' || step.state === 'needs_you' || step.state === 'error',
-    ) ?? task.steps[(task.at ?? 1) - 1]
-  )
-}
-
 /** How a step stands to someone reading, which an ended or unseen workflow changes. */
 export type StepLook = 'done' | 'now' | 'wait' | 'stuck' | 'unseen' | 'cut' | 'ahead'
 
 export function stepLook(task: TaskSummary, step: TaskStepSummary, away: boolean): StepLook {
   if (step.state === 'done') return 'done'
-  if (task.status !== 'running')
-    return task.status !== 'done' && step.startedAt !== null && currentStep(task)?.id === step.id
-      ? 'cut'
-      : 'ahead'
+  if (task.status !== 'running') return task.status !== 'done' && wasCut(step) ? 'cut' : 'ahead'
   if (step.state === 'waiting' || step.state === 'not_reached') return 'ahead'
   if (away) return 'unseen'
   return step.state === 'needs_you' ? 'wait' : step.state === 'error' ? 'stuck' : 'now'

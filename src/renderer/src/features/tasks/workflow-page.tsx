@@ -20,19 +20,12 @@ import { agentName } from '@renderer/stores/agents'
 import { loadReference } from '@renderer/stores/git'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, taskPanel } from '@renderer/stores/view'
+import { currentStep, stepAt } from './current-step'
 import { dayTime, endedText } from './ended-text'
 import { latestRound, stepTitle, stuckText, workflowTitle } from './model'
 import { OutputRows } from './outputs'
 import { useOutputs } from './use-outputs'
-import {
-  currentStep,
-  firstLine,
-  stepAgent,
-  stepDoing,
-  stepLook,
-  stepPurpose,
-  stepReport,
-} from './step-lines'
+import { firstLine, stepAgent, stepDoing, stepLook, stepPurpose, stepReport } from './step-lines'
 import { TaskRing } from './task-ring'
 import type { SourceState } from './use-workflow-source'
 import { withPart } from './with-part'
@@ -127,7 +120,7 @@ function Standing({ task, view, source }: PageProps) {
   const { t } = useTranslation('tasks')
   const now = useNow()
   const session = 'session' in source ? source.session : undefined
-  const at = task.at ?? 1
+  const at = stepAt(task)
   const total = task.steps.length
   const current = currentStep(task)
   const step = current ? stepTitle(view?.workflow, current.id, current.name) : task.title
