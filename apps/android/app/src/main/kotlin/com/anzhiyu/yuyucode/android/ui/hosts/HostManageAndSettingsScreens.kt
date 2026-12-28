@@ -1624,7 +1624,7 @@ fun HarnessDetailScreen(
                                         YuyuStrings.t("Install or update in progress")
                                     },
                                     style = YuyuType.facts,
-                                    color = if (harness.task?.state == "failed") colors.dangerStrong else colors.primaryInk,
+                                    color = if (harness.task?.state == "failed") colors.dangerStrong else colors.ink2,
                                     modifier = Modifier.weight(1f),
                                 )
                                 YuyuButton(
@@ -7162,7 +7162,7 @@ private fun HostReportProblemPage(
                             YuyuIconView(icon = YuyuIcon.CheckCircle, size = 24.dp, tint = colors.success)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(text = YuyuStrings.t("Report submitted"), style = YuyuType.rowTitle, color = colors.ink)
-                                Text(text = done.id, style = YuyuType.code.copy(fontWeight = FontWeight.SemiBold), color = colors.primaryInk)
+                                Text(text = done.id, style = YuyuType.code.copy(fontWeight = FontWeight.SemiBold), color = colors.ink2)
                             }
                         }
                         Spacer(Modifier.height(10.dp))

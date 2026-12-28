@@ -3145,7 +3145,7 @@ private fun OfficialRegionPickerRow(
                 Text(
                     text = YuyuStrings.t("Sponsored · Supports Remote Desktop"),
                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.primaryInk,
+                    color = colors.ink2,
                 )
                 Text(
                     text = YuyuStrings.t("Used when direct and P2P connections fail. Any signed-in account can use it."),

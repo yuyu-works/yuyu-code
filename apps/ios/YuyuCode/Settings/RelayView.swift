@@ -628,7 +628,7 @@ private struct OfficialRelayRegionDrawer: View {
           if videoNode {
             Text("Supports Remote Desktop", tableName: "Yuyu")
               .font(Typography.facts)
-              .foregroundStyle(Palette.primaryInk)
+              .foregroundStyle(Palette.ink2)
             Text("Used after direct and P2P fail. Sign in on both devices. Free accounts work too.", tableName: "Yuyu")
               .font(Typography.facts)
               .foregroundStyle(Palette.ink3)

@@ -863,7 +863,7 @@ fun UsageTabScreen(
                                             scanning.files,
                                         ),
                                         style = YuyuType.facts.tabular,
-                                        color = colors.control,
+                                        color = colors.ink3,
                                     )
                                 } else if (loading) {
                                     Row(
