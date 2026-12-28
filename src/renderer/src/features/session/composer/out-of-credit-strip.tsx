@@ -51,10 +51,14 @@ export function OutOfCreditStrip({
     setSending(true)
     setError(null)
     // Held after a success: the strip goes once the turn that starts reaches the replica.
-    retrySession(sessionId).catch((e: unknown) => {
-      setError(errorMessage(e))
-      setSending(false)
-    })
+    retrySession(sessionId)
+      .then((result) => {
+        if (result === 'skipped') setSending(false)
+      })
+      .catch((e: unknown) => {
+        setError(errorMessage(e))
+        setSending(false)
+      })
   }
 
   return (
