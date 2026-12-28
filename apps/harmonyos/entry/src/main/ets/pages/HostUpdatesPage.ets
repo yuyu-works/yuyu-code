@@ -209,7 +209,7 @@ export struct HostUpdatesPage {
                   if (!this.store.hostOnline(this.hostId)) {
                     Button(this.strings.hostsReconnect)
                       .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14, this.store.textSizeIndex))
-                      .fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+                      .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                       .onClick(this.retryRestartConnection());
                   }
                 } else if (this.store.hostUpdateAccepted(this.hostId)) {

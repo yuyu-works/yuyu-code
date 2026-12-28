@@ -40,6 +40,7 @@ At work and waiting:
 Controls and choices:
 
 - A button is blue, ink or red, never orange, purple or yellow, also when it stands in an orange card. Approve may be green.
+- In the phone apps `primaryInk` is the ink of the light tint. Words on the filled blue, `control`, take `onFill`.
 - Archive and pin say nothing about a session, so their swipe buttons are gray. A pinned state is a choice, so it is blue.
 - The words a search found are marked in yellow, like a highlighter, and the match the user is at in blue.
 
@@ -57,7 +58,7 @@ Purple is no state. It stays where it comes from somewhere else: GitHub's merged
 
 ## The check
 
-`node tools/lint/color-roles.mjs`, a part of `pnpm lint`, reads the styles and the code of the four apps, and the two pages the desktop app draws in a browser: the hint while an agent uses it and the page after a sign-in. It refuses a token that left its hue, and a color whose condition, case, name or label says something else, such as `running ? colors.control : colors.ink3`. The desktop's tones count as the color they are drawn in: `<Badge variant="success">` around "Running" is refused too, and so is `loading && <TurnDots />`. The check does not follow a color through a parameter or a variable, so read this page before choosing one there.
+`node tools/lint/color-roles.mjs`, a part of `pnpm lint`, reads the styles and the code of the four apps, and the two pages the desktop app draws in a browser: the hint while an agent uses it and the page after a sign-in. It refuses a token that left its hue, and a color whose condition, case, name or label says something else, such as `running ? colors.control : colors.ink3`. The desktop's tones count as the color they are drawn in: `<Badge variant="success">` around "Running" is refused too, and so is `loading && <TurnDots />`. In the iOS and HarmonyOS apps it also refuses `primaryInk` on `control`. The check does not follow a color through a parameter or a variable, so read this page before choosing one there.
 
 Where a place has a reason to differ, write it in a comment on the line, above it, or above the rule in a stylesheet:
 

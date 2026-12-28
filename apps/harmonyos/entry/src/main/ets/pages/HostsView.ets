@@ -1065,7 +1065,7 @@ export struct HostsView {
                           .fontWeight(this.hostRouteUiFor(this.inspectedHost()!).preferredSlot === item.slot
                             ? FontWeight.Medium : FontWeight.Regular)
                           .fontColor(this.hostRouteUiFor(this.inspectedHost()!).preferredSlot === item.slot
-                            ? this.palette.primaryInk : this.palette.ink2)
+                            ? this.palette.onFill : this.palette.ink2)
                           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                           .backgroundColor(this.hostRouteUiFor(this.inspectedHost()!).preferredSlot === item.slot
                             ? this.palette.control : this.palette.subtle)

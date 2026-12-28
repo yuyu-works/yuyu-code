@@ -621,6 +621,53 @@ function codeProblems(text, colors, hues) {
   return problems
 }
 
+/** What `on ? a : b` can be, each with its condition; another value has none. @param {string} value */
+function choicesOf(value) {
+  const [, when, yes, no] = /^([^?]+)\s\?\s([^?:]+)\s:\s([^?:]+)$/.exec(value.trim()) ?? []
+  return when
+    ? [
+        [when, yes],
+        [`!${when}`, no],
+      ]
+    : [['', value]]
+}
+
+/**
+ * Words in `primaryInk`, the ink of the light tint, on the filled blue, where they can hardly be
+ * read. Both are modifiers of one element, as in SwiftUI and ArkUI.
+ *
+ * @param {string} text without comments
+ * @returns {Problem[]}
+ */
+function inkProblems(text) {
+  const shape = shapeOf(text)
+  return [...text.matchAll(/\.(?:fontColor|foregroundStyle)\(/g)].flatMap(({ index, 0: call }) => {
+    const open = index + call.length - 1
+    const inks = choicesOf(text.slice(open + 1, closing(shape, open))).filter(([, ink]) =>
+      /^\s*(?:this\.)?[Pp]alette\.primaryInk\s*$/.test(ink),
+    )
+    if (inks.length === 0) return []
+    let end = open
+    while (end < shape.length && !CLOSES.includes(shape[end])) {
+      if (shape[end] === '\n' && endsStatement(shape, end)) break
+      end = OPENS.includes(shape[end]) ? closing(shape, end) + 1 : end + 1
+    }
+    const element = withoutBlocks(text.slice(startOf(shape, index), end))
+    const grounds = [...element.matchAll(/\.background(?:Color)?\(/g)].flatMap((ground) => {
+      const from = ground.index + ground[0].length
+      return choicesOf(element.slice(from, closing(shapeOf(element), from - 1)).split(/,\s/)[0])
+    })
+    return inks.some(([when]) =>
+      grounds.some(
+        ([on, ground]) =>
+          /[Pp]alette\.control\b(?!\.opacity)/.test(ground) && (!on || !when || on === when),
+      ),
+    )
+      ? [{ index: index + 1, message: 'primaryInk is for the light tint: on control take onFill' }]
+      : []
+  })
+}
+
 /**
  * What the desktop's tones and its badges' variants are called, by the color they are drawn in. The
  * others are gray, or have the name of a state, whose color the stylesheets give.
@@ -826,7 +873,9 @@ export function checkColorRoles(root) {
         ...report(
           path,
           text,
-          codeProblems(uncomment(text, CODE_COMMENT), PHONE_COLOR, hues[client]),
+          [codeProblems, inkProblems].flatMap((problemsOf) =>
+            problemsOf(uncomment(text, CODE_COMMENT), PHONE_COLOR, hues[client]),
+          ),
         ),
       )
     }
