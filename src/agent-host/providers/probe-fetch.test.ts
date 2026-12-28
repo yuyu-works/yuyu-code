@@ -222,11 +222,11 @@ describe('provider probe redirect validation (#12218)', () => {
 
   it('preserves directly configured loopback and private LAN provider endpoints', async () => {
     const localGateway = await startServer((req, res) => {
-      if (req.url === '/v1/models') {
-        res.writeHead(301, { location: '/v1/models/' })
+      if (req.url === '/redirect/v1/models') {
+        res.writeHead(301, { location: '/redirect/v1/models/' })
         return res.end()
       }
-      if (req.url === '/v1/models/') {
+      if (req.url === '/v1/models') {
         res.writeHead(200, { 'content-type': 'application/json' })
         return res.end(JSON.stringify({ data: [{ id: 'llama3.2' }] }))
       }
@@ -235,6 +235,16 @@ describe('provider probe redirect validation (#12218)', () => {
     })
 
     const realProxyFetch = proxyFetch(() => ({}), 'darwin')
+    const redirect = await fetchProviderModels({
+      endpoints: { chat: `${localGateway.url}/redirect` },
+      authKind: 'none',
+      apiKey: null,
+      fetch: realProxyFetch,
+    })
+    expect(redirect.outcome).toBe('unreachable')
+    expect(redirect.errorKind).toBe('invalid_address')
+    expect(localGateway.requests.map(({ url }) => url)).toEqual(['/redirect/v1/models'])
+
     const localResult = await fetchProviderModels({
       endpoints: { chat: `${localGateway.url}/v1` },
       authKind: 'none',

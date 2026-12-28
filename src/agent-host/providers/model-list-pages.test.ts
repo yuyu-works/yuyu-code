@@ -780,9 +780,10 @@ describe('stored models', () => {
     })
     const models = () =>
       library.get(id)!.models.map((model) => [model.id, model.missingUpstream === true])
+    // Provider records use the app's stable vendor order on every read.
     const all = [
-      ['claude-opus-5-6', false],
       ['gpt-4o', false],
+      ['claude-opus-5-6', false],
     ]
 
     await library.test({ providerId: id })

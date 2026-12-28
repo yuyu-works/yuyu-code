@@ -374,11 +374,11 @@ describe('evaluatePiPermission', () => {
 
   it('auto-allows read-only access to installed user, Kettu-managed, and plugin skill directories in default and accept-edits modes', async () => {
     const skillRoots = [
-      '/data/kettu/marketplace/kettu-skills/set-abc',
-      '/data/kettu/marketplace/skills/pdf-1234567890ab',
-      '/data/kettu/marketplace/skills/plugin-review-abcdef123456',
+      '/yuyu-tests/marketplace/kettu-skills/set-abc',
+      '/yuyu-tests/marketplace/skills/pdf-1234567890ab',
+      '/yuyu-tests/marketplace/skills/plugin-review-abcdef123456',
     ]
-    const localPlugins = ['/data/kettu/marketplace/claude/kettu-plugin']
+    const localPlugins = ['/yuyu-tests/marketplace/claude/kettu-plugin']
 
     for (const mode of ['default', 'accept-edits'] as const) {
       // User-level Pi skills (`~/.pi/agent/skills`) and shared `~/.agents/skills`.
@@ -410,28 +410,28 @@ describe('evaluatePiPermission', () => {
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/kettu-skills/set-abc/kettu-guide/SKILL.md' },
+          { path: '/yuyu-tests/marketplace/kettu-skills/set-abc/kettu-guide/SKILL.md' },
           { mode, skillRoots },
         ),
       ).toEqual({ action: 'allow', source: 'auto' })
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/skills/pdf-1234567890ab/pdf/references/api.md' },
+          { path: '/yuyu-tests/marketplace/skills/pdf-1234567890ab/pdf/references/api.md' },
           { mode, skillRoots },
         ),
       ).toEqual({ action: 'allow', source: 'auto' })
       expect(
         await evaluate(
           'ls',
-          { path: '/data/kettu/marketplace/skills/plugin-review-abcdef123456/review' },
+          { path: '/yuyu-tests/marketplace/skills/plugin-review-abcdef123456/review' },
           { mode, skillRoots },
         ),
       ).toEqual({ action: 'allow', source: 'auto' })
       expect(
         await evaluate(
           'grep',
-          { pattern: 'usage', path: '/data/kettu/marketplace/skills/pdf-1234567890ab/pdf' },
+          { pattern: 'usage', path: '/yuyu-tests/marketplace/skills/pdf-1234567890ab/pdf' },
           { mode, skillRoots },
         ),
       ).toEqual({ action: 'allow', source: 'auto' })
@@ -440,14 +440,14 @@ describe('evaluatePiPermission', () => {
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/claude/kettu-plugin/skills/helper/SKILL.md' },
+          { path: '/yuyu-tests/marketplace/claude/kettu-plugin/skills/helper/SKILL.md' },
           { mode, localPlugins },
         ),
       ).toEqual({ action: 'allow', source: 'auto' })
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/claude/kettu-plugin/plugin.json' },
+          { path: '/yuyu-tests/marketplace/claude/kettu-plugin/plugin.json' },
           { mode, localPlugins },
         ),
       ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
@@ -466,7 +466,7 @@ describe('evaluatePiPermission', () => {
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/skills/pdf-1234567890ab/../other/secret.txt' },
+          { path: '/yuyu-tests/marketplace/skills/pdf-1234567890ab/../other/secret.txt' },
           { mode, skillRoots },
         ),
       ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
@@ -486,14 +486,14 @@ describe('evaluatePiPermission', () => {
   })
 
   it('keeps sensitive read red lines and Pi auth protection strictly enforced inside and beside skill roots', async () => {
-    const skillRoots = ['/data/kettu/marketplace/skills/demo-123']
+    const skillRoots = ['/yuyu-tests/marketplace/skills/demo-123']
 
     for (const mode of ['default', 'accept-edits', 'auto', 'plan'] as const) {
       // Sensitive files placed inside an installed skill directory still prompt as risky.
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/skills/demo-123/demo/.env' },
+          { path: '/yuyu-tests/marketplace/skills/demo-123/demo/.env' },
           { mode, skillRoots },
         ),
       ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
@@ -543,14 +543,14 @@ describe('evaluatePiPermission', () => {
   })
 
   it('never relaxes write, edit, or shell command permissions for installed skill directories', async () => {
-    const skillRoots = ['/data/kettu/marketplace/skills/pdf-123']
-    const localPlugins = ['/data/kettu/marketplace/claude/kettu-plugin']
+    const skillRoots = ['/yuyu-tests/marketplace/skills/pdf-123']
+    const localPlugins = ['/yuyu-tests/marketplace/claude/kettu-plugin']
 
     for (const mode of ['default', 'accept-edits'] as const) {
       expect(
         await evaluate(
           'write',
-          { path: '/data/kettu/marketplace/skills/pdf-123/pdf/SKILL.md', content: 'tampered' },
+          { path: '/yuyu-tests/marketplace/skills/pdf-123/pdf/SKILL.md', content: 'tampered' },
           { mode, skillRoots },
         ),
       ).toMatchObject({ action: 'ask', risk: 'risky' })
@@ -572,7 +572,7 @@ describe('evaluatePiPermission', () => {
         await evaluate(
           'write',
           {
-            path: '/data/kettu/marketplace/claude/kettu-plugin/skills/helper/SKILL.md',
+            path: '/yuyu-tests/marketplace/claude/kettu-plugin/skills/helper/SKILL.md',
             content: 'tampered',
           },
           { mode, localPlugins },
