@@ -27,6 +27,7 @@ import type {
   HostSummary,
   NewWorktree,
   RemoteDelegationRecord,
+  RetryTarget,
   SessionBranchNode,
   SessionOrigin,
   SessionSummary,
@@ -1328,12 +1329,13 @@ export struct RateLimitCard {
   @Prop continuesAt: number = 0;
   @Prop canSwitchAgent: boolean = true;
   @Prop backup: LimitBackupAccount | null = null;
+  @Prop failure: RetryTarget | undefined = undefined;
   @Prop retrying: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   onSwitchAgent: () => void = () => {};
-  onRetryWithBackup: (backup: LimitBackupAccount) => void = () => {};
+  onRetryWithBackup: (backup: LimitBackupAccount, failure?: RetryTarget) => void = () => {};
   onViewUsage: () => void = () => {};
   onContinueCancelled: () => void = () => {};
 
@@ -1547,7 +1549,7 @@ export struct RateLimitCard {
             .backgroundColor(this.availableResetCredit() === undefined ? this.palette.primaryBg : this.palette.subtle)
             .enabled(!this.retrying)
             .opacity(this.retrying ? 0.55 : 1)
-            .onClick((): void => { if (this.backup !== null) this.onRetryWithBackup(this.backup); });
+            .onClick((): void => { if (this.backup !== null) this.onRetryWithBackup(this.backup, this.failure); });
           }
 
           Button({ type: ButtonType.Normal }) {

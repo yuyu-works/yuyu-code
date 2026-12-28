@@ -3,6 +3,7 @@
 
 import type {
   ArtifactSummary,
+  BackgroundTask,
   SessionPullRequest,
   SessionSummary,
   SessionThread,
@@ -355,26 +356,119 @@ export function panelArtifactsCount(
   return { projectCount, sessionCount, badge: shown > 0 ? String(shown) : '' };
 }
 
-/** Count of running sub-agents plus running background tasks for the Board row badge. */
+export interface SessionBoardWork {
+  agents: SessionSummary[];
+  runningAgents: SessionSummary[];
+  tasks: BackgroundTask[];
+  runningTasks: BackgroundTask[];
+  taskCount: number;
+  agentCount: number;
+  unnamed: boolean;
+  hasWork: boolean;
+  live: boolean;
+  lastCount: number;
+  runningCount: number;
+}
+
+export function boardAgentWaiting(child: SessionSummary): boolean {
+  return sessionNeedsAnswer(child) || child.status === 'awaiting_permission' || child.needsYouReason === 'awaiting_permission';
+}
+
+export function boardAgentRunning(child: SessionSummary): boolean {
+  return !boardAgentWaiting(child) && isSessionRunning(child);
+}
+
+/** Only follow sub-agent edges on this host. Nested approvals stay on their own parent's board. */
+export function sessionBoardWork(
+  sessions: ReadonlyArray<SessionSummary>,
+  sessionId: string,
+  thread: SessionThread | undefined,
+  live: boolean,
+  hasSwarm: boolean = thread?.hasSwarm === true,
+): SessionBoardWork {
+  const hostId = sessionId.includes('/') ? sessionId.substring(0, sessionId.indexOf('/')) : '';
+  const root = rawSessionIdOf(sessionId);
+  const latest = new Map<string, SessionSummary>();
+  for (const row of sessions) {
+    if (hostId.length === 0 || row.hostId === hostId) latest.set(rawSessionIdOf(row.id, hostId), row);
+  }
+  const children = new Map<string, SessionSummary[]>();
+  latest.forEach((row: SessionSummary): void => {
+    if (row.origin !== 'subagent' || row.archivedAt !== undefined || row.prepared || !row.parentId) return;
+    const parent = rawSessionIdOf(row.parentId, row.hostId);
+    const list: SessionSummary[] = children.get(parent) ?? [];
+    list.push(row);
+    children.set(parent, list);
+  });
+  const seen = new Set<string>([root]);
+  const parents: string[] = [root];
+  const agents: SessionSummary[] = [];
+  const candidates: SessionSummary[] = [];
+  const waiting = new Set<string>();
+  for (let i = 0; i < parents.length; i++) {
+    const rows: SessionSummary[] = children.get(parents[i]) ?? [];
+    for (const child of rows) {
+      const id = rawSessionIdOf(child.id, hostId);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      parents.push(id);
+      const running = boardAgentRunning(child);
+      if (running) {
+        candidates.push(child);
+      } else {
+        if (boardAgentWaiting(child)) waiting.add(id);
+        if (i === 0) agents.push(child);
+      }
+    }
+  }
+  const byId = new Map<string, BackgroundTask>();
+  if (thread?.sessionId === sessionId && thread.background !== undefined) {
+    for (const task of thread.background) byId.set(task.id, task);
+  }
+  // The host reports the larger of two counts. Only the tree includes waiting agents.
+  const summary = latest.get(root);
+  const still = summary?.stillRunning;
+  const reported = still?.subagents ?? 0;
+  const workers = thread?.sessionId === sessionId ? thread.workingSwarmSessions ?? [] : [];
+  const working = workers.filter((id: string): boolean => !waiting.has(rawSessionIdOf(id, hostId))).length;
+  // Hosts omit the field on older versions and do not report totals for sub-agent roots.
+  const agentCount = still === undefined || summary?.origin === 'subagent' ? candidates.length :
+    Math.max(reported - waiting.size, Math.min(reported, working));
+  // When flags outnumber the host's workers, there is no way to identify the stale rows.
+  const runningAgents: SessionSummary[] = candidates.length <= agentCount ? candidates : [];
+  for (const child of runningAgents) agents.push(child);
+  agents.sort((a: SessionSummary, b: SessionSummary): number => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt));
+  const tasks: BackgroundTask[] = [];
+  const runningTasks: BackgroundTask[] = [];
+  let scheduled = 0;
+  let monitors = 0;
+  byId.forEach((task: BackgroundTask): void => {
+    tasks.push(task);
+    if (task.status !== 'running') return;
+    if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') scheduled++;
+    else if (task.kind === 'monitor') monitors++;
+    else if (!task.schedule && (task.daemon || (hasSwarm && agentCount === 0 && task.kind === 'shell'))) return;
+    runningTasks.push(task);
+  });
+  // Older hosts include workflows in commands. Merge each group once, never synthesize actionable rows.
+  const commands = runningTasks.length - scheduled - monitors;
+  const taskCount = Math.max(commands, (still?.commands ?? 0) + (still?.workflows ?? 0)) +
+    Math.max(monitors, still?.monitors ?? 0) + Math.max(scheduled, still?.scheduled ?? 0);
+  const lastCount = agentCount + taskCount;
+  const unnamed = lastCount === 0 && still?.unnamed === true;
+  return {
+    agents, runningAgents, tasks, runningTasks, taskCount, agentCount, unnamed, hasWork: lastCount > 0 || unnamed,
+    live, lastCount, runningCount: live ? lastCount : 0,
+  };
+}
+
 export function panelBoardRunningCount(
   sessions: ReadonlyArray<SessionSummary>,
   sessionId: string,
   thread?: SessionThread,
+  live: boolean = true,
 ): number {
-  const agents = directSubagentsOf(sessions, sessionId);
-  let count = 0;
-  for (let i = 0; i < agents.length; i++) {
-    if (!sessionNeedsAnswer(agents[i]) && isSessionAtWork(agents[i])) {
-      count++;
-    }
-  }
-  const bg = thread?.background ?? [];
-  for (let i = 0; i < bg.length; i++) {
-    if (bg[i].status === 'running') {
-      count++;
-    }
-  }
-  return count;
+  return sessionBoardWork(sessions, sessionId, thread, live).runningCount;
 }
 
 /** True when the last thread entry is an error notice. Mirrors iOS `SessionScreen.endsInError`. */

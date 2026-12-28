@@ -1,13 +1,31 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 extension HostModel {
 
-  /// What runs and how many requests wait on this computer, as Home counts them: running is what
-  /// Running lists, so a session that waits for the user counts only under need you.
+  /// The computer list and picker show the same active work as the Overview widget.
   var homeCounts: (running: Int, needs: Int) {
-    let nodes = homeTree
-    return (nodes.count { HomeGroup($0) == .running }, nodes.reduce(0) { $0 + $1.requests })
+    guard loaded, !wasRemoved else { return (0, cachedNeedsYouCount) }
+    var cached: [BotHomeHostSnapshot]?
+    let activity = overviewActivity(startOfDayMs: .infinity) {
+      if let cached { return cached }
+      let snapshots = app?.botHomeHostSnapshots() ?? []
+      cached = snapshots
+      return snapshots
+    }
+    return (activity.running, cachedNeedsYouCount)
+  }
+
+  func overviewActivity(
+    startOfDayMs: Double, isWaiting: (String) -> Bool = { _ in false },
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> SessionsSnapshot.ComputerActivity {
+    SessionsSnapshot.ComputerActivity(
+      nodes: homeTree.lazy.map(\.core), summaries: summaries, startOfDayMs: startOfDayMs,
+      isArchivedChat: { summary in
+        app?.resolvedBot(for: summary, on: self, snapshotsProvider: snapshotsProvider)?
+          .chat(forSessionId: summary.id)?.archived == true
+      }, isWaiting: isWaiting)
   }
 }
 

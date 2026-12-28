@@ -164,7 +164,7 @@ import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
-import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { useBotChatListStore } from '@renderer/stores/bot-chat-list'
 import {
   loadBotCommands,
@@ -2317,10 +2317,12 @@ function NewChatTray({
   hostId,
   agentId = null,
   error = null,
+  settingsFor,
 }: {
   hostId: string | null
   agentId?: AgentId | null
   error?: string | null
+  settingsFor?: string | null
 }) {
   const { t } = useTranslation('bots')
   return (
@@ -2328,6 +2330,18 @@ function NewChatTray({
       hostId={hostId}
       agentId={agentId}
       error={error}
+      mode={
+        settingsFor && (
+          <button
+            type="button"
+            className="ui-as-tray-link"
+            onClick={() => openBotManage(settingsFor, 'agent')}
+          >
+            <Glyph icon={Settings02Icon} size={14} />
+            {t('manage.botSettings')}
+          </button>
+        )
+      }
       place={
         <>
           <HostChip hostId={hostId} />
@@ -2419,6 +2433,7 @@ export function BotEmptyComposer({
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const gutter = useScrollbarGutter()
   const [sending, setSending] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
   const [pendingPrompt, setPendingPrompt] = useState<{
     key: string
     content: UserContent[]
@@ -2538,6 +2553,7 @@ export function BotEmptyComposer({
   const { attachments, artifacts, editor } = box
   const agentsRead = useAgentsStore((s) => hostId !== null || s.loaded)
   const agentStatus = useAgentsStore((s) => agentsOn(s, hostId).byId[start.agentId])
+  const agentRemoved = useAgentsStore((s) => isAgentRemoved(s, start.agentId, hostId))
   const hostProviders = useAgentProvidersStore((s) => hostProviderStateOf(s.byHost, hostId))
   const agentSourceStatus = agentStatus
     ? resolveAgentSourceStatus(agentStatus, hostProviders)
@@ -2699,7 +2715,9 @@ export function BotEmptyComposer({
       box.restore(taken)(error)
       if (timedOut(error)) box.setError(tc('prompt.sendUnsure'))
       keepDraftSend(draft, hostId, made, error)
-      toast(sendErrorMessage(error), undefined, { tone: 'warning' })
+      const message = sendErrorMessage(error)
+      setStartError(timedOut(error) ? null : message)
+      toast(message, undefined, { tone: 'warning' })
       if (prepareTarget) prepareBotChatFor(prepareTarget)
     } finally {
       sendingRef.current = false
@@ -2714,8 +2732,17 @@ export function BotEmptyComposer({
     attachments,
     send: () => void submitFirstPrompt(),
   })
+  const unavailable =
+    !offline &&
+    !bot.paused &&
+    (agentRemoved || agentUnusable || agentNeedsOfficialSignIn || agentStatus?.state === 'failed')
+  // The same box also reports attachment and draft errors, unrelated to the Bot's defaults.
+  const startFailed = !offline && startError !== null && startError === box.error
   const shownError =
-    box.error ?? (held && !held.adding ? held.message : null) ?? blockedEnter.refused
+    box.error ??
+    (held && !held.adding ? held.message : null) ??
+    blockedEnter.refused ??
+    (unavailable ? t('state.agentUnavailable') : null)
 
   const onKeyDown = (event: globalThis.KeyboardEvent) => {
     if (
@@ -2904,7 +2931,14 @@ export function BotEmptyComposer({
           discardRecording: tc('controls.discardRecording'),
           useRecording: tc('controls.useRecording'),
         }}
-        foot={<NewChatTray hostId={hostId} agentId={start.agentId} error={shownError} />}
+        foot={
+          <NewChatTray
+            hostId={hostId}
+            agentId={start.agentId}
+            error={shownError}
+            settingsFor={unavailable || startFailed ? bot.id : null}
+          />
+        }
       />
     </div>
   )

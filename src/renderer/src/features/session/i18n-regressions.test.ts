@@ -14,6 +14,7 @@ import type { SshAuditRecord } from '@shared/ssh-vault'
 import type { BotReceiptJob, SshAccessEntry, SshExecEntry } from '@shared/thread'
 import { ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { HandoffTaskRow } from '@renderer/features/bots/bot-handoff-task-row'
+import { botErrorOneLine } from '@renderer/features/bots/bot-tasks'
 import { disconnectLocalRemoteDesktopViewers } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
 import {
@@ -779,6 +780,77 @@ describe('a job handed to a Bot that brought nothing back', () => {
       expect(line).toContain(copy.queued)
       expect(line).not.toContain(copy.offline)
     }
+  })
+
+  it.each([
+    ['en', 'Insufficient balance', 'Usage limit reached'],
+    ['zh-CN', '余额不足', '用量限额已用尽'],
+  ] as const)('localizes Bot work failures in %s', (language, balance, quota) => {
+    applyLanguage(language)
+    const error = 'Insufficient Balance (request_id: sample). Top up at example.com/billing'
+    const work = request({ error })
+    expect(botErrorOneLine(work)).toBe(balance)
+    expect(work.error).toBe(error)
+    expect(botErrorOneLine(request({ error: 'out_of_credit' }))).toBe(
+      language === 'en' ? 'Out of credit' : '额度已用尽',
+    )
+    for (const reason of [
+      'Your credit balance is too low.',
+      'API Error: 403 {"error":{"code":"INSUFFICIENT_BALANCE"}}',
+      'API Error: 400 {"error":{"type":"invalid_request_error","message":"Your credit balance is too low."}}',
+    ]) {
+      expect(botErrorOneLine(request({ error: reason }))).toBe(balance)
+    }
+    for (const reason of [
+      "You've hit your usage limit.",
+      'Plan limit reached.',
+      'Quota pool exhausted.',
+      '本周配额已用完',
+      'HTTP 429: quota reached. Retry after 120 seconds.',
+      'HTTP 429: {"error":{"code":"insufficient_quota"}}',
+      '{"error":{"code":"insufficient_quota","message":"Account disabled"}}',
+    ]) {
+      expect(botErrorOneLine(request({ error: reason }))).toBe(quota)
+    }
+    for (const linked of [work, null]) {
+      const ticket = sentCard(error, linked)
+      expect(ticket).toContain(balance)
+      expect(ticket).not.toContain('request_id')
+      const back = resultCard(error, linked)
+      expect(back).toContain(balance)
+      expect(back).toContain('request_id: sample')
+      expect(back).toContain(COPY[language].giveToOther[0])
+    }
+  })
+
+  it('keeps other Bot errors and host templates out of quota messages', () => {
+    applyLanguage('zh-CN')
+    for (const error of [
+      'HTTP 429: Too many requests',
+      'HTTP 429: quota exceeded. Please retry in 12s.',
+      'HTTP 429: quota reached. Retry-After: 60',
+      'HTTP 429: {"error":{"code":"quota_exceeded","message":"Retry in 12s."}}',
+      'Quota exceeded for requests per minute.',
+      '并发请求过多，配额已耗尽',
+      'Content policy violation: usage limit reached',
+      'Invalid model: quota exceeded',
+      'Network disconnected while checking quota: quota pool exhausted',
+      '401 Unauthorized: invalid API key',
+      'Insufficient Balance: connection reset by peer',
+      'Insufficient Balance: authentication required',
+      'Insufficient Balance: account disabled',
+      'Quota pool exhausted: temporary overload',
+      '{"error":{"code":"out_of_credit","message":"Token expired"}}',
+      '{"error":{"message":"Invalid input"},"example":{"code":"insufficient_balance"}}',
+      'Disk quota exceeded',
+      'The bank reported insufficient balance for the transfer.',
+    ]) {
+      expect(botErrorOneLine(request({ error }))).toBe(error)
+    }
+    const coded = request({ ...NO_ANSWER, status: 'failed', error: 'Insufficient Balance' })
+    expect(botErrorOneLine(coded)).toBe('24 小时内无人回应。')
+    const cancelled = request({ status: 'cancelled', error: 'Insufficient Balance' })
+    expect(botErrorOneLine(cancelled)).toBe(cancelled.error)
   })
 
   it.each(['en', 'zh-CN'] as const)('keeps a Bot’s own words as a failure in %s', (language) => {

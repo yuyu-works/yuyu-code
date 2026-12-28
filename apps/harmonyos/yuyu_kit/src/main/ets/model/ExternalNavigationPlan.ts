@@ -528,7 +528,6 @@ export function buildNotificationDeepLinkUri(params: NotificationDeepLinkParams)
   }
   const queryParts: string[] = [];
   appendQueryPart(queryParts, 'hostId', params.hostId);
-  if (params.kind === 'usage') appendQueryPart(queryParts, 'agentId', params.agentId);
   appendQueryPart(queryParts, 'sessionId', params.sessionId);
   appendQueryPart(queryParts, 'entryId', params.entryId);
   appendQueryPart(queryParts, 'taskId', params.taskId);
@@ -770,10 +769,12 @@ export function parseExternalDeepLink(
     return link;
   }
   if (routeHost === 'usage') {
+    // Older notices named an agent. Neither that hint nor a route in a shared URI proves ownership.
+    if (!hostId && (query['agentId'] !== undefined || query['route'] !== undefined ||
+      query['hostId'] !== undefined || query['kettuHostId'] !== undefined)) return null;
+    if (query['hostId'] && query['kettuHostId'] && query['hostId'] !== query['kettuHostId']) return null;
     const link: ExternalDeepLink = { kind: 'usage' };
-    if (hostId && query['agentId']) link.agentId = query['agentId'];
     if (hostId !== undefined) link.hostId = hostId;
-    if (uri.length > 0) link.rawUri = uri;
     return link;
   }
   if (routeHost === 'overview') {

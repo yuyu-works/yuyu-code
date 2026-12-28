@@ -16,11 +16,37 @@ function hasArrowBuilder(binding, args) {
   });
 }
 
+function codeOnly(source) {
+  return blankComments(source).replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/gs,
+    text => text.replace(/[^\n]/g, ' '));
+}
+
+test('BuildProfile.DEBUG is never compared with a boolean literal', () => {
+  // Hvigor gives DEBUG a literal type. Comparing it with the opposite value fails compilation.
+  const flag = String.raw`\bBuildProfile\s*\.\s*DEBUG\b`;
+  const literal = String.raw`\b(?:true|false)\b`;
+  const operator = String.raw`[\s)]*[!=]==?[\s(]*`;
+  const comparison = new RegExp(`${flag}${operator}${literal}|${literal}${operator}${flag}`, 'g');
+  const found = [];
+  for (const module of ['entry', 'yuyu_kit']) {
+    const root = new URL(`../../../${module}/src/main/`, import.meta.url);
+    for (const name of readdirSync(root, { recursive: true }).sort()) {
+      if (!/\.e?ts$/.test(name)) continue;
+      const source = readFileSync(new URL(name, root), 'utf8');
+      if (!source.includes('BuildProfile')) continue;
+      for (const match of codeOnly(source).matchAll(comparison)) {
+        const line = source.slice(0, match.index).split('\n').length;
+        found.push(`${module}/src/main/${name}:${line} ${match[0]}`);
+      }
+    }
+  }
+  assert.deepEqual(found, []);
+});
+
 // The ArkUI compiler drops struct accessors and leaves $$ unresolved in these bindings.
 // Both work in the Node page harness.
 function unsupported(source) {
-  const code = blankComments(source).replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/gs,
-    text => text.replace(/[^\n]/g, ' '));
+  const code = codeOnly(source);
   const found = [];
   const line = index => code.slice(0, index).split('\n').length;
   for (const match of code.matchAll(/\bstruct\s+([\w$]+)\s*\{/g)) {

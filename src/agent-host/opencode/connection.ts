@@ -44,6 +44,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { HostedContext } from '../driver'
+import { embeddedTextRef } from '../embedded-text'
 import { guideBlock } from '../guide/guide'
 import { t } from '../i18n'
 import type { OpenCodeSessions } from '../model-requests/opencode'
@@ -306,7 +307,7 @@ export async function promptInput(
               ? Buffer.from(block.resource.text, 'utf8').toString('base64')
               : block.resource.blob,
           ),
-          name: fileName(block.resource.uri),
+          name: embeddedTextRef(block.resource, 'file').name ?? fileName(block.resource.uri),
           source: { type: 'inline' },
         })
         break

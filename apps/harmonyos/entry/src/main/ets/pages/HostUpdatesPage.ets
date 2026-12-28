@@ -123,9 +123,10 @@ export struct HostUpdatesPage {
     return notes[langKey] ?? notes['zh'] ?? notes['en'] ?? [];
   }
 
-  private update(action: 'download' | 'restart' | UpdateConfirmationAction): () => void {
+  private update(action: 'download' | 'restart' | 'dismiss' | 'dismissCompleted' | UpdateConfirmationAction): () => void {
     const hostId = this.hostId;
-    const send = this.store.updateAction(hostId, action);
+    const send = action === 'dismiss' || action === 'dismissCompleted' ?
+      this.store.dismissHostUpdate(hostId, action === 'dismissCompleted') : this.store.updateAction(hostId, action);
     return (): void => {
       if (hostId === this.hostId) toastFailure(send(), this.strings.language);
     };
@@ -196,7 +197,7 @@ export struct HostUpdatesPage {
                   Text(hostAdminStrings(this.strings.language).updateDismiss)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.control)
                     .enabled(!this.store.hostUpdateBusy(this.hostId))
-                    .onClick((): void => toastFailure(this.store.dismissHostUpdate(this.hostId), this.strings.language));
+                    .onClick(this.update('dismissCompleted'));
                 }
                 .padding(10).borderRadius(10).backgroundColor(this.palette.successTint).width('100%');
               }
@@ -278,7 +279,7 @@ export struct HostUpdatesPage {
                         .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
-                        .onClick((): void => toastFailure(this.store.dismissHostUpdate(this.hostId), this.strings.language));
+                        .onClick(this.update('dismiss'));
                     }.width('100%');
                   }.alignItems(HorizontalAlign.Start).width('100%');
                 } else if (this.status()!.stateKind === 'available') {

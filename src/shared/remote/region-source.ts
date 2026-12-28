@@ -786,7 +786,9 @@ export class DeviceRegions {
   }
 
   recordJoin(url: string): void {
-    this.record({ kind: 'joined', url })
+    const retry = this.retrying.has(url)
+    this.record({ kind: 'joined', url, retry })
+    if (retry) this.options.restChanged?.()
   }
 
   /** A comparison can briefly join the same node as a session. Time each socket separately. */
@@ -863,7 +865,7 @@ export class DeviceRegions {
     }
     // A network change, sign-out or a newer outcome supersedes this request.
     if (this.retrying.get(url) !== attempt) return
-    this.record({ kind: reached ? 'reachable' : 'unreachable', url })
+    this.record(reached ? { kind: 'reachable', url } : { kind: 'unreachable', url, retry: true })
     this.options.restChanged?.()
   }
 

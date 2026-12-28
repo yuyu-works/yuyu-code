@@ -122,12 +122,14 @@ export function FailedRow({
  * both paths.
  */
 export function ProgramGoneRow({
+  switchAction,
   status,
   hostId,
   missing,
   error,
   onRetry,
 }: {
+  switchAction?: ReactNode
   status: AgentStatus
   hostId: string | null
   missing: MissingProgram
@@ -168,6 +170,7 @@ export function ProgramGoneRow({
   return (
     <StateRow
       kind="program-gone"
+      extraActions={switchAction}
       tone="danger"
       data-state="program-gone"
       mark={ALERT}
@@ -325,10 +328,12 @@ export function SignInRow({
 
 /** The session's agent was removed or turned off; another agent can carry it on. */
 export function AgentGoneRow({
+  switchAction,
   agent,
   removed,
   onOpen,
 }: {
+  switchAction?: ReactNode
   agent: string
   removed: boolean
   onOpen: () => void
@@ -337,6 +342,7 @@ export function AgentGoneRow({
   return (
     <StateRow
       kind={removed ? 'agent-removed' : 'agent-off'}
+      extraActions={switchAction}
       tone="amber"
       data-state={removed ? 'agent-removed' : 'agent-off'}
       mark={ALERT}

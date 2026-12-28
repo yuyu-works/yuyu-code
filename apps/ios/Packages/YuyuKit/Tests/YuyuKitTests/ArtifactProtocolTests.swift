@@ -374,7 +374,7 @@ private func json(_ text: String) throws -> JSONValue {
   }
 
   @Test func routesTypedPdfExportsToPrintPdfAndNeverHostExport() async throws {
-    let pdfBytes = Data("%PDF-1.7\nsheet-pdf".utf8)
+    let pdfBytes = try artifactSample("tiny")
     let cases: [(ArtifactKind, String, Int, String, JSONValue)] = [
       (.sheet, "art_sheet", 4, "Q4 Budget", .string(pdfBytes.base64EncodedString())),
       (.document, "art_doc", 2, "Design Spec", .string(pdfBytes.base64EncodedString())),
