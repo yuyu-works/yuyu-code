@@ -7,7 +7,11 @@ import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
 import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
 import { PortRequestError } from '../port-rpc'
-import { DEFAULT_REMOTE_DESKTOP_SETTINGS, isRemoteDesktopQuality } from '../remote-desktop'
+import {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  isRemoteDesktopQuality,
+  PRIVACY_LOOKS,
+} from '../remote-desktop'
 import type { DebugStatus } from '../debug'
 import type { HostToMain } from '../host-control'
 import type { AppInfo, RemotePairingEvent, ReportRecording, RunningWork } from '../ipc'
@@ -580,6 +584,13 @@ function remoteDesktopOf(
     defaultQuality: isRemoteDesktopQuality(part.defaultQuality)
       ? part.defaultQuality
       : DEFAULT_REMOTE_DESKTOP_SETTINGS.defaultQuality,
+    privacyScreen:
+      typeof part.privacyScreen === 'boolean'
+        ? part.privacyScreen
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyScreen,
+    privacyLook: PRIVACY_LOOKS.includes(part.privacyLook)
+      ? part.privacyLook
+      : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyLook,
     autoLockOnDisconnect:
       typeof part.autoLockOnDisconnect === 'boolean'
         ? part.autoLockOnDisconnect
@@ -598,7 +609,7 @@ function remoteDesktopOf(
 /**
  * Security guard for remote `settings.update` patches: a paired remote device may tighten
  * remote desktop protections or tune its quality, but may never enable `remoteDesktop.enabled`,
- * enable `remoteDesktop.shareClipboard`, or disable `remoteDesktop.autoLockOnDisconnect`.
+ * enable `remoteDesktop.shareClipboard`, or disable auto-lock or the privacy screen.
  */
 export function assertRemoteSettingsPatchAllowed(
   current: SettingsFile,
@@ -617,6 +628,12 @@ export function assertRemoteSettingsPatchAllowed(
       throw new PortRequestError({
         code: 'forbidden',
         message: 'Clipboard sharing can only be enabled locally on the host computer',
+      })
+    }
+    if (rdPatch.privacyScreen === false && current.remoteDesktop.privacyScreen) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'The privacy screen can only be disabled locally on the host computer',
       })
     }
     if (rdPatch.autoLockOnDisconnect === false && current.remoteDesktop.autoLockOnDisconnect) {

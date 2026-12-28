@@ -191,10 +191,15 @@ export const REMOTE_DESKTOP_IDLE_SUSPEND_MS = 5 * 60_000
 export const REMOTE_DESKTOP_PERMISSION_KINDS = ['screenRecording', 'accessibility'] as const
 export type RemoteDesktopPermissionKind = (typeof REMOTE_DESKTOP_PERMISSION_KINDS)[number]
 
+export const PRIVACY_LOOKS = ['clock', 'black', 'picture'] as const
+export type PrivacyLook = (typeof PRIVACY_LOOKS)[number]
+
 /** Host-side persistent Remote Desktop settings slice (`settings.remoteDesktop`). */
 export interface RemoteDesktopSettings {
   enabled: boolean
   defaultQuality: RemoteDesktopQuality
+  privacyScreen: boolean
+  privacyLook: PrivacyLook
   autoLockOnDisconnect: boolean
   smartModifierMap: boolean
   /** Whether text copied on either side can be pasted on the other. */
@@ -204,6 +209,8 @@ export interface RemoteDesktopSettings {
 export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
   enabled: false,
   defaultQuality: 'auto',
+  privacyScreen: false,
+  privacyLook: 'clock',
   autoLockOnDisconnect: false,
   smartModifierMap: true,
   shareClipboard: true,
