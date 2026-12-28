@@ -3023,7 +3023,9 @@ final class HostModel: Identifiable {
       guard let self, revision == connectionRecovery.pinRevision,
         let value = try? await client.noProject()
       else { return }
-      connectionRecovery.recordSidebarPins(value.supportsSidebarPins, revision: revision)
+      if connectionRecovery.recordSidebarPins(value.supportsSidebarPins, revision: revision) {
+        cache.load(noProject: value)
+      }
     }
   }
 
