@@ -88,7 +88,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
   private pending?: ReturnType<typeof Promise.withResolvers<void>>
   private locked = false
   private lockAttempt = 0
-  private locking = false
+  private locking: 'releasing' | 'requested' | null = null
   private lockFailures = 0
   private reclaiming = false
   private lockRetryAt = 0
@@ -116,7 +116,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
   }
   get handlesLock() {
     if (this.target === 'release') return this.releaseLocked
-    return (this.covered && (this.mayBeCovered || this.state !== 'failed')) || this.locking
+    return (this.covered && (this.mayBeCovered || this.state !== 'failed')) || !!this.locking
   }
 
   get lockFailed() {
@@ -127,7 +127,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
     if (!this.lockFailed || this.reclaiming || this.host?.viewers().some(controls)) return
     // A click may also have triggered a normal input retry. Give the owner a bounded wait.
     clearTimeout(this.lockTimer)
-    this.locking = false
+    this.locking = null
     this.reclaiming = true
     void this.lock(true)
   }
@@ -509,7 +509,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
   private clearLock() {
     clearTimeout(this.lockTimer)
     this.lockAttempt++
-    this.locking = false
+    this.locking = null
     this.lockFailures = 0
     this.reclaiming = false
     this.lockRetryAt = 0
@@ -534,19 +534,21 @@ export class PrivacyCover<V extends PrivacyViewer> {
 
   private async lock(force = false, released?: Promise<void>) {
     const host = this.host
-    if (!host || this.locking || (!force && Date.now() < this.lockRetryAt)) return
+    if (!host || this.locking === 'requested') return
+    if (!force && (this.locking || Date.now() < this.lockRetryAt)) return
     this.lockRetryAt = Date.now() + 5000
     const attempt = ++this.lockAttempt
-    this.locking = true
     if (released) {
-      // Keep the cover in place, but let a new controller cancel this attempt.
+      // A new controller can cancel this wait, and losing the cover must bypass it.
+      this.locking = 'releasing'
       await released
       if (attempt !== this.lockAttempt || !this.locking || this.stopping) return
     }
+    this.locking = 'requested'
     const failed = () => {
       if (!this.locking || attempt !== this.lockAttempt) return
       clearTimeout(this.lockTimer)
-      this.locking = false
+      this.locking = null
       if (this.reclaiming) {
         this.warn('Removing privacy screen at owner request without a confirmed lock')
         this.release()
