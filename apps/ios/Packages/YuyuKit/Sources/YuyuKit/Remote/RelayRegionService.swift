@@ -257,8 +257,9 @@ public actor RelayRegionService {
     reachable: @escaping @Sendable (RelayEndpoint) -> Bool = { _ in true },
     timing: Timing = Timing(), now: @escaping @Sendable () -> Date = Date.init,
     preference: RelayPreference = .automatic, officialOnly: Bool = false, proRelay: Bool = YuyuBrand.PRO_RELAY,
-    rdAccount: YuyuAccount? = nil
+    rdAccount: YuyuAccount? = nil, active: Bool = false
   ) {
+    self.active = active
     self.rdAccount = rdAccount
     self.officialOnly = officialOnly
     self.proRelay = proRelay
@@ -763,6 +764,7 @@ public actor RelayRegionService {
   /// rather than given again. A relay token in hand is given at once: after a while away the main
   /// relay and the account service may each take seconds, and what they say is for the next dial.
   public func token(refused: String?) async -> String? {
+    guard active else { return nil }
     let refusedRelay = refused != nil && refused == relay?.token
     if refusedRelay { relay = nil }
     if let held = relayTokenInHand() {
@@ -771,13 +773,14 @@ public actor RelayRegionService {
       return held.token
     }
     let owner = rdAccount?.pairingAccount
-    guard let access = await accessToken(refusedRelay ? nil : refused) else { return nil }
+    guard let access = await accessToken(refusedRelay ? nil : refused), active else { return nil }
     let reading = askFeatures()
     // Only a device that knows nothing of the main relay yet waits for what it takes.
     if features == nil && list == nil && verifiedForwarded.isEmpty { await reading?.value }
+    guard active else { return nil }
     let token = await relayTokenNow() ?? access
     // The sign-in may have ended while the account service took its time.
-    return isOfThisSignIn(owner) ? token : nil
+    return active && isOfThisSignIn(owner) ? token : nil
   }
 
   /// Whether `owner` is the sign-in of now, which no token outlives.

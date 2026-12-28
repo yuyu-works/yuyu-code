@@ -50,6 +50,21 @@ private let settings: JSONValue = [
 ]
 
 @Suite struct HostAdminRequests {
+  @Test func sendsBaseRequestsWithoutOptionalHostFields() async throws {
+    let channel = RecordingChannel(["settings.update": settings])
+    let client = HostClient(channel: channel)
+    try await client.prompt("s", content: [.text("Hello")])
+    try await client.respondToPermission("s", requestId: "p", optionId: "allow")
+    _ = try await client.updateHostSettings(HostSettingsPatch().sessionTitles(false))
+    let expected: [JSONValue] = [
+      ["sessionId": "s", "content": [["type": "text", "text": "Hello"]]],
+      ["sessionId": "s", "requestId": "p", "optionId": "allow"],
+      ["patch": ["general": ["sessionTitles": false]]],
+    ]
+    #expect(channel.requests.map(\.method) == ["sessions.prompt", "permissions.respond", "settings.update"])
+    #expect(channel.requests.map(\.params) == expected)
+  }
+
   @Test func rejectsHostOnlyRemoteChangesBeforeSending() async throws {
     let channel = RecordingChannel(["settings.update": settings])
     let client = HostClient(channel: channel)

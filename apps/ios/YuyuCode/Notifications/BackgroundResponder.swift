@@ -31,7 +31,8 @@ enum BackgroundResponder {
     }
     let account = AccountModel(
       services: services, instance: server, policy: AppModel.policy(of: server, in: servers),
-      managedLockedSHA256: YuyuBrand.TEAM_INSTANCES ? servers.managedConfig?.lockedCertificateSHA256 : nil)
+      managedLockedSHA256: YuyuBrand.TEAM_INSTANCES ? servers.managedConfig?.lockedCertificateSHA256 : nil,
+      standalone: true)
     return (known, store, account)
   }
 

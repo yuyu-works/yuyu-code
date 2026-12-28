@@ -141,6 +141,9 @@ final class AccountModel {
   let signedInId: SignedInAccountId
 
   @ObservationIgnored let services: CloudServices
+  // A cold wake can overlap the first foreground model. Share its sign-in, while each
+  // model retains its own region timers and may stop them independently.
+  private static weak var coldWake: AccountModel?
   @ObservationIgnored private let core: YuyuAccount
   /// Asks this server who it is.
   @ObservationIgnored private let discover: @Sendable () async -> InstanceDiscovery?
@@ -154,7 +157,7 @@ final class AccountModel {
   ///   - sample: the example's account: signed out, and it reads, keeps and sends nothing.
   init(
     services: CloudServices, instance: ServerInstance, policy: @escaping @Sendable () -> InstancePolicy,
-    managedLockedSHA256: String?, sample: Bool = false
+    managedLockedSHA256: String?, sample: Bool = false, standalone: Bool = false
   ) {
     self.services = services
     self.instance = instance
@@ -180,25 +183,35 @@ final class AccountModel {
       instance: instance,
       fetch: fetch)
     let accountStore = sample ? SampleAccount.store() : AccountStore(scope: scope)
-    let core = YuyuAccount(
-      service: accountService,
-      store: accountStore,
-      client: Self.client(for: scope),
-      policy: policy,
-      language: { Self.language },
-      holding: {
-        let hold = await BackgroundHold("Renew the sign-in")
-        return { await hold.end() }
-      })
+    let cold = Self.coldWake
+    let canShare =
+      !sample && instance.isOfficial && !YuyuBrand.TEAM_INSTANCES
+      && managedLockedSHA256 == nil
+    let shared =
+      canShare && cold?.instance == instance && cold?.services.account == services.account
+        && cold?.pairingAccount.isCurrent == true ? cold : nil
+    let core =
+      shared?.core
+      ?? YuyuAccount(
+        service: accountService,
+        store: accountStore,
+        client: Self.client(for: scope),
+        policy: policy,
+        language: { Self.language },
+        holding: {
+          let hold = await BackgroundHold("Renew the sign-in")
+          return { await hold.end() }
+        })
     self.core = core
     reportNotes = ReportNotes(owner: core.pairingAccount)
     self.fetch = fetch
     discover = { try? await accountService.discoverInstance(allowLoopbackHTTP: allowLoopbackHTTP) }
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
-    status = core.launchStatus
-    signedInId = SignedInAccountId(core.launchStatus.account?.profile.id)
+    let initial = shared?.status ?? core.launchStatus
+    status = initial
+    signedInId = SignedInAccountId(initial.account?.profile.id)
     let launchPolicy = policy()
-    if !sample, launchPolicy.allowsOfficialDomains, let profile = core.launchStatus.account?.profile,
+    if !sample, launchPolicy.allowsOfficialDomains, let profile = initial.account?.profile,
       let url = profile.avatarURL, InstanceAvatarGate.shared.allows(url)
     {
       AvatarImageStore.shared.prefetch(accountId: profile.id, url: url)
@@ -222,7 +235,9 @@ final class AccountModel {
         accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
         reachable: { relay in URL(string: relay.origin).map { (try? checkRelay($0)) != nil } ?? false },
         preference: initialPreference,
-        officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey), rdAccount: core)
+        officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey), rdAccount: core,
+        active: standalone && initial.account != nil
+          && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true))
       : SampleAccount.regions(main: services.relay)
     self.regions = regions
     regionStatus = RelayRegionStatus(regions)
@@ -253,6 +268,7 @@ final class AccountModel {
         self.status = status
       }
     }
+    if canShare { Self.coldWake = standalone ? self : nil }
     guard instance.isPrivate, !sample else { return }
     watchingRenewal = Task { [weak self] in
       for await renewal in core.renewals() {
