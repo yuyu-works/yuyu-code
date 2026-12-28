@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as trail from '../main/ets/state/SettingsTrail.ts';
 import { launch } from './external-arrival.mjs';
 import { recordReportRetries } from './report-retry.mjs';
 import * as words from '../main/ets/yuyu/YuyuReportText.ts';
@@ -68,7 +69,7 @@ function report(hostId = '', online = true) {
 
 function reportStack(split = false, settings = false) {
   const { HostReportPage, store, env, calls } = report('host');
-  const parts = { HostReportPage, accountSession: env.accountSession, accountScopeKey: () => env.scope };
+  const parts = { ...trail, HostReportPage, accountSession: env.accountSession, accountScopeKey: () => env.scope };
   if (settings) {
     const { SettingsPage } = load('pages/SettingsPage.ets', {
       ...kit, HostReportPage, getAppVersionName: () => '1', getAppVersionCode: () => 1, deviceInfo: {},
@@ -80,7 +81,7 @@ function reportStack(split = false, settings = false) {
     Object.assign(parts, { $settingsSubPage: 'report', $settingsTrail: [], $settingsNotifHostId: '' });
   }
   const { page: shell } = launch(parts);
-  Object.assign(shell.store, store);
+  Object.assign(shell.store, store, { requestsCameUp() {} });
   Object.assign(shell, {
     build: split ? shell.SplitDetailSlot : shell.CompactShellSlot,
     isSplitLayout: () => split, showsDockedSidebarNow: () => split, palette: () => ({}), isDark: () => false,

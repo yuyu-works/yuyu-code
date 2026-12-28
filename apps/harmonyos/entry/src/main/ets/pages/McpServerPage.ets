@@ -52,6 +52,7 @@ import { McpTerminalSheet, McpTerminalSheetMode } from '../components/McpTermina
 import { McpToolReviewSheet } from '../components/McpToolReviewSheet';
 import { TurnDots } from '../components/TurnDots';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { friendlyServiceErrorWords } from '../state/ErrorWords';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
 import { mcpScopeReadable, mcpInstallServers, buildDetectSignInParams, parseDetectedSignIn, buildMcpStopInstanceParams, parseMarketWireEvent } from '../state/McpProtocol';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
@@ -582,7 +583,7 @@ export struct McpServerPage {
       if (res !== null) this.check = res;
       await this.refreshInsights();
     } catch (err) {
-      if (this.runtimeCurrent(generation)) this.errorText = err instanceof Error ? err.message : String(err);
+      if (this.runtimeCurrent(generation)) this.errorText = friendlyServiceErrorWords(err, this.strings.language, 'mcp');
     } finally {
       if (this.runtimeCurrent(generation)) this.checking = this.check?.state === 'checking';
     }
@@ -627,7 +628,7 @@ export struct McpServerPage {
         this.selectedLogInstance = list[0].instance;
       }
     } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+      if (this.alive) this.errorText = friendlyServiceErrorWords(err, this.strings.language, 'mcp');
     } finally {
       if (this.alive) this.logsLoading = false;
     }
@@ -696,7 +697,7 @@ export struct McpServerPage {
           this.errorText = this.mks().installedTerminalUnsupportedHost.replace('{host}', this.hostName());
           this.store.showToast(this.errorText, '', undefined, 'alert');
         } else {
-          this.errorText = msg;
+          this.errorText = friendlyServiceErrorWords(err, this.strings.language, 'mcp');
         }
         this.toggleRevision++;
       }
@@ -880,7 +881,7 @@ export struct McpServerPage {
     } catch (err) {
       if (current()) {
         this.instanceConnection = -1;
-        this.errorText = err instanceof Error ? err.message : String(err);
+        this.errorText = friendlyServiceErrorWords(err, this.strings.language, 'mcp');
       }
     } finally {
       this.stopping = false;
@@ -893,7 +894,7 @@ export struct McpServerPage {
       const map = await this.store.fetchMcpConnections(this.hostId);
       if (this.alive) this.connection = map[this.serverId];
     } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+      if (this.alive) this.errorText = friendlyServiceErrorWords(err, this.strings.language, 'mcp');
     }
   }
 
@@ -905,7 +906,7 @@ export struct McpServerPage {
       this.store.showToast(this.ms().serverRemoved);
       this.onBack();
     } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+      if (this.alive) this.errorText = friendlyServiceErrorWords(err, this.strings.language, 'mcp');
     } finally {
       if (this.alive) this.saving = false;
     }
@@ -2759,12 +2760,12 @@ export struct McpServerPage {
       // Separate zero-size sheet anchors
       Column().width(0).height(0).bindSheet($$this.keysSheetOpen, this.KeysSheetBuilder, {
         height: SheetSize.LARGE,
-        showClose: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
       });
       Column().width(0).height(0).bindSheet($$this.connectSheetOpen, this.ConnectSheetBuilder, {
         height: SheetSize.MEDIUM,
-        showClose: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
       });
       Column().width(0).height(0).bindSheet($$this.reviewSheetOpen, this.ReviewSheetBuilder, {

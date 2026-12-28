@@ -26,6 +26,32 @@ describe('the Marketplace publishing gate', () => {
     setLocale('en')
   })
 
+  it('refuses unsupported marketplace services and reply cards even with publishing access', async () => {
+    const fetch = vi.fn<Fetch>()
+    const calls: MarketCall[] = [
+      { kind: 'people', call: { do: 'points' } },
+      { kind: 'directory', listingKind: 'card' },
+      { kind: 'directory', sort: 'tips' },
+      {
+        kind: 'publish',
+        manifest: { slug: 's', name: 'S', kind: 'card', description: 'd', version: '1.0.0' },
+        files: [],
+      },
+    ]
+    for (const call of calls) {
+      const answer = await guardedMarketCall(call, {
+        base,
+        fetch,
+        revokePublishing: vi.fn(),
+        account: () => enabled,
+        withToken: (run) => run('t'),
+        signedOut: () => false,
+      })
+      expect(answer).toMatchObject({ error: { code: 'refused' } })
+    }
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it.each(PUBLISHING)('allows $kind with an explicit grant', async (call) => {
     const listing = {
       id: 'abcdefgh23',

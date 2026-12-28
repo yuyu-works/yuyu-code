@@ -29,7 +29,9 @@ export function useSharedAccount({
   /** Sends the held message, its account just checked. */
   onContinue: () => void
 }) {
-  const [asked, setAsked] = useState<(Target & { account: string }) | null>(null)
+  const [asked, setAsked] = useState<(Target & { account: string; resume?: () => void }) | null>(
+    null,
+  )
   const [busy, setBusy] = useState(false)
   const checking = useRef<Target | null>(null)
   const mounted = useRef(false)
@@ -54,7 +56,7 @@ export function useSharedAccount({
    * False when the message stays in the composer: the account needs an answer, a check for the same
    * target is under way, or the composer closed or turned to another target meanwhile.
    */
-  const ready = async (accept?: string): Promise<boolean> => {
+  const ready = async (accept?: string, resume?: () => void): Promise<boolean> => {
     if (agentId === null || !applies()) return true
     if (checking.current && isCurrent(checking.current)) return false
     const target: Target = { scope, hostId, agentId }
@@ -63,7 +65,7 @@ export function useSharedAccount({
       const account = await checkSharedAccount(hostId, agentId, accept)
       // A later check took over, so going back to this target must not send twice.
       if (checking.current !== target || !mounted.current || !isCurrent(target)) return false
-      setAsked(account === null ? null : { ...target, account })
+      setAsked(account === null ? null : { ...target, account, resume })
       return account === null
     } finally {
       if (checking.current === target) checking.current = null
@@ -76,9 +78,9 @@ export function useSharedAccount({
     busy,
     onContinue: () => {
       setBusy(true)
-      void ready(shown.account)
+      void ready(shown.account, shown.resume)
         .then((accepted) => {
-          if (accepted) go()
+          if (accepted) (shown.resume ?? go)()
         })
         .finally(() => setBusy(false))
     },

@@ -291,7 +291,7 @@ function CodeChangeDeliverableRow({
     if (req?.sessionId && req.projectPath) {
       const project = onHost(req.targetHostId, req.projectPath)
       openSession(req.sessionId, project)
-      openGitPane(project, { tab: 'commits', panel: req.sessionId })
+      openGitPane(project, { tab: 'history', panel: req.sessionId })
       return
     }
     openBotTask(ownerBotId, 'request', item.requestId)

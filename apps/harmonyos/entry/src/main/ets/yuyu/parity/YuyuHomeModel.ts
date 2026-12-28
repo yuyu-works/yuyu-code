@@ -1,7 +1,7 @@
 import {
   allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
   homeNodeParentId, homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, isSubSessionWaiting, orderBotsWithPersonalFirst, orderHomeBots,
-  orderProjectTreeNodes, resolveHomeTreeOpenStates, WorkflowPairs, WorkflowSources,
+  activeProjectOwnerByPath, orderProjectTreeNodes, projectGroupPath, resolveHomeTreeOpenStates, WorkflowPairs, WorkflowSources,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChannelView, BotChat, BotView, HomeChild, HomeNode, HomeTreeProjectMeta, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
@@ -420,7 +420,7 @@ export function homeView(input: HomeInput): HomeView {
   // Those without a row of their own still say what became of the workflows they started.
   const others = input.sessions.concat(input.subSessions ?? [], input.botSessions ?? [], input.archivedSessions ?? []);
   const records = workflowRecords(input.tasks ?? [], new WorkflowSources(sessions, others));
-  const tree = buildHomeGroups(sessions, tasks, input.taskSessions ?? [], null, others);
+  const tree = buildHomeGroups(sessions, tasks, input.taskSessions ?? [], null, input.projectsByHost, others);
   const nodes = tree.needsYou.concat(tree.running, tree.recent);
   const pinsByHost = new Map<string, HomeNode[]>();
   const away = new Set<string>(input.hosts.filter(homeAway).map((host: HostSummary): string => host.id));
@@ -482,6 +482,17 @@ export function homeView(input: HomeInput): HomeView {
     const reading = input.readings.find((read: HomeReading): boolean => read.hostId === host.id);
     const blocks = byHost.get(host.id) ?? [];
     const prefs = input.noProjectByHost?.[host.id];
+    const pinnedNodes = pinsByHost.get(host.id) ?? [];
+    const detachedPins = new Map<string, number>();
+    if (pinnedNodes.length) {
+      const owners = activeProjectOwnerByPath(input.projectsByHost[host.id] ?? []);
+      for (const node of pinnedNodes) {
+        // Project pins remain in row.nodes. Computer and sidebar pins have been moved out.
+        if (node.pinScope === 'project') continue;
+        const key = homeProjectFoldKey(host.id, projectGroupPath(owners, node.projectPath, node.scratch));
+        detachedPins.set(key, (detachedPins.get(key) ?? 0) + 1);
+      }
+    }
     let hidden = 0;
     for (const row of group.items) {
       const path = row.project?.path ?? null;
@@ -494,14 +505,14 @@ export function homeView(input: HomeInput): HomeView {
         if (node.pinnedAt === undefined) lines.push(sessionLine(node, input));
       }
       // Pinned nodes are shown separately but still belong to this project's total.
-      let total = row.nodes.length;
+      let total = row.nodes.length + (detachedPins.get(key) ?? 0);
       for (const line of work.placed.get(key) ?? []) {
         lines.push(line);
         total += line.batch ?? 1;
       }
       const record = records.get(key);
       if (!lines.length && !input.showEmpty && !record) {
-        if (!row.nodes.length) hidden++;
+        if (!total) hidden++;
         continue;
       }
       if (order?.sessionSort === undefined || order?.sessionSort === 'activity') {
@@ -519,7 +530,6 @@ export function homeView(input: HomeInput): HomeView {
     hiddenTotal += hidden;
     const current = section(homeHostFoldKey(host.id), 'host', blocks, hidden, host, reading);
     const pins: HomeLine[] = [];
-    const pinnedNodes = pinsByHost.get(host.id) ?? [];
     if (pinnedNodes.length) {
       const byPath = new Map<string, Project>();
       for (const project of input.projectsByHost[host.id] ?? []) byPath.set(project.path, project);

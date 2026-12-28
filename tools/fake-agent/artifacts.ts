@@ -5,6 +5,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk/unstable'
 import { DIAGRAM_FILES, DIAGRAM_TITLE, diagramEdit } from './diagram.ts'
+import { parseCommentBatchPrompt, runCommentBatch } from './comment-batch.ts'
 import type { Scenario, Turn } from './turn.ts'
 
 export const CANVAS_TITLE = 'Fake canvas'
@@ -195,10 +196,15 @@ function proseLine(text: string): string | null {
   return lines.sort((a, b) => b.length - a.length)[0] ?? null
 }
 
-/** The words of the first heading or paragraph element of an HTML text. */
-function htmlWords(html: string): string | null {
-  const m = /<(h1|h2|p)[^>]*>([^<]{3,})</i.exec(html)
-  return m ? m[2]! : null
+/** A unique heading or paragraph snippet in an HTML text so `edits` always matches once. */
+function htmlEdit(html: string, suffix: string): { old_text: string; new_text: string } | null {
+  for (const m of html.matchAll(/<(h1|h2|p)([^>]*)>([^<]{3,})<\/\1>/gi)) {
+    const full = m[0]!
+    if (html.indexOf(full) === html.lastIndexOf(full)) {
+      return { old_text: full, new_text: `<${m[1]}${m[2]}>${m[3]}${suffix}</${m[1]}>` }
+    }
+  }
+  return null
 }
 
 /**
@@ -206,21 +212,45 @@ function htmlWords(html: string): string | null {
  * a deck, two cells of a sheet's row, the words of a page, or the words of a canvas's last frame.
  * Null when nothing fits.
  */
-async function streamedEdit(read: Call, id: string): Promise<StreamedEdit | null> {
+async function streamedEdit(
+  read: Call,
+  id: string,
+  frame: string | null = null,
+): Promise<StreamedEdit | null> {
   const first = await read('read_artifact', { id })
-  if (first.isError) return null
-  const edit = await editOf(read, id, first.value)
-  return edit ? { ...edit, head: Number(first.value.head) } : null
+  if (first.isError || typeof first.value.head !== 'number') return null
+  const edit = await editOf(read, id, first.value, frame)
+  return edit ? { ...edit, head: first.value.head } : null
+}
+
+async function resolveCanvasFrame(
+  read: Call,
+  id: string,
+  frame: string | null,
+): Promise<string | null> {
+  const doc = await read('read_artifact', { id, path: 'canvas.json' })
+  if (doc.isError) return null
+  const pages = (
+    JSON.parse(String(doc.value.text ?? '{}')) as {
+      pages?: { id?: string; name?: string; file: string }[]
+    }
+  ).pages
+  if (!pages || pages.length === 0) return null
+  if (!frame) return pages.at(-1)?.file ?? null
+  const matches = pages.filter((p) => p.file === frame || p.id === frame || p.name === frame)
+  return matches.length === 1 ? matches[0]!.file : null
 }
 
 async function editOf(
   read: Call,
   id: string,
   value: Record<string, unknown>,
+  frame: string | null = null,
 ): Promise<Omit<StreamedEdit, 'head'> | null> {
   const type = value.type
   const text = String(value.text ?? '')
   const files = (value.files as { path: string }[] | undefined) ?? []
+  if (frame && !files.some((f) => f.path === 'canvas.json')) return null
   if (type === 'document') {
     const line = proseLine(text)
     return line
@@ -244,19 +274,14 @@ async function editOf(
   }
   const canvas = files.find((f) => f.path === 'canvas.json')
   if (canvas) {
-    const doc = await read('read_artifact', { id, path: canvas.path })
-    const pages = (JSON.parse(String(doc.value.text ?? '{}')) as { pages?: { file: string }[] })
-      .pages
-    const file = pages?.at(-1)?.file
+    const file = await resolveCanvasFrame(read, id, frame)
     if (!file) return null
-    const frame = await read('read_artifact', { id, path: file })
-    const words = htmlWords(String(frame.value.text ?? ''))
-    return words ? { path: file, old_text: words, new_text: `${words}, drawn again` } : null
+    const frameDoc = await read('read_artifact', { id, path: file })
+    if (frameDoc.isError) return null
+    const edit = htmlEdit(String(frameDoc.value.text ?? ''), ', drawn again')
+    return edit ? { path: file, ...edit } : null
   }
-  const words = htmlWords(text)
-  return words
-    ? { old_text: words, new_text: `${words}, rewritten while you watch it change` }
-    : null
+  return htmlEdit(text, ', rewritten while you watch it change')
 }
 
 /** What a `--from` folder's `artifact.json` may say. */
@@ -488,6 +513,7 @@ export const artifacts: Scenario = async (turn) => {
     let text: string
     let isError: boolean
     try {
+      // Keep the version the streamed edit was prepared against.
       const result = await client.callTool({ name: 'update_artifact', arguments: args })
       const content = result.content as { type: string; text?: string }[]
       text = content.find((block) => block.type === 'text')?.text ?? ''
@@ -507,9 +533,17 @@ export const artifacts: Scenario = async (turn) => {
     return { text, value: {}, isError }
   }
   try {
-    const { read, site, type, from, write } = turn.options
-    if (write) {
-      const found = await streamedEdit(call, write)
+    const { read, site, type, from, write, frame } = turn.options
+    const batchPrompt =
+      !write && !read && from.length === 0 && !type && !site
+        ? parseCommentBatchPrompt(turn.text)
+        : null
+    if (batchPrompt) {
+      const outcome = await runCommentBatch(turn, call, batchPrompt)
+      if (outcome.cancelled) return 'cancelled'
+      reply = outcome.reply
+    } else if (write) {
+      const found = await streamedEdit(call, write, frame)
       const result = found
         ? await streamWrite({
             id: write,
@@ -530,7 +564,13 @@ export const artifacts: Scenario = async (turn) => {
           ? `Could not write it: ${result.text}`
           : 'Wrote it.'
     } else if (read) {
-      await call('read_artifact', { id: read })
+      if (frame) {
+        const file = await resolveCanvasFrame(call, read, frame)
+        if (file) await call('read_artifact', { id: read, path: file })
+        else reply = 'No unique canvas frame matched.'
+      } else {
+        await call('read_artifact', { id: read })
+      }
     } else if (from.length > 0) {
       const made: string[] = []
       const failed: string[] = []

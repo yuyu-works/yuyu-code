@@ -383,6 +383,7 @@ describe('a paired device', () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
@@ -742,6 +743,7 @@ describe("a device's notifications", () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
@@ -799,6 +801,7 @@ describe("a device's notifications", () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
@@ -833,6 +836,7 @@ describe("a device's notifications", () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
@@ -4167,6 +4171,29 @@ describe('structured-diff hello negotiation', () => {
     await modern.first
     expect(t.agentPorts[1]!.device.structuredDiff).toBe(true)
     await modern.close()
+  })
+})
+
+describe('patch-image-refs hello negotiation', () => {
+  it('forwards patchImageRefs to openAgentPort only when hello advertises patch-image-refs', async () => {
+    const t = await setup()
+    const legacy = await t.connect(undefined, { features: ['image-refs'] })
+    const legacyWelcome = (await legacy.first) as { features?: string[] }
+    expect(legacyWelcome.features).toContain('patch-image-refs')
+    expect(t.agentPorts[0]!.device.patchImageRefs).toBeUndefined()
+    await legacy.close()
+
+    const modern = await t.connect(undefined, { features: ['image-refs', 'patch-image-refs'] })
+    await modern.first
+    expect(t.agentPorts[1]!.device.patchImageRefs).toBe(true)
+    expect(t.agentPorts[1]!.device.commandRefs).toBeUndefined()
+    await modern.close()
+
+    const commands = await t.connect(undefined, { features: ['command-refs'] })
+    await commands.first
+    expect(t.agentPorts[2]!.device.commandRefs).toBe(true)
+    expect(t.agentPorts[2]!.device.patchImageRefs).toBeUndefined()
+    await commands.close()
   })
 })
 

@@ -4,7 +4,16 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { PluginAllowance } from '@shared/plugin-allowances'
-import type { PluginContents, PluginHeldServer, PluginServer } from '@shared/plugins'
+import type { MarketListing } from '@shared/market-publish'
+import { PLATFORM_PERMISSION_RISK } from '@shared/plugin-platform'
+import {
+  permissionRisk,
+  type PluginContents,
+  type PluginHeldServer,
+  type PluginServer,
+  type PluginSource,
+} from '@shared/plugins'
+import type { ReviewedRelease } from './market-review'
 import { SKILL_IGNORED_FILES } from '../marketplace/ignored-entries'
 import { addedAllowances, upgradedAllowances } from './allowances'
 import { packagePath, type PluginAppVersion } from './manifest'
@@ -35,19 +44,11 @@ export async function installedAccess(
     digests,
     changed: false,
   }
+  // Sync and update checks cannot grant the baseline a local review is still asking for.
+  if (!fingerprint || record.held?.local || record.skippedUpdate?.held?.local) return unknown
   try {
-    let files = await readPackageFolder(root)
-    if (record.contents !== contents || (legacy && !fingerprint)) return unknown
-    if (fingerprint && fingerprintOf(files) !== fingerprint) {
-      // Finder and Explorer can add metadata after installation. Still require an exact
-      // fingerprint of the original package, including any metadata it shipped with.
-      const original = files.filter(
-        (file) => !SKILL_IGNORED_FILES.has(path.posix.basename(file.path).toLowerCase()),
-      )
-      if (original.length === files.length || fingerprintOf(original) !== fingerprint)
-        return unknown
-      files = original
-    }
+    const files = installedFiles(await readPackageFolder(root), fingerprint)
+    if (!files || record.contents !== contents) return unknown
     const computed =
       needDigests && !digests ? computePackageAccessDigests(readPackage(files, appVersion)) : null
     if (legacy) {
@@ -59,6 +60,18 @@ export async function installedAccess(
   } catch {
     return unknown
   }
+}
+
+/** Finder and Explorer can add metadata. Still require the exact original package fingerprint. */
+export function installedFiles(
+  files: PluginPackage['files'],
+  fingerprint: string,
+): PluginPackage['files'] | null {
+  if (fingerprintOf(files) === fingerprint) return files
+  const original = files.filter(
+    (file) => !SKILL_IGNORED_FILES.has(path.posix.basename(file.path).toLowerCase()),
+  )
+  return original.length < files.length && fingerprintOf(original) === fingerprint ? original : null
 }
 
 /** The file extensions of native binaries, whose arrival holds an update for the user. */
@@ -79,17 +92,80 @@ export function isNativeBinaryPackagePath(relPath: string): boolean {
   return dot >= 0 && NATIVE_BINARY_EXTENSIONS.has(lower.slice(dot))
 }
 
-function sha256Hex(value: string | Buffer): string {
+export function sha256Hex(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
-function stableJson(value: unknown): string {
+export function stableJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
   if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, item]) => item !== undefined)
     .sort(([a], [b]) => a.localeCompare(b))
   return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(',')}}`
+}
+
+/** A source's package as fetched: nothing of it is written or has run. */
+export interface Fetched {
+  release?: ReviewedRelease
+  pkg: PluginPackage
+  revision: string | null
+  origin: string | null
+  /** Where it came from, when that is not what was asked for: the archive a copy was made of. */
+  source?: PluginSource
+  /** Its programs as the listing gives them, with the build each came from. */
+  listed?: MarketListing['native']
+}
+
+/** One approval covers a source, its revision and all files, including scripts and modes. */
+export function packageDigest(source: PluginSource, fetched: Fetched): string {
+  const files = fetched.pkg.files.map(
+    ({ path, data, mode }) => [path, mode, sha256Hex(data)] as const,
+  )
+  files.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return sha256Hex(stableJson([source, fetched.revision, fetched.origin, files]))
+}
+
+export function localReviewDigest(
+  record: PluginRecord,
+  pkg: PluginPackage,
+  revision: string,
+  access: AddedAccess,
+): string {
+  return sha256Hex(
+    stableJson([
+      record.id,
+      revision,
+      packageDigest(record.source, { pkg, revision: record.revision, origin: record.origin }),
+      pkg.contents,
+      access,
+    ]),
+  )
+}
+
+function highRisk(contents: PluginContents): boolean {
+  const risks: Readonly<Record<string, string>> = PLATFORM_PERMISSION_RISK
+  return [
+    ...contents.permissions,
+    ...(contents.platform?.permissions ?? []),
+    ...(contents.platform?.optionalPermissions ?? []),
+  ].some(
+    (name) =>
+      name === 'yuyu.agents.delegate' || permissionRisk(name) === 'high' || risks[name] === 'high',
+  )
+}
+
+/** Check both sides: dropping a declaration or reverting to v1 needs consent too. */
+export function reviewPackageChange(
+  source: PluginSource,
+  before: PluginContents,
+  after: PluginContents,
+): boolean {
+  if (source.kind === 'github' || highRisk(before) || highRisk(after)) return true
+  if (!before.platform && !after.platform) return false
+  const declarations = ({ platform, permissions, tools, settings, script }: PluginContents) =>
+    stableJson({ platform, permissions, tools, settings, script })
+  return declarations(before) !== declarations(after)
 }
 
 /** Package-relative paths referenced by a stdio server's arguments (`./...` or `${PLUGIN_ROOT}/...`). */

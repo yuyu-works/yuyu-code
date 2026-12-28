@@ -1014,6 +1014,8 @@ export class ClientNativePluginHost {
   private saveQueue: Promise<void> = Promise.resolve()
   private disposePromise: Promise<void> | null = null
   private readonly recalls: NativeRecalls
+  private bgUpdateTimer: ReturnType<typeof setTimeout> | null = null
+  private bgUpdateInterval: ReturnType<typeof setInterval> | null = null
 
   constructor(private readonly deps: ClientNativePluginHostDeps) {
     this.platform = deps.platform ?? process.platform
@@ -1687,10 +1689,56 @@ export class ClientNativePluginHost {
     return this.buildRecord(entry)
   }
 
+  /**
+   * Starts periodic background update checks for channel-managed native plugins.
+   * When `immediate` is true (e.g. catching up right after onboarding selects a mode), runs one
+   * check immediately and schedules the recurring interval; otherwise waits `delayMs` first.
+   */
+  startBackgroundUpdateChecks(
+    options: {
+      immediate?: boolean
+      delayMs?: number
+      intervalMs?: number
+      ready?: Promise<unknown>
+    } = {},
+  ): void {
+    const delayMs = options.delayMs ?? 30_000
+    const intervalMs = options.intervalMs ?? 6 * 60 * 60_000
+    const run = (): void => {
+      const wait = options.ready ?? Promise.resolve()
+      void wait.then(() => this.checkForUpdates().catch(() => undefined))
+    }
+    this.stopBackgroundUpdateChecks()
+    if (options.immediate) {
+      run()
+    } else {
+      this.bgUpdateTimer = setTimeout(() => {
+        this.bgUpdateTimer = null
+        run()
+      }, delayMs)
+      this.bgUpdateTimer.unref?.()
+    }
+    this.bgUpdateInterval = setInterval(run, intervalMs)
+    this.bgUpdateInterval.unref?.()
+  }
+
+  /** Stops periodic background update checks for channel-managed native plugins. */
+  stopBackgroundUpdateChecks(): void {
+    if (this.bgUpdateTimer) {
+      clearTimeout(this.bgUpdateTimer)
+      this.bgUpdateTimer = null
+    }
+    if (this.bgUpdateInterval) {
+      clearInterval(this.bgUpdateInterval)
+      this.bgUpdateInterval = null
+    }
+  }
+
   /** Stops all managed child processes and drains pending registry writes up to the flush cap. */
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise
     const run = async (): Promise<void> => {
+      this.stopBackgroundUpdateChecks()
       for (const id of [...this.inflightInstalls.keys()]) {
         this.nextOperationGeneration(id)
         this.cancelInflightInstall(id, '宿主已释放')

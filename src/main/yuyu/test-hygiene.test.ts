@@ -51,7 +51,7 @@ describe('real elapsed-time assertions', () => {
 
   it('holds a listed file to its count and any other file to none', () => {
     const one = inTest('expect(Date.now() - t0).toBeLessThan(500)')
-    const listed = 'src/shared/log/redact.test.ts'
+    const listed = 'src/agent-host/acp/agy-system-message.test.ts'
     expect(realTimeErrors(listed, one)).toEqual([])
     expect(realTimeErrors(listed, one + one)).toHaveLength(1)
     expect(realTimeErrors('src/shared/new.test.ts', one)).toHaveLength(1)

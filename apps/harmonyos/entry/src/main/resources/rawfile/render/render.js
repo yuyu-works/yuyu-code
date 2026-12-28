@@ -4,6 +4,26 @@
 // snapshot of. Nothing here reaches the network: the page's CSP allows only its own files.
 
 const MAX_STAGE_SIDE = 4096
+let mathRenderSeq = 0
+
+function clearSentinel() {
+  const existing = document.getElementById('kettu-sentinel')
+  if (existing) existing.remove()
+}
+
+function paintSentinel(topPx, color) {
+  clearSentinel()
+  if (!color) return
+  const el = document.createElement('div')
+  el.id = 'kettu-sentinel'
+  el.style.cssText =
+    'position:absolute;left:0;top:' +
+    Math.max(0, Math.ceil(topPx)) +
+    'px;width:6px;height:6px;background:' +
+    color +
+    ';pointer-events:none;'
+  document.body.appendChild(el)
+}
 
 // Mermaid leaves what it measures, and what it fails on, in the page; only the stage may be drawn.
 function stage(kind) {
@@ -37,16 +57,25 @@ function loadFonts() {
 const TEX = { throwOnError: true, trust: false, strict: 'ignore', output: 'html', maxSize: 20, maxExpand: 1000 }
 
 window.kettuMath = async function (tex, display, color, fontSize) {
+  const seq = ++mathRenderSeq
+  const cleanTex = String(tex || '').trim()
+  if (!cleanTex) {
+    stage(display ? 'display' : 'math')
+    return { ok: false, message: 'Empty formula', start: 0 }
+  }
   await loadFonts()
+  if (seq !== mathRenderSeq) {
+    return { ok: false, message: 'Superseded render', start: -1 }
+  }
   const element = stage(display ? 'display' : 'math')
   element.style.color = color
   element.style.fontSize = fontSize + 'px'
   try {
-    katex.render(tex, element, { ...TEX, displayMode: display })
+    katex.render(cleanTex, element, { ...TEX, displayMode: display })
   } catch (error) {
     element.textContent = ''
     if (error instanceof katex.ParseError) {
-      const start = Number.isInteger(error.position) ? error.position : tex.length
+      const start = Number.isInteger(error.position) ? error.position : cleanTex.length
       return { ok: false, message: error.rawMessage || error.message, start }
     }
     return { ok: false, message: String(error), start: 0 }
@@ -75,20 +104,19 @@ function waitForCompositorCommit() {
     const fallback = setTimeout(() => finish(false), 900)
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          setTimeout(() => finish(true), 16)
-        })
+        setTimeout(() => finish(true), 16)
       })
     })
   })
 }
 
 // Renders an inline formula, adjusts single-sided vertical padding so ImageSpanAlignment.CENTER
-// aligns with surrounding prose baseline, and waits for Chromium to commit the painted frame
-// before ArkTS captures `webPageSnapshot` (preventing stale previous-formula frame buffers).
-window.kettuInlineMath = async function (tex, color, fontSize) {
+// aligns with surrounding prose baseline, paints a per-render sentinel strip below the stage,
+// and waits for Chromium to commit the painted frame before ArkTS captures `webPageSnapshot`.
+window.kettuInlineMath = async function (tex, color, fontSize, sentinelColor) {
   const outcome = await window.kettuMath(tex, false, color, fontSize)
   if (!outcome || !outcome.ok) return outcome
+  const seq = mathRenderSeq
   const element = document.getElementById('stage')
   const safeH = Math.max(1, Math.ceil(outcome.height || 1))
   const baseline = typeof outcome.baseline === 'number' ? outcome.baseline : safeH * 0.78
@@ -110,7 +138,12 @@ window.kettuInlineMath = async function (tex, color, fontSize) {
     element.style.paddingBottom = (baseBottom + extraBottom) + 'px'
   }
   const finalSize = size(element)
+  const clampedH = Math.min(Math.max(10, Math.ceil(finalSize.height)), 256)
+  paintSentinel(clampedH + 2, sentinelColor)
   const committed = await waitForCompositorCommit()
+  if (seq !== mathRenderSeq) {
+    return { ok: false, message: 'Superseded render', start: -1 }
+  }
   if (!committed) {
     return {
       ok: false,
@@ -123,6 +156,34 @@ window.kettuInlineMath = async function (tex, color, fontSize) {
     width: finalSize.width,
     height: finalSize.height,
     baseline: baseline + extraTop,
+  }
+}
+
+// Renders a display-mode formula into the shared off-screen stage with a per-render sentinel strip
+// below the formula so ArkTS can snapshot, verify freshness/ink, and crop cleanly.
+window.kettuDisplayMath = async function (tex, color, fontSize, sentinelColor) {
+  const outcome = await window.kettuMath(tex, true, color, fontSize)
+  if (!outcome || !outcome.ok) return outcome
+  const seq = mathRenderSeq
+  const element = document.getElementById('stage')
+  const finalSize = size(element)
+  const clampedH = Math.min(Math.max(16, Math.ceil(finalSize.height)), 2048)
+  paintSentinel(clampedH + 2, sentinelColor)
+  const committed = await waitForCompositorCommit()
+  if (seq !== mathRenderSeq) {
+    return { ok: false, message: 'Superseded render', start: -1 }
+  }
+  if (!committed) {
+    return {
+      ok: false,
+      message: 'Display math compositor frame timed out',
+      start: -1,
+    }
+  }
+  return {
+    ok: true,
+    width: finalSize.width,
+    height: finalSize.height,
   }
 }
 
@@ -311,7 +372,8 @@ window.kettuWaitForPaint = function (minWidth, minHeight) {
   return new Promise((resolve) => {
     const targetW = Math.max(1, Math.ceil(Number(minWidth) || 0))
     const targetH = Math.max(1, Math.ceil(Number(minHeight) || 0))
-    const deadline = performance.now() + 800
+    const startAt = performance.now()
+    const deadline = startAt + 800
     let finished = false
     let painting = false
     let pollTimer = null
@@ -354,13 +416,22 @@ window.kettuWaitForPaint = function (minWidth, minHeight) {
       if (finished || painting) return
       const vw = window.innerWidth || document.documentElement.clientWidth || 0
       const vh = window.innerHeight || document.documentElement.clientHeight || 0
+      const sw = document.documentElement.scrollWidth || vw
+      const sh = document.documentElement.scrollHeight || vh
       const scale = window.visualViewport ? window.visualViewport.scale : 1
       const sizeMatched = vw >= targetW - 1 && vh >= targetH - 1 && Math.abs(scale - 1) < 0.02
       if (sizeMatched) {
         waitFrames(true)
         return
       }
-      if (performance.now() >= deadline) {
+      const now = performance.now()
+      // If the host window clamps viewport dimensions below a wide/tall formula, proceed once
+      // the full-page scrollable layout covers the requested bounds (sentinel verification guards freshness).
+      if (now - startAt >= 160 && sw >= targetW - 1 && sh >= targetH - 1 && Math.abs(scale - 1) < 0.02) {
+        waitFrames(true)
+        return
+      }
+      if (now >= deadline) {
         waitFrames(false)
         return
       }
@@ -393,7 +464,19 @@ window.addEventListener('message', (event) => {
       if (req.cmd === 'math') {
         result = await window.kettuMath(String(req.tex || ''), Boolean(req.display), String(req.color || '#1F1F1F'), Number(req.fontSize) || 16)
       } else if (req.cmd === 'inlineMath') {
-        result = await window.kettuInlineMath(String(req.tex || ''), String(req.color || '#1F1F1F'), Number(req.fontSize) || 16)
+        result = await window.kettuInlineMath(
+          String(req.tex || ''),
+          String(req.color || '#1F1F1F'),
+          Number(req.fontSize) || 16,
+          typeof req.sentinel === 'string' ? req.sentinel : '',
+        )
+      } else if (req.cmd === 'displayMath') {
+        result = await window.kettuDisplayMath(
+          String(req.tex || ''),
+          String(req.color || '#1F1F1F'),
+          Number(req.fontSize) || 16,
+          typeof req.sentinel === 'string' ? req.sentinel : '',
+        )
       } else if (req.cmd === 'mermaid') {
         result = await window.kettuMermaid(String(req.code || ''), req.variables || {})
       } else if (req.cmd === 'svg') {

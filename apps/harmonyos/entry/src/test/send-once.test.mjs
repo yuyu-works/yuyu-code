@@ -12,15 +12,19 @@ import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
+import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve)); };
 const strings = () => ({ maybeArrived: '{host} didn’t answer, so the message may have arrived.' });
 
+const toasts = [];
 const deps = { ...kit, ...drafts, ...sends, ...langSync, i18n: { System: { getSystemLanguage: () => 'en' } }, normalizeLoadedDraft, SessionSendCoordinator, HostSessions, HostCallError,
   AttachmentDraft, restoredTile, withSessionChanges, withThread,
   currentHostStorageScope: () => 'official', LiveHost: { pairingKey: id => id },
-  accountSession: { state: { status: 'signedOut' } }, sessionStrings: strings, util: { generateRandomUUID: randomUUID } };
+  accountSession: { state: { status: 'signedOut' } },
+  isSessionPending, pendingAskReadKey, requestStrings: () => ({ requestGone: 'gone' }),
+  showAppToast: (text) => toasts.push(text), sessionStrings: strings, util: { generateRandomUUID: randomUUID } };
 const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
   .replace(/^@Observed\r?\n/gm, '')).replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
 const load = new Function(...Object.keys(deps), 'PreferencesDraftStorage', source + '\nreturn AppStore;');
@@ -623,10 +627,10 @@ test('without a draft, the same message sent again runs once and one that arrive
   const host = studio();
   const store = phone(t, host).start();
   host.lost = 1;
-  assert.equal(await store.sideAsk('h1/s1', 'Go'), false);
-  assert.equal(await store.sideAsk('h1/s1', 'Go'), true);
+  assert.equal((await store.sideAskResult('h1/s1', 'Go')).ok, false);
+  assert.equal((await store.sideAskResult('h1/s1', 'Go')).ok, true);
   assert.deepEqual(host.ran, ['Go']);
-  assert.equal(await store.sideAsk('h1/s1', 'Go'), true);
+  assert.equal((await store.sideAskResult('h1/s1', 'Go')).ok, true);
   assert.equal(host.ran.length, 2);
 
   let told = 0;
@@ -673,6 +677,7 @@ test('a reply typed on a notification answers its request once, and is kept unle
 
   answer.error = { code: 'not_found', message: 'No such request' };
   assert.equal(await reply(), false, 'answered elsewhere meanwhile');
+  assert.deepEqual(toasts.splice(0), ['gone']);
   assert.equal(store.sessionIssue, '');
 
   answer.error = { code: 'busy', message: 'The session is busy' };

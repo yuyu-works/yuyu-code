@@ -788,23 +788,25 @@ test('P1: bot_work_request permissionResult, multi-hunk diff, surface_access upl
   assert.equal(fullSwarm.members[0].quotaPaused, true);
 
   const fromPatch = extractSwarmFromHostEvent(
-    'session.patch',
+    'session.patches',
     {
-      sessionId: 's-sw',
-      patches: [
-        {
-          op: 'session.update',
-          changes: {
-            swarm: {
-              swarmId: 'sw-full',
-              title: 'Parity Swarm',
-              status: 'active',
-              overview: { goal: 'Ship parity', doneCount: 4, totalCount: 5 },
-              members: [{ name: 'worker-1', state: 'working', quotaPaused: true }],
+      batch: {
+        sessionId: 's-sw',
+        patches: [
+          {
+            op: 'session.update',
+            changes: {
+              swarm: {
+                swarmId: 'sw-full',
+                title: 'Parity Swarm',
+                status: 'active',
+                overview: { goal: 'Ship parity', doneCount: 4, totalCount: 5 },
+                members: [{ name: 'worker-1', state: 'working', quotaPaused: true }],
+              },
             },
           },
-        },
-      ],
+        ],
+      },
     },
     's-sw',
   );

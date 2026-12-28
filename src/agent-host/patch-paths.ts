@@ -3,7 +3,98 @@
 // gates can verify every file a patch touches and fail closed when targets cannot be proven.
 
 import path from 'node:path'
-import { hasPatchMarkers, isValidPathToken, parsePatchText } from '@shared/patch-text'
+import {
+  hasPatchMarkers,
+  isValidPathToken,
+  parsePatchText as parseSharedPatch,
+} from '@shared/patch-text'
+
+// Binary headers lack the tab separators of unified diffs. Preserve Git quoting for the
+// shared decoder, and never let an " and " inside a filename pick an arbitrary target.
+function binaryPair(body: string): [string, string] | null {
+  const separator = ' and '
+  const quoted = /^"(?:[^"\\]|\\.)*"$/
+  let split = body.indexOf(separator)
+  if (body.startsWith('"')) {
+    split = /^"(?:[^"\\]|\\.)*"(?= and )/.exec(body)?.[0].length ?? -1
+  } else if (body.endsWith('"')) {
+    split = body.indexOf(' and "')
+  } else if (split !== body.lastIndexOf(separator)) {
+    const mid = (body.length - separator.length) / 2
+    const left = body.slice(0, mid)
+    const right = body.slice(mid + separator.length)
+    if (
+      Number.isInteger(mid) &&
+      body.startsWith(separator, mid) &&
+      (left === right ||
+        (left.startsWith('a/') && right.startsWith('b/') && left.slice(2) === right.slice(2)))
+    ) {
+      split = mid
+    } else if (body.startsWith('/dev/null and ')) {
+      split = '/dev/null'.length
+    } else if (body.endsWith(' and /dev/null')) {
+      split = body.lastIndexOf(separator)
+    } else {
+      split = body.indexOf(' and b/')
+      if (!body.startsWith('a/') || split !== body.lastIndexOf(' and b/')) return null
+    }
+  }
+  if (split <= 0) return null
+  const pair: [string, string] = [
+    body.slice(0, split).trim(),
+    body.slice(split + separator.length).trim(),
+  ]
+  if (pair.some((part) => !part || (/["\t]/.test(part) && !quoted.test(part)))) return null
+  return pair
+}
+
+// Keep the same path decoder as the approval card. An ambiguous git header needs two
+// proven sides from the same operation, even if the payload names other valid paths.
+function parsePatchText(text: string): ReturnType<typeof parseSharedPatch> {
+  if (!/^(?:diff --git |copy from |Binary files )/m.test(text)) return parseSharedPatch(text)
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  let pending: Set<string> | undefined
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (pending && /^(?:diff --git |Index:|@@|\*\*\* )/.test(line)) return { status: 'invalid' }
+    if (line.startsWith('diff --git ')) {
+      if (parseSharedPatch(line).status !== 'paths') pending = new Set()
+      continue
+    }
+
+    const move = /^(copy|rename) (from|to) (.+)$/.exec(line)
+    if (move) {
+      // Both endpoints use the same quoting as a rename. Track the original operation
+      // separately so a copy source cannot complete a rename (or vice versa).
+      if (move[1] === 'copy') lines[i] = line.replace(/^copy /, 'rename ')
+      if (pending) {
+        const kind = move[1]!
+        pending.add(kind + ' ' + move[2])
+        if (pending.has(kind + ' from') && pending.has(kind + ' to')) pending = undefined
+      }
+      continue
+    }
+
+    const binary = /^Binary files (.+) differ$/.exec(line)
+    let pair: [string, string] | null = null
+    if (binary) {
+      pair = binaryPair(binary[1]!.trim())
+      if (!pair) return { status: 'invalid' }
+      lines[i] = '--- ' + pair[0] + '\n+++ ' + pair[1]
+    } else if (pending && /^---[ \t]/.test(line) && /^\+\+\+[ \t]/.test(lines[i + 1] ?? '')) {
+      pair = [line.slice(4), lines[i + 1]!.slice(4)]
+    }
+    // A header with /dev/null on either side cannot resolve an ambiguous pair. Decode
+    // each side separately so C-quoted spellings of /dev/null have the same meaning.
+    if (pending && pair) {
+      const both = pair.every(
+        (side) => parseSharedPatch('--- ' + side + '\n+++ ' + side).status === 'paths',
+      )
+      if (both) pending = undefined
+    }
+  }
+  return pending ? { status: 'invalid' } : parseSharedPatch(lines.join('\n'))
+}
 
 const PATCH_TEXT_KEYS = ['patchText', 'patch_text', 'patch', 'input', 'diff'] as const
 const STRUCTURED_PATH_KEYS = [

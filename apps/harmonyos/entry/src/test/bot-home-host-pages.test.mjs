@@ -1,3 +1,4 @@
+import { formatCount } from '../main/ets/state/CountWords.ts';
 // Verifies HarmonyOS Bot home-host views re-render after the first frame when cross-host
 // ownership arrives late (remote.status / Bots list) or when the owning host is removed.
 
@@ -6,6 +7,7 @@ import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { usageLimitsClosest } from '../main/ets/state/UsageLimitsModel.ts';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as requestStore from '../main/ets/state/RequestStore.ts';
@@ -288,7 +290,7 @@ test('ProjectBotsAtWorkSheet drops avatar and Open button after first frame when
 });
 
 const projectParts = {
-  ...workflowParts(),
+  ...workflowParts(), formatCount, homeWorkflowLine: () => undefined,
   ...baseParts,
   botWorkAskedInChats: () => new Set(),
   openRequestHeadline: () => '',
@@ -418,7 +420,7 @@ const overviewParts = {
   botWorkAskedInChats: () => new Set(),
   AgentBubble: () => {},
   YuyuIcon: () => {},
-  usageLimitsFullest: () => null,
+  usageLimitsClosest,
 };
 Object.assign(overviewParts, load('theme/OverviewStrings.ets', overviewParts));
 const overviewReview = load('components/OverviewReviewTypes.ets', overviewParts);
@@ -550,4 +552,149 @@ test('SessionDetailPage openThreadRef resolves paired device homeHostId and bloc
     bot: { botId: BOT_ID, role: 'main', botName: 'Snapshot Bot', homeHostId: 'dev-unpaired-c' },
   };
   assert.equal(dirMod.resolveThreadRefBotChat(store, unknownMain), undefined);
+});
+
+test('ProjectPage counts owned paths once and checks actual session IDs before removal', async () => {
+  const store = makeStore({ withRemoteStatus: true });
+  const owner = { path: '/main', folders: ['/shared/'], repositories: [{ path: '/repo' }] };
+  store.hostProjectsByHost = { [HOST_A]: [{ path: '/shared' }], [HOST_B]: [owner] };
+  const session = (id, projectPath, extra = {}) => ({
+    id: `${HOST_B}/${id}`, hostId: HOST_B, projectName: 'work', projectPath, phase: 'idle',
+    updatedAt: 100, pendingRequestCount: 0, ...extra,
+  });
+  store.sessions = [
+    session('folder', '/shared', { phase: 'running' }),
+    session('repo', '/repo/', { pendingRequestCount: 1, phase: 'needs_you' }),
+    session('scratch', '/repo', { scratch: true }),
+    session('else', '/other', { pendingRequestCount: 1 }),
+    session('other', '/shared', { id: `${HOST_A}/other`, hostId: HOST_A, phase: 'running' }),
+  ];
+  store.archivedSessions = [session('old', '/shared', { archivedAt: 200 })];
+  store.isHostConnected = () => true;
+  const checked = [];
+  store.fetchRunningWork = async (host, ids) => {
+    checked.push([host, [...ids].sort()]);
+    const work = { turn: true, waiting: 0, commands: [], tasks: [], subagents: [] };
+    return [{ ...work, sessionId: 'repo' }, { ...work, sessionId: 'repo' }];
+  };
+  const page = open(ProjectPage, { store, hostId: HOST_B, initialPath: '/main', strings: { language: 'en' } });
+  try {
+    assert.equal(page.countForPath('/main'), 2);
+    assert.equal(page.countForPath(null), 1);
+    assert.equal(page.countForPath('/other'), 1);
+    assert.equal(page.archivedCountInProject(), 1);
+    const owners = kit.activeProjectOwnerByPath([owner]);
+    const facets = kit.archivedProjectFacets(store.archivedSessions, String, 'None', owners);
+    assert.equal(facets[0].filter.path, '/main');
+    assert.deepEqual(kit.filterArchivedSessions(store.archivedSessions, facets[0].filter,
+      undefined, '', String, String, owners), store.archivedSessions);
+    assert.equal(store.archivedSessions[0].projectPath, '/shared');
+    assert.equal(page.waitingElsewhere(), 1);
+    assert.deepEqual(page.activeBotWorkSessions().map((s) => s.id), [`${HOST_B}/work-1`]);
+    await page.beginRemoveProject();
+    assert.deepEqual(checked, [[HOST_B, [`${HOST_B}/folder`, `${HOST_B}/repo`]]]);
+    assert.equal(page.removeRunningCount, 2);
+    assert.equal(page.showRemoveConfirm, true);
+    page.showRemoveConfirm = false;
+    const late = page.beginRemoveProject();
+    page.switchProjectInPlace('/other');
+    await late;
+    assert.equal(page.showRemoveConfirm, false);
+  } finally {
+    page.aboutToDisappear();
+  }
+});
+
+const { ArchivedSessionsPage } = load('pages/ArchivedSessionsPage.ets', projectParts);
+
+for (const [source, link] of [
+  ['folder', { folders: ['/work/web/'] }],
+  ['repository', { repositories: [{ path: '/work/web/' }] }],
+]) {
+  for (const first of ['parent', 'primary']) {
+    test(`ProjectPage keeps the primary project over a linked ${source} (${first} first)`, async () => {
+      const store = makeStore({ withRemoteStatus: false });
+      const parent = { path: '/work', name: 'Work', ...link };
+      const web = { path: '/work/web', name: 'Web' };
+      const projects = first === 'parent' ? [parent, web] : [web, parent];
+      store.hostProjectsByHost = { [HOST_B]: projects };
+      const live = {
+        id: `${HOST_B}/live`, hostId: HOST_B, projectName: web.name, projectPath: '/work/web/',
+        phase: 'running', updatedAt: 100, pendingRequestCount: 0,
+      };
+      store.sessions = [live];
+      store.archivedSessions = [{ ...live, id: `${HOST_B}/old`, phase: 'idle', archivedAt: 200 }];
+      store.isHostConnected = () => true;
+      const checked = [];
+      store.fetchRunningWork = async (host, ids) => {
+        checked.push([host, ids]);
+        return [];
+      };
+      const page = open(ProjectPage, { store, hostId: HOST_B, initialPath: web.path });
+      try {
+        for (const project of [web, parent]) {
+          const count = project === web ? 1 : 0;
+          page.switchProjectInPlace(project.path);
+          const archive = open(ArchivedSessionsPage, {
+            store, initialHostId: HOST_B, initialProjectPath: project.path,
+          });
+          await page.beginRemoveProject();
+          assert.equal(page.countForPath(project.path), count);
+          assert.equal(page.archivedCountInProject(), count);
+          assert.deepEqual(archive.filtered(), project === web ? store.archivedSessions : []);
+          assert.equal(page.showRemoveConfirm, true);
+          assert.equal(page.removeRunningCount, count);
+          assert.deepEqual(checked, [[HOST_B, [live.id]]]);
+        }
+        const rows = kit.buildHomeProjectsForHost(store.hostById(HOST_B), projects, page.hostNodes());
+        assert.deepEqual(rows.flatMap((r) => r.nodes.map(() => r.project.path)), [web.path]);
+      } finally {
+        page.aboutToDisappear();
+      }
+    });
+  }
+}
+
+test('Export and delete requires a complete save on the original connection', async () => {
+  for (const outcome of ['cancel', 'picker error', 'short write', 'write error', 'reconnect', 'saved']) {
+    const opened = [];
+    const deleted = [];
+    let generation = 1;
+    const picker = {
+      DocumentSaveOptions: class {},
+      DocumentViewPicker: class {
+        async save() {
+          if (outcome === 'picker error') throw new Error('picker');
+          return outcome === 'cancel' ? [] : ['selected'];
+        }
+      },
+    };
+    const fileIo = {
+      OpenMode: {},
+      async open(uri) { opened.push(uri); return { fd: 1 }; },
+      async write(_, bytes) {
+        if (outcome === 'write error') throw new Error('write');
+        if (outcome === 'reconnect') generation++;
+        return outcome === 'short write' ? 1 : bytes.byteLength;
+      },
+      async close() {},
+    };
+    const { saveBotExportZip } = load('components/BotV2Parts.ets', { ...baseParts, picker, fileIo });
+    const { BotDeleteSheet } = load('components/BotDeleteSheet.ets', {
+      ...baseParts, saveBotExportZip, friendlyErrorWords: () => 'failed',
+    });
+    const bot = makeBot(HOST_A, 'Studio');
+    const sheet = open(BotDeleteSheet, {
+      hostId: HOST_A, bot, getUIContext: () => ({ getHostContext: () => ({ cacheDir: 'cache' }) }),
+      store: {
+        botById: () => bot, isHostConnected: () => true, hostConnectionGeneration: () => generation,
+        exportBot: async () => ({ bytesBase64: 'AQID', fileName: 'bot.zip' }),
+        deleteBot: async (...args) => deleted.push(args), showToast() {},
+      },
+    });
+    await sheet.runDeleteFlow();
+    assert.deepEqual(deleted, outcome === 'saved' ? [[HOST_A, bot.id, true]] : [], outcome);
+    assert.deepEqual(opened, ['cancel', 'picker error'].includes(outcome) ? [] : ['selected'], outcome);
+    assert.equal(sheet.working, false);
+  }
 });

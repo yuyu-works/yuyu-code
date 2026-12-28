@@ -18,7 +18,8 @@ import { returnWorkflow } from '../host/return-workflow'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
-import { returnedFile, sessionsFile } from '../storage'
+import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
+import { clearCopiedBotWorkKeys } from './bot-sessions'
 import type { SessionEvents } from './deps'
 import { retryTail } from './prompt-queue'
 import { workflowReturnsOf } from './workflow-returns'
@@ -380,6 +381,12 @@ describe('a workflow result that waits for the next message', () => {
     expect(older.text).toContain('Audit passed')
     expect(older.text).not.toContain('Checked every menu.')
     expect(older.text).toContain('get_task(task_id: \\"task-1\\")')
+  })
+
+  it.each([true, false])('drops pending returns on copied Bot work (carried: %s)', (carried) => {
+    const record = { workflowReturns: [{ taskId: 't1', text: 'Audit passed' }] } as SessionRecord
+    clearCopiedBotWorkKeys(record, carried, false)
+    expect(record).not.toHaveProperty('workflowReturns')
   })
 
   it('stays with its own conversation when that is copied', async () => {

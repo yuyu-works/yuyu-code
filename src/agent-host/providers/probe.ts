@@ -1,7 +1,4 @@
-// Connectivity testing, single-address 3-protocol detection, and `/v1/models` sync
-// for model providers and local gateways. Gemini endpoints are tested when configured, never
-// detected from a single address.
-
+// Probe gateways and sync /v1/models. Test Gemini only when configured, never by detection.
 import {
   PROVIDER_PROTOCOLS,
   isLocalEndpoints,
@@ -757,6 +754,7 @@ async function runMinimalProbe(
 
   try {
     const response = await (options.fetch ?? hostFetch)(url, {
+      redirect: 'error',
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -942,6 +940,7 @@ async function requestInferenceRoute(
     probeModelId && protocol !== 'gemini' ? JSON.stringify({ model: probeModelId }) : '{}'
   try {
     const response = await (options.fetch ?? hostFetch)(url, {
+      redirect: 'error',
       method: 'POST',
       headers,
       body,
@@ -1199,6 +1198,7 @@ async function probeModelsPage(
   )
   try {
     const response = await (options.fetch ?? hostFetch)(url, {
+      redirect: 'error',
       method: 'GET',
       headers,
       signal,
@@ -1443,6 +1443,7 @@ async function readCodexCatalog(
   const authKind = isLocal && !options.apiKey ? 'none' : options.authKind
   try {
     const response = await (options.fetch ?? hostFetch)(url, {
+      redirect: 'error',
       method: 'GET',
       headers: buildProviderAuthHeaders('responses', authKind, options.apiKey, options.headers),
       signal: AbortSignal.timeout(

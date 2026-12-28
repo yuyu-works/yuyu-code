@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostMethod, SessionSummary } from '@shared/agent-host'
+import { sessionKey } from '@shared/session-keys'
 import type { SessionPagesApi } from '@shared/session-pages'
 import type { SessionSnapshot, ThreadEntry } from '@shared/thread'
 import { onHost } from '@renderer/lib/host-paths'
@@ -183,6 +184,34 @@ async function keptBefore(page: SessionSnapshot): Promise<void> {
 }
 
 describe('kept session pages', () => {
+  it('uses bare disk keys per host but keeps the renderer identity inside a page', async () => {
+    const key = sessionKey(HOST, 's1')
+    const app = await launch([listed(key), listed('s1')])
+    await app.keeper.save(HOST, snapshot(key, 2, [say('remote')]), true)
+    expect([...disk.keys()]).toEqual(['s1'])
+    expect(app.parsePage(key, disk.get('s1')!.text)?.session.id).toBe(key)
+    expect(app.parsePage(sessionKey(OTHER_HOST, 's1'), disk.get('s1')!.text)).toBeNull()
+    await app.hostListed()
+    void app.focusSession(key)
+    await settle()
+    expect(api.read).toHaveBeenCalledWith(HOST, 's1')
+    expect(app.replica(key)?.state?.order).toEqual(['remote'])
+    expect(app.replica('s1')).toBeUndefined()
+    app.setSessions([listed('s1')])
+    expect(api.remove).toHaveBeenCalledWith(HOST, ['s1'])
+  })
+
+  it('reads an older bare page in the scope of the host that kept it', async () => {
+    await keptBefore(snapshot('s1', 5, [say('before')]))
+    const key = sessionKey(HOST, 's1')
+    const app = await launch([listed(key)])
+    void app.focusSession(key)
+    await settle()
+    expect(app.replica(key)?.state?.session.id).toBe(key)
+    expect(app.replica(key)?.state?.order).toEqual(['before'])
+    expect(app.replica('s1')).toBeUndefined()
+  })
+
   it('shows a session opened before without its host, as after a restart offline', async () => {
     await keptBefore({ ...snapshot('s1', 5, [say('a'), say('b')]), older: 40 })
     const app = await launch([listed('s1')])

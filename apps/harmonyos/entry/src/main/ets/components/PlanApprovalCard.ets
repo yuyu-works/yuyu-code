@@ -38,6 +38,7 @@ export struct PlanApprovalCard {
   @Prop textSizeIndex: number = 2;
   @Prop online: boolean = true;
   @Prop answersInDock: boolean = false;
+  @Prop fieldAnchorPrefix: string = '';
   @State viewTab: 'plan' | 'changes' = 'plan';
   @State selectedOptionId: string = '';
   @State feedbackText: string = '';
@@ -52,6 +53,12 @@ export struct PlanApprovalCard {
   onRespond: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
   planEdit?: RequestPlanEdit;
+  onFieldFocus: (fieldId: string) => void = () => {};
+  onFieldBlur: (fieldId: string) => void = () => {};
+
+  private feedbackFieldId(): string {
+    return this.fieldAnchorPrefix.length > 0 ? `${this.fieldAnchorPrefix}:plan-feedback` : '';
+  }
 
   aboutToAppear(): void {
     const draft = this.planEdit?.draft;
@@ -450,6 +457,7 @@ export struct PlanApprovalCard {
                 text: this.feedbackText,
                 placeholder: requestStrings(this.strings.language).keepPlanningPlaceholder,
               })
+                .id(this.feedbackFieldId())
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontColor(this.palette.ink)
                 .placeholderColor(this.palette.faint)
@@ -462,6 +470,18 @@ export struct PlanApprovalCard {
                 })
                 .constraintSize({ minHeight: 42, maxHeight: 100 })
                 .enabled(this.online && !this.isBusy())
+                .onFocus((): void => {
+                  const id = this.feedbackFieldId();
+                  if (id.length > 0) this.onFieldFocus(id);
+                })
+                .onBlur((): void => {
+                  const id = this.feedbackFieldId();
+                  if (id.length > 0) this.onFieldBlur(id);
+                })
+                .onDisAppear((): void => {
+                  const id = this.feedbackFieldId();
+                  if (id.length > 0) this.onFieldBlur(id);
+                })
                 .onChange((val: string): void => {
                   this.feedbackText = val;
                   this.planEdit?.save(this.selectedOptionId, val, false);

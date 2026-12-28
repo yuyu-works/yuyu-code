@@ -31,6 +31,8 @@ export interface OutboxLimits {
   queuedBytes: number
   /** Messages waiting or not acknowledged, past which the device cannot keep up at all. */
   kept: number
+  /** Hard ceiling on queued bytes after dropping patches and stale states. */
+  keptBytes: number
   /** Bytes of patches that merge into one batch at most. */
   mergedBytes: number
 }
@@ -44,6 +46,7 @@ export const OUTBOX_LIMITS: OutboxLimits = {
   queued: 1024,
   queuedBytes: 8 * 1024 * 1024,
   kept: 4096,
+  keptBytes: 32 * 1024 * 1024,
   mergedBytes: 256 * 1024,
 }
 
@@ -193,6 +196,9 @@ interface Entry {
   quick: boolean
   /** An event of `list` that is the first to say that its session needs the user, or no longer. */
   news: boolean
+  /** A refreshed summary keeps its original position and revision. */
+  renewed?: boolean
+  streamId: number | null
   /** 所属会话 ID（补丁或作用于某会话的回答），用于禁止同会话补丁越过自身回答。 */
   sessionId: string | null
   /** 是否为针对设备请求的回答（response/error）。 */
@@ -283,13 +289,15 @@ export class Outbox {
   private readonly needUser = new Set<string>()
   /** Without acknowledgements, the latest message given to the channel. */
   private sending: Promise<void> = Promise.resolve()
+  /** Streams of interactive reads queued ahead of bulk transfers. */
+  private readonly priorityStreams = new Set<number>()
   private closed = false
 
   constructor(private readonly options: OutboxOptions) {
     this.limits = { ...OUTBOX_LIMITS, ...options.limits }
     this.now = options.now ?? Date.now
-    this.overflowAt = this.limits.queued
-    this.overflowBytesAt = this.limits.queuedBytes
+    this.overflowAt = Math.min(this.limits.queued, this.limits.kept)
+    this.overflowBytesAt = Math.min(this.limits.queuedBytes, this.limits.keptBytes)
   }
 
   /**
@@ -488,17 +496,17 @@ export class Outbox {
       this.sending = sent.catch(() => {})
       return sent
     }
-    this.enqueue(
-      entryOf(
-        message,
-        size,
-        trace ?? null,
-        enqueuedAt,
-        aheadBytes,
-        this.limits.smallMessageBytes,
-        batch,
-      ),
+    const entry = entryOf(
+      message,
+      size,
+      trace ?? null,
+      enqueuedAt,
+      aheadBytes,
+      this.limits.smallMessageBytes,
+      batch,
+      this.priorityStreams,
     )
+    this.enqueue(entry)
     return Promise.resolve()
   }
 
@@ -601,6 +609,7 @@ export class Outbox {
     this.unackedQuick = 0
     this.writingBytes = 0
     this.streamBytes = 0
+    this.priorityStreams.clear()
     this.wake()
     this.flushed()
   }
@@ -609,13 +618,32 @@ export class Outbox {
     this.placeEnd(entry)
     this.markNews(entry)
     this.place(entry)
-    if (this.queued.length > this.overflowAt || this.queuedBytes > this.overflowBytesAt) {
+    if (
+      this.queued.length > this.overflowAt ||
+      this.queuedBytes > this.overflowBytesAt ||
+      this.queued.length + this.unacked.length > this.limits.kept ||
+      this.exceedsKeptBytes()
+    ) {
       this.overflow()
     }
-    if (this.queued.length + this.unacked.length > this.limits.kept) {
+    if (this.queued.length + this.unacked.length > this.limits.kept || this.exceedsKeptBytes()) {
       return this.options.overflowed()
     }
     this.pump()
+  }
+
+  /**
+   * Whether queued bytes still exceed the hard ceiling after dropping patches and stale states.
+   * A single valid message alone in the queue (at most with a resync marker beside it) stays
+   * deliverable so a large file or session answer up to MAX_MESSAGE is not rejected.
+   */
+  private exceedsKeptBytes(): boolean {
+    if (this.queuedBytes <= this.limits.keptBytes) return false
+    let nonResync = 0
+    for (const entry of this.queued) {
+      if (!entry.resync && ++nonResync > 1) return true
+    }
+    return false
   }
 
   /** Adds an entry to what waits: patches to those they follow, a state in place of its last one. */
@@ -713,6 +741,7 @@ export class Outbox {
     news.message = { kind: 'json', value: { ...value, event } }
     news.size = newest.size
     news.quick = newest.quick
+    news.renewed = true
   }
 
   /**
@@ -778,6 +807,7 @@ export class Outbox {
         0,
         this.limits.smallMessageBytes,
         null,
+        this.priorityStreams,
       ),
       sessionId: 'sessionId' in value ? value.sessionId : null,
       resync: true,
@@ -807,9 +837,16 @@ export class Outbox {
     this.queuedOther = kept.length
     this.queuedBytes = kept.reduce((sum, item) => sum + item.size, 0)
     if (dropped > 0) this.options.dropped(dropped)
-    // What is left stays until the device reads it, so the next look waits for twice as much.
-    this.overflowAt = Math.max(this.limits.queued, this.queued.length * 2)
-    this.overflowBytesAt = Math.max(this.limits.queuedBytes, this.queuedBytes * 2)
+    // What is left stays until the device reads it, so the next look waits for twice as much,
+    // capped at the hard ceilings so droppable patches still purge before disconnecting.
+    this.overflowAt = Math.min(
+      this.limits.kept,
+      Math.max(this.limits.queued, this.queued.length * 2),
+    )
+    this.overflowBytesAt = Math.min(
+      this.limits.keptBytes,
+      Math.max(this.limits.queuedBytes, this.queuedBytes * 2),
+    )
   }
 
   private pump(): void {
@@ -828,8 +865,12 @@ export class Outbox {
       if (entry.quick) this.unackedQuick += entry.size
       this.transmit(connection, entry)
     }
-    if (this.queued.length <= this.limits.queued) this.overflowAt = this.limits.queued
-    if (this.queuedBytes <= this.limits.queuedBytes) this.overflowBytesAt = this.limits.queuedBytes
+    if (this.queued.length <= this.limits.queued) {
+      this.overflowAt = Math.min(this.limits.queued, this.limits.kept)
+    }
+    if (this.queuedBytes <= this.limits.queuedBytes) {
+      this.overflowBytesAt = Math.min(this.limits.queuedBytes, this.limits.keptBytes)
+    }
   }
 
   /**
@@ -867,6 +908,16 @@ export class Outbox {
         const before = this.queued.slice(0, this.queued.indexOf(first))
         for (const passed of before) passed.passed += first.size
       }
+      // A priority summary can pass short list updates without advancing the delta cursor.
+      if (
+        lane === 'list' &&
+        first.news &&
+        this.queued
+          .slice(0, this.queued.indexOf(first))
+          .some((other) => listRevision(other.message) !== null)
+      ) {
+        first.message = withoutListRevision(first.message)
+      }
       const entry = this.take(first, lane, room)
       this.owed[lane] = Math.max(0, this.owed[lane] - entry.size)
       if (shares) {
@@ -901,7 +952,7 @@ export class Outbox {
 
   /**
    * The first waiting message of each lane that may go before all that came before it:
-   * - A state never passes an older one of its key, nor one event of the session list another.
+   * - A state never passes an older one of its key, nor does a list revision pass an earlier one.
    * - A session's patches stay in order, and pass no resync and no answer about the session.
    * - The answers about a session stay in order, those of `AFTER_PATCHES` behind its patches too.
    * - An event passes no answer that came first and may hold an older state, as one about another
@@ -914,6 +965,7 @@ export class Outbox {
     const seen = new Set<Lane>()
     const keys = new Set<string>()
     const patched = new Set<string>()
+    const streams = new Set<number>()
     const terminalEvents = new Set<string>()
     const answered = new Set<string | null>()
     const room = this.roomForShort()
@@ -922,6 +974,10 @@ export class Outbox {
       const { batch, key, sessionId } = entry
       const lane = this.laneOf(entry)
       let held = (key !== null && keys.has(key)) || (entry.resync && seen.has('asked'))
+      if (entry.streamId !== null) {
+        held ||= streams.has(entry.streamId)
+        streams.add(entry.streamId)
+      }
       if (batch) {
         held ||= resync || patched.has(batch.sessionId) || answered.has(batch.sessionId)
       } else if (entry.isAnswer && sessionId !== null) {
@@ -946,7 +1002,14 @@ export class Outbox {
       const goes = first
         ? lane === 'asked' && first.size > room && first.passed < first.size
         : loose || !seen.has(lane)
-      if (goes && !held) ready.set(lane, entry)
+      const urgent =
+        lane === 'list' &&
+        entry.news &&
+        !entry.renewed &&
+        first?.quick &&
+        !first.news &&
+        needsUser(listed(entry).event)
+      if ((goes || urgent) && !held) ready.set(lane, entry)
       seen.add(lane)
       if (key !== null) keys.add(key)
       if (batch) patched.add(batch.sessionId)
@@ -1102,6 +1165,29 @@ function perLane(): Record<Lane, number> {
   return { control: 0, asked: 0, long: 0, front: 0, stream: 0, list: 0, rest: 0 }
 }
 
+function streamIdOf(message: ChannelMessage): number | null {
+  if (message.kind === 'bytes') return message.stream
+  const value = message.value
+  if (typeof value !== 'object' || value === null) return null
+  const { type, stream } = value as { type?: unknown; stream?: unknown }
+  if (
+    (type === 'response.stream' || type === 'stream.end' || type === 'stream.cancel') &&
+    typeof stream === 'number'
+  ) {
+    return stream
+  }
+  return null
+}
+
+/** Interactive session-read methods whose responses stay ahead of bulk transfers like `files.list`. */
+const INTERACTIVE_SESSION_READ_METHODS: ReadonlySet<string> = new Set([
+  'sessions.open',
+  'sessions.snapshot',
+  'sessions.page',
+  'sessions.pageWindow',
+  'sessions.entry',
+])
+
 function entryOf(
   message: ChannelMessage,
   size: number,
@@ -1110,6 +1196,7 @@ function entryOf(
   queuedBytes: number,
   smallMessageBytes: number,
   batch: Batch | null,
+  priorityStreams: Set<number>,
 ): Entry {
   const value = message.kind === 'json' ? message.value : null
   const { type } = (value ?? {}) as { type?: unknown }
@@ -1118,7 +1205,16 @@ function entryOf(
     (trace?.kind === 'control' ? null : trace?.sessionId) ??
     eventSessionId(value)
   const method = trace?.kind === 'answer' ? trace.method : null
-  const lane = laneFor(message, size, method, smallMessageBytes)
+  const streamId = streamIdOf(message)
+  const reading = method !== null && INTERACTIVE_SESSION_READ_METHODS.has(method)
+  if (type === 'response.stream' && reading && streamId !== null) priorityStreams.add(streamId)
+  let lane = laneFor(message, size, method, smallMessageBytes)
+  if (lane === 'stream' && (reading || (streamId !== null && priorityStreams.has(streamId)))) {
+    lane = 'long'
+  }
+  if ((type === 'stream.end' || type === 'stream.cancel') && streamId !== null) {
+    priorityStreams.delete(streamId)
+  }
   const { event } = (value ?? {}) as { event?: unknown }
   const isAnswer = ANSWER_TYPES.has(type)
   return {
@@ -1128,6 +1224,7 @@ function entryOf(
     lane,
     quick: lane === 'list' && isPressing(event, size, smallMessageBytes),
     news: false,
+    streamId,
     sessionId,
     isAnswer,
     afterPatches: method !== null && AFTER_PATCHES.has(method),
@@ -1231,6 +1328,10 @@ function needsUser(event: unknown): boolean {
   return (typeof count === 'number' && count > 0) || summary?.attention === 'permission'
 }
 
+/** Whether an event carries a session's whole state, listed or in a side chat. */
+const isSummaryEvent = (event: Record<string, unknown>): boolean =>
+  event.type === 'session.summary' || event.type === 'session.side'
+
 /** 提取事件体中绑定的会话 ID（供未显式传入 trace 时兜底保持同会话顺序）。 */
 function eventSessionId(value: unknown): string | null {
   if (typeof value !== 'object' || value === null) return null
@@ -1239,7 +1340,7 @@ function eventSessionId(value: unknown): string | null {
   const ev = event as Record<string, unknown>
   if (typeof ev.sessionId === 'string') return ev.sessionId
   if (
-    ev.type === 'session.summary' &&
+    isSummaryEvent(ev) &&
     typeof ev.summary === 'object' &&
     ev.summary !== null &&
     typeof (ev.summary as { id?: unknown }).id === 'string'
@@ -1247,6 +1348,31 @@ function eventSessionId(value: unknown): string | null {
     return (ev.summary as { id: string }).id
   }
   return null
+}
+
+/** The session list revision an event brings the device to, or null when it carries none. */
+function listRevision(message: ChannelMessage): number | null {
+  if (message.kind !== 'json') return null
+  const { type, event } = (message.value ?? {}) as { type?: unknown; event?: unknown }
+  if (type !== 'event' || typeof event !== 'object' || event === null) return null
+  const { type: kind, rev } = event as { type?: unknown; rev?: unknown }
+  if (kind !== 'session.summary' && kind !== 'session.removed') return null
+  return typeof rev === 'number' ? rev : null
+}
+
+/**
+ * The event without its list revision. One sent ahead of earlier changes must not say the device
+ * has the list up to it: should the connection end before those arrive, the device would ask only
+ * for what came after them.
+ */
+function withoutListRevision(message: ChannelMessage): ChannelMessage {
+  if (listRevision(message) === null) return message
+  const value = (message as Extract<ChannelMessage, { kind: 'json' }>).value as {
+    event: Record<string, unknown>
+  }
+  const event = { ...value.event }
+  delete event.rev
+  return { kind: 'json', value: { ...value, event } }
 }
 
 /** The terminal a `terminal.*` event is about. */
@@ -1339,6 +1465,7 @@ const WHOLE_STATES: ReadonlySet<string> = new Set([
   'artifacts.changed',
   'artifacts.consentsChanged',
   'memory.changed',
+  'cards.changed',
   'workflows.changed',
   'bot.personalChanged',
   'bot.orderChanged',
@@ -1390,6 +1517,7 @@ export function stateKey(value: unknown): string | null {
   if (kind === 'providers.changed' && fields.moved) return null
   switch (kind) {
     case 'session.summary':
+    case 'session.side':
       return idKey('session', of('summary').id)
     case 'session.removed':
       return idKey('session', fields.sessionId)

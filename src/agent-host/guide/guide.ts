@@ -236,6 +236,8 @@ export interface GuidePromptOptions {
   hasGatewayTools?: boolean
   /** 当前会话暴露了 `list_skills` 工具。 */
   hasSkillsTool?: boolean
+  /** What to say of the cards an agent can draw in a reply; empty or absent while they are off. */
+  replyCards?: string
 }
 
 /**

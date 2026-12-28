@@ -27,7 +27,9 @@ export function hostChangesProjectFolder(version: string | null | undefined): bo
 }
 
 /** Whether a host reporting `version` is at `since` or later; an unknown version counts as new. */
-export function hostIsSince(version: string | null | undefined, since: string): boolean {
+export function hostIsSince(version: string | null | undefined, since: string | null): boolean {
+  // An unassigned release must not enable a capability on an existing remote host.
+  if (since === null) return false
   if (!version) return true
   if (version === '0.0.0' || version.startsWith('0.0.0-')) return true
   if (!VERSION.test(version)) return true

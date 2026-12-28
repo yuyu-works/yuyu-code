@@ -1827,6 +1827,9 @@ export function startRemoteHost(
       openMainPort: deps.openMainPort,
       dispatchToMain: (hostId, message, toMain) => windowEvents.dispatch(hostId, message, toMain),
       hostPortClosed: (hostId) => windowEvents.hostClosed(hostId),
+      hasActiveHostTunnels: (hostId) =>
+        clientForwards.hasActiveForHost(hostId) ||
+        (pluginRemote?.hasActiveTunnelsForHost(hostId) ?? false),
       relayPreference,
       ...(relayUrl
         ? {
@@ -2326,8 +2329,8 @@ export function startRemoteHost(
           regions?.update()
           if (Boolean(had) !== Boolean(now)) notifyRelayNodes()
         })
+        const hasPushToken = relayToken !== null
         withServing((current) => {
-          if (!had && now) current.notifications?.accountChanged()
           const credential = relayCredential()
           const officialActive = officialPoolActive()
           const communityActive = communityPoolActive()
@@ -2336,6 +2339,7 @@ export function startRemoteHost(
           current.officialFor = officialTarget()
           current.communityFor = communityTarget()
           applyDiscovery(current)
+          if (hasPushToken) current.notifications?.tokenChanged(!had)
           if (cloudAvailabilityChanged) {
             current.server.ownRelayChanged()
             current.server.options.changed()
@@ -2716,7 +2720,7 @@ export function startRemoteHost(
           communitySwitch.current?.resume()
           for (const active of ownSwitches.values()) active.switch.current?.resume()
         })
-        withRunning(() => client?.resume())
+        withRunning(() => (message.retry ? client?.retryOffline() : client?.resume()))
         break
       case 'remote-host:rename-device': {
         const { requestId, id, name } = message

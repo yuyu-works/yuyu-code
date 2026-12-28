@@ -18,6 +18,7 @@ interface RenderPortRequest {
   display?: boolean;
   color?: string;
   fontSize?: number;
+  sentinel?: string;
   code?: string;
   variables?: Record<string, string>;
   minWidth?: number;
@@ -80,13 +81,36 @@ export class ArkWebRenderBridge {
     return this.sendRequest(req, DEFAULT_CALL_TIMEOUT_MS);
   }
 
-  async renderInlineMath(tex: string, color: string, fontSize: number): Promise<RenderBridgeOutcome> {
+  async renderInlineMath(
+    tex: string,
+    color: string,
+    fontSize: number,
+    sentinel?: string,
+  ): Promise<RenderBridgeOutcome> {
     const req: RenderPortRequest = {
       id: this.allocateId(),
       cmd: 'inlineMath',
       tex,
       color,
       fontSize,
+      sentinel,
+    };
+    return this.sendRequest(req, DEFAULT_CALL_TIMEOUT_MS);
+  }
+
+  async renderDisplayMath(
+    tex: string,
+    color: string,
+    fontSize: number,
+    sentinel?: string,
+  ): Promise<RenderBridgeOutcome> {
+    const req: RenderPortRequest = {
+      id: this.allocateId(),
+      cmd: 'displayMath',
+      tex,
+      color,
+      fontSize,
+      sentinel,
     };
     return this.sendRequest(req, DEFAULT_CALL_TIMEOUT_MS);
   }

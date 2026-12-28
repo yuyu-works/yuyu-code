@@ -29,6 +29,7 @@ import {
 import { offeredProviderModels, type ModelProvider } from '@shared/providers'
 import { randomId } from '@shared/random-id'
 import type { ConfigOption } from '@shared/thread'
+import { listedOrigins, providerModelOrigin } from '@renderer/features/agents/model-origins'
 import { host } from '@renderer/lib/host'
 import { nameWords } from '@renderer/lib/host-words'
 import { botPickerLevelsOn, resolveSavedModel } from '@renderer/lib/bot-ui-state'
@@ -39,7 +40,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { isDelegatableAgentStatus } from './delegation'
 import { readDraftModelMentions, writeDraftModelMentions } from './drafts'
 import { dialStops, type SelectOption } from './levels'
-import { modelLists } from './model-list'
+import { modelLists, nameParts } from './model-list'
 import { isSelect } from './options'
 import { addStoredRefs } from './stored-refs'
 
@@ -204,6 +205,16 @@ export function resolveModelMentionMetadata(input: {
   const modelChoices = agentOptions?.config?.find(isModelOption)?.choices ?? []
   const lists = modelLists(modelChoices, rawModelId ?? undefined)
 
+  const bound = supportsModelProviders(harnessId)
+    ? usableBoundProvidersFor(harnessId, providerConfig, providers)
+    : []
+  const origins = listedOrigins({
+    lists: providerConfig?.officialDisabled === true ? null : lists,
+    account: agent.account,
+    ownName: '',
+    bound,
+  })
+
   let modelId = rawModelId?.trim() || ''
   let modelName = ''
   let providerId: string | null = null
@@ -213,7 +224,8 @@ export function resolveModelMentionMetadata(input: {
   if (decoded) {
     providerId = decoded.providerId
     const provider = providers.find((p) => p.id === decoded.providerId)
-    providerName = provider?.name ?? decoded.providerId
+    providerName =
+      origins.get(modelId)?.lead || providerModelOrigin(providers, decoded) || decoded.providerId
     const entry = provider?.models.find((m) => m.id === decoded.modelId)
     modelName =
       entry?.name || lists.all.find((m) => m.value === decoded.modelId)?.name || decoded.modelId
@@ -227,13 +239,12 @@ export function resolveModelMentionMetadata(input: {
         modelId = fallbackFirst.value
       } else {
         // Check bound custom providers if official list is empty
-        const bound = usableBoundProvidersFor(harnessId, providerConfig, providers)
         const firstProv = bound[0]
         const firstProvModel = firstProv && offeredProviderModels(firstProv.provider)[0]
         if (firstProv && firstProvModel) {
           providerId = firstProv.provider.id
-          providerName = firstProv.provider.name
           modelId = encodeProviderModelChoice(firstProv.provider.id, firstProvModel.id)
+          providerName = origins.get(modelId)?.lead ?? firstProv.provider.name
           modelName = firstProvModel.name || firstProvModel.id
         } else {
           modelId = 'default'
@@ -243,7 +254,8 @@ export function resolveModelMentionMetadata(input: {
     }
     if (!modelName) {
       const matched = lists.all.find((m) => m.value === modelId)
-      modelName = matched?.name || modelId
+      modelName = matched ? nameParts(matched).name : modelId
+      providerName = origins.get(modelId)?.lead || null
     }
   }
 
@@ -385,6 +397,11 @@ export function useModelMentionCandidates({
         : []
       const lists = modelLists(modelChoices, undefined)
 
+      const bound = supportsModelProviders(harnessId)
+        ? usableBoundProvidersFor(harnessId, providerConfig, hostProviders)
+        : []
+      const origins = listedOrigins({ lists, account: status.account, ownName: '', bound })
+
       let addedForAgent = 0
       for (const model of lists.all) {
         const effortOpt = botPickerLevelsOn(opts, model.value)
@@ -396,7 +413,8 @@ export function useModelMentionCandidates({
           harnessId,
           harnessName: status.harnessName,
           modelId: model.value,
-          modelName: model.name,
+          modelName: nameParts(model).name,
+          providerName: origins.get(model.value)?.lead || null,
           defaultEffort: defaultStop && !defaultStop.isDefault ? defaultStop.value : null,
           defaultEffortLabel: defaultStop && !defaultStop.isDefault ? defaultStop.name : null,
           aliases: model.choice.description ? [model.choice.description] : undefined,
@@ -405,23 +423,21 @@ export function useModelMentionCandidates({
         addedForAgent++
       }
 
-      if (supportsModelProviders(harnessId)) {
-        const bound = usableBoundProvidersFor(harnessId, providerConfig, hostProviders)
-        for (const item of bound) {
-          for (const provModel of offeredProviderModels(item.provider)) {
-            candidates.push({
-              agentId: status.id,
-              agentName: status.name,
-              harnessId,
-              harnessName: status.harnessName,
-              modelId: encodeProviderModelChoice(item.provider.id, provModel.id),
-              modelName: provModel.name || provModel.id,
-              providerId: item.provider.id,
-              providerName: item.provider.name,
-              ready,
-            })
-            addedForAgent++
-          }
+      for (const { provider } of bound) {
+        for (const provModel of offeredProviderModels(provider)) {
+          const modelId = encodeProviderModelChoice(provider.id, provModel.id)
+          candidates.push({
+            agentId: status.id,
+            agentName: status.name,
+            harnessId,
+            harnessName: status.harnessName,
+            modelId,
+            modelName: provModel.name || provModel.id,
+            providerId: provider.id,
+            providerName: origins.get(modelId)?.lead ?? provider.name,
+            ready,
+          })
+          addedForAgent++
         }
       }
 

@@ -7,7 +7,9 @@ import {
   parseClosing,
   parseHello,
   parseWelcome,
+  PATCH_IMAGE_REFS_FEATURE,
   PLUGIN_AGENTS_FEATURE,
+  portDeviceFromHello,
   STRUCTURED_DIFF_FEATURE,
 } from './protocol'
 
@@ -141,6 +143,46 @@ it('takes the computer a port device is only as a host id', () => {
   expect(parsePortDevice({ id, name: 'Studio', hostId: 'Studio' })).toEqual({ id, name: 'Studio' })
 })
 
+it('keeps the confirmed host identity separate from independent port capabilities', () => {
+  const device = { id: '1'.repeat(32), name: 'Studio', kind: 'desktop' }
+  const hostId = 'a'.repeat(32)
+  const paired = { ...device, twoWayHostId: hostId }
+  expect(portDeviceFromHello(device, [hostId, COMMAND_REFS_FEATURE])).toEqual({
+    ...device,
+    commandRefs: true,
+  })
+  expect(portDeviceFromHello(paired, undefined)).toEqual({ ...device, hostId })
+  expect(portDeviceFromHello(paired, [PATCH_IMAGE_REFS_FEATURE])).toEqual({
+    ...device,
+    hostId,
+    patchImageRefs: true,
+  })
+})
+
+describe('patch-image-refs feature negotiation', () => {
+  it('preserves patch-image-refs in hello, welcome, web link hello, and PortDevice parsing', () => {
+    const parsedHello = parseHello({ ...HELLO, features: [PATCH_IMAGE_REFS_FEATURE] })
+    expect(parsedHello?.features).toEqual([PATCH_IMAGE_REFS_FEATURE])
+
+    const parsedWelcome = parseWelcome({ ...WELCOME, features: [PATCH_IMAGE_REFS_FEATURE] })
+    expect(parsedWelcome?.features).toEqual([PATCH_IMAGE_REFS_FEATURE])
+
+    const webHello = hello({ kind: 'web', version: '1.0.0', platform: 'macOS' })
+    expect(webHello.features).toContain(PATCH_IMAGE_REFS_FEATURE)
+
+    const id = '0123456789abcdef0123456789abcdef'
+    expect(parsePortDevice({ id, name: 'Web', patchImageRefs: true })).toEqual({
+      id,
+      name: 'Web',
+      patchImageRefs: true,
+    })
+    expect(parsePortDevice({ id, name: 'Legacy', patchImageRefs: 'yes' })).toEqual({
+      id,
+      name: 'Legacy',
+    })
+  })
+})
+
 describe('plugin-agents feature negotiation', () => {
   it('is in the hello of this version, and names a port only when it is true', () => {
     const own = hello({ kind: 'web', version: '1.0.0', platform: 'macOS' })
@@ -174,6 +216,19 @@ describe('device-list-watch feature negotiation', () => {
       name: 'Legacy',
     })
     expect(parsePortDevice({ id, name: 'Legacy', deviceListWatch: false })).toEqual({
+      id,
+      name: 'Legacy',
+    })
+    expect(parsePortDevice({ id, name: 'iPhone', kind: 'ios' })).toEqual({
+      id,
+      name: 'iPhone',
+      kind: 'ios',
+    })
+    expect(parsePortDevice({ id, name: 'Legacy', kind: '' })).toEqual({
+      id,
+      name: 'Legacy',
+    })
+    expect(parsePortDevice({ id, name: 'Legacy', kind: 42 })).toEqual({
       id,
       name: 'Legacy',
     })

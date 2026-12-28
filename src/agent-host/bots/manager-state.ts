@@ -130,6 +130,7 @@ export interface WorkSessionUpdate {
   lastTurnEndedAt?: number | null
   lastTurnId?: string
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
+  lastTurnContinuesAt?: number | null
   interrupted?: SessionInterrupted | null
   received?: TurnOrigin
 }
@@ -206,6 +207,7 @@ export interface BotRequestReworkSnapshot extends ErrorTemplate {
   delivery: BotRequest['delivery']
   interruptions: BotRequest['interruptions']
   cutAt: BotRequest['cutAt']
+  continuesAt: BotRequest['continuesAt']
   reconnectedAt: BotRequest['reconnectedAt']
   releasedAt: BotRequest['releasedAt']
   waitingUserSince: BotRequest['waitingUserSince']
@@ -253,6 +255,7 @@ export function beginRework(
     delivery: request.delivery,
     interruptions: request.interruptions,
     cutAt: request.cutAt,
+    continuesAt: request.continuesAt,
     reconnectedAt: request.reconnectedAt,
     releasedAt: request.releasedAt,
     waitingUserSince: request.waitingUserSince,
@@ -272,6 +275,7 @@ export function beginRework(
   setWorkErrorTemplate(request, null)
   if (clearArchived) request.archivedAt = null
   delete request.cutAt
+  delete request.continuesAt
   delete request.reconnectedAt
   delete request.releasedAt
   delete request.waitingUserSince
