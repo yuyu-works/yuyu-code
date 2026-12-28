@@ -60,6 +60,7 @@ import type { ChannelInbound } from './channel-inbound'
 import { legacyView } from './grants'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { BotStorage } from './storage'
+import { sendRemoteResume } from './remote-resume'
 import {
   BotTools,
   CREATE_BOT,
@@ -7686,7 +7687,10 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
           permissionCount: 0,
           error: null,
           workPending: false,
+          // Only the runner can attest to a cut. Its last end need not precede the home clock.
+          interrupted: { reason: 'restart', at: off },
           lastTurnEndedAt: off === 200 && kind === 'known' ? 180 : null,
+          ...(off === 200 && kind === 'stale' ? { lastTurnId: 'old' } : {}),
         }
         await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
       }
@@ -7719,6 +7723,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
           hostId: 'devbox',
           sessionId: req.sessionId!,
           ...(kind === 'marked' ? { resumedAt: 151 } : {}),
+          ...(kind === 'stale' ? { lastTurnId: lastTurnEndedAt === 160 ? 'new' : 'old' } : {}),
           ...remoteState,
         })
       }
@@ -9320,7 +9325,13 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     })
   }
 
-  async function remoteWork(delivery = false, resumedAt?: number, homeTime = 100) {
+  async function remoteWork(
+    delivery = false,
+    resumedAt?: number,
+    homeTime = 100,
+    lastTurnEndedAt = 100,
+    lastTurnId?: string,
+  ) {
     clock = 1
     const bot = await makeBot()
     const { id, sessionId } = await manager.dispatch({
@@ -9364,7 +9375,8 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     await manager.onRemoteEvent({
       ...session,
       status: 'ready',
-      lastTurnEndedAt: 100,
+      lastTurnEndedAt,
+      lastTurnId,
       ...(resumedAt === undefined ? {} : { resumedAt }),
       ...(delivery ? { deliveryAt: clock } : {}),
     })
@@ -10168,6 +10180,187 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(await storedRequests(tmpDir)).toMatchObject([expected])
   })
 
+  it.each([-2000, 0, 2000])(
+    'keeps a failed follow-up out of the fallback at offset %i',
+    async (delta) => {
+      const { id, sessionId, botId } = await localWork()
+      clock = 10_000
+      await finishWork(sessionId)
+      const { storage } = manager as unknown as { storage: BotStorage }
+      const save = vi.spyOn(storage.records, 'saveRequests').mockResolvedValue(false)
+      const sent = vi.mocked(sessions.bridge.sendMessage)
+      sent.mockImplementationOnce(async () => {
+        await (manager as unknown as { persistRequests(): Promise<void> }).persistRequests()
+        throw new Error('Session closed')
+      })
+      clock += delta
+      await expect(manager.sendToWorkSession(id, 'Continue')).rejects.toThrow('Session closed')
+      save.mockRestore()
+      const expected = { id, status: 'delivered', summary: 'Original result' }
+      const file = path.join(tmpDir, 'state', 'bots-requests.json')
+      expect.soft(JSON.parse(await readFile(file, 'utf8')).requests).toMatchObject([expected])
+      sent.mockClear()
+      await restartManager()
+      expect(await manager.workOf(botId, id)).toMatchObject([expected])
+      expect(sent.mock.calls.filter(([sid]) => sid === sessionId)).toHaveLength(0)
+    },
+  )
+
+  it.each(
+    [-300_000, 0, 300_000].flatMap((offset) =>
+      [false, true].flatMap((receipt) =>
+        [false, true].map((stale) => ({ offset, receipt, stale })),
+      ),
+    ),
+  )(
+    'probes remote work at $offset with receipt $receipt and stale result $stale',
+    async ({ offset, receipt, stale }) => {
+      const { id, botId, session } = await remoteWork(false, 90, 1_000_000, 990_000 + offset)
+      clock = 1_001_000
+      const previous = remoteHandler
+      const sends: string[] = []
+      const checks: string[] = []
+      let received: string | undefined
+      let old = stale
+      const state = () => ({
+        status: 'ready',
+        permissionCount: 0,
+        error: null,
+        workPending: false,
+        lastTurnEndedAt: (old ? 990_000 : 1_005_000) + offset,
+        lastTurnReason: 'end_turn' as const,
+      })
+      remoteHandler = async (call) => {
+        if (call.kind === 'send_session') {
+          sends.push(call.text)
+          received = call.requestId
+          if (receipt) return { ok: false, code: 'timeout', message: 'Lost answer' }
+        }
+        if (call.kind === 'check_send') {
+          checks.push(call.requestId)
+          return { ok: true, data: { arrived: call.requestId === received } }
+        }
+        if (call.kind === 'session_state') return { ok: true, data: state() }
+        if (call.kind === 'read_session_reply') return { ok: true, data: old ? 'Old' : 'New' }
+        return previous(call)
+      }
+      if (receipt) {
+        await manager.rearmForRework(session.hostId, session.sessionId)
+        const host = manager as unknown as {
+          requests: Map<string, BotRequest>
+          persistRequests(): Promise<void>
+        }
+        await sendRemoteResume(
+          {
+            callRemote: remoteHandler,
+            readState: async () => ({ ...state(), lastTurnEndedAt: 990_000 + offset }),
+            persist: () => host.persistRequests(),
+          },
+          host.requests.get(id)!,
+          'Continue',
+          { sessionId: 'main', title: 'Continue' },
+        )
+        expect(received).toBeTruthy()
+      } else {
+        await manager.sendToWorkSession(id, 'Continue')
+      }
+      clock = 1_010_000
+      await restartManager()
+      if (old) {
+        expect
+          .soft(await manager.workOf(botId, id))
+          .toMatchObject([{ status: 'running', summary: null }])
+        old = false
+        await manager.onRemoteEvent({ ...session, ...state() })
+      }
+      expect(sends).toEqual(['Continue'])
+      expect(checks).toEqual(receipt ? [received] : [])
+      expect(await manager.workOf(botId, id)).toMatchObject([
+        { status: 'delivered', summary: 'New' },
+      ])
+    },
+  )
+
+  it('distinguishes local replies in the same millisecond without a running event', async () => {
+    const { id, botId, sessionId } = await localWork()
+    clock = 100
+    const end = (lastTurnId: string) =>
+      manager.onLocalSessionUpdate({
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 100,
+        lastTurnId,
+      })
+    sessions.repliesBySession.set(sessionId, 'First')
+    await end('end-1')
+    await manager.sendToWorkSession(id, 'Continue')
+    await end('end-1')
+    expect(await manager.workOf(botId, id)).toMatchObject([{ status: 'running' }])
+    sessions.repliesBySession.set(sessionId, 'Second')
+    await end('end-2')
+    await end('end-2')
+    expect(await manager.workOf(botId, id)).toMatchObject([
+      { status: 'delivered', summary: 'Second' },
+    ])
+    expect(published.filter((r) => r.summary === 'Second')).toHaveLength(1)
+  })
+
+  it('only probes while the remote receipt is unavailable', async () => {
+    const { id, botId } = await remoteWork()
+    await manager.sendToWorkSession(id, 'Continue')
+    const host = manager as unknown as {
+      requests: Map<string, BotRequest>
+      persistRequests(): Promise<void>
+    }
+    host.requests.get(id)!.resume = { requestId: 'receipt-2', baseLastTurnAt: 100 }
+    await host.persistRequests()
+    const previous = remoteHandler
+    const calls: string[] = []
+    remoteHandler = async (call) => {
+      calls.push(call.kind)
+      if (call.kind === 'check_send') return { ok: false, code: 'timeout', message: 'Offline' }
+      if (call.kind === 'session_state') {
+        return { ok: true, data: { status: 'ready', permissionCount: 0, lastTurnEndedAt: 100 } }
+      }
+      return previous(call)
+    }
+    await restartManager()
+    expect(calls).toContain('check_send')
+    expect(calls).not.toContain('send_session')
+    expect(calls).not.toContain('read_session_reply')
+    expect(await manager.workOf(botId, id)).toMatchObject([{ status: 'running', summary: null }])
+  })
+
+  it.each([false, true])(
+    'distinguishes two remote replies ending in the same millisecond (restart: %s)',
+    async (restart) => {
+      const { id, botId, session } = await remoteWork(false, 95, 100, 100, 'end-1')
+      const previous = remoteHandler
+      let reply = 'Old'
+      remoteHandler = async (call) =>
+        call.kind === 'read_session_reply' ? { ok: true, data: reply } : previous(call)
+      const ready = (lastTurnId: string) =>
+        manager.onRemoteEvent({
+          ...session,
+          status: 'ready',
+          resumedAt: 100,
+          lastTurnEndedAt: 100,
+          lastTurnId,
+        })
+      await ready('end-1')
+      expect(await manager.workOf(botId, id)).toMatchObject([{ status: 'running' }])
+      if (restart) await restartManager()
+      reply = 'New'
+      await ready('end-2')
+      await ready('end-2')
+      expect(await manager.workOf(botId, id)).toMatchObject([
+        { status: 'delivered', summary: 'New' },
+      ])
+      expect(published.filter((r) => r.summary === 'New')).toHaveLength(1)
+    },
+  )
+
   it('restores an unpublished send saved along with other work without advancing its time', async () => {
     const { id, sessionId, botId } = await localWork()
     clock = 100
@@ -10183,7 +10376,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     const count = published.filter((r) => r.id === id).length
     vi.mocked(sessions.bridge.sendMessage).mockImplementationOnce(async () => {
       await manager.cancelRequest(other.id)
-      expect(await saved()).toMatchObject({ status: 'running', updatedAt: 200 })
+      expect(await saved()).toMatchObject({ status: 'delivered', updatedAt: 100 })
       throw new Error('Session closed')
     })
     clock = 200

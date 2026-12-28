@@ -323,6 +323,18 @@ describe('requests saved before the database', () => {
     },
   )
 
+  it('leaves unchanged turn times alone after another lookup', async () => {
+    const store = openStorage(await tempFolder('kettu-bot-storage-'))
+    const remote = request(1, { targetHostId: 'devbox' })
+    noteTurnEnd(remote, 100)
+    await store.saveRequests([remote])
+    const [loaded] = await store.records.requests([remote.id])
+    await store.records.requests([remote.id])
+    expect(store.records.isRequestSaved(loaded!)).toBe(true)
+    noteTurnEnd(loaded!, 101)
+    expect(store.records.isRequestSaved(loaded!)).toBe(false)
+  })
+
   it('keeps turn times private and recovers an equal-time change through the fallback file', async () => {
     const dir = await tempFolder('kettu-bot-storage-')
     const records = flakyRecords(dir)

@@ -5,6 +5,7 @@ import type { BotRequest, BotWorkPermissionAnswer } from '@shared/bots'
 import type { ErrorTemplate, MessageTemplate } from '@shared/message-templates'
 import type { FromDevice, FromSession, SessionInterrupted, StopReason } from '@shared/thread'
 import type { TurnOrigin } from '../turn-origin'
+import { requestTimes } from './request-times'
 import type { BotMainTurnSlot } from './storage'
 import type { WebhookWaitingCall } from './webhook-sessions'
 
@@ -107,6 +108,7 @@ export interface BotChatTitleRollback {
 export interface BotRequestReworkBoundary {
   rearmedAt: number
   priorTurnEndedAt: number | null
+  priorTurnId?: string
   remote?: boolean
   /** A new remote resume seen while this rearm was pending. */
   resumedAt?: number
@@ -124,26 +126,45 @@ export interface WorkSessionUpdate {
   archivedAt?: number | null
   workPending?: boolean
   lastTurnEndedAt?: number | null
+  lastTurnId?: string
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
   interrupted?: SessionInterrupted | null
   received?: TurnOrigin
 }
 
+export function wakeBoundary(
+  request: BotRequest,
+  wake: { wokeAt: number; priorTurnEndedAt: number | null },
+): BotRequestReworkBoundary {
+  return {
+    rearmedAt: wake.wokeAt,
+    priorTurnEndedAt: wake.priorTurnEndedAt,
+    priorTurnId: requestTimes(request)?.lastTurnId,
+    remote: request.targetHostId !== null,
+  }
+}
+
 /** A remote resume is an increasing marker, even when the actual turn clock goes back. */
 export function completedAfterBoundary(
   boundary: BotRequestReworkBoundary,
-  update: Pick<WorkSessionUpdate, 'resumedAt' | 'lastTurnEndedAt'>,
+  update: Pick<WorkSessionUpdate, 'resumedAt' | 'lastTurnEndedAt' | 'lastTurnId'>,
 ): boolean {
   const { lastTurnEndedAt: ended, resumedAt } = update
   if (typeof ended !== 'number') return false
   const { priorTurnEndedAt: prior } = boundary
+  if (
+    boundary.resumedAt !== undefined &&
+    resumedAt !== undefined &&
+    resumedAt !== boundary.resumedAt
+  )
+    return false
+  if (boundary.priorTurnId && update.lastTurnId) return update.lastTurnId !== boundary.priorTurnId
   if (!boundary.remote) return ended >= boundary.rearmedAt && (prior === null || ended > prior)
   if (boundary.resumedAt !== undefined && resumedAt !== undefined) {
     // A queued message can advance the marker before the session drops its previous result.
-    if (resumedAt !== boundary.resumedAt) return false
     return prior === null ? ended >= resumedAt : ended !== prior
   }
-  return prior !== null && ended > prior
+  return prior === null || ended > prior
 }
 
 /** Sets work error text and its localized error template, clearing stale errorCause on reset. */

@@ -2,6 +2,7 @@
 // only its own row, and what could not be saved, which the JSON files keep until it can.
 
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import type { BotPageCursor } from '@shared/bot-paging'
 import {
@@ -91,7 +92,7 @@ function snapshotOf(request: BotRequest, json: string): SavedRequest {
 }
 
 function isSaved(saved: SavedRequest | undefined, request: BotRequest): boolean {
-  if (!saved || saved.times !== requestTimes(request)) return false
+  if (!saved || !isDeepStrictEqual(saved.times, requestTimes(request))) return false
   const fields = request as unknown as Record<string, unknown>
   const nested: unknown[] = []
   for (const key in fields) {
