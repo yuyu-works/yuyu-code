@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstat, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
@@ -25,6 +25,7 @@ import { harnessOf, type HarnessId } from '@shared/agents'
 import { hostKnownSince, SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { scopeOfLevel } from '@shared/bot-grants'
 import { hostReachable, unreachableText } from '@shared/host-reach'
+import { canonicalJson, isRecord } from '@shared/mcp-tool-schema'
 import type { Platform } from '@shared/platform'
 import { writeFileAtomic } from '../storage'
 import { HostError, invalidParams, notFound } from '../errors'
@@ -97,6 +98,40 @@ function restrictDescendants(requests: Map<string, BotRequest>, omitted: string[
       })
     }
   }
+}
+
+// The bundle validator preserves the versioned Bot definition, including fields older
+// receivers ignore. Keep the transfer id out of the Bot that is installed or moved on.
+interface PendingMove {
+  moveId: string
+  hostId: string
+  paused: boolean
+}
+
+function validMoveId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)
+}
+
+async function readMoveFile(file: string): Promise<string | null> {
+  return readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+}
+
+async function pendingMove(file: string): Promise<PendingMove | null> {
+  const text = await readMoveFile(file)
+  if (text === null) return null
+  const value: unknown = JSON.parse(text)
+  if (
+    !isRecord(value) ||
+    !validMoveId(value.moveId) ||
+    typeof value.hostId !== 'string' ||
+    typeof value.paused !== 'boolean'
+  ) {
+    throw new HostError('conflict', 'Could not read the pending Bot move.')
+  }
+  return { moveId: value.moveId, hostId: value.hostId, paused: value.paused }
 }
 
 /** What it needs of the Bot manager. */
@@ -365,8 +400,40 @@ export class BotMoves {
         throw new HostError('conflict', tYuyu('botMoveHistoryLimit', { host: target.name }))
       }
     }
-    const res = await this.host.callRemote({ kind: 'move_bot', hostId, bundle })
-    if (!res.ok) throw new HostError('conflict', res.message)
+    // A timeout says nothing about delivery. Keep the same id and the original pause
+    // setting across restarts, and reserve leaving for an acknowledged transfer.
+    const pendingFile = path.join(this.host.storage.botDir(botId), 'move-out.json')
+    const pending = await pendingMove(pendingFile)
+    if (pending && pending.hostId !== hostId) throw new HostError('conflict', tYuyu('botMoveBusy'))
+    const transfer = pending ?? { moveId: randomUUID(), hostId, paused: latestBot.paused }
+    if (!pending) await writeFileAtomic(pendingFile, JSON.stringify(transfer), 0o600)
+    const outgoing = { ...bundle.bot, paused: transfer.paused, moveId: transfer.moveId }
+    const current = this.host.bots.get(botId)
+    if (!current || current.relocatedTo) throw new HostError('conflict', tYuyu('botMoveBusy'))
+    this.host.bots.set(botId, { ...current, paused: true })
+    await this.host.persistBot(botId)
+    await this.host.channels.syncAll()
+    const res = await this.host.callRemote({
+      kind: 'move_bot',
+      hostId,
+      bundle: { ...bundle, bot: outgoing },
+    })
+    if (!res.ok) {
+      const local = this.host.bots.get(botId)
+      if (
+        local &&
+        !pending &&
+        (res.unsent || !['timeout', 'offline', 'failed', 'unsure'].includes(res.code))
+      ) {
+        this.host.bots.set(botId, { ...local, paused: transfer.paused })
+        await this.host.persistBot(botId)
+        await rm(pendingFile, { force: true })
+        await this.host.channels.syncAll()
+      }
+      const latest = this.host.bots.get(botId)
+      if (latest) await this.host.emitBotChanged(latest)
+      throw new HostError('conflict', res.message)
+    }
 
     // The target host has already activated the Bot. Always retire this local copy so only one
     // Bot stays active, but keep the original files on disk if verification fails or is absent.
@@ -438,7 +505,14 @@ export class BotMoves {
   /** Clears away what is left here of a Bot another computer has taken in, apart from its chats. */
   private async finishLeaving(bot: Bot): Promise<void> {
     const hostId = bot.relocatedTo?.hostId
-    if (!hostId) return
+    const current = this.host.bots.get(bot.id)
+    if (
+      !hostId ||
+      !current?.relocatedTo?.leaving ||
+      current.relocatedTo.hostId !== hostId ||
+      current.relocatedTo.at !== bot.relocatedTo?.at
+    )
+      return
     const keepFiles = bot.relocatedTo?.keepFiles === true
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
     await this.host.removeBotRecord(bot.id, {
@@ -454,10 +528,15 @@ export class BotMoves {
   /** Finishes the moves a stop of Kettu cut off after the other computer had the Bot. */
   async finishCutMoves(): Promise<void> {
     for (const bot of [...this.host.bots.values()]) {
-      if (!bot.relocatedTo?.leaving) continue
-      await this.finishLeaving(bot).catch((error: unknown) => {
+      if (!bot.relocatedTo?.leaving || this.isMoving(bot.id)) continue
+      this.moving.add(bot.id)
+      try {
+        await this.finishLeaving(bot)
+      } catch (error) {
         this.host.deps.log('warn', `Could not finish the move of Bot ${bot.id}: ${String(error)}`)
-      })
+      } finally {
+        this.moving.delete(bot.id)
+      }
     }
   }
 
@@ -534,8 +613,83 @@ export class BotMoves {
     await this.host.load()
     const parsed = parseMovedBot(bundle.bot)
     if (!parsed) throw invalidParams('The moved Bot is not a valid Bot.')
-    if (this.host.bots.has(parsed.id)) {
-      throw new HostError('conflict', `Bot "${parsed.name}" already lives on this computer.`)
+    if (this.isMoving(parsed.id)) throw new HostError('conflict', tYuyu('botMoveBusy'))
+    this.moving.add(parsed.id)
+    try {
+      return await this.receive(bundle, fromHostId, parsed)
+    } finally {
+      this.moving.delete(parsed.id)
+    }
+  }
+
+  private async receive(
+    bundle: BotMoveBundle,
+    fromHostId: string,
+    parsed: Bot,
+  ): Promise<BotMoveInResult> {
+    const { moveId } = bundle.bot as Bot & { moveId?: unknown }
+    if (moveId !== undefined && !validMoveId(moveId)) throw invalidParams('Invalid Bot move id.')
+    const botDir = this.host.storage.botDir(parsed.id)
+    const receiptFile = path.join(botDir, 'move-in.json')
+    // Only the id survives deletion or another move. Keep file names and checks with the Bot.
+    const marker =
+      moveId && path.join(path.dirname(this.host.storage.requestsFile), `bot-received-${moveId}`)
+    const digest =
+      moveId &&
+      createHash('sha256')
+        .update(canonicalJson([fromHostId, bundle]))
+        .digest('hex')
+    const hostOf = (hostId: string | null): string | null =>
+      hostId === bundle.toHostId ? null : hostId === null ? fromHostId : hostId
+    const requests = bundle.requests
+      .map((raw) => parseMovedRequest(raw))
+      .filter((r): r is BotRequest => r !== null && r.botId === parsed.id)
+      .map((r) => ({ ...r, targetHostId: hostOf(r.targetHostId) }))
+
+    if (requests.length !== bundle.requests.length) {
+      throw new HostError('conflict', tYuyu('botMoveUnread', { name: parsed.name }))
+    }
+
+    const received = marker ? await readMoveFile(marker) : null
+    const existing = this.host.bots.get(parsed.id)
+    if (existing || received !== null) {
+      const conflict = new HostError(
+        'conflict',
+        `Bot "${parsed.name}" already lives on this computer.`,
+      )
+      if (!marker || !existing || existing.relocatedTo || existing.homeClaimedAt === undefined) {
+        throw conflict
+      }
+      const text = await readMoveFile(receiptFile)
+      const receipt: unknown = text && JSON.parse(text)
+      const moveVerification = extractMoveVerification(receipt)
+      if (
+        !isRecord(receipt) ||
+        receipt.digest !== digest ||
+        receipt.homeClaimedAt !== existing.homeClaimedAt ||
+        !moveVerification ||
+        (await pendingMove(path.join(botDir, 'move-out.json')))
+      )
+        throw conflict
+
+      // A stop after bot.json but before the work record was flushed leaves the
+      // verified files in place. Complete only the missing work, never overwrite later edits.
+      if (received !== 'done') {
+        await this.host.requests.recall(requests.map((request) => request.id))
+        for (const request of requests) {
+          if (!this.host.requests.has(request.id)) this.host.requests.set(request.id, request)
+        }
+        await this.host.persistRequests()
+        await writeFileAtomic(marker, 'done', 0o600)
+        await this.bringBack(parsed.id)
+        await this.host.channels.syncAll()
+      }
+      const current = this.host.bots.get(parsed.id)
+      if (!current || current.relocatedTo || current.homeClaimedAt !== existing.homeClaimedAt)
+        throw conflict
+      const view = await this.host.emitBotChanged(current)
+      if (this.host.bots.get(parsed.id)?.homeClaimedAt !== existing.homeClaimedAt) throw conflict
+      return { ...view, moveVerification }
     }
     if ([...this.host.bots.values()].some((b) => b.handle === parsed.handle)) {
       throw new HostError('conflict', `Another Bot here already uses @${parsed.handle}.`, {
@@ -543,8 +697,6 @@ export class BotMoves {
         handle: parsed.handle,
       })
     }
-    const hostOf = (hostId: string | null): string | null =>
-      hostId === bundle.toHostId ? null : hostId === null ? fromHostId : hostId
     const grants = parsed.grants.map((grant) =>
       grant.kind === 'ssh' || grant.kind === 'mcp_tool'
         ? grant
@@ -564,14 +716,6 @@ export class BotMoves {
     // Their secrets stay in the old computer's key store, so entries are made again here.
     delete bot.webhooks
     bot = settleBotGrantHolds(bot)
-    const requests = bundle.requests
-      .map((raw) => parseMovedRequest(raw))
-      .filter((r): r is BotRequest => r !== null && r.botId === bot.id)
-      .map((r) => ({ ...r, targetHostId: hostOf(r.targetHostId) }))
-
-    if (requests.length !== bundle.requests.length) {
-      throw new HostError('conflict', tYuyu('botMoveUnread', { name: bot.name }))
-    }
     const platform = this.host.deps.platform
     const incomingAvatars = collectIncomingAvatars(bundle, platform)
     const writtenAvatarNames = new Set(incomingAvatars.map((entry) => entry.fileName))
@@ -579,7 +723,6 @@ export class BotMoves {
 
     const movedRoleMarkdown = bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS)
     const movedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
-    const botDir = this.host.storage.botDir(bot.id)
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
     const preservesExecutable = platform !== 'win32'
     const renamePath = (from: string, to: string) => this.host.storage.renamePath(from, to)
@@ -615,11 +758,10 @@ export class BotMoves {
 
     let moveVerification: BotMoveVerification
     try {
+      await writeMoveFiles(this.host.storage.workspaceDir(bot.id), bundle.workspace, writeOpts)
       await this.host.writeBot(bot.id, async () => {
-        await this.host.storage.saveBotConfig(bot)
         movedRole.snapshot = await this.host.storage.saveRole(bot.id, movedRoleMarkdown)
       })
-      await writeMoveFiles(this.host.storage.workspaceDir(bot.id), bundle.workspace, writeOpts)
       if (memoryDir && bundle.memory.length > 0) {
         await writeMoveFiles(memoryDir, bundle.memory, writeOpts)
       }
@@ -684,6 +826,16 @@ export class BotMoves {
         avatars: actualAvatars,
         preservesExecutable,
       }
+      if (marker) {
+        await writeFileAtomic(
+          receiptFile,
+          JSON.stringify({ digest, homeClaimedAt: bot.homeClaimedAt, moveVerification }),
+          0o600,
+        )
+      }
+      // Publish bot.json only once the transferred files have passed verification.
+      await this.host.writeBot(bot.id, () => this.host.storage.saveBotConfig(bot))
+      if (marker) await writeFileAtomic(marker, 'pending', 0o600)
     } catch (error) {
       await this.host.storage.deleteBotDir(bot.id).catch(() => {})
       if (memoryDir) await rm(memoryDir, { recursive: true, force: true }).catch(() => {})
@@ -711,6 +863,7 @@ export class BotMoves {
     if (movedRole.snapshot) this.host.roles.set(bot.id, movedRole.snapshot)
     for (const request of requests) this.host.requests.set(request.id, request)
     await this.host.persistRequests()
+    if (marker) await writeFileAtomic(marker, 'done', 0o600)
     await this.bringBack(bot.id)
     if (bundle.groupName !== undefined) {
       await this.host.groups.join(bot.id, bundle.groupName).catch((error: unknown) => {
