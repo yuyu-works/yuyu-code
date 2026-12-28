@@ -76,6 +76,7 @@ const MEANINGS = {
   },
 }
 
+const FOCUSED = "the keyboard's focus"
 /**
  * What a state is called in a name or as a label, what a stylesheet's tones call it besides
  * (`[data-tone='run']`, `--run`), what only a label or an icon says, and the hues it takes besides
@@ -129,6 +130,7 @@ const STATES = [
       'archive|cancel|close|continue|delete|reconnect|refresh|remove|resume|retry|send now|stop|trash|try again|update',
     hues: ['blue', 'red', 'green'],
   },
+  { state: FOCUSED, hues: ['blue', 'red'] },
 ]
 /** Words that may follow a state's in a name: `unread-dot`, `runningInk`, `selectedCount`. */
 const PARTS =
@@ -551,8 +553,10 @@ function labelsOf(text, shape, at) {
 
 /** What fills a button must fit, whatever state the button stands under. */
 const FILL = { states: ACTION, sure: true }
-/** A button, by its class or its element: `.mx-btn.is-on`, `.mx-tprev__button`. */
-const BUTTON_PART = /(?:^|[-_.])(?:btn|button)(?:--[\w-]+)?(?=[.:[]|$)/
+/** A button, by its class or its element: `.mx-btn.is-on`, `.mx-tprev__button`, `.btn-primary`. */
+const BUTTON_PART = /(?:^|[-_.])(?:btn|button)(?:--?[\w-]+)?(?=[.:[]|$)/
+/** The ring around what the keyboard is at, whatever that says. */
+const FOCUS = { states: NAMED.filter(({ state }) => state === FOCUSED), sure: true }
 
 /** A color of a stylesheet: a token, or a literal. */
 const CSS_COLOR = /var\(\s*(--[\w-]+)|#[\da-f]{3,8}\b|rgba?\([^()]*\)/gi
@@ -564,13 +568,15 @@ function stylesheetProblems(css, hues) {
   for (const { selectors, declarations } of rulesOf(css)) {
     for (const { prop, value, offset } of declarations) {
       for (const [literal, token = literal] of value.matchAll(CSS_COLOR)) {
-        if (APART.test(token) || prop.startsWith('outline')) continue
+        if (APART.test(token)) continue
         const rgb = token === literal ? parseRgba(literal) : null
         const color = rgb ? new Set([hueOf([rgb[0], rgb[1], rgb[2]])]) : hues.get(token)
         const fills = /^background(?:-color)?$/.test(prop)
         const wrong = selectors
           .map((selector) => {
             const parts = compoundsOf(selector)
+            if (prop.startsWith('outline'))
+              return selector.includes(':focus') ? mistake([], color, statesOf, FOCUS) : null
             if (fills && BUTTON_PART.test(parts[0])) return mistake([], color, statesOf, FILL)
             return mistake(
               [...(prop.startsWith('--') ? [prop.slice(2)] : []), ...parts],
@@ -881,14 +887,22 @@ function namedToneProblems(text, shape, tones, hues) {
 const PAGES = [
   'src/main/browser/external-overlay.ts',
   'src/agent-host/marketplace/oauth-landing.ts',
+  'apps/browser-extension/src/background/overlay-script.ts',
+  'apps/browser-extension/src/popup/popup.css',
 ]
+/** A stylesheet in a page's code. */
 const STYLESHEET = /(?:textContent|STYLE) = \\?`([^`\\]*)/g
 
-/** @param {string} text the code of one of those pages @returns {Problem[]} */
-function pageProblems(text) {
-  return [...text.matchAll(STYLESHEET)].flatMap((match) => {
-    const css = uncomment(match[1], CSS_COMMENT)
-    const start = match.index + match[0].length - css.length
+/** @param {string} path one of those pages @param {string} text @returns {Problem[]} */
+function pageProblems(path, text) {
+  const sheets = path.endsWith('.css')
+    ? [{ sheet: text, start: 0 }]
+    : [...text.matchAll(STYLESHEET)].map(({ index, 0: all, 1: sheet }) => ({
+        sheet,
+        start: index + all.length - sheet.length,
+      }))
+  return sheets.flatMap(({ sheet, start }) => {
+    const css = uncomment(sheet, CSS_COMMENT)
     /** @type {Hues} */
     const hues = new Map()
     for (const { prop, value } of rulesOf(css).flatMap((rule) => rule.declarations)) {
@@ -989,7 +1003,10 @@ export function checkColorRoles(root) {
       ),
     )
   }
-  for (const path of PAGES) problems.push(...report(path, read(path), pageProblems(read(path))))
+  for (const path of PAGES) {
+    const text = read(path)
+    problems.push(...report(path, text, pageProblems(path, text)))
+  }
   for (const [client, dir, name] of /** @type {const} */ ([
     ['ios', 'apps/ios/YuyuCode', /\.swift$/],
     ['ios', 'apps/ios/YuyuWidgets', /\.swift$/],
