@@ -2092,10 +2092,10 @@ export struct OverviewDetailPage {
           Text(overviewStrings(this.lang).detailRecommended)
             .fontSize(scaledFont(11, this.textStep()))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.approvalPalette().ok)
+            .fontColor(this.approvalPalette().control)
             .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
             .borderRadius(999)
-            .backgroundColor(this.approvalPalette().successTint);
+            .backgroundColor(this.approvalPalette().controlTint);
         }
       }
       .width('100%')

@@ -1509,6 +1509,7 @@ export struct SshExecCard {
       .backgroundColor(this.approvalPalette().card)
       .border({
         width: 1,
+        // color-role: the card waits for an answer, whether to go on to the other computers
         color: this.canaryPassed() ? this.approvalPalette().attRing : this.approvalPalette().dangerBorder,
       });
     } else {
