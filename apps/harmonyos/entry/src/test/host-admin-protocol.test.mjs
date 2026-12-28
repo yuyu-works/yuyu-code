@@ -1407,6 +1407,8 @@ test('expiry alerts respect the feature flag without changing local alerts for o
     }, 'a', enabled);
     await read();
     assert.equal(store.allowsHostSound('on', expiry), enabled);
+    const withdrawal = { ...expiry, raw: { ...expiry.raw, level: 'soon', key: 'empty', items: [], title: '', body: '' } };
+    assert.equal(store.allowsHostSound('off', withdrawal), enabled);
     assert.equal(store.allowsHostSound('on', routine), enabled);
     assert.equal(store.allowsHostSound('off', { ...expiry, raw: { ...expiry.raw, soundScenario: 'turnEnded' } }), false);
     assert.equal(store.allowsHostSound('old', expiry), false);

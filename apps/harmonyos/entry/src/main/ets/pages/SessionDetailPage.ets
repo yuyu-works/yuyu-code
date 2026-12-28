@@ -16,6 +16,7 @@ import type {
   ImageBlobRef,
   MediaItem,
   NoticeCardActions,
+  RetryTarget,
   OpenRequest,
   OutlineEntry,
   QuestionAnswer,
@@ -296,6 +297,8 @@ export struct SessionDetailPage {
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
   @State switchAgentSource: 'notice_card' | 'limit_card' | 'startup_card' = 'limit_card';
+  private switchFailure?: RetryTarget;
+  private menuFailure?: RetryTarget;
   @State noticeActionBusy: boolean = false;
   @State private pendingRev: number = 0;
   @State threadRefTarget: ThreadRefTarget | null = null;
@@ -1068,7 +1071,12 @@ export struct SessionDetailPage {
     };
   }
 
-  private openSwitchAgentPicker(source: 'notice_card' | 'limit_card' | 'startup_card'): void {
+  private currentFailure(): RetryTarget | undefined {
+    const actions = this.noticeActionsMap();
+    return actions[Object.keys(actions)[0]]?.failure;
+  }
+
+  private openSwitchAgentPicker(source: 'notice_card' | 'limit_card' | 'startup_card', failure?: RetryTarget): void {
     const hId = this.resolvedHostId();
     if (hId.length > 0) {
       if ((this.store.allAgentsByHost[hId] ?? []).length === 0) {
@@ -1078,6 +1086,7 @@ export struct SessionDetailPage {
         void this.store.refreshAgentOptions(hId);
       }
     }
+    this.switchFailure = failure;
     this.switchAgentSource = source;
     this.openSheet('switchAgent');
   }
@@ -1105,7 +1114,7 @@ export struct SessionDetailPage {
     );
   }
 
-  private async handleRetryNotice(): Promise<void> {
+  private async handleRetryNotice(failure?: RetryTarget): Promise<void> {
     if (this.noticeActionBusy) return;
     const thread = this.store.activeThread;
     const decision = resolvePlainRetryExecution({
@@ -1119,7 +1128,7 @@ export struct SessionDetailPage {
     }
     this.noticeActionBusy = true;
     try {
-      await this.store.retrySessionTurn(this.sessionId);
+      await this.store.retrySessionTurn(this.sessionId, undefined, failure);
     } finally {
       this.noticeActionBusy = false;
     }
@@ -1137,6 +1146,7 @@ export struct SessionDetailPage {
 
   private async handleRetryWithBackup(
     backup: BotWorkBackup | null = this.switchAgentChoices().backup,
+    failure?: RetryTarget,
   ): Promise<void> {
     if (this.noticeActionBusy) return;
     const thread = this.store.activeThread;
@@ -1154,7 +1164,7 @@ export struct SessionDetailPage {
     }
     this.noticeActionBusy = true;
     try {
-      await this.store.retrySessionTurn(this.sessionId, decision.target);
+      await this.store.retrySessionTurn(this.sessionId, decision.target, failure);
     } finally {
       this.noticeActionBusy = false;
     }
@@ -1182,7 +1192,7 @@ export struct SessionDetailPage {
       if (this.noticeActionBusy) return;
       this.noticeActionBusy = true;
       try {
-        await this.store.retrySessionTurn(this.sessionId, execution.target);
+        await this.store.retrySessionTurn(this.sessionId, execution.target, this.switchFailure);
       } finally {
         this.noticeActionBusy = false;
       }
@@ -1463,6 +1473,7 @@ export struct SessionDetailPage {
     if (kind === 'panel' && hId.length > 0) {
       void this.store.refreshSurfaces(hId);
     }
+    if (kind === 'session') this.menuFailure = this.currentFailure();
     if (kind === 'session' && hId.length > 0) {
       if ((this.store.hostAgentsByHost[hId] ?? []).length === 0) {
         void this.store.refreshHostAgents(hId);
@@ -2671,10 +2682,10 @@ export struct SessionDetailPage {
                     agentOptions: this.store.agentOptionsByHost[this.resolvedHostId()] ?? [],
                     providers: this.store.providersForHost(this.resolvedHostId()),
                     hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
-                    onRetryNotice: (): void => { void this.handleRetryNotice(); },
+                    onRetryNotice: (failure?: RetryTarget): void => { void this.handleRetryNotice(failure); },
                     onResumeNotice: (): void => { void this.handleResumeNotice(); },
-                    onSwitchAgentNotice: (): void => this.openSwitchAgentPicker('notice_card'),
-                    onRetryNoticeWithBackup: (): void => { void this.handleRetryWithBackup(); },
+                    onSwitchAgentNotice: (failure?: RetryTarget): void => this.openSwitchAgentPicker('notice_card', failure),
+                    onRetryNoticeWithBackup: (failure?: RetryTarget): void => { void this.handleRetryWithBackup(undefined, failure); },
                     onViewUsageNotice: (): void => this.onOpenUsage(this.resolvedHostId()),
                     onEnsureBlob: (hash: string): void => this.store.ensureSessionBlob(this.sessionId, hash),
                     canEdit: row.entries[0]?.kind === 'user' && this.editableEntryIdSet().has(row.entries[0].id),
@@ -3081,12 +3092,15 @@ export struct SessionDetailPage {
                 continuesAt: this.effectiveLimitContinuesAt(),
                 canSwitchAgent: this.switchAgentChoices().targets.length > 0,
                 backup: this.limitBackup(),
+                failure: this.currentFailure(),
                 retrying: this.noticeActionBusy,
                 palette: this.palette,
                 lang: this.strings.language,
                 textSizeIndex: this.store.textSizeIndex,
                 onSwitchAgent: (): void => this.openSwitchAgentPicker('limit_card'),
-                onRetryWithBackup: (backup: LimitBackupAccount): void => { void this.handleRetryWithBackup(backup); },
+                onRetryWithBackup: (backup: LimitBackupAccount, failure?: RetryTarget): void => {
+                  void this.handleRetryWithBackup(backup, failure);
+                },
                 onViewUsage: (): void => this.onOpenUsage(this.resolvedHostId()),
                 onContinueCancelled: (): void => { this.continueCancelledLocally = true; },
               });
@@ -3301,7 +3315,7 @@ export struct SessionDetailPage {
           },
           onOpenPullRequest: (url: string): void => this.openGitHub(url),
           onStop: (): void => this.runSessionAction('cancel'),
-          onRetry: (): void => { void this.handleRetryNotice(); },
+          onRetry: (): void => { void this.handleRetryNotice(this.menuFailure); },
           onCopyResumeCommand: (cmd: string): void => {
             this.copyToClipboard(cmd, sessionStrings(this.strings.language).copiedResumeCommand);
           },

@@ -953,6 +953,7 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
   public var title: String
   public var description: String?
   public var cause: String?
+  public var retryTurnId: String?
   /// What the title and description say, for `shownTitle` and `shownDescription`; none from an
   /// older host. A provider's failure adds another way to reach it, a page and its own words.
   public var titleTemplate: HostMessage?
