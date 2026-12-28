@@ -239,7 +239,7 @@ export struct BotWorkRecordPage {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
             if (this.liveBot() !== undefined) {
-              Text(this.liveBot()!.name)
+              Text(this.liveBot()?.name ?? '')
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3);
             }

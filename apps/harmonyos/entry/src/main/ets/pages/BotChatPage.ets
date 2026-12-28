@@ -2062,10 +2062,23 @@ export struct BotChatPage {
   @Builder
   private QuickDispatchSheetBuilder() {
     if (this.liveBot() !== undefined) {
+      this.ShowBotQuickDispatchSheet(this.liveBot());
+    }
+  }
+
+  private coversVoiceInput(): boolean {
+    return this.quickDispatchOpen || this.switcherOpen;
+  }
+
+  // A required child prop can update before the enclosing branch unmounts.
+  // Keep its initial value only for that teardown, never for actions.
+  @Builder
+  private ShowBotQuickDispatchSheet(initial: BotView | undefined) {
+    if (initial !== undefined) {
       BotQuickDispatchSheet({
         store: this.store,
         hostId: this.hostId,
-        bot: this.liveBot()!,
+        bot: this.liveBot() ?? initial,
         palette: this.palette,
         lang: this.lang(),
         isDark: this.isDark,
@@ -2081,8 +2094,97 @@ export struct BotChatPage {
     }
   }
 
-  private coversVoiceInput(): boolean {
-    return this.quickDispatchOpen || this.switcherOpen;
+  @Builder
+  private ShowBotChatSwitcherSheet(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotChatSwitcherSheet({
+        store: this.store,
+        hostId: this.hostId,
+        bot: this.liveBot() ?? initial,
+        currentChatId: this.effectiveChatId(),
+        palette: this.palette,
+        lang: this.lang(),
+        isDark: this.isDark,
+        onDismiss: (): void => { this.switcherOpen = false; },
+        onSelectChat: (cId: string): void => this.switchToChat(cId),
+        onNewChat: (): void => { void this.startAndSwitchNewChat(); },
+        canFindCurrent: this.resolvedFullSessionId().length > 0,
+        onOpenArchived: (): void => { this.archivedOpen = true; },
+        onFindCurrent: (): void => this.openFindInChat(),
+        onRenameCurrent: (): void => {
+          const current = this.liveBot();
+          if (current !== undefined) {
+            this.renameDraft = this.chatDisplayTitle(current);
+            this.renameOpen = true;
+          }
+        },
+        onSetDefaultCurrent: (): void => { void this.setCurrentAsDefault(); },
+        onArchiveCurrent: (): void => { void this.archiveCurrentChat(); },
+        onDeleteCurrent: (): void => {
+          const b = this.liveBot();
+          const c = this.liveChat();
+          if (b !== undefined && c !== undefined) this.confirmDeleteChat(b, c, true);
+        },
+      });
+    }
+  }
+
+  @Builder
+  private ShowBotArchivedChatsView(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotArchivedChatsView({
+        store: this.store,
+        hostId: this.hostId,
+        bot: this.liveBot() ?? initial,
+        palette: this.palette,
+        lang: this.lang(),
+        isDark: this.isDark,
+        onDismiss: (): void => { this.archivedOpen = false; },
+        onOpenChat: (cId: string): void => this.switchToChat(cId),
+        onRestoreChat: (chat: BotChat): Promise<void> => this.restoreChat(chat),
+        onDeleteChat: (chat: BotChat): void => {
+          const b = this.liveBot();
+          if (b !== undefined) this.confirmDeleteChat(b, chat, false);
+        },
+      });
+    }
+  }
+
+  @Builder
+  private ShowBotColumnSheet(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotColumnSheet({
+        store: this.store,
+        hostId: this.hostId,
+        bot: this.liveBot() ?? initial,
+        palette: this.palette,
+        lang: this.lang(),
+        isDark: this.isDark,
+        showTerminal: this.canOpenTerminal(),
+        onDismiss: (): void => { this.columnOpen = false; },
+        onOpenTerminal: (): void => { if (this.hostConnected() && this.canOpenTerminal()) this.terminalOf = this.resolvedFullSessionId(); },
+        onOpenPanel: (tab: BotPanelTab): void => this.onOpenPanel(this.hostId, this.botId, tab),
+        onOpenSettings: (tab: BotSettingsTab): void => this.onOpenSettings(this.hostId, this.botId, tab),
+        onOpenSession: (fid: string): void => this.onOpenSession(fid),
+        onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
+        onOpenChat: (cId: string): void => this.switchToChat(cId),
+        onQuickDispatch: (): void => { this.quickDispatchOpen = true; },
+        onOpenPausedCalls: (): void => { this.pausedCallsOpen = true; },
+      });
+    }
+  }
+
+  @Builder
+  private ShowBotPausedCallsSheet(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotPausedCallsSheet({
+        bot: this.liveBot() ?? initial,
+        palette: this.palette,
+        lang: this.lang(),
+        textSizeIndex: this.store.textSizeIndex,
+        onDismiss: (): void => { this.pausedCallsOpen = false; },
+      });
+    }
   }
 
   build() {
@@ -2134,7 +2236,7 @@ export struct BotChatPage {
         } else {
           if (IOS_PARITY_UI === true && this.onAbout !== undefined) {
             YuyuBotChatHeader({
-              store: this.store, hostId: this.hostId, bot: this.liveBot()!, hostName: this.hostName(),
+              store: this.store, hostId: this.hostId, bot: this.liveBot(), hostName: this.hostName(),
               status: this.currentBotStatus(), badge: this.isPersonalAssistant() ? this.personalCopy().assistantBadge : '',
               chatId: this.effectiveChatId(), chatTitle: this.currentChatDisplayTitle(),
               online: this.hostConnected(), waiting: this.currentTotalWaitingCount(), active: this.currentBotActiveCount(),
@@ -2233,73 +2335,15 @@ export struct BotChatPage {
       .height('100%');
 
       if (this.switcherOpen && this.liveBot() !== undefined) {
-        BotChatSwitcherSheet({
-          store: this.store,
-          hostId: this.hostId,
-          bot: this.liveBot()!,
-          currentChatId: this.effectiveChatId(),
-          palette: this.palette,
-          lang: this.lang(),
-          isDark: this.isDark,
-          onDismiss: (): void => { this.switcherOpen = false; },
-          onSelectChat: (cId: string): void => this.switchToChat(cId),
-          onNewChat: (): void => { void this.startAndSwitchNewChat(); },
-          canFindCurrent: this.resolvedFullSessionId().length > 0,
-          onOpenArchived: (): void => { this.archivedOpen = true; },
-          onFindCurrent: (): void => this.openFindInChat(),
-          onRenameCurrent: (): void => {
-            if (this.liveBot() !== undefined) {
-              this.renameDraft = this.chatDisplayTitle(this.liveBot()!);
-              this.renameOpen = true;
-            }
-          },
-          onSetDefaultCurrent: (): void => { void this.setCurrentAsDefault(); },
-          onArchiveCurrent: (): void => { void this.archiveCurrentChat(); },
-          onDeleteCurrent: (): void => {
-            const b = this.liveBot();
-            const c = this.liveChat();
-            if (b !== undefined && c !== undefined) this.confirmDeleteChat(b, c, true);
-          },
-        });
+        this.ShowBotChatSwitcherSheet(this.liveBot());
       }
 
       if (this.archivedOpen && this.liveBot() !== undefined) {
-        BotArchivedChatsView({
-          store: this.store,
-          hostId: this.hostId,
-          bot: this.liveBot()!,
-          palette: this.palette,
-          lang: this.lang(),
-          isDark: this.isDark,
-          onDismiss: (): void => { this.archivedOpen = false; },
-          onOpenChat: (cId: string): void => this.switchToChat(cId),
-          onRestoreChat: (chat: BotChat): Promise<void> => this.restoreChat(chat),
-          onDeleteChat: (chat: BotChat): void => {
-            const b = this.liveBot();
-            if (b !== undefined) this.confirmDeleteChat(b, chat, false);
-          },
-        });
+        this.ShowBotArchivedChatsView(this.liveBot());
       }
 
       if (this.columnOpen && this.liveBot() !== undefined) {
-        BotColumnSheet({
-          store: this.store,
-          hostId: this.hostId,
-          bot: this.liveBot()!,
-          palette: this.palette,
-          lang: this.lang(),
-          isDark: this.isDark,
-          showTerminal: this.canOpenTerminal(),
-          onDismiss: (): void => { this.columnOpen = false; },
-          onOpenTerminal: (): void => { if (this.hostConnected() && this.canOpenTerminal()) this.terminalOf = this.resolvedFullSessionId(); },
-          onOpenPanel: (tab: BotPanelTab): void => this.onOpenPanel(this.hostId, this.botId, tab),
-          onOpenSettings: (tab: BotSettingsTab): void => this.onOpenSettings(this.hostId, this.botId, tab),
-          onOpenSession: (fid: string): void => this.onOpenSession(fid),
-          onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
-          onOpenChat: (cId: string): void => this.switchToChat(cId),
-          onQuickDispatch: (): void => { this.quickDispatchOpen = true; },
-          onOpenPausedCalls: (): void => { this.pausedCallsOpen = true; },
-        });
+        this.ShowBotColumnSheet(this.liveBot());
       }
 
       if (this.terminalOf.length > 0) {
@@ -2325,13 +2369,7 @@ export struct BotChatPage {
       }
 
       if (this.pausedCallsOpen && this.liveBot() !== undefined) {
-        BotPausedCallsSheet({
-          bot: this.liveBot()!,
-          palette: this.palette,
-          lang: this.lang(),
-          textSizeIndex: this.store.textSizeIndex,
-          onDismiss: (): void => { this.pausedCallsOpen = false; },
-        });
+        this.ShowBotPausedCallsSheet(this.liveBot());
       }
 
       this.RenameModal();

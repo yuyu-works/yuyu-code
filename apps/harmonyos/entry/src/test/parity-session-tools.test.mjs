@@ -629,3 +629,26 @@ test('back climbs one menu level and reopening the title never restores More', (
   assert.equal(back.back(), true);
   assert.equal(page.barMenu, 'none');
 });
+
+for (const reason of ['deletion', 'refresh', 'account change']) {
+  test('a mounted Bot header can redraw while its Bot is missing after ' + reason, () => {
+    const { page, store, header, bot, parts, clicks } = botPage();
+    const bar = header();
+    const oldMenu = bar.chats().find(row => row.name === 'New chat');
+    assert.match(textOn(bar), /Helper/);
+    if (reason === 'account change') parts.accountSession.sessionGeneration++;
+    store.bots = [];
+    // ArkUI can update the child prop before it retires the old branch of the parent.
+    bar.bot = page.liveBot();
+    assert.doesNotMatch(textOn(bar), /Helper|Main/);
+    assert.deepEqual(bar.chats(), []);
+    oldMenu.action();
+    assert.deepEqual(clicks, []);
+    assert.ok(textOn(page).includes(parts.botStrings('en').botNotFound));
+    assert.equal(header(), undefined);
+    if (reason === 'refresh') {
+      store.bots = [{ ...bot, name: 'Restored' }];
+      assert.match(textOn(header()), /Restored/);
+    }
+  });
+}

@@ -10,6 +10,7 @@ import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { rememberComputer, restoreComputer } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { parseDeviceActivityList } from '../main/ets/state/HostAdminProtocol.ts';
+import { sameHostAccount } from '../main/ets/state/AgentSettingsModel.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { SLOW_LOOK_MS, SLOW_PING_MS } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
@@ -329,7 +330,7 @@ function storeFixture(parity = kit.IOS_PARITY_UI) {
   }
   f.LiveHost = LiveHost;
   class CompressionStub {}
-  const deps = { ...kit, ...languageSync, ...drafts, IOS_PARITY_UI: parity,
+  const deps = { ...kit, ...languageSync, ...drafts, sameHostAccount, IOS_PARITY_UI: parity,
     forgetHomeModes() {},
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     currentHostStorageScope: () => f.currentHostStorageScope?.() ?? 'official',

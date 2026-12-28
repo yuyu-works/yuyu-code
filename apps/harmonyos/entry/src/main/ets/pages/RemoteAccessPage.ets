@@ -1309,7 +1309,7 @@ export struct RemoteAccessPage {
             if (this.host() !== undefined) {
               Row({ space: 12 }) {
                 HostMarkTile({
-                  platform: this.host()!.platform,
+                  platform: this.host()?.platform ?? '',
                   palette: this.palette,
                   tileSize: 44,
                   tileRadius: 12,

@@ -349,17 +349,20 @@ export struct BotPage {
     return false;
   }
 
-  private activeChats(bot: BotView): BotChat[] {
+  private activeChats(bot: BotView | undefined): BotChat[] {
+    if (!bot) return [];
     return allBotChats(bot).filter((c: BotChat): boolean => !c.archived);
   }
 
-  private defaultChatItem(bot: BotView): BotChat | undefined {
+  private defaultChatItem(bot: BotView | undefined): BotChat | undefined {
+    if (!bot) return undefined;
     const def = defaultBotChat(bot);
     if (def === undefined) return undefined;
     return this.chatMatchesQuery(bot, def) ? def : undefined;
   }
 
-  private yourChats(bot: BotView): BotChat[] {
+  private yourChats(bot: BotView | undefined): BotChat[] {
+    if (!bot) return [];
     const defId = defaultBotChat(bot)?.id ?? '';
     const chats = this.activeChats(bot)
       .filter((c: BotChat): boolean => c.id !== defId && c.kind !== 'channel' && this.chatMatchesQuery(bot, c))
@@ -367,14 +370,16 @@ export struct BotPage {
     return prioritizeBotChats(chats, (chat: BotChat): SessionSummary | undefined => this.sessionForChat(chat));
   }
 
-  private channelChats(bot: BotView): BotChat[] {
+  private channelChats(bot: BotView | undefined): BotChat[] {
+    if (!bot) return [];
     const chats = this.activeChats(bot)
       .filter((c: BotChat): boolean => c.kind === 'channel' && this.chatMatchesQuery(bot, c))
       .sort((a: BotChat, b: BotChat): number => this.chatTimestamp(b) - this.chatTimestamp(a));
     return prioritizeBotChats(chats, (chat: BotChat): SessionSummary | undefined => this.sessionForChat(chat));
   }
 
-  private archivedChatsCount(bot: BotView): number {
+  private archivedChatsCount(bot: BotView | undefined): number {
+    if (!bot) return 0;
     return allBotChats(bot).filter((c: BotChat): boolean => c.archived).length;
   }
 
@@ -649,7 +654,7 @@ export struct BotPage {
       MenuItemGroup() {
         MenuItem({
           content: this.liveBot()?.paused === true
-            ? botV2Strings(this.lang()).resumeNamedBot.replace('{name}', this.liveBot()!.name)
+            ? botV2Strings(this.lang()).resumeNamedBot.replace('{name}', this.currentBotName())
             : botV2Strings(this.lang()).pauseNamedBot.replace('{name}', this.liveBot()?.name ?? ''),
         })
           .enabled(this.hostOnline() && !this.isPauseBusy())
@@ -830,6 +835,30 @@ export struct BotPage {
     .alignItems(VerticalAlign.Center)
     .onClick((): void => this.onOpenChat(this.hostId, bot.id, chat.id))
     .bindContextMenu(this.ChatContextMenu(bot, chat), ResponseType.LongPress);
+  }
+
+  private currentActiveCount(): number {
+    const bot = this.liveBot();
+    return bot ? this.store.botPageActiveCount(bot) : 0;
+  }
+
+  private chatCount(): number {
+    const bot = this.liveBot();
+    return bot ? allBotChats(bot).length : 0;
+  }
+
+  @Builder
+  private LiveChatRow(bot: BotView | undefined, chat: BotChat | undefined) {
+    if (bot && chat) {
+      this.ChatRow(bot, chat);
+    }
+  }
+
+  @Builder
+  private LiveChatActions(bot: BotView | undefined, chat: BotChat | undefined) {
+    if (bot && chat) {
+      this.ChatSwipeActions(bot, chat);
+    }
   }
 
   private currentBotPaused(): boolean {
@@ -1042,10 +1071,19 @@ export struct BotPage {
   @Builder
   private QuickDispatchSheetBuilder() {
     if (this.liveBot() !== undefined) {
+      this.ShowBotQuickDispatchSheet(this.liveBot());
+    }
+  }
+
+  // A required child prop can update before the enclosing branch unmounts.
+  // Keep its initial value only for that teardown, never for actions.
+  @Builder
+  private ShowBotQuickDispatchSheet(initial: BotView | undefined) {
+    if (initial !== undefined) {
       BotQuickDispatchSheet({
         store: this.store,
         hostId: this.hostId,
-        bot: this.liveBot()!,
+        bot: this.liveBot() ?? initial,
         palette: this.palette,
         lang: this.lang(),
         isDark: this.isDark,
@@ -1056,6 +1094,86 @@ export struct BotPage {
             ? (this.lang() === 'zh-CN' ? `已排队：${place}` : `Queued for ${place}`)
             : (this.lang() === 'zh-CN' ? `已派发到 ${place}` : `Dispatched to ${place}`);
           this.store.showToast(msg, '', undefined, 'bolt');
+        },
+      });
+    }
+  }
+
+  @Builder
+  private ShowBotAVProfileHeader(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotAVProfileHeader({
+        store: this.store,
+        hostId: this.hostId,
+        bot: this.liveBot() ?? initial,
+        compact: false,
+        palette: this.palette,
+        lang: this.lang(),
+        isDark: this.isDark,
+      });
+    }
+  }
+
+  @Builder
+  private ShowBotAVSegmentPreview(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotAVSegmentPreview({
+        store: this.store,
+        hostId: this.hostId,
+        bot: this.liveBot() ?? initial,
+        selected: this.selectedSegment,
+        memoryOverview: this.memoryOverview,
+        memoryEntries: this.memoryEntries,
+        space: this.space,
+        spaceLoaded: this.spaceLoaded,
+        palette: this.palette,
+        lang: this.lang(),
+        isDark: this.isDark,
+        onOpenAll: (tab: BotPanelTab): void => this.onOpenPanel(this.hostId, this.botId, tab),
+        onOpenSession: (fid: string): void => this.onOpenSession(fid),
+        onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
+        onOpenChat: (hId: string, bId: string, cId: string): void => this.onOpenChat(hId, bId, cId),
+        onInspectRequest: (req: BotRequest): void => { this.inspectingRequest = req; },
+        onOpenPausedCalls: (): void => { this.pausedCallsOpen = true; },
+        onOpenMemoryEntry: (): void => this.onOpenPanel(this.hostId, this.botId, 'memory'),
+        onAddMemory: (): void => this.onOpenPanel(this.hostId, this.botId, 'memory'),
+        onOpenFile: (): void => this.onOpenPanel(this.hostId, this.botId, 'space'),
+        onReloadMemory: (): void => { void this.loadPreviewData(); },
+        onOpenPlugin: (hId: string, pId: string): void => this.onOpenPlugin(hId, pId),
+        onBrowseMemoryPlugins: (hId: string): void => this.onBrowseMemoryPlugins(hId),
+      });
+    }
+  }
+
+  @Builder
+  private ShowBotPausedCallsSheet(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotPausedCallsSheet({
+        bot: this.liveBot() ?? initial,
+        palette: this.palette,
+        lang: this.lang(),
+        textSizeIndex: this.store.textSizeIndex,
+        onDismiss: (): void => { this.pausedCallsOpen = false; },
+      });
+    }
+  }
+
+  @Builder
+  private ShowBotArchivedChatsView(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotArchivedChatsView({
+        store: this.store,
+        hostId: this.hostId,
+        bot: this.liveBot() ?? initial,
+        palette: this.palette,
+        lang: this.lang(),
+        isDark: this.isDark,
+        onDismiss: (): void => { this.archivedSheetOpen = false; },
+        onOpenChat: (chatId: string): void => this.onOpenChat(this.hostId, this.botId, chatId),
+        onRestoreChat: (chat: BotChat): Promise<void> => this.restoreChat(chat),
+        onDeleteChat: (chat: BotChat): void => {
+          const current = this.liveBot();
+          if (current) this.confirmDeleteChat(current, chat);
         },
       });
     }
@@ -1168,15 +1286,7 @@ export struct BotPage {
           List({ space: 10, scroller: this.scroller }) {
             // Desktop-style Bot Profile Header
             ListItem() {
-              BotAVProfileHeader({
-                store: this.store,
-                hostId: this.hostId,
-                bot: this.liveBot()!,
-                compact: false,
-                palette: this.palette,
-                lang: this.lang(),
-                isDark: this.isDark,
-              });
+              this.ShowBotAVProfileHeader(this.liveBot());
             }
 
             // Offline banner
@@ -1204,7 +1314,7 @@ export struct BotPage {
             }
 
             // Paused banner (with active jobs note & turned away calls)
-            if (this.liveBot()!.paused) {
+            if (this.liveBot()?.paused) {
               ListItem() {
                 Row({ space: 9 }) {
                   YuyuIcon({ icon: 'pause', iconSize: 16, tint: this.palette.warning });
@@ -1212,18 +1322,18 @@ export struct BotPage {
                     Text(botV2Strings(this.lang()).pausedBannerDefault)
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontColor(this.palette.ink2);
-                    if (this.store.botPageActiveCount(this.liveBot()!) > 0) {
+                    if (this.currentActiveCount() > 0) {
                       Text(formatBotCount(
-                        this.store.botPageActiveCount(this.liveBot()!),
+                        this.currentActiveCount(),
                         botV2Strings(this.lang()).pausedActiveJobNote,
                         botV2Strings(this.lang()).pausedActiveJobsNote,
                       ))
                         .fontSize(scaledFont(12, this.store.textSizeIndex))
                         .fontColor(this.palette.ink3);
                     }
-                    if ((this.liveBot()!.pausedCalls ?? []).length > 0) {
+                    if ((this.liveBot()?.pausedCalls ?? []).length > 0) {
                       Text(`${formatBotCount(
-                        (this.liveBot()!.pausedCalls ?? []).length,
+                        (this.liveBot()?.pausedCalls ?? []).length,
                         botV2Strings(this.lang()).pausedCallTurnedAway,
                         botV2Strings(this.lang()).pausedCallsTurnedAway,
                       )} ›`)
@@ -1290,31 +1400,7 @@ export struct BotPage {
                   onSelect: (tab: BotPanelTab): void => { this.selectedSegment = tab; },
                 });
 
-                BotAVSegmentPreview({
-                  store: this.store,
-                  hostId: this.hostId,
-                  bot: this.liveBot()!,
-                  selected: this.selectedSegment,
-                  memoryOverview: this.memoryOverview,
-                  memoryEntries: this.memoryEntries,
-                  space: this.space,
-                  spaceLoaded: this.spaceLoaded,
-                  palette: this.palette,
-                  lang: this.lang(),
-                  isDark: this.isDark,
-                  onOpenAll: (tab: BotPanelTab): void => this.onOpenPanel(this.hostId, this.botId, tab),
-                  onOpenSession: (fid: string): void => this.onOpenSession(fid),
-                  onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
-                  onOpenChat: (hId: string, bId: string, cId: string): void => this.onOpenChat(hId, bId, cId),
-                  onInspectRequest: (req: BotRequest): void => { this.inspectingRequest = req; },
-                  onOpenPausedCalls: (): void => { this.pausedCallsOpen = true; },
-                  onOpenMemoryEntry: (): void => this.onOpenPanel(this.hostId, this.botId, 'memory'),
-                  onAddMemory: (): void => this.onOpenPanel(this.hostId, this.botId, 'memory'),
-                  onOpenFile: (): void => this.onOpenPanel(this.hostId, this.botId, 'space'),
-                  onReloadMemory: (): void => { void this.loadPreviewData(); },
-                  onOpenPlugin: (hId: string, pId: string): void => this.onOpenPlugin(hId, pId),
-                  onBrowseMemoryPlugins: (hId: string): void => this.onBrowseMemoryPlugins(hId),
-                });
+                this.ShowBotAVSegmentPreview(this.liveBot());
               }
               .width('100%');
             }
@@ -1322,7 +1408,7 @@ export struct BotPage {
             // Chats Section Header: "Chats N · One shared memory" + "New"
             ListItem() {
               Row({ space: 8 }) {
-                Text(`${botV2Strings(this.lang()).yourChatsSection} ${this.activeChats(this.liveBot()!).length} · ${botV2Strings(this.lang()).oneSharedMemory}`)
+                Text(`${botV2Strings(this.lang()).yourChatsSection} ${this.activeChats(this.liveBot()).length} · ${botV2Strings(this.lang()).oneSharedMemory}`)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3)
@@ -1330,7 +1416,7 @@ export struct BotPage {
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .layoutWeight(1);
 
-                if (this.hostOnline() && !this.liveBot()!.paused) {
+                if (this.hostOnline() && !this.liveBot()?.paused) {
                   Row({ space: 3 }) {
                     if (this.isSpinning('new_chat:header')) {
                       TurnDots({
@@ -1356,14 +1442,14 @@ export struct BotPage {
             }
 
             // Search bar (when multiple chats or query active)
-            if (allBotChats(this.liveBot()!).length > 2 || this.searchQuery.length > 0) {
+            if (this.chatCount() > 2 || this.searchQuery.length > 0) {
               ListItem() {
                 Row({ space: 8 }) {
                   YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink3 });
                   TextInput({
                     text: this.searchQuery,
                     placeholder: formatBotCount(
-                      this.activeChats(this.liveBot()!).length,
+                      this.activeChats(this.liveBot()).length,
                       botV2Strings(this.lang()).searchChatPrompt,
                       botV2Strings(this.lang()).searchChatsPrompt,
                     ),
@@ -1394,46 +1480,46 @@ export struct BotPage {
             }
 
             // Default chat
-            if (this.defaultChatItem(this.liveBot()!) !== undefined) {
+            if (this.defaultChatItem(this.liveBot()) !== undefined) {
               ListItem() {
-                this.ChatRow(this.liveBot()!, this.defaultChatItem(this.liveBot()!)!);
+                this.LiveChatRow(this.liveBot(), this.defaultChatItem(this.liveBot()));
               }
               .swipeAction({
                 end: this.hostOnline() ? {
                   builder: (): void => {
-                    this.ChatSwipeActions(this.liveBot()!, this.defaultChatItem(this.liveBot()!)!);
+                    this.LiveChatActions(this.liveBot(), this.defaultChatItem(this.liveBot()));
                   },
                 } : undefined,
               });
             }
 
             // Your parallel chats
-            ForEach(this.yourChats(this.liveBot()!), (chat: BotChat) => {
+            ForEach(this.yourChats(this.liveBot()), (chat: BotChat) => {
               ListItem() {
-                this.ChatRow(this.liveBot()!, chat);
+                this.LiveChatRow(this.liveBot(), chat);
               }
               .swipeAction({
-                end: this.hostOnline() ? { builder: (): void => { this.ChatSwipeActions(this.liveBot()!, chat); } } : undefined,
+                end: this.hostOnline() ? { builder: (): void => { this.LiveChatActions(this.liveBot(), chat); } } : undefined,
               });
             }, (chat: BotChat): string => `yc-${chat.id}-${chat.updatedAt}-${chat.title}`);
 
             // Channels section
-            if (this.channelChats(this.liveBot()!).length > 0) {
+            if (this.channelChats(this.liveBot()).length > 0) {
               ListItem() {
                 this.SectionTitle(botV2Strings(this.lang()).channelsSection);
               }
-              ForEach(this.channelChats(this.liveBot()!), (chat: BotChat) => {
+              ForEach(this.channelChats(this.liveBot()), (chat: BotChat) => {
                 ListItem() {
-                  this.ChatRow(this.liveBot()!, chat);
+                  this.LiveChatRow(this.liveBot(), chat);
                 }
                 .swipeAction({
-                  end: this.hostOnline() ? { builder: (): void => { this.ChatSwipeActions(this.liveBot()!, chat); } } : undefined,
+                  end: this.hostOnline() ? { builder: (): void => { this.LiveChatActions(this.liveBot(), chat); } } : undefined,
                 });
               }, (chat: BotChat): string => `cc-${chat.id}-${chat.updatedAt}-${chat.title}`);
             }
 
             // Archived chats › opening BotArchivedChatsView
-            if (this.archivedChatsCount(this.liveBot()!) > 0) {
+            if (this.archivedChatsCount(this.liveBot()) > 0) {
               ListItem() {
                 Row({ space: 8 }) {
                   YuyuIcon({ icon: 'archive', iconSize: 14, tint: this.palette.ink3 });
@@ -1442,7 +1528,7 @@ export struct BotPage {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink2)
                     .layoutWeight(1);
-                  Text(String(this.archivedChatsCount(this.liveBot()!)))
+                  Text(String(this.archivedChatsCount(this.liveBot())))
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3);
                   YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
@@ -1477,28 +1563,11 @@ export struct BotPage {
       }
 
       if (this.pausedCallsOpen && this.liveBot() !== undefined) {
-        BotPausedCallsSheet({
-          bot: this.liveBot()!,
-          palette: this.palette,
-          lang: this.lang(),
-          textSizeIndex: this.store.textSizeIndex,
-          onDismiss: (): void => { this.pausedCallsOpen = false; },
-        });
+        this.ShowBotPausedCallsSheet(this.liveBot());
       }
 
       if (this.archivedSheetOpen && this.liveBot() !== undefined) {
-        BotArchivedChatsView({
-          store: this.store,
-          hostId: this.hostId,
-          bot: this.liveBot()!,
-          palette: this.palette,
-          lang: this.lang(),
-          isDark: this.isDark,
-          onDismiss: (): void => { this.archivedSheetOpen = false; },
-          onOpenChat: (chatId: string): void => this.onOpenChat(this.hostId, this.botId, chatId),
-          onRestoreChat: (chat: BotChat): Promise<void> => this.restoreChat(chat),
-          onDeleteChat: (chat: BotChat): void => this.confirmDeleteChat(this.liveBot()!, chat),
-        });
+        this.ShowBotArchivedChatsView(this.liveBot());
       }
 
       if (this.inspectingRequest !== null) {

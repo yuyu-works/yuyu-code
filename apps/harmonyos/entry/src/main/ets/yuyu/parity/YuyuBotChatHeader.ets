@@ -1,4 +1,4 @@
-import { allBotChats, botChannelTitle, defaultBotChat, isSessionAtWork, sessionNeedsAnswer } from '@yuyu/kit';
+import { allBotChats, botChannelTitle, defaultBotAvatar, defaultBotChat, isSessionAtWork, sessionNeedsAnswer } from '@yuyu/kit';
 import type { BotChannelView, BotChat, BotStatus, BotView } from '@yuyu/kit';
 import { BackStep } from '../../components/BackStep';
 import { BotAvatarView } from '../../components/BotAvatarView';
@@ -19,7 +19,7 @@ import { homeWords } from './YuyuHomeText';
 export struct YuyuBotChatHeader {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
-  @Prop bot: BotView;
+  @Prop bot: BotView | undefined = undefined;
   @Prop status: BotStatus = 'idle';
   @Prop hostName: string = '';
   @Prop badge: string = '';
@@ -45,15 +45,17 @@ export struct YuyuBotChatHeader {
   private stateLabel(): string {
     const copy = botV2Strings(this.strings.language);
     if (!this.online) return copy.statusOffline;
-    if (this.bot.paused) return copy.statusPaused;
+    if (this.bot?.paused) return copy.statusPaused;
     if (this.waiting > 0) return copy.statusWaitingOn.replace('{n}', String(this.waiting));
     if (this.active > 0) return copy.statusWorkingOn.replace('{n}', String(this.active));
     return copy.statusIdle;
   }
 
   private otherCount(): number {
+    const bot = this.bot;
+    if (!bot) return 0;
     let count = 0;
-    for (const chat of allBotChats(this.bot)) {
+    for (const chat of allBotChats(bot)) {
       if (chat.archived || chat.id === this.chatId || !chat.sessionId) continue;
       const session = this.store.findSession(this.hostId + '/' + chat.sessionId);
       if (session && (session.unread || session.attention === 'unread' || session.attention === 'permission')) count++;
@@ -73,24 +75,25 @@ export struct YuyuBotChatHeader {
 
   // Read when the menu opens. A menu left over from a different conversation must not act on this one.
   private chats(): PopEntry[] {
-    if (securityLock.isLocked) return [];
+    const bot = this.bot;
+    if (!bot || securityLock.isLocked) return [];
     const hostId = this.hostId;
-    const botId = this.bot.id;
+    const botId = bot.id;
     const current = this.chatId;
     const account = accountSession.sessionGeneration;
     const connection = this.store.hostConnectionGeneration(hostId);
     const locks = securityLock.lockCount;
     const live = (): boolean => !securityLock.isLocked && securityLock.lockCount === locks &&
       account === accountSession.sessionGeneration &&
-      hostId === this.hostId && botId === this.bot.id && current === this.chatId &&
+      hostId === this.hostId && botId === this.bot?.id && current === this.chatId &&
       connection === this.store.hostConnectionGeneration(hostId) && this.store.botById(hostId, botId) !== undefined;
     const copy = botV2Strings(this.strings.language);
-    const mainId = defaultBotChat(this.bot)?.id;
+    const mainId = defaultBotChat(bot)?.id;
     const main: PopEntry[] = [];
     const busy: PopEntry[] = [];
     const rest: PopEntry[] = [];
     let archived = 0;
-    const recent = allBotChats(this.bot).sort((a: BotChat, b: BotChat): number => b.updatedAt - a.updatedAt);
+    const recent = allBotChats(bot).sort((a: BotChat, b: BotChat): number => b.updatedAt - a.updatedAt);
     for (const chat of recent) {
       if (chat.archived) {
         archived++;
@@ -121,7 +124,7 @@ export struct YuyuBotChatHeader {
       else rest.push(row);
     }
     const actions: PopEntry[] = [];
-    if (this.bot.chats !== undefined) {
+    if (bot.chats !== undefined) {
       actions.push(PopEntry.row(copy.newChat, 'plus', (): void => {
         if (live() && this.store.isHostConnected(hostId)) this.onNewChat();
       }).enabled(this.online));
@@ -138,7 +141,7 @@ export struct YuyuBotChatHeader {
   }
 
   private chatLabel(): string {
-    const label = botV2Strings(this.strings.language).botChatsTitle.replace('{name}', this.bot.name);
+    const label = botV2Strings(this.strings.language).botChatsTitle.replace('{name}', this.bot?.name ?? '');
     const count = this.otherCount();
     if (!count) return label;
     return label + (this.strings.language === 'zh-CN' ? '，另有 ' + count + ' 个对话有新动态' :
@@ -155,6 +158,14 @@ export struct YuyuBotChatHeader {
   }
 
   build() {
+    // The child may receive an empty prop before the parent switches to its unavailable view.
+    if (this.bot !== undefined) {
+      this.Header();
+    }
+  }
+
+  @Builder
+  private Header() {
     Row({ space: BarSize.gap }) {
       if (this.showBack) {
         Stack() {
@@ -167,15 +178,15 @@ export struct YuyuBotChatHeader {
       }
       Row({ space: BarSize.gap }) {
         BotAvatarView({
-          avatar: this.bot.avatar, avatarSize: BarSize.avatar, status: this.status,
-          fallbackName: this.bot.name, ground: this.palette.app, botHostId: this.hostId,
-          botId: this.bot.id, botUpdatedAt: this.bot.updatedAt,
-          customImageUrl: this.store.botAvatarUrl(this.hostId, this.bot.id),
+          avatar: this.bot?.avatar ?? defaultBotAvatar(), avatarSize: BarSize.avatar, status: this.status,
+          fallbackName: this.bot?.name ?? '', ground: this.palette.app, botHostId: this.hostId,
+          botId: this.bot?.id ?? '', botUpdatedAt: this.bot?.updatedAt ?? 0,
+          customImageUrl: this.store.botAvatarUrl(this.hostId, this.bot?.id ?? ''),
           palette: this.palette, isDark: this.isDark, listItem: true, reduceMotion: this.store.reduceMotion,
-        }).grayscale(this.bot.paused ? 0.85 : 0);
+        }).grayscale(this.bot?.paused ? 0.85 : 0);
         Column({ space: 1 }) {
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-            Text(this.bot.name)
+            Text(this.bot?.name ?? '')
               .maxFontSize(scaledFont(TypeSize.row, this.store.textSizeIndex)).minFontSize(Math.min(13, scaledFont(TypeSize.row, this.store.textSizeIndex)))
               .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD).fontWeight(FontWeight.Medium)
@@ -196,7 +207,7 @@ export struct YuyuBotChatHeader {
       }
       .layoutWeight(1).constraintSize({ minHeight: BarSize.button })
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
-      .accessibilityText([this.bot.name, this.badge, this.chatTitle, this.hostName, this.stateLabel()]
+      .accessibilityText([this.bot?.name ?? '', this.badge, this.chatTitle, this.hostName, this.stateLabel()]
         .filter((word: string): boolean => !!word).join(', '))
       .onClick((): void => this.onAbout());
 
@@ -222,7 +233,7 @@ export struct YuyuBotChatHeader {
         .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.chatLabel())
         .accessibilityDescription(this.chatsOpen ? (this.strings.language === 'zh-CN' ? '已展开' : 'Expanded') : '')
         .onClick((): void => {
-          if (!securityLock.isLocked) this.chatsOpen = !this.chatsOpen;
+          if (this.bot && !securityLock.isLocked) this.chatsOpen = !this.chatsOpen;
         })
         .bindPopup(this.chatsOpen, {
           builder: this.Chats,
@@ -234,10 +245,10 @@ export struct YuyuBotChatHeader {
         });
         Stack({ alignContent: Alignment.TopEnd }) {
           GlassGroupIcon({
-            icon: !this.online ? 'wifi-off' : this.bot.paused ? 'pause' : 'more',
+            icon: !this.online ? 'wifi-off' : this.bot?.paused ? 'pause' : 'more',
             label: botStrings(this.strings.language).workbench + ' · ' + this.stateLabel(), palette: this.palette,
           }).accessibilityLevel('no-hide-descendants');
-          if (this.online && !this.bot.paused && (this.waiting > 0 || this.active > 0)) {
+          if (this.online && !this.bot?.paused && (this.waiting > 0 || this.active > 0)) {
             Text((this.waiting || this.active) > 99 ? '99+' : String(this.waiting || this.active))
               .fontSize(TypeSize.small).fontWeight(FontWeight.Bold)
               .fontColor(this.waiting > 0 ? this.palette.att : this.palette.control)
@@ -248,7 +259,7 @@ export struct YuyuBotChatHeader {
         }
         .width(BarSize.button).height(BarSize.button).accessibilityGroup(true)
         .accessibilityText(botStrings(this.strings.language).workbench + ' · ' + this.stateLabel())
-        .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onTools());
+        .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => { if (this.bot && !securityLock.isLocked) this.onTools(); });
       }
     }
     .width('100%').padding({ left: BarSize.edge, right: BarSize.edge, top: this.topInset + 4, bottom: 4 });

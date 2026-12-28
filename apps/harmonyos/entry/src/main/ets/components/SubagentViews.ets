@@ -195,32 +195,56 @@ export struct ThreadSubagentCard {
     return entryTitle.length > 0 ? `${copy.startedPrefix} ${entryTitle}` : copy.startedSessionFallback;
   }
 
+  private waiting(): boolean {
+    const summary = this.liveSummary();
+    return summary !== undefined && isSubSessionWaiting(summary);
+  }
+
+  private running(): boolean {
+    const summary = this.liveSummary();
+    return summary !== undefined && isSubSessionRunning(summary);
+  }
+
+  private failed(): boolean {
+    const summary = this.liveSummary();
+    return summary !== undefined && isSubSessionFailed(summary);
+  }
+
   private fallbackSubagentTitle(): string {
     const copy = sessionStrings(this.strings.language);
     const title = this.entry.subagent?.title?.trim() || this.entry.text?.trim() || '';
     return title.length > 0 ? title : copy.subagent;
   }
 
+  // A required child prop can update before the enclosing branch unmounts.
+  // Keep its initial value only for that teardown, never for actions.
+  @Builder
+  private ShowSubagentRowView(initial: SessionSummary | undefined) {
+    if (initial !== undefined) {
+      SubagentRowView({
+        store: this.store,
+        summary: this.liveSummary() ?? initial,
+        palette: this.palette,
+        strings: this.strings,
+        isDark: this.isDark,
+        inBubble: true,
+        bubbleSize: 30,
+        showChevron: this.fullSessionId().length > 0,
+        titleSize: 15,
+        surfaceColor: this.palette.card,
+        titleColor: this.palette.threadInk,
+        modelColor: this.palette.threadInk,
+        quietColor: this.palette.threadMuted,
+        fallbackTitle: this.entry.subagent?.title ?? this.entry.text ?? '',
+        swarmMember: this.swarmMemberFor(this.liveSummary()),
+      });
+    }
+  }
+
   build() {
     Row() {
       if (!this.isStartedSession(this.liveSummary()) && this.liveSummary() !== undefined) {
-        SubagentRowView({
-          store: this.store,
-          summary: this.liveSummary()!,
-          palette: this.palette,
-          strings: this.strings,
-          isDark: this.isDark,
-          inBubble: true,
-          bubbleSize: 30,
-          showChevron: this.fullSessionId().length > 0,
-          titleSize: 15,
-          surfaceColor: this.palette.card,
-          titleColor: this.palette.threadInk,
-          modelColor: this.palette.threadInk,
-          quietColor: this.palette.threadMuted,
-          fallbackTitle: this.entry.subagent?.title ?? this.entry.text ?? '',
-          swarmMember: this.swarmMemberFor(this.liveSummary()),
-        });
+        this.ShowSubagentRowView(this.liveSummary());
       } else if (!this.isStartedSession(this.liveSummary())) {
         // Fallback while the sub-agent's summary is not yet in the session list (no robot icon).
         Row({ space: 11 }) {
@@ -259,14 +283,14 @@ export struct ThreadSubagentCard {
         Row({ space: 11 }) {
           if (this.liveSummary() !== undefined) {
             AgentBubble({
-              agentId: this.liveSummary()!.agentId,
-              agentName: this.liveSummary()!.agentName,
+              agentId: this.liveSummary()?.agentId ?? '',
+              agentName: this.liveSummary()?.agentName ?? '',
               isDark: this.isDark,
               bubbleColor: this.palette.card,
               ringColor: this.palette.line,
               ink: this.palette.ink,
               bubbleSize: 30,
-              accountColor: this.store.agentDotColor(this.liveSummary()!.hostId, this.liveSummary()!.agentId),
+              accountColor: this.store.agentDotColor(this.hostId, this.liveSummary()?.agentId ?? ''),
               dotRingColor: this.palette.card,
             });
           } else {
@@ -290,7 +314,7 @@ export struct ThreadSubagentCard {
 
             if (this.liveSummary() !== undefined) {
               Row({ space: 6 }) {
-                if (isSubSessionWaiting(this.liveSummary()!)) {
+                if (this.waiting()) {
                   Row({ space: 5 }) {
                     Text(sessionStrings(this.strings.language).subagentNeedsApproval)
                       .fontSize(scaledFont(11.5, this.textSizeIndex))
@@ -300,7 +324,7 @@ export struct ThreadSubagentCard {
                   .padding({ left: 6, right: 7, top: 2, bottom: 2 })
                   .borderRadius(6)
                   .backgroundColor(this.palette.attTint);
-                } else if (isSubSessionRunning(this.liveSummary()!)) {
+                } else if (this.running()) {
                   TurnDots({
                     phase: 'chase',
                     color: this.palette.fox,
@@ -310,13 +334,13 @@ export struct ThreadSubagentCard {
                   Text(sessionStrings(this.strings.language).subagentRunning)
                     .fontSize(scaledFont(13, this.textSizeIndex))
                     .fontColor(this.palette.threadMuted);
-                } else if (this.liveSummary()!.phase === 'background') {
+                } else if (this.liveSummary()?.phase === 'background') {
                   BackgroundWait({
                     palette: this.palette,
                     language: this.strings.language,
                     textSize: scaledFont(13, this.textSizeIndex),
                   });
-                } else if (isSubSessionFailed(this.liveSummary()!)) {
+                } else if (this.failed()) {
                   YuyuIcon({ icon: 'alert-circle', iconSize: 12, tint: this.palette.dangerStrong });
                   Text(sessionStrings(this.strings.language).failed)
                     .fontSize(scaledFont(13, this.textSizeIndex))
@@ -328,13 +352,13 @@ export struct ThreadSubagentCard {
                     .fontColor(this.palette.threadMuted);
                 }
 
-                if (this.liveSummary()!.agentName.length > 0) {
-                  if (!isSubSessionWaiting(this.liveSummary()!)) {
+                if ((this.liveSummary()?.agentName.length ?? 0) > 0) {
+                  if (!this.waiting()) {
                     Text('·')
                       .fontSize(scaledFont(13, this.textSizeIndex))
                       .fontColor(this.palette.threadMuted);
                   }
-                  Text(this.liveSummary()!.agentName)
+                  Text(this.liveSummary()?.agentName ?? '')
                     .fontSize(scaledFont(13, this.textSizeIndex))
                     .fontColor(this.palette.threadMuted)
                     .maxLines(1)
@@ -362,8 +386,8 @@ export struct ThreadSubagentCard {
     .borderRadius(16)
     .backgroundColor(this.palette.card)
     .border({
-      width: this.liveSummary() !== undefined && isSubSessionWaiting(this.liveSummary()!) ? 1 : 0.5,
-      color: this.liveSummary() !== undefined && isSubSessionWaiting(this.liveSummary()!)
+      width: this.waiting() ? 1 : 0.5,
+      color: this.waiting()
         ? this.palette.attRing : this.palette.line,
     })
     .stateStyles({

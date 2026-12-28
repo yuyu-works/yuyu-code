@@ -292,7 +292,8 @@ export struct HostViewPage {
     return '';
   }
 
-  private statusText(h: HostSummary): string {
+  private statusText(h: HostSummary | undefined): string {
+    if (!h) return '';
     const s = hostAdminStrings(this.strings.language);
     const sig = this.store.hostSignal(h);
     if (sig === 'connected') {
@@ -657,13 +658,13 @@ export struct HostViewPage {
             // Host identity header card
             Row({ space: 12 }) {
               HostMarkTile({
-                platform: this.host()!.platform,
+                platform: this.host()?.platform ?? '',
                 palette: this.palette,
                 tileSize: 44,
               });
               Column({ space: 3 }) {
                 Row({ space: 6 }) {
-                  Text(this.host()!.name)
+                  Text(this.host()?.name ?? '')
                     .fontSize(scaledFont(17, this.store.textSizeIndex))
                     .fontWeight(600)
                     .fontColor(this.palette.ink)
@@ -671,7 +672,7 @@ export struct HostViewPage {
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
                 }
                 Row({ space: 6 }) {
-                  Text(this.statusText(this.host()!))
+                  Text(this.statusText(this.host()))
                     .fontSize(scaledFont(11, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.online() ? this.palette.success : this.palette.ink3)
@@ -679,7 +680,7 @@ export struct HostViewPage {
                     .backgroundColor(this.online() ? this.palette.successTint : this.palette.subtle)
                     .borderRadius(999)
                     .maxLines(1);
-                  Text(`${platformDisplayName(this.host()!.platform)} · v${this.host()!.version}`)
+                  Text(`${platformDisplayName(this.host()?.platform)} · v${this.host()?.version ?? ''}`)
                     .fontSize(scaledFont(12, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3)
                     .maxLines(1)
@@ -1082,7 +1083,7 @@ export struct HostViewPage {
                       .borderRadius(999);
                     Blank();
                     if (this.host()?.latencyMs !== null && this.host()?.latencyMs !== undefined) {
-                      Text(`${this.host()!.latencyMs} ms`)
+                      Text(`${this.host()?.latencyMs ?? ''} ms`)
                         .fontSize(scaledFont(12, this.store.textSizeIndex))
                         .fontFamily(MONO_FONT_FAMILY)
                         .fontColor(this.palette.ink3);
