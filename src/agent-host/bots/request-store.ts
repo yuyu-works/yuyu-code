@@ -222,7 +222,10 @@ export class RequestStore implements RequestSource {
         this.inFile && keep.size
           ? (JSON.parse(await readFile(this.file, 'utf8')) as RequestsEnvelope).requests
           : []
-      await this.writeFallback(requests, previous.filter(({ id }) => keep.has(id)))
+      await this.writeFallback(
+        requests,
+        previous.filter(({ id }) => keep.has(id)),
+      )
     } else {
       if (this.inFile) await this.dropFile()
       if (removed.length) await this.records.removeList('request_deletion', '')

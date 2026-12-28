@@ -32,6 +32,7 @@ export function completedAfterWait(request: BotRequest, update: WorkSessionUpdat
 // A closed session with no completed turn is distinct from a missing or stale summary.
 export function runnerWasCut(request: BotRequest, update: WorkSessionUpdate): boolean {
   if (request.resume?.arrived || update.workPending) return false
+  if (request.resume && update.missingResume === request.resume.requestId) return true
   if (update.interrupted) return true
   return (
     update.status === 'closed' &&

@@ -19085,6 +19085,12 @@ export class BotManager {
     const current = this.workTurnGuard(request)
     const probe = await probeRemoteWork(request, (call) => this.callRemote(call))
     if (!current()) return { kind: 'unavailable' }
+    if (probe instanceof ResumeUnsure) {
+      delete request.resume
+      this.wakeBoundaries.delete(request.id)
+      await this.interrupt(request, { unsure: probe.message })
+      return { kind: 'unavailable' }
+    }
     if (
       probe.kind === 'found' &&
       !options?.applied &&

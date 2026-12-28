@@ -23,7 +23,7 @@ export interface RemoteResumeHost {
 }
 
 export type WorkStateProbe =
-  | { kind: 'found'; state: BotWorkSessionState }
+  | { kind: 'found'; state: BotWorkSessionState & { missingResume?: string } }
   | { kind: 'damaged' }
   | { kind: 'missing' }
   | { kind: 'offline'; message: string }
@@ -34,7 +34,7 @@ export type WorkStateProbe =
 export async function probeRemoteWork(
   request: BotRequest,
   callRemote: RemoteResumeHost['callRemote'],
-): Promise<WorkStateProbe> {
+): Promise<WorkStateProbe | ResumeUnsure> {
   const { targetHostId: hostId, sessionId } = request
   if (!hostId || !sessionId) return { kind: 'missing' }
   const res = await callRemote({
@@ -56,10 +56,18 @@ export async function probeRemoteWork(
           sessionId,
           requestId: resume.requestId,
         })
-        if (!check.ok || request.resume !== resume) return { kind: 'unavailable' }
+        if (request.resume !== resume) return { kind: 'unavailable' }
+        if (!check.ok) {
+          if (check.code === 'offline' || check.code === 'timeout') return { kind: 'unavailable' }
+          return new ResumeUnsure(check.message)
+        }
         const arrived = (check.data as { arrived?: unknown } | null)?.arrived
-        if (arrived === true) resume.arrived = true
-        else if (arrived !== false || !state.interrupted) return { kind: 'unavailable' }
+        if (arrived === false) {
+          // The previous turn can be complete even though this prompt never arrived.
+          return { kind: 'found', state: { ...state, missingResume: resume.requestId } }
+        }
+        if (arrived !== true) return { kind: 'unavailable' }
+        resume.arrived = true
       }
       return { kind: 'found', state }
     }
@@ -145,10 +153,15 @@ export async function sendRemoteResume(
  */
 export function resumeArrived(
   request: BotRequest,
-  state: { status: string; lastTurnEndedAt?: number | null; lastTurnId?: string },
+  state: {
+    status: string
+    lastTurnEndedAt?: number | null
+    lastTurnId?: string
+    missingResume?: string
+  },
 ): boolean {
   const { resume } = request
-  if (!resume) return false
+  if (!resume || state.missingResume === resume.requestId) return false
   const ended = state.lastTurnEndedAt
   const priorId = requestTimes(request)?.lastTurnId
   const endedSince =

@@ -116,6 +116,8 @@ export interface BotRequestReworkBoundary {
 
 /** Where the session of work stands, as the session itself or its computer tells. */
 export interface WorkSessionUpdate {
+  /** A probe confirmed that this pending prompt did not reach the session. */
+  missingResume?: string
   resumedAt?: number
   agentId?: AgentId
   status: string
