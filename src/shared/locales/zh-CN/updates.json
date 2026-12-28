@@ -2,6 +2,7 @@
   "buildUpdateDisabled": "这个版本不会自动更新",
   "whatsNew": "更新内容",
   "close": "关闭",
+  "closeNotice": "关闭「{{label}}」提醒",
   "app": {
     "ready": "Kettu {{version}} 已就绪",
     "missed": "更新没装上",
