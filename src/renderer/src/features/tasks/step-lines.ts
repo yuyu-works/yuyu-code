@@ -36,6 +36,17 @@ export function stepLook(task: TaskSummary, step: TaskStepSummary, away: boolean
   return step.state === 'needs_you' ? 'wait' : step.state === 'error' ? 'stuck' : 'now'
 }
 
+/** The words for how a step stands, as the panel of its conversation heads it. */
+export const STEP_LOOK_WORDS = {
+  done: 'return.returned',
+  now: 'stepTitle.working',
+  wait: 'return.waiting',
+  stuck: 'page.stuck',
+  unseen: 'return.step.unseen',
+  cut: 'return.step.here',
+  ahead: 'flow.notStarted',
+} as const satisfies Record<StepLook, string>
+
 /** What a step at work does now: its plan's step, the name its agent gave it, or its last call. */
 export function stepDoing(
   step: TaskStepSummary,

@@ -5,6 +5,7 @@ import {
   CheckmarkCircle02Icon,
   ComputerIcon,
   File01Icon,
+  InformationCircleIcon,
   LinkSquare02Icon,
   PinIcon,
   RefreshIcon,
@@ -28,7 +29,6 @@ import {
   type WorkflowStep,
 } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -83,6 +83,7 @@ import {
 } from './model'
 import { NeedCards, StepNeedCards } from './needs'
 import { PinEditor } from './pin-editor'
+import { STEP_LOOK_WORDS, stepAgent, stepLook } from './step-lines'
 import { StepTitleDisplay } from './step-title'
 import { useStepTitleParts } from './use-step-title'
 import type { SourceState } from './use-workflow-source'
@@ -216,6 +217,7 @@ export function TaskInspector({
           view={view}
           step={selectedStep}
           round={selectedRound}
+          away={source.kind === 'away'}
           hasEmbeddedSession={hasEmbeddedSession}
           stepPane={stepPane}
           onStepPaneChange={setStepPane}
@@ -233,6 +235,13 @@ export function TaskInspector({
               sessionId={selectedRound.sessionId}
               embedded
               lockedBar={over ? <StepOverBar source={source} /> : undefined}
+              composerLine={
+                live
+                  ? t('workbench.sendToStepPlaceholder', {
+                      step: stepTitle(view.workflow, selectedStep.id),
+                    })
+                  : undefined
+              }
             />
           </div>
         </div>
@@ -280,10 +289,12 @@ function StepOverBar({ source }: { source: SourceState }) {
   )
 }
 
+/** Heads a step's panel: which step, how it stands and who does it, then what can be done here. */
 function StepWorkbenchSubbar({
   view,
   step,
   round,
+  away,
   hasEmbeddedSession,
   stepPane,
   onStepPaneChange,
@@ -293,6 +304,7 @@ function StepWorkbenchSubbar({
   view: TaskView
   step: WorkflowStep
   round: RoundView | undefined
+  away: boolean
   hasEmbeddedSession: boolean
   stepPane: 'conversation' | 'details'
   onStepPaneChange: (pane: 'conversation' | 'details') => void
@@ -310,25 +322,37 @@ function StepWorkbenchSubbar({
     round: round ?? null,
     view,
   })
+  const agent = step.by === 'you' || !summaryStep ? null : stepAgent(summaryStep, view)
+  const hostId = agent?.hostId ?? hostOfPath(view.projectPath)
+  const who = step.by === 'you' ? t('flow.you') : agent && agentName(agent.agentId, hostId)
   const canOpenFull = Boolean(round?.sessionId && (session || round.hostId))
   return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) bg-app px-3 py-2">
-      <div className="min-w-0 flex-1">
-        <StepTitleDisplay parts={parts} className="text-meta font-medium text-primary" />
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+    <div className="flex min-h-10.25 shrink-0 items-center gap-2 border-b border-(--border-subtle) bg-app pr-3.5 pl-3 text-meta text-(--shell-muted)">
+      <StepTitleDisplay parts={{ ...parts, suffix: null }} className="shrink-0" />
+      {summaryStep && (
+        <span className="min-w-0 flex-1 truncate">
+          {t(STEP_LOOK_WORDS[stepLook(view, summaryStep, away)])}
+        </span>
+      )}
+      {who && (
+        <span className="flex min-w-0 items-center gap-1.5">
+          {agent && <AgentMark agent={agent.agentId} size={13} hostId={hostId} />}
+          <span className="truncate">{who}</span>
+        </span>
+      )}
+      <div className="-mr-1.5 flex shrink-0 items-center gap-0.5 empty:hidden">
         {hasEmbeddedSession && (
-          <SegmentedControl<'conversation' | 'details'>
-            aria-label={t('inspector.tabs.step')}
-            variant="tray"
-            size="sm"
-            value={stepPane}
-            onChange={onStepPaneChange}
-            options={[
-              { value: 'conversation', label: t('workbench.liveConversation') },
-              { value: 'details', label: t('workbench.stepDetails') },
-            ]}
-          />
+          <Button
+            size="icon-xs"
+            variant="quiet"
+            aria-label={t('workbench.stepDetails')}
+            title={t('workbench.stepDetails')}
+            aria-pressed={stepPane === 'details'}
+            className={cn(stepPane === 'details' && 'bg-hover text-primary')}
+            onClick={() => onStepPaneChange(stepPane === 'details' ? 'conversation' : 'details')}
+          >
+            <Glyph icon={InformationCircleIcon} size={13} />
+          </Button>
         )}
         {onRedo && (
           <Button

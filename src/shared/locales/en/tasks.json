@@ -699,7 +699,6 @@
     "sendToStepPlaceholder": "Add something for “{{step}}”, now at work…",
     "sendToStepHint": "Sends directly to “{{step}}” while it is running",
     "sendToStep": "Send",
-    "liveConversation": "Conversation",
     "stepDetails": "Details",
     "openFullSession": "Full view",
     "moreRecovery": "More"

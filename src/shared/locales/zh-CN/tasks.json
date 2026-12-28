@@ -683,7 +683,6 @@
     "sendToStepPlaceholder": "给正在做的「{{step}}」补一句…",
     "sendToStepHint": "直接发给当前运行中的「{{step}}」继续处理",
     "sendToStep": "发送",
-    "liveConversation": "实时对话",
     "stepDetails": "节点信息",
     "openFullSession": "全屏打开",
     "moreRecovery": "更多"

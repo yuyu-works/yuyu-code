@@ -142,6 +142,7 @@ export function SessionView({
   archivedBar,
   awayBar,
   lockedBar,
+  composerLine,
   embedded = false,
 }: {
   sessionId: string
@@ -153,6 +154,8 @@ export function SessionView({
   awayBar?: ReactNode
   /** The composer's place while the page holding the session takes no messages, such as a paused Bot's. */
   lockedBar?: ReactNode
+  /** What the empty composer says there, in place of its own line. */
+  composerLine?: string
   /** Compact mode when embedded inside a secondary workbench pane (e.g. TaskInspector). */
   embedded?: boolean
 }) {
@@ -242,6 +245,7 @@ export function SessionView({
       archivedBar={archivedBar}
       awayBar={awayBar}
       lockedBar={lockedBar}
+      composerLine={composerLine}
       embedded={embedded}
     />
   )
@@ -253,6 +257,7 @@ function SessionBody({
   archivedBar,
   awayBar,
   lockedBar,
+  composerLine,
   embedded,
 }: {
   summary: SessionSummary
@@ -260,6 +265,7 @@ function SessionBody({
   archivedBar?: ReactNode
   awayBar?: ReactNode
   lockedBar?: ReactNode
+  composerLine?: string
   embedded: boolean
 }) {
   const { t } = useTranslation(['session', 'common', 'control'])
@@ -678,6 +684,8 @@ function SessionBody({
       <div
         ref={sessionRootRef}
         className="ks-session relative flex h-full min-h-0 flex-col [contain:size_layout]"
+        data-embedded={embedded || undefined}
+        style={embedded ? ({ '--pane-gutter': `${gutter}px` } as CSSProperties) : undefined}
         {...drop.handlers}
         {...waitingPause.handlers}
       >
@@ -729,11 +737,12 @@ function SessionBody({
                 </BotGrantedFoldersContext>
               </WorkspaceFoldersContext>
             </ProjectPathContext>
-            {/* Leaves the width the column's scrollbar and floating rail take, so the composer centres on the thread. */}
+            {/* Leaves the width the column's scrollbar and floating rail take, so the composer centres
+                on the thread; in a pane it fills the width instead. */}
             <div
               ref={composerGutterRef}
               className="ks-composer-gutter flex max-h-full min-h-0 shrink flex-col"
-              style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
+              style={{ '--kb-gutter': `${embedded ? 0 : gutter}px` } as CSSProperties}
             >
               <div
                 className={
@@ -801,6 +810,7 @@ function SessionBody({
                           sessionId={sessionId}
                           agentName={name}
                           mustSwitch={agentRemoved || agentOff}
+                          line={composerLine}
                           swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
                           trayState={stateRow}
                           trayAgentId={summary.agentId}
