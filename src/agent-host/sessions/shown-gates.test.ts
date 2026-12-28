@@ -301,19 +301,21 @@ describe('shown part gates on approval cards', () => {
         undefined,
         full ? ['handoff', 'handoffFullText'] : ['handoff'],
       )
-    const whole = request(long)
-    expect(() => allow(whole.entryId, false)).toThrowError(
-      expect.objectContaining({ code: 'restricted' }),
-    )
-    allow(whole.entryId, true)
-    await expect(whole.answer).resolves.toMatchObject({ decision: 'allow_once', projectPaths: [] })
-    for (const text of ['', long.slice(0, 500)]) {
-      const partial = request(text)
-      expect(() => allow(partial.entryId, true)).toThrowError(
-        expect.objectContaining({ code: 'restricted' }),
-      )
-      sessions.answerBotTargetAccess(sessionId, partial.entryId, 'decline')
-      await expect(partial.answer).resolves.toEqual({ decision: 'decline' })
+    for (const full of [false, true]) {
+      const whole = request(long)
+      allow(whole.entryId, full)
+      await expect(whole.answer).resolves.toMatchObject({
+        decision: 'allow_once',
+        projectPaths: [],
+      })
+      for (const text of ['', long.slice(0, 500)]) {
+        const partial = request(text)
+        expect(() => allow(partial.entryId, full)).toThrowError(
+          expect.objectContaining({ code: 'restricted' }),
+        )
+        sessions.answerBotTargetAccess(sessionId, partial.entryId, 'decline')
+        await expect(partial.answer).resolves.toEqual({ decision: 'decline' })
+      }
     }
 
     const declineAsked = sessions.botTargetAccessAsked(sessionId, makeAsk(), 60_000)!
