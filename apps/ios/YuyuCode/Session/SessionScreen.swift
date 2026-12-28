@@ -1808,7 +1808,7 @@ struct SessionScreen: View {
   /// What a turn needs now: Retry once it failed.
   private var canRetry: Bool {
     guard let session = model.session, !session.status.isRunning, model.host.state.isConnected else { return false }
-    return session.status == .failed || session.error != nil || model.endsInError
+    return session.status == .failed || session.error != nil || model.endsInError || model.retryNotice != nil
   }
 
   /// The menu at the title: where the session belongs and what its turn needs, its name and place in
@@ -1859,7 +1859,8 @@ struct SessionScreen: View {
         items.append(.row(retry.actionTitle, icon: .refresh) { model.retryBotWork(retry) })
       }
     } else if canRetry {
-      items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retry() })
+      let failure = model.retryTarget
+      items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retry(failure) })
     }
     if model.session?.status.isRunning == true {
       items.append(.row(String(localized: "Stop"), icon: .stop) { model.stop() })

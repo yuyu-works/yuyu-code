@@ -211,8 +211,13 @@ struct RateLimitCard: View {
         }
 
         if let backup {
+          let failure = model.retryTarget
           Button {
-            model.retry(switchingTo: backup.agentId, options: backup.options, official: true)
+            guard failure == model.retryTarget else {
+              model.resync()
+              return
+            }
+            model.retry(failure, switchingTo: backup.agentId, options: backup.options, official: true)
           } label: {
             Label {
               Text("Retry with \(backup.name)")

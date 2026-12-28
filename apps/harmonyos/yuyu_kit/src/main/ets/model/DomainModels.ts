@@ -437,6 +437,7 @@ export interface SessionSummary {
   plan?: PlanProgress;
   bot?: BotSessionRef;
   canRetryBotWorkWithAgent?: boolean;
+  supportsTargetedRetry?: boolean;
   botWorkBackup?: BotWorkBackup;
   archivedAt?: number;
   prepared?: boolean;
@@ -802,6 +803,7 @@ export interface ThreadEntry {
   noticeDescription?: string;
   noticeMessages?: NoticeMessages;
   noticeCause?: string;
+  retryTurnId?: string;
   noticeAfter?: string;
   dismissed?: boolean;
   images?: string[];

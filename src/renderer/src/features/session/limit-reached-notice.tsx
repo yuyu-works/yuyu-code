@@ -472,10 +472,14 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
         provider: null,
         ...(language ? { language } : {}),
       },
-    }).catch((e: unknown) => {
-      toast(errorMessage(e))
-      setRetryingKey(null)
     })
+      .then((result) => {
+        if (result === 'skipped') setRetryingKey(null)
+      })
+      .catch((e: unknown) => {
+        toast(errorMessage(e))
+        setRetryingKey(null)
+      })
   }
 
   return (

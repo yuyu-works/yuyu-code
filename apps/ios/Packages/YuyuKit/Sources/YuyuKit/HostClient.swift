@@ -304,22 +304,36 @@ public struct HostClient: Sendable {
 
   /// Runs again what failed: a turn the agent stopped in or its provider refused for want of
   /// credit, a resume, or a sign-in.
-  public func retry(_ sessionId: String) async throws {
-    try await send("sessions.retry", ["sessionId": .string(sessionId)])
+  @discardableResult
+  public func retry(_ sessionId: String, failure: RetryTarget = .untargeted) async throws -> Bool {
+    try await sendRetry(sessionId, failure: failure, switchAgent: nil)
+  }
+
+  private func sendRetry(_ id: String, failure: RetryTarget, switchAgent: JSONObject?) async throws -> Bool {
+    var params: JSONObject = ["sessionId": .string(id)]
+    switch failure {
+    case .stale: return false
+    case .untargeted: break
+    case .failure(let noticeId, let turnId):
+      params["failure"] = ["noticeId": .string(noticeId), "turnId": .string(turnId)]
+    }
+    if let switchAgent { params["switchAgent"] = .object(switchAgent) }
+    return try await channel.request("sessions.retry", .object(params)) != .string("skipped")
   }
 
   /// Hands the failed turn to the chosen agent on the same host, without sending a new prompt.
   /// `summarize` has it sum up the earlier conversation first; a nil provider leaves the agent its
   /// default one.
+  @discardableResult
   public func retry(
     _ sessionId: String, switchingTo agentId: String, options: [String: ConfigValue] = [:],
-    summarize: Bool = false, provider: SessionProviderArg? = .official
-  ) async throws {
+    summarize: Bool = false, provider: SessionProviderArg? = .official, failure: RetryTarget = .untargeted
+  ) async throws -> Bool {
     var target: JSONObject = ["agentId": .string(agentId)]
     if !options.isEmpty { target["options"] = .object(options.mapValues(\.json)) }
     if summarize { target["summarize"] = .bool(true) }
     if let provider { target["provider"] = provider.json }
-    try await send("sessions.retry", ["sessionId": .string(sessionId), "switchAgent": .object(target)])
+    return try await sendRetry(sessionId, failure: failure, switchAgent: target)
   }
 
   public func setConfigOption(_ sessionId: String, optionId: String, value: ConfigValue) async throws {

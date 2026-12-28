@@ -166,10 +166,14 @@ public struct ThreadState: Sendable {
       else { return nil }
     }
     let startup = session.status == .failed || session.status == .authRequired
+    var latePlan = false
     for id in order.reversed() {
       switch byId[id] {
       case .git: continue
+      case .plan where !startup && summary.supportsTargetedRetry == true:
+        latePlan = true
       case .notice(let notice):
+        if latePlan, notice.cause != "turn_failed" { return nil }
         if raw[id]?["dismissed"]?.boolValue == true {
           if notice.cause != nil || notice.severity == .error { return nil }
           continue
@@ -198,17 +202,26 @@ public struct ThreadState: Sendable {
 
   /// Whether the thread ends on a failed turn the host can run again. As there, a dismissed notice,
   /// one that ends no turn and a Git update after the failure do not count; other work does.
-  public var endsOnRetryableFailure: Bool {
+  public var endsOnRetryableFailure: Bool { retryableNotice() != nil }
+
+  public func retryableNotice(allowLatePlan: Bool = false) -> NoticeEntry? {
+    var latePlan = false
     for id in order.reversed() {
       switch byId[id] {
       case .git: continue
+      case .plan where allowLatePlan: latePlan = true
       case .notice(let notice):
         if raw[id]?["dismissed"]?.boolValue == true { continue }
-        if ["turn_failed", "out_of_credit", "protocol_conversion_failed"].contains(notice.cause) { return true }
-      default: return false
+        switch notice.cause {
+        case "turn_failed": return notice
+        case "out_of_credit", "protocol_conversion_failed": return latePlan ? nil : notice
+        case "agent_stopped", "update_resume_blocked": return nil
+        default: continue
+        }
+      default: return nil
       }
     }
-    return false
+    return nil
   }
 
   /// Builds the thread off the caller's actor, since decoding a long one takes a while.
