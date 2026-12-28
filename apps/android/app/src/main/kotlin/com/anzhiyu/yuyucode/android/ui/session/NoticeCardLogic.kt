@@ -205,8 +205,8 @@ internal fun resolveNoticeCardActionsMap(
 /**
  * Mirrors Desktop `retryableTurn` + `trailingRetryableNotice` (`kettu/src/shared/thread.ts`):
  * finds the trailing retryable failure notice of the latest turn, ignoring
- * trailing non-turn-ending notices and git events, while stopping if newer work, a turn end,
- * or another turn-ending notice came after it.
+ * trailing non-turn-ending notices, git events and results of workflows, while stopping if newer
+ * work, a turn end, or another turn-ending notice came after it.
  */
 private fun findTrailingRetryableNotice(
     entries: List<ThreadEntry>,
@@ -232,7 +232,7 @@ private fun findTrailingRetryableNotice(
                     }
                 }
             }
-            is ThreadEntry.Git -> Unit
+            is ThreadEntry.Git, is ThreadEntry.TaskDelivery -> Unit
             else -> {
                 if (candidate == null) return null
             }
