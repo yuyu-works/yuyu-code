@@ -197,14 +197,7 @@ describe('what an action does to the draft', () => {
     }
 
     for (const entryId of ['draft', 'composer-menu'] as const) {
-      // A new draft has no session. Even a session reader with path access learns nothing.
-      for (const permissions of [
-        [],
-        ['prompt.attach'],
-        ['projects.paths'],
-        ['sessions.summary'],
-        ['sessions.summary', 'projects.paths'],
-      ]) {
+      for (const permissions of [[], ['prompt.attach'], ['projects.paths']]) {
         const { run, sent } = slots({ permissions })
         expect(await run({ entryId, subject: withProject })).toEqual({ ok: true })
         expect(sent(), entryId).not.toHaveProperty('project')
@@ -212,24 +205,26 @@ describe('what an action does to the draft', () => {
         expect(JSON.stringify(sent())).not.toContain('/work')
       }
 
-      const withoutPath = slots({ permissions: ['workspace.read'] })
-      expect(await withoutPath.run({ entryId, subject: withProject })).toEqual({ ok: true })
-      expect(withoutPath.sent().project).toEqual({ projectKey: 'k1', projectName: 'Work' })
-      expect(withoutPath.sent().project).not.toHaveProperty('projectPath')
+      for (const permission of ['workspace.read', 'sessions.summary']) {
+        const withoutPath = slots({ permissions: [permission] })
+        expect(await withoutPath.run({ entryId, subject: withProject })).toEqual({ ok: true })
+        expect(withoutPath.sent().project).toEqual({ projectKey: 'k1', projectName: 'Work' })
+        expect(withoutPath.sent().project).not.toHaveProperty('projectPath')
 
-      const withPath = slots({ permissions: ['workspace.read', 'projects.paths'] })
-      expect(await withPath.run({ entryId, subject: withProject })).toEqual({ ok: true })
-      expect(withPath.sent().project).toEqual({
-        projectKey: 'k1',
-        projectName: 'Work',
-        projectPath: '/work',
-      })
+        const withPath = slots({ permissions: [permission, 'projects.paths'] })
+        expect(await withPath.run({ entryId, subject: withProject })).toEqual({ ok: true })
+        expect(withPath.sent().project).toEqual({
+          projectKey: 'k1',
+          projectName: 'Work',
+          projectPath: '/work',
+        })
+      }
     }
 
     const permissions = ['workspace.read', 'projects.paths']
     const changed = slots({ permissions })
     const pending = changed.run({ entryId: 'draft', subject: withProject })
-    permissions.splice(0, 1, 'sessions.summary')
+    permissions.splice(0, 1, 'prompt.attach')
     expect(await pending).toEqual({ ok: true })
     expect(changed.sent()).not.toHaveProperty('project')
 

@@ -116,19 +116,21 @@ export type BotReach = 'own' | 'user' | 'none'
 
 /**
  * Whether `target` is a workflow step session belonging to a task initiated by `botId`.
- * Both the coordinator's live step index and the session's origin must agree. An old remote
- * summary identifying a user conversation must not give a Bot workflow privileges.
+ * Local step sessions must carry `origin: 'task'`; remote step sessions are verified against the
+ * coordinator's `workflowStepInitiator(sessionId, hostId)` index.
  */
 export function isBotOwnedWorkflowStep(
   target: Pick<ToolSession, 'id' | 'origin' | 'botId'>,
   botId: string,
+  remoteHostId: string | null,
   initiatorSessionId: string | null | undefined,
   lookupBotId: (sessionId: string) => string | null,
   lookupSession?: (
     sessionId: string,
   ) => (Pick<ToolSession, 'botId'> & Partial<SessionLinks>) | null,
 ): boolean {
-  if (target.botId || target.origin !== 'task' || !initiatorSessionId) return false
+  if (target.botId || !initiatorSessionId) return false
+  if (remoteHostId === null && target.origin !== 'task') return false
   const seen = new Set<string>()
   const queue: (string | null | undefined)[] = [initiatorSessionId]
   let owned = false
@@ -152,11 +154,9 @@ export function botReach(
   lookup?: (sessionId: string) => (Pick<ToolSession, 'botId'> & SessionLinks) | null,
   options?: { allowArchivedUser?: boolean; isOwnWorkflowStep?: boolean },
 ): BotReach {
-  if (target.origin === 'task' || options?.isOwnWorkflowStep !== undefined) {
-    return target.origin === 'task' && !target.botId && options?.isOwnWorkflowStep ? 'own' : 'none'
-  }
   if (target.botId === botId) return 'own'
   if (target.botId) return 'none'
+  if (options?.isOwnWorkflowStep === true) return 'own'
   // A sub-session one of the Bot's sessions started is the Bot's too.
   if (lookup) {
     const seen = new Set<string>([target.id])

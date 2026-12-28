@@ -6210,10 +6210,11 @@ export class AgentManager {
   /** The gateway the agent's own configuration names now, for Claude Code and Codex. */
   async configuredGateway(agentId: AgentId): Promise<ConfiguredGateway | null> {
     const slot = this.slots.get(agentId)
-    if (!slot || !this.has(agentId) || this.isDisabled(agentId)) return null
+    if (!slot || !this.has(agentId) || this.isDisabled(agentId) || this.isOfficialDisabled(agentId))
+      return null
     const env = this.startEnv(slot)
     const { platform } = this.deps
-    if (slot.def.id === 'codex') return readCodexGateway(this.codexHome(slot, env), platform)
+    if (slot.def.id === 'codex') return readCodexGateway(this.codexHome(slot, env), env, platform)
     if (slot.def.id !== 'claude-code') return null
     const file = this.claudeSettingsPath(slot, env)
     const paths = platform === 'win32' ? path.win32 : path.posix

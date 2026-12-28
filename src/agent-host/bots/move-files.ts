@@ -31,14 +31,6 @@ import type { Platform } from '@shared/platform'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
 
-/** Raised when a Bot's workspace or memory contains an entry type that cannot be moved. */
-export class UnsupportedMoveEntryError extends Error {
-  constructor(readonly relPath: string) {
-    super(`Cannot move unsupported entry "${relPath}".`)
-    this.name = 'UnsupportedMoveEntryError'
-  }
-}
-
 export interface WriteMoveFilesOptions {
   allowSymlinks?: boolean
   /** Injected host platform so permission restoration and symlink errors do not read process globals. */
@@ -95,6 +87,16 @@ export function isSafeMovePath(relPath: string, platform: Platform = 'linux'): b
   return movePathIssue(relPath, platform) === null
 }
 
+// Resolve the target relative to the link, keeping leading ".." components visible.
+function safeLinkTarget(rel: string, target: string, platform: Platform): boolean {
+  if (!target || target.length > 4096 || target.includes('\0') || path.posix.isAbsolute(target)) {
+    return false
+  }
+  if (platform === 'win32' && (target.includes('\\') || target.includes(':'))) return false
+  const resolved = path.posix.join(path.posix.dirname(rel), target)
+  return resolved !== '..' && !resolved.startsWith('../')
+}
+
 /**
  * Validates every entry in a move/import batch before anything is written to disk:
  * rejects unsafe or Windows-invalid segments, duplicate/case-folded/NFC-colliding paths,
@@ -126,13 +128,7 @@ export function validateMoveFiles(
       }
       if (
         typeof file.linkTarget !== 'string' ||
-        file.linkTarget.length === 0 ||
-        file.linkTarget.length > 4096 ||
-        file.linkTarget.includes('\0') ||
-        path.win32.isAbsolute(file.linkTarget) ||
-        file.linkTarget.includes('\\') ||
-        file.linkTarget.includes(':') ||
-        file.linkTarget.split('/').includes('..')
+        !safeLinkTarget(file.path, file.linkTarget, platform)
       ) {
         throw invalidParams(`Invalid symlink target for ${file.path}`)
       }
@@ -162,15 +158,12 @@ export function validateMoveFiles(
   }
 }
 
-/**
- * Reads every file (with mode), symlink (as a raw link target, never following targets outside
- * `root`) and empty folder under `root` for a move or export; refuses unsupported entry types
- * and refuses once the payload passes `budget.left` bytes.
- */
+/* Collect only the entries that will travel, so the byte budget and verification agree. */
 export async function collectMoveFiles(
   root: string,
   budget: { left: number },
   limit = BOT_MOVE_MAX_BYTES,
+  options?: { target?: Platform; skipped(rel: string): void },
 ): Promise<BotMoveFile[]> {
   const files: BotMoveFile[] = []
   const walk = async (dir: string, prefix: string): Promise<void> => {
@@ -182,15 +175,23 @@ export async function collectMoveFiles(
       throw error
     }
     entries.sort((a, b) => compareNames(a.name, b.name))
-    if (prefix && entries.length === 0) {
-      files.push({ path: prefix, kind: 'dir', data: '' })
-      return
-    }
+    const start = files.length
     for (const entry of entries) {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name
       const full = path.join(dir, entry.name)
       if (entry.isSymbolicLink()) {
+        if (options?.target === 'win32') {
+          options.skipped(rel)
+          continue
+        }
         const linkTarget = await readlink(full)
+        if (
+          path.isAbsolute(linkTarget) ||
+          !safeLinkTarget(rel, linkTarget, options?.target ?? 'linux')
+        ) {
+          options?.skipped(rel)
+          continue
+        }
         budget.left -= Buffer.byteLength(linkTarget, 'utf8')
         if (budget.left < 0) {
           throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
@@ -211,9 +212,10 @@ export async function collectMoveFiles(
           mode: info.mode & 0o777,
         })
       } else {
-        throw new UnsupportedMoveEntryError(rel)
+        options?.skipped(rel)
       }
     }
+    if (prefix && files.length === start) files.push({ path: prefix, kind: 'dir', data: '' })
   }
   await walk(root, '')
   return files

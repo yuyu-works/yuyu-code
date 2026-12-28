@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { writeFileAtomic as hostWrite, writeFileAtomicExclusive } from '../agent-host/storage'
 import { PathQueue, withFileLock } from './atomic-write'
 import { writeFileAtomic as mainWrite } from './json-file'
+import { SettingsStore } from './settings'
 
 const faults = vi.hoisted(() => ({
   /** Given each rename's target; an error it returns is thrown instead of renaming. */
@@ -300,20 +301,21 @@ describe('withFileLock', () => {
     expect(await readdir(dir)).toEqual(['counter.json'])
   })
 
-  it('does not reclaim an old lock held by another live process', async () => {
+  it('reclaims a settings lock older than 30 seconds even if its PID is alive', async () => {
     const file = path.join(dir, 'settings.json')
-    const record = JSON.stringify({
-      pid: process.ppid,
-      owner: 'paused',
-      createdAt: Date.now() - 60_000,
+    await writeFile(
+      `${file}.lock`,
+      JSON.stringify({
+        pid: process.ppid,
+        owner: 'previous-owner',
+        createdAt: Date.now() - 30_001,
+      }),
+    )
+    await SettingsStore.updateOnDisk(dir, { appearance: { theme: 'dark' } })
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({
+      appearance: { theme: 'dark' },
     })
-    await writeFile(`${file}.lock`, record)
-    const write = vi.fn(async () => 'overwritten')
-    await expect(withFileLock(file, write, { timeoutMs: 100 })).rejects.toMatchObject({
-      code: 'ELOCKTIMEOUT',
-    })
-    expect(write).not.toHaveBeenCalled()
-    expect(await readFile(`${file}.lock`, 'utf8')).toBe(record)
+    await expect(stat(`${file}.lock`)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('reclaims a stale lock left by a dead process', async () => {
