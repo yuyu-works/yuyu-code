@@ -77,6 +77,7 @@ export interface ChannelInboundHost {
   withChat(bot: Bot, chat: BotChat): Bot
   persistBot(botId: string): Promise<void>
   persistRequests(): Promise<void>
+  senderRestored(request: BotRequest, previous: BotRequestSource): Promise<void>
   changed(botId: string): Promise<void>
   /** Opens the chat's session when it has none, and holds it until its message is in. */
   openChat(
@@ -101,7 +102,13 @@ export interface ChannelInboundHost {
   workLevel(targetHostId: string | null, sessionId: string): Promise<BotGrantLevel>
   setLevel(request: BotRequest, level: BotGrantLevel): void
   workFrom(bot: Bot, request: BotRequest, level: BotGrantLevel): FromSession
-  sendToWork(requestId: string, text: string, from: FromSession): Promise<unknown>
+  sendToWork(
+    requestId: string,
+    text: string,
+    from: FromSession,
+    undoSource: () => boolean,
+    checkSender: () => void,
+  ): Promise<unknown>
   /** Whether answers to this sender stay in Kettu or wait for the owner, so nothing is said yet. */
   answersLater(bot: Bot, message: ChannelInboundMessage): boolean
   /** Tells the owner that someone's message was not worked on, once in a while for each reason. */
@@ -644,12 +651,35 @@ export class ChannelInbound {
     },
   ): Promise<InboundAnswer | 'new'> {
     const { host } = this
-    const before = { source: request.source, level: effectiveBotRequestLevel(request) }
+    const before = { source: request.source, level: request.level, scope: request.scope }
     const source = { ...request.source, ...turn.source }
+    const { sessionId, targetHostId } = request
+    const checkSender = () => {
+      if (
+        host.requests.get(request.id) !== request ||
+        request.sessionId !== sessionId ||
+        request.targetHostId !== targetHostId ||
+        request.source !== source ||
+        request.archivedAt !== null ||
+        request.status === 'cancelled' ||
+        request.status === 'expired'
+      ) {
+        throw new Error('The channel work changed before the message could be sent.')
+      }
+    }
+    const undoSource = () => {
+      if (host.requests.get(request.id) !== request || request.source !== source) return false
+      request.source = before.source
+      request.scope = before.scope
+      if (before.level === undefined) delete request.level
+      else request.level = before.level
+      return true
+    }
     request.source = source
     host.setLevel(request, turn.level)
-    await host.persistRequests()
     try {
+      await host.persistRequests()
+      checkSender()
       const { role, access } = message
       const from = {
         ...host.workFrom(bot, request, turn.level),
@@ -657,19 +687,21 @@ export class ChannelInbound {
         access,
         channelMessage: message.dedupId,
       }
-      await host.sendToWork(request.id, `${turn.sender}\n\n${message.text}`, from)
+      await host.sendToWork(
+        request.id,
+        `${turn.sender}\n\n${message.text}`,
+        from,
+        undoSource,
+        checkSender,
+      )
       // It leaves the line only once its session has it for good.
       if (request.targetHostId === null) await host.sessions.messagesKept?.()
-      request.updatedAt = host.now()
+      request.updatedAt = Math.max(request.updatedAt, host.now())
       await host.persistRequests()
       return { accepted: true }
     } catch (error) {
-      // Whatever took the work over meanwhile keeps its own.
-      if (request.source === source) {
-        request.source = before.source
-        host.setLevel(request, before.level)
-        await host.persistRequests()
-      }
+      // The send normally restores the sender before publishing. It can also fail before rearm.
+      if (undoSource()) await host.senderRestored(request, source)
       if (isHostError(error) && error.code === 'forbidden') {
         return 'new'
       }

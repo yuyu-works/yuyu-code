@@ -691,6 +691,24 @@ describe('BotManager stalled sub-session detection & inactivity timeout guardrai
     expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.status).toBe('running')
   })
 
+  it('keeps the last published time on inactivity timeout after a clock rollback', async () => {
+    const harness = createBridgeHarness(() => Date.now())
+    const manager = makeManager(harness)
+    await manager.load()
+    const bot = await createBotWithMainChat(manager, { inactivityLimitMinutes: 10 })
+    const { id, updatedAt } = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Stalled',
+      prompt: 'Run',
+    })
+    vi.setSystemTime(100_000)
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    const [failed] = await manager.workOf(bot.id)
+    expect(failed).toMatchObject({ id, status: 'failed', updatedAt, endedAt: 700_000 })
+  })
+
   it('enforces inactivityLimitMinutes guardrail alongside total timeLimitMinutes without killing active tasks', async () => {
     const harness = createBridgeHarness(() => Date.now())
     const manager = makeManager(harness)

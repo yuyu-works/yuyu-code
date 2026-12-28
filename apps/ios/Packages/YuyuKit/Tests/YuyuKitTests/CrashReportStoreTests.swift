@@ -70,6 +70,23 @@ extension CrashReportStoreTests {
     }
   }
 
+  @Test func submissionSurvivesReopeningTheSameDraft() throws {
+    let device = try Device()
+    defer { device.clear() }
+    func submission(_ store: CrashReportStore, _ note: String = "") throws -> UUID {
+      let review = store.review(includingFiles: false, draft: try #require(store.draft), note: note)
+      return try #require(review.submissionID)
+    }
+    let first = device.interrupted()
+    let id = try submission(first)
+    #expect(try submission(first) == id)
+    let next = device.launch()
+    #expect(try submission(next) == id)
+    let changed = try submission(next, "another description")
+    #expect(changed != id)
+    #expect(try submission(device.launch(), "another description") == changed)
+  }
+
   @Test func onlyAnUnfinishedForegroundSurvivesLaunch() throws {
     let device = try Device()
     defer { device.clear() }
@@ -254,6 +271,43 @@ extension CrashReportStoreTests {
     #expect(notes[draft.id].isEmpty)
     #expect(store.files.isEmpty)
     #expect(device.launch().draft == nil)
+  }
+
+  @Test func aLostReceiptBlocksOnlyItsOwnDraftUntilChecked() async throws {
+    let device = try Device()
+    defer { device.clear() }
+    let store = device.interrupted()
+    let a = try #require(store.draft)
+    try store.keep(ended: a.date.addingTimeInterval(-60), json: Data("{}".utf8))
+    let b = try #require(store.drafts.first { $0.id != a.id })
+    let account = await AccountSetup().signedIn()
+    let notes = ReportNotes(owner: account.pairingAccount)
+    func review(_ draft: CrashReportStore.Draft?) -> CrashReportStore.Review {
+      store.review(includingFiles: false, draft: draft, note: "Ordinary report", notes: notes)
+    }
+
+    var uploads: [String] = []
+    for draft in [a, b, a] {
+      #expect(review(draft).needsFeedbackCheck == uploads.contains(draft.id))
+      await #expect(throws: ReportUnconfirmed.self) {
+        try await review(draft).submit {
+          uploads.append(draft.id)
+          throw ReportUnconfirmed()
+        }
+      }
+    }
+    #expect(uploads == [a.id, b.id])
+    #expect(review(a).needsFeedbackCheck)
+    #expect(review(b).needsFeedbackCheck)
+    #expect(!review(nil).needsFeedbackCheck)
+    let ordinary = try await review(nil).submit { "KR-123ABC" }
+    #expect(ordinary == "KR-123ABC")
+    review(b).confirmMissing()
+    #expect(!review(b).needsFeedbackCheck)
+    #expect(review(a).needsFeedbackCheck)
+    review(a).confirmMissing()
+    let receipt = try await review(a).submit { "KR-123DEF" }
+    #expect(receipt == "KR-123DEF")
   }
 
   @Test func switchingAccountsInvalidatesAReviewedUpload() async throws {

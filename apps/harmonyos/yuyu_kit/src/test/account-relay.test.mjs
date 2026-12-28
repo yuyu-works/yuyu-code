@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
@@ -2968,6 +2968,40 @@ test('phone report sends exactly four parts as binary to the signed-in service',
   assert.deepEqual(new Uint8Array(await form.get('bundle').arrayBuffer()), report.bytes);
 });
 
+test('report assistant requires an authenticated capability and a separate choice per upload', async () => {
+  const f = sessionFixture();
+  await f.login();
+  f.requests.length = 0;
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('synthetic', '', [Uint8Array.of(255, 216, 255, 0, 128, 255, 217)]);
+  for (const response of [reply({}, 404), reply({}), reply({ assistantConsent: true }), reply({ assistantConsent: 'v2' })]) {
+    f.respond = async () => response;
+    assert.equal(await f.session.supportsReportAssistant(approved), false);
+  }
+  f.respond = async () => { throw new Error('timeout'); };
+  assert.equal(await f.session.supportsReportAssistant(approved), false);
+  f.respond = async () => reply({ assistantConsent: 'v1' });
+  assert.equal(await f.session.supportsReportAssistant(approved), true);
+  for (const req of f.requests) {
+    assert.equal(req.path, '/api/v1/reports/capabilities');
+    assert.equal(req.method, 'GET');
+    assert.equal(req.body, '');
+    assert.match(req.headers.Authorization, /^Bearer access-/);
+  }
+  f.requests.length = 0;
+  f.respond = async () => reply({}, 503);
+  await assert.rejects(f.session.submitReport(report, '1', '', approved, true, randomUUID()));
+  assert.equal(f.requests.length, 1);
+  f.respond = async () => reply({ id: 'KR-7F3K2Q' });
+  for (const selected of [true, false]) {
+    await f.session.submitReport(report, '1', '', approved, selected, randomUUID());
+    const req = f.requests.at(-1);
+    const form = await new Response(req.body, { headers: { 'Content-Type': req.headers['Content-Type'] } }).formData();
+    assert.equal(form.get('assistantConsent'), selected ? 'v1' : null);
+    assert.deepEqual(new Uint8Array(await form.get('bundle').arrayBuffer()), report.bytes);
+  }
+});
+
 test('report consent is rechecked before bearer renewal and after it, with no replay on failure', async () => {
   const { makePhoneReport } = await import('../main/ets/index.ts');
   const report = makePhoneReport('offline', '', []);
@@ -2986,9 +3020,14 @@ test('report consent is rechecked before bearer renewal and after it, with no re
       if (revokedAt === 'refresh') allowed = false;
       return reply({ access_token: 'renewed', refresh_token: 'next', expires_in: 3600 });
     };
-    const send = f.session.submitReport(report, '1.0', 'KR-7F3K2Q', () => allowed);
+    const submissionId = '00000000-1111-4222-8333-444444444444';
+    const send = f.session.submitReport(report, '1.0', 'KR-7F3K2Q', () => allowed, false, submissionId);
     if (revokedAt === 'never') {
       assert.equal(await send, 'KR-123ABC');
+      for (const req of f.requests.filter(r => r.path === '/api/v1/reports')) {
+        const form = await new Response(req.body, { headers: { 'Content-Type': req.headers['Content-Type'] } }).formData();
+        assert.equal(form.get('submissionId'), submissionId);
+      }
       assert.equal(f.requests.at(-1).headers.Authorization, 'Bearer renewed');
       assert.match(Buffer.from(f.requests.at(-1).body).toString(), /Computer: KR-7F3K2Q/);
     } else {
@@ -3007,7 +3046,9 @@ test('a phone report timeout or missing receipt is uncertain and never replayed'
     async () => { throw new Error('request timed out'); },
     async () => { throw new AccountError('network'); },
     async () => reply({}, 408),
+    async () => reply({ error: 'internal_error' }, 500),
     async () => reply({}, 504),
+    async () => ({ status: 599, body: '<html>Gateway error</html>' }),
     async () => reply({}),
     async () => reply({ id: 'KR-123ABC\nprivate' }),
     async () => ({ status: 200, body: '{' }),
@@ -3040,7 +3081,9 @@ test('phone report validates ids and maps service failures without leaking error
     f.respond = async () => reply({ error: code, message: 'Authorization: sensitive-text' }, 400);
     await assert.rejects(send(), err => err.code === code && !JSON.stringify(err).includes('sensitive-text'));
   }
-  assert.equal(f.requests.length, 5);
+  f.respond = async () => reply({ error: 'reports_full' }, 503);
+  await assert.rejects(send(), { code: 'reports_full' });
+  assert.equal(f.requests.length, 6);
 });
 
 test('an early welcome cannot replace a local comparison', async () => {

@@ -17,6 +17,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.StopReason
+import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.TurnEndEntry
@@ -378,12 +379,13 @@ class NoticeCardLogicTest {
     }
 
     @Test
-    fun `trailing turn_failed still offers Retry when followed only by git or info notices`() {
+    fun `trailing turn_failed still offers Retry when followed only by git, info notices or a workflow's result`() {
         val entries = listOf(
             user("u-1"),
             notice("n-fail", cause = NoticeCauses.TURN_FAILED),
             notice("n-info", severity = NoticeEntry.Severity.INFO, title = "Note", cause = null),
             git("g-1"),
+            ThreadEntry.TaskDelivery(TaskDeliveryEntry("d-1", "t-1", "Export audit", TaskDeliveryEntry.Status.DONE)),
         )
 
         val actions = resolveNoticeCardActionsMap(

@@ -912,7 +912,7 @@ export class AgentHost {
   private subscriptionNotices?: SubscriptionNotices
   private readonly subscriptionUses = new SubscriptionUses({
     routines: () => this.routines.list(),
-    bots: async () => (await this.bots.list()).bots,
+    bots: async () => (await this.bots.list({ includeRequests: false })).bots,
     resolveRoutine: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
     counted: (use) => {
       this.agents.subscriptions.setUse(use)
@@ -1838,7 +1838,7 @@ export class AgentHost {
     this.settingsTools = new SettingsTools({
       platform,
       read: () => this.settingsCall({ kind: 'read' }),
-      apply: (patch) => this.settingsCall({ kind: 'change', patch }),
+      apply: (patch, remote) => this.settingsCall({ kind: 'change', patch, remote }),
       pluginCeiling: (id, agentId) => this.sessions.steering.ceiling(id, agentId, null),
       setPluginSetting: async (pluginId, key, value) => {
         await this.plugins.setSettingScalar(pluginId, key, value)
@@ -1866,6 +1866,7 @@ export class AgentHost {
           this.artifactService.workflowAssignmentsEnabled() && this.sessions.ownerConfigTurn(id),
         recheck: () => this.tasks.recheck(),
       },
+      localTurn: (sessionId) => this.sessions.localSettingsTurn(sessionId),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
@@ -2065,7 +2066,7 @@ export class AgentHost {
         return this.sessions.isExternalBotSession(sessionId) ? null : botId
       },
       listBots: async () =>
-        (await this.bots.list()).bots.map((bot) => ({
+        (await this.bots.list({ includeRequests: false })).bots.map((bot) => ({
           id: bot.id,
           handle: bot.handle,
           name: bot.name,
@@ -2282,7 +2283,7 @@ export class AgentHost {
       personalAgentV1: () => this.personalAgentV1,
       library: () => this.settings.marketplace,
       fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
-      list: () => this.bots.list(),
+      list: () => this.bots.list({ includeRequests: false }),
       get: (botId) => this.bots.get(botId),
       findByHandle: async (handle) => {
         const found = this.bots.findByHandle(handle)
@@ -2302,7 +2303,7 @@ export class AgentHost {
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
         this.bots.accessWaitMs(this.sessions.botRefOf(sessionId), sessionId),
-      workOf: (botId, requestId) => this.bots.workOf(botId, requestId),
+      workOf: (botId, requestId, limit) => this.bots.workOf(botId, requestId, limit),
       readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
       answerWorkRequest: (params) => this.bots.answerWorkRequestFromBot(params),
       escalateWorkRequest: (params) => this.bots.escalateWorkRequestFromBot(params),
@@ -5440,7 +5441,7 @@ export class AgentHost {
       findImportedSession: (lookup) => this.sessions.findImportedSession(lookup),
       importSession: (params) => this.sessions.importSession(params),
       readSessionTurns: (source) => this.importDiscovery.extractTurns(source),
-      listBots: async () => (await this.bots.list()).bots,
+      listBots: async () => (await this.bots.list({ includeRequests: false })).bots,
       createBot: (draft) => this.bots.create(draft),
       writeBotWorkspaceFiles: (botId, files) => this.bots.importWorkspaceFiles(botId, files),
       saveBotMemory: (scope, id, draft, by) => this.memory.save(scope, id, draft, by),
@@ -7919,12 +7920,11 @@ export class AgentHost {
     })
     return true
   }
-
   /** Undo on a settings line: the rows go back, unless one changed again since. */
-  private async undoSettings(sessionId: string, entryId: string): Promise<void> {
+  private async undoSettings(sessionId: string, entryId: string, remote: boolean): Promise<void> {
     const items = this.sessions.settingsChange(sessionId, entryId)
     try {
-      await this.settingsTools.undo(items)
+      await this.settingsTools.undo(items, remote)
     } catch (error) {
       if (error instanceof StaleUndo) {
         this.sessions.settingsSettled(sessionId, entryId, { kind: 'changed', stale: true })
@@ -12067,7 +12067,8 @@ export class AgentHost {
       },
       'settings.answerChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerSettings(sessionId, entryId, decision, fromDevice(device)),
-      'settings.undoChange': ({ sessionId, entryId }) => this.undoSettings(sessionId, entryId),
+      'settings.undoChange': ({ sessionId, entryId }, { device }) =>
+        this.undoSettings(sessionId, entryId, !!device),
       'genui.saveState': ({ sessionId, entryId, state }) =>
         this.sessions.saveGenUiState(sessionId, entryId, state),
       'genui.submit': (params, { portId, device }) =>
@@ -13001,8 +13002,10 @@ export class AgentHost {
           sessions.emptyRetry.retry(params, portId, fromDevice(device)),
         )
       },
-      'sessions.sendOriginal': ({ sessionId, entryId }, { portId }) =>
-        this.userSends.run(sessionId, () => sessions.sendOriginal(sessionId, entryId, portId)),
+      'sessions.sendOriginal': ({ sessionId, entryId }, { portId, device }) =>
+        this.userSends.run(sessionId, () =>
+          sessions.sendOriginal(sessionId, entryId, portId, fromDevice(device)),
+        ),
       'sessions.sendNow': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () => sessions.sendNow(sessionId, itemId))

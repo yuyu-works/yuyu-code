@@ -1,5 +1,5 @@
 import {
-  sameRdNode, ViewerTrace, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
+  sameRdNode, ViewerTrace, RemoteDesktopPrivacy, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
   RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll,
@@ -13,16 +13,12 @@ import { toolbarMacro, toolbarText } from './RemoteDesktopToolbarInput';
 
 // All times come from the same monotonic clock, including replies to earlier heartbeats.
 export class RemoteDesktopLatency {
+  shownMs?: number;
   smoothedMs?: number;
   poor = false;
   private readonly pending = new Map<number, number>();
-  private waited = 0;
   private slow = 0;
   private calmSince?: number;
-
-  get shownMs(): number | undefined {
-    return this.smoothedMs === undefined ? undefined : Math.max(this.smoothedMs, this.waited);
-  }
 
   sent(id: number, now: number): void {
     this.pending.set(id, now);
@@ -34,6 +30,7 @@ export class RemoteDesktopLatency {
     if (sent === undefined) return;
     this.pending.forEach((_, key) => { if (key <= id) this.pending.delete(key); });
     const delay = Math.max(0, now - sent);
+    this.shownMs = delay;
     this.smoothedMs = this.smoothedMs === undefined ? delay : this.smoothedMs * 0.7 + delay * 0.3;
     this.slow = this.smoothedMs > 200 ? this.slow + 1 : 0;
     this.look(now);
@@ -44,10 +41,11 @@ export class RemoteDesktopLatency {
     if (this.smoothedMs === undefined) return;
     let oldest = now;
     this.pending.forEach(sent => { oldest = Math.min(oldest, sent); });
-    this.waited = now - oldest;
-    if ((this.shownMs ?? 0) > 200) {
+    // Silence can trigger a warning, but only a reply measures a round trip.
+    const waited = now - oldest;
+    if (this.smoothedMs > 200 || waited > 200) {
       this.calmSince = undefined;
-      if (this.slow >= 3 || this.waited >= 4000) this.poor = true;
+      if (this.slow >= 3 || waited >= 4000) this.poor = true;
     } else {
       if (this.calmSince === undefined) this.calmSince = now;
       if (now - this.calmSince >= 5000) this.poor = false;
@@ -90,6 +88,7 @@ export class DesktopViewState {
   dropped = 0;
   codec = '';
   notice = '';
+  privacy = new RemoteDesktopPrivacy();
   cursorIncluded = false;
   /** The computer takes which click in a row one is, so that none has to wait for the next. */
   countsClicks = false;
@@ -104,6 +103,8 @@ interface DesktopNodeChange {
 
 /** What the user chose on a desktop, for the one that replaces it. */
 export class DesktopChoices {
+  privacy = new RemoteDesktopPrivacy();
+  privacyHost = '';
   quality: RemoteDesktopQuality = 'auto';
   jpeg = false;
   viewOnly = false;
@@ -119,6 +120,8 @@ export class DesktopChoices {
   reopen?: () => void;
 
   openedByUser(): void {
+    this.privacy = this.privacy.end();
+    this.privacyHost = '';
     this.lostId = '';
     this.replaces = undefined;
     this.lastRoute = undefined;
@@ -241,6 +244,7 @@ export class RemoteDesktopViewer {
   private earlyBytes = 0;
   private awaiting?: (accepted: boolean) => void;
   private timeout?: ReturnType<typeof setTimeout>;
+  private privacyTimer?: ReturnType<typeof setTimeout>;
   private startupRecovery?: ReturnType<typeof setTimeout>;
   private ping?: ReturnType<typeof setInterval>;
   private pingId = 0;
@@ -248,6 +252,10 @@ export class RemoteDesktopViewer {
   private lastRecovery = -Infinity;
   private frames = 0;
   private measuredAt = 0;
+  private localFps = 0;
+  private hostFps = 0;
+  private hostFpsUntil = 0;
+  private fpsRefresh?: ReturnType<typeof setTimeout>;
 
   constructor(output: DesktopOutput, pluginVersion?: string) {
     this.output = output;
@@ -314,6 +322,10 @@ export class RemoteDesktopViewer {
       this.trace = new ViewerTrace(retry, this.output.network ?? 'unknown', this.output.nowMs, this.output.log);
     }
     this.choices = choices;
+    if (retry && (!binding || binding.link.hostId === choices.privacyHost)) {
+      this.state.privacy = choices.privacy;
+    }
+    if (binding) choices.privacyHost = binding.link.hostId;
     this.change = choices.change;
     choices.change = undefined;
     if (!binding) { this.close('offline'); return; }
@@ -417,7 +429,8 @@ export class RemoteDesktopViewer {
             this.send(session.ping(this.pingId));
           } else this.latency.look(now);
           sending = !sending;
-          if (this.updateLatency()) this.publish();
+          const fpsChanged = this.updateFps(now);
+          if (this.updateLatency() || fpsChanged) this.publish();
         };
         heartbeat();
         this.ping = setInterval(heartbeat, 1000);
@@ -471,6 +484,8 @@ export class RemoteDesktopViewer {
       this.cancelPaste();
       this.resetClipboard();
       this.state.askingHost = true;
+      clearTimeout(this.privacyTimer);
+      this.state.privacy = this.state.privacy.reconnecting();
       this.state.control = false;
       clearInterval(this.ping);
       clearTimeout(this.timeout);
@@ -593,6 +608,9 @@ export class RemoteDesktopViewer {
         this.cancelPaste();
         this.resetClipboard();
         this.sharesClipboard = !this.legacy && e.clipboard === true;
+        clearTimeout(this.privacyTimer);
+        this.state.privacy = this.state.privacy.ready(!this.legacy && Array.isArray(e.capabilities) &&
+          e.capabilities.includes('privacy.screen'));
         // Older computers leave the list out, and one whose plugin changed names what the new one takes.
         this.state.countsClicks = Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
@@ -629,15 +647,26 @@ export class RemoteDesktopViewer {
       }
       return;
     }
+    if ((type === 'session.stats' || type === 'session.pong') &&
+        e.viewerId !== undefined && e.viewerId !== this.id) return;
     if (type === 'session.stats') {
-      this.state.fps = count(e.fps);
-      if (this.latency.smoothedMs === undefined) this.state.rtt = count(e.rttMs) || this.state.rtt;
+      const now = this.output.nowMs();
+      this.hostFps = count(e.fps);
+      // The host normally reports once a second. Allow one missed report.
+      this.hostFpsUntil = now + 2000;
+      this.updateFps(now);
+      if (this.latency.shownMs === undefined) this.state.rtt = count(e.rttMs) || this.state.rtt;
       this.state.bitrate = count(e.bitrateBps);
       this.state.dropped = count(e.droppedFrames);
     } else if (type === 'session.pong' && typeof e.id === 'number') {
       this.latency.answered(e.id, this.output.nowMs());
       this.updateLatency();
+    } else if (type === 'privacy.changed') {
+      clearTimeout(this.privacyTimer);
+      const state = e.state === 'on' || e.state === 'failed' ? e.state : 'off';
+      this.state.privacy = this.state.privacy.changed(state, e.removable === true);
     } else if (type === 'notice') {
+      if (e.code === 'privacy_covered' || e.code === 'privacy_uncovered') return;
       this.state.notice = name(e.code);
       if (e.code === 'screen_locked' && !this.state.screenLocked) {
         this.state.screenLocked = true;
@@ -656,6 +685,28 @@ export class RemoteDesktopViewer {
     if (this.state.rtt === rtt && this.state.poor === this.latency.poor) return false;
     this.state.rtt = rtt;
     this.state.poor = this.latency.poor;
+    return true;
+  }
+
+  private updateFps(now: number): boolean {
+    const elapsed = now - this.measuredAt;
+    if (this.streaming() && elapsed >= 500) {
+      this.localFps = Math.round(this.frames * 1000 / elapsed);
+      this.frames = 0;
+      this.measuredAt = now;
+    }
+    const hostCurrent = this.hostFps > 0 && now < this.hostFpsUntil;
+    const fps = hostCurrent ? this.hostFps : this.localFps;
+    // Legacy sessions have no binary heartbeat to sample idle video or expire a host report.
+    if (this.legacy && this.fpsRefresh === undefined && (fps > 0 || this.frames > 0)) {
+      const delay = hostCurrent ? Math.min(1000, this.hostFpsUntil - now) : 1000;
+      this.fpsRefresh = setTimeout(() => {
+        this.fpsRefresh = undefined;
+        if (!this.closed && this.updateFps(this.output.nowMs())) this.publish();
+      }, delay);
+    }
+    if (this.state.fps === fps) return false;
+    this.state.fps = fps;
     return true;
   }
 
@@ -700,7 +751,9 @@ export class RemoteDesktopViewer {
     const change = this.change;
     this.change = undefined;
     change?.save();
-    this.measuredAt = this.output.nowMs();
+    const now = this.output.nowMs();
+    if (this.frames === 0) this.measuredAt = now;
+    this.updateFps(now);
     this.publish();
   }
 
@@ -726,19 +779,15 @@ export class RemoteDesktopViewer {
     const changed = this.state.codec !== codec || this.state.cursorIncluded !== packet.cursorIncluded;
     this.state.codec = codec;
     this.state.cursorIncluded = packet.cursorIncluded;
+    const now = this.output.nowMs();
+    if (!this.streaming() && this.frames === 0) this.measuredAt = now;
     this.frames++;
     if (this.presentation) return;
     if (this.state.phase !== 'live') {
       this.live();
       return;
     }
-    const now = this.output.nowMs();
-    if (now - this.measuredAt >= 1000) {
-      this.state.fps = Math.round(this.frames * 1000 / (now - this.measuredAt));
-      this.frames = 0;
-      this.measuredAt = now;
-      this.publish();
-    } else if (changed) this.publish();
+    if (this.updateFps(now) || changed) this.publish();
   }
 
   drained(): void {
@@ -917,6 +966,20 @@ export class RemoteDesktopViewer {
     }
   }
 
+  togglePrivacy(): void {
+    if (this.closed || !this.binary) return;
+    const next = this.state.privacy.press();
+    if (!next) return;
+    this.state.privacy = next;
+    this.privacyTimer = setTimeout((): void => {
+      if (this.closed || this.state.privacy !== next) return;
+      this.state.privacy = next.timeout();
+      this.publish();
+    }, 5000);
+    this.send(this.binary.setPrivacy(next.selected));
+    this.publish();
+  }
+
   setMode(mode: RemoteDesktopMode, takeOver = false): void {
     if (this.closed || !this.ready) return;
     if (mode === 'view') {
@@ -956,6 +1019,10 @@ export class RemoteDesktopViewer {
     this.selecting = undefined;
     this.choices.screen = index;
     this.state.screen = index;
+    this.frames = 0;
+    this.localFps = 0;
+    this.hostFps = 0;
+    this.state.fps = 0;
     this.state.phase = 'opening';
     this.pictureQueued = false;
     this.deadline(15000);
@@ -1015,6 +1082,8 @@ export class RemoteDesktopViewer {
     clearTimeout(this.timeout);
     this.clearStartupRecovery();
     clearInterval(this.ping);
+    clearTimeout(this.fpsRefresh);
+    this.fpsRefresh = undefined;
     this.early = [];
     this.earlyVideo = [];
     this.acks.reset();
@@ -1025,6 +1094,10 @@ export class RemoteDesktopViewer {
     this.trace?.finish(this.state.failure?.relay ?? reason, this.state.route);
     this.trace = undefined;
     this.state.issue = reason;
+    clearTimeout(this.privacyTimer);
+    this.state.privacy = reason === 'paused' || ending(this.state) !== 'over' ?
+      this.state.privacy.reconnecting() : this.state.privacy.end();
+    this.choices.privacy = this.state.privacy;
     this.binary?.close();
     if (this.id && this.legacy) void this.client?.close(this.id).catch(() => {});
     this.binding?.dispose();

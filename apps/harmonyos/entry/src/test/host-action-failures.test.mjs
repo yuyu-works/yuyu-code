@@ -1241,6 +1241,7 @@ test('lightweight models restore the pinned agent and distinguish a failed read 
 
 test('asking each time clears the default agent explicitly and other changes omit it', async () => {
   const { page, settings, sent, store } = await computerSettings();
+  settings.disabledAgents = [];
   settings.general.defaultAgent = 'codex';
   await page.load(false);
   await press(page, parts.providersThemesStrings('en').askEachTimeLabel);
@@ -1249,6 +1250,20 @@ test('asking each time clears the default agent explicitly and other changes omi
   assert.equal(page.settings().general.defaultAgent, '');
   await store.updateHostSettingsPatch('h1', { general: { promptSuggestions: true } });
   assert.deepEqual(sent, [{ patch: { general: { promptSuggestions: true } } }]);
+});
+
+test('computers with a last-used option can switch back to asking without selecting an account', async () => {
+  const { page, settings, sent } = await computerSettings();
+  settings.disabledAgents = [];
+  settings.general.defaultAgent = 'codex';
+  settings.general.defaultAgentUnset = 'ask';
+  await page.load(false);
+  await press(page, parts.hostAdminStrings('en').generalLastUsedAgent);
+  assert.equal(page.unsetSelected('last'), true);
+  await press(page, parts.providersThemesStrings('en').askEachTimeLabel);
+  assert.equal(page.unsetSelected('ask'), true);
+  assert.deepEqual(sent, ['last', 'ask'].map(defaultAgentUnset =>
+    ({ patch: { general: { defaultAgent: null, defaultAgentUnset } } })));
 });
 
 for (const [index, draft, edited, refreshed] of [

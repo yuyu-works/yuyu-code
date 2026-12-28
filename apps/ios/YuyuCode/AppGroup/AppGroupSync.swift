@@ -482,7 +482,9 @@ extension AppModel {
       } else {
         shareBots = nil
       }
-      return (host.info, (host.projects, sessions, ShareChoices.Agent.offered(host.agents), shareBots), offline)
+      let agents = host.agents.filter { host.hostSettings?.disabledAgents.contains($0.id) != true }
+      let offered = ShareChoices.Agent.offered(agents, defaultAgent: host.hostSettings?.sessionDefault(in: agents))
+      return (host.info, (host.projects, sessions, offered, shareBots), offline)
     }
   }
 }

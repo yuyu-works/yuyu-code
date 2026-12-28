@@ -74,7 +74,7 @@ internal class CardWorkIndex(
                     rows.add(CardHomeRow(
                         key = node.stableListKey, title = node.title, agent = session.agentId,
                         route = AppRoute.Session(SessionRef(project.host.id, session.id)),
-                        node = node, project = project, waiting = asks.size, request = asks.firstHeadline(),
+                        node = node, project = project, waiting = asks.size, request = asks.firstHeadline(), decides = asks.firstDecides(),
                     ))
                 }
             }

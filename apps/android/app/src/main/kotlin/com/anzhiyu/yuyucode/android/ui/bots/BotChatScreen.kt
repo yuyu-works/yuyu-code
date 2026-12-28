@@ -318,7 +318,6 @@ import com.anzhiyu.yuyucode.android.ui.session.SshAlertCard
 import com.anzhiyu.yuyucode.android.ui.session.SshExecTimelineItem
 import com.anzhiyu.yuyucode.android.ui.session.SubagentCard
 import com.anzhiyu.yuyucode.android.ui.session.TakeoverDivider
-import com.anzhiyu.yuyucode.android.ui.session.TaskDeliveryCard
 import com.anzhiyu.yuyucode.android.ui.session.ThreadRequestTimelineCard
 import com.anzhiyu.yuyucode.android.ui.session.TurnEndRow
 import com.anzhiyu.yuyucode.android.ui.session.EmptyReplyUnderTurn
@@ -326,12 +325,13 @@ import com.anzhiyu.yuyucode.android.ui.session.TurnFooterRow
 import com.anzhiyu.yuyucode.android.ui.session.UnsupportedRow
 import com.anzhiyu.yuyucode.android.ui.session.UserMessageBubble
 import com.anzhiyu.yuyucode.android.ui.session.WorkGroupRow
-import com.anzhiyu.yuyucode.android.ui.session.WorkflowSuggestionTimelineCard
 import com.anzhiyu.yuyucode.android.ui.session.buildViewerGallery
 import com.anzhiyu.yuyucode.android.ui.session.groupSessionTimeline
 import com.anzhiyu.yuyucode.android.ui.session.withoutHandOuts
 import com.anzhiyu.yuyucode.android.ui.session.loadConversationImageBytes
 import com.anzhiyu.yuyucode.android.ui.session.relativeToProject
+import com.anzhiyu.yuyucode.android.ui.workflow.OutputOpener
+import com.anzhiyu.yuyucode.android.ui.workflow.rememberWorkflowThread
 import com.anzhiyu.yuyucode.kit.client.dismissFileAccessFallback
 import com.anzhiyu.yuyucode.kit.client.downloadMediaToDir
 import com.anzhiyu.yuyucode.kit.client.undoMemory
@@ -366,6 +366,7 @@ import com.anzhiyu.yuyucode.kit.model.ReturnKeyModifiers
 import com.anzhiyu.yuyucode.kit.model.ReturnKeyPolicy
 import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SshExecPhase
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
@@ -487,7 +488,7 @@ fun BotChatScreen(
 
     val mainPendingRequests = sessionState?.pendingRequestsWith(hostState.botRequests).orEmpty()
     val dockMainPendingRequests = remember(mainPendingRequests) {
-        mainPendingRequests.filterNot { it is ThreadRequest.Questions }
+        mainPendingRequests.filterNot { it is ThreadRequest.Questions || it is ThreadRequest.WorkflowProposal }
     }
     val cardsPause = remember(host.id, mainSessionId) { AnswerPause() }
     cardsPause.watch(answerableCards(mainPendingRequests, host.answers, mainSessionId.orEmpty()))
@@ -666,6 +667,23 @@ fun BotChatScreen(
     var deleteChatConfirm by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var loadingModelOptions by remember(bot.id) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
+    val workflows = if (sessionModel == null || sessionState == null) null else {
+        rememberWorkflowThread(
+            app = app,
+            opener = OutputOpener(
+                host = host,
+                projectPath = sessionState.sessionView?.projectPath.orEmpty(),
+                projectRoots = emptyList(),
+                navigate = onNavigate,
+                openUrl = { url -> pendingExternalUrl = url },
+                toast = { app.showToast(it) },
+            ),
+            model = sessionModel,
+            state = sessionState,
+            lists = hostState,
+        )
+    }
+    val chatWrites = currentChat?.archived != true
     var viewingImages by remember(bot.id, activeChatId) { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
     var viewingComposerImages by remember(bot.id, activeChatId) { mutableStateOf<ComposerViewerState?>(null) }
     var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
@@ -1978,12 +1996,7 @@ fun BotChatScreen(
                                     onOpenFile = { _, _ -> },
                                 )
 
-                                is SessionTimelineItem.WorkflowCard -> WorkflowSuggestionTimelineCard(
-                                    suggestion = item.suggestion,
-                                    host = host,
-                                    onJumpToPendingRequest = {},
-                                    onNavigate = onNavigate,
-                                )
+                                is SessionTimelineItem.WorkflowCard -> workflows?.Suggested(item.suggestion, chatWrites)
 
                                 is SessionTimelineItem.TurnFooter -> TurnFooterRow(
                                     item = item,
@@ -2159,7 +2172,7 @@ fun BotChatScreen(
                                             },
                                             onJumpToPending = if (entry.entry.outcome == null) {
                                                 {
-                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    val idx = dockMainPendingRequests.indexOfFirst { it.id == entry.id }
                                                     if (idx >= 0) {
                                                         sessionModel.setActiveRequestIndex(idx)
                                                         sessionModel.setReplyInstead(false)
@@ -2308,7 +2321,7 @@ fun BotChatScreen(
                                             },
                                             onFocusPending = if (entry.entry.waits) {
                                                 {
-                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    val idx = dockMainPendingRequests.indexOfFirst { it.id == entry.id }
                                                     if (idx >= 0) {
                                                         sessionModel.setActiveRequestIndex(idx)
                                                         sessionModel.setReplyInstead(false)
@@ -2326,7 +2339,7 @@ fun BotChatScreen(
                                             hostName = hostState.name,
                                             onJumpToPending = if (entry.entry.outcome == null) {
                                                 {
-                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    val idx = dockMainPendingRequests.indexOfFirst { it.id == entry.id }
                                                     if (idx >= 0) {
                                                         sessionModel.setActiveRequestIndex(idx)
                                                         sessionModel.setReplyInstead(false)
@@ -2349,7 +2362,7 @@ fun BotChatScreen(
                                             answersInDock = true,
                                             onJumpToPending = if (entry.entry.outcome == null) {
                                                 {
-                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    val idx = dockMainPendingRequests.indexOfFirst { it.id == entry.id }
                                                     if (idx >= 0) {
                                                         sessionModel.setActiveRequestIndex(idx)
                                                         sessionModel.setReplyInstead(false)
@@ -2406,17 +2419,7 @@ fun BotChatScreen(
                                             onNavigate = onNavigate,
                                         )
 
-                                        is ThreadEntry.TaskDelivery -> TaskDeliveryCard(
-                                            entry = entry.entry,
-                                            host = host,
-                                            projectFolder = hostState.tasks
-                                                .firstOrNull { it.id == entry.entry.taskId }
-                                                ?.projectPath
-                                                .orEmpty(),
-                                            onNavigate = onNavigate,
-                                            onOpenUrl = { url -> pendingExternalUrl = url },
-                                            onToast = { app.showToast(it) },
-                                        )
+                                        is ThreadEntry.TaskDelivery -> workflows?.Delivered(entry.entry, chatWrites)
 
                                         is ThreadEntry.PluginDenial -> PluginDenialCard(entry.entry)
                                         is ThreadEntry.GenUi -> GenUiTimelineCard(
@@ -2440,7 +2443,7 @@ fun BotChatScreen(
                                             answersInDock = true,
                                             onJumpToPending = if (entry.entry.outcome == null) {
                                                 {
-                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    val idx = dockMainPendingRequests.indexOfFirst { it.id == entry.id }
                                                     if (idx >= 0) {
                                                         sessionModel.setActiveRequestIndex(idx)
                                                         sessionModel.setReplyInstead(false)
@@ -2465,7 +2468,7 @@ fun BotChatScreen(
                                                 entry.entry.phase == SshExecPhase.PENDING_ROLLOUT
                                             ) {
                                                 {
-                                                    val idx = mainPendingRequests.indexOfFirst { it.id == entry.id }
+                                                    val idx = dockMainPendingRequests.indexOfFirst { it.id == entry.id }
                                                     if (idx >= 0) {
                                                         sessionModel.setActiveRequestIndex(idx)
                                                         sessionModel.setReplyInstead(false)
@@ -2968,6 +2971,8 @@ fun BotChatScreen(
                         isRewound = sessionState?.rewound != null,
                         isChatArchived = currentChat?.archived == true,
                         hasBlockingPendingRequests = mainPendingRequests.isNotEmpty() && sessionState?.replyInsteadMode != true,
+                        workflowRuns = workflows?.latest?.status == TaskStatus.RUNNING,
+                        asks = sessionState?.composerAsks ?: 0,
                         onSendSuggestion = { raw ->
                             sessionModel?.sendSuggestion(raw, runningMode = appState.runningSendMode)
                             jumpToBottom(animated = true)
@@ -4330,6 +4335,9 @@ private fun BotComposerBar(
     isRewound: Boolean,
     isChatArchived: Boolean,
     hasBlockingPendingRequests: Boolean,
+    workflowRuns: Boolean,
+    /** Goes up when something on the page asks for the composer to be written in. */
+    asks: Int,
     onSendSuggestion: (String) -> Unit,
     onDismissSuggestion: () -> Unit,
     pendingSwitchAgentId: String?,
@@ -4407,6 +4415,12 @@ private fun BotComposerBar(
     val editorFocusRequester = remember { FocusRequester() }
     var textFieldValue by remember(composerKey) {
         mutableStateOf(programmaticDraftValue(text))
+    }
+    var asksSeen by remember(composerKey) { mutableIntStateOf(asks) }
+    LaunchedEffect(asks) {
+        if (asks == asksSeen) return@LaunchedEffect
+        asksSeen = asks
+        runCatching { editorFocusRequester.requestFocus() }
     }
     val draftSync = reconcileComposerDraft(
         current = textFieldValue,
@@ -4783,6 +4797,7 @@ private fun BotComposerBar(
                         pendingSwitchAgentId != null -> YuyuStrings.t("Message for new agent…")
                         isRunning && hasMainSession && steersByDefault -> YuyuStrings.t("Send into this turn…")
                         isRunning && hasMainSession -> YuyuStrings.t("Queue a follow-up…")
+                        workflowRuns -> YuyuStrings.t("Keep chatting, the workflow carries on")
                         isPersonalAgent -> YuyuStrings.t("Send me a chat, screenshot, or file")
                         else -> YuyuStrings.tf("Message %@…", botName)
                     }

@@ -1,6 +1,6 @@
 // The app's own store in Node, on a disk that outlives it and connected to one computer, `h1`.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
@@ -50,6 +50,10 @@ export function openApp(disk = new Map(), system = {}) {
     }
   }
   const deps = {
+    cryptoFramework: { createMd(algorithm) {
+      const hash = createHash(algorithm);
+      return { updateSync: ({ data }) => hash.update(data), digestSync: () => ({ data: hash.digest() }) };
+    } },
     ...kit, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ...notes, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
     HostRequestNotStarted, HostSessions, isUnsentHostRequest, transferQueuedShare,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,

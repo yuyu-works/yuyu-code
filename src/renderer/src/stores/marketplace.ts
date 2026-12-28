@@ -119,8 +119,9 @@ export interface MarketSearchState {
 /** A Connect under way or failed, as its popover shows it, by server id. */
 export interface ConnectFlow {
   serverId: string
-  /** Added to the settings by this Connect, so removed again if it does not finish. */
+  /** Keep the install button visible while signing in for the first time. */
   fresh: boolean
+  onSignInIncomplete?: (name?: string) => void
   phase: 'starting' | 'waiting' | 'failed'
   start: ConnectStart | null
   error: string | null
@@ -1423,12 +1424,20 @@ export function setConnectFlow(
 
 // The Connects waiting for how their sign-in ends, by login id, and the ends that came before
 // their Connect learned its id. Login ids are random, so every host's share one map.
-const loginWaiters = new Map<string, (event: ConnectionEvent) => void>()
+const loginWaiters = new Map<string, (event: ConnectionEvent | null) => void>()
 const earlyEnds = new Map<string, ConnectionEvent>()
 const EARLY_ENDS_KEPT = 20
 
+export function cancelLoginWait(loginId: string): void {
+  loginWaiters.get(loginId)?.(null)
+}
+
 /** How the sign-in `loginId` ends, or null after `timeoutMs`. */
-export function waitForLogin(loginId: string, timeoutMs: number): Promise<ConnectionEvent | null> {
+export function waitForLogin(
+  loginId: string,
+  timeoutMs: number,
+  open: () => void,
+): Promise<ConnectionEvent | null> {
   const early = earlyEnds.get(loginId)
   if (early) {
     earlyEnds.delete(loginId)
@@ -1444,6 +1453,7 @@ export function waitForLogin(loginId: string, timeoutMs: number): Promise<Connec
       loginWaiters.delete(loginId)
       resolve(event)
     })
+    open()
   })
 }
 
@@ -1452,10 +1462,19 @@ export function marketConnectionChanged(
   event: ConnectionEvent,
   store: MarketplaceStoreHook = useMarketplaceStore,
 ): void {
-  store.getState().putConnection(event.serverId, event.connection)
-  if (!event.loginId) return
-  const waiter = loginWaiters.get(event.loginId)
+  const { serverId, loginId, connection } = event
+  const state = store.getState()
+  const flow = state.connecting[serverId]
+  // A numbered failure describes the attempt, not a previously saved account.
+  const saved = state.connections?.[serverId]?.state === 'connected'
+  if (loginId && saved && (event.error || connection.state === 'error' || (flow && !flow.start))) {
+    void state.loadConnections()
+  } else {
+    state.putConnection(serverId, connection)
+  }
+  if (!loginId) return
+  const waiter = loginWaiters.get(loginId)
   if (waiter) return waiter(event)
-  earlyEnds.set(event.loginId, event)
+  earlyEnds.set(loginId, event)
   if (earlyEnds.size > EARLY_ENDS_KEPT) earlyEnds.delete(earlyEnds.keys().next().value!)
 }
