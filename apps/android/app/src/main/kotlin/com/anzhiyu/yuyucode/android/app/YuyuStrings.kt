@@ -1166,7 +1166,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(24408).apply {
+        HashMap<String, String>(24410).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -12160,6 +12160,7 @@ object YuyuStrings {
         m["This removes the server and its pinned host key from this computer."] = "这将从此电脑移除该服务器及其固定的主机公钥。"
         m["This removes the theme from %@. Any device using it switches back to Kettu."] = "这会从 %@ 移除该主题。正在使用它的设备都将切回内置鱼鱼 Code 主题。"
         m["This repository has several remotes and none is set for this branch; push from the terminal, naming the remote."] = "这个仓库有好几个远程仓库，这个分支没有设定其中之一；请在终端里推送，写明远程仓库。"
+        m["This request changed. Review it and confirm again."] = "请求已变更，请重新核对并确认。"
         m["This request is no longer waiting, so your answer wasn't used."] = "这个请求已经不在等待了，你的回答没有生效。"
         m["This routine changed. Review it and confirm again."] = "任务已被修改，请重新确认"
         m["This saved relay no longer exists."] = "该已保存的中继已不存在。"
@@ -12348,10 +12349,10 @@ object YuyuStrings {
         m["Tool groups"] = "工具分组"
         m["Tool result"] = "工具结果"
         m["Tools"] = "工具"
-        m["Tools %@"] = "工具 %@"
     }
 
     private fun fillChunk44(m: MutableMap<String, String>) {
+        m["Tools %@"] = "工具 %@"
         m["Tools accepted"] = "已接受工具变更"
         m["Tools for agents"] = "供智能体使用的工具"
         m["Tools you don't accept stay held back; the rest of %@ keeps working."] = "没接受的工具照旧扣下，%@ 的其余部分照常可用。"
@@ -12601,10 +12602,10 @@ object YuyuStrings {
         m["Unstage all"] = "全部取消暂存"
         m["Unstaged"] = "未暂存"
         m["unsupported"] = "当前平台不支持"
-        m["Unsupported block (%@)"] = "暂不支持的区块（%@）"
     }
 
     private fun fillChunk45(m: MutableMap<String, String>) {
+        m["Unsupported block (%@)"] = "暂不支持的区块（%@）"
         m["Unsupported entry (%@)"] = "暂不支持的记录类型（%@）"
         m["Unsupported field type: %@"] = "不支持的字段类型：%@"
         m["Unsupported file format"] = "不支持的文件格式"
@@ -12854,10 +12855,10 @@ object YuyuStrings {
         m["Uses the models list endpoint at no cost."] = "仅调用模型列表接口，不产生对话费用。"
         m["uses the web"] = "使用网络"
         m["Uses tools from your library"] = "调用你库中的工具"
-        m["Using app"] = "正在使用应用"
     }
 
     private fun fillChunk46(m: MutableMap<String, String>) {
+        m["Using app"] = "正在使用应用"
         m["Using Kettu built-in (Markdown)"] = "当前使用鱼鱼 Code 内置（Markdown）"
         m["Using Kettu's servers"] = "正使用鱼鱼 Code 服务器"
         m["Using the built-in Kettu theme instead. %@"] = "已改用内置鱼鱼 Code 主题。%@"
@@ -13107,10 +13108,10 @@ object YuyuStrings {
         m["Webhook name"] = "Webhook 名称"
         m["Webhook name (e.g. GitHub CI)"] = "Webhook 名称（如 GitHub CI）"
         m["Webhook not found"] = "未找到该 Webhook"
-        m["Webhook secret"] = "Webhook 密钥"
     }
 
     private fun fillChunk47(m: MutableMap<String, String>) {
+        m["Webhook secret"] = "Webhook 密钥"
         m["Webhook token"] = "Webhook Token"
         m["Webhook URL ready"] = "Webhook URL 已就绪"
         m["Webhooks"] = "Webhooks"
@@ -13360,10 +13361,10 @@ object YuyuStrings {
         m["Worktree setup log"] = "工作树初始化日志"
         m["Worktree setup output"] = "工作树准备的输出"
         m["Worktrees"] = "工作树"
-        m["Worktrees %lld"] = "工作树 %lld"
     }
 
     private fun fillChunk48(m: MutableMap<String, String>) {
+        m["Worktrees %lld"] = "工作树 %lld"
         m["Wrapping up…"] = "正在收尾…"
         m["Write"] = "写入"
         m["Write %@ (disk)"] = "写 %@"

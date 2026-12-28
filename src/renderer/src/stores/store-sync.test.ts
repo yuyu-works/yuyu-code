@@ -7,6 +7,7 @@ import type {
   ArchivedSessionsPage,
   ArchivedSessionsStats,
   HostParams,
+  HostResult,
   Project,
   SessionSummary,
 } from '@shared/agent-host'
@@ -2115,7 +2116,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toEqual({ kind: 'group', key: 'no-project' })
     })
 
-    it('keeps the tab stop on a task or step row that matches the filter through its origin (#8467)', async () => {
+    it('filters a workflow independently of its running source (#8467)', async () => {
       const { sidebarTabStop, visibleOrder } = await import('./sessions')
       const project: Project = {
         path: '/repo/alpha',
@@ -2190,7 +2191,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const byId = { origin: session('origin', { status: 'running', phase: 'working', ...pins }) }
         const tasks = {
           newer: task('newer', { pinnedAt }),
-          // Started from the same session earlier, so it did not take the session's row.
           older: task('older', { pinnedAt, createdAt: 150 }),
         }
         const view = (id: string, filter: 'running' | 'unread') => ({
@@ -2205,13 +2205,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const stop = (id: string, filter: 'running' | 'unread' = 'running') =>
           sidebarTabStop(view(id, filter), byId, [project], tasks)
 
-        expect(visibleOrder(view('newer', 'running'), byId, [project], tasks)).toEqual([
-          'newer',
-          'origin',
-          'newer-step',
-        ])
-        expect(stop('newer')).toEqual({ kind: 'session', id: 'newer' })
-        expect(stop('newer-step')).toEqual({ kind: 'session', id: 'newer-step' })
+        expect(visibleOrder(view('newer', 'running'), byId, [project], tasks)).toEqual(['origin'])
+        expect(stop('newer')).not.toEqual({ kind: 'session', id: 'newer' })
+        expect(stop('newer-step')).not.toEqual({ kind: 'session', id: 'newer-step' })
         expect(stop('older')).not.toEqual({ kind: 'session', id: 'older' })
         expect(stop('older-step')).not.toEqual({ kind: 'session', id: 'older-step' })
         expect(stop('newer', 'unread')).toBeNull()
@@ -20769,10 +20765,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           ref: { kind: 'attachment', attachment: file(name) },
         })),
       ]
-      let finish = (): void => {}
+      const retry = Promise.withResolvers<HostResult<'sessions.retry'>>()
       hostMock.mockImplementation((method: string) => {
         if (method === 'sessions.takeReturned') return Promise.resolve([{ sessionId, content }])
-        if (method === 'sessions.retry') return new Promise<void>((resolve) => (finish = resolve))
+        if (method === 'sessions.retry') return retry.promise
         return Promise.resolve(undefined)
       })
       await app.actions.takeReturnedMessages(sessionId)
@@ -20798,8 +20794,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         comments: app.drafts.readDraftComments(sessionId).map((item) => item.comment),
         delegate: app.delegation.draftDelegateTarget(sessionId)?.agentId ?? null,
       })
-      const finishRetry = async () => {
-        finish()
+      const finishRetry = async (result: HostResult<'sessions.retry'>) => {
+        retry.resolve(result)
         await retried
       }
       return { ...app, sessionId, content, keep, add, snapshot, finishRetry }
@@ -20824,9 +20820,20 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         artifacts: [ARTIFACT.id],
         annotations: ['#save'],
       })
-      await app.finishRetry()
+      await app.finishRetry('resent')
       expect(app.snapshot()).toEqual(EMPTY)
     })
+
+    it.each(['skipped', 'started', undefined] as const)(
+      'keeps the entire draft when the host did not confirm a resend (%s)',
+      async (result) => {
+        const app = await setUp('retry-unconfirmed')
+        const before = app.snapshot()
+        expect(before.attachments).toEqual(['front.txt', 'side.txt'])
+        await app.finishRetry(result)
+        expect(app.snapshot()).toEqual(before)
+      },
+    )
 
     it.each<[string, (app: SetUp) => void]>([
       ['the text is edited', (a) => a.drafts.writeDraft(a.sessionId, 'Please review these')],
@@ -20891,7 +20898,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const app = await setUp(`retry-${name.replaceAll(' ', '-')}`)
       edit(app)
       const edited = app.snapshot()
-      await app.finishRetry()
+      await app.finishRetry('resent')
       expect(app.snapshot()).toEqual(edited)
       // The host tells every client of the retry, this one too.
       const [part] = app.content
@@ -30827,7 +30834,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const tasksMod = await import('./tasks')
       const { usePanoramaLiveJobs } = await import('@renderer/features/overview/use-overview')
       const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
-      const { CancelTaskDialog } = await import('@renderer/features/tasks/task-menu')
+      const { CancelTaskDialog } = await import('@renderer/features/tasks/cancel-task-dialog')
       const alertDialogMod = await import('@renderer/components/ui/alert-dialog')
 
       const makeWorkflowTaskView = (
@@ -39721,6 +39728,21 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(Object.keys(summaries)).toEqual(['t2', 't3'])
       expect(Object.keys(views)).toEqual(['t2', 't3'])
       expect(hosts).toEqual({ t2: hostId, t3: 'host-b' })
+    })
+
+    it('retains the offline snapshot until reconnect or removal', async () => {
+      const { tasksHostClosed, useTasksStore } = await import('./tasks')
+      const task = taskView('t1', 'snapshot', 100)
+      useTasksStore.getState().receive(task, 'host-a')
+      tasksHostClosed('host-a', true)
+      expect(useTasksStore.getState().views.t1).toBe(task)
+      const { load, answer } = await pendingList('host-a')
+      answer([taskView('t1', 'updated', 200)])
+      await load
+      expect(useTasksStore.getState().views.t1).toBeUndefined()
+      expect(useTasksStore.getState().summaries.t1?.title).toBe('updated')
+      tasksHostClosed('host-a')
+      expect(useTasksStore.getState().summaries.t1).toBeUndefined()
     })
 
     it('does not bring back a task whose host disconnected while the action ran', async () => {

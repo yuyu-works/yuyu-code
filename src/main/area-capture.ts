@@ -15,7 +15,7 @@ export interface AreaCaptureDeps {
   platform: NodeJS.Platform
   /** The folder each capture gets a private folder of its own in. */
   tempDir: string
-  mayRecordScreen(): boolean
+  mayRecordScreen(): boolean | Promise<boolean>
   /** A capture ended with something to say; one the user cancelled is never reported. */
   onResult(): void
   /** Runs the picker, which writes `file` unless it was cancelled; resolves to its error output. */
@@ -47,7 +47,9 @@ export class AreaCapture {
     try {
       // Without the permission the picker would show only the desktop picture, and macOS would ask
       // for it again at every press.
-      const result: AreaCaptureResult | null = this.deps.mayRecordScreen()
+      const allowed = await this.deps.mayRecordScreen()
+      if (running.signal.aborted) return
+      const result: AreaCaptureResult | null = allowed
         ? await this.capture(running.signal)
         : { kind: 'no-permission' }
       if (!result || running.signal.aborted) return

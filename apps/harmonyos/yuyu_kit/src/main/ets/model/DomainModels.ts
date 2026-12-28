@@ -2,6 +2,7 @@
 
 import type { GitHubRepoSlug } from './GitFilesModels';
 import type { SessionComputerUseState } from './ComputerUseState';
+import type { StillRunning } from './SessionWork';
 import type { EmptyReply } from './EmptyReply';
 import type { HostSignal } from '../protocol/HostLink';
 import type { HostRelayRoutePreference } from '../protocol/ProtocolTypes';
@@ -288,12 +289,18 @@ export interface SessionViewer {
 
 export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'other';
 
+export interface BackgroundTaskSchedule {
+  mode: string;
+}
+
 export interface BackgroundTask {
   id: string;
   kind: string;
   title: string;
   command?: string;
   status: BackgroundTaskStatus;
+  daemon?: boolean;
+  schedule?: BackgroundTaskSchedule;
   startedAt: number;
   endedAt?: number;
   summary?: string;
@@ -423,11 +430,14 @@ export interface SessionSummary {
   backgroundWork?: boolean;
   /** How many background tasks it waits on, scheduled wake-ups left out; absent when it waits on none or nobody can count them. */
   backgroundTasks?: number;
+  /** Raw counts also cover scheduled and unnamed work after a reply. */
+  stillRunning?: StillRunning | null;
   /** A restart, an update or a crash cut its running turn off. */
   interrupted?: boolean;
   plan?: PlanProgress;
   bot?: BotSessionRef;
   canRetryBotWorkWithAgent?: boolean;
+  supportsTargetedRetry?: boolean;
   botWorkBackup?: BotWorkBackup;
   archivedAt?: number;
   prepared?: boolean;
@@ -500,6 +510,7 @@ export interface PermissionRequest {
   command?: string;
   /** Additional execution input, such as a directory or environment, beyond the displayed command. */
   commandInput?: string;
+  commandPreview?: string;
   filePath?: string;
   /** Every path of the call. */
   locationPaths?: string[];
@@ -793,6 +804,7 @@ export interface ThreadEntry {
   noticeDescription?: string;
   noticeMessages?: NoticeMessages;
   noticeCause?: string;
+  retryTurnId?: string;
   noticeAfter?: string;
   dismissed?: boolean;
   images?: string[];
@@ -1125,6 +1137,9 @@ export interface SessionThread {
   mcpChanged?: string[];
   sideChat?: SideChatView;
   background?: BackgroundTask[];
+  hasSwarm?: boolean;
+  /** One entry per working non-coordinator, empty for members without a session. */
+  workingSwarmSessions?: string[];
   queuePaused?: boolean;
   config?: SessionConfig[];
   commands?: SessionCommand[];

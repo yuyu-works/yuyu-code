@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.GitEntry
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
+import com.anzhiyu.yuyucode.kit.model.PlanEntry
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
@@ -362,6 +363,19 @@ class NoticeCardLogicTest {
             )
             assertTrue(actions.isEmpty(), "Expected no retry action for timeline: $timeline")
         }
+    }
+
+    @Test
+    fun `a late plan keeps the retry card only on a host that accepts its target`() {
+        val entries = listOf(
+            user("q"), notice("n", cause = NoticeCauses.TURN_FAILED), ThreadEntry.Plan(PlanEntry("plan")),
+        )
+        fun actions(supported: Boolean) = resolveNoticeCardActionsMap(
+            entries, hasOlder = false, status = SessionStatus.READY, origin = SessionOrigin.USER,
+            isOnline = true, allowLatePlan = supported,
+        )
+        assertTrue(actions(false).isEmpty())
+        assertEquals(NoticePrimaryAction.RETRY, actions(true)["n"]?.primaryAction)
     }
 
     @Test

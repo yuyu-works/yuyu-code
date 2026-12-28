@@ -39,6 +39,7 @@ import type {
   MediaItem,
   ModelChoiceOptionEntry,
   NoticeCardActions,
+  RetryTarget,
   ProblemReportOutcome,
   ProjectHooksChoice,
   ProjectMcpChoice,
@@ -166,10 +167,10 @@ export struct ThreadEntryView {
   threadRefs?: ThreadRefDirectory;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenSession?: (fullSessionId: string) => void;
-  onRetryNotice: () => void = () => {};
+  onRetryNotice: (failure?: RetryTarget) => void = () => {};
   onResumeNotice: () => void = () => {};
-  onSwitchAgentNotice: () => void = () => {};
-  onRetryNoticeWithBackup: () => void = () => {};
+  onSwitchAgentNotice: (failure?: RetryTarget) => void = () => {};
+  onRetryNoticeWithBackup: (failure?: RetryTarget) => void = () => {};
   onViewUsageNotice: () => void = () => {};
   @State expanded: boolean = false;
   @State canExpand: boolean = false;
@@ -501,10 +502,10 @@ export struct ThreadEntryView {
           isDark: this.isDark,
           onOpenLocalLink: this.onOpenLocalLink,
           onOpenArtifactLink: this.onOpenArtifactLink,
-          onRetry: (): void => this.onRetryNotice(),
+          onRetry: (): void => this.onRetryNotice(this.noticeActions?.failure),
           onResume: (): void => this.onResumeNotice(),
-          onSwitchAgent: (): void => this.onSwitchAgentNotice(),
-          onRetryWithBackup: (): void => this.onRetryNoticeWithBackup(),
+          onSwitchAgent: (): void => this.onSwitchAgentNotice(this.noticeActions?.failure),
+          onRetryWithBackup: (): void => this.onRetryNoticeWithBackup(this.noticeActions?.failure),
           onViewUsage: (): void => this.onViewUsageNotice(),
         });
       } else if (this.row.entries[0].kind === 'unsupported' && swarmReceiptOf(this.row.entries[0]) === undefined) {

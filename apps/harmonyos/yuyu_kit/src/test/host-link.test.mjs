@@ -8,6 +8,7 @@ import {
   Vt100Emulator,
 } from '../main/ets/index.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
+import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { HostImportState } from '../../../entry/src/main/ets/state/HostImportState.ts';
 import { HostStorageState, canClean } from '../../../entry/src/main/ets/state/HostStorageState.ts';
 import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
@@ -463,6 +464,23 @@ test('desktop dials a ranked owner with its pin and no token, rechecking policy 
   next.options.onStage = stage => { if (stage === 'ownRelay') allowed = false; };
   await assert.rejects(ClientDataLane.dial(next.options).then(lane => lane.close()), { relay: 'failed' });
   assert.equal(calls.length, 1);
+});
+
+test('resuming an unread retry replays the original failure and returns skipped', async t => {
+  const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
+  const wire = new LiveSessions('h1', 'Mac');
+  const failure = { noticeId: 'n', turnId: 'turn-a' };
+  const retry = wire.retrySession('s', { agentId: 'backup' }, failure);
+  const done = f.link.send(JSON.stringify(retry));
+  await until(() => f.rounds[0].requests.length === 1);
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2 && f.rounds[1].requests.length === 1);
+  const [replayed] = f.rounds[1].requests;
+  await f.rounds[1].send({ type: 'response', id: replayed.id, result: 'skipped' });
+  await done;
+  assert.equal(replayed.method, 'sessions.retry');
+  assert.deepEqual(replayed.params, { sessionId: 's', switchAgent: { agentId: 'backup' }, failure });
+  assert.equal(wire.receive(f.received[0]).result, 'skipped');
 });
 
 test('resume preserves read requests, retransmits unread requests with fresh wire IDs and carries receive cursor', async t => {

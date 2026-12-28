@@ -17,6 +17,9 @@ function saysNothing(entry: ThreadEntry): boolean {
     case 'bot_channel_reply':
       // Kettu's own line about where a reply went, which may come once the next turn has started.
       return true
+    case 'task_delivery':
+      // A workflow's result, which comes from beside the conversation at any time.
+      return true
     case 'agent':
       return entry.markdown.trim() === '' && entry.attachments.length === 0
     case 'notice':
@@ -56,7 +59,7 @@ export function emptyReplyPrompt({ order, byId }: Thread, endId: string): Prompt
     if (!entry) continue
     if (entry.kind === 'user' && !entry.steered) break
     if (entry.kind === 'turn_end' || entry.kind === 'git') continue
-    if (entry.kind === 'bot_channel_reply') continue
+    if (entry.kind === 'bot_channel_reply' || entry.kind === 'task_delivery') continue
     if (entry.kind === 'notice' && !entry.backgroundEnded) continue
     return null
   }

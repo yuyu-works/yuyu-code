@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.share.PendingBotShare
 import com.anzhiyu.yuyucode.android.share.PendingBotShareDeliveryResult
@@ -494,6 +495,11 @@ class AppModel(val context: Context) {
     val lock = AppLockController(context)
     val themeStore = ThemeStore.getInstance(context)
     val notifications = YuyuNotificationManager(context, soundManager = themeStore.soundManager)
+    internal val subscriptionAlerts = if (subscriptionPlansEnabled) SubscriptionAlerts(
+        restored = prefs.getStringSet("subscriptionAlertTags", emptySet()).orEmpty(),
+        save = { prefs.edit().putStringSet("subscriptionAlertTags", it).apply() },
+        update = notifications::updateSubscription,
+    ) else null
     val liveUpdates = LiveUpdatesController(
         context = context,
         scope = scope,
@@ -846,6 +852,35 @@ class AppModel(val context: Context) {
         }
     }
 
+    private fun subscriptionLogin() =
+        SubscriptionLogin(activeScope.instance.key, currentSignedInAccountId(), account.sessionGeneration)
+
+    private fun subscriptionHosts(): PushHosts {
+        val owner = currentSignedInAccountId()
+        return PushHosts.fromKnownHosts(hostModels.values.filterNot { it.isDeviceForgotten }
+            .map { it.currentKnownHost }.filter { it.accountId == null || it.accountId == owner })
+    }
+
+    internal fun onSubscriptionAttention(host: HostModel, event: JsonElement?) {
+        val alerts = subscriptionAlerts ?: return
+        val epoch = host.state.value.onlineEpoch ?: return
+        if (account.status.value is AccountStatus.SigningIn) return
+        val login = subscriptionLogin()
+        val owner = host.currentKnownHost.accountId
+        fun current() = hostModels[host.id] === host && !host.isDeviceForgotten &&
+            host.state.value.onlineEpoch == epoch && subscriptionLogin() == login &&
+            host.currentKnownHost.accountId == owner && (owner == null || owner == currentSignedInAccountId())
+        if (!current()) return
+        alerts.syncLogin(login)
+        scope.launch {
+            alerts.receive(host.id, event, host::notificationChoices) {
+                // Reading preferences can suspend and may also supply a new signing key.
+                if (!current()) return@receive null
+                subscriptionHosts()
+            }
+        }
+    }
+
     /**
      * Shows what a computer says needs the user, as its own window would, while this process
      * lives: by this device's choices for that computer, never for the session on screen, and a
@@ -1029,12 +1064,20 @@ class AppModel(val context: Context) {
                     }
                 }
             }
+            subscriptionAlerts?.let { alerts ->
+                launch {
+                    targetScope.account.sessions.collect {
+                        if (activeScope === targetScope) alerts.syncLogin(subscriptionLogin())
+                    }
+                }
+            }
             val initialRegionsReady = CompletableDeferred<Unit>()
             launch {
                 var lastSettledAccountId: String? = (targetScope.account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
                 var initialized = false
                 targetScope.account.status.collect { status ->
                     if (activeScope !== targetScope) return@collect
+                    subscriptionAlerts?.syncLogin(subscriptionLogin())
                     externalPairing.invalidateSession()
                     val transition = PreSignInLocalState.evaluateAccountTransition(status, lastSettledAccountId)
                     if (transition.ignoreTransitional) {
@@ -1383,6 +1426,8 @@ class AppModel(val context: Context) {
         offlineAutoHealJob?.cancel()
 
         // Disconnect and purge every in-memory host, request, notification digest, and avatar from the previous instance.
+        subscriptionAlerts?.clear()
+        pendingExpiry = null
         val previousHostIds = hostModels.keys.toList()
         for (id in previousHostIds) {
             pairingRequests.onHostDropped(id)
@@ -1596,6 +1641,7 @@ class AppModel(val context: Context) {
             )
         }
         visibleHostsInitialized = true
+        subscriptionAlerts?.reconcile(subscriptionHosts())
         pendingExpiry?.let { notice ->
             pendingExpiry = null
             openSubscriptionNotice(notice)
@@ -2643,22 +2689,24 @@ class AppModel(val context: Context) {
     private var pendingExpiry: PushNotice? = null
 
     fun openSubscriptionNotice(notice: PushNotice) {
-        if (!subscriptionPlansEnabled || notice.kind != PushNotice.Kind.SUBSCRIPTION_EXPIRY) return
+        val alerts = subscriptionAlerts ?: return
+        if (notice.kind != PushNotice.Kind.SUBSCRIPTION_EXPIRY) return
         if (!visibleHostsInitialized) {
             pendingExpiry = notice
             return
         }
-        // Push identifies the signing key. Routes identify the paired connection instead.
-        val paired = hostModels.values.filterNot { it.isDeviceForgotten }.map { it.currentKnownHost }
-        val target = PushHosts.fromKnownHosts(paired).hosts.singleOrNull { it.id == notice.host } ?: return
-        val host = hostModels[target.appId] ?: return
-        val agent = notice.agentId
-        val route = when {
-            agent == null -> AppRoute.Usage(host.id)
-            agent.isBlank() || agent.length > 200 -> return
-            else -> AppRoute.AgentDetail(host.id, agent)
-        }
+        if (!alerts.isCurrent(subscriptionLogin())) return
+        val hostId = alerts.target(notice, subscriptionHosts()) ?: return
+        val route = AppRoute.Usage(hostId, subscriptionTag = notice.tag)
         _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = listOf(route))
+    }
+
+    // A tap can wait behind the app lock or come back in a restored navigation stack.
+    internal fun canOpenUsage(route: AppRoute.Usage): Boolean {
+        val tag = route.subscriptionTag ?: return true
+        val alerts = subscriptionAlerts ?: return false
+        return alerts.isCurrent(subscriptionLogin()) &&
+            alerts.matches(route.hostId ?: return false, tag, subscriptionHosts())
     }
 
     /** Opens Usage tab (pushing a host-scoped page when the active computer filter points elsewhere). */
@@ -2783,6 +2831,7 @@ class AppModel(val context: Context) {
 
     /** Clears pending shares when a host forgets this device. */
     fun onHostForgotten(hostId: String) {
+        subscriptionAlerts?.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
     }
 
@@ -3630,6 +3679,7 @@ class AppModel(val context: Context) {
                     publishingPairing = false
                 }
                 committed = true
+                subscriptionAlerts?.removeHost(id)
                 request.abort = null
                 request.deviceName?.takeIf { it != _state.value.chosenDeviceName }?.let(::setChosenDeviceName)
                 previous?.let {
@@ -3811,6 +3861,7 @@ class AppModel(val context: Context) {
 
     /** Removes a paired host, clears its offline caches, and unregisters its own relay from probing. */
     fun removeHost(hostId: String) {
+        subscriptionAlerts?.removeHost(hostId)
         pairingRequests.onHostDropped(hostId)
         requests.removeHost(hostId)
         agentInbox.removeHost(hostId)

@@ -255,18 +255,9 @@ import type { PluginProfiles } from './plugin-profiles'
 import { isUrlProxyRestricted } from './plugin-job-network'
 import { managedProxy, type PluginJobRunnerDeps } from './plugin-job-runner'
 import type { MarketKeys } from './market-keys'
-import {
-  computerAppIcon,
-  computerUseStatus,
-  openAccessibilitySettings,
-  requestComputerPermission,
-} from './computer-use'
-import {
-  fullDiskAccessStatus,
-  openFullDiskAccessSettings,
-  recoveryForFailedStart,
-  startYuyuAppDrag,
-} from './file-access'
+import { computerAppIcon, computerUseStatus, openAccessibilitySettings } from './computer-use'
+import { fullDiskAccessStatus, recoveryForFailedStart, startYuyuAppDrag } from './file-access'
+import { requestMacPermission } from './mac-permission-panel'
 import { framesSettled, hasPendingFrame, isRevoked } from './subframes'
 import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
@@ -3098,11 +3089,11 @@ export function registerIpcHandlers({
     void areaCapture.start()
   })
   handle('area-capture:take', 0, () => areaCapture.take())
-  handle('computer:request-permission', 1, (_, kind) => {
-    if (!isComputerPermissionKind(kind)) {
+  handle('computer:request-permission', 2, (_, kind, both) => {
+    if (!isComputerPermissionKind(kind) || typeof both !== 'boolean') {
       throw new Error('The permission must be accessibility or screen-recording')
     }
-    return requestComputerPermission(kind)
+    return requestMacPermission({ permission: kind, both })
   })
   handle('computer:app-icon', 1, (_, path) => computerAppIcon(absolutePath(path)))
   handle('file-access:status', 0, () => fullDiskAccessStatus())
@@ -3113,7 +3104,9 @@ export function registerIpcHandlers({
   handle('file-access:restart', 0, () => {
     quit.restart(() => prepareRelaunch(isDebugRun()))
   })
-  handle('file-access:open-settings', 0, () => openFullDiskAccessSettings())
+  handle('file-access:open-settings', 0, () =>
+    requestMacPermission({ permission: 'full-disk-access', both: false }),
+  )
   handle('file-access:start-app-drag', 0, (caller) => startYuyuAppDrag(caller.event.sender))
   handle('browser:allowed-sites', 0, () => browserViews.allowedSites())
   handle('browser:remove-allowed-site', 2, (_, projectPath, origin) => {

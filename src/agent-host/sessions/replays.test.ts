@@ -195,10 +195,14 @@ async function setup(agentId: AgentId = 'pi') {
     onSignedIn: () => () => {},
     onAccountChanged: () => () => {},
   } as unknown as AgentManager
+  const notices: string[] = []
   const removed: string[] = []
   const watched: { sessionId: string; ports: string[] }[] = []
   const events = new Proxy(
     {
+      attention: (...args: Parameters<SessionEvents['attention']>) => {
+        if (args[4]) notices.push(args[4].id)
+      },
       removed: (id: string) => removed.push(id),
       patches: (batch: { sessionId: string }, ports: string[]) =>
         watched.push({ sessionId: batch.sessionId, ports }),
@@ -289,6 +293,7 @@ async function setup(agentId: AgentId = 'pi') {
     idOf,
     startChild,
     ask,
+    notices,
     removed,
     watched,
     stored: threads.stored,
@@ -359,6 +364,72 @@ describe.each(['pi', 'antigravity'] as const)('a branch switch of %s that fails'
     expect(entries.at(-1)).toMatchObject({ permission: { options: [{ id: 'yes' }, { id: 'no' }] } })
     expect(session.status).toBe('awaiting_permission')
     expect(h.sessions.pendingRequests(child)).toHaveLength(1)
+  })
+
+  it('accepts an answer while history shows the tool without its request', async () => {
+    const h = await setup(agentId)
+    const child = h.startChild()
+    const asked = h.ask('t1')
+    const [request] = h.sessions.pendingRequests(child)
+    h.script.branch = async () => {
+      h.apply(CHILD, adds(tool('t1', 'pending')))
+      await h.sessions.respond(child, request!.id, { optionId: 'yes' })
+      throw new Error('failed')
+    }
+    await expect(h.sessions.switchBranch(h.root, 'leaf')).rejects.toThrow('failed')
+    await expect.poll(() => asked.answer, POLL).toEqual({ optionId: 'yes' })
+  })
+
+  it('notifies for a new request before history restores the tool', async () => {
+    const h = await setup(agentId)
+    const child = h.startChild()
+    h.script.branch = async () => {
+      h.ask('t1')
+      const [request] = h.sessions.pendingRequests(child)
+      expect(h.notices).toEqual([request!.id])
+      throw new Error('failed')
+    }
+    await expect(h.sessions.switchBranch(h.root, 'leaf')).rejects.toThrow('failed')
+    expect(h.notices).toHaveLength(1)
+  })
+
+  it('rejects an answer during replay if the same request shows a changed command', async () => {
+    const h = await setup(agentId)
+    const child = h.startChild()
+    h.script.branch = async () => {
+      h.apply(CHILD, adds({ ...tool('t2', 'pending'), rawInput: 'pwd' }))
+      const asked = h.ask('t2')
+      const [request] = h.sessions.pendingRequests(child)
+      h.apply(CHILD, [{ op: 'entry.update', id: 't2', changes: { rawInput: 'ls' } }])
+      expect(h.sessions.pendingRequests(child)).toMatchObject([{ id: request!.id }])
+      // A second tap on the old notification must not bypass the first refusal.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(() => h.sessions.respond(child, request!.id, { optionId: 'yes' })).toThrow()
+      }
+      expect(asked.answer).toBeNull()
+      throw new Error('failed')
+    }
+    await expect(h.sessions.switchBranch(h.root, 'leaf')).rejects.toThrow('failed')
+  })
+
+  it('accepts only the replacement request after replay reconciles a changed command', async () => {
+    const h = await setup(agentId)
+    const child = h.startChild()
+    h.script.branch = async () => {
+      h.apply(CHILD, adds({ ...tool('t2', 'pending'), rawInput: 'pwd' }))
+      h.ask('t2')
+      h.apply(CHILD, [{ op: 'entry.update', id: 't2', changes: { rawInput: 'ls' } }])
+      expect(h.notices).toHaveLength(1)
+      expect(() => h.sessions.respond(child, h.notices[0]!, { optionId: 'yes' })).toThrow()
+      throw new Error('failed')
+    }
+    await expect(h.sessions.switchBranch(h.root, 'leaf')).rejects.toThrow('failed')
+    expect(h.notices).toHaveLength(2)
+    const [old, current] = h.notices
+    expect(current).not.toBe(old)
+    expect(() => h.sessions.respond(child, old!, { optionId: 'yes' })).toThrow()
+    await h.sessions.respond(child, current!, { optionId: 'yes' })
+    expect(h.sessions.pendingRequests(child)).toEqual([])
   })
 
   it('shows a request answered meanwhile as answered', async () => {

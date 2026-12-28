@@ -1857,6 +1857,7 @@ fun BotChatScreen(
                             sessionState.hasOlder,
                             botSessionStatus,
                             botSessionOrigin,
+                            sessionState.summary?.supportsTargetedRetry,
                             hostOnline,
                         ) {
                             resolveNoticeCardActionsMap(
@@ -1864,6 +1865,7 @@ fun BotChatScreen(
                                 hasOlder = sessionState.hasOlder,
                                 status = botSessionStatus,
                                 origin = botSessionOrigin,
+                                allowLatePlan = sessionState.summary?.supportsTargetedRetry == true,
                                 isOnline = hostOnline,
                                 isArchived = false,
                             )
@@ -2394,7 +2396,7 @@ fun BotChatScreen(
                                             entry = entry.entry,
                                             actions = botNoticeActionsById[entry.entry.id] ?: NoticeCardActions(),
                                             actionBusy = sessionState.noticeActionBusy,
-                                            onRetry = { sessionModel?.retryTurn() },
+                                            onRetry = { sessionModel?.retryTurn(failure = sessionState.retryFailure) },
                                             onResume = { sessionModel?.resumeTurn() },
                                             onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
                                             onLinkClick = { url -> handleBotLink(url) },
