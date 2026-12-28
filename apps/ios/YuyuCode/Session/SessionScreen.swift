@@ -1576,11 +1576,11 @@ struct SessionScreen: View {
   @ViewBuilder private var barTitle: some View {
     if let task = suggestions.runningTask, !isStep, !renaming, summary != nil {
       WorkflowTabs(
-        task: task, source: model.host.workflowSource(of: task), away: model.host.isCutOff, at: .source, menu: titleMenu
+        task: task, source: model.host.workflowSource(of: task), away: model.host.isCutOff, at: .source,
+        room: titleWidth, menu: titleMenu
       ) {
         openTask(task.id)
       }
-      .frame(maxWidth: min(titleWidth, 380))
     } else {
       titleItem
     }

@@ -14,6 +14,8 @@ struct WorkflowTabs: View {
   let at: Half
   /// The other half is a page of its own, rather than another face of this one.
   var leaves = true
+  /// How wide the bar lets them be. They fill a phone's, and take what they need of a wider one.
+  let room: CGFloat
   var menu: (() -> [PopItem])?
   let go: () -> Void
   /// The pill goes ahead of the page it leads to.
@@ -29,6 +31,7 @@ struct WorkflowTabs: View {
       half(.workflow)
     }
     .padding(4)
+    .frame(idealWidth: room < 380 ? room : nil, maxWidth: min(room, 380))
     .yuyuGlass(in: Capsule())
     .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: pill)
     .accessibilityElement(children: .contain)

@@ -46,6 +46,8 @@ struct TaskScreen: View {
   @State private var panelSummary = PanelSummary()
   @State private var markedRead = false
   @State private var keyboard = KeyboardInsetObserver()
+  /// The page's width, which leaves the bar's two halves their room.
+  @State private var width: CGFloat = 0
 
   init(host: HostModel, taskId: String) {
     _model = State(initialValue: TaskPageModel(host: host, taskId: taskId))
@@ -94,6 +96,11 @@ struct TaskScreen: View {
       }
     }
     .deskGround()
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.width
+    } action: {
+      width = $0
+    }
     .toolbarVisibility(.hidden, for: .tabBar)
     .toolbarVisibility(.visible, for: .navigationBar)
     .toolbar {
@@ -475,15 +482,18 @@ struct TaskScreen: View {
   /// The two halves; a workflow that came from no conversation has its own name there.
   @ViewBuilder private func title(_ task: TaskSummary) -> some View {
     let source = source
+    let room = CGFloat(
+      SessionViewportLayout.titleWidth(
+        containerWidth: width, hasBackButton: true, hasWaitingBadge: false, verticalBarEdge: nil))
     if source == .none || source == .checking && sourceId == nil {
       titleButton(task).disabled(!host.state.isConnected)
     } else if lost, source.isLost {
-      WorkflowTabs(task: task, source: source, away: host.isCutOff, at: .source, leaves: false) {
+      WorkflowTabs(task: task, source: source, away: host.isCutOff, at: .source, leaves: false, room: room) {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { lost = false }
       }
     } else {
       WorkflowTabs(
-        task: task, source: source, away: host.isCutOff, at: .workflow, leaves: source.session != nil,
+        task: task, source: source, away: host.isCutOff, at: .workflow, leaves: source.session != nil, room: room,
         menu: host.state.isConnected ? { menuItems(task) } : nil, go: goToSource)
     }
   }
