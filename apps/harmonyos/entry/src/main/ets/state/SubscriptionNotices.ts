@@ -75,6 +75,15 @@ function subscriptionKeys(event: SubscriptionEvent): string[] {
   return Array.from(keys);
 }
 
+// Only a complete snapshot can retract pending items. Older flat alerts have no item list.
+export function activeSubscriptionKeys(raw: Object): Set<string> | undefined {
+  const event = raw as SubscriptionEvent;
+  if (!Array.isArray(event.items) || (event.level !== 'soon' && event.level !== 'stopped') ||
+    typeof event.key !== 'string' || !event.key.trim()) return undefined;
+  const keys = subscriptionKeys(event);
+  return keys.length > 0 || subscriptionWithdrawal(raw) ? new Set<string>(keys) : undefined;
+}
+
 export function subscriptionNotice(raw: Object, source: SubscriptionNoticeSource,
   showDetails: boolean, seen: Set<string>): SubscriptionNotice | undefined {
   const event = raw as SubscriptionEvent;

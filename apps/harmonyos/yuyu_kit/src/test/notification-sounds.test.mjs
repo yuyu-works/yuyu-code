@@ -398,6 +398,24 @@ test('a late tap cannot revive a withdrawn subscription or release its replaceme
   assert.equal(send(expired), false);
 });
 
+test('a newer snapshot can withdraw one member while the mixed alert is waiting', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  const soon = { key: 'second', agentId: 'other', soon: { days: 3 } };
+  const batch = { kind: expired.kind, level: 'stopped', key: 'batch', keys: ['first', 'second'],
+    items: [expired.items[0], soon] };
+  const send = raw => app.handleHostSoundEvent('host:attention', raw, expiryHost);
+  app.setSoundChoice('error', 'basso');
+  app.setSoundChoice('turnEnded', 'glass');
+  send(batch);
+  send({ ...expired, key: soon.key, level: 'soon', agentId: soon.agentId, items: [soon] });
+  await new Promise(setImmediate);
+  assert.deepEqual(phone.published, ['yuyu_sound_glass.wav']);
+  assert.equal(send(expired), true);
+  await new Promise(setImmediate);
+  assert.deepEqual(phone.published, ['yuyu_sound_glass.wav', 'yuyu_sound_basso.wav']);
+});
+
 test('withdrawal waits for a publish in flight and runs before a fresh alert', async () => {
   const phone = controller({ dates: true });
   const app = phone.start();

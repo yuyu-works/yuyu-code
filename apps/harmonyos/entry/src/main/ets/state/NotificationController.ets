@@ -54,7 +54,7 @@ import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
-import { subscriptionNotice, subscriptionWithdrawal } from './SubscriptionNotices';
+import { activeSubscriptionKeys, subscriptionNotice } from './SubscriptionNotices';
 import type { SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
@@ -682,10 +682,15 @@ class NotificationController {
     if (eventType === 'host:attention' && raw && (raw as Record<string, Object>)['kind'] === 'subscription-expiry') {
       if (!SUBSCRIPTION_DATES || !source?.hostId || !canIUse('SystemCapability.Notification.Notification')) return false;
       const id = stableNotificationId('subscription/' + source.hostId);
-      if (subscriptionWithdrawal(raw)) {
+      const active = activeSubscriptionKeys(raw);
+      if (active !== undefined) {
         for (const pending of this.pendingExpiry) {
-          if (pending.link.hostId === source.hostId) this.pendingExpiry.delete(pending);
+          if (pending.link.hostId === source.hostId && pending.keys.some((key: string): boolean => !active.has(key))) {
+            this.pendingExpiry.delete(pending);
+          }
         }
+      }
+      if (active?.size === 0) {
         // Cancel after any publish already handed to the system, before a replacement can post.
         this.expirySync = this.expirySync.then((): Promise<void> => this.cancelById(id));
         return false;
