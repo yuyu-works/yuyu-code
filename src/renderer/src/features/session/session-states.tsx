@@ -421,6 +421,7 @@ export function FailedState({
 
 /** A failure's next steps: Retry, and Report a problem with the error and where it happened. */
 export function FailedActions({
+  retryRef,
   children,
   onRetry,
   retrying = false,
@@ -430,6 +431,7 @@ export function FailedActions({
   className,
   action,
 }: {
+  retryRef?: Ref<HTMLButtonElement>
   onRetry?: () => void
   children?: ReactNode
   retrying?: boolean
@@ -448,6 +450,7 @@ export function FailedActions({
       {onRetry && (
         <Button
           size="compact"
+          ref={retryRef}
           variant={action ? 'outline' : undefined}
           disabled={retrying}
           onClick={onRetry}

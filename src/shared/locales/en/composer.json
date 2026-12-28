@@ -224,6 +224,7 @@
     "switchModel": "Switch model"
   },
   "usage": {
+    "subscriptionStopped": "Subscription stopped",
     "title": "Usage",
     "contextPercent": "Context {{percent}}% used",
     "contextPercentStale": "Context {{percent}}% used at last reading; retrying",

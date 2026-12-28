@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { displaySpeed } from '@shared/output-speed'
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { limitsForModel } from '@shared/plan-limits'
 import { authoritativeExpiry, cacheExpiry } from '@shared/prompt-cache'
 import type { SwarmMemberInfo } from '@shared/swarm'
@@ -106,6 +107,13 @@ function useReadings({
       }
     }),
   )
+  const subscriptionStopped = useAgentsStore(
+    (s) =>
+      SUBSCRIPTION_NOTICES &&
+      !activeProviderId &&
+      !!limitAgentId &&
+      !!agentsOn(s, hostId).byId[limitAgentId]?.subscription?.stopped,
+  )
   const nativeLimits = useAgentNewestLimits(hostId, activeProviderId ? null : limitAgentId)
   const external = useComposerProviderLimits(hostId, activeProviderId, providerLimitModel)
   const limits = (activeProviderId ? external?.limits : nativeLimits) ?? NO_LIMITS
@@ -128,6 +136,7 @@ function useReadings({
       : cacheExpiry({ agentId, config: [...config], usage: meters.usage }, agentAccount)
   return {
     ...meters,
+    subscriptionStopped,
     limits,
     holding,
     account,
@@ -163,6 +172,7 @@ const contextOf = (read: Readings, foot: ComposerFootProps) => ({
   lastRequest: read.lastRequest,
   context: read.context,
   limits: read.limits,
+  subscriptionStopped: read.subscriptionStopped,
   holding: read.holding,
   account: read.account,
   model: foot.model,
@@ -302,7 +312,7 @@ function useFootData(foot: ComposerFootProps, read: Readings): ComponentData<'co
           },
         }
       : {}),
-    ...limitsData(read.holding, now),
+    ...limitsData(read.subscriptionStopped ? NO_LIMITS : read.holding, now),
     ...(window
       ? {
           context: {

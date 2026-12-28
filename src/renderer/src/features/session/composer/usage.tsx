@@ -349,6 +349,7 @@ export function ContextButton({
   sessionId,
   agentId,
   limitAgentId,
+  subscriptionStopped,
   externalSourceKey,
   agentName,
   idle,
@@ -373,6 +374,7 @@ export function ContextButton({
   agentId: AgentId
   /** 待切换智能体时用于刷新套餐限额的目标智能体 ID；未传时默认跟随 agentId，为 null 时跳过刷新。 */
   limitAgentId?: AgentId | null
+  subscriptionStopped?: boolean
   /** External quota source key refreshed when opening the popover on a custom Model API session. */
   externalSourceKey?: string | null
   /** Display name of the current agent, used in context estimate notes. */
@@ -418,7 +420,8 @@ export function ContextButton({
   const activeLimit = subscribed ? activeModelLimit(holding, now) : null
   const showContext = indicators.includes('context')
   const showQuota = indicators.includes('quota')
-  const hasQuota = showQuota && activeLimit !== null && activeLimit.usedPercent !== null
+  const stopped = showQuota && subscriptionStopped
+  const hasQuota = showQuota && !stopped && activeLimit !== null && activeLimit.usedPercent !== null
   const quotaReset =
     hasQuota && activeLimit?.resetsAt && activeLimit.resetsAt > now
       ? planReset(activeLimit.resetsAt, now)
@@ -438,7 +441,7 @@ export function ContextButton({
   const key = !pending && usage && usage.size > 0 ? contextKey(usage) : null
   const waiting = !!key && (!read || (!read.loading && read.key !== key))
   useContextRead(sessionId, key, direct && !closed && !context && !read?.error && waiting)
-  if (!trigger && !hasContext && !hasQuota && !hasCacheHit) return null
+  if (!trigger && !hasContext && !stopped && !hasQuota && !hasCacheHit) return null
   const sized = !!shown && shown.size > 0
   const share = !pending && sized ? shown.used / shown.size : 0
   const tone = pending ? 'low' : contextTone(share)
@@ -481,6 +484,7 @@ export function ContextButton({
           : undefined
   const ariaParts: string[] = []
   if (hasCacheHit) ariaParts.push(cacheHitText)
+  if (stopped) ariaParts.push(t('usage.subscriptionStopped'))
   if (hasQuota && activeLimit && quotaPercent !== null) {
     ariaParts.push(
       t(limitView === 'left' ? 'usage.limits.left' : 'usage.limits.used', {
@@ -548,6 +552,9 @@ export function ContextButton({
               <Glyph icon={Database01Icon} size={13} />
               <span className="tabular kettu-tray-hit__percent">{hitPercent(cacheHit)}</span>
             </span>
+          )}
+          {!trigger && stopped && (
+            <span className="font-medium text-danger">{t('usage.subscriptionStopped')}</span>
           )}
           {!trigger && hasQuota && activeLimit && quotaPercent !== null && (
             <span

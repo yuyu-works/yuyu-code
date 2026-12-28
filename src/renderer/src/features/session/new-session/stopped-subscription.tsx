@@ -1,11 +1,4 @@
-import {
-  useEffectEvent,
-  useId,
-  useLayoutEffect,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from 'react'
+import { useEffectEvent, useId, useLayoutEffect, type ReactNode, type RefObject } from 'react'
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
@@ -16,21 +9,9 @@ import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { clockTime, daysBefore, limitWindowName, monthDayTime } from '@renderer/lib/format'
 import { limitPercent, type LimitView } from '@renderer/lib/plan-limit'
-import { refreshLimits } from '@renderer/stores/usage'
+import { renewalPage, useSubscriptionCheck } from '../subscription-check'
 import type { PickerAlternative } from './picker-subscription'
 import './picker-subscription.css'
-
-function renewalPage({ harnessId, account }: AgentStatus): string | null {
-  if (harnessId === 'claude-code') return 'https://claude.ai/settings/billing'
-  if (harnessId === 'codex') return 'https://chatgpt.com/'
-  if (
-    (harnessId === 'antigravity' || harnessId === 'gemini') &&
-    /^Google AI (Pro|Ultra|Ultra Lite)$/i.test(account?.label.trim() ?? '')
-  ) {
-    return 'https://one.google.com/settings'
-  }
-  return null
-}
 
 export function StoppedSubscription({
   status,
@@ -54,7 +35,7 @@ export function StoppedSubscription({
   focusRail: () => void
 }) {
   const { t } = useTranslation('agents', { keyPrefix: 'pickerSubscription' })
-  const [check, setCheck] = useState<'idle' | 'checking' | 'failed'>('idle')
+  const { check, recheck } = useSubscriptionCheck(status, hostId)
   const titleId = useId()
   const descriptionId = useId()
   // A live recovery replaces this panel and its focused action with the model list.
@@ -75,17 +56,6 @@ export function StoppedSubscription({
       : days === 1
         ? t('seenYesterday', { time: clockTime(stopped.at) })
         : monthDayTime(stopped.at)
-
-  async function recheck() {
-    if (check === 'checking') return
-    setCheck('checking')
-    try {
-      await refreshLimits(status.id, hostId, { force: true })
-      setCheck('idle')
-    } catch {
-      setCheck('failed')
-    }
-  }
 
   return (
     <section

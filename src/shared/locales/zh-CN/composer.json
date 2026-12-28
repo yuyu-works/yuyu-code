@@ -224,6 +224,7 @@
     "switchModel": "切换模型"
   },
   "usage": {
+    "subscriptionStopped": "订阅停了",
     "title": "用量",
     "contextPercent": "上下文已使用 {{percent}}%",
     "contextPercentStale": "上次读取的上下文用量为 {{percent}}%，正在重试",
