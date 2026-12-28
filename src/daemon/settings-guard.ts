@@ -25,7 +25,7 @@ export async function flushDaemonSettings(settings: Pick<SettingsStore, 'flush'>
 }
 
 /**
- * Ensures `settings.json` is writable and reloads any external edits on disk (refusing corrupt or
+ * Ensures `settings.json` is writable and reloads any external edits on disk (refusing unreadable or
  * newer-version files with `ControlError('unavailable', ...)`).
  */
 export async function syncWritableDaemonSettings(
@@ -45,7 +45,7 @@ export async function syncWritableDaemonSettings(
 }
 
 /**
- * Checks that `settings.json` is writable, reloads any external edits on disk (refusing corrupt or
+ * Checks that `settings.json` is writable, reloads any external edits on disk (refusing unreadable or
  * newer-version files before mutating memory), applies `mutate`, maps validation errors to
  * `ControlError('invalid_params')`, and flushes to disk before reporting success.
  */

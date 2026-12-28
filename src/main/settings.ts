@@ -284,34 +284,16 @@ function mergeExternalSettings(
 function parseValidatedExternalDisk(
   read: SettingsDiskRead,
   base: SettingsFile,
-  savedListen: DirectListen | undefined,
-): SettingsFile {
-  if (read.kind === 'failed') {
-    throw nonRetryableSettingsError(
-      `Could not read settings.json (${read.reason}); changes were not saved.`,
-    )
-  }
-  if (read.kind === 'unreadable') {
-    throw nonRetryableSettingsError(
-      `settings.json is corrupt (${read.reason}); changes were not saved.`,
-    )
-  }
-  if (read.kind === 'missing') {
-    const defaults = parseSettingsFile({ version: SETTINGS_VERSION }).settings
-    if (savedListen !== undefined) defaults.remote.direct.listen = savedListen
-    return withDirectPort(defaults, randomDirectPort)
-  }
+  onNewer: () => void,
+): SettingsFile | null {
+  if (read.kind === 'failed') throw new SettingsError(read.reason)
+  if (read.kind !== 'ok') return null
   const parsed = parseSettingsFile(read.value)
   if (parsed.readOnly) {
-    throw nonRetryableSettingsError(
-      'settings.json comes from a newer version of the app; changes were not saved.',
-    )
+    onNewer()
+    throw nonRetryableSettingsError('settings.json comes from a newer version of the app')
   }
-  if (parsed.problems.length > 0) {
-    throw nonRetryableSettingsError(
-      `settings.json is invalid (${parsed.problems.join('; ')}); changes were not saved.`,
-    )
-  }
+  if (parsed.problems.length > 0) return null
   // Keep an existing direct port when a hand-edited file omitted it instead of re-rolling it.
   if (
     parsed.settings.remote.direct.enabled &&
@@ -1002,6 +984,18 @@ export class SettingsStore {
     return this.writer === null
   }
 
+  get newerVersion(): boolean {
+    return this.readOnlyFile
+  }
+
+  private readonly markNewer = (): void => {
+    if (this.readOnlyFile) return
+    this.readOnlyFile = true
+    this.writer = null
+    this.listenWriter = null
+    this.tell(this.current, new Set())
+  }
+
   /** The synced settings whose value is a default that was never chosen or synced here. */
   unsetKeys(): string[] {
     return [...this.unset]
@@ -1308,11 +1302,7 @@ export class SettingsStore {
     return this.writer?.flushWritten() ?? Promise.resolve(true)
   }
 
-  /**
-   * Checks `settings.json` on disk for external edits and refreshes in-memory state when the file
-   * changed. When `strict` is true, rejects with `SettingsError` if the on-disk file is corrupt,
-   * unreadable, invalid, or written by a newer version of the app so callers never clobber it.
-   */
+  /** Keep live settings across removal or damage. Strict callers also need to know about I/O errors. */
   async syncFromDisk(options: { strict?: boolean } = {}): Promise<boolean> {
     if (!this.writer) return false
     if (this.writer.hasPending) {
@@ -1324,9 +1314,10 @@ export class SettingsStore {
       if (this.writer?.hasPending) return false
       const read = await readSettingsDiskState(filePath)
       if (this.writer?.hasPending || isDiskUnchanged(read, this.diskFingerprint)) return false
-      let external: SettingsFile
+      if (read.kind === 'missing') return false
+      let external: SettingsFile | null
       try {
-        external = parseValidatedExternalDisk(read, this.diskSnapshot, this.savedListen)
+        external = parseValidatedExternalDisk(read, this.diskSnapshot, this.markNewer)
       } catch (error) {
         log.warn(
           `External edit to settings.json cannot be applied: ${error instanceof Error ? error.message : String(error)}`,
@@ -1334,11 +1325,12 @@ export class SettingsStore {
         if (options.strict) throw error
         return false
       }
-      if (read.kind === 'missing') {
-        log.warn('settings.json was removed externally; resetting in-memory settings to defaults')
-      } else {
-        log.info('Reloaded external edits from settings.json')
+      if (!external) {
+        // Let the writer recheck the disk under lock before moving anything aside.
+        this.save()
+        return false
       }
+      log.info('Reloaded external edits from settings.json')
       const previous = this.current
       this.diskFingerprint = read.kind === 'ok' ? read.fingerprint : MISSING_DISK_FINGERPRINT
       this.diskSnapshot = structuredClone(external)
@@ -1356,14 +1348,35 @@ export class SettingsStore {
     const rawLocal = JSON.parse(serializedLocal) as Record<string, unknown>
     const local = parseSettingsFile(rawLocal).settings
     const read = await readSettingsDiskState(filePath)
-    if (isDiskUnchanged(read, this.diskFingerprint)) {
+    const writeLocal = async (): Promise<void> => {
       await writeFileAtomic(filePath, serializedLocal, 0o600)
       this.diskFingerprint = await recordSettingsWrite(filePath, serializedLocal)
       this.diskSnapshot = local
-      return
     }
-    const external = parseValidatedExternalDisk(read, this.diskSnapshot, this.savedListen)
-    const merged = mergeExternalSettings(this.diskSnapshot, local, external)
+    if (this.readOnlyFile) throw nonRetryableSettingsError(this.cannotSaveReason!)
+    if (read.kind === 'missing' || isDiskUnchanged(read, this.diskFingerprint)) return writeLocal()
+    const external = parseValidatedExternalDisk(read, this.diskSnapshot, this.markNewer)
+    let merged: SettingsFile | undefined
+    if (external) {
+      try {
+        merged = mergeExternalSettings(this.diskSnapshot, local, external)
+      } catch (error) {
+        if (!(error instanceof SettingsError)) throw error
+      }
+    }
+    if (!external || !merged) {
+      const latest = await readSettingsDiskState(filePath)
+      if (
+        read.kind === 'failed' ||
+        latest.kind === 'failed' ||
+        latest.fingerprint.hash !== read.fingerprint.hash ||
+        latest.fingerprint.identity !== read.fingerprint.identity
+      ) {
+        throw new SettingsError('Settings changed during recovery')
+      }
+      log.warn('Kept the previous settings file at ' + (await quarantineFile(filePath)))
+      return writeLocal()
+    }
     const rawDisk = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
     const unset = unsetIn(rawDisk, external)
     const localUnset = unsetIn(rawLocal, local)

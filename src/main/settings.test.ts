@@ -1,5 +1,5 @@
 import { defaultAgentPatch, startingAgent } from '@shared/agent-availability'
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8154,66 +8154,62 @@ describe('SettingsStore external edit detection and field-level merge (#12310)',
     }
   })
 
-  it('refuses to overwrite settings.json when externally replaced by a newer version, corrupt JSON, or invalid schema (#12310)', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'yuyu-settings-ext-guard-'))
-    const filePath = join(dir, 'settings.json')
-    try {
-      const store = await SettingsStore.load(dir)
-      store.update({ appearance: { textSize: 15 } })
-      await store.flush()
-
-      // 1. External edit upgrades file to a newer schema version.
-      const newerRaw = `${JSON.stringify({ version: 99999, appearance: { textSize: 20 } }, null, 2)}\n`
-      await writeFile(filePath, newerRaw, 'utf8')
-      store.update({ diagnostics: { verboseUntil: Date.now() + 60_000 } })
-      await expect(store.flush()).rejects.toThrow(/newer version/i)
-      expect(await readFile(filePath, 'utf8')).toBe(newerRaw)
-      expect(store.hasPendingWrite).toBe(false)
-
-      // 2. External edit leaves corrupt JSON.
-      await writeFile(filePath, '{ not valid json', 'utf8')
-      store.update({ diagnostics: { verboseUntil: null } })
-      await expect(store.flush()).rejects.toThrow(/corrupt/i)
-      expect(await readFile(filePath, 'utf8')).toBe('{ not valid json')
-      expect(store.hasPendingWrite).toBe(false)
-
-      // 3. External edit writes invalid field value.
-      const invalidRaw = `${JSON.stringify({ version: 1, proxy: { mode: 'bogus' } })}\n`
-      await writeFile(filePath, invalidRaw, 'utf8')
-      store.update({ appearance: { textSize: 16 } })
-      await expect(store.flush()).rejects.toThrow(/invalid/i)
-      expect(await readFile(filePath, 'utf8')).toBe(invalidRaw)
-      expect(store.hasPendingWrite).toBe(false)
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
+  it('keeps a newer file and reports read-only status immediately', async () => {
+    const path = join(dir, 'settings.json')
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { textSize: 17 } })
+    await store.flush()
+    const newer = JSON.stringify({ version: 99999, appearance: { textSize: 20 } })
+    await writeFile(path, newer)
+    const notices: boolean[] = []
+    store.onChange(() => notices.push(store.newerVersion))
+    store.update({ diagnostics: { verboseUntil: Date.now() + 60_000 } })
+    await expect(store.flush()).rejects.toThrow(/newer version/i)
+    expect(await readFile(path, 'utf8')).toBe(newer)
+    expect(store.readOnly).toBe(true)
+    expect(store.cannotSaveReason).toMatch(/newer version/i)
+    expect(notices.at(-1)).toBe(true)
+    expect(store.hasPendingWrite).toBe(false)
   })
 
-  it('applies only current changes onto defaults when settings.json was externally deleted (#12310)', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'yuyu-settings-ext-del-'))
-    const filePath = join(dir, 'settings.json')
-    try {
-      const store = await SettingsStore.load(dir)
-      store.update({ appearance: { textSize: 19 }, remote: { webRemoteAdmin: true } })
-      await store.flush()
+  it.each([
+    ['broken JSON', '{ not valid json'],
+    ['invalid settings', JSON.stringify({ version: 1, proxy: { mode: 'bogus' } })],
+  ])('keeps a copy of %s and persists the live settings', async (_, damaged) => {
+    const path = join(dir, 'settings.json')
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { textSize: 17 } })
+    await store.flush()
+    await writeFile(path, damaged)
+    expect(await store.syncFromDisk({ strict: true })).toBe(false)
+    store.update({ appearance: { theme: 'dark' } })
+    await store.flush()
+    const copy = (await readdir(dir)).find((name) => name.startsWith('settings.corrupt-'))
+    expect(await readFile(join(dir, copy!), 'utf8')).toBe(damaged)
+    expect(JSON.parse(await readFile(path, 'utf8')).appearance).toMatchObject({
+      textSize: 17,
+      theme: 'dark',
+    })
+    expect(store.hasPendingWrite).toBe(false)
+  })
 
-      await rm(filePath)
-      const until = Date.now() + 60_000
-      store.update({ diagnostics: { verboseUntil: until } })
-      await store.flush()
-
-      const saved = JSON.parse(await readFile(filePath, 'utf8'))
-      expect(saved.diagnostics.verboseUntil).toBe(until)
-      // Previously modified fields are not resurrected after external deletion.
-      // A default nobody chose stays absent so sync can distinguish it from an explicit choice.
-      expect(saved.appearance).not.toHaveProperty('textSize')
-      expect(parseSettingsFile(saved).settings.appearance.textSize).toBe(
-        DEFAULT_SETTINGS.appearance.textSize,
-      )
-      expect(saved.remote.webRemoteAdmin).toBe(DEFAULT_SETTINGS.remote.webRemoteAdmin)
-      expect(store.get().appearance.textSize).toBe(DEFAULT_SETTINGS.appearance.textSize)
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
+  it('retains all live preferences when settings.json is removed between saves', async () => {
+    const path = join(dir, 'settings.json')
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { textSize: 19 }, remote: { webRemoteAdmin: true } })
+    await store.flush()
+    const before = structuredClone(store.get())
+    await rm(path)
+    expect(await store.syncFromDisk({ strict: true })).toBe(false)
+    expect(store.get()).toEqual(before)
+    const until = Date.now() + 60_000
+    store.update({ diagnostics: { verboseUntil: until } })
+    await store.flush()
+    expect(parseSettingsFile(JSON.parse(await readFile(path, 'utf8'))).settings).toEqual({
+      ...before,
+      diagnostics: { verboseUntil: until },
+    })
+    expect(store.get().appearance.textSize).toBe(19)
+    expect(store.get().remote.webRemoteAdmin).toBe(true)
   })
 })

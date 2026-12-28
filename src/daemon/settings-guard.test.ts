@@ -178,7 +178,7 @@ describe('daemon settings-guard (#11701)', () => {
     expect(await readFile(newerFile, 'utf8')).toBe(newerText)
   })
 
-  it('reloads external edits before daemon writes and rejects newer-version/corrupt files without clobbering (#12310)', async () => {
+  it('reloads external edits before daemon writes and rejects newer-version files without clobbering (#12310)', async () => {
     const dir = await makeTempDir('yuyu-settings-daemon-ext-')
     const filePath = path.join(dir, 'settings.json')
     const store = await SettingsStore.load(dir)
