@@ -35,7 +35,7 @@ import { RowFrame, RowGroup, RowText } from './rows'
 import { useScopedDot } from './use-scoped-dot'
 
 /** Remove an agent; a default one simply stops being registered. */
-export function DangerGroup({ status }: { status: AgentStatus }) {
+export function DangerGroup({ status, separate }: { status: AgentStatus; separate?: boolean }) {
   const { api } = useHostScope()
   const { t } = useTranslation('settings')
   const [removing, setRemoving] = useState(false)
@@ -57,7 +57,7 @@ export function DangerGroup({ status }: { status: AgentStatus }) {
   return (
     <section className="k-group">
       <RowGroup>
-        {status.color && <ColorRow status={status} />}
+        {!separate && status.color && <ColorRow status={status} />}
         <RowFrame
           text={
             <RowText name={t('agents.remove.name')} description={t('agents.remove.description')} />
@@ -80,7 +80,7 @@ export function DangerGroup({ status }: { status: AgentStatus }) {
 }
 
 /** The dot an added agent's mark carries, chosen from the palette. */
-function ColorRow({ status }: { status: AgentStatus }) {
+export function ColorRow({ status }: { status: AgentStatus }) {
   const { api } = useHostScope()
   const { t } = useTranslation('settings')
   const color = useScopedDot(status)

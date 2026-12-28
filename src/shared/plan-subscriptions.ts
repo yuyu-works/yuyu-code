@@ -181,6 +181,7 @@ export function subscriptionTargets(
 
 export interface SubscriptionIO {
   enabled: boolean
+  inScope?(): boolean
   current(target: PlanTarget): boolean
   read(target: PlanTarget): Promise<PlanAgent | undefined>
   write(host: string | null, params: SubscriptionChange & { agentId: AgentId }): Promise<void>
@@ -225,7 +226,12 @@ export async function saveSubscription(
       try {
         const agent = await io.read(target)
         if (!io.current(target)) return
-        if (!agent || !samePlanOwner(target.agent, agent) || !canEditSubscription(agent))
+        if (
+          io.inScope?.() === false ||
+          !agent ||
+          !samePlanOwner(target.agent, agent) ||
+          !canEditSubscription(agent)
+        )
           return target
         await io.write(target.hostId, {
           agentId: agent.id,

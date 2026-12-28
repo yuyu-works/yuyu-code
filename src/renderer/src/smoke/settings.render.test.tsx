@@ -11,15 +11,22 @@ import {
 } from '@shared/settings-catalog'
 import type { AgentId } from '@shared/thread'
 import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
-import { WORKBENCH_MIGRATION } from '@shared/yuyu/features'
+import * as features from '@shared/yuyu/features'
+import { AgentPage } from '@renderer/features/settings/agent-page'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
 import UsagePage from '@renderer/features/usage/usage-page'
 import { useAgentsStore } from '@renderer/stores/agents'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { hostScope, useSettingsHostStore } from '@renderer/stores/host-scope'
+import {
+  HostScopeContext,
+  hostScope,
+  LOCAL_SCOPE,
+  useSettingsHostStore,
+} from '@renderer/stores/host-scope'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { hostSettingsPart } from '@shared/remote/host-admin'
@@ -70,7 +77,11 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
       for (const [alias, expectedSection, expectedRow] of [
         ['bots', 'workflows', 'bots-manage'],
         ['usage', 'storage', 'from-computer'],
-        ['migration', 'storage', WORKBENCH_MIGRATION ? 'migration-orca' : 'migration-offline'],
+        [
+          'migration',
+          'storage',
+          features.WORKBENCH_MIGRATION ? 'migration-orca' : 'migration-offline',
+        ],
       ] as const) {
         act(() => openSettings(alias))
         await settle()
@@ -626,5 +637,61 @@ describe('Settings links', () => {
       useSettingsHostStore.setState({ hostId: null })
       guard.restore()
     }
+  })
+})
+
+describe('Agent subscription details', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('keeps back and rename available while the selected computer reconnects', async () => {
+    vi.spyOn(features, 'SUBSCRIPTION_ACCOUNTS', 'get').mockReturnValue(true)
+    seedStores()
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({
+      status: { ...status, hosts: [{ ...status.hosts![0]!, connection: { state: 'connecting' } }] },
+    })
+    useAgentsStore.setState(({ byId }) => ({
+      byId: {
+        ...byId,
+        codex: {
+          ...byId.codex!,
+          account: { kind: 'account', label: 'Pro', email: null },
+          subscription: { renews: false },
+        },
+      },
+    }))
+    const { container } = render(
+      <HostScopeContext.Provider value={{ ...LOCAL_SCOPE, hostId: 'studio' }}>
+        <AgentPage agentId="codex" />
+      </HostScopeContext.Provider>,
+    )
+    await settle()
+    expect(container.querySelector<HTMLButtonElement>('.k-detail-calendar')?.disabled).toBe(true)
+    for (const selector of ['.k-back', '.k-title-edit button']) {
+      const button = container.querySelector<HTMLButtonElement>(selector)!
+      expect(button.disabled).toBe(false)
+      expect.soft(button.closest('[inert]') === null, selector).toBe(true)
+    }
+  })
+
+  it('omits the date and email hint for an API key alone', async () => {
+    vi.spyOn(features, 'SUBSCRIPTION_ACCOUNTS', 'get').mockReturnValue(true)
+    seedStores()
+    useAgentsStore.setState(({ byId }) => ({
+      byId: {
+        ...byId,
+        codex: {
+          ...byId.codex!,
+          account: { kind: 'api_key', label: 'API Key', email: null },
+          apiKey: { set: true, providers: false },
+        },
+      },
+    }))
+    const { container } = render(<AgentPage agentId="codex" />)
+    await settle()
+    expect(container.querySelector('.k-detail-page')?.textContent).toContain('API Key')
+    expect(screen.queryByText(i18n.t('agents:detail.private'))).toBeNull()
   })
 })

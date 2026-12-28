@@ -494,3 +494,30 @@ describe('plan limit requests', () => {
     )
   })
 })
+
+describe('settings subscription', () => {
+  it('rejects a late settings read after changing computers and keeps it for retry', async () => {
+    const writes = new SubscriptionWrites()
+    const target = targets()[1]!
+    let selected = target.hostId
+    const saved: (string | null)[] = []
+    const io = {
+      enabled: true,
+      current: () => true,
+      inScope: () => selected === target.hostId,
+      read: async ({ agent }: PlanTarget) => agent,
+      write: async (id: string | null) => {
+        saved.push(id)
+      },
+    }
+    const pending = writes.apply(target, [target], io, { renews: true })
+    selected = null
+    await pending
+    expect(saved).toEqual([])
+    expect(writes.get(target).failed).toHaveLength(1)
+    selected = target.hostId
+    await writes.apply(target, [target], io)
+    expect(saved).toEqual(['two'])
+    expect(writes.empty).toBe(true)
+  })
+})
