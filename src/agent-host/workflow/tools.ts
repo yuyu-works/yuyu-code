@@ -388,8 +388,6 @@ export const WORKFLOW_TOOLS: Tool[] = [
       'directly from the user prompt and step hint. Omit model and effort (or pass null) to ' +
       'inherit the main session model and effort when offered by the chosen agent, or fall back to ' +
       'its configured/default model; only pass model or effort to override them for that step. ' +
-      'Keep reviewers independent of the work they review. On a read-only step, an agent ' +
-      'without a read-only sandbox needs user approval for each command. ' +
       'Give a one-line reason for each. Kettu checks that each pick can run, never whether it is ' +
       'a good one; a refused pick says why.',
     inputSchema: {

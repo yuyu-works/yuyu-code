@@ -55,8 +55,6 @@ export interface TaskPermissionPolicy {
   mode?: string
   /** True when narrowed to explicit read-only enforcement (e.g. step `options.permission: read-only`). */
   readOnly?: boolean
-  /** Original task ceiling for a user-approved mode change on a declared read-only step. */
-  readOnlyTaskLevel?: WorkflowPermissionMode
 }
 
 /** Strategy used when the user chooses "Always allow in this session" on a permission card. */
@@ -65,10 +63,6 @@ export type SessionAlwaysAllowAction =
 
 /** What a mode lets an agent do without asking: 1 asks before any change, 4 never asks. */
 export type ModeRank = 1 | 2 | 3 | 4
-
-export function hasReadOnlySandbox(harness: HarnessId): boolean {
-  return harness === 'codex' || harness === 'deepseek'
-}
 
 /** The rank of Full access modes across all ranked harnesses. */
 export const FULL_ACCESS_RANK: ModeRank = 4
@@ -538,8 +532,6 @@ export function isTaskPermissionPolicy(value: unknown): value is TaskPermissionP
   ) {
     return false
   }
-  if (o.readOnlyTaskLevel !== undefined && !isWorkflowPermissionMode(o.readOnlyTaskLevel))
-    return false
   if (o.readOnly !== undefined && typeof o.readOnly !== 'boolean') return false
   return true
 }
@@ -698,7 +690,6 @@ export function resolveSessionAlwaysAllowAction(input: {
   origin: string
   config: readonly ConfigOption[]
   hasRoutineScope: boolean
-  readOnlyTaskLevel?: WorkflowPermissionMode
   routineTurnEnded?: boolean
   isAutoFix?: boolean
   isPlainToolRequest: boolean
@@ -714,7 +705,6 @@ export function resolveSessionAlwaysAllowAction(input: {
     origin,
     config,
     hasRoutineScope,
-    readOnlyTaskLevel,
     routineTurnEnded = false,
     isAutoFix = false,
     isPlainToolRequest,
@@ -734,7 +724,7 @@ export function resolveSessionAlwaysAllowAction(input: {
     (origin === 'routine' && !routineTurnEnded) ||
     origin === 'bot_work' ||
     origin === 'subagent' ||
-    (hasRoutineScope && readOnlyTaskLevel === undefined) ||
+    hasRoutineScope ||
     isAutoFix
   ) {
     return null
@@ -744,14 +734,6 @@ export function resolveSessionAlwaysAllowAction(input: {
 
   if (!isRankedHarness(harness)) return null
 
-  let ceiling: ModeRank = FULL_ACCESS_RANK
-  if (readOnlyTaskLevel !== undefined) {
-    if (origin !== 'task' || !allowFullAccess || risk !== 'safe' || hasReadOnlySandbox(harness))
-      return null
-    ceiling = workflowPermissionRank(readOnlyTaskLevel)
-    if (ceiling <= 1) return null
-  }
-
   const modeId = modeOptionIdFor(agentId, config)
   const option = config.find((o) => o.id === modeId && o.type === 'select')
   if (!option) {
@@ -759,7 +741,6 @@ export function resolveSessionAlwaysAllowAction(input: {
     // user sub-sessions while Pi permission modes are off) still enforce tool permissions
     // in-process through Kettu's gate, so fall back to the session gate allow (restricted to
     // safe requests on user sub-sessions so sensitive/risky prompts stay guarded).
-    if (ceiling < FULL_ACCESS_RANK) return null
     if (harness === 'pi' && origin === 'task') return { kind: 'gate' }
     return harness === 'pi' && origin === 'user' && hasEnforcedGate && risk === 'safe'
       ? { kind: 'gate' }
@@ -771,7 +752,7 @@ export function resolveSessionAlwaysAllowAction(input: {
 
   // Antigravity switching into Full access requires a process restart with strict deadlock guards;
   // only offer switching from default/accept-edits into managed Auto mode (no restart required).
-  if (harness === 'antigravity' && ceiling >= 3) {
+  if (harness === 'antigravity') {
     if (
       !effective?.planning &&
       (option.value === 'default' || option.value === 'accept-edits') &&
@@ -791,7 +772,7 @@ export function resolveSessionAlwaysAllowAction(input: {
   const currentRank: ModeRank = effective?.planning
     ? 1
     : (permissionModeRank(harness, option.value) ?? 1)
-  const target = widestAllowedRankedMode(harness, ceiling, allowFullAccess, option)
+  const target = widestAllowedRankedMode(harness, FULL_ACCESS_RANK, allowFullAccess, option)
   if (!target) return null
   const targetRank = permissionModeRank(harness, target) ?? 1
   if (targetRank <= currentRank) return null

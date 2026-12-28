@@ -3318,8 +3318,6 @@ export interface PendingPermission {
 }
 
 export interface PermissionOption {
-  /** Host-selected target for a session grant capped by the task's permission. */
-  sessionMode?: string
   ruleMeta?: {
     label: MessageTemplate
     changes?: { label: MessageTemplate; place?: MessageTemplate; items?: string[] }[]

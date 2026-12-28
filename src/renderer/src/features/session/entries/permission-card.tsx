@@ -19,7 +19,6 @@ import { isFullAccessMode } from '@shared/agents'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
-  modeOptionIdFor,
   resolveSessionAlwaysAllowAction,
 } from '@shared/permission-modes'
 import { routineApprovalContext } from '@shared/routine-hold'
@@ -413,24 +412,18 @@ export function PermissionEntry({
       const baseOptions = permission.options.filter(
         (o) => o.id !== KETTU_ALLOW_SESSION_OPTION_ID && o.id !== KETTU_ALLOW_BOT_MCP_OPTION_ID,
       )
-      const resolved = sessionOption.sessionMode
-        ? {
-            kind: 'mode' as const,
-            optionId: modeOptionIdFor(agentId, config),
-            value: sessionOption.sessionMode,
-          }
-        : resolveSessionAlwaysAllowAction({
-            agentId,
-            origin: sessionView.origin ?? 'user',
-            config,
-            hasRoutineScope: Boolean(routine),
-            isPlainToolRequest: true,
-            toolKind: entry.toolKind,
-            risk,
-            heuristicRisky: false,
-            options: baseOptions,
-            allowFullAccess: true,
-          })
+      const resolved = resolveSessionAlwaysAllowAction({
+        agentId,
+        origin: sessionView.origin ?? 'user',
+        config,
+        hasRoutineScope: Boolean(routine),
+        isPlainToolRequest: true,
+        toolKind: entry.toolKind,
+        risk,
+        heuristicRisky: false,
+        options: baseOptions,
+        allowFullAccess: true,
+      })
       if (!resolved || resolved.kind !== 'mode') return null
       const modeOpt = config.find((o) => o.id === resolved.optionId)
       const rawName = choiceWords(modeOpt, resolved.value) ?? resolved.value

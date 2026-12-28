@@ -263,21 +263,7 @@ export function sessionsValidators(
         const refHostId = string(ref, 'hostId', ID_CHARS)
         const refSessionId = string(ref, 'sessionId', ID_CHARS)
         const refHostName = optionalString(ref, 'hostName', 256)
-        if (
-          ref.readOnlyTaskLevel !== undefined &&
-          (!isWorkflowPermissionMode(ref.readOnlyTaskLevel) ||
-            permissionMode !== 'ask' ||
-            bot ||
-            scope ||
-            parentId ||
-            ref.ownerInitiated)
-        ) {
-          throw invalidParams('Invalid remote read-only workflow step')
-        }
         remoteStartedBy = {
-          ...(ref.readOnlyTaskLevel !== undefined
-            ? { readOnlyTaskLevel: ref.readOnlyTaskLevel }
-            : {}),
           hostId: refHostId,
           sessionId: refSessionId,
           ...(refHostName !== undefined ? { hostName: refHostName } : {}),
