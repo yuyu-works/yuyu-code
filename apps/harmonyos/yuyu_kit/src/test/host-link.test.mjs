@@ -2360,6 +2360,7 @@ for (const resume of [true, false]) {
     for (const request of received) {
       await f.rounds[1].send({ type: 'response', id: request.id, result: { projectPath: request.params.projectPath } });
     }
+    await until(() => f.store.gitPanelWatches.size === 1);
     f.rounds[1].drop();
     assert.deepEqual((await f.delivered(2)).map(r => r.method), ['git.status']);
   });

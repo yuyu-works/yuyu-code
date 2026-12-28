@@ -144,6 +144,17 @@ export struct HostUpdatesPage {
     }
   }
 
+  @Builder
+  private DismissOffer() {
+    if (this.store.canDismissHostUpdate(this.hostId)) {
+      Button(hostAdminStrings(this.strings.language).updateDismiss)
+        .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
+        .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
+        .enabled(!this.store.hostUpdateBusy(this.hostId))
+        .onClick(this.update('dismiss'));
+    }
+  }
+
   build() {
     Column() {
       PageTitleBar({
@@ -275,11 +286,7 @@ export struct HostUpdatesPage {
                         .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick(this.update('restart'));
-                      Button(hostAdminStrings(this.strings.language).updateDismiss)
-                        .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                        .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
-                        .enabled(!this.store.hostUpdateBusy(this.hostId))
-                        .onClick(this.update('dismiss'));
+                      this.DismissOffer();
                     }.width('100%');
                   }.alignItems(HorizontalAlign.Start).width('100%');
                 } else if (this.status()!.stateKind === 'available') {
@@ -296,6 +303,7 @@ export struct HostUpdatesPage {
                       Text(hostAdminStrings(this.strings.language).updateLinkOnly)
                         .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                     }
+                    this.DismissOffer();
                   }.alignItems(HorizontalAlign.Start).width('100%');
                 } else if (this.status()!.stateKind === 'error') {
                   Text(this.status()!.errorMessage ?? yuyuUiCopy(this.strings.language).updateFailed)

@@ -273,7 +273,7 @@ test('a replaced computer offers removal and explains how to share again in both
     const words = personalAgentCopy(lang);
     assert.match(textOn(card), lang === 'zh' ? /没送到/ : /not delivered/i);
     assert.match(textOn(card), lang === 'zh' ? /这台电脑重新配对过，请重新分享/ : /paired again.*share/i);
-    assert.ok(!labels(card).includes(words.shareQueueRetry));
+    assert.ok(!labels(card).includes(words.shareRetry));
     assert.ok(labels(card).includes(words.shareQueueRemove));
     if (lang === 'zh') await press(card, words.shareQueueRemove);
   }
@@ -959,4 +959,21 @@ test('a covered share sheet leaves its original item available', async () => {
   assert.deepEqual(mac.store.offlineBotShares, []);
   assert.deepEqual(mac.asked, []);
   assert.deepEqual(mac.told, []);
+});
+
+test('both share actions have equal space for their English labels', () => {
+  const { page } = sharing(paired(), shared([note]));
+  const buttons = all(page, 'Button').filter(b => [DRAFT, HAND].includes(b.accessibilityText?.[0]));
+  assert.equal(buttons.length, 2);
+  assert.equal(buttons[0].layoutWeight[0], buttons[1].layoutWeight[0]);
+});
+
+test('failed shares offer retry, copy text and remove in order', () => {
+  const { store } = paired();
+  const { BotShareQueueCard } = load('components/BotShareQueueCard.ets', { ...parts, shareFailureReason, shareFailureTitle });
+  const share = { id: 'one', botId: 'bot', hostId: 'h1', botName: 'Helper', promptText: 'Hello', status: 'failed', fileNames: [] };
+  for (const lang of ['en', 'zh']) {
+    const card = open(BotShareQueueCard, { store, palette: {}, lang, shares: [share] });
+    assert.deepEqual(labels(card), lang === 'en' ? ['Retry', 'Copy text', 'Remove'] : ['重试', '复制文本', '移除']);
+  }
 });

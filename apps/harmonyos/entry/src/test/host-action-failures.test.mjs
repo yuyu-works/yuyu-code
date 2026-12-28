@@ -730,7 +730,8 @@ test('update actions share one pending call per computer across both pages', asy
       gate.resolve();
       await settled();
     }
-    assert.ok(controls(page).some(c => c.label === label), method);
+    assert.equal(controls(page).some(c => c.label === label), method !== 'dismiss', method);
+    assert.ok(!mac.store.hostUpdateBusy('h1'));
   }
 });
 
@@ -1662,4 +1663,42 @@ test('a read already in flight before the missing receipt cannot settle a new wr
   assert.equal(mac.page.setting('backgroundFetch'), true);
   assert.equal(mac.page.canChange(), true);
   mac.page.aboutToDisappear();
+});
+
+test('Update all uses contrasting ink for both fills', async () => {
+  const mac = await paired();
+  const sheet = await show(FleetUpdateSheet, mac);
+  sheet.palette = { control: 'blue', disabled: 'gray', ink: 'text', primaryInk: 'blue' };
+  for (const [enabled, fill, ink] of [[true, 'blue', '#FFFFFF'], [false, 'gray', 'text']]) {
+    sheet.canUpdateAll = () => enabled;
+    const button = all(sheet, 'Button').find(b => b.backgroundColor?.[0] === fill && b.layoutWeight);
+    assert.equal(button.enabled[0], enabled);
+    assert.equal(button.fontColor[0], ink);
+  }
+});
+
+test('dismissing an update hides only that version and keeps manual installation', async () => {
+  for (const status of [READY, AVAILABLE]) {
+    const mac = await paired(status);
+    const page = await show(HostUpdatesPage, mac);
+    const visible = label => controls(page).some(c => c.label === label);
+    const action = status === READY ? copy.updateRestartToInstall : copy.updateDownloadNow;
+    const old = controls(page).find(c => c.label === copy.updateDismiss);
+    mac.refuse = ERROR;
+    await press(page, copy.updateDismiss);
+    assert.equal(told.at(-1), REASON);
+    assert.ok(visible(copy.updateDismiss));
+    mac.refuse = undefined;
+    await press(page, copy.updateDismiss);
+    assert.ok(!visible(copy.updateDismiss));
+    assert.ok(visible(action));
+    old.press();
+    await settled();
+    assert.deepEqual(mac.asked, ['updates.dismiss', 'updates.dismiss']);
+    statusEvent(mac, { ...status, dismissed: '1.1.0' });
+    assert.ok(!visible(copy.updateDismiss));
+    statusEvent(mac, update({ kind: status.state.kind, version: '1.2.0' }, { dismissed: '1.1.0' }));
+    assert.ok(visible(copy.updateDismiss));
+    assert.ok(visible(action));
+  }
 });

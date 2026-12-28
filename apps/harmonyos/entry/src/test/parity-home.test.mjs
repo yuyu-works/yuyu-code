@@ -479,7 +479,7 @@ test('a project with only Bot work still opens, counting running sessions inside
   assert.equal(all(page, 'BotAvatarView').length, 2);
 });
 
-test('large waiting actions get the full line before tappable sub-session and member counts', () => {
+test('English waiting actions get the full line before tappable sub-session and member counts', () => {
   const children = Array.from({ length: 12 }, (_, i) => session('a', 'part' + i, {
     parentId: 'parent', phase: i === 0 ? 'needs_you' : 'idle', pendingRequestCount: i === 0 ? 1 : 0,
   }));
@@ -508,8 +508,8 @@ test('large waiting actions get the full line before tappable sub-session and me
     disclosure().onClick[0]();
     assert.ok(!textOn(page).includes(child));
     page.textSizeIndex = 2;
-    assert.equal(disclosure().constraintSize[0].maxWidth, '65%');
-    assert.ok(textOn(page).includes(subtitle));
+    assert.equal(disclosure().constraintSize[0].maxWidth, '100%');
+    assert.equal(textNodes(page).find(node => node.text === subtitle)?.set.width[0], '100%');
   }
 });
 

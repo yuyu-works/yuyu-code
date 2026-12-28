@@ -19418,6 +19418,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.updateAction(hostId, 'cancel')();
   }
 
+  canDismissHostUpdate(hostId: string): boolean {
+    const status = this.hostUpdateTrackersByHost[hostId]?.status;
+    if (!status || (status.stateKind !== 'ready' && status.stateKind !== 'available')) return false;
+    const version = updateTargetVersion(status);
+    return !!version && status.dismissed !== version;
+  }
+
   dismissHostUpdate(hostId: string, completed: boolean): () => Promise<void> {
     const owner = this.updateOwner(hostId);
     const tracker = this.hostUpdateTrackersByHost[hostId];
@@ -19427,7 +19434,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const current = (): boolean => {
       const latest = this.hostUpdateTrackersByHost[hostId]?.status;
       return owner() && sameUpdateTarget(shown, latest) && (completed ?
-        matchesCompletedUpdate(latest, notice) : latest?.stateKind === 'ready' && !!latest.readyVersion);
+        matchesCompletedUpdate(latest, notice) : this.canDismissHostUpdate(hostId));
     };
     return async (): Promise<void> => {
       if (completed) {
@@ -19443,6 +19450,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       try {
         const client = this.requireHostClient(hostId);
         await client.call(client.wire.updatesDismiss(), undefined, (): boolean => active() && current(), 'noReplay');
+        // The reply is null. The status event can arrive on either side of it.
+        if (!completed && active() && current()) {
+          const status = this.hostUpdateTrackersByHost[hostId]?.status;
+          if (status) status.dismissed = updateTargetVersion(status);
+        }
       } catch (err) {
         if (!completed && active() && current()) throw err as Error;
       } finally {

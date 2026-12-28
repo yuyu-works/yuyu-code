@@ -445,7 +445,7 @@ export struct FleetUpdateSheet {
           .height(38)
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontWeight(600)
-          .fontColor(this.palette.primaryInk)
+          .fontColor(this.canUpdateAll() ? '#FFFFFF' : this.palette.ink)
           .backgroundColor(this.canUpdateAll() ? this.palette.control : this.palette.disabled)
           .borderRadius(12)
           .enabled(this.canUpdateAll())

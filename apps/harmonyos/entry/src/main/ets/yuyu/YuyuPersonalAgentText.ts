@@ -485,7 +485,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareQueueRemove: '移除',
   shareQueueRetry: '再发一次',
   shareQueueSendNow: '立即发出',
-  shareQueueCopyText: '复制文字',
+  shareQueueCopyText: '复制文本',
   shareQueueCopiedToast: '已复制文字',
   shareQueueFull: '等着交出去的分享已经有 {n} 条了，先发出或移除几条再试。',
   shareClaimChanged: '这份分享已按原来的选择提交。改动没有发送，请重新分享。',

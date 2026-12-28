@@ -112,7 +112,7 @@ export struct BotShareQueueCard {
           Flex({ wrap: FlexWrap.Wrap }) {
             if (item.status === 'failed') {
               if (!item.recipientChange) {
-                this.Action(this.copy().shareQueueRetry, item.failure?.kind !== 'cancel_failed', (): void => {
+                this.Action(this.copy().shareRetry, item.failure?.kind !== 'cancel_failed', (): void => {
                   void this.store.retryOfflineBotShare(item.id);
                 });
               }
