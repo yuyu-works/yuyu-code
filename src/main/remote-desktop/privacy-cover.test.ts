@@ -50,7 +50,8 @@ function setup(auto = true, platform = 'darwin') {
       return () => states.delete(fn)
     },
   }
-  const lock = vi.fn(async () => true),
+  const ask = vi.fn(async (): Promise<boolean | null> => null),
+    lock = vi.fn(async () => true),
     warn = vi.fn(),
     idle = vi.fn(),
     reveal = vi.fn()
@@ -72,6 +73,7 @@ function setup(auto = true, platform = 'darwin') {
       channel: () => (source.enabled ? source.channel : undefined),
       viewers: () => live,
       lock,
+      ask,
       windows: platform === 'win32',
       idle,
       reveal,
@@ -99,6 +101,7 @@ function setup(auto = true, platform = 'darwin') {
     idle,
     reveal,
     lock,
+    ask,
     leave,
     commands: () => set.mock.calls.map(([r]) => r.on),
     state: (s: CoverState) => states.forEach((fn) => fn(s)),
@@ -541,7 +544,7 @@ it('stops retrying an empty failed cover after disconnect', async () => {
   leave()
   await tick(61000)
   expect(cover.busy).toBe(false)
-  expect(commands()).toEqual([true])
+  expect(commands()).toEqual([true, false])
   expect(lock).not.toHaveBeenCalled()
 })
 
@@ -634,4 +637,197 @@ it('does not count a preview state as confirmation of a remote cover', async () 
   first.resolve(ok)
   await open
   expect(set.mock.calls.at(-1)![0]).toMatchObject({ lockIfHostGone: true })
+})
+
+it('leaves disconnect locking to the host during a requested release', async () => {
+  const { a, cover, set, settings, leave, lock } = setup()
+  settings.autoLockOnDisconnect = true
+  await cover.open(a)
+  const slow = Promise.withResolvers<CoverResult>()
+  set.mockReturnValueOnce(slow.promise)
+  cover.request(a, false)
+  await tick()
+  const handlesLock = cover.handlesLock
+  leave()
+  slow.resolve(off)
+  await tick()
+  expect(handlesLock).toBe(false)
+  expect(lock).not.toHaveBeenCalled()
+})
+
+it('reports the previous state while a release is slow', async () => {
+  const { a, cover, set } = setup()
+  await cover.open(a)
+  cover.ready(a)
+  const slow = Promise.withResolvers<CoverResult>()
+  set.mockReturnValueOnce(slow.promise)
+  cover.request(a, false)
+  await tick(3000)
+  expect(a.reports.map((m) => m.state)).toEqual(['on', 'on'])
+  expect(a.notices).toEqual([])
+  slow.resolve(off)
+  await tick()
+  expect(a.reports.at(-1)?.state).toBe('off')
+})
+
+it('gives a new controller three seconds when taking over a pending release', async () => {
+  const { a, live, cover, set } = setup()
+  await cover.open(a)
+  const slow = Promise.withResolvers<CoverResult>()
+  set.mockReturnValueOnce(slow.promise)
+  cover.request(a, false)
+  await tick(2900)
+  a.mode = 'view'
+  const next = viewer('next')
+  live.push(next)
+  const started = vi.fn()
+  const open = cover.open(next).then(started)
+  await tick(2999)
+  expect(started).not.toHaveBeenCalled()
+  expect(a.reports).toEqual([{ type: 'privacy.changed', state: 'on', removable: false }])
+  await tick(1)
+  await open
+  expect(started).toHaveBeenCalledOnce()
+  slow.resolve(off)
+  await tick()
+  expect(a.reports.at(-1)?.state).toBe('on')
+})
+
+it.each(['before', 'after'])(
+  'clears the helper when displays vanish %s disconnect',
+  async (when) => {
+    const { a, cover, commands, state, leave } = setup()
+    await cover.open(a)
+    if (when === 'after') leave()
+    state({ ...off, ok: false })
+    if (when === 'before') leave()
+    await tick(10000)
+    expect(cover.busy).toBe(false)
+    expect(commands()).toEqual([true, false])
+  },
+)
+
+it('leaves locking to the host during a settings release but owns a confirmed release', async () => {
+  const { a, cover, settings, set, leave } = setup()
+  await cover.open(a)
+  settings.privacyScreen = false
+  cover.settingsChanged()
+  expect(cover.handlesLock).toBe(false)
+  await tick()
+  settings.privacyScreen = true
+  cover.settingsChanged()
+  await tick()
+  set.mockReturnValueOnce(new Promise(() => {}))
+  leave('owner')
+  await tick()
+  expect(cover.handlesLock).toBe(true)
+})
+
+it('locks immediately on loss of a held cover and waits for cleanup before going idle', async () => {
+  const { a, cover, lock, settings, set, leave, state, commands, idle } = setup()
+  settings.privacyLook = 'black'
+  await cover.open(a)
+  leave()
+  const cleanup = Promise.withResolvers<CoverResult>()
+  set.mockReturnValueOnce(cleanup.promise)
+  state({ ...off, ok: false })
+  expect(lock).toHaveBeenCalledOnce()
+  await tick()
+  expect(commands()).toEqual([true, false])
+  expect(lock.mock.invocationCallOrder[0]).toBeLessThan(set.mock.invocationCallOrder[1]!)
+  expect(idle).not.toHaveBeenCalled()
+  cleanup.resolve(off)
+  await tick()
+  expect(idle).toHaveBeenCalledOnce()
+})
+
+it('clears a pending cover that never took effect without locking', async () => {
+  const { a, cover, lock, set, leave, commands } = setup()
+  const first = Promise.withResolvers<CoverResult>()
+  set.mockReturnValueOnce(first.promise)
+  const open = cover.open(a)
+  await tick()
+  leave()
+  first.resolve({ ...off, ok: false })
+  await tick(3000)
+  await open
+  expect(commands()).toEqual([true, false])
+  expect(lock).not.toHaveBeenCalled()
+})
+
+it('publishes loss of manual removal rights before local locking completes', async () => {
+  const { a, cover, lock, local } = setup(false)
+  a.mode = 'view'
+  lock.mockReturnValueOnce(new Promise(() => {}))
+  cover.request(a, true)
+  await tick()
+  expect(a.reports.at(-1)?.removable).toBe(true)
+  local('press')
+  expect(a.reports.at(-1)).toMatchObject({ state: 'on', removable: false })
+})
+
+it('keeps the clock fallback when a display event overtakes the picture reply', async () => {
+  const { a, cover, settings, set, state } = setup()
+  settings.privacyLook = 'picture'
+  const first = Promise.withResolvers<CoverResult>()
+  set.mockReturnValueOnce(first.promise)
+  const open = cover.open(a)
+  await tick()
+  state(ok)
+  await open
+  first.resolve({ ...ok, imageFailed: true })
+  await tick()
+  expect(set.mock.calls[1]?.[0]).toHaveProperty('clock')
+})
+
+it('asks Windows about a missed lock event after three seconds', async () => {
+  const { a, cover, ask, leave, commands, settings, warn } = setup(true, 'win32')
+  settings.privacyLook = 'black'
+  ask.mockResolvedValue(true)
+  await cover.open(a)
+  leave('owner')
+  await tick(2999)
+  expect(ask).not.toHaveBeenCalled()
+  await tick(1)
+  expect(ask).toHaveBeenCalledOnce()
+  expect(commands()).toEqual([true, false])
+  expect(warn).not.toHaveBeenCalled()
+})
+
+it.each(['disconnect', 'local input'])(
+  'checks a remembered lock before release on %s',
+  async (how) => {
+    const { a, cover, ask, lock, leave, local, commands } = setup()
+    const done = Promise.withResolvers<boolean>()
+    lock.mockReturnValueOnce(done.promise)
+    ask.mockResolvedValue(false)
+    cover.lockChanged(true)
+    if (how === 'disconnect') {
+      await cover.open(a)
+      leave()
+    } else {
+      a.mode = 'view'
+      cover.request(a, true)
+      await tick()
+      local('move')
+    }
+    await tick()
+    expect(ask).toHaveBeenCalledOnce()
+    expect(lock).toHaveBeenCalledOnce()
+    expect(commands()).toEqual([true])
+    done.resolve(true)
+    await tick()
+    expect(commands()).toEqual([true, false])
+  },
+)
+
+it('keeps a remembered lock when the system cannot answer', async () => {
+  const { a, cover, ask, lock, leave, commands } = setup()
+  cover.lockChanged(true)
+  await cover.open(a)
+  leave()
+  await tick()
+  expect(ask).toHaveBeenCalledOnce()
+  expect(lock).not.toHaveBeenCalled()
+  expect(commands()).toEqual([true, false])
 })

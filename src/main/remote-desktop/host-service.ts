@@ -503,6 +503,7 @@ export class RemoteDesktopHostService {
         viewers: () => [...this.viewers.values()],
         windows: this.platform === 'win32',
         lock: this.lockScreen,
+        ask: () => this.screenLock.ask(),
         idle: () => this.permissions.idle(),
         changed: () => this.syncIndicator(),
         reveal: () => deps.onPrivacyInput?.(),
@@ -3302,7 +3303,8 @@ export class RemoteDesktopHostService {
 
     this.viewers.delete(viewer.viewerId)
     const covered = this.privacy.cover.handlesLock
-    this.privacy.cover.sync(options?.allowAutoLock === false ? 'abort' : 'change', viewer)
+    const aborted = options?.allowAutoLock === false && !viewer.tookControl
+    this.privacy.cover.sync(aborted ? 'abort' : 'change', viewer)
     this.screenLock.left()
     const agentSession = this.agentByViewerId.get(viewer.viewerId)
     if (agentSession) {
@@ -3338,7 +3340,7 @@ export class RemoteDesktopHostService {
 
     if (
       !covered &&
-      (options?.allowAutoLock !== false || viewer.tookControl) &&
+      !aborted &&
       wasRemoteController &&
       this.activeControllerId === null &&
       this.deps.getSettings().autoLockOnDisconnect

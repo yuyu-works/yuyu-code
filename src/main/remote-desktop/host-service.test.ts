@@ -61,6 +61,9 @@ import {
 } from './host-service'
 import {
   LocalRemoteDesktopPluginBridge,
+  type CoverRequest,
+  type CoverResult,
+  type ScreenCover,
   type RemoteDesktopPluginBridge,
   type RemoteDesktopPluginState,
   type RemoteDesktopPluginViewerStreams,
@@ -6061,6 +6064,130 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
     }
     await new Promise((r) => setTimeout(r, 15))
   }
+
+  function privacyHost() {
+    vi.useFakeTimers()
+    const lockScreen = vi.fn(async () => true)
+    const settings: RemoteDesktopSettings = {
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: true,
+      autoLockOnDisconnect: true,
+      privacyScreen: true,
+      privacyLook: 'black',
+    }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: '/fake/bin',
+      lockScreen,
+      bridge: new MockPluginBridge(),
+    })
+    onTestFinished(async () => {
+      vi.useRealTimers()
+      await service.dispose()
+    })
+    const result = (on: boolean) => ({
+      ok: true,
+      inputBlocked: on,
+      displays: on ? [1] : [],
+      imageFailed: false,
+    })
+    const set = vi.fn(async (r: CoverRequest): Promise<CoverResult> => result(r.on))
+    let move = () => {}
+    const channel: ScreenCover = {
+      set,
+      terminate: vi.fn(),
+      onLocalInput(fn) {
+        move = () => fn('move')
+        return () => {
+          move = () => {}
+        }
+      },
+      onState: () => () => {},
+    }
+    const cover = service['privacy'].cover
+    cover['host']!.channel = () => channel
+    Object.assign(cover, { pictures: async () => ({ locale: 'en' }) })
+    function connect(id: string, mode: 'control' | 'view' = 'control') {
+      const lane = createLanePortHarness()
+      service.connectDataLanePort(
+        { deviceId: id, deviceName: id, via: 'p2p', role: 'owner' },
+        REMOTE_DESKTOP_CONTROL_CHANNEL,
+        { viewerId: 'rd_' + id, mode, takeOver: true },
+        lane.port,
+      )
+      return {
+        close: lane.disconnectFromRemote,
+        request: (on: boolean) =>
+          lane.deliverFromRemote({
+            type: 'lane.data',
+            data: encodeRemoteDesktopControlMessage({ type: 'session.setPrivacy', on }),
+          }),
+      }
+    }
+    return {
+      service,
+      lockScreen,
+      connect,
+      set,
+      result,
+      move: () => move(),
+      commands: () => set.mock.calls.map(([r]) => r.on),
+    }
+  }
+
+  it.each([true, false])(
+    'locks on an aborted privacy cover handshake only after takeover (%s)',
+    async (takeover) => {
+      const { service, lockScreen, connect, set, result, commands } = privacyHost()
+      if (takeover) {
+        const a = connect('first')
+        await vi.advanceTimersByTimeAsync(0)
+        a.request(false)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(commands()).toEqual([true, false])
+        set.mockClear()
+      }
+      const done = Promise.withResolvers<boolean>()
+      lockScreen.mockReturnValueOnce(done.promise)
+      const slow = Promise.withResolvers<CoverResult>()
+      set.mockReturnValueOnce(slow.promise)
+      const b = connect('second')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(commands()).toEqual([true])
+      b.close()
+      slow.resolve(result(true))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(service.getStatus().activeController).toBeNull()
+      expect(lockScreen).toHaveBeenCalledTimes(takeover ? 1 : 0)
+      expect(commands()).toEqual(takeover ? [true] : [true, false])
+      done.resolve(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(commands()).toEqual([true, false])
+    },
+  )
+
+  it.each(['owner', 'remote'])(
+    'locks on %s disconnect during privacy cover removal',
+    async (who) => {
+      const { service, lockScreen, connect, set, result, commands } = privacyHost()
+      const a = connect('first')
+      await vi.advanceTimersByTimeAsync(0)
+      const slow = Promise.withResolvers<CoverResult>()
+      set.mockReturnValueOnce(slow.promise)
+      a.request(false)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(commands()).toEqual([true, false])
+      if (who === 'owner') await service.disconnectByOwner()
+      else a.close()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(lockScreen).toHaveBeenCalledOnce()
+      slow.resolve(result(false))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(lockScreen).toHaveBeenCalledOnce()
+    },
+  )
 
   it('cleans up controller, display-sleep blocker, indicator, and capture stream when connectDataLanePort closes during handleOpen', async () => {
     const bridge = new MockPluginBridge()
