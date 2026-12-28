@@ -9829,6 +9829,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return { status: 'answered' };
     } catch (error) {
       if (error instanceof AnswerNotShown) throw error as Error;
+      if (requestKind === 'permission' && !batchCurrent && error instanceof HostRequestNotStarted) {
+        return { status: 'failed', notStarted: true, error: error.message };
+      }
       if (requestKind === 'mcp_ask' && error instanceof HostRequestNotStarted) {
         return { status: 'failed', verificationFailed: true, error: error.message };
       }
@@ -9860,6 +9863,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               return { status: 'answered' };
             } catch (fallbackErr) {
               if (fallbackErr instanceof AnswerNotShown) throw fallbackErr as Error;
+              if (requestKind === 'permission' && fallbackErr instanceof HostRequestNotStarted) {
+                return { status: 'failed', notStarted: true, error: fallbackErr.message };
+              }
               const fbCode = (fallbackErr as HostCallError)?.code;
               if (fbCode === 'not_found') {
                 refused?.(fallbackErr as Error);
@@ -10025,6 +10031,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string,
     check?: AnswerCheck): Promise<AnswerOutcome> {
     const result = await this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
+    // The transcript awaits rejection when a review changes before the first frame.
+    if (result.notStarted) throw new HostRequestNotStarted(result.error);
     return this.approvalOutcome(sessionId, result);
   }
 
