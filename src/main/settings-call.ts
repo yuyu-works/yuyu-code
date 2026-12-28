@@ -4,11 +4,13 @@
 import { isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import { isMarketInstallId } from '@shared/marketplace'
 import type { SettingFacts, SettingsCallAnswer } from '@shared/host-control'
+import type { SettingsFile } from '@shared/settings'
 import type { MarketKeys } from './market-keys'
 import type { SettingsStore } from './settings'
 
 export interface SettingsOwner {
-  settings: Pick<SettingsStore, 'get' | 'update'> & Partial<Pick<SettingsStore, 'confirmMcpKeys'>>
+  settings: Pick<SettingsStore, 'get' | 'update'> &
+    Partial<Pick<SettingsStore, 'confirmMcpKeys' | 'saveMcpProjects'>>
   /** Only the daemon accepts plugin confirmations through the host. */
   marketKeys?: Pick<MarketKeys, 'confirm'>
   /** The desktop app, whose window's and computer's rows apply. */
@@ -25,6 +27,24 @@ export interface SettingsOwner {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Keep the device's editor identity scoped to the synchronous publication of a change. */
+export function applySettingsChange(
+  settings: SettingsOwner['settings'],
+  patch: unknown,
+  options: { plugins?: boolean; copies?: boolean } = {},
+  publish: <T>(apply: () => T) => T = (apply) => apply(),
+): SettingsFile | Promise<SettingsFile> {
+  if (
+    isRecord(patch) &&
+    isRecord(patch.marketplace) &&
+    patch.marketplace.mcpProjects !== undefined
+  ) {
+    if (!settings.saveMcpProjects) throw new Error('Cannot save MCP project scope')
+    return settings.saveMcpProjects(patch, publish)
+  }
+  return publish(() => settings.update(patch, options))
 }
 
 export async function answerSettingsCall(
@@ -109,7 +129,10 @@ export async function answerSettingsCall(
     const plugins = call.plugins === true
     try {
       await owner.beforeChange?.(call.patch, { plugins })
-      owner.settings.update(call.patch, { plugins, copies: call.copies === true })
+      await applySettingsChange(owner.settings, call.patch, {
+        plugins,
+        copies: call.copies === true,
+      })
     } catch (error) {
       return { error: (error as Error).message }
     }

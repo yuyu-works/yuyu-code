@@ -892,6 +892,38 @@ export type DeviceReport =
 export type HostUpdatesUnavailableReason =
   'container' | 'foreground' | 'development' | 'package_manager'
 
+/** A remote batch may adopt a background transfer or cache, never another user's operation. */
+export function canStageRemoteUpdate(status: UpdateStatus | null | undefined): boolean {
+  if (!status || status.mode !== 'install' || status.readOnly !== false) return false
+  if (status.confirmation || status.hostConfirmation || status.restartWhenIdle) return false
+  const { state, phase, initiator } = status
+  switch (state.kind) {
+    case 'available':
+      return (
+        state.mode === 'install' &&
+        (phase === 'available' || phase === 'cancelled' || phase === 'failed')
+      )
+    case 'error':
+      return !state.move && status.outcome?.code === 'download_failed'
+    case 'downloading':
+      return !initiator && state.manual === false && phase === 'downloading'
+    case 'ready':
+      return !initiator && phase === 'ready'
+    default:
+      return false
+  }
+}
+
+/** A settled update may still carry its last request ID. */
+export function canCancelRemoteUpdate(status: UpdateStatus): boolean {
+  return (
+    status.phase === 'accepted' ||
+    status.phase === 'downloading' ||
+    status.phase === 'awaiting_confirmation' ||
+    status.phase === 'waiting_for_idle'
+  )
+}
+
 /** The host's own facts, and what it can do beyond its sessions. */
 export interface HostInfo extends AppInfo {
   /** Publishing artifacts, which the desktop app has and the daemon does not. */
@@ -908,6 +940,10 @@ export interface HostInfo extends AppInfo {
    * older hosts.
    */
   remoteUpdateFlow?: boolean
+  /** Only an explicit true permits updates.downloadOnly. Legacy updates.download can install. */
+  remoteDownloadOnly?: boolean
+  /** A separate method prevents old hosts from ignoring a cancel request's ID. */
+  remoteCancelByRequest?: boolean
   /**
    * Turning remote access off, which the desktop app allows; the daemon is reached only through
    * it, so it always serves it.
@@ -1203,7 +1239,9 @@ export interface HostAdminContract {
   'updates.runningWork': { params: undefined; result: RunningWork }
   'updates.check': { params: undefined; result: UpdateStatus }
   'updates.download': { params: undefined; result: UpdateStatus }
+  'updates.downloadOnly': { params: undefined; result: UpdateStatus }
   'updates.cancel': { params: undefined; result: UpdateStatus }
+  'updates.cancelRequest': { params: { requestId: string }; result: UpdateStatus }
   'updates.restart': { params: undefined; result: UpdateStatus }
   'updates.confirm': {
     params: { requestId: string; action: UpdateConfirmationAction }
@@ -1446,7 +1484,9 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.runningWork': true,
   'updates.check': true,
   'updates.download': true,
+  'updates.downloadOnly': true,
   'updates.cancel': true,
+  'updates.cancelRequest': true,
   'updates.restart': true,
   'updates.confirm': true,
   'updates.dismiss': true,

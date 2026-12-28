@@ -209,6 +209,8 @@ interface Entry {
   terminalAnswer: string | typeof ALL_TERMINALS | null
   /** Its number once written, counted from 1. */
   seq: number
+  /** Still counts towards the current connection's ACKs, but will not be replayed. */
+  cancelled?: boolean
   /** A `session.patches` event's batch, which later ones of its session may merge into. */
   batch: Batch | null
   /** For a message that says the whole of some state: only the latest of its key is kept. */
@@ -333,12 +335,14 @@ export class Outbox {
     this.streamBytes = 0
     this.workedBots.clear()
     for (const entry of entries) {
+      if (entry.cancelled) continue
       if (entry.batch) {
         entry.size = entry.batch.parts.reduce((sum, part) => sum + part.size, 0)
         entry.quick = false
       }
       this.place(entry)
     }
+    if (this.queued.length === 0) this.flushed()
   }
 
   /** The connection is gone; what comes waits for the next. */
@@ -398,6 +402,23 @@ export class Outbox {
     return skipped
   }
 
+  private cancelTabSelection(sessionId: string): void {
+    const key = `browser.selectTab:${sessionId}`
+    // A resumed link keeps the desktop's main port, so its last tab report is still valid there.
+    // Only unnumbered entries can be removed before the peer sends its last receipt.
+    for (const entry of this.unacked) {
+      if (entry.key === key) entry.cancelled = true
+    }
+    this.queued = this.queued.filter((entry) => {
+      if (entry.key !== key) return true
+      this.queuedBytes -= entry.size
+      this.queuedOther--
+      return false
+    })
+    if (this.queued.length === 0 && this.unacked.length === 0) this.flushed()
+    else this.pump()
+  }
+
   /** Sends a message after every one before it; rejects when it cannot go, as when too long. */
   push(message: ChannelMessage, trace?: OutboxTrace): Promise<void> {
     if (this.closed) return Promise.reject(new Error('The device session ended'))
@@ -406,6 +427,14 @@ export class Outbox {
     if (message.kind === 'bytes') {
       size = message.data.length
     } else {
+      const { type, event } = (message.value ?? {}) as {
+        type?: unknown
+        event?: { type?: unknown; sessionId?: unknown }
+      }
+      if (type === 'event' && event?.type === 'browser.cancelTabSelection') {
+        if (typeof event.sessionId === 'string') this.cancelTabSelection(event.sessionId)
+        return Promise.resolve()
+      }
       if (this.options.acks) batch = batchOf(message.value)
       if (batch) {
         const gap = this.gaps.get(batch.sessionId)
@@ -1372,6 +1401,8 @@ export function stateKey(value: unknown): string | null {
       return idKey('viewers', fields.sessionId)
     case 'browser.tabs':
       return idKey('browser.tabs', fields.sessionId)
+    case 'browser.selectTab':
+      return idKey('browser.selectTab', fields.sessionId)
     case 'agent.status':
       return idKey('agent', of('status').id)
     case 'agent.removed':

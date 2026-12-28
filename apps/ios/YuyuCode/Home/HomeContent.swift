@@ -57,6 +57,7 @@ struct HomeContent: Equatable {
   }
 
   var runningCount = 0
+  var activity: HomeActivity?
   var pinned: [HomeNode] = []
   var groups: [Group] = []
   /// Drawn as one list of Bots and one of projects: a single computer, or the flat list of all.

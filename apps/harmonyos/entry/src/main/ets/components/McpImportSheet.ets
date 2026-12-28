@@ -38,12 +38,170 @@ function copyClipboardText(text: string): void {
   }
 }
 
-interface EditableImportDraft {
+export interface ImportSourceOption {
   id: string;
+  label: string;
+  enabled: boolean;
+}
+
+function importSourceOwner(source: McpDiscoverySourceFull): string {
+  return source.app?.trim() || source.agentId?.trim() || source.name?.trim() || '';
+}
+
+function needsImportSource(row: McpDiscoveryRowFull): boolean {
+  if (row.differentKeys?.length) return true;
+  const owners = new Set<string>();
+  for (const source of row.sources) {
+    const owner = importSourceOwner(source);
+    if (owners.has(owner) || source.project !== row.sources[0].project) return true;
+    owners.add(owner);
+  }
+  return false;
+}
+
+function importSourceLabel(source: McpDiscoverySourceFull): string {
+  const owner = importSourceOwner(source);
+  const project = source.project?.trim() ?? '';
+  const label = owner && project ? `${owner} · ${project}` : owner || project;
+  return /(:\/\/|[?#=\u0000-\u001f\u007f])/.test(label) ? '' : label;
+}
+
+function importEndpoint(row: McpDiscoveryRowFull): string {
+  // Arguments and URL paths, queries or userinfo can contain credentials.
+  if (row.spec.type === 'stdio') {
+    const command = row.spec.command ?? '';
+    if (!/^[a-zA-Z0-9_./\\-]+$/.test(command)) return 'stdio';
+    return command.split(/[\\/]/).pop() || 'stdio';
+  }
+  const origin = /^(https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?)(?:[/?#]|$)/i.exec(row.spec.url ?? '');
+  return origin?.[1] ?? row.spec.type;
+}
+
+export interface McpImportRow {
+  id: string;
+  name: string;
+  endpoint: string;
+  options: ImportSourceOption[];
+  preferred?: ImportSourceOption;
+  differentKeys: boolean;
+  nameConflict: boolean;
+  existing: boolean;
+}
+
+export interface McpImportDraft {
+  row: McpImportRow;
   selected: boolean;
   name: string;
-  sourceId: string;
+  source?: ImportSourceOption;
   another: boolean;
+}
+
+function countImportKey(counts: Map<string, number>, key: string): void {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+}
+
+// A URL path or command arguments can be the only difference between two discoveries.
+// Group by what the user actually sees. Never use list positions or scan ids as labels.
+function mcpImportRows(rows: McpDiscoveryRowFull[]): McpImportRow[] {
+  const rowIds = new Map<string, number>();
+  const titles = new Map<string, number>();
+  const labels = new Map<string, number>();
+  for (const row of rows) {
+    countImportKey(rowIds, row.id);
+    const title = JSON.stringify([row.name, importEndpoint(row)]);
+    countImportKey(titles, title);
+    for (const source of row.sources) {
+      countImportKey(labels, title + importSourceLabel(source));
+    }
+  }
+
+  const result: McpImportRow[] = [];
+  const sourceIds = new Map<string, number>();
+  const displayed = new Map<string, number>();
+  for (const row of rows) {
+    const endpoint = importEndpoint(row);
+    const title = JSON.stringify([row.name, endpoint]);
+    const repeated = titles.get(title) !== 1;
+    const options: ImportSourceOption[] = [];
+    for (const source of row.sources) {
+      let label = importSourceLabel(source);
+      if (repeated && label && labels.get(title + label) !== 1) {
+        // Only local configuration paths can disambiguate a shared project label.
+        const path = source.path?.trim() ?? '';
+        label = /^(?:[A-Za-z]:[\\/]|\/|~\/)[^?#=@:\u0000-\u001f\u007f]+$/.test(path) ? `${label} · ${path}` : '';
+      }
+      const id = source.id ?? '';
+      countImportKey(sourceIds, title + id);
+      countImportKey(displayed, title + label);
+      options.push({ id, label, enabled: false });
+    }
+    const first = row.sources.findIndex((source: McpDiscoverySourceFull): boolean => !source.imported);
+    result.push({
+      id: row.id, name: row.name, endpoint, options,
+      preferred: repeated || needsImportSource(row) ? undefined : options[Math.max(0, first)],
+      differentKeys: (row.differentKeys?.length ?? 0) > 0,
+      nameConflict: row.nameConflict, existing: row.existing.length > 0,
+    });
+  }
+  for (const row of result) {
+    const title = JSON.stringify([row.name, row.endpoint]);
+    for (const option of row.options) {
+      option.enabled = row.id.trim().length > 0 && rowIds.get(row.id) === 1 &&
+        option.id.trim().length > 0 && sourceIds.get(title + option.id) === 1 &&
+        option.label.length > 0 && displayed.get(title + option.label) === 1;
+    }
+    if (!row.preferred?.enabled) row.preferred = undefined;
+  }
+  return result;
+}
+
+export function mcpImportHint(row: McpImportRow, lang: AppLanguage): string {
+  if (!row.options.some((option: ImportSourceOption): boolean => option.enabled)) {
+    return lang === 'zh-CN' ? '无法区分来源，请在电脑上核对配置。' :
+      'Cannot identify the source. Check the configuration on your computer.';
+  }
+  if (row.differentKeys) return chooseMcpKeySource(lang);
+  return lang === 'zh-CN' ? '请选择来源。' : 'Choose a source.';
+}
+
+// Only the initial quick sheet may preselect. A rescan can replace a row id while
+// keeping its source ids, or change which source happens to come first.
+export function mcpImportDrafts(rows: McpDiscoveryRowFull[], previous?: McpImportDraft[]): McpImportDraft[] {
+  const byId = new Map<string, McpImportDraft>();
+  if (previous) {
+    for (const draft of previous) byId.set(draft.row.id, draft);
+  }
+  const drafts: McpImportDraft[] = [];
+  for (const row of mcpImportRows(rows)) {
+    const old = byId.get(row.id);
+    if (!old || old.row.name !== row.name || old.row.endpoint !== row.endpoint) {
+      const source = previous === undefined ? row.preferred : undefined;
+      drafts.push({ row, selected: !!source && !row.existing, name: row.name, source, another: row.nameConflict });
+      continue;
+    }
+    // An automatic choice cannot stand in for a newly required explicit choice.
+    const chosen = old.row.preferred && !row.preferred ? undefined : old.source;
+    const source = row.options.find((option: ImportSourceOption): boolean =>
+      option.enabled && option.id === chosen?.id && option.label === chosen?.label);
+    drafts.push({ row, selected: old.selected, name: old.name, source, another: old.another });
+  }
+  return drafts;
+}
+
+export function mcpImportChoices(
+  rows: McpDiscoveryRowFull[], drafts: McpImportDraft[], quick: boolean,
+): McpImportChoice[] | undefined {
+  const choices: McpImportChoice[] = [];
+  for (const draft of mcpImportDrafts(rows, drafts)) {
+    if (!draft.selected) continue;
+    if (!draft.source || (quick && !draft.row.preferred) || !isValidMcpServerName(draft.name.trim())) return undefined;
+    choices.push({
+      id: draft.row.id, sourceId: draft.source.id, name: draft.name.trim(),
+      agents: 'all', another: draft.another ? true : undefined,
+    });
+  }
+  const count = drafts.filter((draft: McpImportDraft): boolean => draft.selected).length;
+  return count === choices.length ? choices : undefined;
 }
 
 // MARK: - 1. McpImportSheet (Import discovered servers from other tools)
@@ -52,43 +210,34 @@ interface EditableImportDraft {
 export struct McpImportSheet {
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
-  @Prop rows: McpDiscoveryRowFull[] = [];
-  @Prop initialSelectedIds: string[] = [];
+  @Prop @Watch('refreshRows') rows: McpDiscoveryRowFull[] = [];
+  @Prop initialDrafts: McpImportDraft[] = [];
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
-  @State private drafts: EditableImportDraft[] = [];
+  @State private drafts: McpImportDraft[] = [];
   @State private submitting: boolean = false;
   @State private errorText: string = '';
   onImported: () => void = () => {};
   onClose: () => void = () => {};
 
   aboutToAppear(): void {
-    const next: EditableImportDraft[] = [];
-    for (let i = 0; i < this.rows.length; i++) {
-      const row = this.rows[i];
-      const defaultSource = row.differentKeys?.length ? undefined :
-        row.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? row.sources[0];
-      next.push({
-        id: row.id,
-        selected: this.initialSelectedIds.includes(row.id),
-        name: row.name,
-        sourceId: defaultSource?.id ?? '',
-        another: row.nameConflict,
-      });
-    }
-    this.drafts = next;
+    this.drafts = mcpImportDrafts(this.rows, this.initialDrafts);
+  }
+
+  private refreshRows(): void {
+    this.drafts = mcpImportDrafts(this.rows, this.drafts);
   }
 
   private ms(): McpStrings {
     return mcpStrings(this.lang);
   }
 
-  private draftAt(index: number): EditableImportDraft | undefined {
+  private draftAt(index: number): McpImportDraft | undefined {
     return index >= 0 && index < this.drafts.length ? this.drafts[index] : undefined;
   }
 
-  private updateDraft(index: number, nextItem: EditableImportDraft): void {
+  private updateDraft(index: number, nextItem: McpImportDraft): void {
     const copy = this.drafts.slice();
     copy[index] = nextItem;
     this.drafts = copy;
@@ -102,41 +251,26 @@ export struct McpImportSheet {
     return count;
   }
 
-  private canSubmit(): boolean {
-    if (this.submitting || this.selectedCount() === 0) return false;
-    for (let i = 0; i < this.drafts.length; i++) {
-      const draft = this.drafts[i];
-      if (!draft.selected) continue;
-      const row = this.rows[i];
-      if (!row || row.id !== draft.id || !isValidMcpServerName(draft.name.trim())) return false;
-      if (row.differentKeys?.length && (!draft.sourceId ||
-        !row.sources.some((source: McpDiscoverySourceFull): boolean => source.id === draft.sourceId))) return false;
-    }
-    return true;
+  private sourceSelected(index: number, option: ImportSourceOption): boolean {
+    const chosen = this.draftAt(index)?.source;
+    return option.enabled && chosen?.id === option.id && chosen?.label === option.label;
+  }
+
+  private importChoices(): McpImportChoice[] {
+    return this.submitting ? [] : mcpImportChoices(this.rows, this.drafts, false) ?? [];
   }
 
   private async submitImport(): Promise<void> {
-    if (!this.canSubmit()) return;
+    const choices = this.importChoices();
+    if (choices.length === 0) return;
     this.submitting = true;
     this.errorText = '';
     try {
-      const choices: McpImportChoice[] = [];
-      for (let i = 0; i < this.drafts.length; i++) {
-        const d = this.drafts[i];
-        if (!d.selected) continue;
-        choices.push({
-          id: d.id,
-          sourceId: d.sourceId.length > 0 ? d.sourceId : undefined,
-          name: d.name.trim(),
-          agents: 'all',
-          another: d.another ? true : undefined,
-        });
-      }
       await this.store.importMcp(this.hostId, choices);
       this.onImported();
       this.onClose();
-    } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+    } catch {
+      this.errorText = yuyuUiCopy(this.lang).importFailed;
     } finally {
       this.submitting = false;
     }
@@ -166,7 +300,7 @@ export struct McpImportSheet {
       }
 
       List({ space: 10 }) {
-        ForEach(this.rows, (row: McpDiscoveryRowFull, idx: number) => {
+        ForEach(this.drafts, (item: McpImportDraft, idx: number) => {
           ListItem() {
             Column({ space: 8 }) {
               Row({ space: 10 }) {
@@ -185,24 +319,22 @@ export struct McpImportSheet {
                 })
                 .onClick((): void => {
                   const cur = this.draftAt(idx);
-                  if (cur === undefined) return;
+                  if (!cur || cur.row.id !== item.row.id) return;
                   this.updateDraft(idx, {
-                    id: cur.id,
+                    row: cur.row,
                     selected: !cur.selected,
                     name: cur.name,
-                    sourceId: cur.sourceId,
+                    source: cur.source ?? cur.row.preferred,
                     another: cur.another,
                   });
                 });
 
                 Column({ space: 2 }) {
-                  Text(row.name)
+                  Text(item.row.name)
                     .fontSize(scaledFont(14.5, this.textSizeIndex))
                     .fontWeight(600)
                     .fontColor(this.palette.ink);
-                  Text(row.spec.type === 'stdio'
-                    ? formatMcpCommandLine(row.spec.command ?? '', row.spec.args)
-                    : (row.spec.url ?? ''))
+                  Text(item.row.endpoint)
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontColor(this.palette.ink3)
@@ -215,40 +347,41 @@ export struct McpImportSheet {
               .width('100%')
               .alignItems(VerticalAlign.Top);
 
-              if (row.differentKeys?.length && !this.draftAt(idx)?.sourceId) {
-                Text(chooseMcpKeySource(this.lang))
+              if (!this.draftAt(idx)?.source) {
+                Text(mcpImportHint(item.row, this.lang))
                   .fontSize(scaledFont(12, this.textSizeIndex))
                   .fontColor(this.palette.warning);
               }
-              if (row.sources.length > 0) {
+              if (item.row.options.length > 0) {
                 Flex({ wrap: FlexWrap.Wrap }) {
-                  ForEach(row.sources, (src: McpDiscoverySourceFull) => {
-                    Text(src.app ?? src.agentId ?? src.name)
+                  ForEach(item.row.options, (src: ImportSourceOption) => {
+                    Text(src.label || this.ms().sourceLabel)
                       .fontSize(scaledFont(11, this.textSizeIndex))
-                      .fontWeight(this.draftAt(idx)?.sourceId === src.id ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.draftAt(idx)?.sourceId === src.id ? this.palette.control : this.palette.ink2)
+                      .fontWeight(this.sourceSelected(idx, src) ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.sourceSelected(idx, src) ? this.palette.control : this.palette.ink2)
                       .padding({ left: 7, right: 7, top: 3, bottom: 3 })
                       .margin({ right: 6, bottom: 4 })
                       .borderRadius(7)
-                      .backgroundColor(this.draftAt(idx)?.sourceId === src.id ? this.palette.controlTint : this.palette.subtle)
+                      .backgroundColor(this.sourceSelected(idx, src) ? this.palette.controlTint : this.palette.subtle)
+                      .enabled(src.enabled && !this.submitting)
                       .onClick((): void => {
                         const cur = this.draftAt(idx);
-                        if (cur === undefined) return;
+                        if (!src.enabled || !cur || cur.row.id !== item.row.id) return;
                         this.updateDraft(idx, {
-                          id: cur.id,
-                          selected: cur.selected || (row.differentKeys?.length ?? 0) > 0,
+                          row: cur.row,
+                          selected: cur.selected || !cur.source || !cur.row.preferred,
                           name: cur.name,
-                          sourceId: src.id,
+                          source: src,
                           another: cur.another,
                         });
                       });
-                  }, (src: McpDiscoverySourceFull): string => `${row.id}:${src.id}`);
+                  }, (src: ImportSourceOption, index: number): string => `${index}:${src.id}`);
                 }
                 .width('100%');
               }
 
               if (this.draftAt(idx)?.selected === true) {
-                TextInput({ text: this.draftAt(idx)?.name ?? row.name, placeholder: 'server-name' })
+                TextInput({ text: this.draftAt(idx)?.name ?? item.row.name, placeholder: 'server-name' })
                   .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontFamily(MONO_FONT_FAMILY)
@@ -258,19 +391,19 @@ export struct McpImportSheet {
                   .height(36)
                   .onChange((v: string): void => {
                     const cur = this.draftAt(idx);
-                    if (cur === undefined) return;
+                    if (!cur || cur.row.id !== item.row.id) return;
                     this.updateDraft(idx, {
-                      id: cur.id,
+                      row: cur.row,
                       selected: cur.selected,
                       name: v,
-                      sourceId: cur.sourceId,
+                      source: cur.source,
                       another: cur.another,
                     });
                   });
 
-                if (row.nameConflict || row.existing.length > 0) {
+                if (item.row.nameConflict || item.row.existing) {
                   Row({ space: 8 }) {
-                    Text(row.nameConflict ? this.ms().importNameConflict : this.ms().importAlreadyAdded)
+                    Text(item.row.nameConflict ? this.ms().importNameConflict : this.ms().importAlreadyAdded)
                       .fontSize(scaledFont(12, this.textSizeIndex))
                       .fontColor(this.palette.warning)
                       .layoutWeight(1);
@@ -278,12 +411,12 @@ export struct McpImportSheet {
                       .selectedColor(this.palette.switchOn)
                       .onChange((isOn: boolean): void => {
                         const cur = this.draftAt(idx);
-                        if (cur === undefined) return;
+                        if (!cur || cur.row.id !== item.row.id) return;
                         this.updateDraft(idx, {
-                          id: cur.id,
+                          row: cur.row,
                           selected: cur.selected,
                           name: cur.name,
-                          sourceId: cur.sourceId,
+                          source: cur.source,
                           another: isOn,
                         });
                       });
@@ -298,7 +431,8 @@ export struct McpImportSheet {
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line });
           }
-        }, (row: McpDiscoveryRowFull, idx: number): string => `${row.id}:${idx}:${this.draftAt(idx)?.selected}:${this.draftAt(idx)?.sourceId}`);
+        }, (item: McpImportDraft, idx: number): string =>
+          `${idx}:${item.selected}:${item.source?.id}:${JSON.stringify(item.row)}`);
       }
       .width('100%')
       .layoutWeight(1)
@@ -322,7 +456,7 @@ export struct McpImportSheet {
           .fontColor(this.palette.primaryInk)
           .backgroundColor(this.palette.primaryBg)
           .borderRadius(12)
-          .enabled(this.canSubmit())
+          .enabled(this.importChoices().length > 0)
           .onClick((): void => { void this.submitImport(); });
       }
       .width('100%')

@@ -1,6 +1,33 @@
 // Pure persistence and outcome propagation helpers for editing kept MCP server configurations.
 
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import type { MarketServer } from './marketplace'
+import type { McpProjects } from './mcp-insight'
+import type { McpSwitches } from './mcp-switch'
+import { canonicalJson } from './mcp-tool-schema'
+import { withoutOldDigests } from './yuyu/mcp-key-targets'
+
+export interface McpProjectsEdit {
+  id: string
+  expected: string
+  projects: McpProjects | null
+}
+
+/** A session can switch several servers and switches together with the project scope. */
+export type McpSwitchEdit = Pick<McpProjectsEdit, 'id' | 'expected'> & Partial<McpSwitches>
+
+// The catalog version misses local edits. Compare the same view a paired desktop receives.
+export function mcpProjectRevision(server: MarketServer): string {
+  return bytesToHex(sha256(utf8ToBytes(canonicalJson(withoutOldDigests(server)))))
+}
+
+export function mcpProjectsEdit(
+  server: MarketServer,
+  projects: McpProjects | null,
+): McpProjectsEdit {
+  return { id: server.id, expected: mcpProjectRevision(server), projects }
+}
 
 export type MarketServerChangeResult =
   | { ok: true; server: MarketServer }

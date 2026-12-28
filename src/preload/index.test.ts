@@ -1,12 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import type { YuyuApi } from '@shared/ipc'
 
 const exposed = vi.hoisted(() => new Map<string, object>())
+const invoke = vi.hoisted(() => vi.fn<(channel: string) => Promise<null>>(async () => null))
 
 vi.mock('electron', () => ({
   contextBridge: {
     exposeInMainWorld: (name: string, api: object) => void exposed.set(name, api),
   },
-  ipcRenderer: { on: () => {}, send: () => {}, invoke: async () => null },
+  ipcRenderer: { on: () => {}, send: () => {}, invoke },
   webUtils: {},
 }))
 
@@ -29,6 +31,15 @@ afterEach(() => {
   else Reflect.deleteProperty(process, 'getSystemVersion')
   exposed.clear()
   vi.resetModules()
+})
+
+it('never falls back to install if the download-only channel is unavailable', async () => {
+  const { updates } = (await preload()) as YuyuApi
+  invoke.mockClear().mockRejectedValueOnce(new Error('Unknown channel'))
+  await expect(updates.downloadOnly!()).rejects.toThrow('Unknown channel')
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('update:download-only')
+  await updates.download()
+  expect(invoke).toHaveBeenLastCalledWith('update:download')
 })
 
 it('gives the page no company servers, teams or tasks while the team edition is off', async () => {

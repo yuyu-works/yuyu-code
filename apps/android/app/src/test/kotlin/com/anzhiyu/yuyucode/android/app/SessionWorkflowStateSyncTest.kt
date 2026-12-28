@@ -824,7 +824,7 @@ class SessionWorkflowStateSyncTest {
             }
             val host = testHost(channel)
 
-            val requestStore = RequestStore(scope)
+            val requestStore = RequestStore(scope, hostById = { host })
             requestStore.refreshTaskViews(listOf(Triple(host, "task-1", 2_000.0)))
             assertNotNull(requestStore.state.value.taskViewFor(host.id, "task-1"))
 
