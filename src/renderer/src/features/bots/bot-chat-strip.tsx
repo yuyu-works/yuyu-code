@@ -220,7 +220,11 @@ export function TopBarHistoryMenu({
  * 极简多对话条：仅当存在 ≥2 个开放对话时显示，单对话时彻底隐藏以消除多余噪音；
  * 且移除重复的第二个「+」按钮，新建统一收口于顶栏。
  */
-export function ChatStrip(props: { bot: BotView; chats: readonly BotChat[]; shown: BotChat | null }) {
+export function ChatStrip(props: {
+  bot: BotView
+  chats: readonly BotChat[]
+  shown: BotChat | null
+}) {
   const { external } = props.bot
   const count = props.chats.length + (props.shown ? 0 : 1)
   // An account's other conversations are found here even while only one of them is open.

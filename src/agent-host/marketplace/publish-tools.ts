@@ -1863,9 +1863,12 @@ export class MarketTools {
 
   private async mine(): Promise<CallToolResult> {
     const mine = await this.ownListings()
-    const drafts = this.deps.drafts.list().filter(
-      (draft) => (MARKETPLACE_CARDS || draft.manifest.kind !== 'card') && !isSpentDraft(draft, mine),
-    )
+    const drafts = this.deps.drafts
+      .list()
+      .filter(
+        (draft) =>
+          (MARKETPLACE_CARDS || draft.manifest.kind !== 'card') && !isSpentDraft(draft, mine),
+      )
     const listings = mine.listings.map((listing) => ({
       id: listing.id,
       listing: listingName(listing),

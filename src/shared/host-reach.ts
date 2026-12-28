@@ -29,8 +29,7 @@ export function hostStateText(host: HostReach): string {
 export const HOSTS_UNANSWERED = `${PRODUCT_NAME} cannot ask about paired computers right now, because the app on this computer is not answering. Try again in a moment.`
 
 /** Why the app does not answer once macOS suspended its main process, and what helps. */
-export const APP_PAUSED =
-  `macOS paused ${PRODUCT_NAME} on this computer because memory ran out. Once memory is free again, resume ${PRODUCT_NAME} there, or restart it if it stays paused.`
+export const APP_PAUSED = `macOS paused ${PRODUCT_NAME} on this computer because memory ran out. Once memory is free again, resume ${PRODUCT_NAME} there, or restart it if it stays paused.`
 
 /** `HOSTS_UNANSWERED`, or that macOS paused the app when that is why. */
 export function hostsUnansweredText(paused: boolean): string {

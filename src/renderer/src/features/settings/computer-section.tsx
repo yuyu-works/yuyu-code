@@ -459,8 +459,7 @@ export function useComputerUseSection(): SectionDef {
         : info.computerUse === false
           ? 'unsupported'
           : 'older'
-  const blockedAppsSupported =
-    !remote || hostKnownSince(info?.version, COMPUTER_BLOCKED_APPS_SINCE)
+  const blockedAppsSupported = !remote || hostKnownSince(info?.version, COMPUTER_BLOCKED_APPS_SINCE)
   const { status, failed, reload } = useComputerStatus(support === 'supported')
   const enabled = scope.useSettingsStore((s) => s.settings.computerUse.enabled)
   const allowedApps = scope.useSettingsStore((s) => s.settings.computerUse.allowedApps)

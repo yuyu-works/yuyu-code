@@ -333,10 +333,10 @@ function Viewer(place: ViewerPlace) {
   const walkRange = useArtifactWalk((s) => s.ranges[id] ?? null)
   const compareRange = proxy
     ? null
-    : batchCompare ??
+    : (batchCompare ??
       (walkRange && walkRange.to === head
         ? { before: walkRange.from, after: walkRange.to }
-        : agentWrite)
+        : agentWrite))
   const pageChanges = useChanges(
     id,
     compareRange?.before ?? null,
@@ -2386,13 +2386,14 @@ function Viewer(place: ViewerPlace) {
     comments: { count: openThreads.length, waiting: openThreads.some(waitsForUser) },
     onComments: summary ? toggleComments : null,
     commentsOpen: rightKey === 'comments',
-    modesOff: proxy || !showing
-      ? t('viewer.modes.off')
-      : states.inTrash || states.gone
-        ? t('viewer.modes.deleted')
-        : earlier !== null
-          ? t('viewer.modes.earlier', { version: head })
-          : null,
+    modesOff:
+      proxy || !showing
+        ? t('viewer.modes.off')
+        : states.inTrash || states.gone
+          ? t('viewer.modes.deleted')
+          : earlier !== null
+            ? t('viewer.modes.earlier', { version: head })
+            : null,
     editOff: offline
       ? hostName
         ? t('viewer.offline.editPaused', { host: hostName })

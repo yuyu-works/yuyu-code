@@ -10,7 +10,12 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { Alert02Icon, ArrowLeft01Icon, Calendar03Icon, Edit02Icon } from '@hugeicons/core-free-icons'
+import {
+  Alert02Icon,
+  ArrowLeft01Icon,
+  Calendar03Icon,
+  Edit02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
 import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'

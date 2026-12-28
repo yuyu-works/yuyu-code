@@ -2427,7 +2427,8 @@ export function createGitService(
     switchBranch(projectPath, branch, create, options) {
       return exclusive(projectPath, async (status) => {
         const expectedHead = typeof options === 'string' ? options : options?.expectedHead
-        const switchOptions: SwitchBranchOptions = typeof options === 'string' ? {} : (options ?? {})
+        const switchOptions: SwitchBranchOptions =
+          typeof options === 'string' ? {} : (options ?? {})
         const root = checkWorkingTree(status)
         if (expectedHead !== undefined) {
           if (!create) throw invalidParams('expectedHead requires create')

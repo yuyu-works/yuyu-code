@@ -386,9 +386,7 @@ describe.each(['en', 'zh-CN'] as const)(
       await settle()
 
       expect(screen.queryByText(emptyKind)).toBeNull()
-      expect(
-        screen.getByText(isZh ? '连不上市场' : 'Couldn’t reach the Marketplace'),
-      ).toBeTruthy()
+      expect(screen.getByText(isZh ? '连不上市场' : 'Couldn’t reach the Marketplace')).toBeTruthy()
       expect(view.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
       expect(view.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
 
@@ -549,7 +547,9 @@ describe.each(['en', 'zh-CN'] as const)(
       expect(view1.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
       const topNote1 = view1.container.querySelector('.mkt-alert[role=status]')
       expect(topNote1).not.toBeNull()
-      expect(topNote1?.textContent).toContain(isZh ? '连不上市场' : 'Couldn’t reach the Marketplace')
+      expect(topNote1?.textContent).toContain(
+        isZh ? '连不上市场' : 'Couldn’t reach the Marketplace',
+      )
       bothFail.communityCalls.mockClear()
       fireEvent.click(screen.getByRole('button', { name: retryLabel }))
       await settle()
@@ -1098,9 +1098,13 @@ describe.each(['en', 'zh-CN'] as const)(
       const themesView = render(<MarketplacePage item={null} tab="installed" subtab="themes" />)
       await settle()
       const inUseCard = themesView.container.querySelector('.mkt-use')
-      expect(inUseCard?.querySelector(':scope > div:last-child > p')?.textContent).toBe(isZh ? '内置' : 'Built in')
+      expect(inUseCard?.querySelector(':scope > div:last-child > p')?.textContent).toBe(
+        isZh ? '内置' : 'Built in',
+      )
       expect(inUseCard?.querySelector('.mkt-tag')?.textContent).toBe(isZh ? '使用中' : 'In use')
-      expect(chip(themesView.container, appearanceLabel).querySelector('small')?.textContent).toBe('0')
+      expect(chip(themesView.container, appearanceLabel).querySelector('small')?.textContent).toBe(
+        '0',
+      )
       cleanup()
 
       // A user-installed theme and MCP server count even when the plugin filter is empty.

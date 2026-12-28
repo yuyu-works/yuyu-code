@@ -912,7 +912,9 @@ export class Outbox {
       if (
         lane === 'list' &&
         first.news &&
-        this.queued.slice(0, this.queued.indexOf(first)).some((other) => listRevision(other.message) !== null)
+        this.queued
+          .slice(0, this.queued.indexOf(first))
+          .some((other) => listRevision(other.message) !== null)
       ) {
         first.message = withoutListRevision(first.message)
       }

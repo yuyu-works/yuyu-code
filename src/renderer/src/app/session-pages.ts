@@ -40,7 +40,9 @@ export function initSessionPages(): SessionPagesHosts | null {
     followed: (sessionId) => sessionId in useThreadsStore.getState().replicas,
     read: (hostId, sessionId) => {
       // Not through `hostAt`, whose requests are ones the user waits for.
-      const request = cancellable(hostId, 'sessions.snapshot', { sessionId: rawSessionId(sessionId) })
+      const request = cancellable(hostId, 'sessions.snapshot', {
+        sessionId: rawSessionId(sessionId),
+      })
       return {
         answer: request.answer.then(
           (result) => fromHost(hostId, 'sessions.snapshot', result, sessionId) as SessionSnapshot,

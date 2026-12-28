@@ -396,7 +396,7 @@ export function overviewRows(
         : null
       const projectPath = summary?.projectPath ?? routine.projectPath ?? ''
       const hostId =
-        (summary ? hostOfSessionKey(summary.id) ?? hostOfPath(summary.projectPath) : null) ??
+        (summary ? (hostOfSessionKey(summary.id) ?? hostOfPath(summary.projectPath)) : null) ??
         (routine.projectPath ? hostOfPath(routine.projectPath) : null) ??
         options?.routineHostOf?.(routine.id) ??
         null

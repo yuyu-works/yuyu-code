@@ -6648,7 +6648,8 @@ export class TaskEngine implements TaskSessionHooks {
           reason: input.reason.trim().slice(0, 300) || null,
           roundId: round.id,
         }
-        if (reviewShared && task.allowSharedReviewSteps?.includes(step.id)) round.reviewShared = true
+        if (reviewShared && task.allowSharedReviewSteps?.includes(step.id))
+          round.reviewShared = true
         round.picks.made.push(step.id)
       }
       const refused = checks.some((c) => c.lines.some((l) => !l.ok))

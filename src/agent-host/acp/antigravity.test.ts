@@ -4927,8 +4927,9 @@ describe("agy's commands that outlive their turn", () => {
         expect(notices[0]!.severity).toBe('warning')
         expect(notices[0]!.title).toContain('后台')
         expect(notices[0]!.description).toContain('自动')
-        expect(target.context().thread.session.config.find((item) => item.id === 'mode')?.pending)
-          .toEqual({ value: 'auto', wait: 'background' })
+        expect(
+          target.context().thread.session.config.find((item) => item.id === 'mode')?.pending,
+        ).toEqual({ value: 'auto', wait: 'background' })
         expect(notices[0]!.description).toContain('完全访问')
       })
       expect(logs.some((entry) => entry.level === 'warn' && entry.message.includes('auto'))).toBe(

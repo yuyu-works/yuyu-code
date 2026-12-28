@@ -1709,7 +1709,9 @@ function NotDoneDock({
     item.kind === 'request' && canArchiveBotRequest(item.request) ? [item.request] : [],
   )
   const busyAll = actions.busy === 'archive-all'
-  const others = items.filter((item) => item.kind !== 'request' || !interruptedRoutineId(item.request))
+  const others = items.filter(
+    (item) => item.kind !== 'request' || !interruptedRoutineId(item.request),
+  )
   const lead = dockLeadStatus(others)
   const interrupted = items.length - others.length
   const title = [

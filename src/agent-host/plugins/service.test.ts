@@ -4228,7 +4228,10 @@ describe('re-parsing cached plugin manifests after host version changes (#11255)
 
   it('holds re-parsed manifests that add permissions for confirmation instead of silently granting them', async () => {
     const hOld = await host(emptyPluginsFile(), { appVersion: '0.1.97' })
-    hOld.market.files = packageFiles(main, { ...script, permissions: ['tools', 'sessions.content'] })
+    hOld.market.files = packageFiles(main, {
+      ...script,
+      permissions: ['tools', 'sessions.content'],
+    })
     const { id } = await hOld.plugins.install((await hOld.plugins.inspect(fromMarket)).token)
 
     // The older reader did not recognize one permission in the signed bytes.
@@ -4275,7 +4278,9 @@ describe('re-parsing cached plugin manifests after host version changes (#11255)
     // The review must not bless a locally edited manifest with the same version.
     const token = restored.held!.updateToken
     expect(token).toBeTruthy()
-    await expect(hAfterDecline.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'restricted' })
+    await expect(hAfterDecline.plugins.applyUpdate(id)).rejects.toMatchObject({
+      code: 'restricted',
+    })
     await writeManifestPermissions(['tools', 'sessions.content', 'sessions.start'])
     await expect(hAfterDecline.plugins.applyUpdate(id, token, ['access'])).rejects.toMatchObject({
       code: 'conflict',

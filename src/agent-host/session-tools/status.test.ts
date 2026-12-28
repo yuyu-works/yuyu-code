@@ -286,7 +286,9 @@ describe('Bot workflow step session access (#11664)', () => {
       host: 'host-2',
       id: 'remote-reused',
     })
-    const restricted = await outside.tools.call(botACaller, 'stop_session', { id: 'step-botA-main' })
+    const restricted = await outside.tools.call(botACaller, 'stop_session', {
+      id: 'step-botA-main',
+    })
     for (const result of [conflict, reused, restricted]) expect(result.isError).toBe(true)
     expect(local.stop).not.toHaveBeenCalled()
     expect(local.stopRemoteSession).not.toHaveBeenCalled()

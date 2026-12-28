@@ -280,7 +280,9 @@ export class AgentHostSyncBridge {
             return Promise.resolve(null)
           })()
         : readPart('optional.modelProviders', 'model providers', async () =>
-            (await this.deps.providers.listForSync()).filter(({ id }) => pluginProvider(id) === null),
+            (await this.deps.providers.listForSync()).filter(
+              ({ id }) => pluginProvider(id) === null,
+            ),
           ),
       readMemory('global', () => this.readMemories({ layer: 'global' }, 'global')),
       readMemory('project', async (signal) => {

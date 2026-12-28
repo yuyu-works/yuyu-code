@@ -776,7 +776,10 @@ describe('the task engine', () => {
       '    prompt: Front.',
       '    prompt: Front.\n    tools:\n      mcp: [docs]\n      skills: [review-kit]',
     )
-    const h = await harness({ workflows: { parallel },known:{mcp:['docs'],skills:['review-kit']} })
+    const h = await harness({
+      workflows: { parallel },
+      known: { mcp: ['docs'], skills: ['review-kit'] },
+    })
     const task = await h.start('parallel')
     const session = h.sessionOf(task.id, 'split')
     await h.engine.report(session, done)
@@ -14587,7 +14590,9 @@ steps:
       output: '```kettu-step-report\n{"outcome":"Done","note":"Built"}\n```',
     })
     await hStructured.settle()
-    expect(hStructured.engine.get(structuredTask.id).waiting[0]?.blocked?.kind).toBe('pool_conflict')
+    expect(hStructured.engine.get(structuredTask.id).waiting[0]?.blocked?.kind).toBe(
+      'pool_conflict',
+    )
     await hStructured.engine.allowSharedReview(structuredTask.id, 'review')
     await hStructured.settle()
     const structuredReview = hStructured.engine

@@ -358,64 +358,63 @@ export function BotAvatar({
   const badge = quiet || (preset !== null && size >= 28) ? undefined : status
   const radius = size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`
 
-  const picture =
-    face ? (
-      <ExternalFace provider={external.provider} color={external.color} away={away} />
-    ) : avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
-      <span role="img" aria-label={name} className="relative block h-full w-full">
-        <BotRig
-          rig={parsedRig}
-          state={packState}
-          rests={restsIn(packState)}
-          animate={animate}
-          assets={drawnRigAssets}
-          className={cn(paused && marks && 'opacity-65')}
-        />
-      </span>
-    ) : avatar.kind === 'pack' && resolvedImage ? (
-      <PackPicture
-        src={resolvedImage}
-        name={name}
+  const picture = face ? (
+    <ExternalFace provider={external.provider} color={external.color} away={away} />
+  ) : avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
+    <span role="img" aria-label={name} className="relative block h-full w-full">
+      <BotRig
+        rig={parsedRig}
         state={packState}
+        rests={restsIn(packState)}
         animate={animate}
-        faded={paused && marks}
+        assets={drawnRigAssets}
+        className={cn(paused && marks && 'opacity-65')}
       />
-    ) : avatar.kind === 'image' && resolvedImage ? (
-      <span className="relative block h-full w-full">
-        <img
-          src={resolvedImage}
-          alt={name}
-          draggable={false}
-          className={cn('h-full w-full object-cover', paused && marks && 'opacity-65')}
-          style={
-            avatar.crop
-              ? {
-                  transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
-                }
-              : undefined
-          }
-        />
-      </span>
-    ) : preset ? (
-      <span role="img" aria-label={name} className="relative block h-full w-full">
-        <BotFigure
-          ref={attach}
-          preset={preset}
-          set={set}
-          state={figureState}
-          mood={mood}
-          size={size}
-          marks={marks}
-          quiet={quiet}
-        />
-      </span>
-    ) : (
-      <span style={{ fontSize, lineHeight: 1 }} className="uppercase">
-        {avatar.kind === 'monogram' && typeof avatar.text === 'string' && avatar.text.trim()
-          ? avatar.text.trim().slice(0, 2)
-          : fallbackInitial}
-      </span>
-    )
+    </span>
+  ) : avatar.kind === 'pack' && resolvedImage ? (
+    <PackPicture
+      src={resolvedImage}
+      name={name}
+      state={packState}
+      animate={animate}
+      faded={paused && marks}
+    />
+  ) : avatar.kind === 'image' && resolvedImage ? (
+    <span className="relative block h-full w-full">
+      <img
+        src={resolvedImage}
+        alt={name}
+        draggable={false}
+        className={cn('h-full w-full object-cover', paused && marks && 'opacity-65')}
+        style={
+          avatar.crop
+            ? {
+                transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
+              }
+            : undefined
+        }
+      />
+    </span>
+  ) : preset ? (
+    <span role="img" aria-label={name} className="relative block h-full w-full">
+      <BotFigure
+        ref={attach}
+        preset={preset}
+        set={set}
+        state={figureState}
+        mood={mood}
+        size={size}
+        marks={marks}
+        quiet={quiet}
+      />
+    </span>
+  ) : (
+    <span style={{ fontSize, lineHeight: 1 }} className="uppercase">
+      {avatar.kind === 'monogram' && typeof avatar.text === 'string' && avatar.text.trim()
+        ? avatar.text.trim().slice(0, 2)
+        : fallbackInitial}
+    </span>
+  )
   const showBusy = figureState === 'working' && !quiet
   const showSleep = mood === 'asleep'
   const showBurst = particles.length > 0

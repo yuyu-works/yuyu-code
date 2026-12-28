@@ -26,7 +26,8 @@ export const REMOTE_RECONCILE_COOLDOWN_MS = 10_000
 export const REMOTE_RECONCILE_WAIT_MS = 3_000
 
 // An unrecognized or localized transport error does not establish that a session was removed.
-const SESSION_NOT_FOUND_RE = /^(?:session not found|this session no longer exists|这个会话已经不存在了)[.。]?$/i
+const SESSION_NOT_FOUND_RE =
+  /^(?:session not found|this session no longer exists|这个会话已经不存在了)[.。]?$/i
 
 export type WorkStateProbe =
   | { kind: 'found'; state: BotWorkSessionState }

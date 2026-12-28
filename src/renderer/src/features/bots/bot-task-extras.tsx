@@ -226,5 +226,16 @@ export function useBotColumnCounts(bot: BotView): BotColumnCounts {
       working,
       scheduled,
     }
-  }, [allRequestsById, askedHere, bot, channels, chatSummaries, now, proposals, requests, scheduled, tasks])
+  }, [
+    allRequestsById,
+    askedHere,
+    bot,
+    channels,
+    chatSummaries,
+    now,
+    proposals,
+    requests,
+    scheduled,
+    tasks,
+  ])
 }

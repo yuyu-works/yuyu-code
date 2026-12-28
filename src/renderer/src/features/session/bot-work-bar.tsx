@@ -513,7 +513,10 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
                   </>
                 )}
                 {canShowInProject && (
-                  <DropdownMenuItem disabled={keptPage || promoting} onClick={() => void showInProject()}>
+                  <DropdownMenuItem
+                    disabled={keptPage || promoting}
+                    onClick={() => void showInProject()}
+                  >
                     <Glyph icon={FolderOpenIcon} size={15} />
                     <span className="min-w-0 flex-1 truncate">{t('work.showInProject')}</span>
                   </DropdownMenuItem>

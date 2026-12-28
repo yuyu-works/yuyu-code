@@ -633,7 +633,17 @@ describe('Antigravity HTTP MCP stdio-bridge fallback (#11881)', () => {
   it('serves the per-session service over stdio upgrade with auto-allow, tools-changed notifications, revision env, and clean disconnect on revoke', async () => {
     const service = await startArtifactService('win32')
     const bridge = 'C:\\Program Files\\Kettu\\resources\\helpers\\kettu-mcp-bridge.exe'
-    const servers = service.servers('s-bridge', '/repo', 'all', 'none', true, false, true, null, bridge)
+    const servers = service.servers(
+      's-bridge',
+      '/repo',
+      'all',
+      'none',
+      true,
+      false,
+      true,
+      null,
+      bridge,
+    )
     expect(servers).toHaveLength(1)
     const kettu = servers[0]!
     expect(kettu.type).toBe('stdio')
@@ -763,7 +773,17 @@ describe('Antigravity HTTP MCP stdio-bridge fallback (#11881)', () => {
     await service.notifySessionToolsChanged('s-bridge')
     const changedNote = await waitLine((msg) => msg.method === 'notifications/tools/list_changed')
     expect(changedNote.method).toBe('notifications/tools/list_changed')
-    const refreshed = service.servers('s-bridge', '/repo', 'all', 'none', true, false, true, null, bridge)
+    const refreshed = service.servers(
+      's-bridge',
+      '/repo',
+      'all',
+      'none',
+      true,
+      false,
+      true,
+      null,
+      bridge,
+    )
     expect(refreshed[0]?.type).toBe('stdio')
     if (refreshed[0]?.type === 'stdio') {
       expect(refreshed[0].env.find((e) => e.name === 'KETTU_MCP_TOOLS_REVISION')?.value).toBe('1')

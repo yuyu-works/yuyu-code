@@ -8728,7 +8728,9 @@ describe('promoteToController ownership re-checks (#11617)', () => {
       // While B is waiting on A's demotion, C takes over cleanly.
       const nextTakeOver = pC.rpc('remoteDesktop.takeOver', { viewerId: openC.viewerId })
       // Control changes immediately, but plugin writes stay ordered behind A's key releases.
-      await vi.waitFor(() => expect(service.getStatus().activeController?.viewerId).toBe(openC.viewerId))
+      await vi.waitFor(() =>
+        expect(service.getStatus().activeController?.viewerId).toBe(openC.viewerId),
+      )
       releaseADemotion()
       const takeOverC = (await nextTakeOver) as {
         mode: string

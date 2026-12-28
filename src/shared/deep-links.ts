@@ -7,7 +7,12 @@
 // application state.
 
 import type { Project, SessionSummary } from './agent-host'
-import { ARTIFACT_LINK_PREFIX, parseArtifactLink, type ArtifactLocation, type ArtifactPlace } from './artifact-links'
+import {
+  ARTIFACT_LINK_PREFIX,
+  parseArtifactLink,
+  type ArtifactLocation,
+  type ArtifactPlace,
+} from './artifact-links'
 import { sessionBelongsToProject } from './project-ownership'
 import { isYuyuDeepLink } from './provider-links'
 import { hostOfSessionKey, rawSessionId, sessionKey } from './session-keys'

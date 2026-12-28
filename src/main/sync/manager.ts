@@ -1142,7 +1142,7 @@ function emptyPersistedState(): PersistedSyncState {
 /** Runs every call of `backend` only while `signal` is live, and lets go of one that hangs. */
 function bindBackend(backend: SyncStorageBackend, signal: AbortSignal): SyncStorageBackend {
   const reset = backend.reset?.bind(backend)
-  const run = <T,>(call: () => Promise<T>): Promise<T> =>
+  const run = <T>(call: () => Promise<T>): Promise<T> =>
     new Promise<T>((resolve, reject) => {
       const stop = (): void => reject(new SyncBackendError('aborted', 'Cloud sync was stopped'))
       if (signal.aborted) return stop()

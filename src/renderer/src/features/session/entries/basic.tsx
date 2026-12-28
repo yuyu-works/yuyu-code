@@ -166,7 +166,12 @@ export const UserEntry = memo(function UserEntry({
   if (report?.handoff) {
     return (
       <div className={cn('flex flex-col', animation)}>
-        <HandoffResultCard sessionId={sessionId} entryId={entryId} handoff={report.handoff} at={entry.at} />
+        <HandoffResultCard
+          sessionId={sessionId}
+          entryId={entryId}
+          handoff={report.handoff}
+          at={entry.at}
+        />
         {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
       </div>
     )

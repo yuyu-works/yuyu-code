@@ -348,7 +348,10 @@ export function keepSessionPages(
       if (!hostListed(hostId)) return
       const keys = pages.map(({ sessionId }) => sessionKey(hostId, sessionId))
       for (const key of keys) stored.set(key, hostId)
-      remove(hostId, keys.filter((key) => !keepable(key)))
+      remove(
+        hostId,
+        keys.filter((key) => !keepable(key)),
+      )
     },
     flush,
     stop() {

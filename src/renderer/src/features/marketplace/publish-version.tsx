@@ -361,9 +361,10 @@ export function NewVersion({
   }
   // What an agent prepared or was put off goes on; else the folder of the last version.
   const draft = published?.drafts.find((each) => each.listingId === listing.id)
-  const folder = MARKETPLACE_GITHUB_SOURCE && listing.source?.follow
-    ? null
-    : (draft?.path ?? published?.origins[listing.id]?.path ?? null)
+  const folder =
+    MARKETPLACE_GITHUB_SOURCE && listing.source?.follow
+      ? null
+      : (draft?.path ?? published?.origins[listing.id]?.path ?? null)
   const started = useRef(false)
   useEffect(() => {
     if (started.current || folder === null || isWeb) return

@@ -17,7 +17,8 @@ const HTTP_URL = /\bhttps?:\/\/[^\s"\\<>]+/gi
 const SIGNATURE_PARAM =
   /[?&](?:sig|sign|signature|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|x-oss-signature|x-cos-signature|ossaccesskeyid|auth_key)=/i
 const PARAM_WITH_PROSE = /^[^=]+=[\x21-\x7e]+([\p{Script=Han}\u3000-\u303f\uff00-\uffef]+)$/u
-const AUTH_HEADER_KEY = /\b(?:(?:proxy[_ -]?)?authorization|yuyu-session-proof)\b(\\"|["'])?\s*[:=]\s*/gi
+const AUTH_HEADER_KEY =
+  /\b(?:(?:proxy[_ -]?)?authorization|yuyu-session-proof)\b(\\"|["'])?\s*[:=]\s*/gi
 // Cookie and Set-Cookie headers or fields, matched separately so unquoted multi-value header lines
 // and JSON string arrays are masked in full.
 const COOKIE_HEADER_KEY = /(?:set[_ -]?cookie|cookies?)\b(\\"|["'])?\s*([:=])\s*/gi
@@ -547,7 +548,8 @@ function maskSignedUrl(url: string): string {
 // Reports can hold multiple JSON records. Replace a non-string header as a whole, keeping
 // the surrounding delimiters and skipping brackets inside quoted strings.
 function maskJsonHeaders(text: string): string {
-  const header = /"(?:(?:proxy-)?authorization|x-goog-api-key|x-api-key|yuyu-session-proof)"\s*:\s*(?=[[{tfn\d-])/gi
+  const header =
+    /"(?:(?:proxy-)?authorization|x-goog-api-key|x-api-key|yuyu-session-proof)"\s*:\s*(?=[[{tfn\d-])/gi
   // The closing quote is optional, so that a string cut off is read once, to the end of the text.
   const token = /"(?:[^"\\]|\\.)*"?|[{}[\]]|[^\s"{}[\],]+/g
   let out = ''

@@ -593,8 +593,10 @@ export class SealedConfigBackups {
           })
         }
         for (const item of preRestore) {
-          if ((await configTarget(item.path)) !== item.target) throw new Error('Config target changed')
-          if ((await readTextIfExists(item.target)) !== item.before) throw new Error('Config file changed')
+          if ((await configTarget(item.path)) !== item.target)
+            throw new Error('Config target changed')
+          if ((await readTextIfExists(item.target)) !== item.before)
+            throw new Error('Config file changed')
           if (item.after !== null) {
             await writeTarget(item.target, item.after)
           } else {

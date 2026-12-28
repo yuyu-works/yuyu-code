@@ -744,7 +744,10 @@ export class ArtifactService {
     signal: AbortSignal,
   ): Promise<CallToolResult> {
     if (isCardToolName(name)) {
-      return { isError: true, content: [{ type: 'text', text: 'Only a session agent may save a card.' }] }
+      return {
+        isError: true,
+        content: [{ type: 'text', text: 'Only a session agent may save a card.' }],
+      }
     }
     const sdk = await this.loadedSdk()
     if (!caller.external) {
@@ -1718,7 +1721,17 @@ export class ArtifactService {
     const keeper = typeof keeperOrBridge === 'string' ? null : keeperOrBridge
     const command = typeof keeperOrBridge === 'string' ? keeperOrBridge : bridge
     const grant = this.sessionGrant(sessionId, project, true, keeper)
-    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema, sessionId, command)
+    return this.ownEntry(
+      url,
+      grant,
+      listing,
+      suggests,
+      plan,
+      skills,
+      geminiSchema,
+      sessionId,
+      command,
+    )
   }
 
   /** Sets what the grant lists and how, and gives the server's entry for it. */
@@ -1902,7 +1915,17 @@ export class ArtifactService {
     const url = this.url
     if (!url) return []
     const grant = this.folderGrant(process, folder, sessionId, true)
-    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema, sessionId, bridge)
+    return this.ownEntry(
+      url,
+      grant,
+      listing,
+      suggests,
+      plan,
+      skills,
+      geminiSchema,
+      sessionId,
+      bridge,
+    )
   }
 
   private folderGrant(

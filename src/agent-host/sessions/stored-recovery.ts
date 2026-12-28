@@ -253,7 +253,13 @@ export function reportThreadSaveBlocked(host: StoredRecoveryHost, live: Live): v
       },
     },
   ])
-  host.attention(live.id, 'error', host.titleOf(live), title, template('notice.threadNotSaved.title'))
+  host.attention(
+    live.id,
+    'error',
+    host.titleOf(live),
+    title,
+    template('notice.threadNotSaved.title'),
+  )
 }
 
 /**
@@ -601,7 +607,13 @@ export function surfaceDiskFullNotice(
   if (!canAttend) return state.lastAttentionAt
   if (notified.length > 0) {
     const primary = notified[0]!
-    host.attention(primary.id, 'error', host.titleOf(primary), title, template('notice.diskFull.title'))
+    host.attention(
+      primary.id,
+      'error',
+      host.titleOf(primary),
+      title,
+      template('notice.diskFull.title'),
+    )
     return now
   }
   if (targets.length === 0) {

@@ -95,7 +95,11 @@ describe('SessionManager first-read history ordering', () => {
         await readPaused
         const [fresh] = threadEntries(target.context().thread)
         if (!fresh) throw new Error('Missing local message')
-        const old = { kind: 'user', id: 'h1', content: [{ type: 'text', text: 'Old user' }] } as const
+        const old = {
+          kind: 'user',
+          id: 'h1',
+          content: [{ type: 'text', text: 'Old user' }],
+        } as const
         const reply = (id: string, markdown: string) => ({
           kind: 'agent' as const,
           id,

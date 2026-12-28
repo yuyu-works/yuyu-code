@@ -516,7 +516,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
   const state = emptyBotRuntimeState()
   if (!isRecord(raw)) return state
   const list =
-    <T,>(parse: (item: unknown) => T | null) =>
+    <T>(parse: (item: unknown) => T | null) =>
     (value: unknown): T[] | null =>
       Array.isArray(value) ? value.map(parse).filter((item): item is T => item !== null) : null
   state.pendingReports = botKeyed(raw.pendingReports, (v) =>

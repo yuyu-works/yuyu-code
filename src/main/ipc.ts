@@ -2363,7 +2363,11 @@ export function registerIpcHandlers({
     const retry = epoch === null ? undefined : beginDaemonPairing(epoch)
     // Only the input is known offline. The page already holds the code. Require
     // another confirmation of the resolved key before dialing the computer.
-    if (!(await confirm('short_code', '')) || !active() || !effectiveDesktopCloudEnabled(settings.get()))
+    if (
+      !(await confirm('short_code', '')) ||
+      !active() ||
+      !effectiveDesktopCloudEnabled(settings.get())
+    )
       return stopped
     const result = await redeemShortPairingCode({ base: accountBase, code, fetch: accountFetch })
     if (!result.ok) return result

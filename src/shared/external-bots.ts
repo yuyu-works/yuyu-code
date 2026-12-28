@@ -62,7 +62,9 @@ export const EXTERNAL_ABILITIES: Readonly<Record<ExternalProvider, ExternalAbili
 
 /** Whether the user can start another conversation with a Bot. */
 export function canStartChat(bot: { external?: ExternalBotAccount }): boolean {
-  return !bot.external || (EXTERNAL_BOTS && EXTERNAL_ABILITIES[bot.external.provider].newConversation)
+  return (
+    !bot.external || (EXTERNAL_BOTS && EXTERNAL_ABILITIES[bot.external.provider].newConversation)
+  )
 }
 
 /** What the services are called, which no language translates. */

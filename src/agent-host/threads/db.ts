@@ -2041,7 +2041,9 @@ export class ThreadDb {
           continue
         }
         if (!isStoredThreadEntry(parsed)) continue
-        const indexed = indexedMessage(Number(row.pos), forSearch(parsed), { includeStreaming: true })
+        const indexed = indexedMessage(Number(row.pos), forSearch(parsed), {
+          includeStreaming: true,
+        })
         if (indexed) out.push(indexed)
       }
       return out

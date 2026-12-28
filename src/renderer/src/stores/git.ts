@@ -95,7 +95,12 @@ export type GitOperationRequest =
   | { kind: 'push'; remote: string; branch: string; tags?: string[] }
   | { kind: 'publishBranch'; remote: string; tags?: string[] }
   | { kind: 'publishRepo'; name: string; visibility: RepositoryVisibility }
-  | ({ kind: 'switch'; branch: string; create: boolean; expectedHead?: string } & SwitchBranchOptions)
+  | ({
+      kind: 'switch'
+      branch: string
+      create: boolean
+      expectedHead?: string
+    } & SwitchBranchOptions)
   | { kind: 'commit'; message: string; paths: string[]; partialFiles?: PartialFileCommit[] }
   | {
       kind: 'amend'

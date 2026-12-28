@@ -1285,7 +1285,7 @@ const initialSavedProjectSort = isProjectSortMode(saved.projectSort) ? saved.pro
 function serializePersistedView(state: ViewStore): string {
   const panelOrder = rememberedPanels(state)
   const kept = new Set(panelOrder)
-  const ofKept = <T,>(panels: Record<string, T>): Record<string, T> =>
+  const ofKept = <T>(panels: Record<string, T>): Record<string, T> =>
     Object.fromEntries(Object.entries(panels).filter(([panel]) => kept.has(panel)))
   const persisted: Persisted = {
     projectPath: state.projectPath,

@@ -1126,7 +1126,11 @@ function CircuitBreakerCard({
                       need.effectiveRounds ?? Math.max(0, need.rounds - (need.stoppedRounds ?? 0)),
                     stopped: need.stoppedRounds ?? 0,
                   })
-                : t('circuitBreaker.roundsBody', { rounds: need.rounds, count: need.limit, limit: need.limit })
+                : t('circuitBreaker.roundsBody', {
+                    rounds: need.rounds,
+                    count: need.limit,
+                    limit: need.limit,
+                  })
               : t('circuitBreaker.durationBody', {
                   elapsed: runningFor(need.elapsedMs),
                   limit: need.limit,

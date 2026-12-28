@@ -2967,7 +2967,10 @@ describe('user-blocked apps (#10200)', () => {
     expect(localResult.isError).toBeUndefined()
 
     // A block must also invalidate a live view before settingsChanged gets to the hold.
-    await local.service.call('s1', 'computer_get_window_state', { ...READ, include_screenshot: false })
+    await local.service.call('s1', 'computer_get_window_state', {
+      ...READ,
+      include_screenshot: false,
+    })
     expect(local.service.liveTarget('s1')).toMatchObject({ windowId: 1 })
     local.settings.blockedApps = [{ id: 'COM.APPLE.TEXTEDIT', name: 'TextEdit' }]
     expect(local.service.liveTarget('s1')).toBe('forbidden')

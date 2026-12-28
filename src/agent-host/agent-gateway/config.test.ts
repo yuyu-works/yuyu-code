@@ -80,10 +80,7 @@ describe('configuredClaudeGateway', () => {
 })
 
 describe('configuredCodexGateway', () => {
-  const codex = (
-    entry: Record<string, unknown>,
-    options: { id?: string } = {},
-  ) => {
+  const codex = (entry: Record<string, unknown>, options: { id?: string } = {}) => {
     const id = options.id ?? 'gw'
     return configuredCodexGateway(
       { model_provider: id, model: 'kimi-k3', model_providers: { [id]: entry } },

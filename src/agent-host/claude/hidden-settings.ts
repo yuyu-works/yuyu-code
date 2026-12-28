@@ -22,7 +22,9 @@ export function applyHiddenUserSettings(
       options: picker.options.flatMap((value: unknown) => {
         const row = record(value)
         if (!row || typeof row.model !== 'string') return []
-        return [{ model: row.model, ...(typeof row.label === 'string' ? { label: row.label } : {}) }]
+        return [
+          { model: row.model, ...(typeof row.label === 'string' ? { label: row.label } : {}) },
+        ]
       }),
     }
   }
@@ -46,7 +48,9 @@ export function applyHiddenUserSettings(
           id,
           {
             ...(typeof effort === 'string' ? { effortLevel: effort } : {}),
-            ...(typeof window === 'number' || window === 'auto' ? { autoCompactWindow: window } : {}),
+            ...(typeof window === 'number' || window === 'auto'
+              ? { autoCompactWindow: window }
+              : {}),
           },
         ]
       }),

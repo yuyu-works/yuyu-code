@@ -217,15 +217,7 @@ export function SidebarBotList({
               className="kettu-bot-rows"
               dragPinKind="bot"
               onMove={(from, to) =>
-                saveBotOrder(
-                  hostId,
-                  merged,
-                  entries,
-                  from,
-                  to,
-                  pinnedCount,
-                  allOrderIds,
-                )
+                saveBotOrder(hostId, merged, entries, from, to, pinnedCount, allOrderIds)
               }
               onPress={(id) => openBot(id)}
             >

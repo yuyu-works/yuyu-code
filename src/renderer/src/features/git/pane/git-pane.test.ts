@@ -95,7 +95,10 @@ vi.mock('../use-git-data', () => ({
 }))
 vi.mock('./changes-page', () => ({ ChangesPage: none }))
 vi.mock('../hand-off', () => ({}))
-vi.mock('../history/history-controls', () => ({ HistoryScopePicker: none, HistorySearchButton: none }))
+vi.mock('../history/history-controls', () => ({
+  HistoryScopePicker: none,
+  HistorySearchButton: none,
+}))
 vi.mock('../history/history-filter-field', () => ({ HistoryFilterField: none }))
 vi.mock('../history/history-filter-model', () => ({ branchGraphFilterKey: () => '' }))
 vi.mock('../history/history-page', () => ({ HistoryPage: none }))

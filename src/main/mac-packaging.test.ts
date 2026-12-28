@@ -162,7 +162,9 @@ describe('macOS InfoPlist localization and permission descriptions (#11171, #112
   it('keeps both Chinese bundle names for Simplified and Traditional Chinese', () => {
     const files = ['build/locales/zh-Hans.lproj/InfoPlist.strings', 'build/InfoPlist.zh.strings']
     for (const file of files) {
-      const { entries, duplicates } = parseAppleStrings(readFileSync(resolve(REPO_ROOT, file), 'utf8'))
+      const { entries, duplicates } = parseAppleStrings(
+        readFileSync(resolve(REPO_ROOT, file), 'utf8'),
+      )
       expect(duplicates).toEqual([])
       expect(entries.get('CFBundleDisplayName')).toBe('鱼鱼 Code')
       expect(entries.get('CFBundleName')).toBe('鱼鱼 Code')

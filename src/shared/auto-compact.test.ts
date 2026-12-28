@@ -57,7 +57,15 @@ describe('compactLabel', () => {
 
   it('requires a confirmed host release for remote Antigravity auto-compact (#11457)', () => {
     expect(hostSupportsAgyAutoCompact('0.1.108', false)).toBe(true)
-    for (const older of ['0.1.107', '0.1.108', '0.1.109', '0.1.110', '0.2.14', '0.0.0', undefined]) {
+    for (const older of [
+      '0.1.107',
+      '0.1.108',
+      '0.1.109',
+      '0.1.110',
+      '0.2.14',
+      '0.0.0',
+      undefined,
+    ]) {
       expect(hostSupportsAgyAutoCompact(older, true)).toBe(false)
     }
     if (AGY_AUTO_COMPACT_SINCE !== null) {

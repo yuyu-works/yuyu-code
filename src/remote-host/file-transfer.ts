@@ -968,8 +968,7 @@ export class HostFileTransferService {
       if (aborted) {
         await closeHandle()
         const agreedName = upload.askFirst ? upload.rawName : (held?.agreedName ?? null)
-        const keep =
-          !this.closed && !cancelled && (bytesWritten > 0 || agreedName !== null)
+        const keep = !this.closed && !cancelled && (bytesWritten > 0 || agreedName !== null)
         if (resume && upload.sha256 && keep) {
           this.hold(resume.key, {
             partPath,

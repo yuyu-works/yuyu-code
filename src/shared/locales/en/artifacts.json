@@ -1554,18 +1554,11 @@
           "Page layout, headers, and footers",
           "Comments and tracked changes"
         ],
-        "stays": [
-          "Headings, lists, tables, images, and footnotes, written from this document"
-        ]
+        "stays": ["Headings, lists, tables, images, and footnotes, written from this document"]
       },
       "pptx": {
-        "goes": [
-          "Animations and transitions",
-          "Slide masters and layouts"
-        ],
-        "stays": [
-          "Rewritten from these slides; elements imported as images stay images"
-        ]
+        "goes": ["Animations and transitions", "Slide masters and layouts"],
+        "stays": ["Rewritten from these slides; elements imported as images stay images"]
       },
       "xlsx": {
         "goes": [
@@ -1578,13 +1571,8 @@
         ]
       },
       "csv": {
-        "goes": [
-          "Additional sheets",
-          "Formulas and styles"
-        ],
-        "stays": [
-          "First sheet’s values (formulas saved as computed values)"
-        ]
+        "goes": ["Additional sheets", "Formulas and styles"],
+        "stays": ["First sheet’s values (formulas saved as computed values)"]
       }
     },
     "incomplete": "Not all of the file was read in: {{items}} left out. Export it as a new file.",

@@ -237,7 +237,10 @@ export function classifyCutProbe(
     return { kind: 'settle' }
   }
   resumeArrived(request, update)
-  if (request.cutAt === undefined || evaluateCutProbe(request, update, hasOpenChildWork()) !== 'cut_off') {
+  if (
+    request.cutAt === undefined ||
+    evaluateCutProbe(request, update, hasOpenChildWork()) !== 'cut_off'
+  ) {
     return { kind: 'settle' }
   }
   const sessionInterrupted = update.interrupted ?? null

@@ -714,7 +714,9 @@ describe('moving workspace entries, verification and pack avatars', () => {
     expect((await lstat(path.join(dstSpace, 'empty-dir', 'nested-empty'))).isDirectory()).toBe(true)
     expect((await lstat(path.join(dstSpace, 'inside-link'))).isSymbolicLink()).toBe(true)
     expect(await readlink(path.join(dstSpace, 'inside-link'))).toBe('./note.txt')
-    await expect(lstat(path.join(dstSpace, 'outside-link'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(path.join(dstSpace, 'outside-link'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
   })
 
   it.each(['0.1.109', '0.2.14', '0.0.0', ''])(

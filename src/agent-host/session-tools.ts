@@ -816,7 +816,10 @@ export class SessionTools {
     remoteHost: HostBridgeRef | null,
     turnCeiling?: BotGrantLevel,
   ): boolean | undefined {
-    const initiatorSessionId = this.deps.workflowStepInitiator?.(session.id, remoteHost?.hostId ?? null)
+    const initiatorSessionId = this.deps.workflowStepInitiator?.(
+      session.id,
+      remoteHost?.hostId ?? null,
+    )
     if (!initiatorSessionId) return undefined
     const origin = this.deps.turnOrigin?.(caller.sessionId)
     if (

@@ -471,7 +471,10 @@ export class MarketCommunityService {
     const account = this.deps.account()
     const signedIn = account !== null
     // Legacy harness plugins (`plugin`) are never listed or installable.
-    if (query.kind !== undefined && (!isPublishableKind(query.kind) || !availableKind(query.kind))) {
+    if (
+      query.kind !== undefined &&
+      (!isPublishableKind(query.kind) || !availableKind(query.kind))
+    ) {
       return { signedIn, items: [], next: null, yours: [], error: null }
     }
     const group = [

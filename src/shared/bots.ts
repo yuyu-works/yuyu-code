@@ -523,7 +523,6 @@ export function botLevelOfAccess(access: BotAccess): BotGrantLevel {
   return access === 'read' ? 'read' : 'full'
 }
 
-
 export const BOT_MAX_GRANTS = 200
 
 /**

@@ -549,7 +549,8 @@ export const useSyncDialogStore = create<SyncDialogStore>()((set) => ({
       store.setActionError(null)
     }
     set(({ dialog }) => {
-      const receiving = (dialog?.kind === 'key' && dialog.receiving) || isReceivingSyncKey(store.state)
+      const receiving =
+        (dialog?.kind === 'key' && dialog.receiving) || isReceivingSyncKey(store.state)
       return { dialog: { kind: 'key', mode, vaultHasKey, receiving } }
     })
   },

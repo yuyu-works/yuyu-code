@@ -33,7 +33,12 @@ export function manifestVersion(version: PluginAppVersion): string {
 interface ManifestChecks {
   appVersion: PluginAppVersion
   validate: (record: PluginRecord, pkg: PluginPackage) => void
-  digest: (record: PluginRecord, pkg: PluginPackage, revision: string, access: AddedAccess) => string
+  digest: (
+    record: PluginRecord,
+    pkg: PluginPackage,
+    revision: string,
+    access: AddedAccess,
+  ) => string
 }
 
 /** Whether a diff introduces or alters any privileged plugin capability. */

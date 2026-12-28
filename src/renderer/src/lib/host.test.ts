@@ -5571,7 +5571,9 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       await expect(hostAt(target, 'cards.list', undefined)).rejects.toMatchObject({
         code: 'unknown_method',
       })
-      await expect(hostAt(target, 'bots.externalOptions', { provider: 'muse' })).rejects.toMatchObject({
+      await expect(
+        hostAt(target, 'bots.externalOptions', { provider: 'muse' }),
+      ).rejects.toMatchObject({
         code: 'unknown_method',
       })
     }

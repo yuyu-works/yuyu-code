@@ -86,7 +86,10 @@ export function DraftPage({ review, flow }: { review: PublishReview; flow: Publi
   const fallbackLine = shown?.value.description ?? original.description
 
   const pinned = (path: string) =>
-    MARKETPLACE_GITHUB_SOURCE && !review.textLocked && edit && listing?.pins?.includes(path) === true
+    MARKETPLACE_GITHUB_SOURCE &&
+    !review.textLocked &&
+    edit &&
+    listing?.pins?.includes(path) === true
   const unpinTag = (path: string) => (
     <PinnedTag busy={review.unpinning !== null} onUnpin={() => void review.unpin(path)} />
   )

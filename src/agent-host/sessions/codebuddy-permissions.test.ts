@@ -431,7 +431,10 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
     expect(await askWithTimeout(target, makeToolRequest('u-bash', 'execute'))).toBe(false)
     expect(await askWithTimeout(target, makeToolRequest('u-other', 'other'))).toBe(false)
     expect(
-      await askWithTimeout(target, makeToolRequest('u-plugin', 'execute', [], { askedByPlugin: true })),
+      await askWithTimeout(
+        target,
+        makeToolRequest('u-plugin', 'execute', [], { askedByPlugin: true }),
+      ),
     ).toBe(false)
 
     // User questions never auto-approve.

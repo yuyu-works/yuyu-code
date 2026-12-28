@@ -256,10 +256,7 @@ export class BotMoves {
       throw new HostError('conflict', unreachableText(target, `${target.name} is offline.`))
     }
     if (!hostSupportsVerifiedBotMove(target.version)) {
-      throw new HostError(
-        'conflict',
-        t('bot.move.targetNeedsUpdate', { name: target.name }),
-      )
+      throw new HostError('conflict', t('bot.move.targetNeedsUpdate', { name: target.name }))
     }
 
     const budget = { left: BOT_MOVE_MAX_BYTES }
