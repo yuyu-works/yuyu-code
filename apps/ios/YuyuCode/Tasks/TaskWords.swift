@@ -32,7 +32,7 @@ enum TaskWords {
   /// "2/6" while it runs, else how it ended.
   static func progress(_ task: TaskSummary) -> String? {
     guard task.status == .running else { return ended(task.status) }
-    return task.at.map { "\($0)/\(task.steps.count)" }
+    return task.at == nil ? nil : "\(task.workflowStepAt)/\(task.steps.count)"
   }
 
   static func ended(_ status: TaskStatus) -> String {
@@ -203,5 +203,25 @@ enum TaskWords {
     case .picking: String(localized: "It waits for the step before it to pick who does it.")
     case .unknown: String(localized: "It can't start yet.")
     }
+  }
+}
+
+/// Times as the task's page writes them.
+enum TaskTime {
+  /// "16:02" today, else with its date.
+  static func clock(_ at: Double) -> String {
+    let date = Date(timeIntervalSince1970: at / 1000)
+    return Calendar.current.isDateInToday(date)
+      ? date.formatted(date: .omitted, time: .shortened) : date.formatted(date: .abbreviated, time: .shortened)
+  }
+}
+
+/// Inline Markdown as a short summary shows it.
+enum TaskText {
+  static func inline(_ markdown: String) -> AttributedString {
+    let stripped = MarkdownHtmlComments.strip(markdown)
+    let options = AttributedString.MarkdownParsingOptions(
+      interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+    return (try? AttributedString(markdown: stripped, options: options)) ?? AttributedString(stripped)
   }
 }
