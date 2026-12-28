@@ -616,8 +616,8 @@ struct SuggestionDock: View {
 // MARK: Details
 
 /// The card's details: where the workflow comes from, its publisher, what it lets agents do, the
-/// pace the agent chose and who does each step, and its file. The pace and the steps' agents are
-/// the agent's choice, which the user changes by telling it.
+/// pace when the host sends one, who does each step, and its file. The pace and the steps' agents
+/// are the agent's choice, which the user changes by telling it.
 private struct SuggestionDetails: View {
   let card: YuyuKit.WorkflowSuggestion
   let model: SessionModel
@@ -668,14 +668,16 @@ private struct SuggestionDetails: View {
         }
         row(Text("Lets agents")) { Text(verbatim: SuggestionText.may(card)) }
         if card.purpose != .save {
-          row(Text("Pace")) {
-            PaceControl(pace: .constant(card.pace)).allowsHitTesting(false)
-              .accessibilityValue(Text(verbatim: card.pace.name))
-            if let reason = card.paceReason {
-              Text(verbatim: reason)
-                .yuyuFont(.scaled(13.5, relativeTo: .footnote))
-                .foregroundStyle(Palette.ink3)
-                .padding(.top, 7)
+          if let pace = card.pace {
+            row(Text("Pace")) {
+              PaceControl(pace: .constant(pace)).allowsHitTesting(false)
+                .accessibilityValue(Text(verbatim: pace.name))
+              if let reason = card.paceReason {
+                Text(verbatim: reason)
+                  .yuyuFont(.scaled(13.5, relativeTo: .footnote))
+                  .foregroundStyle(Palette.ink3)
+                  .padding(.top, 7)
+              }
             }
           }
           steps
@@ -723,7 +725,9 @@ private struct SuggestionDetails: View {
   /// steps are theirs, and the rest are picked when they start.
   private var steps: some View {
     let workflow = card.workflow
-    let model = self.model.session?.config.first { $0.category == .model }?.valueName
+    let model = self.model.session.flatMap {
+      self.model.host.modelTitle($0.config, provider: $0.provider, agentId: $0.agentId)?.words
+    }
     return VStack(alignment: .leading, spacing: 0) {
       Text("Who does each step")
         .yuyuFont(.scaled(13.5, .medium, relativeTo: .footnote))
@@ -811,7 +815,7 @@ private struct SuggestionFileSheet: View {
           ProgressView()
         }
       }
-      .navigationTitle(Text(verbatim: SuggestionText.name(card)))
+      .yuyuNavigationTitle(Text(verbatim: SuggestionText.name(card)), ground: Color(.systemBackground))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { SheetCloseButton() }

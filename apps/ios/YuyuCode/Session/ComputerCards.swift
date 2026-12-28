@@ -45,7 +45,9 @@ private struct AccessRequestCard: View {
               "In this session's browser on \(model.host.displayName) · with your sign-ins. Always allow keeps it for this project."
             ))
         }
-        if let expiresAt = entry.expiresAt, !answersInDock { AutoDenyNote(expiresAt: expiresAt) }
+        if let expiresAt = entry.expiresAt, !answersInDock {
+          AutoDenyNote(expiresAt: expiresAt, clock: model.host.clock)
+        }
       }
       .padding(12)
       if !answersInDock {

@@ -926,7 +926,11 @@ struct QuotaWindowRow: View {
       }
       return "\(money(amount.used)) / \(money(amount.total))"
     }
-    let numbers = "\(UsageFormat.whole(amount.used)) / \(UsageFormat.whole(amount.total))"
+    // An account may count its budget in tokens, which then reads in this device's token unit.
+    let number =
+      unit.localizedCaseInsensitiveContains("token")
+      ? { TokenUnitStore.shared.unit.text($0, followingLanguage: UsageFormat.whole) } : UsageFormat.whole
+    let numbers = "\(number(amount.used)) / \(number(amount.total))"
     return unit.isEmpty ? numbers : "\(numbers) \(unit)"
   }
 
@@ -1074,7 +1078,10 @@ private struct QuotaSourceView: View {
       if card.state == "error" {
         QuotaLine(
           title: Text("Couldn’t read plan usage").foregroundStyle(Palette.usageBad),
-          note: card.observedAt.map { Text("Last read \(UsageFormat.agoShort($0, now: UsageFormat.date(now)))") },
+          note: card.observedAt.map {
+            let at = app.host(source.hostId)?.clock.local($0) ?? $0
+            return Text("Last read \(UsageFormat.agoShort(at, now: UsageFormat.date(now)))")
+          },
           bare: groups.isEmpty && card.balances.isEmpty
         ) {
           QuotaButton("Retry") {

@@ -203,9 +203,11 @@ struct BotMediumCard: View {
   @ViewBuilder private var right: some View {
     VStack(alignment: .leading, spacing: 0) {
       if let request = bot.request {
-        RequestWords(row: request, title: 16, line: 13, codeLines: request.allowOptionId == nil ? 1 : 3)
+        let fit = request.commandFit(maxLines: 3, availableWidth: AskedSubject.CardCommandFit.widgetBotMediumWidth)
+        RequestWords(
+          row: request, title: 16, line: 13, codeLines: fit.fitsWhole ? fit.lines : 1, fitsWhole: fit.fitsWhole)
         Spacer(minLength: 4)
-        InlineAnswers(row: request, gap: 6, font: 14.5)
+        InlineAnswers(row: request, allowsInline: fit.fitsWhole, gap: 6, font: 14.5)
       } else {
         if bot.state == .working, !bot.jobs.isEmpty {
           VStack(spacing: 0) {
@@ -268,10 +270,13 @@ struct BotLargeCard: View {
   }
 
   @ViewBuilder private func asking(_ request: SessionsSnapshot.Row) -> some View {
+    let fit = request.commandFit(maxLines: 2, availableWidth: AskedSubject.CardCommandFit.widgetBotLargeWidth)
     VStack(alignment: .leading, spacing: 0) {
-      RequestWords(row: request, title: 17, line: 14, lines: 2)
+      RequestWords(
+        row: request, title: 17, line: 14, lines: 2, codeLines: fit.fitsWhole ? fit.lines : 1,
+        fitsWhole: fit.fitsWhole)
       Spacer(minLength: 10)
-      InlineAnswers(row: request)
+      InlineAnswers(row: request, allowsInline: fit.fitsWhole)
     }
     .padding(14)
     .frame(height: 168)
@@ -329,6 +334,7 @@ struct RequestWords: View {
   var lines = 1
   /// The lines a command may take, when not `lines`: one that is allowed from here is drawn whole.
   var codeLines: Int?
+  var fitsWhole = false
   @Environment(\.inks) private var inks
 
   var body: some View {
@@ -336,10 +342,11 @@ struct RequestWords: View {
       Text(verbatim: row.heading).cardText(.title, size: title).lineLimit(row.command == nil ? 2 : lines)
       if let command = row.command {
         Text(verbatim: command).cardText(
-          row.isCommand == true ? .code : .small, size: row.isCommand == true ? nil : line
+          row.isCodeRequest ? .code : .small, size: row.isCodeRequest ? nil : line
         )
-        .lineLimit(row.isCommand == true ? codeLines ?? lines : lines).minimumScaleFactor(row.commandScale).padding(
-          .top, 3)
+        .lineLimit(row.isCodeRequest ? codeLines ?? lines : lines)
+        .minimumScaleFactor(row.commandScale(fitsWhole: fitsWhole))
+        .padding(.top, 3)
       }
       if let caution = row.caution {
         Text(verbatim: caution).cardText(.caution).lineLimit(1).padding(.top, 3)

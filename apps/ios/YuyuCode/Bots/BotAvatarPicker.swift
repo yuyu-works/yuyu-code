@@ -357,9 +357,28 @@ struct BotAvatarPicker: View {
     Task {
       defer { uploading = false }
       do {
-        guard let raw = try await item.loadTransferable(type: Data.self),
-          let image = UIImage(data: raw)
-        else { return }
+        guard let transferred = try await item.loadTransferable(type: PickedImageTransfer.self) else {
+          failure = String(localized: "This picture can't be read.")
+          return
+        }
+        let raw: Data
+        switch transferred.outcome {
+        case .data(let data):
+          raw = data
+        case .tooLarge:
+          failure = RemoteChannel.tooLarge
+          return
+        case .unreadable:
+          failure = String(localized: "This picture can't be read.")
+          return
+        case .failed(let message):
+          failure = message
+          return
+        }
+        guard let image = UIImage(data: raw) else {
+          failure = String(localized: "This picture can't be read.")
+          return
+        }
         let jpeg = image.jpegData(compressionQuality: 0.85) ?? raw
         let updated = try await host.uploadBotAvatar(
           botId, mimeType: "image/jpeg", dataBase64: jpeg.base64EncodedString())

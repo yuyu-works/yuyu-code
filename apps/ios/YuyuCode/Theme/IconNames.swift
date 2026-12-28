@@ -243,6 +243,7 @@ extension ImageResource {
     .stop: "stop",
     .stopCircle: "stop-circle",
     .subagent: "subagent",
+    .subagents: "subagents",
     .subsession: "subsession",
     .sun: "sun",
     .swap: "swap",

@@ -694,6 +694,226 @@ struct ShareLockTests {
     var queued = selected
     queued.id = UUID()
     queued.deliveryStatus = .queued
+    // A failed attempt may already have arrived. Changing the queue state alone cannot replay it.
+    #expect(!queued.shouldSend(retrying: nil))
+    queued.uncertainDelivery = nil
+    let shares = [selected, another, otherBot, queued]
+    #expect(shares.filter { $0.shouldSend(retrying: selected) } == [selected])
+    #expect(shares.filter { $0.shouldSend(retrying: nil) } == [queued])
+    var sending = selected
+    sending.deliveryStatus = .sending
+    #expect(!sending.shouldSend(retrying: selected))
+    var changed = selected
+    changed.uncertainDelivery = false
+    #expect(!selected.shouldSend(retrying: changed))
+  }
+
+  @Test @MainActor func sharedUploadsBoundConcurrencyWithInboxProgress() async {
+    let queue = SharedUploadQueue()
+    var active = 0
+    var maximum = 0
+    var finished = 0
+    let tasks = (0..<20).map { _ in
+      Task { @MainActor in
+        await queue.withSlot {
+          active += 1
+          maximum = max(maximum, active)
+          await Task.yield()
+          active -= 1
+          finished += 1
+        }
+      }
+    }
+    for task in tasks { await task.value }
+    #expect(finished == 20)
+    #expect(maximum <= 4)
+  }
+
+  @Test @MainActor func busyUploadRetriesTheOriginalUntilTheMessageGoesWithInboxProgress() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let source = root.appending(path: "photo")
+    let bytes = Data([0, 7, 1])
+    try bytes.write(to: source)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let folder = root.appending(path: "drafts")
+    let store = DraftStore(folder: folder)
+    let share = PendingShare(
+      destination: .session(hostId: "desk", sessionId: "s"), text: "", files: [.init(name: "photo.jpg", kind: .image)])
+    try inbox.add(share, copying: [source])
+    try FileManager.default.removeItem(at: source)
+    let key = PendingShare.shareKey(shareId: share.id, fileIndex: 0)
+    let ref = try #require(inbox.draftFile(key: key, hostId: "desk", accountId: nil, destination: share.destination))
+    let original = ref.entry.fileURLs[ref.index]
+    let memory = DraftAttachmentPreviewMemory(registry: nil)
+    let tile = UUID()
+    var failed = false
+    var result: YuyuKit.Attachment?
+    for busy in [true, false] {
+      await DraftAttachmentImagePipeline.run(
+        id: tile, memory: memory, load: { try Data(contentsOf: original) },
+        prepare: { PreparedImage(thumb: "", width: 1, height: 1, bytes: $0, mimeType: "image/jpeg", scaled: false) },
+        canContinue: { true }, onPrepared: { _ in },
+        upload: { prepared in
+          #expect(prepared.bytes == bytes)
+          if busy { throw HostRequestError(code: "busy", message: "busy") }
+          return YuyuKit.Attachment(id: "remote", type: "image", name: "photo.jpg")
+        }, onUploaded: { result = $0 },
+        onFailed: { failed = ($0 as? HostRequestError)?.code == "busy" })
+      if busy {
+        #expect(failed && result == nil)
+        #expect(try Data(contentsOf: original) == bytes)
+      }
+    }
+    let record = try #require(result)
+    let item = SessionDraft.Item(attachment: record, shareKey: key, shareDestination: share.destination)
+    let ready = SessionDraft(text: "", items: [item])
+    let held = SessionDraft.Held(text: "", comments: [], items: [item], surfaces: [])
+    for draft in [ready, SessionDraft(text: "", held: [held]), ready] {
+      store.save(draft, for: "s", on: "desk")
+      store.flushNow()
+      #expect(DraftStore(folder: folder).draft("s", on: "desk") == draft)
+      #expect(try Data(contentsOf: original) == bytes)
+    }
+    store.remove("s", on: "desk")
+    store.flushNow()
+    #expect(try Data(contentsOf: original) == bytes)
+    inbox.markFileCompleted(share.id, index: 0)
+    #expect(!FileManager.default.fileExists(atPath: original.path))
+  }
+
+  @Test(arguments: ["desk", "laptop"])
+  func newSessionSharesWaitForTheUnsentDraftWithInboxProgress(secondHost: String) throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let folder = root.appending(path: "drafts")
+    func reopen() -> DraftStore { DraftStore(folder: folder) }
+    func share(_ text: String, on host: String) throws -> PendingShare {
+      let source = root.appending(path: "same.jpg")
+      try Data(text.utf8).write(to: source)
+      let share = PendingShare(
+        destination: .newSession(hostId: host, projectPath: "/project", agentId: nil),
+        text: text, files: [.init(name: "same.jpg", kind: .image)])
+      try inbox.add(share, copying: [source])
+      try FileManager.default.removeItem(at: source)
+      return share
+    }
+
+    let first = try share("A", on: "desk")
+    let second = try share("B", on: secondHost)
+    let store = reopen()
+    #expect(store.canReceiveNewSessionDraft())
+    let original = inbox.fileURL(for: first, index: 0)
+    let item = SessionDraft.Item(
+      attachment: YuyuKit.Attachment(id: "a", type: "image", name: "same.jpg"),
+      shareKey: PendingShare.shareKey(shareId: first.id, fileIndex: 0), shareDestination: first.destination)
+    let draft = SessionDraft(text: first.text, items: [item], appliedShares: [first.id])
+    store.saveNewSession(draft, on: "desk")
+    #expect(!store.canReceiveNewSessionDraft())
+    store.flushNow()
+    #expect(inbox.markOpened(first.id, textPlaced: true))
+    let cold = reopen()
+    #expect(!cold.canReceiveNewSessionDraft())
+    let saved = try #require(cold.newSessionDraft())
+    #expect(saved.hostId == "desk")
+    #expect(saved.draft == draft)
+    #expect(try Data(contentsOf: original) == Data("A".utf8))
+    #expect(try Data(contentsOf: inbox.fileURL(for: second, index: 0)) == Data("B".utf8))
+    if secondHost != "desk" {
+      let key = try #require(item.shareKey)
+      #expect(inbox.draftFile(key: key, hostId: secondHost, accountId: nil, destination: first.destination) == nil)
+    }
+    cold.saveNewSession(SessionDraft(text: ""), on: nil)
+    cold.flushNow()
+    inbox.markFileCompleted(first.id, index: 0)
+    #expect(!FileManager.default.fileExists(atPath: original.path))
+    #expect(reopen().canReceiveNewSessionDraft())
+    #expect(inbox.pending() == [second])
+    let next = SessionDraft(text: second.text, appliedShares: [second.id])
+    cold.saveNewSession(next, on: secondHost)
+    cold.flushNow()
+    let restored = try #require(reopen().newSessionDraft())
+    #expect(restored.hostId == secondHost)
+    #expect(restored.draft == next)
+    #expect(try Data(contentsOf: inbox.fileURL(for: second, index: 0)) == Data("B".utf8))
+    let damaged = folder.appending(path: "new-session.json")
+    try Data("{".utf8).write(to: damaged)
+    #expect(!reopen().canReceiveNewSessionDraft())
+    #expect(try Data(contentsOf: damaged) == Data("{".utf8))
+  }
+
+  @Test func sharedPhotoSurvivesRelaunchBeforeUploadWithInboxProgress() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let source = root.appending(path: "photo")
+    let bytes = Data([1, 2, 3])
+    try bytes.write(to: source)
+    let share = PendingShare(
+      destination: .bot(hostId: "desk", botId: "a"), text: "Draft", files: [.init(name: "photo.jpg", kind: .image)])
+    try inbox.add(share, copying: [source])
+    let folder = root.appending(path: "drafts")
+    let drafts = DraftStore(folder: folder)
+    let draft = SessionDraft(text: share.text, appliedShares: [share.id])
+    try Data().write(to: folder)
+    drafts.save(draft, for: "chat", on: "desk")
+    drafts.flushNow()
+    #expect(inbox.pending() == [share])
+    try FileManager.default.removeItem(at: folder)
+    drafts.flushNow()
+    try FileManager.default.removeItem(at: source)
+    let reopened = DraftStore(folder: folder)
+    #expect(reopened.draft("chat", on: "desk") == draft)
+    #expect(inbox.markOpened(share.id, textPlaced: true))
+    let cold = PendingShareStore(folder: inbox.folder)
+    let waiting = try #require(cold.entry(share.id))
+    #expect(!waiting.needsText)
+    #expect(waiting.remainingFileIndices == [0])
+    let url = waiting.fileURLs[0]
+    #expect(try Data(contentsOf: url) == bytes)
+    reopened.remove("chat", on: "desk")
+    reopened.flushNow()
+    #expect(try Data(contentsOf: url) == bytes)
+    cold.markFileCompleted(share.id, index: 0)
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    let legacy = Data(#"{"text":"note","items":[],"surfaces":[]}"#.utf8)
+    #expect(try JSONDecoder().decode(SessionDraft.self, from: legacy) == SessionDraft(text: "note"))
+  }
+
+  @Test func botDraftsWaitForTheirOwnComposerWithInboxProgress() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = PendingShareStore(folder: folder)
+    let first = PendingShare(destination: .bot(hostId: "desk", botId: "a"), text: "one", files: [])
+    let second = PendingShare(destination: .bot(hostId: "desk", botId: "b"), text: "two", files: [], action: .draft)
+    try store.add(first, copying: [])
+    try store.add(second, copying: [])
+    let drafts = store.pending()
+    #expect(drafts.filter { $0.isDraft(forHost: "other", botId: "b") }.isEmpty)
+    for share in drafts where share.isDraft(forHost: "desk", botId: "b") {
+      store.remove(share)
+    }
+    #expect(PendingShareStore(folder: folder).pending() == [first])
+    #expect(first.isDraft(forHost: "desk", botId: "a"))
+  }
+
+  @Test func retriesOnlyTheReviewedShareWithInboxProgress() {
+    let selected = PendingShare(
+      destination: .bot(hostId: "desk", botId: "a"), text: "first", files: [], action: .sendNow,
+      deliveryStatus: .failed, uncertainDelivery: true)
+    var another = selected
+    another.id = UUID()
+    var otherBot = another
+    otherBot.destination = .bot(hostId: "desk", botId: "b")
+    var queued = selected
+    queued.id = UUID()
+    queued.deliveryStatus = .queued
+    #expect(!queued.shouldSend(retrying: nil))
+    queued.uncertainDelivery = nil
     let shares = [selected, another, otherBot, queued]
     #expect(shares.filter { $0.shouldSend(retrying: selected) } == [selected])
     #expect(shares.filter { $0.shouldSend(retrying: nil) } == [queued])

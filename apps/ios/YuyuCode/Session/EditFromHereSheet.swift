@@ -18,7 +18,7 @@ struct EditFromHereSheet: View {
   }
 
   var body: some View {
-    PromptCacheClock(expiry: cacheExpiry) { nowMs in
+    PromptCacheClock(expiry: cacheExpiry, clock: model.host.clock) { nowMs in
       VStack(alignment: .leading, spacing: 14) {
         Text("Edit from here?")
           .font(.title3.weight(.semibold))
@@ -117,7 +117,7 @@ struct EditFromHereSheet: View {
           fact(
             .timer,
             warn: true,
-            Text("Prompt cache expired · \(UsageFormat.count(kept)) tokens sent again")
+            Text("Prompt cache expired · \(UsageFormat.tokens(kept)) tokens sent again")
           )
         } else {
           fact(.timer, warn: true, Text("Prompt cache expired"))

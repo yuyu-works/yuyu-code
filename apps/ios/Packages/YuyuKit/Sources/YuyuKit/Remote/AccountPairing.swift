@@ -553,6 +553,8 @@ public enum AccountPairingFailure: String, Hashable, Sendable {
   case void
   case storage
   case outOfSpace
+  /// The computer added this device, but this device could not keep it.
+  case notSaved = "not_saved"
 }
 
 /// One pairing with a computer of the account: the relay joins this device to it, the discovery
@@ -811,7 +813,7 @@ public actor AccountPairing {
       // A reviewed pairing is committed only by ComputerReview.accept.
       if review == nil { try store?.save(known) }
     } catch {
-      return fail(KnownHostStore.isOutOfSpace(error) ? .outOfSpace : .storage)
+      return fail(KnownHostStore.isOutOfSpace(error) ? .outOfSpace : .notSaved)
     }
     done = true
     transport?.close()

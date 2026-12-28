@@ -281,9 +281,10 @@ public enum SafeTextParsers {
     return true
   }
 
-  /// Finds the index immediately after any leading whitespace, HTML comments (`<!-- ... -->`),
-  /// and `<!doctype ...>` declaration in strictly O(N) time, replacing the exponential
-  /// `/^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/` regex.
+  /// Finds the index immediately after any leading whitespace, HTML comments (`<!-- ... -->`,
+  /// `<? ... >`) and `<!doctype ...>` declaration in strictly O(N) time, or the start when anything
+  /// else comes before a doctype. What counts is what the HTML parser passes over, so markup
+  /// put at the index stands before every tag.
   public static func htmlDoctypeEndIndex(in html: String) -> String.Index {
     let utf8 = html.utf8
     var i = utf8.startIndex
@@ -291,18 +292,22 @@ public enum SafeTextParsers {
 
     while i < end {
       let b = utf8[i]
-      if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C || b == 0x0B {
+      if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C {
         i = utf8.index(after: i)
         continue
       }
       if b == 0x3C {  // '<'
-        // Skip HTML comment `<!-- ... -->`.
         if startsWithASCII(utf8, at: i, literal: "<!--") {
-          let afterOpen = utf8.index(i, offsetBy: 4)
-          guard let closeEnd = findASCII(utf8, from: afterOpen, literal: "-->") else {
+          guard let closeEnd = htmlCommentEnd(utf8, from: utf8.index(i, offsetBy: 4)) else {
             return html.startIndex
           }
           i = closeEnd
+          continue
+        }
+        // `<?xml ...>` reads as a comment too.
+        if startsWithASCII(utf8, at: i, literal: "<?") {
+          guard let close = utf8[i...].firstIndex(of: 0x3E) else { return html.startIndex }
+          i = utf8.index(after: close)
           continue
         }
         // Check for case-insensitive `<!doctype ...>`.
@@ -320,6 +325,23 @@ public enum SafeTextParsers {
       break
     }
     return html.startIndex
+  }
+
+  /// Where a comment whose text starts at `start` ends: after `-->` or `--!>`, or at once for
+  /// `<!-->` and `<!--->`.
+  private static func htmlCommentEnd(_ utf8: String.UTF8View, from start: String.Index) -> String.Index? {
+    for abrupt in [">", "->"] where startsWithASCII(utf8, at: start, literal: abrupt) {
+      return utf8.index(start, offsetBy: abrupt.utf8.count)
+    }
+    var i = start
+    while i < utf8.endIndex {
+      if utf8[i] == 0x2D {  // '-'
+        if startsWithASCII(utf8, at: i, literal: "-->") { return utf8.index(i, offsetBy: 3) }
+        if startsWithASCII(utf8, at: i, literal: "--!>") { return utf8.index(i, offsetBy: 4) }
+      }
+      i = utf8.index(after: i)
+    }
+    return nil
   }
 
   /// Collapses each newline along with any surrounding whitespace (`\s*\n\s*`) into a single space
@@ -542,29 +564,5 @@ public enum SafeTextParsers {
       i = utf8.index(after: i)
     }
     return true
-  }
-
-  private static func findASCII(
-    _ utf8: String.UTF8View, from start: String.UTF8View.Index, literal: String
-  ) -> String.UTF8View.Index? {
-    let target = Array(literal.utf8)
-    guard !target.isEmpty else { return start }
-    var i = start
-    while i < utf8.endIndex {
-      if utf8[i] == target[0] {
-        var j = i
-        var matched = true
-        for byte in target {
-          guard j < utf8.endIndex, utf8[j] == byte else {
-            matched = false
-            break
-          }
-          j = utf8.index(after: j)
-        }
-        if matched { return j }
-      }
-      i = utf8.index(after: i)
-    }
-    return nil
   }
 }

@@ -9,6 +9,8 @@
   /// `-KettuBotsAsk YES` has Dev ask for a project instead of working on, and `-KettuBotsAsk work`
   /// pass on what a work session of its asks, after a question answered before.
   /// `-KettuBotsLong YES` gives Dev's main chat earlier turns, so it scrolls.
+  /// `-KettuBotsMany YES` gives Dev sixteen more chats, most with long names; with `asks`, an old
+  /// one waits for the user.
   /// `-KettuBotsMacs YES` makes every computer a Mac, whose marks are told apart by dots.
   /// Add -KettuBotsMany YES for 18 open and six archived chats. -KettuBotsShow
   /// all|pick|archived|sent|menu also opens the named part of the gallery.
@@ -240,7 +242,10 @@
         switch method {
         case "bots.archiveChat": bots[index].chats?[at].archived = true
         case "bots.restoreChat": bots[index].chats?[at].archived = false
-        case "bots.renameChat": bots[index].chats?[at].title = params["title"]?.stringValue ?? ""
+        case "bots.renameChat":
+          let nextTitle = (params["title"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          bots[index].chats?[at].title = nextTitle
+          bots[index].chats?[at].titleManuallySet = nextTitle.isEmpty ? nil : true
         case "bots.setDefaultChat": bots[index].defaultChatId = id
         default: bots[index].chats?.remove(at: at)
         }
@@ -404,6 +409,11 @@
           id: "c-a2", kind: .user, sessionId: "s-a2", title: "0.3 checklist", archived: true,
           updatedAt: now - 15 * Self.day),
       ]
+      let many = Self.many.enumerated().map { index, title in
+        BotChat(
+          id: "c-m\(index)", kind: .user, sessionId: "s-m\(index)", title: title,
+          updatedAt: now - Double(index + 2) * 5 * Self.hour)
+      }
       bots = [
         BotView(
           id: "b-dev", name: "Dev", handle: "dev", description: "Ships code",
@@ -421,7 +431,7 @@
               id: "w-crash", name: "Crash report", instruction: "Group it with what we know and tell me if it is new.",
               maxLevel: .read, enabled: false, authMode: .token, createdAt: now - 6 * Self.day),
           ],
-          defaultChatId: "main", chats: chats, chatLevel: .commands, notify: BotNotify(),
+          defaultChatId: "main", chats: chats + many, chatLevel: .commands, notify: BotNotify(),
           collab: BotCollab(acceptHandoffs: true), roleChangedAt: now - 2 * Self.day, createdAt: now - 60 * Self.day,
           updatedAt: now,
           roleMarkdown: """
@@ -473,6 +483,11 @@
             "Three layouts are ready to look at:\n\n1. One habit, with its streak.\n2. Today’s habits, ticked off in place.\n3. The week as a grid.\n\nI’d start with the second: it saves opening the app. Which one do you want to try?"
           ),
         ])
+      for (index, title) in Self.many.enumerated() {
+        add(
+          "s-m\(index)", title, bot: bots[0], unread: index == 8, asks: index == 11 && Self.manyAsks,
+          entries: [said(title), wrote("That is done, and the notes are in the workspace.")])
+      }
       add(
         "s-streak", "Streak bug triage", bot: bots[0],
         entries: [
@@ -557,6 +572,24 @@
         createdAt: now - 30 * Self.day, updatedAt: now - Self.hour,
         roleMarkdown: "Split work into jobs, hand each to a session, and report back here.", lastActivityAt: now)
     }
+
+    /// The names of the chats `-KettuBotsMany` adds.
+    private static var many: [String] {
+      guard manyAsks || UserDefaults.standard.bool(forKey: "KettuBotsMany") else { return [] }
+      return [
+        "Week view 2.1.1 | keep the grid aligned when a habit starts in the middle of the week",
+        "CSV export, second try: one row for each day, with notes and time zones", "Sticker ideas",
+        "Reminder sounds that fade in, and a quiet mode for the night (v1.4.2)",
+        "Sync two phones over the local network without an account", "Year in review",
+        "Compare the old and the new onboarding", "Move the settings page to the new form parts, one card at a time",
+        "Crash on launch after a restore from a backup made on an older system", "DNS notes",
+        "习惯小组件 v2.0.71 | 修复跨时区后连续天数与提醒时间不一致的问题", "Release notes for 0.3, short and long version",
+        "Battery use of the widget while the screen is always on", "Icon colors", "把导出的表格改成每天一行，并带上备注",
+        "Translate the store page and check every screenshot again",
+      ]
+    }
+
+    private static var manyAsks: Bool { UserDefaults.standard.string(forKey: "KettuBotsMany") == "asks" }
 
     // MARK: Threads
 

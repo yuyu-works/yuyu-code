@@ -283,7 +283,7 @@ public actor YuyuAccount {
 
   private let service: AccountService
   private let store: AccountStore
-  private let client: AccountClientInfo
+  private var client: AccountClientInfo
   /// Read each time it counts, since a policy can expire or change while the app runs.
   private let policy: @Sendable () -> InstancePolicy
   private let language: @Sendable () -> String
@@ -297,7 +297,7 @@ public actor YuyuAccount {
   private let session: CompanySession?
   /// The company sign-in this follows, while there is one that is renewed.
   private var renewing: UUID?
-  /// The Keychain did not say at launch whether there is a company sign-in, which is not the same as none.
+  /// The Keychain did not say at launch whether there is a sign-in, which is not the same as none.
   private var isUnread = false
   private let holding: @Sendable () async -> (@Sendable () async -> Void)
   private let pause: @Sendable (Duration) async throws -> Void
@@ -361,7 +361,7 @@ public actor YuyuAccount {
     } catch {
       Logger.account.error("Could not read the sign-in: \(error.localizedDescription)")
       stored = nil
-      isUnread = session != nil
+      isUnread = true
     }
     status = stored.map { .signedIn($0.account) } ?? .signedOut
     launchStatus = status
@@ -406,7 +406,7 @@ public actor YuyuAccount {
   /// end; it goes on until the new one is there, and `status` stays as it is if that never comes. What the page
   /// hands back counts only when the server that the sign-in began at is the one that answered.
   public func signIn(with web: WebSignIn) async -> AccountStatus {
-    if readAgain() { return status }
+    if readStored() { return status }
     let replaces = renewing != nil
     if !replaces { guard case .signedOut = status else { return status } }
     func ended(_ outcome: AccountStatus) -> AccountStatus { replaces ? outcome : set(outcome) }
@@ -1110,19 +1110,31 @@ public actor YuyuAccount {
   public func wake() async {
     guard let session else { return }
     session.catchUp()
-    readAgain()
+    readStored()
     Task { await giveBack() }
     guard renewing != nil else { return }
     await session.renewIfDue(urgently: true, using: renewer)
     follow()
   }
 
-  /// Takes over the company sign-in the Keychain did not give at launch, if it does now.
+  /// Replaces the device description once its installation ID can be read.
+  public func describe(_ client: AccountClientInfo) { self.client = client }
+
+  /// Takes over the sign-in the Keychain did not give at launch, if it does now.
   /// - Returns: whether there is one.
   @discardableResult
-  private func readAgain() -> Bool {
-    guard isUnread, let session, case .signedOut = status else { return false }
+  public func readStored() -> Bool {
+    guard isUnread, case .signedOut = status else { return false }
     do {
+      guard let session else {
+        let kept = try store.read(now: now())
+        isUnread = false
+        guard let kept else { return false }
+        stored = kept
+        generation += 1
+        set(.signedIn(kept.account))
+        return true
+      }
       let kept = try session.resume(now: now())
       isUnread = false
       guard let kept else { return false }

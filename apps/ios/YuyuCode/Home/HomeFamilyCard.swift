@@ -19,7 +19,7 @@ struct HomeFamilyCard: View {
 
   var body: some View {
     let members = node.session.map { host.swarmSidebarMembers(for: $0) } ?? []
-    let agents = SubagentList.listed(node.subagents, showFinished: showFinished)
+    let agents = node.subagents.filter { showFinished || $0.working }
     let tag = disclosure(members: members.count, agents: agents.count)
     let status = HomeCardStatus(node: node, run: run)
     let detail = HomeCardStatus.joined([
@@ -38,8 +38,10 @@ struct HomeFamilyCard: View {
           unread: status.unread, tag: tag, open: open
         )
         .popover(isPresented: $listing) {
-          SubagentList(host: host, subagents: node.subagents) { listing = false }
-            .presentationCompactAdaptation(.popover)
+          if let session = node.session {
+            SubagentList(host: host, session: session, subagents: node.subagents) { listing = false }
+              .presentationCompactAdaptation(.popover)
+          }
         }
       } else {
         Button(action: open) {
@@ -73,7 +75,9 @@ struct HomeFamilyCard: View {
               }
             }
           }
-          if !agents.isEmpty { SubagentBadge(host: host, subagents: node.subagents) }
+          if !agents.isEmpty, let session = node.session {
+            SubagentBadge(host: host, session: session, subagents: node.subagents)
+          }
         }.padding(.bottom, 9).transition(.identity)
       }
     }
@@ -168,7 +172,9 @@ struct HomeFamilyCard: View {
         Image(icon: .chat)
       }
     } end: {
-      if !child.subagents.isEmpty { SubagentBadge(host: host, subagents: child.subagents) }
+      if !child.subagents.isEmpty, let session = child.session {
+        SubagentBadge(host: host, session: session, subagents: child.subagents)
+      }
       if child.waits || step?.state == .needsYou {
         HomeCardEnd.waiting(max(1, child.asking?.permissionCount ?? 0))
       } else if child.running {

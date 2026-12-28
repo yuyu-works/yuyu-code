@@ -63,8 +63,20 @@ struct HomeProject: Identifiable, Equatable {
   /// 用于排序比较的纯文本名称（无项目返回空串，由 `isNoProject` 决定归位）。
   var sortName: String { project?.name ?? "" }
 
-  /// Whether this project is pinned on its computer.
-  var isPinned: Bool { project?.pinnedAt != nil }
+  /// When this project (or No project) was pinned; nil when not pinned.
+  var pinnedAt: Double? { project != nil ? project?.pinnedAt : host.noProject?.pinnedAt }
+
+  /// Pin scope for this project (or No project): `.sidebar` for global, else nil when pinned on its computer.
+  var pinScope: PinScope? { project != nil ? project?.pinScope : host.noProject?.pinScope }
+
+  /// Effective pin place when pinned (`nil` when unpinned; `.sidebar` for global, else `.global`).
+  var effectivePinScope: PinScope? {
+    guard pinnedAt != nil else { return nil }
+    return pinScope == .sidebar ? .sidebar : .global
+  }
+
+  /// Whether this project (or No project) is pinned.
+  var isPinned: Bool { pinnedAt != nil }
 
   /// Archived session count for this project (or No project).
   var archivedCount: Int {
@@ -156,6 +168,10 @@ struct HomeProject: Identifiable, Equatable {
 
   /// 预选当前主机与项目进入新建会话页。
   @MainActor func startNewSession(in app: AppModel) {
+    guard canStartSession, app.host(host.id) === host, !host.wasRemoved else { return }
+    if let project {
+      guard let current = host.project(project.path), !current.missing, current.archivedAt == nil else { return }
+    }
     app.startNewSession(
       NewSessionTarget(hostId: host.id, projectPath: project?.path, noProject: project == nil))
   }
@@ -169,18 +185,6 @@ struct HomeProject: Identifiable, Equatable {
         do { _ = try await host.client.updateTask(task.id, unread: false) } catch {
           host.actionError = host.words(for: error)
         }
-      }
-    }
-  }
-
-  /// Pins or unpins this project on its host.
-  @MainActor func togglePin() {
-    guard let project else { return }
-    let host = host
-    let nextPinned = project.pinnedAt == nil
-    Task {
-      do { try await host.client.pinProject(project.path, pinned: nextPinned) } catch {
-        host.actionError = host.words(for: error)
       }
     }
   }
@@ -344,17 +348,8 @@ struct HomeProjectContextMenu: View {
     }
 
     Section {
+      PinSystemMenuItem(target: PinPickerTarget(subject: .project(host, item.project)), disabled: !live)
       if let project = item.project {
-        Button {
-          item.togglePin()
-        } label: {
-          Label {
-            project.pinnedAt == nil ? Text("Pin project") : Text("Unpin project")
-          } icon: {
-            Image(icon: project.pinnedAt == nil ? .pin : .unpin)
-          }
-        }
-        .disabled(!live)
         FollowMenuItem(subject: .project(hostId: host.id, path: project.path))
       }
 

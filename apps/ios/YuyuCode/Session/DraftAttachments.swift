@@ -1,4 +1,5 @@
 import AVFoundation
+import ImageIO
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -23,10 +24,24 @@ final class DraftAttachments {
     }
     set { storedItems = newValue }
   }
+  /// The names of attachments that left with a message still on its way, which may come back, so
+  /// what is added meanwhile is numbered past them.
+  @ObservationIgnored var namesOut: [String] = []
   /// Weak, since a session's model holds these and the host holds the model.
   @ObservationIgnored private(set) weak var host: HostModel?
   /// Told whenever what the draft holds changes, so a session can keep it on disk.
   @ObservationIgnored var changed: (() -> Void)?
+  /// Save uploads promptly. Only explicit removal or acknowledged delivery releases the original.
+  @ObservationIgnored var persistNow: (() async -> Void)?
+  @ObservationIgnored var persistSharedDraft: (() async -> Bool)?
+  @ObservationIgnored let shareStore = PendingShareStore.appGroup
+  /// The names of shared files left out for being over the limit.
+  private(set) var overflows: [String] = []
+  /// Waits for the host to connect, to upload the shared files waiting for it.
+  @ObservationIgnored private var waitTask: Task<Void, Never>?
+  @ObservationIgnored private var retries: [UUID: Int] = [:]
+  @ObservationIgnored private var uploadConnections: [UUID: Int] = [:]
+  @ObservationIgnored private var waitingForUnlock = false
   /// The tiles put back from a saved draft that the host has not said it still holds.
   @ObservationIgnored private var unconfirmed: Set<UUID> = []
   /// Scaled preview bytes retained only while an image is uploading on an active screen.
@@ -47,11 +62,17 @@ final class DraftAttachments {
   }
 
   isolated deinit {
+    waitTask?.cancel()
     // Left unsent, as when New sub-session is closed: the host keeps a record until it is removed.
     guard !kept, let client = host?.client else { return }
     let ids = items.compactMap(\.record?.id)
     if !ids.isEmpty { Task { for id in ids { try? await client.removeAttachment(id) } } }
   }
+
+  var shareKeys: Set<String> { Set(items.compactMap(\.shareKey)) }
+  var uploadedShareKeys: Set<String> { Set(items.filter(\.isReady).compactMap(\.shareKey)) }
+  var uploadedShares: [SharedFile] { items.filter(\.isReady).compactMap(\.shared) }
+  var hasWaiting: Bool { items.contains(where: \.isWaiting) }
 
   var isEmpty: Bool { items.isEmpty }
 
@@ -80,8 +101,11 @@ final class DraftAttachments {
   /// Empties the draft once its message went, which holds the host's records now.
   func sent() {
     previewMemory.didSendAll()
+    let uploaded = uploadedShares
+    if !uploaded.isEmpty { finishShares(uploaded) }
     items = []
     surfaces = []
+    overflows = []
   }
 
   /// Scaled in-memory preview bytes currently retained for an in-flight upload.
@@ -130,6 +154,9 @@ final class DraftAttachments {
     /// The full host attachment records held in this snapshot.
     var attachmentRecords: [Attachment] { items.compactMap(\.record) }
 
+    /// The uploaded shared files carried by this snapshot so a completed send can remove local copies.
+    var uploadedShares: [SharedFile] { items.filter(\.isReady).compactMap(\.shared) }
+
     /// `@file` mention tokens keyed by host record id.
     var mentionsByRecordId: [String: String] {
       var result: [String: String] = [:]
@@ -156,8 +183,11 @@ final class DraftAttachments {
     }
 
     /// What a held message took, as a saved draft kept it.
-    init(saved items: [SessionDraft.Item], surfaces: [SessionDraft.Surface]) {
-      self.init(items: items.map(DraftAttachment.init(saved:)), surfaces: surfaces.map { ($0.token, $0.ref) })
+    @MainActor
+    init(saved items: [SessionDraft.Item], surfaces: [SessionDraft.Surface], host: HostModel? = nil) {
+      self.init(
+        items: items.map { DraftAttachment(saved: $0, host: host) },
+        surfaces: surfaces.map { ($0.token, $0.ref) })
     }
 
     fileprivate init(items: [DraftAttachment], surfaces: [(token: String, ref: ContentRef)]) {
@@ -175,6 +205,8 @@ final class DraftAttachments {
       isMention: { $0.mention != nil }
     )
     let takenSurfaces = surfaces
+    // A message is on its way: the note about files left out has been seen.
+    overflows = []
     if !takenItems.isEmpty {
       previewMemory.didTakeForHeldQueue(takenItems.map(\.id))
       items = keptItems
@@ -186,7 +218,9 @@ final class DraftAttachments {
   }
 
   /// Puts back what a message that did not go took, ahead of what was added since.
-  func putBack(_ taken: Taken) {
+  func putBack(_ taken: Taken, restored: Bool = false) {
+    // Items restored outside the box did not go through restore(_:).
+    if restored { unconfirmed.formUnion(taken.items.map(\.id)) }
     if !taken.items.isEmpty {
       items = taken.items + items.filter { item in !taken.items.contains { $0.id == item.id } }
     }
@@ -276,7 +310,11 @@ final class DraftAttachments {
   ) {
     (
       items.compactMap { item in
-        item.record.map { SessionDraft.Item(attachment: $0, mention: item.mention, sharedFile: item.sharedFile) }
+        item.record.map {
+          SessionDraft.Item(
+            attachment: $0, mention: item.mention, shareKey: item.shareKey,
+            shareDestination: item.shared?.source.destination ?? item.savedDestination, sharedFile: item.sharedFile)
+        }
       },
       surfaces.map { SessionDraft.Surface(token: $0.token, ref: $0.ref) }
     )
@@ -288,10 +326,10 @@ final class DraftAttachments {
   func restore(_ saved: SessionDraft) -> SessionDraft {
     let draft = saved.restoring(for: host?.app?.account.signedInId.value)
     previewMemory.didSendAll()
-    let tiles = draft.items.map(DraftAttachment.init(saved:))
+    let tiles = draft.items.map { DraftAttachment(saved: $0, host: host) }
     unconfirmed = Set(tiles.map(\.id))
     items = tiles
-    addShared(draft.sharedFiles)
+    addStaged(draft.sharedFiles)
     surfaces = draft.surfaces.map { ($0.token, $0.ref) }
     return draft
   }
@@ -299,21 +337,33 @@ final class DraftAttachments {
   /// Asks the connected host which of a saved draft's attachments it still holds, which keeps
   /// them there from now; the others say they are gone, to be removed and added again.
   func confirmRestored() async {
-    guard let host, host.state.isConnected, !unconfirmed.isEmpty else { return }
+    guard let host, host.state.isConnected else { return }
+    uploadShared()
+    guard !unconfirmed.isEmpty else { return }
     let asked = items.filter { unconfirmed.contains($0.id) }
     unconfirmed = []
     let ids = asked.compactMap(\.record?.id)
     guard !ids.isEmpty else { return }
     do {
+      let generation = host.welcomeGeneration
       let held = Set(try await host.client.heldAttachments(ids))
-      for tile in asked where tile.record.map({ !held.contains($0.id) }) == true {
-        if tile.sharedFile != nil {
-          fail(tile.id, message: String(localized: "The file is gone."))
-        } else {
-          fail(
-            tile.id, message: String(localized: "It's no longer on \(host.displayName). Remove it and add it again."))
-        }
+      guard self.host === host, !host.wasRemoved, host.state.isConnected,
+        host.welcomeGeneration == generation, !Task.isCancelled
+      else {
+        unconfirmed.formUnion(asked.map(\.id))
+        return
       }
+      for tile in asked where tile.record.map({ !held.contains($0.id) }) == true {
+        guard let current = items.first(where: { $0.id == tile.id }), current.record?.id == tile.record?.id else {
+          continue
+        }
+        if current.shared != nil {
+          update(tile.id) { $0.status = .waiting }
+          continue
+        }
+        fail(tile.id, message: String(localized: "It's no longer on \(host.displayName). Remove it and add it again."))
+      }
+      uploadShared()
     } catch {
       // Asked again the next time the session is shown.
       unconfirmed.formUnion(asked.map(\.id))
@@ -478,23 +528,87 @@ final class DraftAttachments {
     return true
   }
 
-  /// Ready records keep their original in the saved item. Only pending files need a new upload.
-  var sharedFiles: [SharedFile] { items.compactMap { $0.record == nil ? $0.sharedFile : nil } }
+  /// Adds what was shared from another app: a waiting tile at once, uploaded once the host is
+  /// connected.
+  func addShared(_ files: [SharedFile]) {
+    for file in files {
+      if let existing = items.firstIndex(where: { $0.shareKey == file.shareKey }) {
+        // Older drafts did not persist their destination. Bind them only from this inbox route.
+        if items[existing].shared == nil,
+          items[existing].savedDestination == nil || items[existing].savedDestination == file.source.destination
+        {
+          items[existing].shared = file
+          items[existing].sharedFile = file.source.draftFiles[file.fileIndex]
+          if items[existing].failure != nil { items[existing].status = .waiting }
+        }
+        continue
+      }
+      let name = file.url.lastPathComponent
+      guard room > 0 else {
+        if !overflows.contains(name) { overflows.append(name) }
+        continue
+      }
+      let picture =
+        file.kind == .image || UTType(filenameExtension: file.url.pathExtension)?.conforms(to: .image) == true
+      let video = !picture && PhotoLibraryAttachment.isVideoFileName(name)
+      var tile = DraftAttachment(name: name, kind: picture ? .image : (video ? .video : .file))
+      tile.status = .waiting
+      tile.shareKey = file.shareKey
+      tile.shared = file
+      tile.sharedFile = file.source.draftFiles[file.fileIndex]
+      items.append(tile)
+      if picture {
+        let tileId = tile.id
+        let fileURL = file.url
+        Task { [weak self] in
+          let thumb = await Task.detached(priority: .utility) { Self.imageThumbnail(at: fileURL) }.value
+          guard let thumb else { return }
+          self?.update(tileId) { if $0.thumb == nil { $0.thumb = thumb } }
+        }
+      }
+    }
+    uploadShared()
+  }
 
-  private func owns(_ file: SharedFile) -> Bool {
+  /// Generates a small upright thumbnail directly from a local image URL without loading full bytes.
+  private nonisolated static func imageThumbnail(at url: URL) -> UIImage? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceThumbnailMaxPixelSize: AttachmentLimits.thumbSide,
+    ]
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map(UIImage.init(cgImage:))
+  }
+
+  /// Marks shared files done, which deletes their local copies.
+  func finishShares(_ files: [SharedFile]) {
+    guard let host, let shareStore else { return }
+    for file in files where owns(file, on: host) {
+      shareStore.markFileCompleted(file.shareId, index: file.fileIndex)
+    }
+  }
+
+  private func owns(_ file: SharedFile, on host: HostModel) -> Bool {
+    guard host.app?.canPlace(file.source, on: host) == true, file.source.effectiveAction == .draft,
+      let current = shareStore?.entry(file.shareId), current.share == file.source,
+      current.remainingFileIndices.contains(file.fileIndex)
+    else { return false }
+    return current.shareKey(for: file.fileIndex) == file.shareKey
+  }
+
+  /// Ready records keep their original in the saved item. Only pending files need a new upload.
+  var sharedFiles: [SessionDraft.SharedFile] {
+    items.compactMap { $0.record == nil && $0.shareKey == nil ? $0.sharedFile : nil }
+  }
+
+  private func owns(_ file: SessionDraft.SharedFile) -> Bool {
     guard let app = host?.app else { return false }
     return file.belongs(to: app.account.signedInId.value)
   }
 
-  func retryShared(_ id: UUID) {
-    guard let tile = items.first(where: { $0.id == id }), let file = tile.sharedFile, owns(file), tile.failure != nil
-    else { return }
-    update(id) { $0.status = .adding }
-    resumeShared(id)
-  }
-
   /// Show and save the tiles now, including an image-only share to an offline host.
-  func addShared(_ files: [SharedFile]) {
+  private func addStaged(_ files: [SessionDraft.SharedFile]) {
     guard !files.isEmpty else { return }
     var added: [DraftAttachment] = []
     for ref in files where owns(ref) && !items.contains(where: { $0.sharedFile == ref }) {
@@ -532,7 +646,7 @@ final class DraftAttachments {
     guard uploadingShares.insert(id).inserted else { return }
     let drafts = app.draftStore
     host.sharedUploads.enqueue { [weak self] in
-      await drafts.flushAndWait()
+      _ = await drafts.flushAndWait()
       guard let self, app.draftStore === drafts else { return }
       defer {
         self.uploadingShares.remove(id)
@@ -545,6 +659,104 @@ final class DraftAttachments {
         await self.uploadFile(
           tileId: id, url: drafts.sharedURL(ref, on: host.id), name: tile.name, picture: tile.kind == .image,
           video: tile.kind == .video, cleanupDirectory: nil)
+      }
+    }
+  }
+
+  func retryShared(_ id: UUID) {
+    if let tile = items.first(where: { $0.id == id }), tile.shareKey == nil,
+      let file = tile.sharedFile, owns(file), tile.failure != nil
+    {
+      update(id) { $0.status = .adding }
+      return resumeShared(id)
+    }
+    guard let tile = items.first(where: { $0.id == id }), tile.failure != nil,
+      let file = tile.shared, let host, owns(file, on: host)
+    else { return }
+    retries[id] = nil
+    update(id) { $0.status = .waiting }
+    uploadShared()
+  }
+
+  private func canUpload(_ id: UUID) -> Bool {
+    guard let tile = items.first(where: { $0.id == id }), let host else { return false }
+    guard let file = tile.shared else { return mayUpload(id) }
+    if case .bot(_, let botId, _) = file.source.destination, host.shareBot(botId)?.defaultChat == nil {
+      if !tile.isWaiting { update(id) { $0.status = .waiting } }
+      return false
+    }
+    guard host.state.isConnected, uploadConnections[id].map({ $0 == host.welcomeGeneration }) ?? true,
+      owns(file, on: host)
+    else {
+      if !tile.isWaiting { update(id) { $0.status = .waiting } }
+      return false
+    }
+    return true
+  }
+
+  /// Uploads the waiting shared files now, or once the host connects.
+  private func uploadShared() {
+    guard let host, !host.wasRemoved, let app = host.app, hasWaiting else { return }
+    guard app.lock.canProcessShares else {
+      guard !waitingForUnlock else { return }
+      waitingForUnlock = true
+      withObservationTracking {
+        _ = app.lock.canProcessShares
+      } onChange: { [weak self] in
+        Task { @MainActor [weak self] in
+          self?.waitingForUnlock = false
+          self?.uploadShared()
+        }
+      }
+      return
+    }
+    guard host.state.isConnected else {
+      guard waitTask == nil else { return }
+      // The stream alone, so waiting does not keep a removed host alive.
+      let updates = host.updates()
+      waitTask = Task { [weak self] in
+        for await update in updates {
+          if case .connected = update { break }
+          if case .resumed = update { break }
+        }
+        guard !Task.isCancelled else { return }
+        self?.waitTask = nil
+        self?.uploadShared()
+      }
+      return
+    }
+    guard host.carriesBytes else {
+      for tile in items where tile.isWaiting {
+        fail(tile.id, message: String(localized: "Update Kettu on \(host.displayName) to attach files."))
+      }
+      return
+    }
+    for tile in items where tile.isWaiting {
+      guard uploadConnections[tile.id] == nil, let url = tile.shared?.url, canUpload(tile.id) else { continue }
+      uploadConnections[tile.id] = host.welcomeGeneration
+      update(tile.id) { $0.status = .adding }
+      guard let app = host.app else { return }
+      let gate = app.shareGate
+      let uploads = host.sharedUploads
+      Task { [weak self, weak host] in
+        await ShareRequestGate.$current.withValue(gate) {
+          await uploads.withSlot {
+            guard app.ownsShareRequest(gate) else { return }
+            guard !Task.isCancelled, let self, let host, self.host === host, self.canUpload(tile.id) else { return }
+            guard host.state.isConnected else {
+              self.update(tile.id) { $0.status = .waiting }
+              return
+            }
+            await self.uploadFile(
+              tileId: tile.id, url: url, name: tile.name, picture: tile.kind == .image, video: tile.kind == .video,
+              cleanupDirectory: nil)
+          }
+        }
+        self?.uploadConnections[tile.id] = nil
+        // It failed in a way worth another try.
+        guard self?.hasWaiting == true else { return }
+        try? await Task.sleep(for: .seconds(2))
+        self?.uploadShared()
       }
     }
   }
@@ -563,6 +775,8 @@ final class DraftAttachments {
     previewMemory.didRemove(id)
     guard let index = items.firstIndex(where: { $0.id == id }) else { return }
     let removed = items.remove(at: index)
+    retries[id] = nil
+    if let file = removed.shared { finishShares([file]) }
     // The host keeps a record until it is sent or removed.
     if let record = removed.record, let client = host?.client { Task { try? await client.removeAttachment(record.id) } }
   }
@@ -570,6 +784,7 @@ final class DraftAttachments {
   /// Removes every one, on the host too.
   func removeAll() {
     items.map(\.id).forEach(remove)
+    overflows = []
   }
 
   /// One past the highest "Image N" the draft holds.
@@ -577,8 +792,8 @@ final class DraftAttachments {
 
   /// One past the highest "Video N.<ext>" the draft holds.
   private var nextVideoNumber: Int {
-    let numbers = items.compactMap { tile -> Int? in
-      let base = (tile.name as NSString).deletingPathExtension
+    let numbers = (items.map(\.name) + namesOut).compactMap { name -> Int? in
+      let base = (name as NSString).deletingPathExtension
       guard let last = base.split(separator: " ").last, let number = Int(last) else { return nil }
       return base == String(localized: "Video \(number)") ? number : nil
     }
@@ -587,16 +802,16 @@ final class DraftAttachments {
 
   /// One past the highest "Image N" or "Pasted text N" the draft holds.
   private func nextNumber(of kind: String) -> Int {
-    let numbers = items.compactMap { tile -> Int? in
-      guard let last = tile.name.split(separator: " ").last, let number = Int(last) else { return nil }
+    let numbers = (items.map(\.name) + namesOut).compactMap { held -> Int? in
+      guard let last = held.split(separator: " ").last, let number = Int(last) else { return nil }
       let name = kind == "Image" ? String(localized: "Image \(number)") : String(localized: "Pasted text \(number)")
-      return tile.name == name ? number : nil
+      return held == name ? number : nil
     }
     return (numbers.max() ?? 0) + 1
   }
 
-  /// Reads a file from disk with size pre-checking (and bounded bytes for non-images), extracts a
-  /// best-effort first-frame thumbnail for videos, and uploads it to the host.
+  /// Reads a file from disk with size pre-checking and bounded bytes, extracts a best-effort
+  /// first-frame thumbnail for videos, and uploads it to the host.
   private func uploadFile(
     tileId: UUID,
     url: URL,
@@ -615,7 +830,7 @@ final class DraftAttachments {
           }
           let scoped = url.startAccessingSecurityScopedResource()
           defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-          return try Data(contentsOf: url)
+          return try AttachmentFile.readBoundedBytes(at: url, maxBytes: ByteStreams.maxUpload)
         }.value
       }
       return
@@ -634,7 +849,7 @@ final class DraftAttachments {
         return (data, thumb)
       }.value
 
-      guard items.contains(where: { $0.id == tileId }) else { return }
+      guard canUpload(tileId) else { return }
       if let thumb = loaded.1 {
         update(tileId) { $0.thumb = thumb }
       }
@@ -674,7 +889,7 @@ final class DraftAttachments {
       load: load,
       canContinue: { [weak self] in
         guard let self else { return false }
-        return self.mayUpload(id)
+        return self.canUpload(id)
       },
       onPrepared: { [weak self] prepared in
         self?.update(id) {
@@ -683,7 +898,7 @@ final class DraftAttachments {
         }
       },
       upload: { [weak self] prepared in
-        guard let self, self.mayUpload(id), let host = self.host else { throw HostGone() }
+        guard let self, self.canUpload(id), let host = self.host else { throw HostGone() }
         return try await host.client.addAttachment(
           bytes: prepared.bytes, mimeType: prepared.mimeType, name: name, thumb: prepared.thumb)
       },
@@ -701,19 +916,49 @@ final class DraftAttachments {
     previewMemory.didUpload(id)
     guard ShareRequestGate.current?.isValid != false else { return }
     // Removed while it was being added: the host's record goes too.
-    guard items.contains(where: { $0.id == id }) else {
-      if let client = host?.client { Task { try? await client.removeAttachment(record.id) } }
+    guard let tile = items.first(where: { $0.id == id }) else {
+      if let host, !host.wasRemoved, uploadConnections[id].map({ $0 == host.welcomeGeneration }) ?? true {
+        let client = host.client
+        Task { try? await client.removeAttachment(record.id) }
+      }
       return
     }
+    // A queued upload may outlive a connection, a lock or the share it was reading.
+    guard canUpload(id) else { return }
+    retries[id] = nil
     update(id) { $0.status = .ready(record) }
+    if let file = tile.shared {
+      Task { [weak self] in
+        guard let self, let host = self.host, self.owns(file, on: host),
+          self.items.contains(where: { $0.id == id && $0.shareKey == file.shareKey && $0.record?.id == record.id })
+        else { return }
+        if let persistSharedDraft {
+          _ = await persistSharedDraft()
+        } else {
+          await persistNow?()
+        }
+      }
+    }
   }
 
   private func fail(_ id: UUID, _ error: any Error) {
-    if (error as? HostRequestError)?.code == "busy", items.contains(where: { $0.id == id && $0.sharedFile != nil }) {
-      fail(id, message: String(localized: "The computer is busy with this right now. Try again in a moment."))
-    } else {
-      fail(id, message: DraftAttachment.message(for: error))
+    if items.first(where: { $0.id == id })?.shared != nil {
+      // A shared file waits out a disconnect. A connection can drop before the host says so, so
+      // such an error gets two more tries before it shows.
+      let retryable = ["busy", "offline", "host_restarted", "timeout"].contains((error as? HostRequestError)?.code)
+      if host?.state.isConnected != true {
+        return update(id) { $0.status = .waiting }
+      }
+      guard canUpload(id) else { return }
+      if retryable, retries[id, default: 0] < 2 {
+        retries[id, default: 0] += 1
+        return update(id) { $0.status = .waiting }
+      }
+      if (error as? HostRequestError)?.code == "busy" {
+        return fail(id, message: String(localized: "The computer is busy with this right now. Try again in a moment."))
+      }
     }
+    fail(id, message: DraftAttachment.message(for: error))
   }
 
   private func fail(_ id: UUID, message: String) {
@@ -754,6 +999,7 @@ struct DraftAttachment: Identifiable {
   }
 
   enum Status {
+    case waiting
     case adding
     case ready(Attachment)
     case failed(String)
@@ -768,7 +1014,12 @@ struct DraftAttachment: Identifiable {
   /// The picture as it goes to the host, for a look at it before it is sent.
   var picture: Data?
   var status = Status.adding
-  var sharedFile: SharedFile?
+  /// The local copy a shared file uploads from.
+  var sharedFile: SessionDraft.SharedFile?
+  var shared: SharedFile?
+  var savedDestination: PendingShare.Destination?
+  /// The share and file it came from, kept with the draft.
+  var shareKey: String?
   /// The word an `@` mention wrote for it in the text, such as `@report.ts`.
   var mention: String?
   /// A long paste's text, which Paste as text puts back in the box.
@@ -783,10 +1034,14 @@ struct DraftAttachment: Identifiable {
   }
 
   /// A tile of a saved draft, as the host held its attachment then.
-  init(saved item: SessionDraft.Item) {
+  @MainActor
+  init(saved item: SessionDraft.Item, host: HostModel? = nil) {
     self.init(record: item.attachment)
     mention = item.mention
     sharedFile = item.sharedFile
+    shareKey = item.shareKey
+    savedDestination = item.shareDestination
+    shared = SharedFile(saved: item, host: host)
   }
 
   /// A ready tile restored from a host attachment record (for example after Edit from here or Put back).
@@ -802,6 +1057,7 @@ struct DraftAttachment: Identifiable {
   }
 
   var isReady: Bool { record != nil }
+  var isWaiting: Bool { if case .waiting = status { true } else { false } }
 
   var failure: String? {
     if case .failed(let message) = status { message } else { nil }

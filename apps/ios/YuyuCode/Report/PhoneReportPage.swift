@@ -85,7 +85,17 @@ struct PhoneReportPage: View {
     }
     .disabled(packing)
     .formPage(Text("Report a problem"))
+    // The look-over replaces the form on this same page, so the system's back button and swipe would
+    // leave the page and drop what was written. Back goes to the form instead.
+    .navigationBarBackButtonHidden(bundle != nil)
     .toolbar {
+      if let bundle {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("Back", image: .chevronLeft) { backToForm(bundle) }
+            .labelStyle(.iconOnly)
+            .disabled(sending)
+        }
+      }
       if sent == nil && bundle == nil {
         ToolbarItem(placement: .confirmationAction) {
           if packing {
@@ -453,14 +463,9 @@ struct PhoneReportPage: View {
         )
         .disabled(sending || !bundle.review.isCurrent())
 
-        Button("Back") {
-          bundle.discard()
-          self.bundle = nil
-          packed = []
-          if local == nil, draftID != nil { select(nil) }
-        }
-        .buttonStyle(.ghost(.large, fill: true))
-        .disabled(sending)
+        Button("Back") { backToForm(bundle) }
+          .buttonStyle(.ghost(.large, fill: true))
+          .disabled(sending)
       }
       .padding(.vertical, 2)
       .formBareRow()
@@ -564,27 +569,53 @@ struct PhoneReportPage: View {
     for item in items.prefix(remaining) {
       do {
         let kind = item.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
-        if let data = try await item.loadTransferable(type: Data.self) {
-          let thumb = await Task.detached(priority: .userInitiated) {
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cg = CGImageSourceCreateThumbnailAtIndex(
-                source, 0,
-                [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 180,
-                ] as CFDictionary)
-            else { return UIImage(data: data) }
-            return UIImage(cgImage: cg)
-          }.value
-          guard !Task.isCancelled, current, event == draftID else { return }
-          screenshots.append(ScreenshotItem(data: data, kind: kind, thumb: thumb))
+        let transferred = try await item.loadTransferable(type: PickedImageTransfer.self)
+        guard !Task.isCancelled, current, event == draftID else { return }
+        guard let transferred else {
+          failure = String(localized: "This picture can't be read.")
+          continue
         }
+        let data: Data
+        switch transferred.outcome {
+        case .data(let bytes):
+          data = bytes
+        case .tooLarge:
+          failure = RemoteChannel.tooLarge
+          continue
+        case .unreadable:
+          failure = String(localized: "This picture can't be read.")
+          continue
+        case .failed(let message):
+          failure = message
+          continue
+        }
+        let thumb = await Task.detached(priority: .userInitiated) {
+          guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let cg = CGImageSourceCreateThumbnailAtIndex(
+              source, 0,
+              [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 180,
+              ] as CFDictionary)
+          else { return UIImage(data: data) }
+          return UIImage(cgImage: cg)
+        }.value
+        guard !Task.isCancelled, current, event == draftID else { return }
+        screenshots.append(ScreenshotItem(data: data, kind: kind, thumb: thumb))
       } catch {
         guard !Task.isCancelled, current, event == draftID else { return }
         failure = error.localizedDescription
       }
     }
+  }
+
+  /// Leaves the look-over for the form as it was, throwing away what was packed.
+  private func backToForm(_ bundle: PhoneBundle) {
+    bundle.discard()
+    self.bundle = nil
+    packed = []
+    if local == nil, draftID != nil { select(nil) }
   }
 
   /// Packs this iPhone's part and each chosen computer's, for the user to look over.

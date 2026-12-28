@@ -34,6 +34,8 @@ public struct HostCache: Sendable {
   /// The user's order of the host's Bots by ID, empty until they set one; nil on a host from
   /// before it kept one.
   public private(set) var botOrder: [String]?
+  /// Bots pinned on this host (`BotGroupsState.pins`), kept beside the Bots' definitions.
+  public private(set) var botPins: [String: BotPin] = [:]
   /// 按 Bot ID 索引的外部会话待确认记忆提议列表。
   public private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// This connection's prepared session, which the host sends to this device alone.
@@ -52,8 +54,44 @@ public struct HostCache: Sendable {
   private var activeSessionsSyncEpoch: Int?
   /// Live `session.summary` / `session.removed` events received while a `sessions.list` sync is in flight.
   private var bufferedSessionEvents: [HostEvent] = []
-  /// Sessions archived here that the host has not answered for yet, with when.
-  private var archiving: [String: Double] = [:]
+  private enum PendingEventKey: Hashable, Sendable {
+    case session(String)
+    case task(String)
+    case bot(String)
+    case botRequest(String)
+    case botChannels
+    case botOrder
+    case personalBot
+  }
+
+  private struct PendingListEvents: Sendable {
+    let epoch: Int
+    var inFlight: Int
+    private var nextOrder = 0
+    private var entries: [PendingEventKey: (order: Int, event: HostEvent)] = [:]
+
+    init(epoch: Int, inFlight: Int = 1) {
+      self.epoch = epoch
+      self.inFlight = inFlight
+    }
+
+    mutating func record(_ key: PendingEventKey, _ event: HostEvent) {
+      nextOrder += 1
+      entries[key] = (nextOrder, event)
+    }
+
+    var ordered: [HostEvent] {
+      entries.values.sorted { $0.order < $1.order }.map(\.event)
+    }
+  }
+
+  /// The latest event of each item since its list was asked for, removed once all in-flight reads
+  /// of that list finish. The list may be older than these; for sessions, until it is in they also
+  /// say nothing of what changed before them.
+  private var sinceAsked: [HostList: PendingListEvents] = [:]
+  private var listAskEpoch = 0
+  /// Sessions archived here that the host has not answered for yet, with when and any cleared pin.
+  private var archiving: [String: (at: Double, pinnedAt: Double?, pinScope: PinScope?)] = [:]
   /// Sub-sessions an archive here leaves in the list, by that archive's time, with their parent and
   /// the parent the host last reported for them.
   private var leaving: [String: (at: Double, parentId: String, reported: String?)] = [:]
@@ -156,10 +194,11 @@ public struct HostCache: Sendable {
       if let delta = sync.delta {
         apply(delta: delta, unread: sync.unread)
       } else {
-        resetSessionsRevision()
+        sessionsRevision = nil
         replace(sessions: sync.sessions, keeping: sync.unread)
         needsSessionsBaselineSync = false
       }
+      listAnswered(.sessions, upTo: sync.delta?.revision)
       known.insert(.sessions)
     }
     if case .success(let items) = reply.projects {
@@ -189,6 +228,7 @@ public struct HostCache: Sendable {
     sessionsSyncEpoch += 1
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
+    sinceAsked[.sessions] = nil
     needsSessionsBaselineSync = true
     if resetRevision { sessionsRevision = nil }
   }
@@ -198,7 +238,8 @@ public struct HostCache: Sendable {
     sessionsSyncEpoch += 1
     let epoch = sessionsSyncEpoch
     activeSessionsSyncEpoch = epoch
-    bufferedSessionEvents.removeAll()
+    // The connection can deliver events before the reload task starts.
+    bufferedSessionEvents = sinceAsked.removeValue(forKey: .sessions)?.ordered ?? []
     let since: Int? = supportsDelta ? (forceFull || !loaded ? 0 : (sessionsRevision ?? 0)) : nil
     return SessionsSyncToken(epoch: epoch, since: since)
   }
@@ -278,7 +319,8 @@ public struct HostCache: Sendable {
       guard !isDeletingSession(item.id) else { return nil }
       return listed(item)
     }
-    var next = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) }).merging(kept) { listed, _ in listed }
+    var next = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+      .merging(kept) { listed, _ in listed }
     reapplyHoldingSessions(into: &next)
     for id in Set(summaries.keys).union(next.keys) { countRequests(of: id, now: next[id]) }
     summaries = next
@@ -323,6 +365,64 @@ public struct HostCache: Sendable {
     needsSessionsBaselineSync = false
   }
 
+  /// The `list` is about to be asked for, before any event of the request or connection is applied.
+  /// Pass `reset: false` when joining an overlapping read (such as `refreshBots` alongside
+  /// `readLists`) so the existing event buffer stays intact until every in-flight read settles.
+  @discardableResult
+  public mutating func listAsked(_ list: HostList, reset: Bool = true) -> Int {
+    if !reset, var existing = sinceAsked[list] {
+      existing.inFlight += 1
+      sinceAsked[list] = existing
+      return existing.epoch
+    }
+    listAskEpoch += 1
+    let epoch = listAskEpoch
+    sinceAsked[list] = PendingListEvents(epoch: epoch, inFlight: 1)
+    return epoch
+  }
+
+  public func isPendingList(_ list: HostList, epoch: Int) -> Bool {
+    sinceAsked[list]?.epoch == epoch
+  }
+
+  /// Ends one in-flight read of `list` that failed or was cancelled without loading a list,
+  /// dropping the buffer once no reads remain in flight. Pass the `epoch` from `listAsked` so a
+  /// cancelled earlier round does not decrement a newer reconnect round.
+  public mutating func listFailed(_ list: HostList, epoch: Int? = nil) {
+    guard var pending = sinceAsked[list] else { return }
+    if let epoch, pending.epoch != epoch { return }
+    pending.inFlight -= 1
+    if pending.inFlight <= 0 {
+      sinceAsked.removeValue(forKey: list)
+    } else {
+      sinceAsked[list] = pending
+    }
+  }
+
+  /// The sessions are about to be asked for, before any event of the connection that asks is applied.
+  public mutating func sessionsAsked() { _ = listAsked(.sessions) }
+
+  /// The `list` asked for is in (up to `revision` when the list carries one): what came since is
+  /// newer, and goes on top again. When overlapping reads remain in flight, keeps the buffer until
+  /// the last one finishes.
+  private mutating func listAnswered(_ list: HostList, upTo revision: Int? = nil) {
+    guard var pending = sinceAsked.removeValue(forKey: list) else { return }
+    pending.inFlight -= 1
+    for event in pending.ordered {
+      if let revision {
+        switch event {
+        case .sessionSummary(_, let rev?), .sessionRemoved(_, let rev?):
+          if rev <= revision { continue }
+        default: break
+        }
+      }
+      apply(event)
+    }
+    if pending.inFlight > 0 {
+      sinceAsked[list] = pending
+    }
+  }
+
   /// 清空会话列表增量修订号（用于切换账号、重置缓存或强制下次全量基线拉取）。
   public mutating func resetSessionsRevision() {
     markSessionsNeedSync(resetRevision: true)
@@ -360,7 +460,9 @@ public struct HostCache: Sendable {
   /// Advances `sessionsRevision` from live events only once the baseline `sessions.list` sync has
   /// caught up, so events arriving before a reconnect/resync reload never skip missed transitions.
   private mutating func advanceSessionsRevision(_ rev: Int?) {
-    guard !needsSessionsBaselineSync, let rev, rev > (sessionsRevision ?? 0) else { return }
+    guard !needsSessionsBaselineSync, activeSessionsSyncEpoch == nil, sinceAsked[.sessions] == nil,
+      let rev, rev > (sessionsRevision ?? 0)
+    else { return }
     sessionsRevision = rev
   }
 
@@ -376,6 +478,7 @@ public struct HostCache: Sendable {
     self.tasks = next
     let live = Set(self.tasks.keys)
     dropSteps { !live.contains($0) }
+    listAnswered(.tasks)
   }
 
   /// The tasks that could be read, with what was known of the others.
@@ -401,6 +504,7 @@ public struct HostCache: Sendable {
     personalBotId = list.personalBotId
     botRoutingMode = list.routingMode ?? .auto
     botOrder = list.order
+    listAnswered(.bots)
   }
 
   /// The order the host answered a move with.
@@ -435,6 +539,17 @@ public struct HostCache: Sendable {
   /// Takes a Bot read with `bots.get`; `askedAt` is what `botChatsTaken` was when it was asked for.
   public mutating func applyBotSnapshot(_ bot: BotView, askedAt: Int) {
     show(botChatsOrder.listed(bot, askedAt: askedAt))
+  }
+
+  /// Read-only pages do not acknowledge a pending change or settle an optimistic archive.
+  public mutating func appendBotChats(
+    _ result: BotChatsResult, to botId: String, archived: Bool, before: BotChatPage.Cursor, askedAt: Int
+  ) -> Bool {
+    guard let bot = bots[botId],
+      botChatsOrder.append(result, to: botId, archived: archived, before: before, askedAt: askedAt)
+    else { return false }
+    show(botChatsOrder.withHostChats(bot))
+    return true
   }
 
   /// The host is on a new connection, which brings nothing that waited on the last one.
@@ -483,6 +598,141 @@ public struct HostCache: Sendable {
   /// Replaces the installed plugin Bot channel snapshots with `channels`.
   public mutating func load(botChannels channels: [BotChannelView]) {
     botChannels = channels
+  }
+
+  /// Replaces cached per-Bot pin records read from `bots.groups` or `bot.groupsChanged`.
+  public mutating func load(botPins pins: [String: BotPin]) {
+    botPins = pins
+  }
+
+  // MARK: - Optimistic pin mutations & rollback
+
+  /// Optimistically updates a session's pin state and returns its previous values for rollback.
+  @discardableResult
+  public mutating func setSessionPin(
+    _ id: String,
+    pinnedAt: Double?,
+    pinScope: PinScope?
+  ) -> (pinnedAt: Double?, pinScope: PinScope?)? {
+    guard var summary = summaries[id] else { return nil }
+    let previous = (summary.pinnedAt, summary.pinScope)
+    summary.pinnedAt = pinnedAt
+    summary.pinScope = pinnedAt != nil ? pinScope : nil
+    summaries[id] = summary
+    touched([id])
+    return previous
+  }
+
+  /// Restores a session's previous pin state after a refused optimistic pin, unless a newer pin changed it.
+  public mutating func restoreSessionPin(
+    _ id: String,
+    previous: (pinnedAt: Double?, pinScope: PinScope?),
+    ifTimestamp appliedAt: Double?
+  ) {
+    guard var summary = summaries[id], summary.pinnedAt == appliedAt else { return }
+    summary.pinnedAt = previous.pinnedAt
+    summary.pinScope = previous.pinScope
+    summaries[id] = summary
+    touched([id])
+  }
+
+  /// Optimistically updates a task's pin state and returns its previous values for rollback.
+  @discardableResult
+  public mutating func setTaskPin(
+    _ id: String,
+    pinnedAt: Double?,
+    pinScope: PinScope?
+  ) -> (pinnedAt: Double?, pinScope: PinScope?)? {
+    guard var task = tasks[id] else { return nil }
+    let previous = (task.pinnedAt, task.pinScope)
+    task.pinnedAt = pinnedAt
+    task.pinScope = pinnedAt != nil ? pinScope : nil
+    tasks[id] = task
+    return previous
+  }
+
+  /// Restores a task's previous pin state after a refused optimistic pin, unless a newer pin changed it.
+  public mutating func restoreTaskPin(
+    _ id: String,
+    previous: (pinnedAt: Double?, pinScope: PinScope?),
+    ifTimestamp appliedAt: Double?
+  ) {
+    guard var task = tasks[id], task.pinnedAt == appliedAt else { return }
+    task.pinnedAt = previous.pinnedAt
+    task.pinScope = previous.pinScope
+    tasks[id] = task
+  }
+
+  /// Optimistically updates a task's archived state (clearing any pin when archiving) and returns its previous state.
+  @discardableResult
+  public mutating func setTaskArchived(_ id: String, archivedAt: Double?) -> TaskSummary? {
+    guard var task = tasks[id] else { return nil }
+    let previous = task
+    task.archivedAt = archivedAt
+    if archivedAt != nil {
+      task.pinnedAt = nil
+      task.pinScope = nil
+    }
+    tasks[id] = task
+    return previous
+  }
+
+  /// Optimistically updates a project's (or No project's, when `path == nil`) pin state and returns previous values.
+  @discardableResult
+  public mutating func setProjectPin(
+    _ path: String?,
+    pinnedAt: Double?,
+    pinScope: PinScope?
+  ) -> (pinnedAt: Double?, pinScope: PinScope?)? {
+    let normalizedScope: PinScope? = (pinnedAt != nil && pinScope == .sidebar) ? .sidebar : nil
+    if let path {
+      guard let index = projects.firstIndex(where: { $0.path == path }) else { return nil }
+      let previous = (projects[index].pinnedAt, projects[index].pinScope)
+      projects[index].pinnedAt = pinnedAt
+      projects[index].pinScope = normalizedScope
+      return previous
+    } else {
+      var current = noProject ?? NoProject()
+      let previous = (current.pinnedAt, current.pinScope)
+      current.pinnedAt = pinnedAt
+      current.pinScope = normalizedScope
+      noProject = current
+      return previous
+    }
+  }
+
+  /// Restores a project's (or No project's) previous pin state after a refused optimistic pin.
+  public mutating func restoreProjectPin(
+    _ path: String?,
+    previous: (pinnedAt: Double?, pinScope: PinScope?),
+    ifTimestamp appliedAt: Double?
+  ) {
+    if let path {
+      guard let index = projects.firstIndex(where: { $0.path == path }),
+        projects[index].pinnedAt == appliedAt
+      else { return }
+      projects[index].pinnedAt = previous.pinnedAt
+      projects[index].pinScope = previous.pinScope
+    } else {
+      guard var current = noProject, current.pinnedAt == appliedAt else { return }
+      current.pinnedAt = previous.pinnedAt
+      current.pinScope = previous.pinScope
+      noProject = current
+    }
+  }
+
+  /// Optimistically updates a Bot's pin record and returns the previous record for rollback.
+  @discardableResult
+  public mutating func setBotPin(_ botId: String, pin: BotPin?) -> BotPin? {
+    let previous = botPins[botId]
+    botPins[botId] = pin
+    return previous
+  }
+
+  /// Restores a Bot's previous pin record after a refused optimistic pin, unless a newer pin changed it.
+  public mutating func restoreBotPin(_ botId: String, previous: BotPin?, ifTimestamp appliedAt: Double?) {
+    guard botPins[botId]?.pinnedAt == appliedAt else { return }
+    botPins[botId] = previous
   }
 
   /// Upserts a single updated plugin Bot channel snapshot in place.
@@ -534,6 +784,28 @@ public struct HostCache: Sendable {
     return true
   }
 
+  /// Optimistically updates the pinned project order so dragging pinned projects reflects
+  /// immediately before `projects.setPinnedOrder` settles.
+  @discardableResult
+  public mutating func setPinnedProjectOrder(_ order: [String]) -> Bool {
+    guard noProject?.pinnedProjectOrder != order else { return false }
+    if var current = noProject {
+      current.pinnedProjectOrder = order
+      noProject = current
+    } else {
+      noProject = NoProject(pinnedProjectOrder: order)
+    }
+    return true
+  }
+
+  /// Restores `noProject.pinnedProjectOrder` after a refused `projects.setPinnedOrder`, without
+  /// overwriting concurrent pin-scope or `sidebarPins` updates on `noProject`.
+  public mutating func restorePinnedProjectOrder(_ previous: [String]?, ifOrder applied: [String]) {
+    guard var current = noProject, current.pinnedProjectOrder == applied else { return }
+    current.pinnedProjectOrder = previous
+    noProject = current
+  }
+
   public mutating func upsert(project: Project) {
     if let index = projects.firstIndex(where: { $0.path == project.path }) {
       projects[index] = project
@@ -561,11 +833,13 @@ public struct HostCache: Sendable {
   public mutating func apply(_ event: HostEvent) {
     switch event {
     case .sessionSummary(let summary, let rev):
+      if summary.prepared == nil { sinceAsked[.sessions]?.record(.session(summary.id), event) }
       if activeSessionsSyncEpoch != nil, summary.prepared == nil {
         bufferedSessionEvents.append(event)
       }
       applySessionSummaryEvent(summary, rev: rev)
     case .sessionRemoved(let id, let rev):
+      sinceAsked[.sessions]?.record(.session(id), event)
       if activeSessionsSyncEpoch != nil {
         bufferedSessionEvents.append(event)
       }
@@ -586,12 +860,14 @@ public struct HostCache: Sendable {
       load(projects: projects)
       if let noProject { self.noProject = noProject }
     case .taskChanged(let task):
+      sinceAsked[.tasks]?.record(.task(task.id), event)
       guard !isDeletingTask(task.id) else { return }
       if pendingTaskDeletes[task.id]?.holding == true {
         pendingTaskDeletes[task.id]?.task = task
       }
       tasks[task.id] = task
     case .taskRemoved(let id):
+      sinceAsked[.tasks]?.record(.task(id), event)
       if pendingTaskDeletes[id]?.holding == true {
         pendingTaskDeletes[id]?.hostConfirmed = true
         return
@@ -599,37 +875,52 @@ public struct HostCache: Sendable {
       tasks[id] = nil
       dropSteps { $0 == id }
     case .botChanged(let bot):
+      sinceAsked[.bots]?.record(.bot(bot.id), event)
       show(botChatsOrder.pushed(bot))
     case .botRemoved(let id):
+      sinceAsked[.bots]?.record(.bot(id), event)
       bots[id] = nil
+      botPins[id] = nil
       botChatsOrder.keepOnly(Set(bots.keys))
       botRequests = botRequests.filter { $0.value.botId != id }
       botMemoryProposals[id] = nil
       if personalBotId == id { personalBotId = nil }
     case .botRequest(let request):
+      sinceAsked[.bots]?.record(.botRequest(request.id), event)
       botRequests[request.id] = request
     case .botMemoryProposals(let botId, let proposals):
       botMemoryProposals[botId] = proposals
     case .botChannelsChanged(let channels):
+      sinceAsked[.bots]?.record(.botChannels, event)
       botChannels = channels
     case .botPersonalChanged(let id, let mode):
+      sinceAsked[.bots]?.record(.personalBot, event)
       personalBotId = id
       botRoutingMode = mode
     case .botOrderChanged(let order):
+      sinceAsked[.bots]?.record(.botOrder, event)
       botOrder = order
+    case .botGroupsChanged(let state):
+      botPins = state.pins
     case .botTargetsChanged, .botHostOnline, .agentInboxChanged, .providersChanged, .agentProvidersChanged,
       .sessionPatches, .sshLeases, .other:
       break
     }
   }
 
-  /// Shows a session archived before the host has closed it, with the sub-sessions it leaves in the
-  /// list on their own when `subSessions` is false; `archiveSettled` says how the host's went.
+  /// Shows a session archived before the host has closed it, clearing any pin and with the
+  /// sub-sessions it leaves in the list on their own when `subSessions` is false; `archiveSettled`
+  /// says how the host's went.
   public mutating func archiveNow(_ id: String, subSessions: Bool, at: Double) {
-    archiving[id] = at
+    let previousPin = (pinnedAt: summaries[id]?.pinnedAt, pinScope: summaries[id]?.pinScope)
+    archiving[id] = (at, previousPin.pinnedAt, previousPin.pinScope)
     var ids: Set<String> = [id]
     defer { touched(ids) }
-    if summaries[id]?.archivedAt == nil { summaries[id]?.archivedAt = at }
+    if summaries[id]?.archivedAt == nil {
+      summaries[id]?.archivedAt = at
+      summaries[id]?.pinnedAt = nil
+      summaries[id]?.pinScope = nil
+    }
     guard !subSessions else { return }
     for kid in listedSubSessions(of: id) {
       guard let parentId = kid.parentId else { continue }
@@ -639,13 +930,17 @@ public struct HostCache: Sendable {
     }
   }
 
-  /// How the host's archive asked for `at` went; one that failed brings the session back.
+  /// How the host's archive asked for `at` went; one that failed brings the session and its pin back.
   public mutating func archiveSettled(_ id: String, at: Double, archived: Bool) {
-    guard archiving[id] == at else { return }
+    guard let entry = archiving[id], entry.at == at else { return }
     archiving[id] = nil
     var ids: Set<String> = [id]
     defer { touched(ids) }
-    if !archived && summaries[id]?.archivedAt == at { summaries[id]?.archivedAt = nil }
+    if !archived && summaries[id]?.archivedAt == at {
+      summaries[id]?.archivedAt = nil
+      summaries[id]?.pinnedAt = entry.pinnedAt
+      summaries[id]?.pinScope = entry.pinScope
+    }
     for (kidId, left) in leaving where left.at == at {
       leaving[kidId] = nil
       // A host from before archiving alone archives the whole tree and keeps its sub-sessions
@@ -686,7 +981,11 @@ public struct HostCache: Sendable {
   /// stays on its own, until the host answers.
   private mutating func listed(_ summary: SessionSummary) -> SessionSummary {
     var shown = summary
-    if let at = archiving[summary.id], shown.archivedAt == nil { shown.archivedAt = at }
+    if let entry = archiving[summary.id], shown.archivedAt == nil {
+      shown.archivedAt = entry.at
+      shown.pinnedAt = nil
+      shown.pinScope = nil
+    }
     if leaving[summary.id] != nil {
       leaving[summary.id]?.reported = summary.parentId
       shown.parentId = nil

@@ -8,7 +8,14 @@ import SwiftUI
 @Observable
 @MainActor
 final class TabletWorkbenchState {
-  var isOpen = false
+  var isOpen = false {
+    didSet {
+      // Clear on reopen rather than on close so a floating panel slides out showing its current
+      // page instead of popping back to the overview mid-animation.
+      guard isOpen, !oldValue else { return }
+      resetBotPath()
+    }
+  }
   /// True when `SplitMain` is wide enough to dock Column 3 beside Column 2.
   private(set) var canDock = false
   /// Opening and closing Column 3 leaves the page's width as it is, so it moves in and out instead
@@ -22,6 +29,35 @@ final class TabletWorkbenchState {
   var selectedPanel: WorkbenchPanel? = nil
   /// Active Inbox item displayed in Column 3 when Inbox is open in Column 2.
   var overviewDetail: InboxDetailRoute? = nil
+  /// The Bot chat in Column 2, whose terminals the Bot's overview in Column 3 leads to.
+  private(set) var botChat: ShownBotChat? = nil
+  let chatSelection = BotChatSelection()
+  /// The pages pushed over a Bot's overview in Column 3, kept here so turning an iPad keeps them.
+  private var botPath: [AppRoute] = []
+  private var botPathOwner: BotRef? = nil
+
+  func show(_ chat: ShownBotChat) {
+    if botChat != chat { botChat = chat }
+  }
+
+  func botPath(for bot: BotRef) -> [AppRoute] {
+    botPathOwner == bot ? botPath : []
+  }
+
+  func setBotPath(_ path: [AppRoute], for bot: BotRef) {
+    if path.isEmpty && botPathOwner != bot { return }
+    if botPathOwner == bot && botPath == path { return }
+    botPathOwner = path.isEmpty ? nil : bot
+    botPath = path
+  }
+
+  func appendBotPage(_ route: AppRoute, for bot: BotRef) {
+    if botPathOwner != bot {
+      botPathOwner = bot
+      botPath = []
+    }
+    botPath.append(route)
+  }
 
   func setCanDock(_ next: Bool) {
     if canDock != next { canDock = next }
@@ -90,6 +126,12 @@ final class TabletWorkbenchState {
   func resetForContextChange(isOverview: Bool) {
     if selectedPanel != nil { selectedPanel = nil }
     if !isOverview && overviewDetail != nil { overviewDetail = nil }
+    resetBotPath()
+  }
+
+  private func resetBotPath() {
+    if !botPath.isEmpty { botPath = [] }
+    if botPathOwner != nil { botPathOwner = nil }
   }
 
   private func apply(_ transition: TabletWorkbenchPanelMachine.Transition<WorkbenchPanel>, duration: Double) {
@@ -167,6 +209,14 @@ struct TabletWorkbenchHost<Content: View>: View {
   }
 }
 
+extension AppRoute {
+  /// Whether it shows the terminals of another Bot chat than this one.
+  fileprivate func isTerminals(besides chat: ShownBotChat) -> Bool {
+    guard case .botTerminals(let ref) = self else { return false }
+    return ref != SessionRef(hostId: chat.hostId, sessionId: chat.sessionId ?? "")
+  }
+}
+
 /// What iPad Column 3 currently presents, derived from Column 2's active route/selection.
 enum TabletColumn3Context: Equatable {
   case session(SessionRef)
@@ -204,6 +254,18 @@ struct TabletWorkbenchToggleButton: View {
   }
 }
 
+/// The floating Workbench's rounded card. Docked it cuts nothing off, not even what reaches past the
+/// safe area.
+private nonisolated struct WorkbenchCardShape: Shape {
+  let floating: Bool
+
+  func path(in rect: CGRect) -> Path {
+    floating
+      ? RoundedRectangle(cornerRadius: 22, style: .continuous).path(in: rect)
+      : Path(rect.insetBy(dx: -1000, dy: -1000))
+  }
+}
+
 /// iPad Column 3 (402pt wide in landscape, floating card in portrait / half split):
 /// - For a session: Workbench 3-column tile grid + quick actions, drilling into any `SessionPanelPage`
 ///   with a `<` back button returning to the grid.
@@ -215,7 +277,6 @@ struct TabletWorkbenchColumn: View {
   var floating = false
   @Environment(AppModel.self) private var app
   @Environment(\.tabletWorkbenchGridBuilder) private var customGridBuilder
-  @State private var botPath: [AppRoute] = []
 
   /// When drilling into a concrete Workbench panel (`Files`, `Changes`, `Terminal`, etc.),
   /// `SessionPanelPage` already renders a native `NavigationStack` bar with its title, subtitle,
@@ -240,17 +301,16 @@ struct TabletWorkbenchColumn: View {
     }
     .background(Palette.desk)
 
-    if floating {
-      content
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
+    // Docking and floating change how it looks and never which view it is.
+    content
+      .clipShape(WorkbenchCardShape(floating: floating))
+      .overlay {
+        if floating {
           RoundedRectangle(cornerRadius: 22, style: .continuous)
             .strokeBorder(Palette.line, lineWidth: 0.5)
         }
-        .shadow(color: .black.opacity(0.18), radius: 24, y: 10)
-    } else {
-      content
-    }
+      }
+      .shadow(color: .black.opacity(floating ? 0.18 : 0), radius: floating ? 24 : 0, y: floating ? 10 : 0)
   }
 
   @ViewBuilder private var header: some View {
@@ -379,12 +439,25 @@ struct TabletWorkbenchColumn: View {
 
     case .bot(let hostId, let botId):
       if let host = app.host(hostId) {
-        NavigationStack(path: $botPath) {
-          BotAboutView(host: host, botId: botId) { state.close() }
-            .navigationDestination(for: AppRoute.self) { RouteView(route: $0) }
+        let owner = BotRef(hostId: hostId, botId: botId)
+        NavigationStack(
+          path: Binding(
+            get: { state.botPath(for: owner) },
+            set: { state.setBotPath($0, for: owner) })
+        ) {
+          BotAboutView(
+            host: host, botId: botId, chatSessionId: state.botChat?.session(hostId: hostId, botId: botId),
+            close: { state.close() }
+          )
+          .navigationDestination(for: AppRoute.self) { RouteView(route: $0) }
         }
-        .environment(\.openBotPage) { botPath.append($0) }
-        .onChange(of: "\(hostId)/\(botId)") { botPath = [] }
+        .environment(\.openBotPage) { state.appendBotPage($0, for: owner) }
+        // Another chat of the Bot took the place of the one these terminals belong to.
+        .onChange(of: state.botChat) { _, chat in
+          let path = state.botPath(for: owner)
+          guard let chat, let index = path.firstIndex(where: { $0.isTerminals(besides: chat) }) else { return }
+          state.setBotPath(Array(path.prefix(index)), for: owner)
+        }
       } else {
         placeholder(icon: .bot, text: "Bot unavailable")
       }

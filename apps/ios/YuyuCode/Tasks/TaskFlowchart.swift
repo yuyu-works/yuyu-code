@@ -655,7 +655,7 @@ private struct TaskFlowNode: View {
         nil
       }
     if let pick = facts.pick, let how {
-      let model = host.pickNames(pick).model ?? host.agentName(pick.agentId)
+      let model = host.pickNames(pick).model?.words ?? host.agentName(pick.agentId)
       return [model, how].filter { !$0.isEmpty }.joined(separator: " · ")
     }
     let auto = String(localized: "Auto")

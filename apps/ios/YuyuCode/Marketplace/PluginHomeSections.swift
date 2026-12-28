@@ -405,7 +405,7 @@ private struct PluginChannelGroup: View {
   let locale: String
 
   private var selected: Set<String> {
-    Set(plugin.channelKinds?[channel.id] ?? [])
+    Set(model.effectiveChannelKinds(for: plugin, channel: channel.id))
   }
 
   var body: some View {
@@ -433,9 +433,8 @@ private struct PluginChannelGroup: View {
   }
 
   private func toggle(_ kind: String, on: Bool) {
-    var next = selected
-    if on { next.insert(kind) } else { next.remove(kind) }
-    let ordered = PluginNoticeKind.allCases.map(\.rawValue).filter { next.contains($0) }
+    let ordered = PluginSwitchQueue<[String]>.togglingChannelKind(
+      kind, on: on, in: model.effectiveChannelKinds(for: plugin, channel: channel.id))
     Task { await model.setPluginChannelKinds(plugin, channel: channel.id, kinds: ordered) }
   }
 }
@@ -575,7 +574,7 @@ struct PluginWhereSection: View {
             } label: {
               LabeledContent {
                 HStack(spacing: 6) {
-                  marketAgentWords(plugin.toolAgents ?? .all, model: model)
+                  marketAgentWords(model.effectiveToolAgents(for: plugin), model: model)
                     .foregroundStyle(Palette.ink3)
                     .lineLimit(1)
                   Image(icon: .chevronRight).font(Typography.icon(14, .semibold)).foregroundStyle(Palette.faint)
@@ -651,7 +650,7 @@ private struct PluginToolAgentsSheet: View {
   let plugin: InstalledYuyuPlugin
 
   private var current: MarketAgents {
-    model.kettuPlugins.plugin(plugin.id)?.toolAgents ?? plugin.toolAgents ?? .all
+    model.effectiveToolAgents(for: plugin)
   }
 
   var body: some View {
@@ -671,7 +670,15 @@ private struct PluginToolAgentsSheet: View {
           }
         }
       }
+      if let failure = model.toolAgentsError(for: plugin.id) {
+        Text(verbatim: failure)
+          .font(Typography.scaled(13.5, relativeTo: .footnote))
+          .foregroundStyle(Palette.danger)
+          .padding(.top, 10)
+      }
     }
+    .onAppear { model.toolAgentsDrawerOpened(for: plugin.id) }
+    .onDisappear { model.toolAgentsDrawerClosed(for: plugin.id) }
     .marketDrawer()
   }
 

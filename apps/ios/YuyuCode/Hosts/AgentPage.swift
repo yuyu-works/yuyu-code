@@ -89,6 +89,7 @@ struct AgentPage: View {
     }
     .overlay(alignment: .bottom) { toastView }
     .animation(.snappy, value: toast)
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .task(id: agent?.id) {
       guard let id = agent?.id else { return }
       claude = nil
@@ -441,14 +442,18 @@ struct AgentPage: View {
   // MARK: New sessions
 
   @ViewBuilder private func newSessions(_ agent: AgentStatus) -> some View {
-    let start = host.agentOptions.first { $0.agentId == agent.id }?.startConfig(picks: [:]) ?? []
-    let model = start.first { $0.category == .model }.flatMap(\.chosenName)
+    let provider = host.defaultProviderView(for: agent.id)
+    let start = host.startOptions(of: agent.id, picks: [:], provider: provider)
+    let model = host.modelTitle(start, provider: provider, agentId: agent.id)?.words
     let effort = start.first { $0.category == .thoughtLevel && !$0.isBoolean }.flatMap(\.chosenName)
     let modes = ["claude-code", "codex"].contains(harness) && admin.settings != nil
     let kettuOff = admin.settings?.mcp.kettu.off
     if model != nil || effort != nil || modes || kettuOff != nil {
       Section {
-        if let model { SetRow(Text("Model"), lead: .icon(.cpu), value: Text(verbatim: model)) }
+        // Its source is cut before its name.
+        if let model {
+          SetRow(Text("Model"), lead: .icon(.cpu)) { SetValue(text: Text(verbatim: model), cut: .head) }
+        }
         if let effort { SetRow(Text("Reasoning effort"), lead: .icon(.think), value: Text(verbatim: effort)) }
         if modes {
           SetMenu(Text("Permission mode"), lead: .icon(.shield), value: Text(verbatim: modeName(agent))) {

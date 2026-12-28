@@ -574,7 +574,7 @@ final class NotificationsModel {
       }
     }
     if !allowsVendorPush {
-      guard clearForPolicy || app.knownHosts.readout != .unavailable else { return }
+      guard clearForPolicy || app.knownHosts.readout.opened else { return }
       let empty = PushHosts(known: [], liveKeys: [:])
       let work: @Sendable () -> Void = {
         guard file.read() != empty else { return }
@@ -583,6 +583,7 @@ final class NotificationsModel {
       if sync { pushHostsQueue.sync(execute: work) } else { pushHostsQueue.async(execute: work) }
       return
     }
+    // Nothing is known of the hosts while their file is unread; the keys kept before stay.
     guard let known = app.knownHosts.notificationHosts else { return }
     let visibleHosts = app.hosts
     let ids = Set(visibleHosts.map(\.id))
@@ -591,11 +592,10 @@ final class NotificationsModel {
       preserveNonEmpty
       ? known.filter { !$0.wasRemoved }
       : known.filter { ids.contains($0.id) }
-    let liveKeys = Dictionary(uniqueKeysWithValues: states.map { ($0.key, $0.value.hostKey) })
+    let liveKeys = Dictionary(states.map { ($0.key, $0.value.hostKey) }, uniquingKeysWith: { _, last in last })
     let clockOffsets = Dictionary(
       visibleHosts.map { ($0.id, $0.clock.measured) }, uniquingKeysWith: { first, _ in first }
-    )
-    .compactMapValues(\.self)
+    ).compactMapValues(\.self)
     let read = PushHosts(known: filtered, liveKeys: liveKeys, clockOffsets: clockOffsets)
     let work: @Sendable () -> Void = {
       let existing = file.read()
@@ -624,8 +624,12 @@ final class NotificationsModel {
 
   /// The host in the app that a notification's host id names.
   func host(signedAs id: String) -> HostModel? {
-    guard let app, let known = app.knownHosts.hosts.first(where: { $0.signingId == id }) else { return nil }
-    return app.host(known.id)
+    guard let app, app.knownHosts.readout.opened,
+      let known = app.knownHosts.hosts.first(where: { $0.signingId == id }),
+      !known.wasRemoved, !known.belongsElsewhere(signedIn: app.account.signedInId.value),
+      let host = app.host(known.id), !host.wasRemoved
+    else { return nil }
+    return host
   }
 
   // MARK: What is on screen
@@ -673,8 +677,8 @@ final class NotificationsModel {
         let request = item.request
         guard let notice = Self.notice(of: request.content, opener: opener) else { continue }
         guard let host = host(signedAs: notice.host) else {
-          // Its host was removed from this device.
-          stale.append(request.identifier)
+          // An unreadable pairing file is not evidence that the host was removed.
+          if app?.knownHosts.readout.opened == true { stale.append(request.identifier) }
           continue
         }
         if notice.kind == .subscriptionExpiry {
@@ -714,7 +718,11 @@ final class NotificationsModel {
     let requireFaceID = UserDefaults.standard.bool(forKey: AppLock.allowKey) || appLockEnabled
     let knownById = Dictionary(app.knownHosts.hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     let dismissed = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
-    for host in activeHosts where host.isLive { backgroundWaits.note(host.summaries.values, host: host.id) }
+    // BackgroundWaits compares this observation with lastTurn.endedAt, both on the host clock.
+    let now = Date.now
+    for host in activeHosts where host.isLive {
+      backgroundWaits.note(host.summaries.values, host: host.id, now: host.clock.hostTime(now))
+    }
     let draft: LocalActivityDraft? =
       liveActivity
       ? LiveActivityPicker.pickGlobal(
@@ -730,7 +738,7 @@ final class NotificationsModel {
         requireFaceIDToAllow: requireFaceID,
         blockQuestionOptions: appLockEnabled,
         dismissed: dismissed,
-        waits: backgroundWaits)
+        waits: backgroundWaits, now: now)
       : nil
     activities.syncGlobal(
       draft: draft, liveHostIds: liveIds, activeHostIds: activeIds, enabled: liveActivity, force: force)
@@ -755,10 +763,11 @@ final class NotificationsModel {
     let removedNotice = await removeDelivered(tag: push.tag)
     var clearedActivity = false
     if let host = host(signedAs: push.host) {
-      if host.isLive {
+      if app?.foreground == true, host.isLive {
         syncLiveActivitiesNow(force: true)
       } else {
-        // When offline in the background, end any active waiting Live Activity matching this withdrawal.
+        // In the background the app's own lists may still have the request, though the host counts as
+        // live. End any active waiting Live Activity matching this withdrawal.
         clearedActivity = await activities.endWaitingActivityIfWithdrawn(hostId: host.id, sessionId: sessionId)
       }
     }
@@ -767,13 +776,16 @@ final class NotificationsModel {
   }
 
   /// Removes the notification of a tag: APNs gives it the tag as its identifier, and the extension
-  /// leaves the tag in the notice too.
+  /// leaves the tag in the notice too. One that keeps what was typed stays.
   @discardableResult
   func removeDelivered(tag: String) async -> Bool {
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
     let ids = await center.deliveredNotifications().map(\.request)
-      .filter { $0.identifier == tag || Self.notice(of: $0.content, opener: opener)?.tag == tag }
+      .filter { request in
+        let notice = Self.notice(of: request.content, opener: opener)
+        return notice?.typed == nil && (request.identifier == tag || notice?.tag == tag)
+      }
       .map(\.identifier)
     center.removeDeliveredNotifications(withIdentifiers: ids)
     return !ids.isEmpty
@@ -786,7 +798,7 @@ final class NotificationsModel {
     let ids = await center.deliveredNotifications().map(\.request)
       .filter { request in
         guard let notice = Self.notice(of: request.content, opener: opener) else { return false }
-        guard notice.host == signingHostId, notice.sessionId == sessionId else { return false }
+        guard notice.host == signingHostId, notice.sessionId == sessionId, notice.typed == nil else { return false }
         return kind == nil || notice.kind == kind
       }
       .map(\.identifier)
@@ -914,28 +926,38 @@ extension HostModel {
 
 struct TimedOut: Error {}
 
-/// The work's result, or `TimedOut` once `limit` passes first.
+/// The work's result, or `TimedOut` once `limit` passes first. The work is cancelled then and not
+/// waited for, since a request to a host may go on for as long as it has no answer.
 func withTimeout<T: Sendable>(
   _ limit: Duration, answer: NotificationAnswerScope? = nil, _ work: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-  // The timer and the queued answer need the same cutoff even if either child starts late.
-  let pending = answer.map { (scope: $0, deadline: ContinuousClock.now + limit) }
-  return try await withThrowingTaskGroup(of: T.self) { group in
-    group.addTask {
-      guard let pending else { return try await work() }
-      return try await NotificationAnswerScope.$current.withValue(pending) { try await work() }
-    }
-    group.addTask {
-      if let pending {
-        try await Task.sleep(until: pending.deadline, clock: .continuous)
+  let deadline = ContinuousClock.now + limit
+  let (results, first) = AsyncThrowingStream<T, any Error>.makeStream()
+  let working = Task {
+    do {
+      if let answer {
+        let result = try await NotificationAnswerScope.$current.withValue((scope: answer, deadline: deadline)) {
+          try await work()
+        }
+        first.yield(result)
       } else {
-        try await Task.sleep(for: limit)
+        first.yield(try await work())
       }
-      throw TimedOut()
+      first.finish()
+    } catch {
+      first.finish(throwing: error)
     }
-    defer { group.cancelAll() }
-    return try await group.next()!
   }
+  let timer = Task {
+    try await Task.sleep(until: deadline, clock: .continuous)
+    first.finish(throwing: TimedOut())
+  }
+  defer {
+    working.cancel()
+    timer.cancel()
+  }
+  for try await result in results { return result }
+  throw CancellationError()
 }
 
 extension Logger {

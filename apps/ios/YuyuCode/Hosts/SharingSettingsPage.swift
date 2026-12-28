@@ -114,6 +114,7 @@ private struct PublishedPageRow: View {
   @State private var asking = false
   @State private var busy = false
   @State private var failure: String?
+  @Environment(AppModel.self) private var app
   @Environment(\.openURL) private var openURL
 
   private var title: String { artifact?.title ?? page.shortURL }
@@ -166,8 +167,16 @@ private struct PublishedPageRow: View {
         items += [
           .row(String(localized: "Copy link"), icon: .link) {
             guard let live = host.client.shareWrites.item(for: page, in: status) else { return }
-            UIPasteboard.general.string =
-              live.code.map { String(localized: "\(live.url)\nAccess code: \($0)") } ?? live.url
+            if let code = live.code {
+              SensitiveClipboard.copy(String(localized: "\(live.url)\nAccess code: \(code)"))
+              app.toast = Toast(
+                message: String(localized: "Copied · clears in 60s"),
+                action: String(localized: "OK"),
+                seconds: 3.0
+              ) {}
+            } else {
+              UIPasteboard.general.string = live.url
+            }
           },
           .row(String(localized: "Open in Safari"), icon: .browser) {
             Task {
@@ -195,7 +204,8 @@ private struct PublishedPageRow: View {
 
   /// "Version 4 · 2 hours ago · Kettu".
   private var line: String {
-    let ago = Date(timeIntervalSince1970: page.publishedAt / 1000).formatted(.relative(presentation: .named))
+    let ago = Date(timeIntervalSince1970: host.clock.local(page.publishedAt) / 1000).formatted(
+      .relative(presentation: .named))
     let place = page.target == .cloudflare ? "Cloudflare" : YuyuBrand.shownName
     return String(localized: "Version \(page.version) · \(ago) · \(place)")
   }

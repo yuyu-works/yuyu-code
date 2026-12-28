@@ -26,6 +26,7 @@ struct TaskScreen: View {
   /// The dock is open over the Flowchart, rather than folded into its pill.
   @State private var docked = false
   @State private var met = false
+  @State private var onScreen = false
   /// What the dock shows when several wait, by its key; nil for the first.
   @State private var dockNeed: String?
   @State private var menu: TaskBarMenu?
@@ -124,7 +125,8 @@ struct TaskScreen: View {
     }
     .onChange(of: panel) { _, next in if next != nil { menu = nil } }
     .onChange(of: stepOpened) { _, next in if next != nil { menu = nil } }
-    .onDisappear { menu = nil }
+    .onAppear { onScreen = true }
+    .onDisappear { (menu, onScreen) = (nil, false) }
     .drawer(item: $picking) { target in pickSheet(target) }
     .drawer(item: $removal) { WorktreeRemovalSheet(question: $0) }
     .task { await model.start() }
@@ -184,7 +186,7 @@ struct TaskScreen: View {
     let taskRef = TaskRef(hostId: hostId, taskId: model.taskId)
     return TaskActions(
       openSession: { stepOpened = StepOpened(id: $0) },
-      openDocument: { app.openDocument(of: taskRef, roundId: $0) },
+      openDocument: { app.openDocument(of: taskRef, roundId: $0, toReview: model.view?.waitsForReview($0) == true) },
       openReview: { openReview($0) },
       pick: { picking = PickTarget(stepId: $0) },
       removeWorktree: { kept in
@@ -226,12 +228,16 @@ struct TaskScreen: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
           VStack(spacing: 0) {
-            if open {
-              TaskDock(view: view, model: model, actions: actions, shown: $dockNeed) {
-                withAnimation(.snappy(duration: 0.3)) { docked = false }
+            TaskLeftNotes(view: view, host: host)
+            VStack(spacing: 0) {
+              if open {
+                TaskDock(view: view, model: model, actions: actions, shown: $dockNeed) {
+                  withAnimation(.snappy(duration: 0.3)) { docked = false }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
               }
-              .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            .modifier(holdsAnswers(view, open ? needs : []))
             KeyboardInsetSpacer(observer: keyboard, fill: .clear)
           }
         }
@@ -239,14 +245,18 @@ struct TaskScreen: View {
         TaskTimeline(view: view, model: model, actions: actions, keyboard: keyboard)
           .safeAreaInset(edge: .bottom, spacing: 0) {
             KeyboardSafeBottomBar(observer: keyboard) {
-              Group {
-                if !needs.isEmpty {
-                  TaskDock(view: view, model: model, actions: actions, shown: $dockNeed)
-                } else if view.status == .running {
-                  TaskComposer(model: model, view: view)
-                } else {
-                  TaskEndedBar(view: view, host: host)
+              VStack(spacing: 0) {
+                TaskLeftNotes(view: view, host: host)
+                VStack(spacing: 0) {
+                  if !needs.isEmpty {
+                    TaskDock(view: view, model: model, actions: actions, shown: $dockNeed)
+                  } else if view.status == .running {
+                    TaskComposer(model: model, view: view)
+                  } else {
+                    TaskEndedBar(view: view, host: host)
+                  }
                 }
+                .modifier(holdsAnswers(view, needs))
               }
             }
           }
@@ -254,6 +264,7 @@ struct TaskScreen: View {
     }
     .ownKeyboardRoom()
     .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
+    .yuyuScrollEdgeSoftTop()
     .yuyuSafeAreaBar(edge: .top) {
       VStack(spacing: 6) {
         TaskViewSwitch(chart: $chart)
@@ -280,6 +291,17 @@ struct TaskScreen: View {
     .onChange(of: needs.isEmpty) { _, empty in
       if empty { docked = false }
     }
+  }
+
+  /// The dock comes up where the pill or the composer was, and turns to the next need by itself.
+  private func holdsAnswers(_ view: TaskView, _ needs: [TaskNeed]) -> HoldsAnswers {
+    let need = needs.isEmpty ? nil : needs[TaskDock.index(of: dockNeed, in: needs)]
+    return HoldsAnswers(
+      id: need.map(TaskDockWords.key), chosen: dockNeed,
+      place: AnswersPlace(
+        page: "\(host.id)/\(model.taskId)", onScreen: onScreen, live: host.state.isConnected,
+        writing: keyboard.isVisible, keyboard: keyboard),
+      answeredHere: { _ in false }, says: { need.map { TaskDockWords.title($0, view: view, host: host) } })
   }
 
   // MARK: The picker
@@ -324,10 +346,27 @@ struct TaskScreen: View {
   /// it runs and Delete once it ended.
   private func titleButton(_ summary: TaskSummary) -> some View {
     PopButton {
-      [
-        summary.pinnedAt == nil
-          ? .row(String(localized: "Pin"), icon: .pin) { Task { await model.update(pinned: true) } }
-          : .row(String(localized: "Unpin"), icon: .unpin) { Task { await model.update(pinned: false) } },
+      let node = host.homeTree.first(where: { $0.task?.id == summary.id })
+      let currentPin = TaskPinTransition.effectiveScope(
+        taskScope: summary.effectivePinScope,
+        originSessionScope: node?.startedHereSession?.effectivePinScope
+      )
+      let pinModel = PinMenuModel.build(
+        PinMenuInput(
+          kind: .task(scratch: node?.scratch ?? false),
+          current: currentPin,
+          showsComputerLevel: app.showsComputerLevel,
+          supportsSidebarPins: host.supportsSidebarPins,
+          computerName: host.displayName
+        )
+      )
+      return [
+        PinPopMenuItems.item(
+          model: pinModel,
+          disabled: !host.state.isConnected,
+          onPick: { app.pinTask(host, summary, to: $0) },
+          onUnpin: { app.pinTask(host, summary, to: nil) }
+        ),
         .row(
           summary.unread ? String(localized: "Mark as read") : String(localized: "Mark as unread"),
           icon: summary.unread ? .circle : .mailOpen
@@ -352,6 +391,7 @@ struct TaskScreen: View {
         }
         Text(subtitle(summary)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
       }
+      .modifier(TitleGround())
       .frame(maxWidth: 270)
       .contentShape(Rectangle())
     }
@@ -381,11 +421,13 @@ struct TaskScreen: View {
 
   private func archive(_ summary: TaskSummary) {
     let model = model
+    let host = host
+    let previousPin = summary.effectivePinScope
     Task {
       await model.update(archived: true)
       guard model.actionError == nil else { return }
       app.toast = Toast(message: String(localized: "Archived \u{201C}\(summary.title)\u{201D}")) {
-        Task { await model.update(archived: false) }
+        host.unarchiveTask(summary.id, restorePin: previousPin)
       }
       dismiss()
     }

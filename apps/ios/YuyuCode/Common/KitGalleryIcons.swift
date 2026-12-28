@@ -244,6 +244,7 @@
       ("stop", .stop),
       ("stop-circle", .stopCircle),
       ("subagent", .subagent),
+      ("subagents", .subagents),
       ("subsession", .subsession),
       ("sun", .sun),
       ("swap", .swap),

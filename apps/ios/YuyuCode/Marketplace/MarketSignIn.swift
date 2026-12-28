@@ -265,7 +265,7 @@ struct MarketSignInView: View {
   }
 
   private func deviceWaitingContent(code: String, uri: String, expiresAt: Double) -> some View {
-    let expiryDate = Date(timeIntervalSince1970: expiresAt / 1000)
+    let expiryDate = Date(timeIntervalSince1970: host.clock.local(expiresAt) / 1000)
     return VStack(spacing: 14) {
       VStack(spacing: 6) {
         Text("Enter this code at \(title)")
@@ -313,7 +313,7 @@ struct MarketSignInView: View {
           title: Text(copiedCode ? "Copied" : "Copy code"),
           icon: copiedCode ? .check : .copy
         ) {
-          UIPasteboard.general.string = code
+          SensitiveClipboard.copy(code)
           copiedCode = true
         }
         MarketBlueCapsuleButton(title: Text("Open \(title)"), icon: .external) {
@@ -321,6 +321,13 @@ struct MarketSignInView: View {
         }
       }
       .sensoryFeedback(.success, trigger: copiedCode)
+
+      if copiedCode {
+        Text("Copied on this device · clears in 60 seconds.")
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink2)
+          .multilineTextAlignment(.center)
+      }
 
       MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
         Task { await model.cancelConnect() }
