@@ -2465,6 +2465,10 @@ class HostModel(
                     if (isOnline) {
                         lastLiveSignalAtMs = nowMs()
                     }
+                    // Do not buffer a stale push for replay after a fresh list resets the clock.
+                    if (parsed is HostEventMessage.BotRequestUpdated && hostCache.isOlderBotRequest(parsed.request)) {
+                        return@collect
+                    }
                     val effectiveEvent = if (
                         parsed is HostEventMessage.BotChanged &&
                         isOnline &&
