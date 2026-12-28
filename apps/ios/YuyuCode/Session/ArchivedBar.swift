@@ -1,37 +1,63 @@
 import SwiftUI
 
-/// 已归档会话只读底部栏：替代输入框，同时提供删除与一键恢复操作。
-struct ArchivedBar: View {
-  let model: SessionModel
-  /// 触发永久删除二次确认；未提供时（如静态预览画廊）仅显示恢复按钮。
-  var onDelete: (() -> Void)? = nil
+/// In the composer's place where a conversation is there to read: why, and the way back.
+struct ReadOnlyBar<Action: View>: View {
+  let message: Text
+  @ViewBuilder var action: Action
 
   var body: some View {
-    let connected = model.host.state.isConnected
-    NoComposerBar(icon: .archive) {
-      Text("Archived \u{00B7} read-only")
-    } action: {
-      HStack(spacing: 6) {
-        if let onDelete {
-          Button(action: onDelete) {
-            let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-            Image(icon: .trash)
-              .font(Typography.icon(15.5))
-              .foregroundStyle(Palette.danger)
-              .frame(width: 32, height: 30)
-              .background(Palette.dangerTint, in: shape)
-              .overlay(shape.strokeBorder(Palette.dangerBorder, lineWidth: 0.5))
-              .contentShape(shape)
-          }
-          .buttonStyle(.plain)
-          .disabled(!connected)
-          .opacity(connected ? 1 : 0.45)
-          .accessibilityLabel(Text("Delete"))
+    HStack(spacing: 12) {
+      message
+        .font(Typography.scaled(15, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink2)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      action
+        .buttonStyle(.primary(.thread))
+        .fixedSize(horizontal: true, vertical: false)
+    }
+    .padding(EdgeInsets(top: 8, leading: 18, bottom: 8, trailing: 10))
+    .frame(minHeight: 62)
+    .raised(.popover, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    .padding(.horizontal, 12)
+    .padding(.bottom, 2)
+    .accessibilityElement(children: .contain)
+  }
+}
+
+/// In the composer's place while the conversation is archived. Delete is in the title's menu.
+struct ArchivedBar: View {
+  let model: SessionModel
+
+  var body: some View {
+    ReadOnlyBar(message: Text("Archived. You can only read it.", tableName: "Yuyu")) {
+      Button {
+        model.host.unarchive(model.id)
+      } label: {
+        Text("Restore", tableName: "Yuyu")
+      }
+      .disabled(!model.host.state.isConnected)
+    }
+  }
+}
+
+/// Has an offline computer tried again, and says so while it is.
+struct ReconnectButton: View {
+  let host: HostModel
+
+  var body: some View {
+    Button {
+      host.retry()
+    } label: {
+      if host.signal.isBusy {
+        HStack(spacing: 7) {
+          DotMatrix(size: 14)
+          Text("Connecting (bar)", tableName: "Yuyu")
         }
-        Button("Restore") { model.host.unarchive(model.id) }
-          .buttonStyle(.primary(.small))
-          .disabled(!connected)
+      } else {
+        Text("Reconnect")
       }
     }
+    .disabled(host.signal.isBusy)
   }
 }

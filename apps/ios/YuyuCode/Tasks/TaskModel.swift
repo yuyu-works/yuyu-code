@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// A task as its page shows it: the full view read from the host, kept current by `task.changed`
 /// and read again after a reconnect or a return to the foreground; its step sessions read into
@@ -9,7 +9,9 @@ import SwiftUI
 final class TaskPageModel {
   let host: HostModel
   let taskId: String
-  private(set) var view: TaskView?
+  private(set) var view: TaskView? {
+    didSet { host.workflowSnapshots[taskId] = view }
+  }
   /// Why the view could not be read, until a later read works.
   private(set) var failure: String?
   /// The host removed the task while the page showed it.
@@ -21,6 +23,7 @@ final class TaskPageModel {
   init(host: HostModel, taskId: String) {
     self.host = host
     self.taskId = taskId
+    view = host.workflowSnapshots[taskId]
   }
 
   /// The task's row, which the list keeps current, else the view's.
@@ -80,6 +83,7 @@ final class TaskPageModel {
   /// with why in `actionError`.
   @discardableResult
   func run(_ request: @escaping (HostClient) async throws -> TaskView) async -> Bool {
+    guard host.state.isConnected else { return false }
     busy = true
     defer { busy = false }
     do {
@@ -94,11 +98,6 @@ final class TaskPageModel {
   func update(title: String? = nil, pinned: Bool? = nil, archived: Bool? = nil, unread: Bool? = nil) async {
     let id = taskId
     await run { try await $0.updateTask(id, title: title, pinned: pinned, archived: archived, unread: unread) }
-  }
-
-  func cancel() async {
-    let id = taskId
-    await run { try await $0.cancelTask(id) }
   }
 
   /// Deletes an ended task with its steps' sessions; true once it is gone.
@@ -177,9 +176,10 @@ final class TaskPageModel {
     return await run { try await $0.retryStep(taskId: id, stepId: stepId, note: note) }
   }
 
-  func addNote(_ text: String) async -> Bool {
-    let id = taskId
-    return await run { try await $0.addTaskNote(id, text: text) }
+  func addNote(_ text: String, requestId: String) async throws {
+    busy = true
+    defer { busy = false }
+    view = try await host.client.addTaskNote(taskId, text: text, requestId: requestId)
   }
 }
 

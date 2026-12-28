@@ -46,7 +46,6 @@ struct HomeNode: Identifiable, Equatable {
   var projectPath: String { core.projectPath }
   var scratch: Bool { core.scratch }
   var isTask: Bool { core.isTask }
-  var startedHereSession: SessionSummary? { core.startedHereSession }
 
   /// The parent itself waits: a session's own request, or what a task waits for besides its
   /// steps' sessions. Read-only `bot_work` sessions delegate their own permissions to their Bot.

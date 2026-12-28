@@ -4167,6 +4167,8 @@ function isFrontVisibleInSidebar(
     hasHostHeadings(view) && !!view.collapsedProjects[hostGroup(hostId)]
   const pinsHiddenFor = (hostId: string | null) =>
     pinsUnderHost(view) ? hostHiddenFor(hostId) : !!view.collapsedProjects[PINNED_GROUP]
+  const taskPinsHidden = (task: TaskSummary, hostId: string | null) =>
+    isSidebarPinned(task) ? !!view.collapsedProjects[PINNED_GROUP] : pinsHiddenFor(hostId)
   // 1. Needs you (multi-host only; top-level rows only, open = false).
   if (view.hosts) {
     if (view.main.kind === 'task') {
@@ -4197,7 +4199,7 @@ function isFrontVisibleInSidebar(
     if (!rowMatches({ kind: 'task', id: task.id, task }, hostId)) {
       return false
     }
-    if (task.pinnedAt != null) return !pinsHiddenFor(hostId)
+    if (isGloballyPinned(task)) return !taskPinsHidden(task, hostId)
     const project = projectIndex.ownerForPath(task.projectPath)
     if (!project || isProjectArchived(project)) return false
     return isProjectFolderExpanded(view, project, hostId, projectGroups)
@@ -4286,8 +4288,8 @@ function isFrontVisibleInSidebar(
   const isStepVisibleOnTask = (task: TaskSummary): boolean => {
     if (task.archivedAt != null || !shownTask(task)) return false
     const hostId = hostOfPath(task.projectPath)
-    if (task.pinnedAt != null) {
-      if (pinsHiddenFor(hostId)) return false
+    if (isGloballyPinned(task)) {
+      if (taskPinsHidden(task, hostId)) return false
     } else {
       const project = projectIndex.ownerForPath(task.projectPath)
       if (!project || isProjectArchived(project)) return false

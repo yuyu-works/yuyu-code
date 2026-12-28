@@ -817,7 +817,7 @@ function SessionBody({
               <div
                 ref={composerGutterRef}
                 className="ks-composer-gutter flex max-h-full min-h-0 shrink flex-col"
-                style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
+                style={{ '--kb-gutter': `${embedded ? 0 : gutter}px` } as CSSProperties}
               >
                 <div
                   className={

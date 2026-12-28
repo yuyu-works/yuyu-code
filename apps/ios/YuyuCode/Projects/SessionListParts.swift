@@ -263,15 +263,20 @@ struct SessionListNode: View {
   }
 }
 
-struct SessionListArchive: View {
+/// What has left a list, such as its archived sessions, a tap away at its end.
+struct SessionListMore: View {
+  let icon: ImageResource
+  let title: Text
   let count: Int
+  /// Keeps its distance from the list; the second of two does not.
+  var apart = true
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
       HStack(spacing: 12) {
-        Image(icon: .archive).font(Typography.icon(18)).foregroundStyle(Palette.iconInk).frame(width: 30)
-        Text("Archived sessions").font(Typography.body).foregroundStyle(Palette.ink)
+        Image(icon: icon).font(Typography.icon(18)).foregroundStyle(Palette.iconInk).frame(width: 30)
+        title.font(Typography.body).foregroundStyle(Palette.ink)
         Spacer(minLength: 8)
         Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
         Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(.tertiary)
@@ -283,6 +288,6 @@ struct SessionListArchive: View {
     }
     .buttonStyle(HomeCardPressStyle())
     .homeCardInsets()
-    .padding(.top, 10)
+    .padding(.top, apart ? 10 : 0)
   }
 }

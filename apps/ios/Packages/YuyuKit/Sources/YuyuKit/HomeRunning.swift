@@ -29,8 +29,10 @@ public struct HomeRunning: Equatable, Sendable {
   public private(set) var nodes: Set<String> = []
   public private(set) var bots: [String: Bot] = [:]
 
-  public init(items: [Item], hosts: Set<String>, bots: Set<String>, nodes: Set<String>) {
-    total = items.count
+  /// `away` of the items ran when their computer went offline. They may have ended since, so the
+  /// total leaves them out.
+  public init(items: [Item], away: Int = 0, hosts: Set<String>, bots: Set<String>, nodes: Set<String>) {
+    total = items.count - away
     for item in items {
       switch item {
       case .node(let id):
