@@ -2106,7 +2106,7 @@ private fun ExpandableCommitRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = commit.oid.take(7), style = YuyuType.tag, color = colors.control)
+                    Text(text = commit.oid.take(7), style = YuyuType.tag, color = colors.ink3)
                     Text(text = formatCommitDate(commit.authoredAt), style = YuyuType.tag, color = colors.ink3)
                 }
             }

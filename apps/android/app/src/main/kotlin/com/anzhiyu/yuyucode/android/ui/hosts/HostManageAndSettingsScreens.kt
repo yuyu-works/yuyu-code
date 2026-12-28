@@ -597,7 +597,7 @@ private fun AgentSummaryRow(
             }
             Spacer(Modifier.height(2.dp))
             if (sessionDefault) {
-                Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.primaryInk)
+                Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.ink3)
             }
             Text(
                 text = subtitle,
@@ -7912,7 +7912,7 @@ fun AgentDetailScreen(
                         Text(YuyuStrings.tf("Viewing %@", label), style = YuyuType.facts, color = colors.ink3)
                         if (hostUi.reportsDefaultAgent && a.eligibleForDefault(hostUi.disabledAgentIds)) {
                             if (a.id == hostUi.defaultAgentId) {
-                                Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.primaryInk)
+                                Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.ink3)
                             } else {
                                 YuyuButton(
                                     text = YuyuStrings.t("Set as default for new sessions"),

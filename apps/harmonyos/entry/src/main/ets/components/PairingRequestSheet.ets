@@ -331,7 +331,7 @@ export struct PairingRequestSheet {
               .fontWeight(FontWeight.Bold)
               .fontFamily(MONO_FONT_FAMILY)
               .letterSpacing(4)
-              .fontColor(this.request.deviceConfirmed ? this.palette.control : this.palette.ink3)
+              .fontColor(this.request.deviceConfirmed ? this.palette.ink : this.palette.ink3)
               .maxLines(1);
           } else {
             TurnDots({

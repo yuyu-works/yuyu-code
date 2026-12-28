@@ -267,7 +267,7 @@ export struct SwarmMemberDMPage {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
                 Text(`#${post.seq}`)
-                  .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontWeight(600).fontColor(this.palette.control);
+                  .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontWeight(600).fontColor(this.palette.ink3);
                 Text(`@${post.agent}`)
                   .fontSize(12).fontFamily(MONO_FONT_FAMILY).fontWeight(600).fontColor(this.palette.ink);
                 if (post.kind === 'done') {

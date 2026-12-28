@@ -759,7 +759,7 @@ private fun BotSpaceFilePreviewSheet(
                                         else -> YuyuIcon.File
                                     },
                                     size = 30.dp,
-                                    tint = if (isApk) colors.primaryInk else colors.ink2,
+                                    tint = colors.ink2,
                                 )
                                 Text(
                                     text = entry.name,

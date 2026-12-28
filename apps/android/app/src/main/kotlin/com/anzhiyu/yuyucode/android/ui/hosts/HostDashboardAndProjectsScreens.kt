@@ -1474,7 +1474,7 @@ fun HostLoadScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Cpu, size = 18.dp, tint = colors.control)
+                            YuyuIconView(icon = YuyuIcon.Cpu, size = 18.dp, tint = colors.ink2)
                             Text(text = "CPU", style = YuyuType.rowTitle, color = colors.ink, modifier = Modifier.weight(1f))
                             if (load.container) {
                                 YuyuTag(text = YuyuStrings.t("Container quota"))
@@ -1482,7 +1482,7 @@ fun HostLoadScreen(
                             Text(
                                 text = "${load.cpu.percent.roundToInt()}%",
                                 style = YuyuType.navTitle,
-                                color = colors.control,
+                                color = colors.ink,
                             )
                         }
                         Spacer(Modifier.height(6.dp))
@@ -1607,7 +1607,7 @@ fun HostLoadScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                YuyuIconView(icon = YuyuIcon.Network, size = 18.dp, tint = colors.control)
+                                YuyuIconView(icon = YuyuIcon.Network, size = 18.dp, tint = colors.ink2)
                                 Text(
                                     text = YuyuStrings.t("Network"),
                                     style = YuyuType.rowTitle,

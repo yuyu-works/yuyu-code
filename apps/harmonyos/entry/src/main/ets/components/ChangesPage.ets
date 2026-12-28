@@ -891,7 +891,7 @@ export struct ChangesPage {
       .onClick((): void => { void this.toggleCommitExpanded(commit); });
 
       Text(commit.oid.slice(0, 7))
-        .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.control);
+        .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
       Text(commit.subject)
         .fontSize(13).fontColor(this.palette.ink)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)

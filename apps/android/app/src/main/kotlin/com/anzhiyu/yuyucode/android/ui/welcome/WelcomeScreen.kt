@@ -1018,7 +1018,7 @@ private fun BoxScope.LocalNetworkStageArt() {
                 .border(0.5.dp, colors.line, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Wifi, size = 21.dp, tint = colors.control)
+            YuyuIconView(icon = YuyuIcon.Wifi, size = 21.dp, tint = colors.ink2)
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(56.dp),

@@ -534,7 +534,7 @@ export struct CloudSyncPage {
                       .fontSize(scaledFont(14, this.textScaleIndex))
                       .fontWeight(FontWeight.Bold)
                       .fontFamily(MONO_FONT_FAMILY)
-                      .fontColor(this.palette.control)
+                      .fontColor(this.palette.ink)
                   }
                   .width('100%')
                   .padding(14)
