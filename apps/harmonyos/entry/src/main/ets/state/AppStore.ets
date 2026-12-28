@@ -1389,6 +1389,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   botPinsByHost: Record<string, Record<string, BotPinEntry>> = {};
   /** Legacy phone-local Bot pins persisted in BOT_PINS_PREF_KEY (`${hostId}/${botId}`). */
   localBotPinnedKeys: string[] = [];
+  private pendingLocalBotPins: Set<string> = new Set();
   botRequests: BotRequest[] = [];
   botChannels: BotChannelView[] = [];
   botSessions: SessionSummary[] = [];
@@ -1421,7 +1422,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
   private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
   private projectListGeneration: WeakMap<HostSessions, number> = new WeakMap();
-  private sidebarPinsGeneration: WeakMap<HostSessions, number> = new WeakMap();
+  private sidebarPinsGeneration: WeakMap<HostSessions, string> = new WeakMap();
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
@@ -3743,9 +3744,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       })(),
       (async (): Promise<void> => {
         try {
-          const generation = this.hostConnectionGeneration(hostId);
+          const generation = this.sidebarPinsConnection(hostId, client);
           const res = await client.call(client.wire.noProject());
-          if (this.clients.get(hostId) === client && generation === this.hostConnectionGeneration(hostId) &&
+          if (this.clients.get(hostId) === client && generation === this.sidebarPinsConnection(hostId, client) &&
             res.noProject !== undefined) {
             if (res.noProject.sidebarPins === true) this.sidebarPinsGeneration.set(client, generation);
             else this.sidebarPinsGeneration.delete(client);
@@ -4018,13 +4019,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return `${hostId}/${res.summary.id}`;
   }
 
+  // A resumed link can keep its generation even though the client disconnected.
+  private sidebarPinsConnection(hostId: string, client: HostSessions): string {
+    return `${this.hostConnectionGeneration(hostId)}/${client.disconnectCount}`;
+  }
+
   /** True when the computer advertises NoProject.sidebarPins === true. */
   hostSupportsSidebarPins(hostId: string): boolean {
     // Cached projects are display data. Only a live announcement on this connection enables scoped pins.
     if (this.noProjectByHost[hostId]?.sidebarPins !== true) return false;
     const client = this.clients.get(hostId);
     return this.demoOnly || (client !== undefined &&
-      this.sidebarPinsGeneration.get(client) === this.hostConnectionGeneration(hostId));
+      this.hostOnline(hostId) && this.sidebarPinsGeneration.get(client) === this.sidebarPinsConnection(hostId, client));
   }
 
   /** True only when Home lists projects by computer with several computers shown. */
@@ -4032,9 +4038,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.selectedHostId === null && this.hosts.length > 1 && this.homeProjectLayout === 'computer';
   }
 
+  // Keep pending keys in every preference write, but hide them during optimistic updates.
+  visibleLocalBotPins(): string[] {
+    return this.pendingLocalBotPins.size === 0 ? this.localBotPinnedKeys :
+      this.localBotPinnedKeys.filter((key: string): boolean => !this.pendingLocalBotPins.has(key));
+  }
+
   /** Resolves a Bot's effective pin, combining host BotGroupsState.pins with phone-local legacy pins. */
   botPinOf(hostId: string, botId: string): ResolvedBotPin | null {
-    return resolveBotPin(hostId, botId, this.botPinsByHost[hostId], this.localBotPinnedKeys);
+    return resolveBotPin(hostId, botId, this.botPinsByHost[hostId], this.visibleLocalBotPins());
   }
 
   /** Effective pin scope for a Bot ('global' | 'sidebar' | null). */
@@ -4134,6 +4146,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       steps: t.steps,
       at: t.at,
       needsYou: t.needsYou,
+      needKinds: t.needKinds,
       error: t.error,
       running: t.running,
       branch: t.branch,
@@ -4237,8 +4250,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /**
    * Pins or unpins a Bot:
-   * - On a host with sidebarPins: sends `bots.pin`, updates host pin state optimistically, and drops
-   *   any legacy phone-local mark in BOT_PINS_PREF_KEY; rolls both back if the host refuses.
+   * - On a host with sidebarPins: show the change now and retire the local pin only after the reply.
    * - On a host without sidebarPins: never calls `bots.pin`; keeps phone-local marks for `'global'`/Unpin
    *   and refuses `'sidebar'`.
    */
@@ -4268,56 +4280,48 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const payload = buildBotPinPayload(botId, pinned, scope, true);
     if (payload === null) return false;
 
-    const prevHostPins = this.botPinsByHost[hostId];
-    const prevLocalKeys = this.localBotPinnedKeys;
-    const nextHostPins: Record<string, BotPinEntry> = {};
-    if (prevHostPins !== undefined) {
-      const existingKeys = Object.keys(prevHostPins);
-      for (let i = 0; i < existingKeys.length; i++) {
-        const k = existingKeys[i];
-        if (!pinned && k === botId) continue;
-        nextHostPins[k] = prevHostPins[k];
-      }
-    }
+    const pins: Record<string, BotPinEntry> = this.botPinsByHost[hostId] ?? {};
+    const previous = pins[botId];
+    const next = recordDropKey(pins, botId);
     if (pinned) {
-      nextHostPins[botId] = payload.scope === 'sidebar'
+      next[botId] = payload.scope === 'sidebar'
         ? { pinnedAt: Date.now(), pinScope: 'sidebar' }
         : { pinnedAt: Date.now() };
     }
-    this.botPinsByHost = recordSet(this.botPinsByHost, hostId, nextHostPins);
+    const hadLocal = this.localBotPinnedKeys.includes(localKey);
+    if (hadLocal) this.pendingLocalBotPins.add(localKey);
+    this.botPinsByHost = recordSet(this.botPinsByHost, hostId, next);
 
-    const droppedLocal = this.localBotPinnedKeys.includes(localKey);
-    if (droppedLocal) {
-      this.localBotPinnedKeys = this.localBotPinnedKeys.filter((k: string): boolean => k !== localKey);
-      if (!this.demoOnly) writeStoredStringListPref('botsTabPinnedKeys', this.localBotPinnedKeys);
-    }
-
+    let res: LiveSessionUpdate;
     try {
-      const res = await client.call(client.wire.pinBot(payload.botId, payload.pinned, payload.scope));
-      if (res.botGroups !== undefined) {
-        this.botPinsByHost = recordSet(this.botPinsByHost, hostId, res.botGroups.pins ?? {});
-      }
-      this.saveListsToCache(hostId);
-      return true;
+      res = await client.call(client.wire.pinBot(payload.botId, payload.pinned, payload.scope));
     } catch {
-      if (prevHostPins !== undefined) {
-        this.botPinsByHost = recordSet(this.botPinsByHost, hostId, prevHostPins);
-      } else {
-        this.botPinsByHost = recordDropKey(this.botPinsByHost, hostId);
-      }
-      if (droppedLocal) {
-        this.localBotPinnedKeys = prevLocalKeys;
-        if (!this.demoOnly) writeStoredStringListPref('botsTabPinnedKeys', prevLocalKeys);
+      this.pendingLocalBotPins.delete(localKey);
+      const current: Record<string, BotPinEntry> = this.botPinsByHost[hostId] ?? {};
+      const restored = previous === undefined ? recordDropKey(current, botId) : recordSet(current, botId, previous);
+      this.botPinsByHost = recordSet(this.botPinsByHost, hostId, restored);
+      if (hadLocal && !this.localBotPinnedKeys.includes(localKey)) {
+        this.localBotPinnedKeys = [localKey].concat(this.localBotPinnedKeys);
+        if (!this.demoOnly) writeStoredStringListPref('botsTabPinnedKeys', this.localBotPinnedKeys);
       }
       return false;
     }
+    this.pendingLocalBotPins.delete(localKey);
+    if (hadLocal) {
+      this.localBotPinnedKeys = this.localBotPinnedKeys.filter((key: string): boolean => key !== localKey);
+      if (!this.demoOnly) writeStoredStringListPref('botsTabPinnedKeys', this.localBotPinnedKeys);
+    }
+    if (res.botGroups !== undefined) {
+      this.botPinsByHost = recordSet(this.botPinsByHost, hostId, res.botGroups.pins ?? {});
+    }
+    this.saveListsToCache(hostId);
+    return true;
   }
 
   async pinTask(hostId: string, taskId: string, pinned: boolean, pinScope?: PinScope): Promise<boolean> {
     const sidebarPins = this.hostSupportsSidebarPins(hostId);
     const patch = buildTaskPinPatch(pinned, pinScope, sidebarPins);
     if (patch === null) return false;
-    const prevTasks = this.tasks;
     const prevTask = this.tasks.find((t: TaskSummary): boolean => t.hostId === hostId && t.id === taskId);
     const viewKey = `${hostId}/${taskId}`;
     const prevView = this.taskViews[viewKey];
@@ -4339,9 +4343,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     const ok = await this.updateTask(hostId, taskId, patch);
     if (!ok) {
-      this.tasks = prevTasks;
-      if (prevView !== undefined) {
-        this.taskViews = recordSet(this.taskViews, viewKey, prevView);
+      if (prevTask !== undefined) {
+        this.tasks = this.tasks.map((t: TaskSummary): TaskSummary => {
+          if (t.hostId !== hostId || t.id !== taskId) return t;
+          return withSessionChanges(t, { pinnedAt: prevTask.pinnedAt, pinScope: prevTask.pinScope });
+        });
+      }
+      const view = this.taskViews[viewKey];
+      if (prevView !== undefined && view !== undefined) {
+        const summary = withSessionChanges(view.summary, {
+          pinnedAt: prevView.summary.pinnedAt, pinScope: prevView.summary.pinScope,
+        });
+        this.taskViews = recordSet(this.taskViews, viewKey, this.cloneTaskViewWithSummary(view, summary));
       }
       return false;
     }
@@ -13307,7 +13320,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const client = this.clients.get(hostId);
       if (client && update.ack === undefined) {
         if (update.noProject.sidebarPins === true) {
-          this.sidebarPinsGeneration.set(client, this.hostConnectionGeneration(hostId));
+          this.sidebarPinsGeneration.set(client, this.sidebarPinsConnection(hostId, client));
         } else {
           this.sidebarPinsGeneration.delete(client);
         }
@@ -14294,7 +14307,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const payload = buildSessionPinPayload(target.id, pinned, scope, sidebarPins, isScratch);
     if (payload === null) return false;
 
-    const prevSessions = this.sessions;
     const now = Date.now();
     if (prevSession !== undefined) {
       this.sessions = this.sessions.map((s: SessionSummary): SessionSummary => {
@@ -14316,12 +14328,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
 
     const ok = await this.call(fullSessionId, target, target.client.wire.pinSession(payload.sessionId, payload.pinned, payload.scope));
-    if (!ok) {
-      this.sessions = prevSessions;
+    if (!ok && prevSession !== undefined) {
+      this.sessions = this.sessions.map((s: SessionSummary): SessionSummary => {
+        if (s.id !== fullSessionId) return s;
+        return withSessionChanges(s, {
+          pinned: prevSession.pinned,
+          pinnedAt: prevSession.pinnedAt,
+          pinScope: prevSession.pinScope,
+        });
+      });
       this.syncSelection();
-      return false;
     }
-    return true;
+    return ok;
   }
 
   async markSessionUnread(fullSessionId: string, unread: boolean): Promise<boolean> {

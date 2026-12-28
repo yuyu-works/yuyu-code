@@ -634,7 +634,7 @@ export struct HomeSessionsTab {
       const pinInputs: HomePinInputs = {
         bots: this.store.bots,
         botPinsByHost: this.store.botPinsByHost,
-        localBotPinnedKeys: this.store.localBotPinnedKeys,
+        localBotPinnedKeys: this.store.visibleLocalBotPins(),
       };
       return buildHomeProjectsSnapshot(
         hosts,
