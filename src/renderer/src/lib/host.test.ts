@@ -5283,6 +5283,92 @@ describe('strict session host resolution and no silent local fallback (#11158)',
     }
   })
 
+  it('scopes the sessions of a remote workflow to the computer each step ran on', () => {
+    followRemoteHosts((id) => id === HOST_A || id === HOST_B)
+    try {
+      const task = () => ({
+        id: 'task-1',
+        projectPath: '/srv/app',
+        from: { sessionId: 'chat' },
+        steps: [
+          {
+            id: 'build',
+            agentId: 'codex',
+            sessionId: 'second',
+            roundSessions: [
+              { roundId: 'r1', n: 1, sessionId: 'first', agentId: 'codex' },
+              { roundId: 'r2', n: 2, sessionId: 'second', agentId: 'codex' },
+            ],
+          },
+          { id: 'check', agentId: 'codex', sessionId: 'elsewhere', hostId: HOST_B },
+          { id: 'decide', agentId: null, sessionId: null },
+        ],
+        needs: [
+          { kind: 'asking', stepId: 'build', roundId: 'r2', sessionId: 'second' },
+          {
+            kind: 'asking',
+            stepId: 'check',
+            roundId: 'r3',
+            sessionId: 'elsewhere',
+            hostId: HOST_B,
+          },
+          { kind: 'person', stepId: 'decide', roundId: 'r4' },
+        ],
+      })
+      const expected = {
+        from: { sessionId: `kettu-host:${HOST_A}:chat` },
+        steps: [
+          {
+            sessionId: `kettu-host:${HOST_A}:second`,
+            roundSessions: [
+              { sessionId: `kettu-host:${HOST_A}:first` },
+              { sessionId: `kettu-host:${HOST_A}:second` },
+            ],
+          },
+          { sessionId: `kettu-host:${HOST_B}:elsewhere` },
+          { sessionId: null },
+        ],
+        needs: [
+          { sessionId: `kettu-host:${HOST_A}:second` },
+          { sessionId: `kettu-host:${HOST_B}:elsewhere` },
+          { kind: 'person' },
+        ],
+      }
+      expect(fromHost(HOST_A, 'tasks.list', [task()])).toMatchObject([expected])
+      expect(
+        fromHostEvent(HOST_A, { type: 'task.changed', task: task() } as unknown as HostEvent),
+      ).toMatchObject({ task: expected })
+    } finally {
+      followRemoteHosts(() => true)
+    }
+  })
+
+  it('scopes the steps a workflow on this computer ran on another one', () => {
+    followRemoteHosts((id) => id === HOST_A || id === HOST_B)
+    try {
+      const task = () => ({
+        id: 'task-1',
+        projectPath: '/srv/app',
+        from: { sessionId: 'chat' },
+        steps: [
+          { id: 'build', agentId: 'codex', sessionId: 'here' },
+          { id: 'check', agentId: 'codex', sessionId: 'elsewhere', hostId: HOST_B },
+        ],
+      })
+      const expected = {
+        from: { sessionId: 'chat' },
+        steps: [{ sessionId: 'here' }, { sessionId: `kettu-host:${HOST_B}:elsewhere` }],
+      }
+      expect(fromLocalHost('tasks.list', [task()])).toMatchObject([expected])
+      expect(fromLocalHost('tasks.get', task())).toMatchObject(expected)
+      expect(
+        fromLocalHostEvent({ type: 'task.changed', task: task() } as unknown as HostEvent),
+      ).toMatchObject({ task: expected })
+    } finally {
+      followRemoteHosts(() => true)
+    }
+  })
+
   it('qualifies remote artifacts, routine.run, Swarm, computer cards, plugins, and record target hosts (#11158)', () => {
     followRemoteHosts((id) => id === HOST_A || id === HOST_B)
     try {

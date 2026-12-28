@@ -265,7 +265,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         />
       )}
       {view && need && !away && !needShown && <NeedNotice view={view} onGo={handleFocusNeed} />}
-      {view && <PendingRemoteStopsBar view={view} />}
+      {view && <PendingRemoteStops view={view} />}
       {view && <KeptWorktreesCard view={view} />}
     </>
   )
@@ -681,43 +681,40 @@ function NeedNotice({ view, onGo }: { view: TaskView; onGo: () => void }) {
   )
 }
 
-/** Notice shown while one or more remote step sessions still wait to be stopped. */
-function PendingRemoteStopsBar({ view }: { view: TaskView }) {
+/** Says which steps on other computers still wait to be stopped, and whether that needs one back. */
+function PendingRemoteStops({ view }: { view: TaskView }) {
   const { t, i18n } = useTranslation('tasks')
-  const pending = view.pendingRemoteStops
-  if (!pending || pending.length === 0) return null
+  const pending = view.pendingRemoteStops ?? []
   const fmt = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
-  const offline = pending.filter((item) => (item.reason ?? 'offline') === 'offline')
-  const retrying = pending.filter((item) => item.reason === 'failed')
   const line = (
     items: typeof pending,
     key: 'inspector.pendingRemoteStop' | 'inspector.pendingRemoteStopRetry',
   ) =>
-    t(key, {
-      hosts: fmt.format([...new Set(items.map((item) => item.hostName ?? item.hostId))]),
-      steps: fmt.format([
-        ...new Set(items.map((item) => stepPrefixOf(view.workflow, item.stepId, i18n.language))),
-      ]),
-      count: items.length,
-    })
-  const lines = [
-    ...(offline.length > 0 ? [line(offline, 'inspector.pendingRemoteStop')] : []),
-    ...(retrying.length > 0 ? [line(retrying, 'inspector.pendingRemoteStopRetry')] : []),
-  ]
+    items.length > 0 && (
+      <Notice
+        icon={Alert02Icon}
+        title={t(key, {
+          hosts: fmt.format([...new Set(items.map((item) => item.hostName ?? item.hostId))]),
+          steps: fmt.format([
+            ...new Set(
+              items.map((item) => stepPrefixOf(view.workflow, item.stepId, i18n.language)),
+            ),
+          ]),
+          count: items.length,
+        })}
+      />
+    )
   return (
-    <div className="shrink-0 border-b border-(--border-subtle) px-5 py-2">
-      <div
-        data-thread-column=""
-        className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-1.5 rounded-xl bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-3 py-2 text-small text-(--attention)"
-      >
-        {lines.map((text, idx) => (
-          <div key={idx} className="flex items-center gap-2">
-            <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
-            <span className="min-w-0 font-medium">{text}</span>
-          </div>
-        ))}
-      </div>
-    </div>
+    <>
+      {line(
+        pending.filter((item) => (item.reason ?? 'offline') === 'offline'),
+        'inspector.pendingRemoteStop',
+      )}
+      {line(
+        pending.filter((item) => item.reason === 'failed'),
+        'inspector.pendingRemoteStopRetry',
+      )}
+    </>
   )
 }
 

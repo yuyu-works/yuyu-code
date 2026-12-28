@@ -44,6 +44,7 @@ import {
   qualifyRemoteSessionSummaryIds,
   qualifyRemoteSessionViewExtras,
   qualifyRemoteTerminalSessionIds,
+  qualifyTaskRecord,
   scopeRemoteSessionId,
 } from './host-session-qualify'
 import {
@@ -1227,6 +1228,11 @@ export function fromLocalHost(method: string, result: unknown, sessionId?: strin
     else qualifySessionView(null, result)
     return result
   }
+  if (method.startsWith('tasks.')) {
+    for (const task of Array.isArray(result) ? result : [result]) {
+      qualifyTaskRecord(null, task, resolveBotHomeHost)
+    }
+  }
   return result
 }
 
@@ -1267,6 +1273,8 @@ export function fromLocalHostEvent(event: HostEvent): HostEvent {
         }
       }
     }
+  } else if (event.type === 'task.changed') {
+    qualifyTaskRecord(null, event.task, resolveBotHomeHost)
   }
   return event
 }

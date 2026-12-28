@@ -65,28 +65,50 @@ export function qualifyRemoteTerminalSessionIds(hostId: string, value: unknown):
   }
 }
 
-function qualifyTaskRecord(
-  hostId: string,
+type ResolveHost = (
+  originHostId: string | null,
+  remoteHostId: string | null | undefined,
+) => string | null
+
+/** Qualifies the session of one round of a step, on the computer that ran it. */
+function qualifyStepSession(hostId: string | null, value: unknown, resolveHost: ResolveHost): void {
+  const ref = value as { sessionId?: unknown; hostId?: unknown } | null
+  if (!ref || typeof ref.sessionId !== 'string' || ref.sessionId.length === 0) return
+  const stepHost =
+    typeof ref.hostId === 'string' && ref.hostId.length > 0
+      ? resolveHost(hostId, ref.hostId)
+      : hostId
+  const scoped = scopeRemoteSessionId(stepHost, ref.sessionId)
+  if (scoped !== undefined) ref.sessionId = scoped
+}
+
+/**
+ * Qualifies the session a workflow started from and those of its steps in place. A workflow of this
+ * computer (`hostId === null`) changes only where a step ran on another one.
+ */
+export function qualifyTaskRecord(
+  hostId: string | null,
   value: unknown,
-  resolveHost: (originHostId: string, remoteHostId: string | null | undefined) => string | null,
+  resolveHost: ResolveHost,
 ): void {
   if (typeof value !== 'object' || value === null) return
   const task = value as {
     from?: { sessionId?: unknown } | null
     rounds?: unknown
+    steps?: unknown
+    needs?: unknown
   }
   if (task.from) {
     const fromSid = scopeRemoteSessionId(hostId, task.from.sessionId)
     if (fromSid !== undefined) task.from.sessionId = fromSid
   }
-  if (Array.isArray(task.rounds)) {
-    for (const round of task.rounds) {
-      const r = round as { sessionId?: unknown; hostId?: unknown } | null
-      if (!r || typeof r.sessionId !== 'string' || r.sessionId.length === 0) continue
-      const roundHost =
-        typeof r.hostId === 'string' && r.hostId.length > 0 ? resolveHost(hostId, r.hostId) : hostId
-      const scoped = scopeRemoteSessionId(roundHost, r.sessionId)
-      if (scoped !== undefined) r.sessionId = scoped
+  for (const list of [task.rounds, task.steps, task.needs]) {
+    if (!Array.isArray(list)) continue
+    for (const item of list) {
+      qualifyStepSession(hostId, item, resolveHost)
+      const earlier = (item as { roundSessions?: unknown } | null)?.roundSessions
+      if (!Array.isArray(earlier)) continue
+      for (const ref of earlier) qualifyStepSession(hostId, ref, resolveHost)
     }
   }
 }
@@ -236,7 +258,7 @@ export function qualifyRemoteRpcSessionIds(
   hostId: string,
   method: string,
   result: unknown,
-  resolveHost: (originHostId: string, remoteHostId: string | null | undefined) => string | null,
+  resolveHost: ResolveHost,
 ): void {
   if (typeof result !== 'object' || result === null) return
   if (method === 'sessions.list' && !Array.isArray(result)) {
@@ -376,7 +398,7 @@ export function qualifyRemoteRpcSessionIds(
 export function qualifyRemoteEventSessionIds(
   hostId: string,
   event: Record<string, unknown>,
-  resolveHost: (originHostId: string, remoteHostId: string | null | undefined) => string | null,
+  resolveHost: ResolveHost,
 ): void {
   switch (event.type) {
     case 'session.removed':
