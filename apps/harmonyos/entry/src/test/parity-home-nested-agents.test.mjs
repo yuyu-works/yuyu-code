@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as listWords from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
 import * as project from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
+import { workflowParts } from './workflow-parts.mjs';
 
 const session = (id, extra = {}) => ({
   id: 'a/' + id, hostId: 'a', hostName: 'One', title: id, projectName: 'Site', projectPath: '/site',
@@ -20,15 +20,15 @@ const snapshot = (subSessions) => ({
   projectsByHost: { a: [{ name: 'Site', path: '/site' }] }, bots: [], sessions: [parent], subSessions,
 });
 
-const parts = {
-  ...home, ...words, ...project, ...listWords, partsWords,
-  scaledFont: size => size, agentMarkMedia: () => null, relativeTimeText: () => 'now', ListScroller: class {},
+const parts = workflowParts({
+  ...home, ...words, ...project, ...listWords,
+  scaledFont: size => size, relativeTimeText: () => 'now', ListScroller: class {},
   LazyForEach(rows, draw) {
     for (let i = 0; i < rows.totalCount(); i++) draw(rows.getData(i), i);
     return { onMove() {} };
   },
-};
-for (const path of ['theme/ProjectStrings', 'theme/HomeNewSessionStrings', 'yuyu/parity/YuyuHomeCards']) {
+});
+for (const path of ['components/WorkflowRecord', 'yuyu/parity/YuyuHomeCards']) {
   Object.assign(parts, load(path + '.ets', parts));
 }
 const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', parts);
@@ -110,7 +110,7 @@ for (const [name, Page] of [['Home', YuyuHomePage], ['Project', YuyuProjectListP
     const data = { ...snapshot([{ ...delegate, parentId: 'a/Work' }]), sessions: [],
       taskSessions: [session('Work', { origin: 'task' })], tasks: [task] };
     const opened = [];
-    const page = expand(data, 'Step 1 of 2', opened);
+    const page = expand(data, ' · 1/2', opened);
     assert.match(textOn(page), /Work.*Delegate.*Human/);
     const buttons = controls(page);
     buttons.findLast(c => c.label.includes('Work')).press();

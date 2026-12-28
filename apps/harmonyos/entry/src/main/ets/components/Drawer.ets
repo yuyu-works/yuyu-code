@@ -303,6 +303,8 @@ export struct DrawerBar {
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop textSizeIndex: number = 2;
+  /** What stays free at both sides of the title, for the buttons there. */
+  @Prop beside: number = 96;
   @BuilderParam trail: () => void = this.Nothing;
   onClose: () => void = () => {};
 
@@ -320,7 +322,7 @@ export struct DrawerBar {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .wordBreak(WordBreak.BREAK_ALL)
-        .padding({ left: 96, right: 96 });
+        .padding({ left: this.beside, right: this.beside });
       Row({ space: 8 }) {
         GlassButton({
           icon: 'close', label: this.closeLabel, palette: this.palette, isDark: this.isDark,

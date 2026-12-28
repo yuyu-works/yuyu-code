@@ -2,13 +2,14 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as kit from '../main/ets/index.ts';
 import { parseTaskView } from '../../../entry/src/main/ets/state/WorkflowProtocol.ts';
+import { workflowParts } from '../../../entry/src/test/workflow-parts.mjs';
 import { controls, load, open, textOn } from './ets-page.mjs';
 
-const { workflowCopy } = load('theme/WorkflowStrings.ets', { ...kit });
-const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', { ...kit, workflowCopy, resolveProtectedPalette: () => ({}) });
-const { TaskFlowchart } = load('components/TaskFlowchart.ets', { ...kit, workflowCopy });
+const parts = workflowParts({ resolveProtectedPalette: () => ({}) });
+const { workflowCopy } = parts;
+const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', parts);
+const { TaskFlowchart } = load('components/TaskFlowchart.ets', parts);
 
 const review = { kind: 'review', stepId: 'plan', roundId: 'r1' };
 const check = { kind: 'review', stepId: 'check', roundId: 'r2' };
@@ -46,11 +47,12 @@ test('a review with only a note shows the note, and is answered', () => {
 test('a step on the chart opens its own answer, not the first that waits', () => {
   const opened = [];
   const chart = Object.assign(new TaskFlowchart.struct(), {
-    taskView: task([review, check, person]), hostId: 'mac', hostOnline: true, lang: 'en',
+    taskView: task([review, check, person]), lang: 'en',
+    rows: [{ id: 'plan', look: 'ahead', tap: 'pick' }, { id: 'check', look: 'wait' }, { id: 'sign', look: 'wait' }],
     onOpenNeed: (need) => opened.push(['need', need.stepId]), onOpenSession: (id) => opened.push(['session', id]),
     onPickStep: (step) => opened.push(['pick', step.id]),
   });
-  for (const id of ['check', 'sign', 'plan']) chart.handleStepTap({ id });
+  for (const id of ['check', 'sign', 'plan']) chart.openStep(id);
   assert.deepEqual(opened, [['need', 'check'], ['need', 'sign'], ['pick', 'plan']]);
   const { page } = dock([review, check, person], taskNeedKey(check));
   assert.match(String(textOn(page)), /Looked at every page/);
