@@ -38,6 +38,8 @@ struct YuyuButtonStyle: ButtonStyle {
       .foregroundStyle(ink)
       .loadingInk(ink)
       .padding(.horizontal, padding)
+      // Room above and below the words once large text fills the height.
+      .padding(.vertical, size == .thread ? 5 : 0)
       .frame(maxWidth: fill ? .infinity : nil, minHeight: height)
       .background { ground(shape, pressed: configuration.isPressed) }
       .contentShape(shape.inset(by: size == .thread ? -3 : 0))
