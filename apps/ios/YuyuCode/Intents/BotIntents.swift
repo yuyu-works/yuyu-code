@@ -63,6 +63,7 @@ struct ProjectSessionsIntent: AppIntent {
 
   @MainActor
   func perform() async throws -> some IntentResult & ReturnsValue<[String]> & ProvidesDialog & ShowsSnippetView {
+    try await AppLock.authorizeBackgroundIntent(reason: String(localized: "View sessions in \(project.name)"))
     guard let card = Glance.sessions()?.projects?.first(where: { $0.id == project.id }) else {
       throw HostActions.Failure.gone(project.name)
     }

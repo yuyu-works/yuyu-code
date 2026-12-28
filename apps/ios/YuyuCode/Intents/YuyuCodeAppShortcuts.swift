@@ -1,7 +1,7 @@
 import AppIntents
 import Foundation
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What Siri, Spotlight, the Shortcuts app and the side button can do with Kettu.
 ///
@@ -83,6 +83,7 @@ struct WhatNeedsMeIntent: AppIntent {
 
   @MainActor
   func perform() async throws -> some IntentResult & ReturnsValue<[String]> & ProvidesDialog & ShowsSnippetView {
+    try await AppLock.authorizeBackgroundIntent(reason: String(localized: "Check what needs you in Yuyu Code"))
     let snapshot = Glance.sessions() ?? SessionsSnapshot()
     let hidesDetails = AppLockState.hidesExternalShortcutDetails(
       appLockEnabled: UserDefaults.standard.bool(forKey: AppLock.unlockKey),
@@ -145,6 +146,7 @@ struct CheckPlanLimitsIntent: AppIntent {
 
   @MainActor
   func perform() async throws -> some IntentResult & ReturnsValue<[String]> & ProvidesDialog & ShowsSnippetView {
+    try await AppLock.authorizeBackgroundIntent(reason: String(localized: "Check plan limits in Yuyu Code"))
     let now = Date.now
     let snapshot = Glance.usage() ?? UsageSnapshot()
     let leading = snapshot.leading(nil, now: now)
