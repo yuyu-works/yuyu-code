@@ -1,6 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.hosts
 
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.kit.model.UsageLogStatus
+import com.anzhiyu.yuyucode.kit.model.UsageStatus
 
 /** Minimal snapshot of a paired computer used to resolve Host Settings switching state. */
 internal data class HostSettingsCandidate(
@@ -151,4 +153,18 @@ internal class HostSettingsRequestGuard(initialHostId: String) {
 
     /** Returns true only while [hostId] is still the currently displayed computer. */
     fun isCurrentHost(hostId: String): Boolean = hostId == activeHostId
+}
+
+internal class UsageReimport(
+    val ticket: HostSettingsRequestGuard.SaveTicket,
+    val epoch: Long,
+    val log: UsageLogStatus,
+) {
+    fun matches(guard: HostSettingsRequestGuard, onlineEpoch: Long?, status: UsageStatus?): Boolean =
+        guard.isCurrentHost(ticket) && onlineEpoch == epoch && status?.fromComputer == true &&
+            !status.unavailable && status.scanning == null && log.agentId.isNotBlank() && log.found == true &&
+            status.logs.singleOrNull { it.agentId == log.agentId }?.let { latest ->
+                latest.found == true && latest.locations.sorted() == log.locations.sorted() &&
+                    latest.rows == log.rows && latest.first == log.first && latest.last == log.last
+            } == true
 }

@@ -17,8 +17,38 @@ import com.anzhiyu.yuyucode.kit.client.updateHostSettings
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
+import com.anzhiyu.yuyucode.kit.model.ScanProgress
+import com.anzhiyu.yuyucode.kit.model.UsageLogStatus
+import com.anzhiyu.yuyucode.kit.model.UsageStatus
 
 class HostSettingsSwitcherStateTest {
+
+    @Test
+    fun `reimport requires the same computer connection and log history at confirmation`() {
+        val guard = HostSettingsRequestGuard("a")
+        val log = UsageLogStatus("agent", listOf("one", "two"), found = true, rows = 10, first = 2.0, last = 8.0)
+        val status = UsageStatus(fromComputer = true, logs = listOf(log))
+        val request = UsageReimport(guard.beginSave(), 7, log)
+        assertTrue(request.matches(guard, 7, status))
+        assertTrue(request.matches(guard, 7, status.copy(logs = listOf(log.copy(locations = listOf("two", "one"), syncedAt = 9.0)))))
+        assertFalse(request.matches(guard, null, status))
+        assertFalse(request.matches(guard, 8, status))
+        assertFalse(request.matches(guard, 7, null))
+        assertFalse(request.matches(guard, 7, status.copy(unavailable = true)))
+        assertFalse(request.matches(guard, 7, status.copy(fromComputer = false)))
+        assertFalse(request.matches(guard, 7, status.copy(scanning = ScanProgress(1, 2, 0, 0))))
+        assertFalse(request.matches(guard, 7, status.copy(logs = emptyList())))
+        for (changed in listOf(
+            log.copy(agentId = "other"), log.copy(found = false), log.copy(rows = 11),
+            log.copy(first = 3.0), log.copy(last = 9.0), log.copy(locations = listOf("one")),
+        )) {
+            assertFalse(request.matches(guard, 7, status.copy(logs = listOf(changed))))
+        }
+        guard.switchTo("b")
+        assertFalse(request.matches(guard, 7, status))
+        guard.switchTo("a")
+        assertFalse(request.matches(guard, 7, status))
+    }
 
     @Test
     fun `single paired computer disables switcher affordance`() {

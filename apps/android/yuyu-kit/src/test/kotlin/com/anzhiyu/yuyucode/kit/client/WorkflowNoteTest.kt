@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -22,6 +23,12 @@ import java.io.File
 
 class WorkflowNoteTest {
     @TempDir lateinit var folder: File
+    private val stores = mutableListOf<DraftStore>()
+
+    @AfterEach
+    fun stopDrafts() {
+        stores.forEach { it.stopWriting() }
+    }
 
     /** What ran, as "where: words", on a host that runs each `requestId` once, as its `Sends` does. */
     private val ran = mutableListOf<String>()
@@ -46,6 +53,7 @@ class WorkflowNoteTest {
     /** As the page opens with it, after the app was closed too. */
     private fun note(workflow: String = "run", host: String = "mac", server: String = "one"): WorkflowNote {
         val drafts = DraftStore(File(folder, server), delayMillis = 0)
+        stores += drafts
         return WorkflowNote(workflow, host) { drafts }
     }
 
@@ -57,8 +65,7 @@ class WorkflowNoteTest {
 
     private fun write(text: String) {
         note().write(text)
-        // The store writes on a thread of its own.
-        repeat(200) { if (note().state.value.text != text) Thread.sleep(10) }
+        stores.last().flushNow()
     }
 
     @Test
