@@ -8,6 +8,7 @@ import { create } from 'zustand'
 import {
   avcCodecFromConfig,
   isRemoteDesktopErrorReason,
+  isRemoteDesktopNoticeCode,
   knownRemoteDesktopCapabilities,
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
@@ -1269,7 +1270,7 @@ function startConnection(
         })
         break
       case 'notice':
-        applyNotice(entry, msg.code, msg.message)
+        if (isRemoteDesktopNoticeCode(msg.code)) applyNotice(entry, msg.code, msg.message)
         break
       case 'session.stats':
         if (!entry.metrics.hostDue(transport.monotonicMs())) break
