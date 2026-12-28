@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
+import { retryContext } from '@shared/continue-turn'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { buildSshRevokeLeaseParams, type SshRevokeLeaseParams } from '@shared/ssh-vault'
@@ -537,6 +538,40 @@ describe('device-images', () => {
       (event) => event.type === 'session.patches' && event.batch.sessionId === sessionId,
     )
   }
+
+  it('rejects a retry from a stale desktop replica over the host port', async () => {
+    const host = await startTestHost()
+    hosts.push(host)
+    const desktop = host.connect()
+    const other = host.connect(DEVICE)
+    const { id: sessionId } = await desktop.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    await desktop.open(sessionId)
+    await desktop.untilStatus(sessionId, 'ready')
+    await other.open(sessionId)
+    const fail = async (port: TestPort, label: string, previous?: string) => {
+      await port.request('sessions.prompt', {
+        sessionId,
+        content: [{ type: 'text', text: `/error --silent ${label}` }],
+      })
+      await port.untilEntry(
+        sessionId,
+        (entry) =>
+          entry.kind === 'notice' && entry.cause === 'turn_failed' && entry.id !== previous,
+      )
+      await port.untilStatus(sessionId, 'ready')
+      const failure = retryContext(port.thread(sessionId), port.summary(sessionId))?.failure
+      if (!failure) throw new Error('Missing retry target')
+      return failure
+    }
+    const stale = await fail(desktop, 'A')
+    const current = await fail(other, 'B', stale.noticeId)
+    expect(current.noticeId).not.toBe(stale.noticeId)
+    expect(await desktop.request('sessions.retry', { sessionId, failure: stale })).toBe('skipped')
+    expect(await other.request('sessions.retry', { sessionId, failure: current })).toBe('resent')
+  })
 
   it('gives a device without image refs the bytes of a stored image, never its hash', async () => {
     dir = await tempFolder('kettu-device-images-')

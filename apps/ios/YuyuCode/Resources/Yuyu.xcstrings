@@ -15032,6 +15032,17 @@
         }
       }
     },
+    "This request changed. Review it and confirm again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求已变更，请重新核对并确认。"
+          }
+        }
+      }
+    },
     "This request expired": {
       "extractionState": "manual",
       "localizations": {

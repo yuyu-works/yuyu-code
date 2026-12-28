@@ -365,6 +365,11 @@ export interface BotPreparedSlot {
 
 export interface PendingRequest {
   requestId: string
+  command?: {
+    input: Pick<ToolEntry, 'rawInput' | 'commandInput'>
+    reissued?: true
+    shell: import('../command-safety').Shell | undefined
+  }
   toolEntryId: string
   /** A later segment or mode change cannot make this request less restrictive. */
   ownerDirect: boolean

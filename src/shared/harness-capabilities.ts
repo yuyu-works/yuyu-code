@@ -398,6 +398,12 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     additionalDirectories: UPSTREAM_UNAVAILABLE,
   }),
   omp: acpProfile(LIMITS_NOT_YET_SUPPORTED),
+  profer: acpProfile(LIMITS_NOT_YET_SUPPORTED, {
+    fork: UPSTREAM_UNAVAILABLE,
+    mcp: UPSTREAM_UNAVAILABLE,
+    additionalDirectories: UPSTREAM_UNAVAILABLE,
+    imageInput: UPSTREAM_UNAVAILABLE,
+  }),
   stakpak: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   trae: acpProfile(LIMITS_NOT_YET_SUPPORTED),
 }

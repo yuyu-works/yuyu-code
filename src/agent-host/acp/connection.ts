@@ -1136,6 +1136,8 @@ export class AcpConnection implements AgentConnection {
   private readonly pendingPrompts = new Map<string, Set<PendingPrompt>>()
   /** 当前会话进行中的取消耗时追踪记录（按 sessionId 索引），供退出 prompt 时输出结构化日志。 */
   private readonly cancelTraces = new Map<string, AcpCancelTrace>()
+  // ACP v1 updates have no turn id. Ignore a stopped Profer stream until the next prompt.
+  private readonly stoppedProfer = new Set<string>()
   /** agy 根会话（及其子智能体共享）的「本会话总是允许」授权记忆。 */
   private readonly agySessionGrants = new Map<string, AgySessionGrants>()
   /** agy 用户 settings.json 中 permissions.ask 规则缓存（按文件 mtime 自动刷新）。 */
@@ -1294,10 +1296,14 @@ export class AcpConnection implements AgentConnection {
     })
     const app = client({ name: CLIENT_NAME }) // yuyu: ours
       .onNotification(methods.client.session.update, (ctx) => {
+        if (this.stoppedProfer.has(ctx.params.sessionId)) return
         this.openAsks.ended(ctx.params.sessionId, ctx.params.update)
         this.deliver(ctx.params.sessionId, ctx.params.update)
       })
       .onRequest(methods.client.session.requestPermission, async (ctx) => {
+        if (this.stoppedProfer.has(ctx.params.sessionId)) {
+          return { outcome: { outcome: 'cancelled' } }
+        }
         const target = this.targets.get(ctx.params.sessionId)
         if (!target) {
           // 隐藏收集会话（侧聊 fork/hidden、后台标题/摘要等）不在 targets 中，按只读策略静默裁决：
@@ -3063,6 +3069,7 @@ export class AcpConnection implements AgentConnection {
     this.prompting.delete(sessionId)
     this.cancelPendingPrompts(sessionId)
     this.cancelTraces.delete(sessionId)
+    this.stoppedProfer.delete(sessionId)
     const access = this.agyAccess.get(sessionId)
     if (access) access.pending = null
     this.agyPlans.delete(sessionId)
@@ -3133,6 +3140,7 @@ export class AcpConnection implements AgentConnection {
     this.configQueues.clear()
     this.rejectAllPendingPrompts()
     this.cancelTraces.clear()
+    this.stoppedProfer.clear()
     this.prompting.clear()
     for (const timer of this.agyPlanTimers.values()) clearTimeout(timer)
     this.agyPlanTimers.clear()
@@ -4620,6 +4628,7 @@ export class AcpConnection implements AgentConnection {
     this.hiddenCwds.delete(sessionId)
     this.prompting.delete(sessionId)
     this.unprompted.delete(sessionId)
+    this.stoppedProfer.delete(sessionId)
     this.muted.delete(sessionId)
     this.autoAllowed.delete(sessionId)
     this.agyAccess.delete(sessionId)
@@ -4924,6 +4933,7 @@ export class AcpConnection implements AgentConnection {
     }
     const promptToken = Symbol('prompt')
     this.prompted.add(sessionId)
+    this.stoppedProfer.delete(sessionId)
     this.prompting.set(sessionId, promptToken)
     this.agySwarm?.onPromptStart(sessionId)
     const agyRetry = this.agy
@@ -6422,6 +6432,7 @@ export class AcpConnection implements AgentConnection {
       responseAt: null,
     }
     if (isPrompting) {
+      if (this.hooks.agentId === 'profer') this.stoppedProfer.add(sessionId)
       this.cancelTraces.set(sessionId, trace)
     }
     await this.call(() => this.connection.agent.notify(methods.agent.session.cancel, { sessionId }))

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   canExpandSshExecSettled,
   hasCommandText,
+  maskCommand,
   singleLineCommandPreview,
 } from './command-preview'
 
@@ -31,6 +32,42 @@ describe('singleLineCommandPreview', () => {
   it('returns an empty string for empty or whitespace-only input', () => {
     expect(singleLineCommandPreview('')).toBe('')
     expect(singleLineCommandPreview('   \n\t\r\n  ')).toBe('')
+  })
+})
+
+describe('maskCommand', () => {
+  it.each([
+    'git log --author=x',
+    'npm run token-check',
+    'echo task-scheduler-example',
+    'cmd --secretariat',
+    'docker run -u 1000:1000',
+    'ssh -p 22 user@host',
+    'curl example.test && docker run -u 1000:1000',
+  ])('preserves %s', (command) => {
+    expect(maskCommand(command)).toBe(command)
+    expect(maskCommand(command, JSON.stringify({ command: command.split(' ') }))).toBe(command)
+  })
+
+  it('masks a standalone access key without a flag', () => {
+    const key = 'AKIA' + 'A1'.repeat(8)
+    expect(maskCommand('echo ' + key)).toBe('echo <redacted>')
+  })
+
+  it.each([
+    'curl -H X-Api-Key: hidden hidden2',
+    'curl -H Cookie : hidden hidden2',
+    "curl -HAuthorization:'Bearer hidden'",
+    "curl -HCookie:'hidden'",
+    'sh -c "curl --client-secret hidden"',
+    'curl -sS -u "name:hidden 中文"',
+  ])('hides the entire credential in %s', (command) => {
+    expect(maskCommand(command)).not.toContain('hidden')
+  })
+
+  it('does not guess where a multi-word argv secret ends', () => {
+    const command = ['cmd', '--api-key', 'hidden hidden2']
+    expect(maskCommand(command.join(' '), JSON.stringify({ command }))).toBe('<redacted>')
   })
 })
 

@@ -265,6 +265,23 @@ private let session: JSONObject = [
     #expect(channel.requests[2].params == ["sessionId": "s1", "before": 100])
   }
 
+  @Test(arguments: [-1, 100, 101])
+  func rejectsInvalidHistoryCursors(_ next: Int) async {
+    let channel = CallRecorder(["sessions.page": ["entries": [], "older": .int(next)]])
+    await #expect(throws: HostRequestError.self) {
+      try await HostClient(channel: channel).page("s1", before: 100)
+    }
+  }
+
+  @Test func acceptsShortAndFinalHistoryPages() async throws {
+    for cursor: JSONValue in [.int(99), .null] {
+      let channel = CallRecorder(["sessions.page": ["entries": [["id": "e:99"]], "older": cursor]])
+      let page = try await HostClient(channel: channel).page("s1", before: 100, from: 0)
+      #expect(page.older == cursor.intValue)
+      #expect(page.entries.first?["id"] == "e:99")
+    }
+  }
+
   @Test func readsTheOutlineTitles() async throws {
     let channel = CallRecorder(["sessions.outlineTitles": ["titles": [["pos": 3, "title": "Set up the export"]]]])
     let titles = try await HostClient(channel: channel).outlineTitles("s1")
@@ -432,17 +449,18 @@ private let session: JSONObject = [
     #expect(!legacy.canSwitchAgent(after: "n"))
   }
 
+  /// A workflow's result comes from beside the conversation, whatever that is doing.
+  private let result: JSONObject = [
+    "kind": "task_delivery", "id": "d", "taskId": "t", "title": "Export", "status": "done", "steps": 1,
+    "durationMs": 5, "deliverables": [], "written": nil, "after": nil,
+  ]
+
   @Test func onlyAFailureTheThreadStillEndsOnCanBeRetried() throws {
     let error: JSONObject = [
       "kind": "notice", "id": "n", "severity": "error", "title": "Failed", "cause": "turn_failed",
     ]
     let push: JSONObject = ["kind": "git", "id": "g", "event": "push", "upstream": "origin/a", "count": 1]
     let reply: JSONObject = ["kind": "agent", "id": "m", "markdown": "Hi", "attachments": [], "streaming": false]
-    // A workflow's result comes from beside the conversation, whatever that is doing.
-    let result: JSONObject = [
-      "kind": "task_delivery", "id": "d", "taskId": "t", "title": "Export", "status": "done", "steps": 1,
-      "durationMs": 5, "deliverables": [], "written": nil, "after": nil,
-    ]
     var dismissed = error
     dismissed["dismissed"] = true
     #expect(try workThread("ready", [error, push]).endsOnRetryableFailure)
@@ -465,6 +483,7 @@ private let session: JSONObject = [
     #expect(failed.botWorkFailure(work) == nil)
     work.canRetryBotWorkWithAgent = true
     #expect(failed.botWorkFailure(work) == .notice("n"))
+    #expect(try workThread("ready", [error, result]).botWorkFailure(work) == .notice("n"))
     #expect(try workThread("auth_required").botWorkFailure(work) == .startup)
     #expect(try workThread("failed").botWorkFailure(work) == .startup)
     #expect(try workThread("running", [error]).botWorkFailure(work) == nil)
