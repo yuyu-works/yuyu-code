@@ -51,6 +51,7 @@ enum TeamWire {
   struct Project: Decodable, Sendable {
     var id: String
     var role: String?
+    var code: String?
   }
 
   struct Projects: Decodable, Sendable {

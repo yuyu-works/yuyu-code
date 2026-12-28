@@ -34,7 +34,7 @@ final class TeamsModel {
 
   @ObservationIgnored weak var app: AppModel?
   /// Whose teams these are.
-  @ObservationIgnored private var source: (account: AccountModel, id: String?)?
+  @ObservationIgnored private let following = TeamFollowing()
   @ObservationIgnored private var sync: TeamSync?
   /// One sync ends before the next begins, since both could write the same files.
   @ObservationIgnored private var change: Task<Void, Never>?
@@ -132,7 +132,10 @@ final class TeamsModel {
   }
 
   private func choose(_ team: String?) {
-    if chosen != team { chosen = team }
+    if chosen != team {
+      sync?.discardLeave()
+      chosen = team
+    }
     guard let key = app?.activeInstance.storageScope.openTeamDefaultsKey else { return }
     defaults.set(team, forKey: key)
   }
@@ -142,7 +145,7 @@ final class TeamsModel {
   /// Another server is in use. The team that was open there shows at once, and what is saved of it as soon as it is read.
   func serverChanged() {
     guard isOn, let app else { return }
-    source = nil
+    following.reset()
     all = []
     chosen = defaults.string(forKey: app.activeInstance.storageScope.openTeamDefaultsKey)
     replace(with: nil)
@@ -150,20 +153,24 @@ final class TeamsModel {
 
   /// Follows whoever is signed in to the server in use, or was last: what is saved of their teams stays readable.
   func follow(_ status: AccountStatus) {
-    guard isOn, let account = app?.account, status != .signingIn else { return }
-    let id = status.account?.profile.id ?? TeamSync.lastAccount(on: account.scope.instanceKey)
-    if let source, source.account === account, source.id == id { return restart() }
-    if let before = source?.id, before != id {
-      all = []
-      choose(nil)
+    guard isOn, let account = app?.account else { return }
+    let server = account.scope.instanceKey
+    switch following.follow(
+      status, owner: account.pairingAccount, server: server,
+      lastAccount: { TeamSync.lastAccount(on: server) }, account: account.teamAccount
+    ) {
+    case .ignore: return
+    case .restart: restart()
+    case .replace(let next, let clear):
+      if clear {
+        all = []
+        choose(nil)
+      }
+      replace(with: next)
     }
-    source = (account, id)
-    // What was open last may come from a backup, which brings neither the sign-in nor the teams.
-    if id == nil { choose(nil) }
-    replace(with: id.flatMap(account.teamAccount))
   }
 
-  private func replace(with next: TeamAccount?) {
+  private func replace(with next: TeamSync?) {
     stop()
     // An invite goes on with whoever signs in.
     if case .invite = flow {} else if flow != nil { flow = nil }
@@ -177,7 +184,7 @@ final class TeamsModel {
       await before?.value
       await last?.end()
       guard let self, turn == changes else { return }
-      if let next { await begin(TeamSync(next)) }
+      if let next { await begin(next) }
       await readElsewhere()
     }
   }
@@ -185,7 +192,8 @@ final class TeamsModel {
   private func begin(_ sync: TeamSync) async {
     self.sync = sync
     take(await sync.load(), from: sync)
-    isReady = sync === self.sync
+    guard sync === self.sync else { return }
+    isReady = true
     Task { [weak self] in
       for await teams in sync.changes { self?.take(teams, from: sync) }
     }
@@ -310,12 +318,55 @@ final class TeamsModel {
 
   // MARK: - What the user does
 
+  /// Offline teams may belong to the last sign-in. Never confirm for a different account or server.
+  var leaveSync: TeamSync? {
+    guard isOn, isReady, let app, let id = app.account.account?.profile.id,
+      following.isSignedIn(as: app.account.pairingAccount, id: id)
+    else { return nil }
+    return sync
+  }
+
+  func finishLeaving(_ team: String, project: String?, from sender: TeamSync, message: String) async {
+    guard sender === leaveSync else { return }
+    // Stop copies before load can retry cleanup. A navigation already in flight can still finish during the wait.
+    closePages(in: team, project: project)
+    let current = await sender.load()
+    guard sender === leaveSync, let app else { return }
+    take(current, from: sender)
+    if chosen == team, self.team(team) == nil { choose(nil) }
+    closePages(in: team, project: project)
+    app.toast = Toast(message: message, action: String(localized: "OK")) {}
+    restart()
+  }
+
+  func closePages(in team: String, project: String? = nil) {
+    guard let app, var path = app.paths[.home] else { return }
+    let count = path.count
+    path.removeAll {
+      guard case .team(let route) = $0 else { return false }
+      return route.isIn(team, project: project)
+    }
+    if path.count != count { app.paths[.home] = path }
+  }
+
+  /// A read during the leave request can return nil even if the server then refuses the leave.
+  private(set) var resourceRetry = 0
+
+  func retryResourceRead(in team: String, project: String?, from sender: TeamSync) {
+    guard sender === leaveSync, case .team(let route) = app?.paths[.home]?.last,
+      case .resource = route.page, route.isIn(team, project: project)
+    else { return }
+    resourceRetry += 1
+  }
+
   /// The text of a skill or a prompt. Nil when it is not on this device.
   func text(of resource: TeamResource.ID, in team: String) async -> String? {
     #if DEBUG
       if let staged { return staged(resource) }
     #endif
-    return await sync?.text(of: resource, in: team)
+    guard let sync else { return nil }
+    let text = await sync.text(of: resource, in: team)
+    return sync === self.sync ? text : nil
   }
 
   /// Checks a paused team again from the start of its record.

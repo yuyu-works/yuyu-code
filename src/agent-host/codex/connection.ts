@@ -53,6 +53,7 @@ import {
 } from '../connection'
 import { recheckLaunchCwd } from '../mapped-paths'
 import type { AgentTransport } from '../driver'
+import { embeddedTextRef } from '../embedded-text'
 import type { Env } from '../find-command'
 import { named, t } from '../i18n'
 import {
@@ -428,12 +429,12 @@ export function userInputs(prompt: readonly PromptBlock[], options?: PromptOptio
           text_elements: [],
         }
       case 'resource': {
-        const { uri } = block.resource
+        const { uri, name } = embeddedTextRef(block.resource, 'link')
         return {
           type: 'text',
           text:
             'text' in block.resource
-              ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+              ? `${fileLink(name, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
               : fileLink(null, uri),
           text_elements: [],
         }

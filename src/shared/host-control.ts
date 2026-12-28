@@ -19,7 +19,8 @@ import type {
   BrowserForward,
   BrowserOriginAnswer,
   BrowserOriginDecision,
-  SessionBrowserTab,
+  BrowserTabReport,
+  BrowserTabSelection,
 } from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
 import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from './file-access'
@@ -377,10 +378,7 @@ export type MainToHost =
   | { type: 'host:browser-handed-back'; sessionId: string; durationMs: number }
   // The user answered a step on the session's page while no ask call waited for it.
   | { type: 'host:browser-ask-answered'; sessionId: string; outcome: ControlOutcome }
-  // The host's own desktop window's browser tabs for one session; empty clears what main reported.
-  | { type: 'host:browser-tabs'; sessionId: string; tabs: SessionBrowserTab[] }
-  // Replaces every session's browser tabs reported by main (on host start/restart or window close).
-  | { type: 'host:browser-tabs-sync'; sessions: Record<string, SessionBrowserTab[]> }
+  | BrowserTabReport
   // Local sessions whose browser target was explicitly bound in main (engine, profile, shared tab, or draft transfer).
   | { type: 'host:browser-bound'; sessionIds: string[] }
   // The floating label's buttons and the stop shortcut, for the session holding the computer.
@@ -902,6 +900,7 @@ export type HostToMain =
     }
   // The last running turn that used the session's page ended: the page is nobody's now.
   | { type: 'host:browser-turn-ended'; sessionId: string }
+  | ({ type: 'host:browser-select-tab' } & BrowserTabSelection)
   // Done or Skip on the card of a step the agent asked for, which the page's waiting call takes.
   | { type: 'host:browser-ask-answer'; sessionId: string; outcome: ControlOutcome }
   // An agent's device tool call for the device host; answered by device-result.

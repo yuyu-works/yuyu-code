@@ -50,6 +50,7 @@ import {
   type SteerReceipt,
 } from '../connection'
 import type { HostedContext } from '../driver'
+import { embeddedTextRef } from '../embedded-text'
 import { recheckLaunchCwd } from '../mapped-paths'
 import { formFields, isWebUrl } from '../elicitation'
 import { deleteEnv, getEnv, type Env } from '../find-command'
@@ -895,8 +896,8 @@ export function promptContent(blocks: readonly PromptBlock[]): ContentBlock[] {
         }
         break
       case 'resource': {
-        const { uri } = block.resource
-        const name = decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1)) || uri
+        const { uri, name: label } = embeddedTextRef(block.resource, 'link')
+        const name = label ?? (decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1)) || uri)
         content.push({ type: 'text', text: `[@${name}](${uri})` })
         if ('text' in block.resource) {
           content.push({
