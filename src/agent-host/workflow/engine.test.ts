@@ -46,6 +46,8 @@ import {
   type TaskSessions,
   type TaskStepStart,
 } from './engine'
+import { parseWorkflow } from './format'
+import { buildRemoteCreateParams } from './remote'
 import { createTaskGit, type MergeResult, type TaskGit } from './git'
 import { optionsOfPick, pickOfOptions } from './host-agents'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
@@ -11838,6 +11840,59 @@ steps:
     })
   })
 
+  it('sends a ceiling-only edit step to older hosts using the existing permission mode', async () => {
+    const calls: HostBridgeCall[] = []
+    const h = await harness({
+      workflows: {
+        audit: audit.replace(
+          '      permission: read-only',
+          '      host: mac-mini\n      project: repo\n      permission: accept-edits',
+        ),
+      },
+      remote: makeRemoteBridge(() => [{ path: '/remote/repo', name: 'repo' }], calls),
+    })
+    await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.audit!,
+      text: 'Review',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+    })
+    await h.settle()
+    const sent = calls.find((call) => call.kind === 'create_session')
+    if (!sent || sent.kind !== 'create_session') throw new Error('Missing remote session')
+    expect(sent.params.permissionMode).toBe('accept-edits')
+    expect(sent.params).not.toHaveProperty('ceiling')
+    expect(sent.params.options).not.toHaveProperty('ceiling')
+  })
+
+  it.each([
+    ['ask', false, 'ask'],
+    ['accept-edits', false, 'accept-edits'],
+    ['auto', false, 'auto'],
+    ['full-access', false, undefined],
+    ['full-access', true, 'ask'],
+  ] as const)('sends a remote %s ceiling with readOnly=%s', (ceiling, readOnly, expected) => {
+    const params = buildRemoteCreateParams({
+      step: parseWorkflow(audit).workflow!.steps[0]!,
+      pick: { agentId: 'codex', model: null, effort: null },
+      permission: { source: 'explicit', level: null, ceiling, readOnly },
+      projectPath: '/repo',
+      catalog: null,
+      promptText: 'Review',
+      title: 'Audit',
+      selfHostId: 'local',
+      coordinatorName: 'Local',
+      originSessionId: 'origin',
+    })
+    if (expected === undefined) {
+      expect(params).not.toHaveProperty('permissionMode')
+      expect(params.options).not.toHaveProperty('mode')
+    } else expect(params.permissionMode).toBe(expected)
+    if (readOnly) expect(params.options).toMatchObject({ mode: 'read-only' })
+    expect(params).not.toHaveProperty('ceiling')
+  })
+
   it('provides sandbox facts for read-only step grant decisions', async () => {
     const h = await harness({
       workflows: { audit },
@@ -15830,5 +15885,196 @@ steps:
     expect(hs.engine.allowsAutoFallback(autoReviewSid, 'codex~3' as AgentId, 'gpt-5.4')).toBe(false)
     expect(hs.engine.allowsAutoFallback(autoReviewSid, 'codex~2' as AgentId, 'gpt-5.4')).toBe(true)
     hs.engine.close()
+  })
+
+  it('resolves effective base permission before applying step options.permission ceiling without widening', async () => {
+    const cappedWorkflow = [
+      'format: 2',
+      'name: Capped Steps',
+      'steps:',
+      '  - id: ask-cap',
+      '    name: Ask Cap',
+      '    prompt: Plan carefully',
+      '    next: auto-cap',
+      '    options:',
+      '      permission: ask',
+      '  - id: auto-cap',
+      '    name: Auto Cap',
+      '    prompt: Execute within ceiling',
+      '    next: done',
+      '    options:',
+      '      permission: auto',
+    ].join('\n')
+
+    const claudeAskDefault: TaskPermissionPolicy = {
+      source: 'inherited',
+      level: 'ask',
+      agentId: 'claude-code',
+      mode: 'default',
+    }
+    const codexFullDefault: TaskPermissionPolicy = {
+      source: 'inherited',
+      level: 'full-access',
+      agentId: 'codex',
+      mode: 'agent-full-access',
+    }
+
+    // 1. Task started from unranked OpenCode plan mode:
+    //    - Step 1 (opencode, permission: ask) preserves opencode/plan with ceiling: 'ask'.
+    //    - Step 2 (pinned to claude-code, permission: auto) resolves claude-code's Ask default
+    //      first and keeps Ask instead of widening to Auto.
+    const h = await harness({
+      workflows: { capped: cappedWorkflow },
+      agents: [
+        agent('opencode', ['default'], { harness: 'opencode' }),
+        agent('claude-code', ['opus']),
+        agent('codex', ['gpt']),
+      ],
+      defaultPermission: (agentId) =>
+        agentId === 'claude-code'
+          ? claudeAskDefault
+          : agentId === 'codex'
+            ? codexFullDefault
+            : null,
+    })
+    const [wf] = await h.library.list()
+    const wfId = wf!.id
+
+    const unrankedTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Unranked plan task',
+      pace: 'balanced',
+      agentId: 'opencode',
+      options: { model: 'default', mode: 'plan' },
+      pins: {
+        'ask-cap': { agentId: 'opencode', model: 'default', effort: null },
+        'auto-cap': { agentId: 'claude-code', model: 'opus', effort: null },
+      },
+    })
+    await h.settle()
+    expect(unrankedTask.permission).toEqual({
+      source: 'explicit',
+      level: null,
+      agentId: 'opencode',
+      mode: 'plan',
+    })
+    expect(h.created[0]!.agentId).toBe('opencode')
+    expect(h.created[0]!.permission).toEqual({
+      source: 'explicit',
+      level: null,
+      agentId: 'opencode',
+      mode: 'plan',
+      ceiling: 'ask',
+    })
+
+    await h.engine.report(h.sessionOf(unrankedTask.id, 'ask-cap'), {
+      outcome: 'Done',
+      note: 'Plan ready',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(h.created[1]!.agentId).toBe('claude-code')
+    expect(h.created[1]!.permission).toEqual(claudeAskDefault)
+
+    // 2. Task with null policy (unranked starter without mode, no default for opencode):
+    //    - Step 1 (opencode, permission: ask) gets ceiling-only policy without granting a level.
+    //    - Step 2 pinned to claude-code (default Ask) with permission: auto stays Ask.
+    const nullTaskClaude = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Null policy task to Claude Ask',
+      pace: 'balanced',
+      agentId: 'opencode',
+      options: { model: 'default' },
+      pins: {
+        'ask-cap': { agentId: 'opencode', model: 'default', effort: null },
+        'auto-cap': { agentId: 'claude-code', model: 'opus', effort: null },
+      },
+    })
+    await h.settle()
+    expect(nullTaskClaude.permission).toBeUndefined()
+    expect(h.created[2]!.permission).toEqual({ source: 'explicit', level: null, ceiling: 'ask' })
+
+    await h.engine.report(h.sessionOf(nullTaskClaude.id, 'ask-cap'), {
+      outcome: 'Done',
+      note: 'Proceed to Claude',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(h.created[3]!.agentId).toBe('claude-code')
+    expect(h.created[3]!.permission).toEqual(claudeAskDefault)
+
+    // 3. Task with null policy stepping onto codex (configured default Full access) with
+    //    permission: auto narrows Full access down to Auto.
+    const nullTaskCodex = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Null policy task to Codex Full',
+      pace: 'balanced',
+      agentId: 'opencode',
+      options: { model: 'default' },
+      pins: {
+        'ask-cap': { agentId: 'opencode', model: 'default', effort: null },
+        'auto-cap': { agentId: 'codex', model: 'gpt', effort: null },
+      },
+    })
+    await h.settle()
+    expect(nullTaskCodex.permission).toBeUndefined()
+    await h.engine.report(h.sessionOf(nullTaskCodex.id, 'ask-cap'), {
+      outcome: 'Done',
+      note: 'Proceed to Codex',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(h.created[5]!.agentId).toBe('codex')
+    expect(h.created[5]!.permission).toEqual({ source: 'explicit', level: 'auto' })
+
+    // 4. Ranked task policy (ask) + wider step ceiling (auto) stays ask; ranked policy
+    //    (full-access) + narrower step ceilings narrow to ask and auto respectively.
+    const claudePins = {
+      'ask-cap': { agentId: 'claude-code' as const, model: 'opus', effort: null },
+      'auto-cap': { agentId: 'claude-code' as const, model: 'opus', effort: null },
+    }
+    const rankedAskTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Ranked ask task',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'ask',
+      pins: claudePins,
+    })
+    await h.settle()
+    expect(h.created[6]!.permission).toEqual({ source: 'explicit', level: 'ask' })
+    await h.engine.report(h.sessionOf(rankedAskTask.id, 'ask-cap'), {
+      outcome: 'Done',
+      note: 'Next',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(h.created[7]!.permission).toEqual({ source: 'explicit', level: 'ask' })
+
+    const rankedFullTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Ranked full-access task',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+      pins: claudePins,
+    })
+    await h.settle()
+    expect(h.created[8]!.permission).toEqual({ source: 'explicit', level: 'ask' })
+    await h.engine.report(h.sessionOf(rankedFullTask.id, 'ask-cap'), {
+      outcome: 'Done',
+      note: 'Next',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(h.created[9]!.permission).toEqual({ source: 'explicit', level: 'auto' })
+    h.engine.close()
   })
 })

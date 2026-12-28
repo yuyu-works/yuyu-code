@@ -2137,6 +2137,7 @@ export class AgentHost {
       settle: (...args) => this.sessions.routineSettled(...args),
       directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
       routineCreateTurn: (sessionId) => this.sessions.routineCreateTurn(sessionId),
+      sessionRank: (sessionId) => this.sessions.sessionPermissionRank(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       recordApplied: (...args) => this.sessions.routineApplied(...args),
     })

@@ -316,13 +316,22 @@ export function buildRemoteCreateParams(input: {
   from?: FromSession
 }): HostBridgeCreateSessionParams {
   const { step, pick, projectPath, permission, catalog, promptText, title } = input
-  const options = remoteSessionOptions(pick, permission, catalog)
+  // A ceiling alone must never grant full access on a paired host.
+  let portable = permission
+  if (permission?.level === null && (permission.ceiling || permission.readOnly)) {
+    const level = permission.readOnly ? 'ask' : permission.ceiling
+    portable =
+      level && level !== 'full-access'
+        ? { source: permission.source, level, ...(permission.readOnly ? { readOnly: true } : {}) }
+        : null
+  }
+  const options = remoteSessionOptions(pick, portable, catalog)
   const tools = stepToolSet(step.tools)
   return {
     agentId: pick.agentId,
     projectPath,
     options,
-    ...(permission?.level ? { permissionMode: permission.level } : {}),
+    ...(portable?.level ? { permissionMode: portable.level } : {}),
     ...(step.allowedPaths && step.allowedPaths.length > 0
       ? { allowedPaths: [...step.allowedPaths] }
       : {}),

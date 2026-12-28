@@ -14,6 +14,8 @@ import {
   installedFiles,
   serverApproved,
   serverInputReview,
+  ACCESS_DIGESTS_VERSION,
+  upgradeLegacyAccessDigests,
   type AddedAccess,
 } from './access'
 import { addedAllowances } from './allowances'
@@ -118,10 +120,14 @@ async function evaluateLocalManifest(
   checks.validate(record, pkg)
   const afterDigests = computePackageAccessDigests(pkg)
   // A digest computed now is never evidence of an earlier review.
+  const beforeDigests =
+    record.accessDigests && record.accessDigests.version !== ACCESS_DIGESTS_VERSION
+      ? upgradeLegacyAccessDigests(record.accessDigests, pkg, afterDigests)
+      : (record.accessDigests ?? null)
   const added = addedAccess(
     record.allowanceVersion === 2 ? contents : { ...contents, allows: [] },
     pkg.contents,
-    { before: record.accessDigests ?? null, after: afterDigests },
+    { before: beforeDigests, after: afterDigests },
   )
   const { missing } = serverInputReview(pkg.contents, contents, added.servers)
   for (const row of missing) {
