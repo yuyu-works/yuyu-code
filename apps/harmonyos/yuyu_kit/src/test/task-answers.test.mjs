@@ -2,6 +2,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as kit from '../main/ets/index.ts';
 import { parseTaskView } from '../../../entry/src/main/ets/state/WorkflowProtocol.ts';
 import { workflowParts } from '../../../entry/src/test/workflow-parts.mjs';
 import { controls, load, open, textOn } from './ets-page.mjs';
@@ -35,9 +36,11 @@ function dock(needs, shownNeed = '') {
   return { page, answered };
 }
 
-test('a review with only a note shows the note, and is answered', () => {
+test('a review with only a note shows the note, and is answered', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const { page, answered } = dock([check]);
   assert.match(String(textOn(page)), /Passed\nLooked at every page\./);
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
   page.noteText = 'Good';
   controls(page).filter(({ label }) => label.includes(workflowCopy('en').reviewApprove)).at(-1).press();
   assert.deepEqual(answered, [['r2', true, 'Good']]);
@@ -71,9 +74,9 @@ test('the dock stays on its item when another is answered, and keeps no note for
   assert.deepEqual([page.current().roundId, page.noteText], ['r3', '']);
   page.taskView = task([review, check, person]);
   assert.equal(page.current().roundId, 'r3');
-  page.turnPage(-1);
+  page.stepByHand(-1);
   assert.equal(page.current().roundId, 'r2');
-  page.turnPage(-1);
+  page.stepByHand(-1);
   assert.equal(page.current().roundId, 'r1');
 });
 

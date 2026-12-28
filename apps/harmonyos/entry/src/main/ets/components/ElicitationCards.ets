@@ -68,6 +68,7 @@ export struct ElicitationCard {
   @Prop online: boolean = true;
   @Prop isDark: boolean = false;
   @Prop answersInDock: boolean = false;
+  @Prop fieldAnchorPrefix: string = '';
   @State draft: ElicitationDraftState = { texts: {}, booleans: {}, lists: {}, touched: {} };
   @State expandedSettled: boolean = false;
   @State private pendingRev: number = 0;
@@ -77,6 +78,12 @@ export struct ElicitationCard {
   });
   onSubmitForm: (requestId: string, values: Record<string, ElicitationFormValue>) => Promise<void> = async () => {};
   onRespondOption: (requestId: string, optionId: string) => Promise<void> = async () => {};
+  onFieldFocus: (fieldId: string) => void = () => {};
+  onFieldBlur: (fieldId: string) => void = () => {};
+
+  private inputFieldId(key: string): string {
+    return this.fieldAnchorPrefix.length > 0 ? `${this.fieldAnchorPrefix}:elicit:${key}` : '';
+  }
 
   aboutToAppear(): void {
     const fields = this.request.elicitation?.fields;
@@ -446,6 +453,7 @@ export struct ElicitationCard {
                     text: this.draft.texts[field.key] ?? '',
                     placeholder: field.format ?? field.title,
                   })
+                    .id(this.inputFieldId(field.key))
                     .type(field.kind === 'number'
                       ? InputType.NUMBER_DECIMAL
                       : (field.format === 'email' ? InputType.Email : InputType.Normal))
@@ -456,6 +464,18 @@ export struct ElicitationCard {
                     .borderRadius(10)
                     .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                     .enabled(this.online && !this.isBusy())
+                    .onFocus((): void => {
+                      const id = this.inputFieldId(field.key);
+                      if (id.length > 0) this.onFieldFocus(id);
+                    })
+                    .onBlur((): void => {
+                      const id = this.inputFieldId(field.key);
+                      if (id.length > 0) this.onFieldBlur(id);
+                    })
+                    .onDisAppear((): void => {
+                      const id = this.inputFieldId(field.key);
+                      if (id.length > 0) this.onFieldBlur(id);
+                    })
                     .onChange((val: string): void => this.setText(field.key, val));
                 } else if (field.kind === 'boolean') {
                   Row() {

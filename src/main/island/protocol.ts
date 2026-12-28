@@ -15,6 +15,8 @@ export const ISLAND_PROTOCOL = 4
  * helper that does not say so, as every one before this, is sent only what its card has room for.
  */
 export const WHOLE_TEXT_FEATURE = 'wholeText'
+/** A helper can deny a pending grant while main is still verifying it. */
+export const DENY_DURING_REFRESH = 'denyDuringRefresh'
 
 /** The longest line either side sends, in bytes of UTF-8, the newline excluded. */
 export const MAX_LINE_BYTES = 1024 * 1024
@@ -83,6 +85,8 @@ export type IslandOptionStyle = 'deny' | 'allow_once' | 'allow_always' | 'normal
 /** What waits for the user's answer; the kinds the island cannot answer carry no options. */
 export interface IslandRequest {
   key: string
+  /** A permission can change while its entry key and text stay the same. */
+  requestId?: string
   /** The row of its session; null for a task's. */
   row: string | null
   /** The task that waits, by its title and the step's name; null for a session's request. */
@@ -167,6 +171,7 @@ export type AnswerResult =
 export type MainToIsland =
   | {
       type: 'hello'
+      features?: string[]
       protocol: number
       version: string
       locale: string
@@ -216,7 +221,14 @@ export type MainToIsland =
 
 export type IslandToMain =
   | { type: 'ready'; protocol: number; version: string; features?: string[] }
-  | { type: 'answer'; id: string; request: string; option: string; seen?: string }
+  | {
+      type: 'answer'
+      id: string
+      request: string
+      requestId?: string
+      option: string
+      seen?: string
+    }
   /** A row's session, or Kettu itself without one. */
   | { type: 'open'; row: string | null }
   /** What a request belongs to, to answer it in Kettu: its session or its task. */
@@ -283,7 +295,7 @@ export function parseIslandLineResult(line: string): ParseIslandLineResult {
       }
     }
     case 'answer': {
-      const { id, request, option, seen } = message
+      const { id, request, requestId, option, seen } = message
       const answerId = isId(id) ? id : undefined
       if (!isId(id)) {
         return { ok: false, reason: `answer.${idFailure('id', id)}` }
@@ -291,12 +303,23 @@ export function parseIslandLineResult(line: string): ParseIslandLineResult {
       if (!isId(request)) {
         return { ok: false, reason: `answer.${idFailure('request', request)}`, answerId }
       }
+      // Only an omitted identity is a legacy answer.
+      if (requestId !== undefined && !isId(requestId)) {
+        return { ok: false, reason: `answer.${idFailure('requestId', requestId)}`, answerId }
+      }
       if (!isId(option)) {
         return { ok: false, reason: `answer.${idFailure('option', option)}`, answerId }
       }
       return {
         ok: true,
-        message: { type: 'answer', id, request, option, ...(isId(seen) ? { seen } : {}) },
+        message: {
+          type: 'answer',
+          id,
+          request,
+          ...(requestId !== undefined ? { requestId } : {}),
+          option,
+          ...(isId(seen) ? { seen } : {}),
+        },
       }
     }
     case 'open': {

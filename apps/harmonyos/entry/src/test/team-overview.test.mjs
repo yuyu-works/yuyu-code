@@ -54,7 +54,7 @@ async function overview({ isAsking = true, before = () => {}, ...props } = {}) {
     /** Picks from the menu in the title bar. */
     choose(name) {
       page.openMoreMenu();
-      seen.menu.find(({ value }) => value.endsWith(name)).action();
+      seen.menu.find(({ label }) => label.endsWith(name)).action();
     },
   };
 }

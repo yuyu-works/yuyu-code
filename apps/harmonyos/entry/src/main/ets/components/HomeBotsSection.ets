@@ -9,6 +9,7 @@ import {
 } from '@yuyu/kit';
 import type { BotChannelView, BotView, HostSummary, Routine } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { botPauseActionKey } from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
 import { botV2Strings } from '../theme/BotV2Strings';
 import { projectStrings } from '../theme/ProjectStrings';
@@ -121,11 +122,9 @@ export struct HomeBotsSection {
     return bot.paused || !this.store.isHostConnected(bot.hostId);
   }
 
-  private async togglePause(bot: BotView): Promise<void> {
-    try {
-      await this.store.setBotPaused(bot.hostId, bot.id, !bot.paused);
-    } catch {
-    }
+  private togglePause(bot: BotView): void {
+    if (!this.store.isHostConnected(bot.hostId)) return;
+    void this.store.toggleBotPausedAction(bot.hostId, bot.id, !bot.paused, this.lang);
   }
 
   @Builder
@@ -144,11 +143,13 @@ export struct HomeBotsSection {
       MenuItem({ content: projectStrings(this.lang).openBot })
         .onClick((): void => this.onOpenBot(bot.hostId, bot.id));
       MenuItem({ content: projectStrings(this.lang).newChat })
+        .enabled(this.store.isHostConnected(bot.hostId))
         .onClick((): void => this.onOpenBotAction(bot.hostId, bot.id, 'new_chat'));
       MenuItem({ content: projectStrings(this.lang).tasks })
         .onClick((): void => this.onOpenBotAction(bot.hostId, bot.id, 'tasks'));
       MenuItem({ content: bot.paused ? projectStrings(this.lang).resume : projectStrings(this.lang).pause })
-        .onClick((): void => { void this.togglePause(bot); });
+        .enabled(this.store.isHostConnected(bot.hostId) && !this.store.isBotActionBusy(botPauseActionKey(bot.hostId, bot.id)))
+        .onClick((): void => { this.togglePause(bot); });
       MenuItem({ content: projectStrings(this.lang).botSettings })
         .onClick((): void => this.onOpenBotAction(bot.hostId, bot.id, 'settings'));
 

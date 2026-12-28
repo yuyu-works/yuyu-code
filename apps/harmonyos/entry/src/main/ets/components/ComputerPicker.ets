@@ -4,9 +4,9 @@
 import type { HostSignal, HostSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
-import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { ConnectionMark } from './ConnectionMark';

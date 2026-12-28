@@ -45,7 +45,6 @@ export interface OverviewStrings {
   alertHostReconnect: string;
   alertQuotaHigh: string;
   alertQuotaHighReset: string;
-  alertQuotaReached: string;
   alertQuotaAction: string;
   alertUpdateReady: string;
   alertUpdateAction: string;
@@ -131,6 +130,7 @@ export interface OverviewStrings {
   detailAllowAlways: string;
   detailAllowSession: string;
   detailDeny: string;
+  detailDenyAlways: string;
   detailApprovePlan: string;
   detailRequestChanges: string;
   detailSend: string;
@@ -293,7 +293,6 @@ const OVERVIEW_EN: OverviewStrings = {
   alertHostReconnect: 'Reconnect',
   alertQuotaHigh: '{name} plan limit at {pct}%',
   alertQuotaHighReset: '{name} plan limit at {pct}% (resets in {reset})',
-  alertQuotaReached: '{name} plan limit reached',
   alertQuotaAction: 'Usage',
   alertUpdateReady: 'Yuyu Code {version} is available',
   alertUpdateAction: 'Update',
@@ -375,6 +374,7 @@ const OVERVIEW_EN: OverviewStrings = {
   detailAllowAlways: 'Always allow',
   detailAllowSession: 'Allow for session',
   detailDeny: 'Deny',
+  detailDenyAlways: 'Always deny',
   detailApprovePlan: 'Approve plan',
   detailRequestChanges: 'Request changes',
   detailSend: 'Send',
@@ -534,7 +534,6 @@ const OVERVIEW_ZH: OverviewStrings = {
   alertHostReconnect: '重连电脑',
   alertQuotaHigh: '{name} 额度已用 {pct}%',
   alertQuotaHighReset: '{name} 额度已用 {pct}%（{reset}后重置）',
-  alertQuotaReached: '{name} 额度已达上限',
   alertQuotaAction: '查看用量',
   alertUpdateReady: '鱼鱼 Code {version} 新版本已就绪',
   alertUpdateAction: '前往更新',
@@ -616,6 +615,7 @@ const OVERVIEW_ZH: OverviewStrings = {
   detailAllowAlways: '总是允许',
   detailAllowSession: '本会话允许',
   detailDeny: '拒绝',
+  detailDenyAlways: '始终拒绝',
   detailApprovePlan: '批准并执行计划',
   detailRequestChanges: '打回修改',
   detailSend: '发送',

@@ -239,6 +239,14 @@ export function isBatchSafePermission(request: OpenRequest, isBotWork: boolean =
   return batchAllowOnceOption(perm) !== undefined && batchDenyOption(perm) !== undefined;
 }
 
+/** From this step of the text size on, a line that wraps needs the room of the button beside it. */
+const LARGE_TEXT_INDEX: number = 4;
+
+/** Whether "Reply instead" stands below the buttons of a session rather than beside the line above them. */
+export function replyStandsBelow(requests: number, expires: boolean, lineWraps: boolean, textSizeIndex: number): boolean {
+  return requests > 1 || expires || (lineWraps && textSizeIndex >= LARGE_TEXT_INDEX);
+}
+
 export function relativeDisplayPath(path: string, folder?: string): string {
   const trimmed = path.trim();
   if (trimmed.length === 0) return '';
@@ -328,6 +336,15 @@ export function requestVerdict(request: PermissionRequest): RequestVerdict {
   if (kind === 'reject_once' || kind === 'reject_always') return 'denied';
   if (kind === 'withdrawn') return 'withdrawn';
   return 'unknown';
+}
+
+/** The options in the agent's order, except that one that rejects for good never comes before one that rejects once. */
+export function rejectOnceFirst(options: PermissionOption[]): PermissionOption[] {
+  const rejects = options.filter((opt: PermissionOption): boolean => !permissionAllows(opt.kind));
+  const ordered = rejects.filter((opt: PermissionOption): boolean => opt.kind !== 'reject_always')
+    .concat(rejects.filter((opt: PermissionOption): boolean => opt.kind === 'reject_always'));
+  let next = 0;
+  return options.map((opt: PermissionOption): PermissionOption => permissionAllows(opt.kind) ? opt : ordered[next++]);
 }
 
 export function isBypassModeOption(option: PermissionOption): boolean {

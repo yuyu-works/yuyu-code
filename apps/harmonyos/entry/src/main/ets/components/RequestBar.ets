@@ -7,6 +7,7 @@ import type { AppStore } from '../state/AppStore';
 import type { NeedItem } from '../state/RequestStore';
 import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
+import { formatCount } from '../state/CountWords';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { AgentBubble } from './AgentMark';
@@ -261,7 +262,7 @@ export struct RequestBar {
             .height(30);
 
             Column({ space: 2 }) {
-              Text(projectStrings(this.lang).needYouCount.replace('{n}', String(this.items().length)))
+              Text(formatCount(this.items().length, projectStrings(this.lang).needsYouCount, projectStrings(this.lang).needYouCount))
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.att)

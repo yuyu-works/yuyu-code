@@ -1,5 +1,7 @@
 import { showAppAlert } from '../state/AppAlert';
 import type {
+  AnswerCheck,
+  AskedRequest,
   ArtifactSummary,
   BotGrantLevel,
   BotWorkBackup,
@@ -16,9 +18,12 @@ import type {
   ImageBlobRef,
   MediaItem,
   NoticeCardActions,
+  ModelWords,
   RetryTarget,
   OpenRequest,
+  BotRequest,
   OutlineEntry,
+  PinScope,
   QuestionAnswer,
   QueuedMessage,
   QueueMoveOutcome,
@@ -27,6 +32,7 @@ import type {
   SessionProviderView,
   SessionSummary,
   SessionViewer,
+  StepCheckPickItem,
   SwarmActivityCounts,
   SwarmPendingApproval,
   SwitchAgentBasic,
@@ -53,6 +59,7 @@ import {
   defaultBotChat,
   dockOpenRequests,
   editableEntryIds,
+  effectiveSessionPinScope,
   extractMediaReferencesFromMarkdown,
   filterSessionDockRequests,
   findInLoadedEntries,
@@ -73,12 +80,16 @@ import {
   resolveBotWorkFailure,
   resolveNoticeCardActionsMap,
   resolvePlainRetryExecution,
-  resolveSessionProviderModelLabel,
   resolveSwitchAgentExecution,
   resolveSwitchAgentTargets,
   resolveWorktreeGoneBarState,
   sanitizeOutlineEntries,
   sessionContinuesAtOf,
+  stepCheckDataOf,
+  AnswerNotShown,
+  AnswerPause,
+  askedRequestOf,
+  DockPlace,
   waitingOpenRequests,
   waitingPermission,
 } from '@yuyu/kit';
@@ -91,8 +102,10 @@ import type { AppStore } from '../state/AppStore';
 import { inputHistory, mergeComposerCommands } from '../state/ComposerInput';
 import type { SentText } from '../state/ComposerInput';
 import { ThreadPlace, type ReadingPlace } from '../state/ThreadPlace';
+import { ownAnswers } from '../state/HostSessions';
 import { sessionWorktreeQuestion } from '../state/WorktreeQuestions';
 import { resolveThreadRefBotChat, ThreadRefDirectory } from '../state/ThreadRefDirectory';
+import { scrollOffsetToShowField } from '../state/ThreadFieldScroll';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
 import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import { resolveLimitBackupAccount } from '../state/LimitBackupAccount';
@@ -117,6 +130,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
+import { overviewStrings } from '../theme/OverviewStrings';
 import { requestStrings } from '../theme/RequestStrings';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { scaledFont } from '../theme/Typography';
@@ -142,6 +156,8 @@ import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
 import { BotJobSheet } from '../components/PersonalAgentSheets';
 import type { BotJobSheetRequest } from '../components/PersonalAgentSheets';
+import { archiveSessionWithPinUndo, executePinChoice } from '../components/PinPlaceSheet';
+import type { PinTarget } from '../components/PinPlaceSheet';
 import { TurnDots } from '../components/TurnDots';
 import { RoutineRunBanner } from './RoutinePage';
 import { ComposerMenuLayer } from '../components/NewSessionComposer';
@@ -150,6 +166,7 @@ import { PlanStrip, planStripVisible } from '../components/PlanStrip';
 import { ReadOnlyBar } from '../components/ReadOnlyBar';
 import { askWorktreeRemoval } from '../components/WorktreeRemovalSheet';
 import { RequestDock } from '../components/RequestDock';
+import { BotLiveWorkStrip } from '../components/BotApprovalViews';
 import { RunStatusLine } from '../components/RunStatusLine';
 import { BoardWorkButton } from '../components/BoardWorkButton';
 import { SessionBarMenuLayer } from '../components/SessionBarMenus';
@@ -170,7 +187,9 @@ import {
 } from '../components/SessionSheets';
 import { SideChatSheet } from '../components/SideChatSheet';
 import { SubagentBar } from '../components/SubagentViews';
+import { SubagentInfoSheet } from '../components/SubagentInfoSheet';
 import { SwarmThreadApprovalRows } from '../components/SwarmMarks';
+import type { SwarmSidebarMember } from '../state/SwarmProtocol';
 import { StoreThreadEntryView, ThreadEntryView } from '../components/ThreadEntryView';
 import { ThreadRefDetailsSheet } from '../components/ThreadRefViews';
 import { ThreadCarriedRefsView } from '../components/ThreadRichCards';
@@ -179,6 +198,7 @@ import {
   BotWorkHeaderPill,
   ComputerUseLiveBanner,
 } from '../components/ThreadParityCards';
+import type { StepPickName } from '../components/ThreadParityCards';
 import { WorkLine } from '../components/WorkLine';
 import { WorkflowStopDialog } from '../components/WorkflowStopDialog';
 import { AudioClipView, LocalFilePreviewSheet, MediaViewerSheet } from '../components/MediaViewerSheet';
@@ -186,7 +206,7 @@ import { ArtifactViewerPage } from './ArtifactViewerPage';
 import { showAppToast } from '../components/ToastOverlay';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, KEYBOARD_UP_KEY } from '../entryability/EntryAbility';
 import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 
@@ -216,7 +236,7 @@ type ActiveSheetKind =
 export struct SessionDetailPage {
   private closed: boolean = false;
   private editor: TextAreaController = new TextAreaController();
-  @ObjectLink @Watch('syncThreadRefs') store: AppStore;
+  @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
   @Prop @Watch('searchChanged') searchEntryId: string = '';
   /** The finished request whose result the chat was opened for, as from its notification. */
@@ -227,10 +247,15 @@ export struct SessionDetailPage {
   @Prop showBackButton: boolean = true;
   @Prop showPanelButton: boolean = true;
   @Prop hideHeader: boolean = false;
-  @Prop hideComposer: boolean = false;
+  @Prop @Watch('syncDockPlace') hideComposer: boolean = false;
+  /** A task the Bot of this chat has running, shown on a strip above the bar. */
+  @Prop botWork: BotRequest | undefined = undefined;
+  @Prop botWorkCount: number = 0;
+  onOpenBotWork: () => void = () => {};
   @Prop isDark: boolean = false;
   @Prop topInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(KEYBOARD_UP_KEY) @Watch('onKeyboardChanged') keyboardUp: boolean = false;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
@@ -287,6 +312,13 @@ export struct SessionDetailPage {
   @State seenChangesKey: string = '';
   @State seenArtifactsCount: number = -1;
   @State suppressedDockSignature: string = '';
+  /** A card was handled elsewhere and folded a moment ago, so the ones near it moved; see `AnswerPause`. */
+  @State cardsWait: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  /** Tells a request that came up by itself while the composer stood there from one the user opened. */
+  private dockPlace: DockPlace = new DockPlace();
+  private writing: boolean = false;
+  private cardsPause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => { this.cardsWait = waits; });
   @State hasNewBelow: boolean = false;
   @State outlineEntries: OutlineEntry[] = [];
   @State editFromTargetId: string = '';
@@ -319,6 +351,15 @@ export struct SessionDetailPage {
   private place: ThreadPlace = new ThreadPlace();
   private resting?: ReadingPlace;
   private scrollTimer: number = -1;
+  private fieldRevealTimer: number = -1;
+  @State focusedFieldId: string = '';
+  private viewportHeight: number = 0;
+  private fieldScrolledAway: boolean = false;
+  private touchActive: boolean = false;
+  private touchDragging: boolean = false;
+  private touchStartY: number = 0;
+  private userScrollGesture: boolean = false;
+  private revealingFocusedField: boolean = false;
   private searchTimer: number = -1;
   private findTimer: number = -1;
   private toastTimer: number = -1;
@@ -346,6 +387,7 @@ export struct SessionDetailPage {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenBotChat: (hostId: string, botId: string, chatId: string, draftQuote?: string) => void = () => {};
+  onWriting: (writing: boolean) => void = () => {};
   onOpenBotMemory: () => void = () => {};
   onOpenBotTasks: (hostId: string, botId: string, requestId?: string) => void = () => {};
   onOpenNewBot: (hostId: string, prefill: NewBotPrefill) => void = () => {};
@@ -390,8 +432,10 @@ export struct SessionDetailPage {
   }
 
   aboutToAppear(): void {
+    this.closed = false;
     this.threadRefs.onPluginLink = (url: string): boolean => this.openPluginLink(url);
     this.threadRefs.onGitHub = (url: string): void => this.openGitHub(url);
+    this.cardsPause.setActive(this.hostForeground);
     this.threadRefs.onOpen = (target: ThreadRefTarget): void => this.openThreadRef(target);
     this.threadRefs.onDetails = (target: ThreadRefTarget): void => {
       if (this.threadRefs.find(target) === null) return;
@@ -402,6 +446,30 @@ export struct SessionDetailPage {
     this.revealJob();
     this.store.ensureSessionLimits?.(this.sessionId);
     this.store.refreshSwarmMemberAsks(this.sessionId);
+    if (this.isSubAgentSession()) {
+      const above = this.store.sessionAboveSubagent(this.sessionId);
+      if (above.length > 0) this.store.ensureParentModelMenus(above);
+    }
+  }
+
+  onForegroundChanged(): void {
+    this.cardsPause.setActive(this.hostForeground);
+  }
+
+  onStoreChanged(): void {
+    this.syncThreadRefs();
+    this.syncDockPlace();
+    if (this.store.activeThread.sessionId !== this.sessionId) return;
+    this.cardsPause.showCards(waitingOpenRequests(
+      this.store.activeThread.entries,
+      this.store.workflowSuggestionsFor(this.sessionId),
+    ).map((r: OpenRequest): AskedRequest => askedRequestOf(this.sessionId, r)));
+  }
+
+  /** Before the change is drawn, so that the dock learns how it came up. */
+  syncDockPlace(): void {
+    if (this.store.activeThread.sessionId !== this.sessionId) return;
+    this.dockPlace.update(this.shouldShowRequestDock(), this.store.readySession === this.sessionId, this.writing);
   }
 
   private openGitHub(url: string): void {
@@ -479,7 +547,8 @@ export struct SessionDetailPage {
     this.pluginLink = undefined;
     const hostId = this.resolvedHostId();
     if (this.sessionId.startsWith(hostId + '/')) void this.store.refreshPluginRefs?.(hostId);
-    this.syncThreadRefs();
+    this.cardsPause.leave();
+    this.writing = false;
     this.expandedKeys = [];
     this.barMenu = 'none';
     this.renaming = false;
@@ -495,6 +564,8 @@ export struct SessionDetailPage {
     this.seenChangesKey = '';
     this.seenArtifactsCount = -1;
     this.suppressedDockSignature = '';
+    this.dockPlace.open();
+    this.onStoreChanged();
     this.hasNewBelow = false;
     this.place = new ThreadPlace();
     this.outlineEntries = [];
@@ -516,9 +587,20 @@ export struct SessionDetailPage {
     this.switchAgentSource = 'limit_card';
     this.noticeActionBusy = false;
     this.pending.reset();
+    this.focusedFieldId = '';
+    this.fieldScrolledAway = false;
+    this.touchActive = false;
+    this.touchDragging = false;
+    this.userScrollGesture = false;
+    this.revealingFocusedField = false;
+    clearTimeout(this.fieldRevealTimer);
     clearTimeout(this.findTimer);
     clearTimeout(this.mentionSearchTimer);
     this.store.ensureSessionLimits?.(this.sessionId);
+    if (this.isSubAgentSession()) {
+      const above = this.store.sessionAboveSubagent(this.sessionId);
+      if (above.length > 0) this.store.ensureParentModelMenus(above);
+    }
     if (this.store.hasSwarmFor(this.sessionId)) {
       void this.store.ensureSwarmSnapshot(this.sessionId);
       this.store.refreshSwarmMemberAsks(this.sessionId);
@@ -541,8 +623,10 @@ export struct SessionDetailPage {
     setTargetSightViewportHeight(0, this.sightViewportOwner);
     this.pluginLinkGeneration++;
     this.threadRefs.dispose();
+    this.cardsPause.dispose();
     this.cancelSearch();
     this.stopRevealing();
+    clearTimeout(this.fieldRevealTimer);
     clearTimeout(this.findTimer);
     clearTimeout(this.toastTimer);
     clearTimeout(this.mentionSearchTimer);
@@ -829,10 +913,11 @@ export struct SessionDetailPage {
   }
 
   private toBottom(): void {
+    if (this.focusedFieldId && this.focusedFieldId.length > 0) return;
     clearTimeout(this.scrollTimer);
     const generation = this.scrollGeneration;
     this.scrollTimer = setTimeout((): void => {
-      if (generation !== this.scrollGeneration || !this.followReplies || this.searching) return;
+      if (generation !== this.scrollGeneration || !this.followReplies || this.searching || this.focusedFieldId) return;
       // Not scrollEdge: it glides, which looks like a scroll by hand and stops the following.
       this.scroller.scrollTo({ xOffset: 0, yOffset: this.contentHeight });
     }, 16);
@@ -848,7 +933,7 @@ export struct SessionDetailPage {
 
   private listLaidOut(): void {
     // The keyboard makes the list lower, which leaves its end out of sight.
-    if (this.followReplies) this.toBottom();
+    if (this.followReplies && !this.focusedFieldId) this.toBottom();
   }
 
   private contentLaidOut(old: Area, next: Area): void {
@@ -858,7 +943,10 @@ export struct SessionDetailPage {
     const grew = width === Number(old.width) && height > this.contentHeight + 4;
     this.contentHeight = height;
     const back = this.place.laidOut(width, this.scroller.currentOffset().yOffset);
-    if (this.followReplies) {
+    if (this.focusedFieldId) {
+      if (grew) this.hasNewBelow = true;
+      if (this.keyboardUp && !this.fieldScrolledAway) this.scheduleKeepFocusedFieldVisible();
+    } else if (this.followReplies) {
       this.toBottom();
     } else if (back !== undefined) {
       this.toPlace(back);
@@ -867,28 +955,180 @@ export struct SessionDetailPage {
     }
   }
 
+  /** Goes to the end and stays there as replies come in, until the user scrolls away. */
   private followToEnd(): void {
     this.cancelSearch();
     clearTimeout(this.revealTimer);
+    this.focusedFieldId = '';
+    this.fieldScrolledAway = false;
+    this.userScrollGesture = false;
+    clearTimeout(this.fieldRevealTimer);
     this.followReplies = true;
     this.hasNewBelow = false;
     this.toBottom();
   }
 
+  private onTranscriptTouch(event: TouchEvent): void {
+    if (event.type === TouchType.Down) {
+      this.cancelSearch();
+      this.touchActive = true;
+      this.touchDragging = false;
+      this.touchStartY = event.touches.length > 0 ? event.touches[0].y : 0;
+    } else if (event.type === TouchType.Move) {
+      if (this.touchActive && !this.touchDragging && event.touches.length > 0) {
+        if (Math.abs(event.touches[0].y - this.touchStartY) >= 8) {
+          this.touchDragging = true;
+          this.userScrollGesture = true;
+        }
+      }
+    } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      this.touchActive = false;
+      this.touchDragging = false;
+    }
+  }
+
+  private willScroll(y: number, state: ScrollState, source: ScrollSource): void | OffsetResult {
+    if (this.searching || this.revealingFocusedField) return;
+    if (!this.focusedFieldId || this.focusedFieldId.length === 0 || this.fieldScrolledAway) return;
+    if (source === ScrollSource.DRAG || source === ScrollSource.OTHER_USER_INPUT ||
+      source === ScrollSource.SCROLL_BAR || source === ScrollSource.SCROLL_BAR_FLING) {
+      this.userScrollGesture = true;
+      return;
+    }
+    if (source === ScrollSource.FLING && this.userScrollGesture) return;
+    // Block system keyboard-resize auto-scrolling while keeping a focused thread input visible.
+    if (y !== 0 && state !== ScrollState.Idle) {
+      return { xOffset: 0, yOffset: 0 };
+    }
+  }
+
+  private onScrollStopped(): void {
+    if (!this.touchActive) this.userScrollGesture = false;
+    if (this.focusedFieldId && this.focusedFieldId.length > 0 &&
+      !this.fieldScrolledAway && this.keyboardUp && !this.revealingFocusedField) {
+      this.keepFocusedFieldVisible();
+    }
+  }
+
+  /**
+   * Only the user scrolling up stops following. An idle list also moves by itself: it gets taller
+   * when the keyboard closes, and shorter when a part of it folds.
+   */
   private didScroll(y: number, state: ScrollState): void {
     const atEnd = this.scroller.isAtEnd();
-    this.place.scrolled(y, state !== ScrollState.Idle, atEnd);
-    // The keyboard can move the list before ArkUI reports its new end.
-    if (this.searching || state === ScrollState.Idle) return;
-    this.cancelSearch();
+    this.place.scrolled(y, state !== ScrollState.Idle && (!this.focusedFieldId || this.userScrollGesture), atEnd);
+    if (this.searching || state === ScrollState.Idle) {
+      if (state === ScrollState.Idle && !this.touchActive) this.userScrollGesture = false;
+      if (state === ScrollState.Idle && this.focusedFieldId && this.focusedFieldId.length > 0 &&
+        !this.fieldScrolledAway && this.keyboardUp && !this.revealingFocusedField) {
+        this.keepFocusedFieldVisible();
+      }
+      return;
+    }
+    if (this.focusedFieldId && this.focusedFieldId.length > 0) {
+      if (!this.userScrollGesture) {
+        // Non-user scroll (such as ArkUI's keyboard-resize avoidance animation or our own reveal
+        // scroll): never treat it as the user scrolling away or turn off followReplies.
+        if (!this.fieldScrolledAway && !this.revealingFocusedField) {
+          this.keepFocusedFieldVisible();
+          this.scheduleKeepFocusedFieldVisible();
+        }
+        return;
+      }
+      this.cancelSearch();
+      this.fieldScrolledAway = true;
+      clearTimeout(this.fieldRevealTimer);
+    } else {
+      this.cancelSearch();
+    }
     clearTimeout(this.revealTimer);
     if (atEnd) {
       this.followReplies = true;
       this.hasNewBelow = false;
     } else if (y < 0) {
       this.followReplies = false;
+    } else if (this.followReplies && (!this.focusedFieldId || this.focusedFieldId.length === 0)) {
+      this.toBottom();
+    }
+  }
+
+  private onThreadFieldFocus(fieldId: string): void {
+    if (fieldId.length === 0) return;
+    this.focusedFieldId = fieldId;
+    this.fieldScrolledAway = false;
+    this.userScrollGesture = false;
+    clearTimeout(this.scrollTimer);
+    this.scheduleKeepFocusedFieldVisible();
+  }
+
+  private onThreadFieldBlur(fieldId: string): void {
+    if (this.focusedFieldId !== fieldId) return;
+    this.focusedFieldId = '';
+    this.fieldScrolledAway = false;
+    clearTimeout(this.fieldRevealTimer);
+  }
+
+  onKeyboardChanged(): void {
+    if (!this.keyboardUp) {
+      if (this.followReplies && (!this.focusedFieldId || this.focusedFieldId.length === 0)) {
+        this.toBottom();
+      }
+      return;
+    }
+    if (this.focusedFieldId && this.focusedFieldId.length > 0) {
+      this.fieldScrolledAway = false;
+      this.userScrollGesture = false;
+      this.scheduleKeepFocusedFieldVisible();
     } else if (this.followReplies) {
       this.toBottom();
+    }
+  }
+
+  private onViewportAreaChanged(nextHeight: number): void {
+    const prevHeight = this.viewportHeight;
+    this.viewportHeight = nextHeight;
+    if (prevHeight <= 0 || Math.abs(nextHeight - prevHeight) <= 1) return;
+    if (this.focusedFieldId && this.focusedFieldId.length > 0) {
+      if (nextHeight < prevHeight) {
+        this.fieldScrolledAway = false;
+        this.userScrollGesture = false;
+      }
+      if (!this.fieldScrolledAway) this.scheduleKeepFocusedFieldVisible();
+    } else if (nextHeight < prevHeight && this.followReplies) {
+      this.toBottom();
+    }
+  }
+
+  private scheduleKeepFocusedFieldVisible(): void {
+    clearTimeout(this.fieldRevealTimer);
+    const targetField = this.focusedFieldId;
+    const generation = this.scrollGeneration;
+    this.fieldRevealTimer = setTimeout((): void => {
+      if (generation !== this.scrollGeneration || this.focusedFieldId !== targetField || this.searching) return;
+      this.keepFocusedFieldVisible();
+    }, 16);
+  }
+
+  private keepFocusedFieldVisible(): void {
+    if (!this.focusedFieldId || this.focusedFieldId.length === 0 || this.searching) return;
+    const context = this.getUIContext();
+    const components = context.getComponentUtils();
+    const viewport = components.getRectangleById(`transcript:${encodeURIComponent(this.sessionId)}`);
+    const target = components.getRectangleById(this.focusedFieldId);
+    const nextY = scrollOffsetToShowField(
+      this.scroller.currentOffset().yOffset,
+      context.px2vp(viewport.windowOffset.y),
+      context.px2vp(viewport.size.height),
+      context.px2vp(target.windowOffset.y),
+      context.px2vp(target.size.height),
+    );
+    if (nextY !== null) {
+      this.revealingFocusedField = true;
+      try {
+        this.scroller.scrollTo({ xOffset: 0, yOffset: nextY });
+      } finally {
+        this.revealingFocusedField = false;
+      }
     }
   }
 
@@ -906,6 +1146,17 @@ export struct SessionDetailPage {
       hasPendingSwitch: this.store.activeDraft.switchAgentId.length > 0,
       effectiveProvider: this.activeSessionProvider(),
     });
+  }
+
+  /** Whether the plan shown is what the turn that runs works through. */
+  private isPlanRunning(): boolean {
+    return this.isThreadRunning() && this.store.activeThread.planOwnTurn === true;
+  }
+
+  /** When the running turn began, by this phone's clock; 0 when the computer did not say. */
+  private turnStartedAt(): number {
+    const at = this.store.activeThread.startedAt ?? 0;
+    return at > 0 ? this.store.onPhoneClock(this.sessionId.split('/')[0], at) : 0;
   }
 
   private reachedPlanLimit(): UsageLimitsWindow | null {
@@ -1749,7 +2000,7 @@ export struct SessionDetailPage {
 
   private showsAlsoOpenCapsule(): boolean {
     return !this.finding &&
-      !planStripVisible(this.store.activeThread.plan ?? [], this.isThreadRunning()) &&
+      !planStripVisible(this.store.activeThread.plan ?? [], this.isPlanRunning()) &&
       !this.showsBotWorkHeaderPill() &&
       this.otherViewers().length > 0;
   }
@@ -1977,6 +2228,19 @@ export struct SessionDetailPage {
     return (this.store.activeThread.origin ?? this.store.activeSummary?.origin) === 'subagent';
   }
 
+  private activeSwarmMember(): SwarmSidebarMember | undefined {
+    if (!this.isSubAgentSession() || this.store.swarmRevision < 0) return undefined;
+    const parentId = this.parentSessionSummary()?.id ?? '';
+    if (parentId.length === 0) return undefined;
+    const members = this.store.swarmSidebarMembersFor(parentId);
+    for (let i = 0; i < members.length; i++) {
+      if (members[i].sessionId === this.sessionId || members[i].summary?.id === this.sessionId) {
+        return members[i];
+      }
+    }
+    return undefined;
+  }
+
   private isBotWorkDirectRestricted(): boolean {
     return this.isBotWorkSession() && this.store.isBotWorkDirectRestricted(this.sessionId);
   }
@@ -2122,16 +2386,9 @@ export struct SessionDetailPage {
     return false;
   }
 
-  private activeProviderName(): string {
-    const prov = this.activeSessionProvider();
-    if (prov === null) return '';
-    return this.store.providerForHost(this.resolvedHostId(), prov.providerId)?.name ?? prov.providerId;
-  }
-
-  private activeProviderModelName(): string {
-    const prov = this.activeSessionProvider();
-    if (prov === null) return '';
-    return resolveSessionProviderModelLabel(prov, this.store.providersForHost(this.resolvedHostId()));
+  private chosenModelWords(): ModelWords | null {
+    return this.store.chosenModelWords(this.resolvedHostId(), this.resolvedAgentId(), this.activeSessionProvider(),
+      this.store.activeThread.config ?? []);
   }
 
   private parentSessionSummary(): SessionSummary | undefined {
@@ -2434,6 +2691,20 @@ export struct SessionDetailPage {
       this.store.botJobContext(hostId, this.sessionId).chatBotId.length > 0;
   }
 
+  /** Recheck the visible request after identity verification, just before either route sends. */
+  private threadAnswerCheck(entryId: string): AnswerCheck {
+    const sessionId = this.sessionId;
+    return (sentTo: string): void => {
+      if (!this.closed && this.hostForeground && !this.cardsWait && this.sessionId === sessionId &&
+        this.store.readySession === sessionId && this.store.activeThread.sessionId === sessionId) {
+        const entry = this.store.activeThread.entries.find((row: ThreadEntry): boolean => row.id === entryId);
+        if (entry?.permission?.requestId === sentTo && entry.permission.resolvedOptionId === undefined) return;
+        if (entry?.question?.requestId === sentTo && !entry.question.submitted) return;
+      }
+      throw new AnswerNotShown(overviewStrings(this.strings.language).detailItemChanged);
+    };
+  }
+
   private isStoreBackedRow(row: ConversationRow): boolean {
     const entry = row.entries[0];
     if (entry === undefined) return false;
@@ -2458,6 +2729,16 @@ export struct SessionDetailPage {
       kind === 'routine_change' || kind === 'task_delivery' ||
       kind === 'ssh_access' || kind === 'ssh_exec' || kind === 'ssh_alert' ||
       kind === 'artifact' || kind === 'ref';
+  }
+
+  /** Who the picks of a step check name, by the agents and the models of the session's computer. */
+  private stepPickNames(entry: ThreadEntry | undefined): StepPickName[] {
+    const hostId = this.resolvedHostId();
+    return (stepCheckDataOf(entry)?.picks ?? []).map((pick: StepCheckPickItem): StepPickName => ({
+      agent: this.store.agentDisplayName(hostId, pick.agentId),
+      model: pick.model !== undefined && pick.model.length > 0
+        ? this.store.modelWordsFor(hostId, pick.agentId, pick.model) : undefined,
+    }));
   }
 
   private nonDuplicateCarriedRefs(entry: ThreadEntry | undefined): CarriedContentRef[] {
@@ -2683,16 +2964,21 @@ export struct SessionDetailPage {
                     folder: this.resolvedFolder(),
                     running: this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission',
                     answersInDock: this.shouldShowRequestDock(),
+                    answersWait: this.cardsWait,
                     row, palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
                     anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
                     online: this.store.readySession === this.sessionId &&
                       this.store.activeHost?.connection !== 'offline',
                     isDark: this.isDark,
                     highlightedEntryId: this.flashEntryId,
-                    onResolvePermission: (requestId: string, optionId: string, note?: string): Promise<void> =>
-                      this.store.resolvePermission(this.sessionId, requestId, optionId, note),
-                    onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
-                      this.store.submitQuestion(this.sessionId, requestId, answers),
+                    onResolvePermission: async (requestId: string, optionId: string, note?: string): Promise<void> => {
+                      await this.store.resolvePermission(this.sessionId, requestId, optionId, note,
+                        this.threadAnswerCheck(row.entries[0].id));
+                    },
+                    onSubmitQuestion: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
+                      await this.store.submitQuestion(this.sessionId, requestId, answers,
+                        this.threadAnswerCheck(row.entries[0].id));
+                    },
                     onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
                     onOpenBot: (hostId: string, botId: string): void => this.onOpenBot(hostId, botId),
                     onOpenBotTasks: (hostId: string, botId: string): void => this.onOpenBotTasks(hostId, botId),
@@ -2716,6 +3002,8 @@ export struct SessionDetailPage {
                       this.compareDecision = decEntry;
                       this.compareInitialOptionId = selectedOptionId;
                     },
+                    onFieldFocus: (fieldId: string): void => this.onThreadFieldFocus(fieldId),
+                    onFieldBlur: (fieldId: string): void => this.onThreadFieldBlur(fieldId),
                   });
                 } else {
                   if (row.entries[0]?.kind === 'turn_end') {
@@ -2737,6 +3025,7 @@ export struct SessionDetailPage {
                     online: this.store.readySession === this.sessionId &&
                       this.store.activeHost?.connection !== 'offline',
                     canFork: this.canForkSession(),
+                    pickNames: this.stepPickNames(row.entries[0]),
                     blobUrls: this.store.sessionBlobsByKey,
                     blobsRevision: this.store.sessionBlobsRevision,
                     noticeActions: row.entries[0]?.kind === 'notice'
@@ -2793,7 +3082,7 @@ export struct SessionDetailPage {
               if (this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission') {
                 RunStatusLine({
                   status: this.store.activeThread.status, entries: this.store.activeThread.entries,
-                  startedAt: this.store.activeThread.startedAt ?? 0, tokens: this.store.activeThread.tokensUsed ?? 0,
+                  startedAt: this.turnStartedAt(), tokens: this.store.activeThread.tokensUsed ?? 0,
                   palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -2838,16 +3127,21 @@ export struct SessionDetailPage {
               .padding({
                 left: THREAD_HORIZONTAL_INSET_VP,
                 right: THREAD_HORIZONTAL_INSET_VP,
-                top: planStripVisible(this.store.activeThread.plan ?? [], this.isThreadRunning()) ? 52 : 16,
+                top: planStripVisible(this.store.activeThread.plan ?? [], this.isPlanRunning()) ? 52 : 16,
                 bottom: 18,
               })
               .onAreaChange((old: Area, next: Area): void => this.contentLaidOut(old, next));
           }.id(`transcript:${encodeURIComponent(this.sessionId)}`).width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
-            .onTouch((event: TouchEvent): void => {
-              if (event.type === TouchType.Down) this.cancelSearch();
+            .onAreaChange((_old: Area, next: Area): void => {
+              setTargetSightViewportHeight(Number(next.height), this.sightViewportOwner);
+              this.onViewportAreaChanged(Number(next.height));
+              this.listLaidOut();
             })
-            .onAreaChange((_old: Area, next: Area): void => { setTargetSightViewportHeight(Number(next.height), this.sightViewportOwner); this.listLaidOut(); })
-            .onDidScroll((_x: number, y: number, state: ScrollState): void => this.didScroll(y, state));
+            .onTouch((event: TouchEvent): void => this.onTranscriptTouch(event))
+            .onWillScroll((_x: number, y: number, state: ScrollState, source: ScrollSource): void | OffsetResult =>
+              this.willScroll(y, state, source))
+            .onDidScroll((_x: number, y: number, state: ScrollState): void => this.didScroll(y, state))
+            .onScrollStop((): void => this.onScrollStopped());
           Column().width('100%').height(18)
             .linearGradient({ angle: 180, colors: [[this.palette.app, 0], ['#00' + this.palette.app.substring(1), 1]] })
             .hitTestBehavior(HitTestMode.None);
@@ -2858,7 +3152,7 @@ export struct SessionDetailPage {
             palette: this.palette,
             isDark: this.isDark,
             textSizeIndex: this.store.textSizeIndex,
-            running: this.isThreadRunning(),
+            running: this.isPlanRunning(),
             label: sessionStrings(this.strings.language).plan,
           });
 
@@ -2881,7 +3175,7 @@ export struct SessionDetailPage {
             .hitTestBehavior(HitTestMode.Transparent);
           }
 
-          if (!this.followReplies) {
+          if (!this.followReplies && !(this.focusedFieldId.length > 0 && this.keyboardUp)) {
             Column() {
               Blank();
               Stack({ alignContent: Alignment.TopEnd }) {
@@ -2942,15 +3236,36 @@ export struct SessionDetailPage {
             .fontColor(this.store.sessionIssue === 'unsure' ? this.palette.warning : this.palette.danger).fontSize(scaledFont(13, this.store.textSizeIndex))
             .padding({ left: 16, right: 16, top: 6, bottom: 2 }).width('100%');
         }
+        // In the column, so it stands above whatever the bar is: the composer or a question card of any height.
+        // Not while typing: the keyboard leaves little room, and a note in a question card has to stay in sight.
+        if (this.botWork !== undefined && !this.keyboardUp) {
+          Column() {
+            BotLiveWorkStrip({
+              request: this.botWork!,
+              palette: this.palette,
+              lang: this.strings.language,
+              textSizeIndex: this.store.textSizeIndex,
+              reduceMotion: this.store.reduceMotion,
+              activeCount: this.botWorkCount,
+              onTap: (): void => this.onOpenBotWork(),
+            });
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 4, bottom: 6 });
+        }
         if (!this.hideComposer && this.isSubAgentSession()) {
           SubagentBar({
+            store: this.store,
+            sessionId: this.sessionId,
             session: this.store.activeSummary,
-            parentTitle: this.parentSessionSummary()?.title ?? '',
             thread: this.store.activeThread,
             online: this.store.isLive(this.sessionId),
+            clockOffset: this.store.onPhoneClock(this.sessionId.split('/')[0], 0),
             palette: this.palette,
             strings: this.strings,
             textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark,
+            swarmMember: this.activeSwarmMember(),
             onStop: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'cancel'),
             onOpenInfo: (): void => this.openSheet('info'),
           });
@@ -3083,8 +3398,12 @@ export struct SessionDetailPage {
               isDark: this.isDark,
               hideReplyInstead: this.isBotWorkSession(),
               inBotWorkSession: this.isBotWorkSession(),
-              onReplyInstead: (): void => { this.suppressedDockSignature = this.dockSignature(); },
-              onAnswered: (): void => { this.suppressedDockSignature = ''; },
+              arrival: this.dockPlace.entry,
+              onReplyInstead: (): void => {
+                this.suppressedDockSignature = this.dockSignature();
+                this.syncDockPlace();
+              },
+              onAnswered: (): void => { this.suppressedDockSignature = ''; this.syncDockPlace(); },
               onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
               onOpenRequest: (entryId: string): void => this.jumpToOutlineEntry(entryId),
               onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
@@ -3197,7 +3516,10 @@ export struct SessionDetailPage {
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.control)
-                .onClick((): void => { this.suppressedDockSignature = ''; });
+                .onClick((): void => {
+                  this.dockPlace.ask();
+                  this.suppressedDockSignature = '';
+                });
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 7, bottom: 7 })
@@ -3219,7 +3541,12 @@ export struct SessionDetailPage {
             threadRefs: this.threadRefs,
             cardInset: this.splitDetail ? THREAD_HORIZONTAL_INSET_VP : 0,
             editor: this.editor,
+            onWriting: (writing: boolean): void => {
+              this.writing = writing;
+              this.onWriting(writing);
+            },
             session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,
+            clockOffset: this.store.onPhoneClock(this.sessionId.split('/')[0], 0),
             projectIcon: this.store.activeSummary !== undefined
               ? this.store.projectIconFor(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
               : undefined,
@@ -3227,8 +3554,7 @@ export struct SessionDetailPage {
               ? this.store.projectIsRepo(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
               : false,
             activeProvider: this.activeSessionProvider(),
-            activeProviderName: this.activeProviderName(),
-            activeProviderModelName: this.activeProviderModelName(),
+            modelWords: this.chosenModelWords(),
             providers: this.store.providersForHost(this.resolvedHostId()),
             officialDisabled: this.sessionOfficialDisabled(),
             hasUsableProvider: this.sessionBoundProviders().length > 0,
@@ -3318,6 +3644,9 @@ export struct SessionDetailPage {
               this.geometry = geometry;
             },
           });
+        } else if (this.botWork !== undefined) {
+          // No bar, as when the app starts with the computer away: the strip keeps clear of the screen's edge.
+          Column().width('100%').height(this.bottomInset);
         }
       }.width('100%').height('100%').backgroundColor(this.palette.app)
         .onTouch((event: TouchEvent): void => {
@@ -3339,6 +3668,7 @@ export struct SessionDetailPage {
           parentSession: this.parentSessionSummary(),
           agentDisplayName: this.store.agentNameForHost(
             this.resolvedHostId(), this.store.activeThread.agentId || this.store.activeSummary?.agentId || ''),
+          modelWords: this.chosenModelWords(),
           hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
           agentOptions: this.store.agentOptionsByHost[this.resolvedHostId()] ?? [],
           providers: this.store.providersForHost(this.resolvedHostId()),
@@ -3355,6 +3685,8 @@ export struct SessionDetailPage {
             this.store.botById(this.activeBotHomeHostId(), this.store.activeSummary!.bot!.botId) !== undefined,
           outlineCount: this.outlineEntries.length,
           supportsBranches: this.supportsNativeBranches(),
+          supportsSidebarPins: this.store.hostSupportsSidebarPins(this.resolvedHostId()),
+          showComputerPinPlace: this.store.showsComputerPinPlace(),
           palette: this.palette,
           strings: this.strings,
           textSizeIndex: this.store.textSizeIndex,
@@ -3369,9 +3701,20 @@ export struct SessionDetailPage {
           onOpenSideChat: (): void => this.openSheet('sideChat'),
           onOpenInfo: (): void => this.openSheet('info'),
           onStartRename: (): void => this.startRename(),
-          onTogglePin: (): void => {
-            const nextPinned = this.store.activeSummary?.pinned !== true;
-            void this.store.pinSession(this.sessionId, nextPinned);
+          onPickPinScope: (scope: PinScope | null): void => {
+            const s = this.store.activeSummary;
+            const hostId = this.resolvedHostId();
+            const target: PinTarget = {
+              kind: 'session',
+              hostId,
+              hostName: this.store.hostById(hostId)?.name ?? s?.hostName ?? '',
+              title: s?.title ?? '',
+              sessionId: this.sessionId,
+              isScratch: s !== undefined && (s.scratch === true || s.projectPath.length === 0),
+              currentScope: s !== undefined ? effectiveSessionPinScope(s.pinnedAt, s.pinScope) : null,
+              outOfView: true,
+            };
+            void executePinChoice(this.store, target, scope, this.strings.language, this.getUIContext());
           },
           onFork: (): void => this.openForkFlow(''),
           onNewSubSession: (): void => this.onSubSessions(this.sessionId, 'newSubSession'),
@@ -3381,7 +3724,7 @@ export struct SessionDetailPage {
           },
           onToggleMute: (): void => {
             const nextMuted = !this.store.isSessionMuted(this.sessionId);
-            void this.store.setSessionMuted(this.sessionId, nextMuted);
+            void this.store.toggleSessionMutedAction(this.sessionId, nextMuted, this.strings.language);
           },
           onOpenPullRequest: (url: string): void => this.openGitHub(url),
           onStop: (): void => this.runSessionAction('cancel'),
@@ -3394,7 +3737,7 @@ export struct SessionDetailPage {
           },
           onRemoveWorktree: (): void => this.openRemoveWorktree(),
           onArchive: (): void => {
-            void this.store.archiveSession(this.sessionId);
+            void archiveSessionWithPinUndo(this.store, this.sessionId, this.strings.language);
             this.onBack();
           },
           onDelete: (): void => this.confirmDeleteSession(),
@@ -3433,6 +3776,7 @@ export struct SessionDetailPage {
         agents: this.store.activeSummary !== undefined ? [{
           id: this.store.activeSummary.agentId,
           name: this.store.activeSummary.agentName,
+          account: this.store.agentAccount(this.resolvedHostId(), this.store.activeSummary.agentId),
         }] : [],
         agentId: this.store.activeSummary?.agentId ?? '',
         config: this.store.activeThread.config ?? [],
@@ -3563,7 +3907,8 @@ export struct SessionDetailPage {
     .width('100%')
     .height('100%')
     .bindSheet($$this.sheetOpen, this.ActiveSheet, {
-      height: this.activeSheetKind === 'threadRef' ? SheetSize.FIT_CONTENT : SheetSize.LARGE,
+      height: (this.activeSheetKind === 'threadRef' || (this.activeSheetKind === 'info' && this.isSubAgentSession()))
+        ? SheetSize.FIT_CONTENT : SheetSize.LARGE,
       preferType: this.activeSheetKind === 'media' ? SheetType.CONTENT_COVER : undefined,
       dragBar: true,
       showClose: false,
@@ -3593,10 +3938,23 @@ export struct SessionDetailPage {
 
   @Builder
   private ActiveSheet() {
-    if (this.activeSheetKind === 'info') {
+    if (this.activeSheetKind === 'info' && this.isSubAgentSession()) {
+      SubagentInfoSheet({
+        store: this.store,
+        sessionId: this.sessionId,
+        session: this.store.activeSummary,
+        thread: this.store.activeThread,
+        palette: this.palette,
+        strings: this.strings,
+        isDark: this.isDark,
+        swarmMember: this.activeSwarmMember(),
+        onClose: (): void => { this.sheetOpen = false; },
+      });
+    } else if (this.activeSheetKind === 'info') {
       ContextSheet({
         store: this.store,
         sessionId: this.sessionId,
+        modelWords: this.chosenModelWords(),
         metricsKey: this.infoMetricsKey(),
         palette: this.palette,
         strings: this.strings,
@@ -3640,6 +3998,7 @@ export struct SessionDetailPage {
         agentId: this.resolvedAgentId(),
         modelName: this.store.activeSummary?.model ?? '',
         cache: this.store.activeThread.usage?.cache ?? this.store.activeSummary?.cache,
+        clockOffset: this.store.onPhoneClock(this.sessionId.split('/')[0], 0),
         busy: this.editFromBusy,
         errorText: this.editFromError,
         palette: this.palette,

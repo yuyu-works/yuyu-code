@@ -22,6 +22,7 @@ export struct EmbeddedArtifactViewer {
   @Prop initialPlace: string = '';
   @Prop initialSheet: string = '';
   @Prop openLatest: boolean = false;
+  @Prop ownToasts: boolean = true;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -57,6 +58,7 @@ export struct EmbeddedArtifactViewer {
       initialPlace: this.linked?.place ?? this.initialPlace,
       initialSheet: this.linked === undefined ? this.initialSheet : '',
       openLatest: this.linked !== undefined || this.openLatest,
+      ownToasts: this.ownToasts,
       palette: this.palette,
       language: this.language,
       isDark: this.isDark,

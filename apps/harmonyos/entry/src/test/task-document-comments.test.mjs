@@ -7,11 +7,14 @@ import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/et
 import { openApp } from './app-store.mjs';
 import * as protocol from '../main/ets/state/ArtifactsProtocol.ts';
 import * as host from '../main/ets/state/HostSessions.ts';
+import * as math from '../main/ets/state/InlineMathCache.ts';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { documentWords } from '../main/ets/yuyu/YuyuDocumentText.ts';
 import * as server from '../main/ets/yuyu/YuyuServerCopy.ts';
 
 const parts = {
+  friendlyErrorWords,
   documentWords, ...kit, ...protocol, ...host, ...sends, ...server, util: { generateRandomUUID: randomUUID },
   currentCryptoPrimitives: () => ({ sha256: async bytes => createHash('sha256').update(bytes).digest() }),
   ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
@@ -19,7 +22,7 @@ const parts = {
 Object.assign(parts, load('yuyu/YuyuDocumentComments.ets', parts));
 const plain = () => '';
 Object.assign(parts, load('components/MarkdownText.ets', {
-  ...kit, $r: plain, scaledFont: plain, themeCodeFontFamily: plain, themeProseFontFamily: plain,
+  ...kit, ...math, $r: plain, scaledFont: size => size, themeCodeFontFamily: plain, themeProseFontFamily: plain,
   inlineMathStore: { ensureStorageInitialized() {} },
 }));
 const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', parts);

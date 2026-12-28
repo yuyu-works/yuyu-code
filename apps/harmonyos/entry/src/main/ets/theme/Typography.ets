@@ -3,8 +3,17 @@
 
 export const TEXT_SCALE_STEPS: number[] = [0.85, 0.92, 1.0, 1.08, 1.16, 1.24, 1.32];
 
-// The system font size scale (Configuration.fontSizeScale), kept by EntryAbility. Numbers passed
-// to fontSize render in fp, which the system scale multiplies on top of.
+/** How far the text follows the system: `fontSizeMaxScale` in `AppScope/resources/base/profile/
+ *  configuration.json`, which is as large as the last step above, the largest the pages are laid out for. */
+export const MAX_SYSTEM_FONT_SCALE: number = 1.3;
+
+/** The scale fp sizes are drawn at when the system asks for `systemScale`. */
+export function followedFontScale(systemScale: number): number {
+  return systemScale > 0 ? Math.min(systemScale, MAX_SYSTEM_FONT_SCALE) : 1;
+}
+
+// The scale the text is drawn at (`followedFontScale`), kept by EntryAbility. Numbers passed to
+// fontSize render in fp, which this scale multiplies on top of.
 let systemFontScale: number = 1;
 
 // True while the text size follows the system (no size picked on Appearance). A pinned size is

@@ -9,6 +9,7 @@ import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/et
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import { firstMessageDraftId } from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText } from '../main/ets/state/DraftTypes.ts';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
@@ -40,6 +41,7 @@ let recording;
 let meanwhile;
 const parts = {
   ...kit, joinDraftText, pendingErrorMessage, personalAgentCopy, scaledFont: (size) => size,
+  friendlyErrorWords, LengthMetrics: { vp: size => size },
   botStarterSuggestions: () => [], isFullAccessMode: () => false, modeIconOf: () => 'mode',
   firstMessageDraftId,
   BotChatSwitcherSheet: (props) => { switcher = props; },

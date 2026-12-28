@@ -4,6 +4,9 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import type { AppStore } from '../state/AppStore';
+import { formatMediaSaveFailure } from '../state/ActionFeedback';
+import type { MediaSaveResult } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import { linkIconCacheRoot } from '../state/DeviceCacheStore';
 import { decodeFlexibleBase64 } from '../state/MediaProtocol';
 import type { ThemePalette } from '../theme/Palette';
@@ -47,18 +50,23 @@ function writeInlineTempVideo(key: string, ext: string, bytes: Uint8Array): stri
   }
 }
 
-export async function saveMediaBytesToDevice(
+export async function saveMediaBytesToDeviceResult(
   context: common.UIAbilityContext | undefined,
   filename: string,
   bytes: Uint8Array,
   lang: AppLanguage,
-): Promise<boolean> {
-  if (context === undefined || bytes.byteLength === 0) return false;
+): Promise<MediaSaveResult> {
+  if (context === undefined) {
+    return { status: 'failed', error: new Error('unavailable') };
+  }
+  if (bytes.byteLength === 0) {
+    return { status: 'failed', error: new Error('empty_media') };
+  }
   try {
     const opts = new picker.DocumentSaveOptions();
     opts.newFileNames = [filename];
     const uris = await new picker.DocumentViewPicker(context).save(opts);
-    if (uris.length === 0) return false;
+    if (uris.length === 0) return { status: 'cancelled' };
     const f = await fileIo.open(uris[0], fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY);
     try {
       await fileIo.write(f.fd, bytes.buffer as ArrayBuffer);
@@ -66,9 +74,9 @@ export async function saveMediaBytesToDevice(
       await fileIo.close(f);
     }
     showAppToast(sessionStrings(lang).mediaSavedToast.replace('{path}', filename), '', undefined, 'check', 2.2);
-    return true;
-  } catch {
-    return false;
+    return { status: 'saved' };
+  } catch (error) {
+    return { status: 'failed', error: error as BotActionError };
   }
 }
 
@@ -154,7 +162,10 @@ export struct InlineVideoCard {
       const name = this.displayName.length > 0
         ? this.displayName
         : `video.${videoExtForMime(this.mimeType, 'video.mp4')}`;
-      await saveMediaBytesToDevice(ctx, name, this.cachedBytes, this.lang);
+      const res = await saveMediaBytesToDeviceResult(ctx, name, this.cachedBytes, this.lang);
+      if (res.status === 'failed') {
+        showAppToast(formatMediaSaveFailure('video', res.error, this.lang), '', undefined, 'alert', 4.5);
+      }
     } finally {
       this.saving = false;
     }
