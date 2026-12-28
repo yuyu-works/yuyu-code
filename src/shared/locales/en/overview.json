@@ -382,6 +382,7 @@
     "clear": "Nothing needs you right now.",
     "waitingFor": "Waiting {{time}}",
     "justNow": "Just now",
+    "codeBlock": "a block of code",
     "itJustSaid": "What it just said",
     "destructiveHint": "Destructive permissions cannot be batch-allowed.",
     "loadingCard": "Loading request…",

@@ -77,6 +77,7 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { basename, shortDuration } from '@renderer/lib/format'
 import { errorMessage, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { sendErrorMessage } from '@renderer/lib/send-once'
+import { messagePreview } from './message-preview'
 import { sendNote } from './send-note'
 import { hostOfSessionKey } from '@shared/session-keys'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -357,12 +358,17 @@ export function HomeBlockingEntryBody({
     !permission.questions
   const isNativePlan = item.requestKind === 'plan' && permission?.plan !== undefined
 
-  const lastMessage = item.showLastMessage
+  const rawMessage = item.showLastMessage
     ? (lastAgentMessageBefore(replica?.state, item.entryId) ??
       (item.entry.kind === 'bot_work_request'
         ? lastAgentMessageBefore(workReplica?.state, item.entryId)
         : null))
     : null
+
+  const lastMessage = useMemo(
+    () => (rawMessage ? messagePreview(rawMessage, t('inbox.codeBlock')) : ''),
+    [rawMessage, t],
+  )
 
   const remoteHostName = item.hostId !== null ? hostName(item.hostId) : null
   const facts = useMemo(
