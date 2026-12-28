@@ -768,10 +768,9 @@ public struct MarketConnectionChange: Hashable, Sendable, Decodable {
   public var loginId: String?
   public var error: String?
 
-  /// The error ends this attempt only. Another client is still signing in.
-  public var superseded: Bool {
-    if case .error(_, true) = connection { return true }
-    return false
+  /// A numbered failure ends one attempt. The host reports the saved account separately.
+  public var updatesConnection: Bool {
+    error == nil && (loginId == nil || signedIn)
   }
 
   /// A failed sign-in can leave an older account connected.
@@ -794,38 +793,11 @@ public struct MarketConnectionChange: Hashable, Sendable, Decodable {
 public final class MarketLogin {
   public let hostId: String
   public let serverId: String
-  // A retry inherits both the outstanding settings edit and any uncertainty about old receipts.
-  fileprivate final class ServerState {
-    struct Installation: Equatable {
-      let entry: MarketServer
-      let id: String?
-    }
-    var installation: Installation?
-    var interruptedLegacy = false
-
-    func observe(_ settings: MarketSettings) {
-      if let installation, !settings.mcp.contains(installation.entry) {
-        self.installation = nil
-      }
-    }
-  }
-  fileprivate var server = ServerState()
-  public var fresh: Bool { server.installation != nil }
-  fileprivate private(set) var succeeded = false
-  private var before: MarketConnection?
-  private var otherConnection: MarketConnection?
-  private var unconfirmed: MarketConnectionChange?
-  public var needsConfirmation: Bool { unconfirmed != nil }
-
   private enum Phase {
     case preparing, starting, waiting(String), ended
   }
 
   private var phase = Phase.preparing
-  fileprivate var preparing: Bool {
-    if case .preparing = phase { return true }
-    return false
-  }
   private struct Early {
     let change: MarketConnectionChange
     let deadline: ContinuousClock.Instant
@@ -844,49 +816,16 @@ public final class MarketLogin {
     phase = .starting
   }
 
-  /// Only a retry that could still hear from an unnumbered sign-in needs a baseline.
-  public func begin(on client: HostClient) async {
-    guard preparing else { return }
-    if server.interruptedLegacy {
-      before = try? await client.marketConnections()[serverId]
-    }
-    begin()
-  }
-
-  public func connect(on client: HostClient, openOnHost: Bool) async throws -> ConnectStart {
-    guard case .starting = phase else { throw CancellationError() }
-    do {
-      return try await client.marketConnect(
-        serverId: serverId, openOnHost: openOnHost, installId: server.installation?.id)
-    } catch let error as HostRequestError where error.code == "conflict" {
-      // A replacement before the start reply has no login ID to match. A late
-      // reply must not release an installation now owned by a local retry.
-      if case .starting = phase {
-        server.installation = nil
-        phase = .ended
-        clearEarly()
-      }
-      throw error
-    }
-  }
-
   public func receive(
     _ change: MarketConnectionChange, from hostId: String, at now: ContinuousClock.Instant = .now
   ) -> MarketConnectionChange? {
     guard hostId == self.hostId, change.serverId == serverId else { return nil }
     let id = change.loginId ?? ""
-    let ambiguous = id.isEmpty && server.interruptedLegacy
-    if ambiguous && !change.signedIn { return nil }
     switch phase {
     case .preparing, .ended: return nil
     case .starting:
       while let first = early.first, now >= first.deadline { early.removeFirst().expiry.cancel() }
-      if let index = early.firstIndex(where: { ($0.change.loginId ?? "") == id }) {
-        guard ambiguous else { return nil }
-        early.remove(at: index).expiry.cancel()
-      }
-      // The sheet can close before we learn whose sign-in took over this installation.
-      if !id.isEmpty, change.signedIn { server.installation = nil }
+      guard !early.contains(where: { ($0.change.loginId ?? "") == id }) else { return nil }
       if early.count == 8 { early.removeFirst().expiry.cancel() }
       let lifetime = Duration.seconds(15)
       let expiry = Task { [weak self] in
@@ -897,7 +836,9 @@ public final class MarketLogin {
       early.append(Early(change: change, deadline: now + lifetime, expiry: expiry))
       return nil
     case .waiting(let loginId):
-      return match(change, for: loginId)
+      guard id == loginId else { return nil }
+      phase = .ended
+      return change
     }
   }
 
@@ -905,181 +846,20 @@ public final class MarketLogin {
     guard case .starting = phase else { return nil }
     phase = .waiting(start.loginId)
     defer { clearEarly() }
-    for item in early where now < item.deadline {
-      if let result = match(item.change, for: start.loginId) { return result }
-    }
-    return nil
-  }
-
-  private func match(_ change: MarketConnectionChange, for loginId: String) -> MarketConnectionChange? {
-    let id = change.loginId ?? ""
-    guard id == loginId else {
-      if !loginId.isEmpty, !id.isEmpty, change.signedIn {
-        otherConnection = change.connection
-        server.installation = nil
-      }
+    guard let item = early.first(where: { now < $0.deadline && ($0.change.loginId ?? "") == start.loginId }) else {
       return nil
     }
-    // Older hosts report a cancellation with our ID but the other sign-in's current connection.
-    let echoed = !id.isEmpty && change.signedIn && change.connection == otherConnection
-    if echoed || (id.isEmpty && server.interruptedLegacy) {
-      server.installation = nil
-      unconfirmed = change
-      return nil
-    }
-    return finish(change)
-  }
-
-  /// A stale event or an already saved connection alone cannot confirm the retry.
-  public func confirm(on client: HostClient) async -> MarketConnectionChange? {
-    guard case .waiting("") = phase, let candidate = unconfirmed,
-      let current = try? await client.marketConnections()[serverId],
-      unconfirmed == candidate
-    else { return nil }
-    return confirm(using: current)
-  }
-
-  public func confirm(using current: MarketConnection?) -> MarketConnectionChange? {
-    guard case .waiting("") = phase, let candidate = unconfirmed, let before,
-      before != candidate.connection, current == candidate.connection
-    else { return nil }
-    return finish(candidate)
-  }
-
-  private func finish(_ change: MarketConnectionChange) -> MarketConnectionChange {
     phase = .ended
-    unconfirmed = nil
-    succeeded = change.signedIn
-    if succeeded || change.superseded { server.installation = nil }
-    return change
+    return item.change
   }
 
   public func cancel() {
-    switch phase {
-    case .starting:
-      if server.interruptedLegacy, early.contains(where: { ($0.change.loginId ?? "").isEmpty }) {
-        server.installation = nil
-      }
-      server.interruptedLegacy = true
-    case .waiting(""): server.interruptedLegacy = true
-    default: break
-    }
     phase = .ended
-    before = nil
-    otherConnection = nil
-    unconfirmed = nil
     clearEarly()
   }
 
   private func clearEarly() {
     for item in early { item.expiry.cancel() }
     early.removeAll()
-  }
-}
-
-/// Sign-ins on one computer. A dismissed sheet can still have a settings write or a cancel in flight.
-@MainActor
-public final class MarketLogins {
-  private let hostId: String
-  private var latest: [String: MarketLogin] = [:]
-  private var lastEdit: Task<Void, Never>?
-
-  public init(hostId: String) { self.hostId = hostId }
-
-  public func makeAttempt(serverId: String) -> MarketLogin {
-    let previous = latest[serverId]
-    previous?.cancel()
-    let login = MarketLogin(hostId: hostId, serverId: serverId)
-    if let previous { login.server = previous.server }
-    latest[serverId] = login
-    return login
-  }
-
-  public func reset() {
-    for login in latest.values { login.cancel() }
-    latest.removeAll()
-  }
-
-  public func current(_ serverId: String) -> MarketLogin? { latest[serverId] }
-
-  /// A failed sign-in receipt may be delayed past a successful retry. Ordinary changes
-  /// (including a disconnect on another device) still update the server list.
-  public func acceptsUpdate(_ change: MarketConnectionChange) -> Bool {
-    if change.superseded { return false }
-    guard latest[change.serverId]?.succeeded == true, !change.signedIn else { return true }
-    return change.loginId == nil && change.error == nil
-  }
-
-  private func isCurrent(_ login: MarketLogin) -> Bool { latest[login.serverId] === login }
-
-  /// Once replaced or removed, even an identical later entry is no longer ours to undo.
-  public func observe(_ settings: MarketSettings) {
-    for login in latest.values { login.server.observe(settings) }
-  }
-
-  public func prepare(
-    _ login: MarketLogin, on client: HostClient, install: @escaping @MainActor ([MarketServer]) -> MarketServer?
-  ) async throws -> MarketSettings? {
-    try await edit { [self] () -> MarketSettings? in
-      guard isCurrent(login), login.preparing else { return nil }
-      let current = try await client.marketplace()
-      guard isCurrent(login), login.preparing else { return nil }
-      login.server.observe(current)
-      guard !current.mcp.contains(where: { $0.id == login.serverId }), let entry = install(current.mcp),
-        entry.id == login.serverId
-      else {
-        return current
-      }
-      let id = UUID().uuidString.lowercased()
-      let saved: MarketSettings
-      let installId: String?
-      do {
-        saved = try await client.installForConnect(entry, installId: id)
-        installId = id
-      } catch let error as HostRequestError where error.code == "invalid_params" {
-        // Older hosts reject the additional field before applying the edit.
-        guard isCurrent(login), login.preparing else { return nil }
-        let latest = try await client.marketplace()
-        guard isCurrent(login), login.preparing else { return nil }
-        guard !latest.mcp.contains(where: { $0.id == entry.id }) else { return latest }
-        saved = try await client.editMarketServers(put: [entry], kept: latest.mcp)
-        installId = nil
-      }
-      // A retry queued behind this write owns its cleanup, even if it too was dismissed.
-      if saved.mcp.contains(entry) { login.server.installation = .init(entry: entry, id: installId) }
-      guard isCurrent(login) else { return nil }
-      return saved
-    }
-  }
-
-  public func discard(_ login: MarketLogin, on client: HostClient) async -> MarketServer? {
-    try? await edit { [self] () -> MarketServer? in
-      guard isCurrent(login), let installed = login.server.installation else { return nil }
-      let current = try await client.marketplace()
-      guard isCurrent(login), login.server.installation == installed else { return nil }
-      defer { login.server.installation = nil }
-      if !current.mcp.contains(where: { $0.id == login.serverId }) { return installed.entry }
-      // An identical entry can already belong to another sign-in. A host without
-      // install IDs cannot check that, so never remove by server ID alone.
-      guard current.mcp.contains(installed.entry), let id = installed.id else { return nil }
-      try await client.rollbackInstall(serverId: login.serverId, installId: id)
-      guard isCurrent(login) else { return nil }
-      let saved = try await client.marketplace()
-      guard isCurrent(login), login.server.installation == installed,
-        !saved.mcp.contains(where: { $0.id == login.serverId })
-      else { return nil }
-      return installed.entry
-    }
-  }
-
-  // Only settings edits queue. Older hosts require a whole-list write, so two edits must not
-  // start from the same snapshot. A retry reads the host after any removal already sent.
-  private func edit<T: Sendable>(_ work: @escaping @MainActor () async throws -> T?) async throws -> T? {
-    let task = Task { [lastEdit] in
-      await lastEdit?.value
-      return try await work()
-    }
-    lastEdit = Task { _ = await task.result }
-    return try await task.value
   }
 }

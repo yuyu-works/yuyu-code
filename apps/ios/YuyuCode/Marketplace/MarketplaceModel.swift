@@ -1,5 +1,5 @@
-import SwiftUI
 import YuyuKit
+import SwiftUI
 
 /// What a Marketplace row or page shows: a server of the catalog or one Kettu keeps, or a skill.
 enum MarketItem: Hashable, Identifiable {
@@ -149,7 +149,6 @@ struct ConnectFlow: Equatable {
   /// Keeps the sheet open in the ready state after sign-in completes.
   var showReady = true
   var phase: Phase
-  var needsConfirmation = false
 }
 
 /// One host's Marketplace: its catalogs, what Kettu and the agents keep, and the changes made from
@@ -174,7 +173,6 @@ final class MarketplaceModel {
   /// What is being installed or changed, by item id.
   var busy: Set<String> = []
   var connecting: ConnectFlow?
-  @ObservationIgnored private let logins: MarketLogins
   @ObservationIgnored private var loginTimeout: Task<Void, Never>?
   @ObservationIgnored private var activeLogin: MarketLogin? {
     willSet {
@@ -228,7 +226,6 @@ final class MarketplaceModel {
 
   init(host: HostModel) {
     self.host = host
-    logins = MarketLogins(hostId: host.id)
     host.marketViews.add(self)
   }
 
@@ -237,12 +234,10 @@ final class MarketplaceModel {
 
   func clearAccountData() {
     accountRevision &+= 1
-    logins.reset()
     // The host invalidates this model on disconnect as well as on an account change.
     if activeLogin != nil {
       activeLogin = nil
       connecting?.fresh = false
-      connecting?.needsConfirmation = false
       connecting?.phase = .failed(String(localized: "The sign-in did not finish."))
     }
     communityPages = [:]
@@ -275,16 +270,9 @@ final class MarketplaceModel {
   /// Takes what the host says changed.
   private func take(_ event: JSONValue, allowPublic: Bool = true) async {
     if let change = MarketConnectionChange(event: event) {
-      if let attempt = activeLogin, attempt.serverId == change.serverId {
-        if let result = attempt.receive(change, from: host.id) {
-          await finishConnect(result, for: attempt)
-        } else if attempt.needsConfirmation, change.signedIn, case .waiting(let start)? = connecting?.phase,
-          start.loginId == (change.loginId ?? "")
-        {
-          await checkSignIn(serverId: change.serverId)
-        }
-      } else if logins.acceptsUpdate(change) {
-        connections[change.serverId] = change.connection
+      if change.updatesConnection { connections[change.serverId] = change.connection }
+      if let attempt = activeLogin, let result = attempt.receive(change, from: host.id) {
+        finishConnect(result, for: attempt)
       }
       return
     }
@@ -296,7 +284,6 @@ final class MarketplaceModel {
       if event["accountChanged"]?.boolValue == true { await loadCommunityInstalled(refresh: true) }
     case "settings.changed":
       if let settings = try? (event["settings"]?["marketplace"] ?? .null).decode(as: MarketSettings.self) {
-        logins.observe(settings)
         kept = settings
       }
     default: break
@@ -407,14 +394,10 @@ final class MarketplaceModel {
   private func loadConnections() async {
     let revision = accountRevision
     let attempt = activeLogin
-    let checking = attempt?.needsConfirmation == true
     guard let read = try? await host.client.marketConnections(), accountRevision == revision,
       activeLogin === attempt
     else { return }
     connections = read
-    if checking, let attempt, let result = attempt.confirm(using: read[attempt.serverId]) {
-      await finishConnect(result, for: attempt)
-    }
   }
 
   private func loadStatus() async {
@@ -863,34 +846,43 @@ final class MarketplaceModel {
   ) async {
     guard let id = server?.id ?? keptOne?.id, let title = server?.title ?? keptOne?.title else { return }
     if let flow = connecting, flow.serverId == id, flow.phase == .starting { return }
-    let attempt = logins.makeAttempt(serverId: id)
+    let attempt = MarketLogin(hostId: host.id, serverId: id)
     let revision = accountRevision
     activeLogin = attempt
     connecting = ConnectFlow(serverId: id, title: title, fresh: false, showReady: showReady, phase: .starting)
-    do {
-      let saved = try await logins.prepare(attempt, on: host.client) { others in
-        guard let server else { return nil }
-        return MarketServer(
-          id: id, name: MarketServer.name(for: id, kept: others), title: title, source: Self.source(of: id),
-          version: server.version, spec: server.spec, agents: agents, on: true)
+    if let server, keptServer(id) == nil {
+      do {
+        let current = try await host.client.marketplace()
+        guard activeLogin === attempt else { return }
+        if current.mcp.contains(where: { $0.id == id }) {
+          kept = current
+        } else {
+          let entry = MarketServer(
+            id: id, name: MarketServer.name(for: id, kept: current.mcp), title: title, source: Self.source(of: id),
+            version: server.version, spec: server.spec, agents: agents, on: true)
+          let saved = try await host.client.editMarketServers(put: [entry], kept: current.mcp)
+          guard revision == accountRevision else { return }
+          guard activeLogin === attempt else {
+            if activeLogin == nil, saved.mcp.contains(entry) {
+              kept = saved
+              showUnsigned(id, title)
+            }
+            return
+          }
+          kept = saved
+          connecting?.fresh = true
+        }
+      } catch {
+        return fail(attempt, error.localizedDescription)
       }
-      guard activeLogin === attempt, let saved else { return }
-      kept = saved
-      guard saved.mcp.contains(where: { $0.id == id }) else {
-        return await fail(attempt, String(localized: "The sign-in did not finish."))
-      }
-      connecting?.fresh = attempt.fresh
-    } catch {
-      return await fail(attempt, error.localizedDescription)
     }
     let openOnHost = (server?.spec.oauthFlow ?? keptOne?.spec.oauthFlow) != "device"
     let start: ConnectStart
-    await attempt.begin(on: host.client)
-    guard activeLogin === attempt else { return }
+    attempt.begin()
     do {
-      start = try await attempt.connect(on: host.client, openOnHost: openOnHost)
+      start = try await host.client.marketConnect(serverId: id, openOnHost: openOnHost)
     } catch {
-      return await fail(attempt, error.localizedDescription)
+      return fail(attempt, error.localizedDescription)
     }
     guard revision == accountRevision, host.id == attempt.hostId else { return }
     guard activeLogin === attempt else {
@@ -899,38 +891,23 @@ final class MarketplaceModel {
     }
     connecting?.phase = .waiting(start)
     if let result = attempt.started(start) {
-      return await finishConnect(result, for: attempt)
+      return finishConnect(result, for: attempt)
     }
     loginTimeout = Task { [weak self, weak attempt, loginId = start.loginId] in
       do { try await Task.sleep(for: .seconds(300)) } catch { return }
       guard let self, let attempt, self.activeLogin === attempt else { return }
       self.loginTimeout = nil
-      if attempt.needsConfirmation {
-        await self.checkSignIn(serverId: id)
-        return
-      }
-      await self.fail(attempt, String(localized: "It timed out before the sign-in finished."))
+      self.fail(attempt, String(localized: "It timed out before the sign-in finished."))
       if !loginId.isEmpty, self.accountRevision == revision {
         try? await self.host.client.cancelConnect(loginId)
       }
     }
-    if attempt.needsConfirmation { await checkSignIn(serverId: id) }
   }
 
-  private func checkSignIn(serverId: String) async {
-    guard let attempt = activeLogin, attempt.serverId == serverId, attempt.needsConfirmation else { return }
-    if let result = await attempt.confirm(on: host.client) {
-      await finishConnect(result, for: attempt)
-    } else if activeLogin === attempt, attempt.needsConfirmation {
-      connecting?.fresh = false
-      connecting?.needsConfirmation = true
-    }
-  }
-
-  private func finishConnect(_ change: MarketConnectionChange, for attempt: MarketLogin) async {
+  private func finishConnect(_ change: MarketConnectionChange, for attempt: MarketLogin) {
     guard activeLogin === attempt, let flow = connecting else { return }
-    if !change.superseded { connections[change.serverId] = change.connection }
     if change.signedIn, case .connected(let account) = change.connection {
+      connections[change.serverId] = change.connection
       activeLogin = nil
       if flow.showReady {
         connecting = ConnectFlow(
@@ -947,24 +924,21 @@ final class MarketplaceModel {
         case .needsReconnect(let reason): reason
         default: change.error ?? String(localized: "The sign-in did not finish.")
         }
-      await fail(attempt, change.error ?? why)
+      fail(attempt, change.error ?? why)
     }
   }
 
-  private func fail(_ attempt: MarketLogin, _ why: String) async {
+  private func fail(_ attempt: MarketLogin, _ why: String) {
     guard activeLogin === attempt, let flow = connecting else { return }
     activeLogin = nil
     connecting = ConnectFlow(
       serverId: flow.serverId, title: flow.title, fresh: false, showReady: flow.showReady, phase: .failed(why))
-    if attempt.fresh { await dropFresh(attempt) }
+    if flow.fresh { showUnsigned(flow.serverId, flow.title) }
   }
 
-  private func dropFresh(_ attempt: MarketLogin) async {
-    guard let removed = await logins.discard(attempt, on: host.client),
-      logins.current(attempt.serverId) === attempt
-    else { return }
-    // A response about one server must not roll back other settings that changed meanwhile.
-    kept?.mcp.removeAll { $0 == removed }
+  private func showUnsigned(_ id: String, _ title: String) {
+    if case .connected? = connections[id] { return }
+    show(String(localized: "Added \(title). Not signed in yet."), ok: false)
   }
 
   /// 通知宿主机重新在本地浏览器中打开进行中的 OAuth 授权页；无头宿主或旧版宿主优雅降级为复制链接。
@@ -980,27 +954,24 @@ final class MarketplaceModel {
     } catch {
       guard activeLogin === attempt else { return .ended }
       if (error as? HostRequestError)?.code == "not_found" {
-        await fail(attempt, String(localized: "This sign-in expired. Try again."))
+        fail(attempt, String(localized: "This sign-in expired. Try again."))
         return .ended
       }
       return .fallbackToCopy
     }
   }
 
-  /// Stops a Connect and asks the host to undo an installation it still owns.
+  /// Stops only this sign-in, even when its start reply is still pending.
   func cancelConnect(serverId: String) {
     guard let flow = connecting, flow.serverId == serverId else { return }
     let revision = accountRevision
-    let attempt = activeLogin
     activeLogin = nil
     connecting = nil
-    guard let attempt else { return }
+    if flow.fresh { showUnsigned(serverId, flow.title) }
+    guard case .waiting(let start) = flow.phase, !start.loginId.isEmpty else { return }
     Task {
-      if case .waiting(let start) = flow.phase, !start.loginId.isEmpty, revision == accountRevision {
-        try? await host.client.cancelConnect(start.loginId)
-      }
-      // An in-flight install may not have its answer yet. Discard queues behind it.
-      await dropFresh(attempt)
+      guard revision == accountRevision else { return }
+      try? await host.client.cancelConnect(start.loginId)
     }
   }
 
@@ -1010,14 +981,13 @@ final class MarketplaceModel {
       connecting = nil
     }
     let revision = accountRevision
-    let prior = logins.current(server.id)
     do {
       try await host.client.disconnectServer(server.id)
-      guard revision == accountRevision, logins.current(server.id) === prior else { return }
+      guard revision == accountRevision, activeLogin?.serverId != server.id else { return }
       connections[server.id] = .disconnected
       show(String(localized: "Disconnected from \(server.title)."))
     } catch {
-      guard revision == accountRevision, logins.current(server.id) === prior else { return }
+      guard revision == accountRevision, activeLogin?.serverId != server.id else { return }
       show(String(localized: "Couldn't disconnect \(server.title): \(error.localizedDescription)"), ok: false)
     }
   }
