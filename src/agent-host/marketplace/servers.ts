@@ -221,6 +221,7 @@ function filled(
   server: MarketServer,
   keys: ServerKeys | undefined,
   shell?: { env: Env; platform: Platform },
+  missing?: (name: string) => never,
 ): { values: { name: string; value: string }[]; secret: boolean } | null {
   if (heldBack(server, keys)) return null
   const { spec } = server
@@ -230,14 +231,15 @@ function filled(
   for (const item of values) {
     if (!('input' in item)) {
       const resolved = resolveMcpValue(server, item.value, keys, shell)
-      if (resolved.missing || resolved.missingSecret) return null
+      const absent = resolved.missing ?? resolved.missingSecret
+      if (absent) return missing?.(absent) ?? null
       out.push({ name: item.name, value: resolved.value })
       if (resolved.value !== item.value) secret = true
       continue
     }
     const value = keys?.get(item.name)?.value
     if (value === undefined) {
-      if (item.required) return null
+      if (item.required) return missing?.(item.name) ?? null
       continue
     }
     out.push({ name: item.name, value: `${item.prefix ?? ''}${value}` })
@@ -377,14 +379,18 @@ export function serverHeaders(
   server: MarketServer,
   keys: MarketKeys,
   shell?: { env: Env; platform: Platform },
+  missing?: (name: string, source?: 'plugin') => never,
 ): Record<string, string> | string {
   if (server.spec.type !== 'http') return {}
   const own = keys.get(server.id)
   const held = heldBack(server, own)
   if (held) return held
   const waits = missingSecrets(server, own)
-  if (waits.length > 0) throw new Error(waitingText(server, waits))
-  const values = filled(server, own, shell)
+  if (waits.length > 0) {
+    missing?.(waits.join(', '), 'plugin')
+    throw new Error(waitingText(server, waits))
+  }
+  const values = filled(server, own, shell, missing)
   if (!values) return `${server.name} is missing a required value`
   return Object.fromEntries(values.values.map((value) => [value.name, value.value]))
 }
