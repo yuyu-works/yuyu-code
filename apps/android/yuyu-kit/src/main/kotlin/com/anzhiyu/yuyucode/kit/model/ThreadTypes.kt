@@ -1013,6 +1013,25 @@ fun isBatchSelectablePermission(
     return permission.risky != true && !isLocallyRiskyPermission(toolKind)
 }
 
+/** Older hosts only left a marker at the UTF-16 limit of each individual field. */
+fun ToolEntry.hasClippedPermissionDetails(clippedDetails: List<String>? = permission?.clippedDetails): Boolean {
+    if (clippedDetails != null) return clippedDetails.isNotEmpty()
+    val suffix = "\n…"
+    fun cut(text: String?) = text != null && text.length == 64 * 1024 + suffix.length && text.endsWith(suffix)
+
+    return locations.any { cut(it.path) } || content.any { item ->
+        when (item) {
+            is ToolContent.Markdown -> cut(item.markdown) || item.permissionLines.orEmpty().any { line ->
+                line.params.values.any { it is JsonPrimitive && it.isString && cut(it.content) }
+            }
+            is ToolContent.Diff -> cut(item.path) || cut(item.oldText) || cut(item.newText) ||
+                item.hunks.orEmpty().any { cut(it.oldText) || cut(it.newText) }
+            is ToolContent.Ref -> cut((item.ref as? ContentRef.Link)?.uri)
+            is ToolContent.Digest -> false
+        }
+    }
+}
+
 /** Pending permission, multi-step questions, plan approval, or MCP elicitation request. */
 @Serializable
 data class PendingPermission(
@@ -1028,6 +1047,8 @@ data class PendingPermission(
     val mcpTool: McpTool? = null,
     val displayMcpTool: McpTool? = null,
     val commandPreview: String? = null,
+    /** Absent on older hosts. An empty list confirms that all details arrived in full. */
+    val clippedDetails: List<String>? = null,
 ) {
     @Serializable
     data class McpTool(val server: String, val tool: String)
