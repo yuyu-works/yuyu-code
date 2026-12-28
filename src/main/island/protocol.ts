@@ -15,6 +15,8 @@ export const ISLAND_PROTOCOL = 4
  * helper that does not say so, as every one before this, is sent only what its card has room for.
  */
 export const WHOLE_TEXT_FEATURE = 'wholeText'
+/** Only offer grants when both ends support replacing one during verification. */
+export const DENY_DURING_REFRESH = 'denyDuringRefresh'
 
 /** The longest line either side sends, in bytes of UTF-8, the newline excluded. */
 export const MAX_LINE_BYTES = 1024 * 1024
@@ -169,6 +171,7 @@ export type AnswerResult =
 export type MainToIsland =
   | {
       type: 'hello'
+      features?: string[]
       protocol: number
       version: string
       locale: string

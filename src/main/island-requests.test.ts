@@ -791,12 +791,15 @@ describe('a request on the island', () => {
     expect(sent.answers.size).toBe(0)
   })
 
-  it('passes on a denial but no allowing the card did not offer', async () => {
-    const island = await running({})
+  it.each([
+    [{}, ['denyDuringRefresh']],
+    [{ rawInput: 'ls' }, [WHOLE_TEXT_FEATURE]],
+  ] as const)('only accepts the denial offered on the card (%j)', async (tool, features) => {
+    const island = await running(tool, features)
     expect(island.card().options.map((option) => option.style)).toEqual(['deny'])
-    const { card: complete } = build(pending({ rawInput: 'ls' }))
+    const { card: complete } = build(pending({ rawInput: 'ls' }), true)
     for (const option of complete.options.filter((o) => o.style !== 'deny')) {
-      expect(await island.answer(option.id)).toBe('failed')
+      expect(await island.answer(option.id, complete.whole)).toBe('failed')
     }
     expect(island.responded).not.toHaveBeenCalled()
     expect(await island.answer(island.card().options[0]!.id)).toBe('answered')
@@ -888,7 +891,7 @@ describe('what a helper says it can do', () => {
   })
 
   it('lets one that draws whole texts allow what it showed all of', async () => {
-    const island = await running({ rawInput: LONG }, ['later', WHOLE_TEXT_FEATURE])
+    const island = await running({ rawInput: LONG }, ['denyDuringRefresh', WHOLE_TEXT_FEATURE])
     const { whole, options } = island.card()
     const once = options.find((option) => option.style === 'allow_once')!.id
     expect(await island.answer(once)).toBe('failed')
@@ -903,17 +906,19 @@ describe('what a helper says it can do', () => {
 describe('fresh re-verification before allowing on the island', () => {
   async function runningMutable(
     initialTool: Partial<PendingTool> | (() => ThreadEntry),
-    features?: unknown,
+    extra: readonly string[] = [],
   ) {
     vi.useFakeTimers()
     let listen: (chunk: Uint8Array) => void = () => {}
     const sent: MainToIsland[] = []
+    const features = ['denyDuringRefresh', ...extra]
+    let exit = () => {}
     const helper: HelperProcess = {
       write: (line) => void sent.push(JSON.parse(line) as MainToIsland),
       unread: () => 0,
       onStdout: (listener) => void (listen = listener),
       onStderr: () => {},
-      onExit: () => {},
+      onExit: (cb) => (exit = () => cb(1, null)),
       kill: () => {},
     }
     const emit = (message: IslandToMain | Record<string, unknown>) =>
@@ -943,7 +948,7 @@ describe('fresh re-verification before allowing on the island', () => {
       version: '0.1.105',
       locale: () => 'en',
       strings: () => ({}),
-      spawn: async () => helper,
+      spawn: async () => ({ ...helper }),
       connectLocal: () => ({ request: async () => [] as never, close: () => {} }),
       callRemote: async (_hostId, method, params) => {
         if (method === 'sessions.list') return [session]
@@ -979,6 +984,14 @@ describe('fresh re-verification before allowing on the island', () => {
     const key = 'mac/s1#e1'
     return {
       responded,
+      disconnect: () => bridge.remoteClosed('mac'),
+      restart: async () => {
+        exit()
+        await vi.advanceTimersByTimeAsync(1_000)
+        emit({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '1.0.0', features })
+        emit({ type: 'expanded' })
+        await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+      },
       entry: () => currentEntry,
       summary: (permissionCount: number) =>
         bridge.remoteEvent('mac', {
@@ -1656,6 +1669,37 @@ describe('fresh re-verification before allowing on the island', () => {
       expect.objectContaining({ id: 'again', result: 'failed' }),
       { type: 'answered', id: 'deny', result: 'answered' },
     ])
+    island.quit()
+  })
+
+  it('drops an unsent grant when its host disconnects during the refresh', async () => {
+    const { island, refresh } = await holdAllow()
+    island.disconnect()
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    expect(island.responded).not.toHaveBeenCalled()
+    expect(island.sent).toContainEqual(expect.objectContaining({ id: 'allow', result: 'failed' }))
+    island.quit()
+  })
+
+  it('never delivers a receipt to a restarted helper reusing the submission ID', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+    const receipt = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(receipt.promise)
+    const once = island.card().options.find((option) => option.style === 'allow_once')!
+    expect(await island.answerRaw('a1', once.id)).toBeUndefined()
+    expect(island.responded).toHaveBeenCalledOnce()
+    await island.restart()
+    const deny = await replacePermission(island)
+    const second = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(second.promise)
+    expect(await island.answerRaw('a1', deny)).toBeUndefined()
+    receipt.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.sent.filter((m) => m.type === 'answered')).toEqual([])
+    second.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.sent.filter((m) => m.type === 'answered')).toHaveLength(1)
     island.quit()
   })
 

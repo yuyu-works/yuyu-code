@@ -31,6 +31,7 @@ import {
   type IslandHostMethod,
 } from './host-feed'
 import {
+  DENY_DURING_REFRESH,
   ISLAND_PROTOCOL,
   islandLine,
   LineReader,
@@ -283,6 +284,7 @@ export class IslandBridge {
   private sent: BuiltView = EMPTY_BUILT
   /** Whether the helper running now draws whole texts, as it said in its `ready`. */
   private wholeText = false
+  private denyDuringRefresh = false
   /** Whether the helper panel is currently expanded; collapsed mode skips expanded-only diffs. */
   private expanded = false
   /** True when expanded-only changes were deferred while collapsed and must flush on open or pop. */
@@ -448,6 +450,17 @@ export class IslandBridge {
     const host = this.hosts.get(hostId)
     if (!host?.host || host.host.offline) return
     host.host = { ...host.host, offline: true }
+    // A read from the old connection can finish after this host reconnects.
+    for (const [key, attempt] of this.answering) {
+      if (attempt.host !== host || !attempt.refreshing) continue
+      this.answering.delete(key)
+      this.send({
+        type: 'answered',
+        id: attempt.id,
+        result: 'failed',
+        message: t('island.openToAllow'),
+      })
+    }
     this.changed()
   }
 
@@ -707,6 +720,7 @@ export class IslandBridge {
     this.helloAppearance = { colorMode: this.colorMode, reduceMotion: this.reduceMotion }
     this.send({
       type: 'hello',
+      features: [DENY_DURING_REFRESH],
       protocol: ISLAND_PROTOCOL,
       version: this.deps.version,
       locale: this.locale,
@@ -866,6 +880,7 @@ export class IslandBridge {
         return
       }
       this.deps.log.info(`The island ${message.version} is ready`)
+      this.denyDuringRefresh = message.features?.includes(DENY_DURING_REFRESH) ?? false
       this.wholeText = message.features?.includes(WHOLE_TEXT_FEATURE) ?? false
       this.setPhase('running')
       if (
@@ -1004,7 +1019,11 @@ export class IslandBridge {
    */
   private async answer(message: Extract<IslandToMain, { type: 'answer' }>): Promise<void> {
     const { id, request: requestKey, option: optionId, seen } = message
-    const reply = (result: AnswerResult) => this.send({ type: 'answered', id, ...result })
+    // A new helper starts numbering clicks from the beginning.
+    const helper = this.helper
+    const reply = (result: AnswerResult) => {
+      if (this.helper === helper) this.send({ type: 'answered', id, ...result })
+    }
     const stale = () =>
       reply({
         result: 'failed',
@@ -1028,7 +1047,7 @@ export class IslandBridge {
     const cached = host?.feed.requests
       .get(sent.sessionId)
       ?.requests.find((request) => request.entryId === sent.entryId)
-    if (!host || !cached) {
+    if (!host || host.host?.offline || !cached) {
       reply({ result: 'elsewhere' })
       return
     }
@@ -1202,6 +1221,7 @@ export class IslandBridge {
     this.answering.clear()
     this.popActions.clear()
     this.sent = EMPTY_BUILT
+    this.denyDuringRefresh = false
     this.wholeText = false
     this.expanded = false
     this.dirtyWhileCollapsed = false
@@ -1335,6 +1355,7 @@ export class IslandBridge {
         this.lines,
         this.wholeText,
         this.deps.hostOfDevice,
+        this.denyDuringRefresh,
       )
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)

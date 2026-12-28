@@ -1252,6 +1252,7 @@ export function buildView(
   lines?: readonly PlacedEntry[],
   wholeText?: boolean,
   hostOfDevice?: (deviceId: string) => string | null,
+  denyDuringRefresh?: boolean,
 ): BuiltView
 export function buildView(
   hosts: readonly HostState[],
@@ -1268,6 +1269,7 @@ export function buildView(
   linesOrHostOfDevice: readonly PlacedEntry[] | ((deviceId: string) => string | null) = [],
   wholeText = false,
   hostOfDevice: (deviceId: string) => string | null = () => null,
+  denyDuringRefresh = true,
 ): BuiltView {
   const lines = typeof linesOrHostOfDevice === 'function' ? [] : linesOrHostOfDevice
   const resolveHostOfDevice =
@@ -1345,6 +1347,17 @@ export function buildView(
       if (built.request.whole) {
         room -= built.request.lines.reduce((sum, line) => sum + line.length + 1, 0)
       }
+      // Older helpers lock every button as soon as the user clicks Allow.
+      // Remove the host calls too, so a stale shortcut cannot grant access.
+      const granting = new Set<string>()
+      for (const [id, answer] of built.answers) {
+        if (!answerAllowsRequest(answer, pending)) continue
+        if (denyDuringRefresh) granting.add(id)
+        else built.answers.delete(id)
+      }
+      if (!denyDuringRefresh) {
+        built.request.options = built.request.options.filter(({ id }) => built.answers.has(id))
+      }
       requests.push(built.request)
       sent.set(built.request.key, {
         hostKey: state.key,
@@ -1357,11 +1370,7 @@ export function buildView(
         whole: built.request.whole ?? null,
         plan: pending.kind === 'tool' ? planSignature(pending) : null,
         original: approvalFacts(pending),
-        granting: new Set(
-          [...built.answers]
-            .filter(([, answer]) => answerAllowsRequest(answer, pending))
-            .map(([id]) => id),
-        ),
+        granting,
       })
       requestOwners.set(built.request.key, {
         hostKey: state.key,
