@@ -47,7 +47,7 @@ function stillSignedIn({ agent, hostId }: PlanTarget) {
 // The usage page unmounts on navigation. Retain only scopes with unfinished writes.
 const pending = new Map<string | null, SubscriptionWrites>()
 
-function editsFor(scope: string | null) {
+function editsFor(scope: string | null, inScope: () => boolean) {
   const writes = pending.get(scope) ?? new SubscriptionWrites()
   if (!pending.has(scope)) {
     writes.subscribe(() => {
@@ -55,21 +55,46 @@ function editsFor(scope: string | null) {
       else pending.set(scope, writes)
     })
   }
-  return { scope, writes }
+  return { inScope, writes }
 }
 
 const Edits = createContext<ReturnType<typeof editsFor> | null>(null)
 
-export function SubscriptionEdits({ children }: { children: ReactNode }) {
+export function SubscriptionEdits({
+  children,
+  scope,
+}: {
+  children: ReactNode
+  scope?: { hostId: string | null; current: () => boolean }
+}) {
+  const value = useMemo(
+    () => scope && editsFor(JSON.stringify(['settings', scope.hostId]), scope.current),
+    [scope],
+  )
+  return value ? createElement(Edits, { value }, children) : createElement(UsageEdits, { children })
+}
+
+function UsageEdits({ children }: { children: ReactNode }) {
   const scope = useUsageHostKey()
-  const value = useMemo(() => editsFor(scope), [scope])
+  const value = useMemo(
+    () =>
+      editsFor(
+        scope,
+        () =>
+          resolveUsageHostKey(
+            otherHosts(useHostsStore.getState()),
+            useUsageStore.getState().hostFilter,
+          ) === scope,
+      ),
+    [scope],
+  )
   return createElement(Edits, { value }, children)
 }
 
 export function useSubscriptionEdit(plan: AccountPlan | undefined) {
   const context = useContext(Edits)
   if (!context) throw new Error('Missing subscription edit scope')
-  const { scope, writes } = context
+  const { inScope, writes } = context
   const anchor = plan?.target
   const edit = useSyncExternalStore(writes.subscribe, () => writes.get(anchor))
 
@@ -81,12 +106,11 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
       {
         enabled: SUBSCRIPTION_ACCOUNTS,
         current: stillSignedIn,
+        inScope,
         async read(target) {
           if (!reachable(target.hostId)) return undefined
           const agents = await hostAt(target.hostId, 'agents.list', undefined)
-          const hosts = otherHosts(useHostsStore.getState())
           if (
-            resolveUsageHostKey(hosts, useUsageStore.getState().hostFilter) !== scope ||
             !targetsFor(anchor).some(
               (item) => item.hostId === target.hostId && samePlanOwner(target.agent, item.agent),
             )

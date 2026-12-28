@@ -50,7 +50,16 @@ import { AgentProxyRow } from './agent-proxy-row'
 import { ClaudeSettingsRows } from './claude-settings-rows'
 import { CodebuddySettingsRows } from './codebuddy-settings-rows'
 import { PlaceRow } from './places'
-import { BlockLine, GroupLabel, RowFrame, RowGroup, RowLine, RowShell, RowText } from './rows'
+import {
+  BlockLine,
+  FlashMark,
+  GroupLabel,
+  RowFrame,
+  RowGroup,
+  RowLine,
+  RowShell,
+  RowText,
+} from './rows'
 import { entryText } from './model'
 import { useApply } from './use-apply'
 import type { AgyConfigMode } from './add-agent-dialog'
@@ -59,7 +68,7 @@ import type { AgyConfigMode } from './add-agent-dialog'
  * Turns the agent off and on: off, it never starts and nothing offers it, and nothing is lost. Its
  * icon is under the switch.
  */
-export function EnableGroup({ status }: { status: AgentStatus }) {
+export function EnableGroup({ status, compact }: { status: AgentStatus; compact?: boolean }) {
   const { hostId, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const [apply, error] = useApply()
@@ -85,6 +94,53 @@ export function EnableGroup({ status }: { status: AgentStatus }) {
       resetNewSessionDefaultAgent(hostId)
     }
   }
+  const toggle = (
+    <SettingSwitch
+      label={t('agents.enable.switch', { name: status.name })}
+      checked={!off}
+      onChange={(on) => (on || running === 0 ? set(!on) : setConfirming(true))}
+    />
+  )
+  const failure = error && (
+    <p role="status" className="k-row-note k-error" data-wrap="">
+      {error}
+    </p>
+  )
+  const dialog = (
+    <AlertDialog open={confirming} onOpenChange={setConfirming}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {t('agents.enable.confirmTitle', { name: status.name })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {t('agents.enable.confirmBody', { count: running })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => {
+              setConfirming(false)
+              set(true)
+            }}
+          >
+            {t('agents.enable.confirm')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+  if (compact)
+    return status.disabled === undefined ? null : (
+      <div className="k-detail-enabled" data-setting-row="enabled">
+        <FlashMark id="enabled" />
+        {entryText('agents.enabled').name}
+        {toggle}
+        {failure}
+        {dialog}
+      </div>
+    )
   return (
     <section className="k-group">
       <RowGroup>
@@ -99,44 +155,14 @@ export function EnableGroup({ status }: { status: AgentStatus }) {
                 />
               }
             >
-              <SettingSwitch
-                label={t('agents.enable.switch', { name: status.name })}
-                checked={!off}
-                onChange={(on) => (on || running === 0 ? set(!on) : setConfirming(true))}
-              />
+              {toggle}
             </RowLine>
-            {error && (
-              <p role="status" className="k-row-note k-error" data-wrap="">
-                {error}
-              </p>
-            )}
+            {failure}
           </RowShell>
         )}
         <AgentIconRow status={status} />
       </RowGroup>
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('agents.enable.confirmTitle', { name: status.name })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('agents.enable.confirmBody', { count: running })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setConfirming(false)
-                set(true)
-              }}
-            >
-              {t('agents.enable.confirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {dialog}
     </section>
   )
 }

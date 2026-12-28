@@ -274,6 +274,11 @@
     "dayCost_other": "<b>{{requests}}</b> requests · est. <b>{{cost}}</b>"
   },
   "subscription": {
+    "stoppedDate": "Stopped on {{date}}",
+    "stopReason": "The plan didn’t renew or the payment failed. We found out when a session started at {{time}}.",
+    "unknown": "End date unknown",
+    "unknownHint": "Your sign-in doesn’t include a date. Add one to get a reminder before the plan ends.",
+    "change": "Change date",
     "chatgptBilling": "In ChatGPT, open Settings and select Billing.",
     "attention_one": "account needs attention",
     "attention_other": "accounts need attention",

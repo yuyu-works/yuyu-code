@@ -256,6 +256,11 @@
     "dayCost_other": "<b>{{requests}}</b> 次请求 · 约 <b>{{cost}}</b>"
   },
   "subscription": {
+    "stoppedDate": "{{date}}停了",
+    "stopReason": "没续费，或者扣款没成。{{time}} 开会话时发现的。",
+    "unknown": "不知道哪天到期",
+    "unknownHint": "登录信息里没有日期。填上以后，快到期时提醒你。",
+    "change": "改日期",
     "chatgptBilling": "在 ChatGPT 官网打开设置，选择账单。",
     "attention_other": "个账号要你处理",
     "counts": "已停 <b>{{stopped}}</b> · 要登录 <b>{{login}}</b> · 快到期 <b>{{soon}}</b>",
