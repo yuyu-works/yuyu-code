@@ -26,6 +26,7 @@ const MAIN_ONLY_EVENTS = new Set([
   'ssh.signInEnded',
   'attention',
   'browser.call',
+  'browser.selectTab',
   'browser.originDecided',
   'browser.turnEnded',
   'browser.askAnswered',

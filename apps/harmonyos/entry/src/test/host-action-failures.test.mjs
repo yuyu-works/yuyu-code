@@ -460,6 +460,7 @@ test('backgrounding retires queued update choices even on the same connection', 
   for (const [type, status, label] of [
     [HostUpdatesPage, prompt, copy.updateRestartNow],
     [HostUpdatesPage, READY, copy.updateRestartToInstall],
+    [HostUpdatesPage, READY, copy.updateDismiss],
     [FleetUpdateSheet, READY, copy.fleetUpdateAll],
   ]) {
     const mac = await paired(status);
@@ -477,6 +478,70 @@ test('backgrounding retires queued update choices even on the same connection', 
     await press(page, label);
     assert.equal(updates().length, 1);
   }
+});
+
+test('dismiss keeps the displayed offer through the first write', async () => {
+  for (const next of [update({ kind: 'ready', version: '1.2.0' }), prompt, { ...READY, requestId: 'another' }]) {
+    const mac = await paired();
+    const page = await show(HostUpdatesPage, mac);
+    const old = controls(page).find(c => c.label === copy.updateDismiss);
+    const release = holdUpdate(mac);
+    old.press();
+    statusEvent(mac, next);
+    await release();
+    assert.deepEqual(mac.asked, []);
+    assert.equal(mac.store.hostUpdateBusy('h1'), false);
+    old.press();
+    await settled();
+    assert.deepEqual(mac.asked, []);
+  }
+});
+
+test('dismissing a local completion leaves a newer offer on the computer', async () => {
+  const mac = await paired();
+  statusEvent(mac, restarting);
+  statusEvent(mac, update({ kind: 'ready', version: '1.2.0' }, { current: '1.1.0', updatedFrom: '1.0.0' }));
+  const page = await show(HostUpdatesPage, mac);
+  assert.equal(mac.store.hostUpdateTrackersByHost.h1.completedUpdate.toVersion, '1.1.0');
+  await press(page, copy.updateDismiss);
+  assert.equal(mac.store.hostUpdateTrackersByHost.h1.completedUpdate, undefined);
+  assert.deepEqual(mac.asked, []);
+  await press(page, copy.updateDismiss);
+  assert.deepEqual(mac.asked, ['updates.dismiss']);
+});
+
+test('a matching completion is dismissed on the computer only while it still matches', async () => {
+  for (const replaced of [true, false]) {
+    const mac = await paired();
+    statusEvent(mac, restarting);
+    statusEvent(mac, update({ kind: 'idle' }, { current: '1.1.0', updatedFrom: '1.0.0' }));
+    const page = await show(HostUpdatesPage, mac);
+    const release = holdUpdate(mac);
+    await press(page, copy.updateDismiss);
+    if (replaced) statusEvent(mac, update({ kind: 'idle' }, { current: '1.2.0', updatedFrom: '1.1.0' }));
+    await release();
+    assert.equal(mac.store.hostUpdateTrackersByHost.h1.completedUpdate, undefined);
+    assert.deepEqual(mac.asked, replaced ? [] : ['updates.dismiss']);
+  }
+});
+
+test('a fleet never offers download only or turns that stale choice into an install', async () => {
+  const mac = await paired(AVAILABLE);
+  const sheet = await show(FleetUpdateSheet, mac);
+  assert.ok(!textOn(sheet).includes(copy.fleetStrategyDownloadOnly));
+  assert.ok(controls(sheet).some(c => c.label === copy.fleetStrategyNow));
+  const old = controls(sheet).find(c => c.label === copy.fleetUpdateAll);
+  const stale = { ...mac.store.updateBatch()[0], strategy: 'downloadOnly' };
+  mac.store.setFleetUpdateStrategy('downloadOnly');
+  assert.ok(!controls(sheet).some(c => c.label === copy.fleetUpdateAll));
+  old.press();
+  await mac.store.fleetUpdateAll();
+  await mac.store.downloadHostUpdate('h1', stale);
+  await settled();
+  assert.deepEqual(mac.asked, []);
+  await press(sheet, copy.fleetStrategyWhenIdle);
+  await press(sheet, copy.fleetUpdateAll);
+  assert.deepEqual(mac.asked, ['updates.download']);
 });
 
 test('backgrounding retires an accepted batch decision before the timing question arrives', async () => {
@@ -711,6 +776,29 @@ async function switchingComputer() {
   };
   return mac;
 }
+
+test('a signed-out fleet can still act on both kinds of direct pairing', async () => {
+  const mac = await switchingComputer();
+  const { store } = mac;
+  store.connections.get('h1').accountChanged = () => {};
+  store.savedHosts.set('h1', { id: 'h1', account: 'A' });
+  mac.changeAccount(true);
+  statusEvent(mac, READY);
+  const calls = [];
+  const other = new HostSessions('h2', 'Other', async raw => {
+    const req = JSON.parse(raw);
+    calls.push(req.method);
+    other.receive({ type: 'response', id: req.id, result: READY });
+  }, change => store.receiveUpdate('h2', change));
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+  store.clients.set('h2', other);
+  other.receive({ type: 'event', event: { type: 'updates.changed', status: READY } });
+  const sheet = await show(FleetUpdateSheet, mac);
+  await press(sheet, copy.fleetUpdateAll);
+  assert.deepEqual(mac.asked, ['updates.restart']);
+  assert.deepEqual(calls, ['updates.restart']);
+  other.close();
+});
 
 test('account updates exclude the previous computer, its error and its batch choices after logout or a switch', async () => {
   for (const signedOut of [false, true]) {

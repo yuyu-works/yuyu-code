@@ -16,7 +16,9 @@ export const PUSH_FEATURE = 'push';
 export const LOAD_FEATURE = 'load';
 export const ACCOUNT_ATTACH_FEATURE = 'account-attach';
 export const QUEUE_REORDER_FEATURE = 'queue-reorder';
-/** The host shows a phone a session's browser page and lets it drive it. Without it the phone only watches. */
+/** Selecting an existing tab on the bound desktop is independent of browser control. */
+export const BROWSER_SELECT_TAB_FEATURE = 'browser-select-tab';
+/** The host shows a phone a session's browser page and lets it drive it. */
 export const BROWSER_CONTROL_FEATURE = 'browser-control';
 /** The host lets a phone approve synced items and key transfers. Without it they are confirmed on the computer. */
 export const SYNC_APPROVALS_FEATURE = 'sync-approvals';

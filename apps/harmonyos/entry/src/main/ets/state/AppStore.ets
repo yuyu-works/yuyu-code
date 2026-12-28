@@ -248,7 +248,6 @@ import {
   HostResponseError,
   HostLoad,
   enabledNotificationKinds,
-  isNotificationKindEnabled,
   NotificationKindKey,
   parseHostSoundScenario,
   HostNotificationChoices,
@@ -755,6 +754,7 @@ import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHe
 import type { ImportCopies } from './HostImportState';
 import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from './HostSessions';
 import type { ApprovalCheck } from './HostSessions';
+import { transferQueuedShare } from './QueuedShareTransfer';
 import type { ConfirmDrafts, FileDrafts, HostFilesView } from './FileDrafts';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -774,7 +774,9 @@ import type {
 } from './DraftTypes';
 import type { RevisionLookup } from './ArtifactRevision';
 import { joinDraftText } from './DraftTypes';
+import type { OfflineShareReader } from './OfflineShareStore';
 import {
+  beginOfflineShareLoad,
   cleanupStagedShareFiles,
   stagedShareFileExists,
   pendingShares,
@@ -784,7 +786,9 @@ import {
   readOfflineShares,
   writeOfflineShares,
 } from './OfflineShareStore';
-import { boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, sharedMessage, withRefs } from './ComposerDrafts';
+import {
+  boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, firstBotDelivery, isFirstBotSend, sharedMessage, withRefs,
+} from './ComposerDrafts';
 import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft, SharedSessionSend } from './ComposerDrafts';
 import type { RoleEdit } from './RoleEditor';
 import { afterFailure, cannotCheck, confirmSend, mayHaveArrived, nextSend, SendOnce, sentMessage, withOtherOptions } from './PendingSend';
@@ -872,8 +876,10 @@ import type {
   SwarmSnapshot,
 } from './SwarmProtocol';
 import {
-  acceptedUpdate, batchAnswer, canStartUpdate, continuesUpdate, sameUpdateBatch, sameUpdateTarget, UpdateBatchItem,
+  acceptedUpdate, batchAnswer, canStartUpdate, continuesUpdate, matchesCompletedUpdate, sameUpdateBatch,
+  sameUpdateTarget, supportedFleetStrategy, UpdateBatchItem,
 } from '../yuyu/YuyuUpdateBatch';
+import { allowsNotificationKind } from './HostNotificationScope';
 import { i18n } from '@kit.LocalizationKit';
 
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
@@ -948,6 +954,15 @@ export const NEW_SESSION_DRAFT = 'new-session';
 export interface PendingBotDraft {
   text: string;
   attachments: AttachmentRecord[];
+}
+
+interface BotDraftClaim {
+  hostId: string;
+  botId: string;
+  owner: string;
+  shown: PendingBotDraft;
+  retries: Promise<boolean>[];
+  saving?: Promise<boolean>;
 }
 
 interface RawFileReadWireParams {
@@ -1309,6 +1324,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
   private queuedBotShares: QueuedBotShare[] = [];
   private botShares: BotShareQueue | null = null;
+  private shareReader: OfflineShareReader = { current: true };
   private readonly botShareClaims: Map<string, BotShareClaim> = new Map();
   private sharesPaused: boolean = false;
   private shareWaiters: Set<() => void> = new Set();
@@ -1758,6 +1774,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   readonly marketInstalledByHost: Map<string, MarketplaceInstalledRawSources> = new Map();
   hostPluginsByHost: Record<string, InstalledYuyuPlugin[]> = {};
   hostNotificationsByHost: Record<string, HostNotificationsState> = {};
+  private readonly retainedNotificationClients: WeakSet<HostSessions> = new WeakSet();
   private readonly notificationWrites: Set<string> = new Set();
   private pendingHostSwitches: Record<string, PendingHostSwitch> = {};
   hostRichAgentsByHost: Record<string, RichAgentStatus[]> = {};
@@ -1869,6 +1886,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private cellularOnly: boolean | null = null;
   private networkSeen: boolean = false;
   readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
+  private readonly botDraftClaims: Map<string, BotDraftClaim> = new Map();
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
     (id: string, problem: string): void => {
       if (problem === 'invalid') {
@@ -1879,7 +1897,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (problem === 'draft' && this.tileWatchers.has(id)) {
         this.showToast(sessionStrings(this.effectiveAppLanguage()).draftFailed);
       }
-    }, undefined, (id: string, draft: SessionDraft): void => this.recoveredDraft(id, draft));
+    }, undefined, (id: string, draft: SessionDraft): void => this.recoveredDraft(id, draft),
+    (id: string, write: Promise<boolean>): void => this.trackBotShareRetry(id, write));
   private tileWatchers: Map<string, (recoveredText?: string) => void> = new Map();
   private heldTimer: number = -1;
   private knownDraftIds: Set<string> = new Set();
@@ -5986,13 +6005,76 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     void this.persistDraft(id);
   }
 
-  /** Once the Bot has a chat, what waited for it belongs there. */
-  async moveBotFirstDraft(hostId: string, botId: string, fullSessionId: string): Promise<void> {
+  /** The editor can disappear before its write finishes. Reserve the backup for the owning draft. */
+  claimBotShare(hostId: string, botId: string, owner: string, shown: PendingBotDraft, missing: AttachmentRecord[]): void {
+    const claim: BotDraftClaim = { hostId, botId, owner, shown, retries: [] };
+    this.botDraftClaims.set(this.botFirstDraftId(hostId, botId), claim);
+    claim.saving = this.finishBotShareSave(claim, this.addToSessionDraft(owner, '', missing));
+  }
+
+  /** After a failed write, retry the owning chat's current draft, including any edits made since. */
+  pendingBotShareSave(hostId: string, botId: string, owner?: string): Promise<boolean> | undefined {
+    const claim = this.botDraftClaims.get(this.botFirstDraftId(hostId, botId));
+    if (!claim || (owner !== undefined && claim.owner !== owner)) return undefined;
+    if (!claim.saving) claim.saving = this.finishBotShareSave(claim, this.persistDraft(claim.owner));
+    return claim.saving;
+  }
+
+  /** Closing the editor can queue another write before the first one reports failure. */
+  private trackBotShareRetry(id: string, write: Promise<boolean>): void {
+    for (const claim of this.botDraftClaims.values()) {
+      if (claim.owner !== id) continue;
+      if (claim.saving) claim.retries.push(write);
+      else claim.saving = this.finishBotShareSave(claim, write);
+      return;
+    }
+  }
+
+  private async finishBotShareSave(claim: BotDraftClaim, write: Promise<boolean>): Promise<boolean> {
+    let saved = await write;
+    while (!saved && claim.retries.length > 0) saved = await claim.retries.shift()!;
+    claim.saving = undefined;
+    if (!saved || this.botDraftClaims.get(this.botFirstDraftId(claim.hostId, claim.botId)) !== claim) return false;
+    this.consumeBotShare(claim.hostId, claim.botId, claim.owner);
+    return true;
+  }
+
+  /** A save or a send retires only the part displayed before addToBotDraft appended more. */
+  consumeBotShare(hostId: string, botId: string, owner: string): void {
     const id = this.botFirstDraftId(hostId, botId);
+    const claim = this.botDraftClaims.get(id);
+    if (!claim || claim.owner !== owner) return;
+    this.botDraftClaims.delete(id);
+    const current = this.botFirstDraft(hostId, botId);
+    if (!current) return;
+    const shown = claim.shown;
+    let later = current.text;
+    if (shown.text.length > 0) {
+      if (later === shown.text) later = '';
+      else if (later.startsWith(shown.text + '\n\n')) later = later.slice(shown.text.length + 2);
+    }
+    const seen = new Set<string>(shown.attachments.map((file: AttachmentRecord): string => file.id));
+    const added = current.attachments.filter((file: AttachmentRecord): boolean => !seen.has(file.id));
+    if (later !== current.text || added.length !== current.attachments.length) {
+      this.setBotFirstDraft(hostId, botId, later, added);
+    }
+  }
+
+  /** Once the Bot has a chat, what waited for it belongs there. */
+  moveBotFirstDraft(hostId: string, botId: string, fullSessionId: string): Promise<void> {
+    const id = this.botFirstDraftId(hostId, botId);
+    if (this.botDraftClaims.has(id)) return Promise.resolve();
+    return this.moveFirstDraft(id, fullSessionId);
+  }
+
+  /** Transfer directly from the owning draft, keeping it until the session has been saved. */
+  async moveFirstDraft(id: string, fullSessionId: string): Promise<void> {
+    const hostId = id.split('/')[0];
     if (!this.drafts.retryRead(id)) return;
     let source = this.loadDraft(id);
-    if (boxIsEmpty(source) || !this.drafts.retryRead(fullSessionId)) return;
-    // Give a draft saved by an earlier version a stable identity before moving it.
+    if (source.pending || (source.outgoing?.length ?? 0) > 0 || boxIsEmpty(source)) return;
+    if (!this.drafts.retryRead(fullSessionId)) return;
+    // Give a chat draft or an older incoming share a stable identity before moving it.
     if (!source.botDraftVersion) {
       source = withSessionChanges(source, { botDraftVersion: util.generateRandomUUID() });
       this.updateDraft(id, source);
@@ -6014,6 +6096,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       });
     }
     if (!await this.persistDraft(fullSessionId) || this.loadDraft(id) !== source) return;
+    const box = this.attachmentDrafts.get(id);
+    if (box) box.releaseTiles(box.take());
     this.updateDraft(id, { text: '', held: [] });
     await this.persistDraft(id);
   }
@@ -6105,6 +6189,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private botShareQueue(): BotShareQueue {
     if (this.botShares === null) {
       this.botShares = new BotShareQueue({
+        writer: (): OfflineShareReader => this.shareReader,
         save: (items: ReadonlyArray<QueuedBotShare>): Promise<void> => writeOfflineShares(items),
         changed: (items: QueuedBotShare[]): void => {
           this.queuedBotShares = items;
@@ -6112,7 +6197,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         },
         discardFiles: (uris: ReadonlyArray<string>): void => cleanupStagedShareFiles(uris),
         online: (hostId: string): boolean => this.hostOnline(hostId),
-        canProcess: (): boolean => this.canProcessShares(),
+        canProcess: (): boolean => this.shareReader.current && this.canProcessShares(),
         account: (): ShareAccount => shareAccountOf(accountSession.state),
         scope: (): string => currentHostStorageScope(),
         recipient: (item: QueuedBotShare): ShareRecipient => this.shareRecipient(item),
@@ -6160,6 +6245,23 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   loadOfflineBotShares(): void {
+    const reader = beginOfflineShareLoad();
+    this.shareReader = reader;
+    if (!reader.pending) {
+      this.restoreOfflineBotShares();
+      return;
+    }
+    reader.pending = reader.pending.then((): void => {
+      if (!reader.current) return;
+      reader.pending = undefined;
+      this.restoreOfflineBotShares();
+      // A computer may have connected while the previous page was saving.
+      this.sharesPaused = true;
+      this.resumeShares();
+    });
+  }
+
+  private restoreOfflineBotShares(): void {
     const saved = readOfflineShares() ?? [];
     // Restore ownership before a host connects and drains the queue.
     for (const item of saved.concat(readOfflineShareClaims())) {
@@ -6220,12 +6322,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       status: 'waiting_host',
     };
     if (account.id.length > 0) item.accountId = account.id;
+    const session = accountSession.sessionGeneration;
+    const sameOwner = (): boolean => this.shareReader.current && session === accountSession.sessionGeneration &&
+      account.id === shareAccountOf(accountSession.state).id && this.sameShareRecipient(item);
+    if (this.shareReader.pending) {
+      // Repeat the claim lookup against the settled queue before accepting another handoff.
+      return this.shareReader.pending.then((): Promise<boolean> => {
+        if (!sameOwner()) throw new Error('Share owner changed.');
+        return this.handOverToBot(bot, promptText, previewTitle, item.fileUris, item.fileNames, item.fileKinds, shareId);
+      });
+    }
     if (!shareId) return this.enqueueBotShare(item);
     // Claim before publishing or saving. A replacement sheet awaits the very same result.
-    const session = accountSession.sessionGeneration;
     const result = Promise.resolve().then((): Promise<boolean> => {
-      if (session !== accountSession.sessionGeneration || account.id !== shareAccountOf(accountSession.state).id ||
-        !this.sameShareRecipient(item)) {
+      if (!sameOwner()) {
         this.botShareClaims.delete(id);
         throw new Error('Share owner changed.');
       }
@@ -6265,7 +6375,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return false;
   }
 
-  private resumeShares(): void {
+  private resumeShares(returning: boolean = false): void {
+    // A failed removal can be the only item, even when delivery was never paused.
+    if ((returning || this.sharesPaused) && !this.shareReader.pending) void this.botShares?.savePendingStops();
     if (!this.sharesPaused || !this.canProcessShares()) return;
     this.sharesPaused = false;
     this.wakeShareWaiters();
@@ -6277,6 +6389,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async flushOfflineBotShares(hostId: string): Promise<void> {
+    const reader = this.shareReader;
+    if (!reader.current || reader.pending) return;
+    const saving = this.botShares?.savePendingStops(hostId);
+    if (saving) {
+      await saving;
+      if (!reader.current) return;
+    }
     if (!this.queuedBotShares.some(item => item.hostId === hostId && item.status === 'waiting_host')) return;
     if (!shareAccountOf(accountSession.state).known) {
       this.sharesPaused = true;
@@ -6552,8 +6671,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const client = this.requireBotClient(item.hostId);
     let result: BotSendMainResult | undefined;
     try {
-      const records = await this.uploadSharedFiles(item.hostId, item.fileUris, item.fileNames, item.fileKinds,
-        undefined, gate);
+      const records = await transferQueuedShare(item, this.botShareQueue(), {
+        gate,
+        wait: (): Promise<void> => this.waitForShareAccess(gate.current),
+        canUpload: this.canUpload(item.hostId),
+        held: async (ids: string[]): Promise<string[] | undefined> =>
+          (await this.shareCall(client, (): LiveSessionRequest => client.wire.heldAttachments(ids), gate)).heldAttachments,
+        upload: async (index: number): Promise<AttachmentRecord> => {
+          const uri = item.fileUris[index];
+          const data = await prepareSharedFile(uri, item.fileKinds[index] === 'image' ? 'photos' : 'files');
+          return this.uploadShareAttachment(client, item.fileNames[index] || attachmentName(uri), data,
+            gate, undefined, 'share_upload_unconfirmed');
+        },
+      });
       const bot = this.botById(item.hostId, item.botId);
       const chat = bot && bot.chats?.length ? defaultBotChat(bot) : undefined;
       const message = (): LiveSessionRequest => chat ?
@@ -10386,13 +10516,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    */
   keepUnanswered(id: string, item: HeldMessage, error: Error, text: string, box?: AttachmentDraft | null,
     tiles: DraftTile[] = []): boolean {
-    this.endSend(id, item);
     const pending = item.send === undefined ? undefined : afterFailure(item.send, error);
+    const first = isFirstBotSend(id, pending);
+    // Persist the transition from outgoing to pending together. Neither write may lose the request.
+    if (!first) this.endSend(id, item);
     if (pending === undefined) return false;
     const draft = this.loadDraft(id);
-    if (boxIsEmpty(draft)) {
+    if (boxIsEmpty(draft) || first) {
+      // A first message has start options and cannot go in a session's outbox.
+      // Keep its request even when the user has started writing the next message.
+      if (first && text.length > 0 && draft.text.length > 0) {
+        pending.firstFollowUp = draft.text;
+        text = `${text}\n\n${draft.text}`;
+      }
       box?.putBack(tiles);
-      this.changeDraft(id, { text, refs: item.refs ?? [], pending });
+      const outgoing = first ? draft.outgoing?.filter((sent: HeldMessage): boolean => sent.id !== item.id) : draft.outgoing;
+      this.changeDraft(id, { text: text || draft.text, refs: item.refs ?? [], pending, outgoing });
       void this.persistDraft(id);
       this.checkPendingSend(id);
       return true;
@@ -10416,22 +10555,59 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return answer['sent'] === true;
   }
 
-  /** Asks whether the message in a draft arrived, and empties the box once it did. */
+  firstDraftKey(id: string): string {
+    const account = accountSession.state;
+    const owner = account.status === 'signedIn' ? account.reading?.account.id : undefined;
+    return this.drafts.firstDraftKey(id, newSessionDraftKey(currentHostStorageScope(), owner));
+  }
+
+  /** A reconnect can still confirm the same request. A different account or pairing cannot. */
+  firstSendGuard(hostId: string): () => boolean {
+    const owner = this.attachmentOwner(hostId);
+    return (): boolean => this.attachmentOwner(hostId) === owner;
+  }
+
+  /** Asks whether the message in a draft arrived, retiring only what was sent. */
   checkPendingSend(id: string): void {
     const send = this.loadDraft(id).pending;
     if (send?.unsure !== true) return;
     const turn = (this.sendChecks.get(id) ?? 0) + 1;
     this.sendChecks.set(id, turn);
-    void confirmSend(send, (scope: string, requestId: string): Promise<boolean> => this.checkSend(id.split('/')[0], scope, requestId),
-      (): boolean => this.sendChecks.get(id) === turn && this.loadDraft(id).pending?.requestId === send.requestId)
-      .then((arrived: boolean): void => { if (arrived) this.sendArrived(id); });
+    const hostId = id.split('/')[0];
+    const owner = isFirstBotSend(id, send) ? this.firstSendGuard(hostId) : undefined;
+    const pending = (): boolean => (!owner || owner()) && this.loadDraft(id).pending?.requestId === send.requestId;
+    const current = (): boolean => this.sendChecks.get(id) === turn && pending();
+    const accept = owner ? pending : current;
+    void confirmSend(send, (scope: string, requestId: string): Promise<boolean> =>
+      this.checkSend(hostId, scope, requestId, owner), current, undefined, accept)
+      .then((arrived: boolean): void => { if (arrived && accept()) this.sendArrived(id); });
+  }
+
+  /** The original call can still succeed after the button timed out and restored its draft. */
+  firstSendAnswered(id: string, item: HeldMessage): void {
+    // A timeout already retired the outgoing item. Do not invalidate a transfer started by a check.
+    const draft = this.loadDraft(id);
+    if (draft.outgoing?.some((sent: HeldMessage): boolean => sent.id === item.id)) this.endSend(id, item);
+    if (item.send && draft.pending?.requestId === item.send.requestId) this.sendArrived(id);
   }
 
   /** What was written since is another message, and stays. */
   private sendArrived(id: string): void {
-    if (boxIsUnedited(this.loadDraft(id))) {
+    const draft = this.loadDraft(id);
+    const delivered = firstBotDelivery(id, draft);
+    if (delivered) {
+      const box = this.attachmentDrafts.get(id);
+      const sent = (tile: DraftTile): boolean => delivered.fileIds.includes(tile.record?.id ?? tile.expired?.id ?? '');
+      if (box && box.items.some(sent)) {
+        const tiles = box.take();
+        box.releaseTiles(tiles.filter(sent));
+        box.putBack(tiles.filter((tile: DraftTile): boolean => !sent(tile)));
+      }
+      const attachments = draft.attachments?.filter((file: AttachmentRecord): boolean => !delivered.fileIds.includes(file.id));
+      this.changeDraft(id, { text: delivered.remainingText, attachments, pending: undefined });
+    } else if (boxIsUnedited(draft)) {
       this.attachmentDrafts.get(id)?.take();
-      this.changeDraft(id, { text: '', attachments: [], refs: [], options: undefined });
+      this.changeDraft(id, { text: '', attachments: [], refs: [], options: undefined, pending: undefined });
     } else this.changeDraft(id, { pending: undefined });
     void this.persistDraft(id);
     this.tileWatchers.get(id)?.();
@@ -10502,6 +10678,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private discardSessionDraft(fullSessionId: string, removingHost: boolean = false): void {
+    this.botDraftClaims.delete(fullSessionId);
     const draft = this.loadDraft(fullSessionId);
     const hostId = draft.attachmentHost ?? fullSessionId.substring(0, fullSessionId.indexOf('/'));
     const attachmentsByHost: Map<string, Set<string>> = new Map();
@@ -10549,7 +10726,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  private discardHostDrafts(hostId: string): void {
+  private releaseHostDrafts(hostId: string): void {
     for (const edit of this.roleDrafts.get(hostId) ?? []) {
       edit.editor.close();
       edit.notify = undefined;
@@ -10561,7 +10738,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const id of Array.from(this.knownDraftIds)) {
       if (id.startsWith(prefix)) this.discardSessionDraft(id, true);
     }
-    void this.drafts.discardPrefix(prefix);
+  }
+
+  private discardHostDrafts(hostId: string): Promise<void> {
+    this.releaseHostDrafts(hostId);
+    return this.drafts.discardPrefix(hostId + '/');
   }
 
   restoreHeld(id: string, itemId: string): void {
@@ -11318,7 +11499,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const link of this.connections.values()) link.setForeground(foreground);
     this.notifyReadAheadUpdate();
     if (returning) {
-      this.resumeShares();
+      this.resumeShares(true);
       this.resumeAttachmentCleanup();
       this.connectDeferredPairs();
       // The store may be readable by now.
@@ -11408,6 +11589,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
+    // HostSessions publishes replies before the awaiting caller resumes. Retire
+    // both reads and writes even when the same direct connection stays alive.
+    this.clients.forEach((client: HostSessions, id: string): void => {
+      client.cancelCalls?.('notifications.');
+      if (this.connections.get(id)?.pushSupported || this.hostNotificationsByHost[id] || this.canMuteHost(id)) {
+        this.retainedNotificationClients.add(client);
+      }
+    });
     this.mutedSessionsByHost = {};
     this.hostNotificationsByHost = {};
     this.hostAdminRevision++;
@@ -11423,6 +11612,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const link of this.connections.values()) link.accountChanged();
     this.notifyHostConnectionChanged('');
     this.syncNotificationsNow();
+    this.clients.forEach((client: HostSessions, id: string): void => {
+      if (this.retainedNotificationClients.has(client) && this.hostOnline(id)) void this.refreshHostNotifications(id);
+    });
     if (hadPending) this.refreshPendingAsks();
     this.resumeShares();
     void this.refreshDevices();
@@ -12724,13 +12916,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async refreshHostNotifications(hostId: string): Promise<void> {
-    const epoch = this.accountConnectionEpoch;
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
+    const connection = this.hostConnectionGeneration(hostId);
+    const current = (): boolean => this.clients.get(hostId) === client && this.hostOnline(hostId) &&
+      connection === this.hostConnectionGeneration(hostId);
     try {
-      const res = await this.readHostSwitch(hostId, 'notifications', client, client.wire.getNotifications());
-      if (epoch === this.accountConnectionEpoch && this.clients.get(hostId) === client && res.mutedSessions !== undefined) {
-        this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, res.mutedSessions);
+      const res = await this.readHostSwitch(hostId, 'notifications', client, client.wire.getNotifications(), current);
+      // The session reader has already published both caches, unless a newer reply won.
+      if (current() && res.notificationsState && this.retainedNotificationClients.has(client)) {
+        this.syncNotificationsNow();
       }
     } catch { /* Push notifications are optional on older hosts. */ }
   }
@@ -12837,15 +13032,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async setSessionMuted(fullSessionId: string, muted: boolean): Promise<boolean> {
-    const epoch = this.accountConnectionEpoch;
     const target = this.target(fullSessionId);
     const slash = fullSessionId.indexOf('/');
     if (target === undefined || slash <= 0) return false;
     const hostId = fullSessionId.substring(0, slash);
     const rawId = fullSessionId.substring(slash + 1);
+    const owner = (): boolean => this.sameSessionConnection(fullSessionId, target) && this.hostOnline(hostId);
     // The whole list is sent, so one the computer has not told yet must not be taken for an empty one.
     if (!this.canMuteHost(hostId)) await this.refreshHostNotifications(hostId);
-    if (epoch !== this.accountConnectionEpoch) return false;
+    if (!owner()) return false;
     const current = this.mutedSessionsByHost[hostId];
     if (current === undefined) {
       this.issue(fullSessionId, 'action');
@@ -12855,12 +13050,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       ? (current.includes(rawId) ? current.slice() : current.concat([rawId]))
       : current.filter((id: string): boolean => id !== rawId);
     try {
-      const res = await target.client.call(target.client.wire.setMutedSessions(next));
-      if (epoch !== this.accountConnectionEpoch) return false;
-      this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, res.mutedSessions ?? next);
-      return true;
+      const res = await target.client.call(target.client.wire.setMutedSessions(next), undefined,
+        (): boolean => this.mutedSessionsByHost[hostId] === current);
+      // An older reply can be acknowledged without a snapshot. Never put the sent list back.
+      return owner() && res.mutedSessions !== undefined && this.isSessionMuted(fullSessionId) === muted;
     } catch {
-      this.issue(fullSessionId, 'action');
+      if (owner()) this.issue(fullSessionId, 'action');
       return false;
     }
   }
@@ -14087,6 +14282,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.rememberReview(review);
       return;
     }
+    const retired = this.discardHostDrafts(host.id);
     member.phase = 'added';
     member.review = undefined;
     void this.clearReview(review);
@@ -14102,6 +14298,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.savedHosts.set(host.id, host);
     this.showHost(host, 'connecting');
     this.finishOnboarding();
+    await retired;
+    if (hostGeneration !== this.hostGeneration || this.savedHosts.get(host.id) !== host) return;
     await this.reconnect(host.id);
     if (!this.isCurrentMember(round, member) || this.savedHosts.get(host.id) !== host) return;
     if (round.members.length === 1) {
@@ -14772,6 +14970,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.forgetComposerLists(id);
         this.disconnectGitWatches(id);
         if (reason === 'removed' || reason === 'rejected') {
+          if (reason === 'removed') void this.discardHostDrafts(id);
           deleteAppearancePref(this.notificationChoicesKey(id));
           this.stopReadAhead(id);
           this.hostSummariesByHost.delete(id);
@@ -15171,6 +15370,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  private async forgetPairing(id: string, samePairing?: () => boolean): Promise<boolean> {
+    const scope = currentHostStorageScope();
+    const pairing = LiveHost.pairingKey?.(id);
+    const current = (): boolean => currentHostStorageScope() === scope && LiveHost.pairingKey?.(id) === pairing &&
+      (!samePairing || samePairing());
+    const removed = await this.drafts.forgetPairing(id + '/', async (): Promise<boolean> =>
+      !this.isAppLocked() && current() && await LiveHost.forgetHost(id, current) !== false);
+    if (removed && current()) {
+      this.releaseHostDrafts(id);
+      this.drafts.clearPrefix(id + '/');
+    }
+    return removed;
+  }
+
   /** Removes the unreadable records there is a copy of, and nothing else. Returns why it did not work, or null. */
   async removeUnreadableHosts(): Promise<string | null> {
     if (this.isAppLocked()) return yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst;
@@ -15179,8 +15392,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (this.savedHosts.has(id)) { continue; }
       try {
         const choicesKey = this.notificationChoicesKey(id);
-        if (await LiveHost.forgetHost(id) === false) continue;
-        this.discardHostDrafts(id);
+        if (!await this.forgetPairing(id, (): boolean => !this.savedHosts.has(id))) continue;
         this.clearMcpInstalls(id);
         deleteAppearancePref(choicesKey);
       } catch (error) {
@@ -15466,6 +15678,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         return false;
       }
       if (host.id !== id || host.hostKey !== id) throw new Error('Wrong pairing target');
+      const retired = this.discardHostDrafts(id);
       this.pairedAgainOrRemoved(host.id);
       const previous = this.savedHosts.get(id);
       const wasKnown = previous !== undefined;
@@ -15484,6 +15697,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.pendingPair = null;
         link.disconnect();
       }
+      await retired;
       if (hostGeneration !== this.hostGeneration || this.savedHosts.get(id) !== host) return true;
       await this.connectCommittedPair(id, host);
       if (this.pairingGeneration !== generation) return true;
@@ -15531,7 +15745,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const cache = this.deviceCache;
     const drafts = this.fileDrafts;
     try {
-      if (await LiveHost.forgetHost(hostId, samePairing) === false) return;
+      if (!await this.forgetPairing(hostId, samePairing)) return;
     } catch {
       if (scope !== currentHostStorageScope() || (samePairing && !samePairing())) return;
       this.hostStorageError = true;
@@ -15614,7 +15828,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!id.startsWith(hostId + '/')) { retained[id] = this.threads[id]; }
     }
     this.threads = retained;
-    this.discardHostDrafts(hostId);
     if (this.activeSessionId?.startsWith(hostId + '/')) { this.closeSession(); }
     this.hosts = this.hosts.filter((h) => h.id !== hostId);
     const nextHostOrder = removeFromSequence(hostId, this.hostOrder);
@@ -16069,6 +16282,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const key = hostId + '/' + group;
     if (this.pendingHostSwitches[key] !== undefined) return;
     const generation = this.hostGeneration;
+    const account = this.accountConnectionEpoch;
     try {
       const answer = await send();
       if (check.readable(answer)) return;
@@ -16081,6 +16295,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (err instanceof HostCallError) throw err as Error;
       // A lost or unreadable reply, including HostResponseError, cannot tell us whether it was saved.
     }
+    // Account changes cancel notification calls even on a retained direct connection.
+    if (group === 'notifications' && account !== this.accountConnectionEpoch) return;
     if (generation !== this.hostGeneration || this.hostById(hostId) === undefined) return;
     this.pendingHostSwitches = recordSet(this.pendingHostSwitches, key, check);
     // Memory writes only acknowledge the request. The page reads the overview to confirm both switches.
@@ -16610,8 +16826,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const owner = batch?.current ?? this.updateOwner(hostId);
     const shown = this.hostUpdateTrackersByHost[hostId]?.status;
     // The offer only applies through the first write. The accepted request changes phase as it progresses.
-    const current = (): boolean => owner() && canStartUpdate(shown, action) &&
-      sameUpdateTarget(shown, this.hostUpdateTrackersByHost[hostId]?.status);
+    const current = (): boolean => owner() && (!batch || supportedFleetStrategy(batch.strategy)) &&
+      canStartUpdate(shown, action) && sameUpdateTarget(shown, this.hostUpdateTrackersByHost[hostId]?.status);
     if (action === 'restart') {
       return (): Promise<void> => this.runHostUpdate(hostId, { kind: 'restarting' }, 'restart_update', true,
         (client: HostSessions): LiveSessionRequest => client.wire.updatesRestart(), current, batch);
@@ -16671,29 +16887,37 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.updateAction(hostId, 'cancel')();
   }
 
-  async dismissHostUpdate(hostId: string): Promise<void> {
-    const active = this.beginHostUpdate(hostId);
-    if (!active) return;
-    this.fleetInBatchHosts.delete(hostId);
-    try {
-      const cur = this.hostUpdateTrackersByHost[hostId];
-      if (cur !== undefined && cur.completedUpdate !== undefined) {
+  dismissHostUpdate(hostId: string, completed: boolean): () => Promise<void> {
+    const owner = this.updateOwner(hostId);
+    const tracker = this.hostUpdateTrackersByHost[hostId];
+    const shown = tracker?.status;
+    const notice = tracker?.completedUpdate;
+    // The wire request has no version. Check the displayed notice again at the first write.
+    const current = (): boolean => {
+      const latest = this.hostUpdateTrackersByHost[hostId]?.status;
+      return owner() && sameUpdateTarget(shown, latest) && (completed ?
+        matchesCompletedUpdate(latest, notice) : latest?.stateKind === 'ready' && !!latest.readyVersion);
+    };
+    return async (): Promise<void> => {
+      if (completed) {
+        const cur = this.hostUpdateTrackersByHost[hostId];
+        if (!notice || cur?.completedUpdate !== notice) return;
         this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerDismissCompleted(cur));
         this.hostUpdatesRevision++;
-        // The notice is this device's own, so it is gone whatever the computer answers.
-        const client = this.clients.get(hostId);
-        if (client !== undefined && this.hostOnline(hostId)) {
-          await client.call(client.wire.updatesDismiss(), undefined, active, 'noReplay').catch((): void => {});
-        }
-        return;
       }
-      const client = this.requireHostClient(hostId);
-      await client.call(client.wire.updatesDismiss(), undefined, active, 'noReplay');
-    } catch (err) {
-      if (active()) throw err as Error;
-    } finally {
-      this.endHostUpdate(hostId, active);
-    }
+      if (!current()) return;
+      const active = this.beginHostUpdate(hostId);
+      if (!active) return;
+      this.fleetInBatchHosts.delete(hostId);
+      try {
+        const client = this.requireHostClient(hostId);
+        await client.call(client.wire.updatesDismiss(), undefined, (): boolean => active() && current(), 'noReplay');
+      } catch (err) {
+        if (!completed && active() && current()) throw err as Error;
+      } finally {
+        this.endHostUpdate(hostId, active);
+      }
+    };
   }
 
   async fleetCheckAll(): Promise<void> {
@@ -16721,9 +16945,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private updateBatch(): UpdateBatchItem[] {
     const items: UpdateBatchItem[] = [];
+    if (!supportedFleetStrategy(this.fleetStrategy)) return items;
     for (const host of this.fleetUpdateSummary().primaryHosts) {
       if (!host.canTrigger || !this.clients.has(host.id)) continue;
-      if (host.phase === 'ready' && this.fleetStrategy === 'downloadOnly') continue;
       if (host.phase !== 'ready' && host.phase !== 'available' && host.phase !== 'failed') continue;
       items.push({
         hostId: host.id, action: host.phase === 'ready' ? 'restart' : 'download',
@@ -16982,14 +17206,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // Per-host Notification Choices
   private allowsLocalNotification(hostId: string, kind: NotificationKindKey): boolean {
-    const choices = this.hostNotificationsByHost[hostId]?.choices;
-    if (kind === 'subscriptionExpiry') return SUBSCRIPTION_DATES && choices?.subscriptionExpiry === true;
-    if (choices === undefined) return true;
-    // Older computers may not offer every category. Only a known all-off state silences those.
-    if (!offeredNotificationKinds(choices, SUBSCRIPTION_DATES).includes(kind)) {
-      return this.hostNotificationsEnabled(hostId) !== false;
-    }
-    return isNotificationKindEnabled(choices, kind);
+    const client = this.clients.get(hostId);
+    return allowsNotificationKind(this.hostNotificationsByHost[hostId]?.choices, kind, SUBSCRIPTION_DATES,
+      client !== undefined && this.retainedNotificationClients.has(client));
   }
 
   allowsHostSound(hostId: string, event: HostWireEvent): boolean {
@@ -17096,7 +17315,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       },
     };
     await this.writeHostSwitch(hostId, 'notifications', check, (): Promise<LiveSessionUpdate> =>
-      client.call(client.wire.setNotifications(patch), undefined, valid ?? current));
+      client.call(client.wire.setNotifications(patch), undefined, (): boolean => current() && (!valid || valid())));
     if (this.pendingHostSwitches[key] !== undefined) return undefined;
     const state = this.hostNotificationsByHost[hostId];
     if (state === undefined || !notificationPatchMatches(state.choices, patch)) {

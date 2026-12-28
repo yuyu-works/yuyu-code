@@ -66,6 +66,7 @@ const KNOWN_GAPS = new Map(Object.entries({
 
 // Requests the host does not take yet. The pages offer them only to a host that announces their feature.
 const BEHIND_FEATURE = {
+  [kit.BROWSER_SELECT_TAB_FEATURE]: ['browser.selectTab'],
   [kit.BROWSER_CONTROL_FEATURE]: [
     'browser.takeOver', 'browser.navigate', 'browser.newTab', 'browser.closeTab', 'browser.reload',
     'browser.goBack', 'browser.goForward', 'browser.resize', 'browser.screenshot', 'browser.revokeAccess',
@@ -243,7 +244,9 @@ async function pressAll(page, theirs, answers) {
     };
     const store = {
       hosts: [], hostById: () => undefined, isHostConnected: () => true, hostWelcomeFeatures: () => theirs,
-      findSession: () => undefined, browserTabsForSession: () => [], onHostEvent: () => () => {},
+      findSession: () => undefined, browserTabsBySession: {}, activeSessionId: 'mac/s', inForeground: true,
+      workflowOwner: () => 'owner', overviewResolutionScope: id => id, hostConnectionGeneration: () => 1,
+      hostOnline: () => true, hostWriteGuard: () => () => true, onHostConnectionChange: () => () => {},
       requestHost, sessionAction: async () => {}, setDraft() {}, showToast() {},
     };
     const shown = open(page, { store, hostId: 'mac', sessionId: 'mac/s', palette: {} });
@@ -261,7 +264,9 @@ async function pressAll(page, theirs, answers) {
 }
 
 test('a page offers a control only to a host that takes its request', async () => {
-  const { BrowserLivePage } = load('pages/BrowserLivePage.ets', { ...parts, ...load('components/LiveSurfaceParts.ets', parts) });
+  const { BrowserLivePage } = load('pages/BrowserLivePage.ets', {
+    ...parts, ...load('components/LiveSurfaceParts.ets', parts), securityLock: { snapshot: () => ({ loaded: true }) },
+  });
 
   const tab = { id: 't', url: 'https://example.com', title: 'Example', active: true, by: 'agent', allowed: true };
   const driven = { ...tab, canGoBack: true, canGoForward: true };

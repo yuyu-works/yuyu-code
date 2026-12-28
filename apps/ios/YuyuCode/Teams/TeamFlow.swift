@@ -41,14 +41,22 @@ struct TeamFlowPages: View {
   @Environment(AppModel.self) private var app
   @State private var last: TeamFlow?
   @State private var title = ""
+  @State private var didClose = false
+
+  private func closeOnce() {
+    guard !didClose else { return }
+    didClose = true
+    closed()
+  }
 
   var body: some View {
-    Group {
+    ZStack {
       if let flow = app.teams.flow ?? last {
         let go = { (next: TeamFlow?) in
+          guard !didClose else { return }
           if next == nil { last = flow }
           app.teams.flow = next
-          if next == nil { closed() }
+          if next == nil { closeOnce() }
         }
         switch flow {
         case .join(let join): TeamJoinPages(join: join, go: go).id(ObjectIdentifier(join))
@@ -57,6 +65,10 @@ struct TeamFlowPages: View {
           TeamInvitePages(invite: invite, addServer: addServer, go: go).id(ObjectIdentifier(invite))
         }
       }
+    }
+    // The scanner owns its cover even when switching accounts ends approval without a tap.
+    .onChange(of: app.teams.flow == nil && last == nil, initial: true) { _, empty in
+      if empty { closeOnce() }
     }
     .onPreferenceChange(TeamStepTitle.self) { title = $0 }
     // A step may change without a tap, when the other device goes on.

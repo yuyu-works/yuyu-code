@@ -706,6 +706,7 @@ export const HOST_METHODS_CLOSED = {
     'browser.originSettled',
     'browser.handedBack',
     'browser.reportTabs',
+    'browser.selectTab',
     'browser.bind',
     'genui.saveState',
     'genui.submit',
