@@ -93,9 +93,21 @@ extension HostModel {
 }
 
 extension AppModel {
-  /// Back to the conversation a workflow started from: the page under this one when it is that,
-  /// with its place and its draft as they were.
+  /// Back to the conversation a workflow started from, a Bot's in its chat: the page under this one
+  /// when it is that, with its place and its draft as they were.
   func returnToSource(_ source: SessionSummary, on host: HostModel) {
+    if source.origin == .botMain, let bot = source.bot {
+      let home = resolveBotHomeHost(for: bot, on: host.id)
+      let known = pairedBotHomeHost(home)?.bot(bot.botId)
+      if let chat = known?.chat(forSessionId: source.id) {
+        let route = AppRoute.botChat(BotChatRoute(hostId: home, botId: bot.botId, chatId: chat.id))
+        let isBelow =
+          isDirectlyBelowCurrent(route)
+          || known?.defaultChat?.id == chat.id
+            && isDirectlyBelowCurrent(.bot(BotRef(hostId: home, botId: bot.botId)))
+        return isBelow ? goBack() : open(route)
+      }
+    }
     let ref = SessionRef(hostId: host.id, sessionId: source.id)
     if isDirectlyBelowCurrent(.session(ref)) { goBack() } else { open(ref) }
   }

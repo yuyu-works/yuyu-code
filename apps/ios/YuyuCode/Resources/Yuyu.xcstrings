@@ -21521,6 +21521,17 @@
         }
       }
     },
+    "That step just ended, so this was not sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这一步刚结束，这句话没有发出去"
+          }
+        }
+      }
+    },
     "Add to this step and the ones after…": {
       "extractionState": "manual",
       "localizations": {

@@ -439,10 +439,12 @@ struct WorkflowStepDetails: View {
         took: round.startedAt.flatMap { start in round.endedAt.map { WorkflowWords.took($0 - start) } },
         session: round.sessionId)
     }
+    // What was said between two steps goes with the one that began after it.
     let start = rounds.first?.startedAt ?? .infinity
+    let since = view.rounds.compactMap(\.endedAt).filter { $0 <= start }.max() ?? 0
     let end = rounds.last?.endedAt ?? .infinity
     facts.said = rounds.compactMap { $0.sentBack?.by == "person" ? $0.sentBack?.note?.noteValue : nil }
-    facts.said += view.notes.filter { $0.at >= start && $0.at <= end }.map(\.text)
+    facts.said += view.notes.filter { $0.at >= since && $0.at <= end }.map(\.text)
     facts.session = sessionId
     if let sessionId { facts.count(host.session(sessionId)) }
     return facts

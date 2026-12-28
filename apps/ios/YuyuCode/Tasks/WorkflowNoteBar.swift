@@ -34,7 +34,8 @@ struct WorkflowNoteField: View {
 }
 
 /// Tells the step at work something. A workflow that came from a conversation passes it on to that
-/// step's session alone; one that did not keeps it for the steps to come as well.
+/// step's session alone; with no step at work, or no conversation, the workflow keeps it for the
+/// steps to come as well.
 struct WorkflowNoteBar: View {
   let model: TaskPageModel
   let view: TaskView
@@ -44,61 +45,65 @@ struct WorkflowNoteBar: View {
   @State private var sending = false
 
   private var step: TaskStepSummary? { view.summary.currentWorkflowStep }
+  private var target: String? { Self.session(of: view) }
 
-  private var target: String? {
-    guard let step, step.state == .running, let id = step.sessionId, id != view.from?.sessionId else { return nil }
-    return id
+  /// The session of the step at work or waiting for an answer there; never the conversation the
+  /// workflow came from.
+  private static func session(of view: TaskView) -> String? {
+    guard let source = view.from?.sessionId, let step = view.summary.currentWorkflowStep,
+      step.state == .running || step.state == .needsYou, step.sessionId != source
+    else { return nil }
+    return step.sessionId
   }
 
-  private var key: String { view.id + "/" + (target ?? step?.id ?? "") }
-
+  /// One for the whole workflow, so that what is half typed stays when the step moves on.
   private var draft: Binding<String> {
-    Binding(get: { model.host.workflowDrafts[key] ?? "" }, set: { model.host.workflowDrafts[key] = $0 })
+    Binding(get: { model.host.workflowDrafts[view.id] ?? "" }, set: { model.host.workflowDrafts[view.id] = $0 })
   }
 
-  private var ready: Bool {
-    model.host.state.isConnected && !sending && draft.wrappedValue.noteValue != nil
-      && (view.from == nil || target != nil)
-  }
+  private var ready: Bool { model.host.state.isConnected && !sending && draft.wrappedValue.noteValue != nil }
 
   var body: some View {
     let name = step.map { TaskWords.step(view, $0.id) } ?? ""
     WorkflowNoteField(
-      placeholder: view.from == nil
+      placeholder: target == nil
         ? LocalizedStringResource("Add to this step and the ones after…", table: "Yuyu")
         : LocalizedStringResource("Add to “\(name)”…", table: "Yuyu"),
-      hint: view.from == nil
+      hint: target == nil
         ? Text("Adding doesn't advance the flow")
         : Text("Only sent to “\(name)”, never to the original conversation", tableName: "Yuyu"),
       text: draft, focused: $focused, ready: ready, send: send)
   }
 
   private func send() {
-    let (slot, text, step) = (key, draft.wrappedValue, step?.id)
+    let (text, destination, step) = (draft.wrappedValue, target, step?.id)
     guard let note = text.noteValue, ready else { return }
-    let destination = target
     sending = true
     Task {
       defer { sending = false }
-      if view.from != nil {
-        guard let destination, model.summary?.currentWorkflowStep?.sessionId == destination else { return }
-        do {
-          // The step may have ended since the page was drawn.
-          let current = try await model.host.client.task(view.id)
-          guard current.status == .running, current.from?.sessionId == view.from?.sessionId,
-            current.summary.currentWorkflowStep?.state == .running,
-            current.summary.currentWorkflowStep?.sessionId == destination
-          else { return }
-          _ = try await model.host.client.queue(destination, content: [.text(note)])
-        } catch {
-          model.actionError = model.host.words(for: error)
-          return
-        }
+      if let destination {
+        guard await pass(note, to: destination) else { return }
       } else if !(await model.addNote(note)) {
         return
       }
-      if model.host.workflowDrafts[slot] == text { model.host.workflowDrafts[slot] = nil }
+      if model.host.workflowDrafts[view.id] == text { model.host.workflowDrafts[view.id] = nil }
       if let step { sent(step) }
+    }
+  }
+
+  private func pass(_ note: String, to session: String) async -> Bool {
+    do {
+      // The step may have ended since the page was drawn.
+      guard Self.session(of: try await model.host.client.task(view.id)) == session else {
+        await model.read()
+        model.actionError = String(localized: "That step just ended, so this was not sent.", table: "Yuyu")
+        return false
+      }
+      _ = try await model.host.client.queue(session, content: [.text(note)])
+      return true
+    } catch {
+      model.actionError = model.host.words(for: error)
+      return false
     }
   }
 }

@@ -90,7 +90,7 @@ struct ProjectPage: View {
   private func page(_ list: HomeProject) -> some View {
     let nodes = list.nodes
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    let shown = trimmed.isEmpty ? nodes : nodes.filter { $0.matches(trimmed) }
+    let shown = trimmed.isEmpty ? nodes : (nodes + recorded(list)).filter { $0.matches(trimmed) }
     // Group a Bot's work before assigning its section, so one batch never splits across dates.
     let sections = groups(shown, foldingIn: trimmed.isEmpty ? project?.path : nil)
     let archived = archivedCount
@@ -186,6 +186,13 @@ struct ProjectPage: View {
       .padding(.top, 4).padding(.bottom, 10)
       .buttonStyle(.plain)
       .disabled(!online)
+    }
+  }
+
+  /// The workflows in the record, which a search finds as well.
+  private func recorded(_ list: HomeProject) -> [HomeNode] {
+    list.workflowHistory.map { task in
+      HomeNode(host: host, core: HomeTreeBuilder.taskNode(task, summaries: host.summaries, index: host.homeIndex))
     }
   }
 
