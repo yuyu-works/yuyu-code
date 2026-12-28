@@ -1,9 +1,7 @@
 // The Bots' requests on disk: each is a row of the Bots' database, and the file they were all in
 // before is moved there, takes what the database cannot, and is left behind for older versions.
 
-import { existsSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
-import path from 'node:path'
 import type { BotPageCursor } from '@shared/bot-paging'
 import { BOT_TERMINAL_STATUSES, type BotRequest } from '@shared/bots'
 import { writeFileAtomic, type LogFn } from '../storage'
@@ -46,6 +44,8 @@ function unclipped(request: BotRequest, before: BotRequest): BotRequest {
 export class RequestStore implements RequestSource {
   /** The file holds requests the database does not have. */
   private inFile = false
+  /** Until the next load can check deletions, even a later save must not reinsert old work. */
+  private deferImport = false
   /** The file did not read whole and could not be copied, so it stays as it is. */
   private stuck = false
   private windowRead = false
@@ -85,15 +85,14 @@ export class RequestStore implements RequestSource {
     const held = await this.readFile()
     await this.rows.load()
     const deleted = held && (await this.records.deletedRequests())
-    if (held && !deleted) {
-      // Only a legacy file with no database can safely stand alone.
-      const db = path.join(path.dirname(this.file), BOT_RECORDS_FILE)
-      if (existsSync(db)) throw new Error('Cannot check deleted work')
+    this.deferImport = held !== null && deleted === null
+    if (this.deferImport) {
+      this.log('warn', 'Cannot check deleted work. Keeping requests in the file until restart.')
     }
     if (held && deleted?.size) {
       held.requests = held.requests.filter(({ id }) => !deleted.has(id))
     }
-    const moved = held === null || (await this.moveIn(held.requests))
+    const moved = held === null || (!this.deferImport && (await this.moveIn(held.requests)))
     if (held && moved) {
       await this.dropFile()
       await held.finish()
@@ -193,10 +192,11 @@ export class RequestStore implements RequestSource {
     deletions?: readonly HandoffDeletion[],
   ): Promise<boolean> {
     if (removed.length && this.stuck) {
-      await this.records.saveRequests(requests)
+      if (!this.deferImport) await this.records.saveRequests(requests)
       return false
     }
-    const saved = await this.records.saveRequests(requests, removed, deletions)
+    const saved =
+      !this.deferImport && (await this.records.saveRequests(requests, removed, deletions))
     if (!saved) {
       // Until commit the file may be the only copy of a completion. Keep it alongside new work.
       const keep = new Set(removed)
