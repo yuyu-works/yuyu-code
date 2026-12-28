@@ -183,6 +183,7 @@ struct SuggestionCard: View {
       }
       SuggestionAnswers(card: card, model: model, cards: cards).padding(.top, 14)
     }
+    .yuyuProtectedSurface()
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text("Workflow suggestion"))
   }
