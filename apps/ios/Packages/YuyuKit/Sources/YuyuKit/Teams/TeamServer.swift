@@ -20,6 +20,7 @@ public struct TeamRefusal: Error, Equatable, Hashable, Sendable {
   public var status: Int
   public var code: String
   public var retryAfter: TimeInterval?
+  var lastLeadProjectIDs: [String] = []
 
   public init(status: Int, code: String, retryAfter: TimeInterval? = nil) {
     self.status = status
@@ -51,34 +52,31 @@ public struct TeamServer: Sendable {
   }
 
   static let timeout: TimeInterval = 15
+  static let requestsPerSync = 100
 
   let base: URL
   private let fetch: AccountService.Fetch
   private let access: @Sendable (_ refused: String?) async -> Access
-  private let patience: Patience?
+  private var patience: Patience?
+  var budget: TeamRequestBudget?
+  var finalPass: TeamRequestBudget.Batch?
 
   /// - Parameter access: gives an access token, another one than `refused`, which the server did not take.
   public init(
     base: URL, fetch: @escaping AccountService.Fetch, access: @escaping @Sendable (_ refused: String?) async -> Access
   ) {
-    self.init(base: base, fetch: fetch, access: access, patience: nil)
-  }
-
-  private init(
-    base: URL, fetch: @escaping AccountService.Fetch,
-    access: @escaping @Sendable (_ refused: String?) async -> Access, patience: Patience?
-  ) {
     self.base = base
     self.fetch = fetch
     self.access = access
-    self.patience = patience
   }
 
   /// The same server, given up on after two requests in a row without an answer, or as soon as it asks for some
   /// peace. It also stops short of the number of requests that the server takes in a minute, so the first sync of a
   /// big team goes on in the next one.
   func forOneSync() -> TeamServer {
-    TeamServer(base: base, fetch: fetch, access: access, patience: Patience())
+    var copy = self
+    copy.patience = Patience()
+    return copy
   }
 
   /// Whether the server was given up on. One that was only asked enough for now is still there.
@@ -88,7 +86,7 @@ public struct TeamServer: Sendable {
   var isSpent: Bool { !hasGivenUp && patience?.isSpent == true }
 
   private final class Patience: Sendable {
-    private let state = Mutex((left: 100, unanswered: 0, isBusy: false))
+    private let state = Mutex((left: TeamServer.requestsPerSync, unanswered: 0, isBusy: false))
     var isOver: Bool { state.withLock { $0.unanswered >= 2 || $0.isBusy } }
     var isSpent: Bool { state.withLock { $0.left < 0 } }
     /// Counts one more request, and says whether it may go out.
@@ -114,14 +112,28 @@ public struct TeamServer: Sendable {
     try await send("POST", path, body: body)
   }
 
+  enum TeamLeave: Sendable { case preview(UUID), confirm(UUID) }
+
   /// - Parameter body: goes out as it is given, so a repeated request says the same.
   func send<Answer: Decodable>(
-    _ method: String, _ path: String, body: JSONValue? = nil, headers: [String: String] = [:]
+    _ method: String, _ path: String, body: JSONValue? = nil, headers: [String: String] = [:],
+    retryUnauthorized: Bool = true, teamLeave: TeamLeave? = nil
   ) async throws(TeamServerError) -> Answer {
     let bytes = try body.map(Self.encoded)
     var refused: String?
     while true {
       if patience?.allowsOneMore() == false { throw .unreached }
+      let batch: TeamRequestBudget.Batch?
+      if let budget, finalPass == nil {
+        guard budget.isCurrent else { throw .signInNeeded }
+        guard let one = await budget.reserve(1, forSync: patience != nil) else { throw .unreached }
+        batch = one
+      } else {
+        batch = finalPass
+      }
+      defer {
+        if finalPass == nil, let batch { budget?.window.release(batch.id) }
+      }
       let token: String
       switch await access(refused) {
       case .token(let given): token = given
@@ -136,7 +148,25 @@ public struct TeamServer: Sendable {
       request.cachePolicy = .reloadIgnoringLocalCacheData
       request.setValue("application/json", forHTTPHeaderField: "Accept")
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-      if let bytes {
+      if teamLeave != nil {
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        guard budget?.canLeave == true else { throw .refused(TeamRefusal(status: 429, code: "rate_limited")) }
+      }
+      var payload = bytes
+      switch teamLeave {
+      case .preview(let id):
+        guard budget?.leaveScope.contains(id) == true else {
+          throw .refused(TeamRefusal(status: 409, code: "leave_scope_changed"))
+        }
+      case .confirm(let id):
+        // Do not put the scope in a request until access is ready. Dismissal and sign-out can still cancel it.
+        guard let token = budget?.leaveScope.take(id) else {
+          throw .refused(TeamRefusal(status: 409, code: "leave_scope_changed"))
+        }
+        payload = try Self.encoded(["scopeToken": .string(token)])
+      case nil: break
+      }
+      if let bytes = payload {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = bytes
       }
@@ -144,20 +174,33 @@ public struct TeamServer: Sendable {
       let data: Data
       let response: HTTPURLResponse
       do {
+        // A denied access request spends no quota. Charge each actual attempt, including a renewed GET.
+        if let budget, let batch, !budget.send(batch) { throw TeamServerError.unreached }
         (data, response) = try await fetch(request)
         patience?.answered(response.statusCode)
       } catch {
         patience?.wentUnanswered()
         throw .unreached
       }
+      if teamLeave != nil {
+        switch response.statusCode {
+        case 401: throw .signInNeeded
+        case 403: throw .refused(Self.refusal(data, response) ?? TeamRefusal(status: 403, code: "forbidden"))
+        case 429:
+          budget?.deferLeave(retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
+          throw .refused(TeamRefusal(status: 429, code: "rate_limited"))
+        case 201..<300: throw .unreached
+        default: break
+        }
+      }
       if (200..<300).contains(response.statusCode) {
         // A page put in front of the server answers 200 as well, but not with this.
         guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else { throw .unreached }
         return answer
       }
-      guard let refusal = Self.refusal(data, response) else { throw .unreached }
+      guard let refusal = Self.refusal(data, response, teamLeave: teamLeave) else { throw .unreached }
       if refusal.status == 401 {
-        guard refused == nil else { throw .signInNeeded }
+        guard retryUnauthorized, finalPass == nil, refused == nil else { throw .signInNeeded }
         refused = token
         continue
       }
@@ -173,13 +216,20 @@ public struct TeamServer: Sendable {
   }
 
   /// The team server names its errors in snake case. Gateways answer in prose, with a page or not at all.
-  private static func refusal(_ data: Data, _ response: HTTPURLResponse) -> TeamRefusal? {
+  private static func refusal(_ data: Data, _ response: HTTPURLResponse, teamLeave: TeamLeave? = nil) -> TeamRefusal? {
     guard let body = try? JSONDecoder().decode(JSONValue.self, from: data), let code = body["error"]?.stringValue,
       code.wholeMatch(of: /[a-z][a-z0-9_]*/) != nil
     else { return nil }
     let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-    return TeamRefusal(
+    var refusal = TeamRefusal(
       status: response.statusCode, code: code, retryAfter: seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+    if teamLeave != nil, refusal.status == 409, code == "last_lead",
+      let ids = try? body["projectIds"]?.decode(as: [String].self),
+      ids.allSatisfy({ TeamIDs.bytes($0) != nil }), Set(ids).count == ids.count
+    {
+      refusal.lastLeadProjectIDs = ids
+    }
+    return refusal
   }
 }
 

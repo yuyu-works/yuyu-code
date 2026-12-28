@@ -16,6 +16,7 @@ import { botChatOfSession, type BotAvatar as BotAvatarSpec } from '@shared/bots'
 import type { BotHandoffEntry, FromHandoff, FromHandoffFile } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { botQuotaReason } from '@renderer/features/bots/bot-tasks'
 import {
   expiredJobReason,
   lostPromptOf,
@@ -205,7 +206,11 @@ export function HandoffResultCard({
   const reply = senderIsPersonal && !failed ? handoff.replySuggestion : undefined
   const ownWords =
     ended && readHostEnding(handoff.result) ? null : reply ? reply.rest : handoff.result
-  const displayResult = [expiredReason, ownWords].filter(Boolean).join('\n\n')
+  const quotaReason =
+    senderIsPersonal && failed && !ended && !linkedRequest?.errorCode
+      ? botQuotaReason(handoff.result)
+      : null
+  const displayResult = [expiredReason, quotaReason, ownWords].filter(Boolean).join('\n\n')
   const nothingToHandOn = ended === 'cancelled' || (failed && effective.tone === 'reassigned')
   const deliverables = useMemo(
     () =>

@@ -54,6 +54,7 @@ import { ZCODE } from './agents/zcode'
 import { claudeSdkDriver } from './claude/driver'
 import type { PreToolUseHookInput, SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
+import { configBackupsLedgerFile, SealedConfigBackups } from './config-backup'
 import { DshConnection } from './dsh/connection'
 import { ZCodeTurnMapper } from './zcode/mapper'
 import { evaluateZCodePreToolUse } from './zcode/permission-bridge'
@@ -84,6 +85,7 @@ import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
 import { folderServers, folderSettings, type FolderSettings } from './project-settings'
+import { AgentProviderManager } from './providers/manager'
 import { providerFailureNotice } from './providers/turn-failure'
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
@@ -11709,6 +11711,105 @@ describe('SessionManager.usages', () => {
     ).toBe(true)
     expect(closedProbes).toEqual(['omp-probe-1'])
   })
+})
+
+it('keeps one actionable approval per live Codex subagent request across replays', async () => {
+  const server = new FakeAppServer()
+  const connection = new CodexConnection(server.transport, {
+    log,
+    traffic: log,
+    ignored: log,
+    account: log,
+  })
+  const init = await connection.initialize('1.0.0')
+  const notices: string[] = []
+  try {
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Codex',
+          signedIn: log,
+          status: () => ({ capabilities: init.capabilities, limits: [] }),
+          ensureReady: async () => ({ init, connection }),
+        },
+        events: {
+          attention: (_id, kind, _title, _body, request) => {
+            if (kind === 'permission' && request) notices.push(request.id)
+          },
+        },
+      },
+    )
+    await sessions.load()
+    const parent = await sessions.create({
+      agentId: 'codex',
+      projectPath: dir,
+      options: { mode: 'read-only' },
+    })
+    const spawn = async (parentId: string, threadId: string) => {
+      const parentThreadId = (await sessions.open(parentId)).session.acpSessionId
+      server.notify('thread/started', {
+        thread: { ...threadResponse(threadId).thread, parentThreadId },
+      })
+      server.notify('turn/started', { threadId, turn: codexTurn(threadId) })
+      const child = () =>
+        sessions.list().find((s) => s.parentId === parentId && s.origin === 'subagent')
+      await vi.waitFor(() => expect(child()?.status).toBe('running'))
+      return child()!.id
+    }
+    const child = await spawn(parent.id, 'child')
+    const method = 'item/commandExecution/requestApproval'
+    const ask = { threadId: 'child', turnId: 'child', itemId: 'one', command: 'echo test' }
+    const first = server.request(method, ask)
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(sessions.summary(child)).toMatchObject({
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+    })
+    const nested = await spawn(child, 'nested')
+    server.sendRequest(first.id, method, ask)
+    const second = server.request(method, { ...ask, command: 'echo second' })
+    await vi.waitFor(() => expect(sessions.summary(child).permissionCount).toBe(2))
+    const other = server.request(method, { ...ask, threadId: 'nested', turnId: 'nested' })
+    await vi.waitFor(() => expect(sessions.summary(nested).permissionCount).toBe(1))
+    expect(notices).toHaveLength(3)
+    expect(sessions.summary(child).permissionCount).toBe(2)
+    expect(sessions.summary(parent.id).permissionCount).toBe(0)
+    expect((await sessions.requests(child)).entries).toMatchObject([
+      { permission: { requestId: notices[0] }, rawInput: 'echo test' },
+      { permission: { requestId: notices[1] }, rawInput: 'echo second' },
+    ])
+    await sessions.respond(child, notices[1]!, { optionId: 'decline' })
+    expect(await second.answer).toEqual({ decision: 'decline' })
+    expect(sessions.summary(child)).toMatchObject({
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    const reopened = await sessions.open(child)
+    const remaining = [{ permission: { requestId: notices[0] }, rawInput: 'echo test' }]
+    expect(reopened.entries.filter((e) => e.kind === 'tool' && e.permission)).toMatchObject(
+      remaining,
+    )
+    expect((await sessions.requests(child)).entries).toMatchObject(remaining)
+    expect(notices).toHaveLength(3)
+    server.notify('serverRequest/resolved', { threadId: 'child', requestId: first.id })
+    await vi.waitFor(() => expect(sessions.summary(child).permissionCount).toBe(0))
+    server.notify('turn/completed', { threadId: 'child', turn: codexTurn('child', 'completed') })
+    await vi.waitFor(() => expect(sessions.summary(child).status).toBe('ready'))
+    expect(sessions.summary(nested).permissionCount).toBe(1)
+    await sessions.respond(nested, notices[2]!, { optionId: 'decline' })
+    expect(await other.answer).toEqual({ decision: 'decline' })
+    server.notify('turn/completed', { threadId: 'nested', turn: codexTurn('nested', 'completed') })
+    for (const id of [nested, child]) {
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      expect(sessions.summary(id).permissionCount).toBe(0)
+      expect(sessions.summary(id).attention).not.toBe('permission')
+      expect((await sessions.requests(id)).entries).toEqual([])
+    }
+  } finally {
+    connection.close()
+  }
 })
 
 describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
@@ -57216,5 +57317,247 @@ describe('creating new top-level sessions on an existing worktree (#5763)', () =
       sessions.create({ agentId: 'claude-code', projectPath: repo, worktree: { path: wtPath } }),
     ).rejects.toMatchObject({ code: 'restricted' })
     await sessions.flush()
+  })
+})
+
+describe('role start options', () => {
+  function providerManager() {
+    const providers = new AgentProviderManager({
+      platform: 'darwin',
+      home: dir,
+      agents: {
+        harnessOf,
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: () => ({ bindings: [] }),
+        readAll: () => ({}),
+        write: async () => {},
+      },
+      port: {
+        listProviders: async () => [],
+        getProvider: async () => null,
+        listPresets: async () => [],
+        readProviderKey: async () => null,
+        importProvider: async () => {
+          throw new Error('Unexpected provider import')
+        },
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(dir, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(dir, 'backups.json'), log),
+        log,
+        key: () => Buffer.alloc(32),
+      }),
+    })
+    vi.spyOn(providers, 'prepareSessionLaunch').mockImplementation(
+      async ({ providerId, model }) => ({
+        providerId,
+        model,
+        protocol: 'responses',
+        converted: false,
+        launch: { env: {}, codexThreadConfig: { modelProvider: providerId, model, config: {} } },
+      }),
+    )
+    return providers
+  }
+
+  const both = { model: 'B', effort: 'HIGH' }
+  const values = (engine: string, depth: string) => ({ engine, depth })
+  const defaults = values('a', 'low')
+  const suggested = values('b', 'high')
+
+  it.each([
+    ['fresh', both, suggested, defaults],
+    ['prepared', both, suggested, defaults],
+    ['model override', both, values('c', 'high'), values('c', 'low')],
+    ['effort override', both, values('b', 'medium'), values('a', 'medium')],
+    ['already active', both, suggested, defaults],
+    ['effort only', { effort: 'high' }, values('c', 'high'), values('c', 'low')],
+    ['manual', null, suggested, suggested],
+    ['names', { model: 'model B', effort: 'DEEP' }, suggested, defaults],
+    ['new levels', both, suggested, defaults],
+    ['missing', { model: 'other', effort: 'extreme' }, suggested, suggested],
+    ['another agent', { ...both, agent: 'pi' }, suggested, suggested],
+    ['disabled default', { ...both, agent: 'codex' }, suggested, defaults],
+    ['hidden default', { ...both, agent: 'codex' }, suggested, defaults],
+    ['preferred instance', { ...both, agent: 'codex' }, suggested, defaults],
+    ['second instance', { ...both, agent: 'codex' }, suggested, suggested],
+    ['prepared only value', both, suggested, defaults],
+    ['model only', { model: 'b' }, suggested, defaults],
+    ['switch role', { model: 'c' }, values('c', 'low'), defaults],
+    ['reload role', { model: 'a', effort: 'low' }, defaults, defaults],
+    ['removed role with request id', null, values('a', 'medium'), values('a', 'medium')],
+    ['target only effort', both, values('b', 'medium'), values('a', 'medium')],
+    ['empty cache', both, suggested, {}],
+    ['provider', { effort: 'high' }, suggested, defaults],
+  ] as const)('%s', async (scenario, suggests, picks, expected) => {
+    type State = typeof defaults & { extra?: boolean }
+    const config = ({ engine, depth, extra }: State): ConfigOption[] => [
+      {
+        id: 'engine',
+        category: 'model',
+        name: 'Model',
+        type: 'select',
+        value: engine,
+        choices: ['a', 'b', 'c'].map((value) => ({ value, name: `Model ${value}` })),
+      },
+      {
+        id: 'depth',
+        category: 'thought_level',
+        name: 'Reasoning',
+        type: 'select',
+        value: depth,
+        choices: [
+          ...(scenario === 'model only' && engine === 'b' ? [] : [{ value: 'low', name: 'Low' }]),
+          ...(scenario === 'target only effort' && engine === 'a'
+            ? []
+            : [{ value: 'medium', name: 'Medium' }]),
+          ...(scenario === 'new levels' && engine === 'a' ? [] : [{ value: 'high', name: 'Deep' }]),
+        ],
+      },
+      { id: 'extra', category: 'other', name: 'Extra', type: 'boolean', value: extra ?? false },
+    ]
+    const instance = scenario === 'preferred instance' || scenario === 'second instance'
+    const fallbackAgent = scenario === 'disabled default' || scenario === 'hidden default'
+    const agentId = instance || fallbackAgent ? 'codex~work' : 'codex'
+    const provider = scenario === 'provider' ? { providerId: 'custom', model: 'b' } : undefined
+    const base = { agentId, projectPath: dir } as const
+    const options = new AgentOptionsStore({ file: agentOptionsFile(dir, log), changed: () => {} })
+    const initial = scenario === 'already active' ? suggested : defaults
+    const own = config(initial)
+    if (scenario !== 'empty cache') {
+      options.started(agentId, own, dir)
+      options.chose(agentId, own[0]!, 'a', own)
+      options.chose(agentId, own[1]!, 'low', own)
+    }
+    const states = new Map<string, State>()
+    const runtime = {
+      agentId,
+      init: { capabilities: { prompt: {}, closeSession: true } },
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: () => {},
+        unregister: () => {},
+        closeSession: async () => {},
+        newSession: async (_cwd: string, opts?: SessionOptions) => {
+          const sessionId = `role-${states.size}`
+          const engine = opts?.providerLaunch?.codexThreadConfig?.model ?? initial.engine
+          const state = { ...initial, engine }
+          states.set(sessionId, state)
+          return { sessionId, config: config(state) }
+        },
+        setConfigOption: async (id: string, key: string, value: string | boolean) => {
+          const next = { ...states.get(id)!, [key]: value }
+          if (scenario === 'model only' && key === 'engine' && value === 'b') next.depth = 'high'
+          states.set(id, next)
+          return config(next)
+        },
+      },
+    }
+    const { sessions } = manager(
+      {},
+      {
+        options,
+        settings: { agentOrder: scenario === 'preferred instance' ? [agentId] : [] },
+        ...(provider && { agentProviders: providerManager() }),
+        agents: {
+          ids: () => {
+            if (instance) return ['codex~alpha', agentId]
+            return fallbackAgent ? ['codex', agentId] : [agentId]
+          },
+          name: () => 'Codex',
+          signedIn: () => {},
+          status: (id: AgentId) => ({
+            id,
+            disabled: scenario === 'disabled default' && id === 'codex',
+            hidden: scenario === 'hidden default' && id === 'codex',
+            state: 'ready',
+            capabilities: runtime.init.capabilities,
+            limits: [],
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+        roles: {
+          resolve: async (ref) => ({
+            ref,
+            title: 'Writer',
+            instructions: 'Write.',
+            needs: { skills: [], mcp: [] },
+            suggests: suggests ?? {},
+          }),
+          find: async () => null,
+        },
+      },
+    )
+    await sessions.load()
+    const borrow = scenario === 'prepared only value'
+    const identified = scenario === 'removed role with request id'
+    const prepared =
+      scenario === 'prepared' ||
+      identified ||
+      borrow ||
+      scenario === 'target only effort' ||
+      provider ||
+      scenario === 'model only' ||
+      scenario === 'switch role' ||
+      scenario === 'reload role'
+        ? await sessions.prepare({ ...base, ...(borrow && { options: { extra: true } }) }, 'win')
+        : null
+    if (prepared && scenario === 'target only effort') {
+      await expect(sessions.setConfigOption(prepared.id, 'depth', 'medium')).rejects.toThrow()
+    }
+    // An unpicked level on a role model is left to the live agent.
+    const submitted = scenario === 'model only' ? { engine: 'b' } : picks
+    const first = await sessions.create(
+      {
+        ...base,
+        ...(prepared && { preparedId: prepared.id }),
+        ...(identified && { requestId: 'manual-after-role' }),
+        ...(suggests && { role: 'writer' }),
+        ...(provider && { provider }),
+        options: provider ? { ...picks, engine: 'c' } : submitted,
+      },
+      'win',
+    )
+    const actual = async (id: string) =>
+      Object.fromEntries((await sessions.snapshot(id)).session.config.map((o) => [o.id, o.value]))
+    expect(await actual(first.id)).toMatchObject(picks)
+    if (identified) {
+      expect(first.id).not.toBe(prepared?.id)
+      expect(await actual(prepared!.id)).toMatchObject(defaults)
+    }
+    if (borrow) expect(await actual(first.id)).toMatchObject({ extra: true })
+    if (provider) expect(first.provider).toMatchObject(provider)
+    expect(options.rememberedOf(agentId)).toEqual(expected)
+    if (prepared) await sessions.discard(prepared.id)
+    const next = await sessions.create(base, 'win')
+    const fallback = scenario === 'empty cache' || scenario === 'target only effort'
+    expect(await actual(next.id)).toMatchObject(fallback ? defaults : expected)
+    if (scenario === 'fresh') {
+      await sessions.setConfigOption(first.id, 'depth', 'medium')
+      expect(options.rememberedOf(agentId)).toEqual(values('a', 'medium'))
+    }
+    if (scenario === 'prepared') {
+      // Removing the role restores explicit adoption. Only the manual effort goes to the host.
+      const warm = await sessions.prepare(base, 'win')
+      const manual = values('a', 'medium')
+      expect(await actual(warm.id)).toMatchObject(defaults)
+      await sessions.setConfigOption(warm.id, 'depth', 'medium')
+      const adopted = await sessions.create(
+        { ...base, preparedId: warm.id, options: manual },
+        'win',
+      )
+      expect(adopted.id).toBe(warm.id)
+      expect(await actual(adopted.id)).toMatchObject(manual)
+      expect(options.rememberedOf(agentId)).toEqual(manual)
+      expect(await actual((await sessions.create(base, 'win')).id)).toMatchObject(manual)
+    }
+    await options.flush()
   })
 })

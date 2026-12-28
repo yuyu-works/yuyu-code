@@ -53,6 +53,7 @@ import {
 } from '../connection'
 import { recheckLaunchCwd } from '../mapped-paths'
 import type { AgentTransport } from '../driver'
+import { embeddedTextRef } from '../embedded-text'
 import type { Env } from '../find-command'
 import { named, t } from '../i18n'
 import {
@@ -86,6 +87,7 @@ import {
 import { ActiveThreads } from './active-threads'
 import { isAsyncQuestion, type AsyncQuestionItem } from './async-questions'
 import {
+  approvalContext,
   asyncQuestionApproval,
   commandApproval,
   elicitationApproval,
@@ -93,6 +95,7 @@ import {
   isMcpToolCallApproval,
   permissionsApproval,
   refusal,
+  settleApproval,
   userInputApproval,
   type Approval,
 } from './approvals'
@@ -428,12 +431,12 @@ export function userInputs(prompt: readonly PromptBlock[], options?: PromptOptio
           text_elements: [],
         }
       case 'resource': {
-        const { uri } = block.resource
+        const { uri, name } = embeddedTextRef(block.resource, 'link')
         return {
           type: 'text',
           text:
             'text' in block.resource
-              ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+              ? `${fileLink(name, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
               : fileLink(null, uri),
           text_elements: [],
         }
@@ -1001,8 +1004,8 @@ export class CodexConnection implements AgentConnection {
   )
   /** Formal titles observed for subagent threads (from thread metadata or renames). */
   private readonly subagentTitles = new Map<string, string>()
-  /** 当前各线程正阻塞等待用户确认的审批请求数，用于避免切换模式时与阻塞审批互锁。 */
-  private readonly openApprovals = new Map<string, number>()
+  /** Requests holding up settings updates, per thread. */
+  private readonly openApprovals = new Map<string, Set<Approval>>()
   private readonly activeThreads = new ActiveThreads()
   /** Who waits for `thread/closed`, by thread. */
   private readonly closedWaiters = new Map<string, Set<() => void>>()
@@ -3568,8 +3571,8 @@ export class CodexConnection implements AgentConnection {
 
   /** 判断线程或其任一原生子代理当前是否存在正等待用户回答的审批请求。 */
   private hasOpenApprovals(rootId: string): boolean {
-    if ((this.openApprovals.get(rootId) ?? 0) > 0) return true
-    return this.descendantsOf(rootId).some((childId) => (this.openApprovals.get(childId) ?? 0) > 0)
+    if (this.openApprovals.has(rootId)) return true
+    return this.descendantsOf(rootId).some((childId) => this.openApprovals.has(childId))
   }
 
   /**
@@ -4823,7 +4826,7 @@ export class CodexConnection implements AgentConnection {
     id: RequestId,
     signal: AbortSignal,
   ): Promise<unknown> {
-    const p = params as { threadId?: string }
+    const p = params as { threadId?: string; itemId?: string }
     const threadId = typeof p?.threadId === 'string' ? p.threadId : null
     const replayed = threadId ? this.gate.released(this.topOf(threadId)) : null
     if (replayed) {
@@ -4838,11 +4841,12 @@ export class CodexConnection implements AgentConnection {
       return refusal(method)
     }
     const record = this.thread(threadId)
-    const ctx = target.context()
+    const original = target.context()
+    const ctx = approvalContext(original, p.itemId, this.openApprovals.get(threadId))
     let approval: Approval | null
     switch (method) {
       case 'item/commandExecution/requestApproval':
-        approval = commandApproval(params as never, record.mapper, ctx)
+        approval = commandApproval(params as never, record.mapper, ctx, original)
         break
       case 'item/fileChange/requestApproval':
         approval = fileChangeApproval(params as never, record.mapper, ctx)
@@ -4904,7 +4908,16 @@ export class CodexConnection implements AgentConnection {
           }
         }
         target.apply(approval.request.output)
-        if (method === 'item/permissions/requestApproval' || isMcpToolApproval) {
+        if (ctx !== original) {
+          settleApproval(
+            target,
+            record.mapper,
+            approval,
+            { optionId: autoOption.id },
+            true,
+            autoOption,
+          )
+        } else if (method === 'item/permissions/requestApproval' || isMcpToolApproval) {
           const settledOut: MapperOutput = { patches: [], effects: [] }
           record.mapper.tool(target.context(), settledOut, approval.request.toolCallId, {
             status: 'completed',
@@ -4916,34 +4929,21 @@ export class CodexConnection implements AgentConnection {
         return approval.respond({ optionId: autoOption.id })
       }
     }
-    this.openApprovals.set(threadId, (this.openApprovals.get(threadId) ?? 0) + 1)
+    const pending = this.openApprovals.get(threadId) ?? new Set<Approval>()
+    this.openApprovals.set(threadId, pending)
+    pending.add(approval)
     let answer: PermissionAnswer
     try {
       const request = this.activeThreads.mark(threadId, record.running, approval.request)
       answer = await target.requestPermission(request, signal)
     } catch (error) {
-      if (approval.settled) {
-        const out: MapperOutput = { patches: [], effects: [] }
-        const ctx = target.context()
-        record.mapper.tool(ctx, out, approval.request.toolCallId, {
-          status: approval.settled('cancelled'),
-        })
-        target.apply(out)
-      }
+      settleApproval(target, record.mapper, approval, 'cancelled', ctx !== original)
       throw error
     } finally {
-      const left = (this.openApprovals.get(threadId) ?? 1) - 1
-      if (left > 0) this.openApprovals.set(threadId, left)
-      else this.openApprovals.delete(threadId)
+      pending.delete(approval)
+      if (pending.size === 0) this.openApprovals.delete(threadId)
     }
-    if (approval.settled) {
-      const out: MapperOutput = { patches: [], effects: [] }
-      const ctx = target.context()
-      record.mapper.tool(ctx, out, approval.request.toolCallId, {
-        status: approval.settled(answer),
-      })
-      target.apply(out)
-    }
+    settleApproval(target, record.mapper, approval, answer, ctx !== original)
     if (answer !== 'cancelled' && 'answers' in answer && approval.answerQuestions) {
       return approval.answerQuestions(answer.answers)
     }

@@ -8,6 +8,7 @@ import {
 import { providerStartLevels } from '@shared/provider-start-levels'
 import { harnessOf, isStartMode } from '@shared/agents'
 import { harnessSearchAliases } from '@shared/harness-list'
+import { canStartSession as canStart } from '@shared/harness-install-state'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { shouldFillModelPickerList } from '@shared/model-picker-fill'
 import type { ModelProvider } from '@shared/providers'
@@ -71,11 +72,7 @@ function listable(status: AgentStatus): boolean {
   return need !== 'install' && need !== 'adapter'
 }
 
-/** Whether New session can start the agent. */
-export function canStart(status: AgentStatus): boolean {
-  const need = agentNeed(status)
-  return listable(status) && need !== 'update' && need !== 'blocked'
-}
+export { canStart }
 
 /** Whether every agent New session could start failed to, so it has none to choose by itself. */
 export function allFailed(statuses: AgentStatus[]): boolean {
@@ -170,6 +167,10 @@ function heldBy(
  * effective config stands under any unsettled `picks`.
  */
 export interface StartFlags {
+  /** Role starts borrow prepared values even when a draft pick matches the native default. */
+  role?: boolean
+  localModel?: boolean
+  provider?: boolean
   startMode?: boolean
   inheritedMode?: { optionId: string; value: string } | null
   prepared?: readonly ConfigOption[]
@@ -331,6 +332,7 @@ export function preparedConfig(
   noLevels?: readonly string[],
   speeds?: Readonly<Record<string, ConfigOption>>,
   noSpeeds?: readonly string[],
+  role = false,
 ): ConfigOption[] {
   const model = config.find((o) => o.category === 'model' && o.type === 'select')
   const modelPick = model ? picks[model.id] : undefined
@@ -353,7 +355,9 @@ export function preparedConfig(
       // 目标模型已知不支持思考等级时，在等待上游返回前立即隐藏旧思考等级。
       if (noLevel) return []
       const base = levels[pickedModel] ?? option
-      const pick = heldBy(base, picks[base.id])
+      // A role model stays local. Its cached default must not hide an acknowledged effort pick.
+      const settled = role && base.id === option.id ? option.value : undefined
+      const pick = heldBy(base, picks[base.id] ?? settled)
       return [pick !== null ? { ...base, value: pick } : base]
     }
     if (isSpeedOption(option) && typeof pickedModel === 'string') {
@@ -482,6 +486,7 @@ export function startValues(
         entry?.noLevels,
         entry?.speeds,
         entry?.noSpeeds,
+        flags.role,
       )
     : startConfig(entry!, picks, flags)
   const model = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
@@ -496,6 +501,14 @@ export function startValues(
   }
   const values: OptionValues = {}
   for (const option of config) {
+    // Provider effort is resolved on the provider's model. A role model's last observed
+    // level is only a menu default when neither a pick nor a compatible live level applies.
+    if (
+      option.category === 'thought_level' &&
+      (flags.provider || (flags.localModel && picks[option.id] !== option.value))
+    ) {
+      continue
+    }
     // For a sub-session without a prepared session, leave an unpicked inherited mode to the host
     // so the host applies authoritative parent inheritance without overwriting global remembered mode.
     if (
@@ -509,6 +522,11 @@ export function startValues(
       (start?.optionId === option.id || inherited?.optionId === option.id) &&
       picks[option.id] === option.value
     const speedPicked = isSpeedOption(option) && speedValueForOption(option, picks) === option.value
+    // A manual level can outlive its role. A start with a request id borrows the
+    // preparation's options, so even a pick equal to the default must override them.
+    const explicitPick =
+      ((flags.role && option.category === 'model') || option.category === 'thought_level') &&
+      picks[option.id] === option.value
     const preparedMode = flags.prepared !== undefined && option.category === 'mode'
     const level = option.category === 'thought_level' && !ownModel
     const rememberedHeld =
@@ -521,6 +539,7 @@ export function startValues(
     if (
       picked ||
       speedPicked ||
+      explicitPick ||
       preparedMode ||
       level ||
       overridesRemembered ||
