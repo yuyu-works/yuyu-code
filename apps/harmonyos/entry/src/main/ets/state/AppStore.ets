@@ -18713,10 +18713,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private async editDiscoverServer(
-    hostId: string, id: string, before: Object | null, after: Object | null,
+    hostId: string, id: string, before: Object | null, after: Object,
     current: () => boolean, install?: McpInstallChange,
   ): Promise<Object | null> {
-    const patch = after === null ? buildMcpEditRemoveParams([id]) : buildRawMcpEditPutParams([after]);
+    const patch = buildRawMcpEditPutParams([after]);
     let preparingLegacy = false;
     try {
       try {
@@ -18736,9 +18736,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const entries: Object[] = [];
       for (const server of servers) {
         if (server.id !== id) entries.push(server.raw as Object);
-        else if (after !== null) entries.push(after);
+        else entries.push(after);
       }
-      if (!found && after !== null) entries.push(after);
+      if (!found) entries.push(after);
       preparingLegacy = false;
       return await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(entries),
         undefined, current, 'noReplay');
@@ -18853,6 +18853,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.showToast(copy.restoreChanged, '', undefined, 'alert');
       return;
     }
+    if (change.previous === null) return;
     const reply = await this.editDiscoverServer(change.hostId, change.id, found, change.previous,
       (): boolean => current() && !this.isAppLocked());
     if (!current()) return;
