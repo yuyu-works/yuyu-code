@@ -59,6 +59,8 @@ export class SessionLine extends LineTransport {
     private readonly options: SessionLineOptions,
   ) {
     super(socket)
+    // Session clients are persistent. Losing their input ends both awaited and detached calls.
+    socket.once('end', () => this.end())
   }
 
   /** The server behind the line is gone: from now on its client is refused rather than cut off. */

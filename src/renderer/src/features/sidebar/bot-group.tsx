@@ -51,8 +51,10 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import { canStartChat, externalPlace } from '@shared/external-bots'
 import { botChatDraftId } from '@shared/sidebar-drafts'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { sortPinnedEntries } from '@shared/sidebar-pin-model'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   ContextMenu,
@@ -65,6 +67,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { chatTitleText } from '@renderer/features/bots/chat-titles'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -81,12 +84,13 @@ import {
 import '@renderer/features/bots/personal-agent.css'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { startNewBotChat } from '@renderer/features/bots/start-bot-chat'
+import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { useOpenWork } from '@renderer/features/bots/use-bot-open-work'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, rawBotId } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { useSwapped } from '@renderer/lib/use-swapped'
@@ -98,6 +102,7 @@ import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
+import { pinnedBotOrder, useProjectsStore } from '@renderer/stores/projects'
 import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import {
   moveListedBotChat,
@@ -112,12 +117,7 @@ import {
   waitsForNewChat,
 } from '@renderer/stores/bots'
 import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
-import {
-  botWorkTrees,
-  sessionTitle,
-  useSessionsStore,
-  type SessionNode,
-} from '@renderer/stores/sessions'
+import { botWorkTrees, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   botsGroupKey,
@@ -134,7 +134,15 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { countBotRunningSessions } from './bot-group-model'
-import { useBotImportHost, useGlobalBots, useHostBots, useInGroupOrder } from './bot-group-hooks'
+import {
+  isBotHostPinned,
+  isBotInTopPinned,
+  useBotImportHost,
+  useGlobalBots,
+  useHiddenPausedHoldsCurrent,
+  useHostBots,
+  useInGroupOrder,
+} from './bot-group-hooks'
 import { BotFoldAvatars, BotHeadMenuItems, BotHeadMoreButton } from './bot-head'
 import { BotSubChatRow } from './bot-chat-row'
 import { BotMenuItems, BotSubChatDialogs } from './bot-menu'
@@ -297,12 +305,36 @@ export const BotsGroup = memo(function BotsGroup({
 }) {
   const { t } = useTranslation('bots')
   const loaded = useBotsStore((s) => s.loaded)
-  const bots = useHostBots(hostId, away)
+  const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
+  const allBots = useHostBots(hostId, away)
+  const allEntries = useMemo(
+    () => allBots.map((bot) => ({ bot, hostId, away })),
+    [allBots, hostId, away],
+  )
+  const filteredAll = useFilteredBotEntries(allEntries)
+  const hiddenIds = useMemo(
+    () => new Set(filteredAll.hidden.map((entry) => entry.bot.id)),
+    [filteredAll.hidden],
+  )
+  const bots = useMemo(
+    () =>
+      allBots.filter(
+        (bot) =>
+          !hiddenIds.has(bot.id) && !isBotInTopPinned(botGroupsByHost, hostId, bot.id, false),
+      ),
+    [allBots, hiddenIds, botGroupsByHost, hostId],
+  )
+  const hasUnpinnedGroup = useMemo(
+    () => botGroupsByHost[hostId ?? '']?.groups.some((g) => g.pinnedAt == null) ?? false,
+    [botGroupsByHost, hostId],
+  )
   const hosts = useMemo(() => [hostId], [hostId])
   const listed = useMemo(() => bots.map((bot) => ({ bot, hostId, away })), [bots, hostId, away])
   const entries = useInGroupOrder(listed, hosts, false)
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
-  if (!loaded) return null
+  if (!loaded || (entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup)) {
+    return null
+  }
   const label = t('sidebar.section')
 
   return (
@@ -350,11 +382,36 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
 }) {
   const { t } = useTranslation('bots')
   const loaded = useBotsStore((s) => s.loaded)
-  const entries = useInGroupOrder(useGlobalBots(hosts, away), hosts, true)
+  const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
+  const allEntries = useGlobalBots(hosts, away)
+  const filteredAll = useFilteredBotEntries(allEntries)
+  const hiddenIds = useMemo(
+    () => new Set(filteredAll.hidden.map((entry) => entry.bot.id)),
+    [filteredAll.hidden],
+  )
+  const remaining = useMemo(
+    () =>
+      allEntries.filter(
+        (entry) =>
+          !hiddenIds.has(entry.bot.id) &&
+          !isBotInTopPinned(botGroupsByHost, entry.hostId, entry.bot.id, false),
+      ),
+    [allEntries, hiddenIds, botGroupsByHost],
+  )
+  const entries = useInGroupOrder(remaining, hosts, true)
+  const hasUnpinnedGroup = useMemo(
+    () =>
+      hosts.some(
+        (hostId) => botGroupsByHost[hostId ?? '']?.groups.some((g) => g.pinnedAt == null) ?? false,
+      ),
+    [hosts, botGroupsByHost],
+  )
   const open = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
   const importHost = useBotImportHost(hosts)
   const [addOpen, setAddOpen] = useState(false)
-  if (!loaded) return null
+  if (!loaded || (entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup)) {
+    return null
+  }
   const label = t('sidebar.section')
 
   return (
@@ -392,14 +449,42 @@ export function GlobalBotList({
   hosts: readonly (string | null)[]
   away: readonly string[]
 }) {
-  const entries = useGlobalBots(hosts, away)
+  const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
+  const allEntries = useGlobalBots(hosts, away)
+  const filteredAll = useFilteredBotEntries(allEntries)
+  const hiddenIds = useMemo(
+    () => new Set(filteredAll.hidden.map((entry) => entry.bot.id)),
+    [filteredAll.hidden],
+  )
+  const hiddenHoldsCurrent = useHiddenPausedHoldsCurrent(filteredAll.hidden)
+  const unpinned = useMemo(
+    () =>
+      allEntries.filter(
+        (entry) => !isBotInTopPinned(botGroupsByHost, entry.hostId, entry.bot.id, false),
+      ),
+    [allEntries, botGroupsByHost],
+  )
+  const allOrderIds = useMemo(() => unpinned.map((entry) => entry.bot.id), [unpinned])
+  const entries = useMemo(
+    () => unpinned.filter((entry) => !hiddenIds.has(entry.bot.id)),
+    [unpinned, hiddenIds],
+  )
   const personalBotIds = usePersonalBotIds(hosts)
   const setupHere = useShowsPersonalSetup(null, false)
   const showSetupRow = setupHere && hosts.includes(null) && personalBotIds.length === 0
   return (
     <>
       {showSetupRow && <PersonalSetupRow hostId={null} />}
-      <SidebarBotList entries={entries} hosts={hosts} away={away} merged renderRow={botRow} />
+      <SidebarBotList
+        entries={entries}
+        allOrderIds={allOrderIds}
+        hiddenPausedCount={filteredAll.hiddenCount}
+        hiddenPausedHoldsCurrent={hiddenHoldsCurrent}
+        hosts={hosts}
+        away={away}
+        merged
+        renderRow={botRow}
+      />
     </>
   )
 }
@@ -413,11 +498,79 @@ export const HostBots = memo(function HostBots({
   away: boolean
 }) {
   const loaded = useBotsStore((s) => s.loaded)
-  const grouped = useBotGroupsStore((s) => (s.byHost[hostId ?? '']?.groups.length ?? 0) > 0)
-  const botCount = useHostBots(hostId, away).length
+  const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
+  const noProjects = useProjectsStore((s) => s.noProjects)
+  const botOrder = pinnedBotOrder(noProjects)
+  const allBots = useHostBots(hostId, away)
+  const allEntries = useMemo(
+    () => allBots.map((bot) => ({ bot, hostId, away })),
+    [allBots, hostId, away],
+  )
+  const filteredAll = useFilteredBotEntries(allEntries)
+  const hiddenIds = useMemo(
+    () => new Set(filteredAll.hidden.map((entry) => entry.bot.id)),
+    [filteredAll.hidden],
+  )
+  const hiddenHoldsCurrent = useHiddenPausedHoldsCurrent(filteredAll.hidden)
+  const grouped = useMemo(
+    () => botGroupsByHost[hostId ?? '']?.groups.some((g) => g.pinnedAt == null) ?? false,
+    [botGroupsByHost, hostId],
+  )
+  const { hostPinned, regular } = useMemo(() => {
+    const pinnedRaw: { key: string; pinnedAt: number; bot: BotView }[] = []
+    const rest: BotView[] = []
+    const hostState = botGroupsByHost[hostId ?? '']
+    for (const bot of allBots) {
+      if (isBotInTopPinned(botGroupsByHost, hostId, bot.id, true)) continue
+      if (isBotHostPinned(botGroupsByHost, hostId, bot.id)) {
+        const pin = hostState?.pins?.[rawBotId(bot.id)]
+        pinnedRaw.push({ key: bot.id, pinnedAt: pin?.pinnedAt ?? 0, bot })
+      } else {
+        rest.push(bot)
+      }
+    }
+    return {
+      hostPinned: sortPinnedEntries(pinnedRaw, botOrder).map((item) => item.bot),
+      regular: rest,
+    }
+  }, [allBots, botGroupsByHost, botOrder, hostId])
+  const hosts = useMemo(() => [hostId], [hostId])
+  const awayIds = useMemo(() => (away && hostId !== null ? [hostId] : []), [away, hostId])
+  const hostPinnedEntries = useMemo(
+    () => hostPinned.filter((bot) => !hiddenIds.has(bot.id)).map((bot) => ({ bot, hostId, away })),
+    [hostPinned, hiddenIds, hostId, away],
+  )
+  const allOrderIds = useMemo(() => regular.map((bot) => bot.id), [regular])
+  const entries = useMemo(
+    () => regular.filter((bot) => !hiddenIds.has(bot.id)).map((bot) => ({ bot, hostId, away })),
+    [regular, hiddenIds, hostId, away],
+  )
   const showSetupRow = useShowsPersonalSetup(hostId, away)
-  if (!loaded || (botCount === 0 && !grouped && !showSetupRow)) return null
-  return <BotList hostId={hostId} away={away} />
+  if (
+    !loaded ||
+    (hostPinnedEntries.length === 0 &&
+      entries.length === 0 &&
+      filteredAll.hiddenCount === 0 &&
+      !grouped &&
+      !showSetupRow)
+  ) {
+    return null
+  }
+  return (
+    <>
+      {showSetupRow && <PersonalSetupRow key={hostId ?? ''} hostId={hostId} />}
+      <SidebarBotList
+        entries={entries}
+        hostPinnedEntries={hostPinnedEntries}
+        allOrderIds={allOrderIds}
+        hiddenPausedCount={filteredAll.hiddenCount}
+        hiddenPausedHoldsCurrent={hiddenHoldsCurrent}
+        hosts={hosts}
+        away={awayIds}
+        renderRow={botRow}
+      />
+    </>
+  )
 })
 
 /**
@@ -505,15 +658,42 @@ function PersonalSetupRow({ hostId }: { hostId: string | null }) {
 
 /** 单台电脑下的 Bot 列表，支持拖拽排序（个人智能体固定在第一行）。 */
 export function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
-  const bots = useHostBots(hostId, away)
+  const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
+  const allBots = useHostBots(hostId, away)
+  const allEntries = useMemo(
+    () => allBots.map((bot) => ({ bot, hostId, away })),
+    [allBots, hostId, away],
+  )
+  const filteredAll = useFilteredBotEntries(allEntries)
+  const hiddenIds = useMemo(
+    () => new Set(filteredAll.hidden.map((entry) => entry.bot.id)),
+    [filteredAll.hidden],
+  )
+  const hiddenHoldsCurrent = useHiddenPausedHoldsCurrent(filteredAll.hidden)
+  const unpinned = useMemo(
+    () => allBots.filter((bot) => !isBotInTopPinned(botGroupsByHost, hostId, bot.id, false)),
+    [allBots, botGroupsByHost, hostId],
+  )
+  const allOrderIds = useMemo(() => unpinned.map((bot) => bot.id), [unpinned])
   const showSetupRow = useShowsPersonalSetup(hostId, away)
   const hosts = useMemo(() => [hostId], [hostId])
   const awayIds = useMemo(() => (away && hostId !== null ? [hostId] : []), [away, hostId])
-  const entries = useMemo(() => bots.map((bot) => ({ bot, hostId, away })), [bots, hostId, away])
+  const entries = useMemo(
+    () => unpinned.filter((bot) => !hiddenIds.has(bot.id)).map((bot) => ({ bot, hostId, away })),
+    [unpinned, hiddenIds, hostId, away],
+  )
   return (
     <>
       {showSetupRow && <PersonalSetupRow key={hostId ?? ''} hostId={hostId} />}
-      <SidebarBotList entries={entries} hosts={hosts} away={awayIds} renderRow={botRow} />
+      <SidebarBotList
+        entries={entries}
+        allOrderIds={allOrderIds}
+        hiddenPausedCount={filteredAll.hiddenCount}
+        hiddenPausedHoldsCurrent={hiddenHoldsCurrent}
+        hosts={hosts}
+        away={awayIds}
+        renderRow={botRow}
+      />
     </>
   )
 }
@@ -543,7 +723,7 @@ const BotRowTime = memo(function BotRowTime({
 /**
  * 侧边栏单条 Bot 行：平铺两行结构，支持右键菜单、`...` 更多菜单与 `+` 一键新建对话。
  */
-const BotRow = memo(function BotRow({
+export const BotRow = memo(function BotRow({
   bot,
   hostId,
   away,
@@ -673,7 +853,7 @@ const BotRow = memo(function BotRow({
   }, [bot, chatSummaries, tree, requests, away, liveState.liveWorkingCount])
   const openNeedsYou = () => {
     openBot(bot.id)
-    openBotColumn(bot.id, 'tasks')
+    if (!bot.external) openBotColumn(bot.id, 'tasks')
   }
   const lastActivityAt = useMemo(
     () => botLastActivityAt(bot, openChats, chatSummaries, requests),
@@ -892,9 +1072,11 @@ const BotRow = memo(function BotRow({
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
           {isPersonal && <span className="sr-only">{t('yuyu:personalAgent.badge')}</span>}
           <RowHostName hostId={home} />
-          <span className="kettu-bot-row__agent" title={modelShort}>
-            <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
-          </span>
+          {!bot.external && (
+            <span className="kettu-bot-row__agent" title={modelShort}>
+              <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
+            </span>
+          )}
           {isBotPrivate(bot) && (
             <span className="kettu-bot-row__lock" title={t('bots:collab.privateMark')}>
               <Glyph icon={SquareLock01Icon} size={12} />
@@ -981,7 +1163,7 @@ const BotRow = memo(function BotRow({
             ref={moreRef}
           />
         )),
-        new: away ? null : () => startNewBotChat(bot.id),
+        new: away || !canStartChat(bot) ? null : () => startNewBotChat(bot.id),
         toggle: expandable ? () => toggleBotExpanded(bot.id) : null,
         needs: away ? null : openNeedsYou,
       }}
@@ -1080,7 +1262,7 @@ const BotRow = memo(function BotRow({
               </DropdownMenuTrigger>
               {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
             </DropdownMenu>
-            {!away && (
+            {!away && canStartChat(bot) && (
               <button
                 type="button"
                 tabIndex={-1}
@@ -1357,6 +1539,13 @@ function BotRowSub({
         </>
       )
       break
+    case 'external':
+      content = (
+        <span className="kettu-bot-row__tag" data-tone="attention">
+          {t(`external.line.${line.state}`)}
+        </span>
+      )
+      break
     case 'idle':
       switch (idleSummary.kind) {
         case 'preview':
@@ -1478,7 +1667,7 @@ function BotSubChats({
   const titleOf = useCallback(
     (chat: BotChat) => {
       const summary = chat.sessionId ? useSessionsStore.getState().byId[chat.sessionId] : undefined
-      return chat.title || (summary ? sessionTitle(summary) : t('chats.untitled'))
+      return chatTitleText(chat, summary, t)
     },
     [t],
   )
@@ -1579,6 +1768,7 @@ function BotSubChats({
         treeLeft={CHATS_TREE_LEFT}
         openChatCount={openChats.length}
         away={away}
+        external={externalPlace(bot, chat)}
         selected={selected}
         isWaiting={isWaiting}
         isWorking={isPending || chatReqState.working.has(chat.id)}

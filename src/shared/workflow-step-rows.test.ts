@@ -145,6 +145,16 @@ describe('workflow returns', () => {
     expect(taskFrom({ run, other, done: { ...done, createdAt: 1400 } }, source.id)).toBe(other)
     expect(taskFrom({ run }, 'same-title')).toBeUndefined()
   })
+  it('keeps project pins in place unless both the task and its source are project pins', () => {
+    const pinned = { ...run, pinnedAt: 15, pinScope: 'project' as const }
+    const rows = [{ id: run.id }, { id: 'other' }, source]
+    expect(placeWorkflows(rows, [pinned])).toEqual(rows)
+    const together = [rows[1]!.id, source.id, run.id]
+    const reveal = [...rows.slice(0, 2), { ...source, projectPinned: true }]
+    expect(placeWorkflows(reveal, [pinned]).map((row) => row.id)).toEqual(together)
+    const sidebar = [...rows.slice(0, 2), { ...source, node: { summary: pinned } }]
+    expect(placeWorkflows(sidebar, [pinned]).map((row) => row.id)).toEqual(together)
+  })
   it('only offers immediate stop before any output on the first step', () => {
     expect(quickStop(run, [])).toBe(true)
     expect(quickStop({ ...run, at: 2 }, [])).toBe(false)

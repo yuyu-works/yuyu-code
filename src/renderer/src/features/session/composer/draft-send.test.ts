@@ -10,13 +10,13 @@ let asked: string[]
 async function openApp() {
   vi.resetModules()
   const [send, drafts] = await Promise.all([import('./draft-send'), import('./drafts')])
-  const taken = (prompt: string) => ({
+  const taken = (prompt: string, draft = 's1') => ({
     prompt,
     held: [],
     artifacts: [],
     browserAnnotations: [],
     delegateTarget: null,
-    pending: drafts.readPendingSend('s1'),
+    pending: drafts.readPendingSend(draft),
   })
   return { ...send, ...drafts, taken }
 }
@@ -48,6 +48,13 @@ beforeEach(() => {
     addEventListener: () => {},
     removeEventListener: () => {},
     kettu: {
+      agents: {
+        request: async (method: string, params: { requestId: string }) => {
+          expect(method).toBe('sessions.checkSend')
+          asked.push(params.requestId)
+          return { sent: arrived.has(params.requestId) }
+        },
+      },
       hosts: {
         request: async (_hostId: string, method: string, params: { requestId: string }) => {
           expect(method).toBe('sessions.checkSend')
@@ -248,4 +255,553 @@ describe('a draft whose send timed out', () => {
     expect(app.readDraft('s1')).toBe('Ship it')
     expect(app.readPendingSend('s1')?.requestId).toBe(made.pending.requestId)
   })
+
+  it('stops polling a local host after bounded checks, marks unconfirmed while keeping requestId for safe retry, and lets the user dismiss (#11278)', async () => {
+    const app = await openApp()
+    const made = app.draftSend('s1', 's1', app.taken('Ship locally'), ['opus'])
+    app.writeDraft('s1', 'Ship locally')
+    app.keepDraftSend('s1', null, made, TIMEOUT)
+
+    // Bounded local checks finish well under a minute instead of polling for half an hour.
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(asked.length).toBeLessThanOrEqual(5)
+    expect(asked.length).toBeGreaterThanOrEqual(2)
+    expect(app.readDraft('s1')).toBe('Ship locally')
+    expect(app.readPendingSend('s1')).toMatchObject({
+      requestId: made.pending.requestId,
+      unsure: true,
+      unconfirmed: true,
+    })
+
+    // Retrying the same draft still reuses the original requestId so the host cannot duplicate it.
+    const retried = app.draftSend('s1', 's1', app.taken('Ship locally'), ['opus'])
+    expect(retried.again).toBe(true)
+    expect(retried.pending.requestId).toBe(made.pending.requestId)
+
+    // Reloading does not restart endless polling for an already unconfirmed send.
+    const countAfterGiveUp = asked.length
+    const reloaded = await openApp()
+    reloaded.watchDraftSend('s1', null)
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(asked.length).toBe(countAfterGiveUp)
+    expect(reloaded.readPendingSend('s1')).toMatchObject({
+      requestId: made.pending.requestId,
+      unconfirmed: true,
+    })
+
+    // Dismissing clears the stuck pending state while keeping the user's draft text intact.
+    reloaded.dismissPendingSend('s1')
+    expect(reloaded.readPendingSend('s1')).toBeNull()
+    expect(reloaded.readDraft('s1')).toBe('Ship locally')
+  })
+})
+
+describe('a timed-out send saved before remote session keys', () => {
+  const host = 'a'.repeat(32)
+  const other = 'b'.repeat(32)
+  const draft = `kettu-host:${host}:same`
+  const options = [['queue', ['example', null, []]], null, 'zh-CN']
+  // Saved by the bare-ID composer. Keep the original fingerprints independent of draftSend.
+  const requestId = 'synthetic-1'
+  const legacy = {
+    text: 'Ship it',
+    attachments: [],
+    pendingSend: {
+      requestId,
+      scope: 'same',
+      message: '5d2408a39cfa9101-1c',
+      options: '92f7750087f2c780-2c',
+      unsure: true,
+    },
+  }
+
+  async function upgrade(value = JSON.stringify(legacy)) {
+    stored.set('hosts.sessions.hosts', JSON.stringify([host]))
+    stored.set(`hosts.sessions:${host}`, JSON.stringify({ sessions: [{ id: 'same' }] }))
+    stored.set('draft:same', value)
+    const app = await openApp()
+    const migration = await import('@renderer/lib/session-storage-migration')
+    migration.ensureSessionStorageMigrated()
+    expect(stored.get('draft:same')).toBe(value)
+    expect(stored.get(`draft:${draft}`)).toBe(value)
+    return { ...app, ...migration }
+  }
+
+  it('checks the bare scope but only retries the same message on the confirmed host', async () => {
+    const app = await upgrade()
+    await app.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
+    expect(stored.has('draft:same')).toBe(false)
+    const request = vi.fn(async () => {
+      throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' })
+    })
+    vi.stubGlobal('window', { ...window, kettu: { ...window.kettu, hosts: { request } } })
+    app.watchDraftSend(draft, host)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(request.mock.calls).toEqual([[host, 'sessions.checkSend', { scope: 'same', requestId }]])
+    expect(app.pendingSendStateOf(draft)).toBe('unconfirmed')
+
+    const reloaded = await openApp()
+    const taken = reloaded.taken(reloaded.readDraft(draft), draft)
+    const retry = reloaded.draftSend(draft, draft, taken, options)
+    expect(retry).toMatchObject({ again: true, pending: { requestId, scope: draft } })
+    const elsewhere = `kettu-host:${other}:same`
+    for (const changed of [
+      reloaded.draftSend(elsewhere, elsewhere, taken, options),
+      reloaded.draftSend(draft, draft, { ...taken, prompt: 'Ship it!' }, options),
+      reloaded.draftSend(draft, draft, taken, [options[0], null, 'en']),
+    ]) {
+      expect(changed.again).toBe(false)
+      expect(changed.pending.requestId).not.toBe(requestId)
+    }
+  })
+
+  it('compares the saved file record, even if its tile got a new key', async () => {
+    const attachment = {
+      id: 'file-1',
+      name: 'memo.txt',
+      type: 'file' as const,
+      size: 3,
+      mimeType: 'text/plain',
+      sent: null,
+      uri: null,
+      thumb: null,
+      blob: null,
+    }
+    const app = await upgrade(
+      JSON.stringify({
+        ...legacy,
+        attachments: [{ attachment, pixels: null, scaled: null, hostId: host }],
+        pendingSend: { ...legacy.pendingSend, message: 'f0e51f0f7c75767b-24' },
+      }),
+    )
+    await app.finalizeSessionStorageMigration(localStorage, new Set())
+    const { hydrateDraftAttachments } = await import('./attachments')
+    const { draftAttachments } = await import('@renderer/stores/attachments')
+    hydrateDraftAttachments(draft)
+    const [tile] = draftAttachments(draft)
+    expect(tile.attachment).toEqual(attachment)
+    const taken = app.taken(app.readDraft(draft), draft)
+    const same = { ...taken, held: [{ ...tile, key: 'reopened' }] }
+    const replacement = { ...attachment, id: 'file-2' }
+    const changed = { ...taken, held: [{ ...tile, attachment: replacement }] }
+    expect(app.draftSend(draft, draft, same, options).pending.requestId).toBe(requestId)
+    expect(app.draftSend(draft, draft, changed, options).pending.requestId).not.toBe(requestId)
+  })
+
+  it('does not claim the bare send while local ownership is unknown or shared', async () => {
+    const app = await upgrade()
+    await app.finalizeSessionStorageMigration(localStorage, new Set(), async () => null)
+    expect(app.readPendingSend(draft)).toBeNull()
+    await app.finalizeSessionStorageMigration(localStorage, new Set(['same']))
+    app.watchDraftSend(draft, host)
+    expect(asked).toEqual([])
+    expect(app.readDraft(draft)).toBe(legacy.text)
+    expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+    const taken = app.taken(legacy.text, draft)
+    expect(app.draftSend(draft, draft, taken, options).pending.requestId).not.toBe(requestId)
+
+    // The original may have come from the remote. A local pane cannot claim it either.
+    const local = await openApp()
+    arrived.add(requestId)
+    local.watchDraftSend('same', null)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(asked).toEqual([])
+    expect(local.readPendingSend('same')).toBeNull()
+    expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+    const fresh = local.draftSend('same', 'same', local.taken(legacy.text, 'same'), options)
+    expect(fresh.pending.requestId).not.toBe(requestId)
+    local.keepDraftSend('same', null, fresh, TIMEOUT)
+    const reopened = await openApp()
+    const retry = reopened.draftSend('same', 'same', reopened.taken(legacy.text, 'same'), options)
+    expect(retry).toMatchObject({ again: true, pending: { requestId: fresh.pending.requestId } })
+  })
+
+  it.each(['same', `kettu-host:${other}:same`])(
+    'checks live session %s added while waiting for the archived lookup',
+    async (id) => {
+      const app = await upgrade()
+      const byId: Record<string, { id: string }> = { [draft]: { id: draft } }
+      await app.finalizeSessionStorageMigration(
+        localStorage,
+        new Set(),
+        async () => {
+          byId[id] = { id }
+          return false
+        },
+        () => ({ byId, layout: null, resolveSessionHost: () => host }),
+      )
+      app.watchDraftSend('same', null)
+      app.watchDraftSend(draft, host)
+      expect(asked).toEqual([])
+      expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+      expect(stored.get(`draft:${draft}`)).toBe(JSON.stringify(legacy))
+      expect(app.readPendingSend('same')).toBeNull()
+      expect(app.readPendingSend(draft)).toBeNull()
+    },
+  )
+
+  it('respects a local answer learned before it reaches the session list', async () => {
+    const app = await upgrade()
+    const { learnLocalSessions, learnSessionHosts, resolveSessionHost } =
+      await import('@renderer/lib/host')
+    learnSessionHosts(host, ['same'])
+    expect(resolveSessionHost('same')).toBe(host)
+    await app.finalizeSessionStorageMigration(
+      localStorage,
+      new Set(),
+      async () => {
+        learnLocalSessions(['same'])
+        return false
+      },
+      () => ({ byId: { [draft]: { id: draft } }, layout: null, resolveSessionHost }),
+    )
+    expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+    expect(app.readPendingSend(draft)).toBeNull()
+  })
+
+  it.each([false, true])(
+    'rejects a conflicting list reply before either host is listed (first host known: %s)',
+    async (known) => {
+      const app = await upgrade()
+      const { learnSessionHosts, resolveSessionHost } = await import('@renderer/lib/host')
+      if (known) learnSessionHosts(host, ['same'])
+      await app.finalizeSessionStorageMigration(
+        localStorage,
+        new Set(),
+        async () => {
+          learnSessionHosts(other, ['same'])
+          return false
+        },
+        () => ({ byId: {}, layout: null, resolveSessionHost }),
+      )
+      expect(resolveSessionHost('same')).toBe(known ? undefined : other)
+      expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+      expect(stored.get(`draft:${draft}`)).toBe(JSON.stringify(legacy))
+      expect(app.readPendingSend(draft)).toBeNull()
+    },
+  )
+
+  it('checks late remote evidence even when local routing wins and the cache was empty', async () => {
+    stored.set('hosts.sessions.hosts', '[]')
+    stored.set('draft:same', JSON.stringify(legacy))
+    const app = await openApp()
+    const { learnLocalSessions, learnSessionHosts, resolveSessionHost } =
+      await import('@renderer/lib/host')
+    expect(app.readPendingSend('same')).toEqual(legacy.pendingSend)
+    learnSessionHosts(other, ['same'])
+    learnLocalSessions(['same'])
+    expect(resolveSessionHost('same')).toBeNull()
+    arrived.add(requestId)
+    app.watchDraftSend('same', null)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(asked).toEqual([])
+    expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+    const next = app.draftSend('same', 'same', app.taken(legacy.text, 'same'), options)
+    expect(next.pending.requestId).not.toBe(requestId)
+  })
+
+  it('rechecks a migrated request on reopen before asking for a receipt', async () => {
+    const app = await upgrade()
+    await app.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
+    const copy = stored.get(`draft:${draft}`)
+    const reopened = await openApp()
+    const { learnSessionHosts } = await import('@renderer/lib/host')
+    expect(reopened.readPendingSend(draft)?.requestId).toBe(requestId)
+    learnSessionHosts(other, ['same'])
+    arrived.add(requestId)
+    reopened.watchDraftSend(draft, host)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(asked).toEqual([])
+    expect(stored.get(`draft:${draft}`)).toBe(copy)
+    expect(reopened.readPendingSend(draft)?.requestId).toBe(requestId)
+    expect(reopened.pendingForSend(draft)).toBeNull()
+    expect(reopened.pendingSendStateOf(draft)).toBeNull()
+    const next = reopened.draftSend(draft, draft, reopened.taken(legacy.text, draft), options)
+    expect(next.pending.requestId).not.toBe(requestId)
+  })
+
+  it('does not turn a retried legacy ID into a local send or clear it on a late reply', async () => {
+    stored.set('draft:same', JSON.stringify(legacy))
+    const app = await openApp()
+    const { learnSessionHosts } = await import('@renderer/lib/host')
+    const retry = app.draftSend('same', 'same', app.taken(legacy.text, 'same'), options)
+    expect(retry.again).toBe(true)
+    arrived.add(requestId)
+    app.keepDraftSend('same', null, retry, TIMEOUT)
+    const saved = stored.get('draft:same')
+    learnSessionHosts(other, ['same'])
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(asked).toEqual([requestId])
+    expect(app.readPendingSend('same')).toBeNull()
+    expect(app.readDraft('same')).toBe(legacy.text)
+    expect(stored.get('draft:same')).toBe(saved)
+  })
+
+  it('keeps a new local request when another host later reports the same ID', async () => {
+    const app = await openApp()
+    const first = app.draftSend('same', 'same', app.taken(legacy.text, 'same'), options)
+    app.writeDraft('same', legacy.text)
+    app.keepDraftSend('same', null, first, TIMEOUT)
+    const reopened = await openApp()
+    const { learnSessionHosts } = await import('@renderer/lib/host')
+    learnSessionHosts(other, ['same'])
+    const retry = reopened.draftSend('same', 'same', reopened.taken(legacy.text, 'same'), options)
+    expect(retry).toMatchObject({ again: true, pending: { requestId: first.pending.requestId } })
+  })
+
+  it('keeps both sends unclaimed through a failed lookup and an archived match', async () => {
+    const app = await upgrade()
+    await app.finalizeSessionStorageMigration(localStorage, new Set(), async () => {
+      throw TIMEOUT
+    })
+    expect(app.hasPendingSessionStorageMigration()).toBe(true)
+    expect(app.readPendingSend('same')).toBeNull()
+    expect(app.readPendingSend(draft)).toBeNull()
+    await app.finalizeSessionStorageMigration(localStorage, new Set(), async () => true)
+    expect(app.hasPendingSessionStorageMigration()).toBe(false)
+    expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+    expect(stored.get(`draft:${draft}`)).toBe(JSON.stringify(legacy))
+    const reopened = await openApp()
+    expect(reopened.readPendingSend('same')).toBeNull()
+    expect(reopened.readPendingSend(draft)).toBeNull()
+  })
+
+  it('does not migrate a later local send if a restart recreates the copy', async () => {
+    const app = await upgrade()
+    await app.finalizeSessionStorageMigration(localStorage, new Set(), async () => null)
+    const pendingSend = { ...legacy.pendingSend, requestId: 'later-local' }
+    const later = JSON.stringify({ ...legacy, pendingSend })
+    stored.set('draft:same', later)
+    stored.delete(`draft:${draft}`)
+    app.migrateSessionStorage(localStorage)
+    await app.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
+    expect(stored.get('draft:same')).toBe(later)
+    expect(app.readPendingSend('same')).toEqual(pendingSend)
+    expect(app.readPendingSend(draft)).toBeNull()
+  })
+
+  it('does not assign a send when a second host matches on restart', async () => {
+    const app = await upgrade()
+    stored.set('hosts.sessions.hosts', JSON.stringify([host, other]))
+    stored.set(`hosts.sessions:${other}`, JSON.stringify({ sessions: [{ id: 'same' }] }))
+    app.migrateSessionStorage(localStorage)
+    await app.finalizeSessionStorageMigration(localStorage, new Set())
+    expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+    expect(app.readPendingSend(draft)).toBeNull()
+    expect(app.readPendingSend(`kettu-host:${other}:same`)).toBeNull()
+  })
+
+  it('rechecks ownership if a scoped session appears during the local probe', async () => {
+    const app = await upgrade()
+    await app.finalizeSessionStorageMigration(localStorage, new Set(), async () => {
+      stored.set('hosts.sessions.hosts', JSON.stringify([host, other]))
+      const sessions = [{ id: `kettu-host:${other}:same` }]
+      stored.set(`hosts.sessions:${other}`, JSON.stringify({ sessions }))
+      return false
+    })
+    expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+    expect(app.readPendingSend(draft)).toBeNull()
+  })
+
+  it('keeps both drafts if the remote copy changed before confirmation', async () => {
+    const app = await upgrade()
+    const edited = JSON.stringify({ ...legacy, text: 'Later edit' })
+    stored.set(`draft:${draft}`, edited)
+    await app.finalizeSessionStorageMigration(localStorage, new Set())
+    expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+    expect(stored.get(`draft:${draft}`)).toBe(edited)
+  })
+})
+
+describe('session card drafts (#11326)', () => {
+  it('persists non-secret question, plan, and form drafts across remounts and isolates by session and request', async () => {
+    const app = await openApp()
+    app.writeCardDraft(
+      's1',
+      'req-q1',
+      {
+        kind: 'question',
+        step: 1,
+        review: false,
+        drafts: [
+          { choices: [0], text: '' },
+          { choices: [], text: 'Use PostgreSQL' },
+        ],
+      },
+      new Set(),
+    )
+    app.writeCardDraft('s1', 'req-plan', {
+      kind: 'plan',
+      chosen: 'exit-plan-auto',
+      note: 'Add migration rollback',
+    })
+    app.writeCardDraft('s2', 'req-q1', {
+      kind: 'question',
+      step: 0,
+      review: false,
+      drafts: [{ choices: [2], text: 'Other session' }],
+    })
+    app.flushDraft('s1')
+    app.flushDraft('s2')
+
+    // Card drafts do not turn on the composer's drafted-session badge.
+    expect(app.draftedIds().has('s1')).toBe(false)
+    expect(app.draftedSessions()).toEqual([])
+
+    // Reloading from localStorage restores each session and request independently.
+    const reloaded = await openApp()
+    expect(reloaded.readCardDraft('s1', 'req-q1')).toEqual({
+      kind: 'question',
+      step: 1,
+      review: false,
+      drafts: [
+        { choices: [0], text: '' },
+        { choices: [], text: 'Use PostgreSQL' },
+      ],
+    })
+    expect(reloaded.readCardDraft('s1', 'req-plan')).toEqual({
+      kind: 'plan',
+      chosen: 'exit-plan-auto',
+      note: 'Add migration rollback',
+    })
+    expect(reloaded.readCardDraft('s2', 'req-q1')).toEqual({
+      kind: 'question',
+      step: 0,
+      review: false,
+      drafts: [{ choices: [2], text: 'Other session' }],
+    })
+    expect(reloaded.readCardDraft('s1', 'req-other')).toBeNull()
+  })
+
+  it('keeps secret question answers in memory only and never writes them to localStorage', async () => {
+    const app = await openApp()
+    app.writeCardDraft(
+      's1',
+      'req-secret',
+      {
+        kind: 'question',
+        step: 0,
+        review: false,
+        drafts: [
+          { choices: [1], text: 'public-choice' },
+          { choices: [], text: 'my-secret-token' },
+        ],
+      },
+      new Set([1]),
+    )
+    app.flushDraft('s1')
+
+    expect(stored.get('draft:s1') ?? '').not.toContain('my-secret-token')
+    expect(app.readCardDraft('s1', 'req-secret', new Set([1]))).toEqual({
+      kind: 'question',
+      step: 0,
+      review: false,
+      drafts: [
+        { choices: [1], text: 'public-choice' },
+        { choices: [], text: 'my-secret-token' },
+      ],
+    })
+
+    // Clearing the request clears both stored and in-memory secret text.
+    app.clearCardDraft('s1', 'req-secret')
+    expect(app.readCardDraft('s1', 'req-secret', new Set([1]))).toBeNull()
+  })
+
+  it('preserves card drafts when sending a composer message and cleans them on answer, withdraw, or session delete', async () => {
+    const app = await openApp()
+    app.writeDraft('s1', 'composer text')
+    app.writeCardDraft('s1', 'req-1', { kind: 'option', winner: 'allow_once' })
+    app.writeCardDraft('s1', 'req-2', {
+      kind: 'form',
+      values: { env: 'staging' },
+    })
+
+    // Sending a composer message clears composer text without wiping pending card drafts.
+    app.clearDraft('s1')
+    expect(app.readDraft('s1')).toBe('')
+    expect(app.readCardDraft('s1', 'req-1')).toEqual({ kind: 'option', winner: 'allow_once' })
+    expect(app.readCardDraft('s1', 'req-2')).toEqual({ kind: 'form', values: { env: 'staging' } })
+
+    // Pruning drops withdrawn/answered requests while keeping still-pending ones.
+    app.pruneCardDrafts('s1', new Set(['req-2']))
+    expect(app.readCardDraft('s1', 'req-1')).toBeNull()
+    expect(app.readCardDraft('s1', 'req-2')).toEqual({ kind: 'form', values: { env: 'staging' } })
+
+    // Deleting the session clears both composer and card drafts and removes the storage entry.
+    app.clearSessionDrafts('s1')
+    expect(app.readCardDraft('s1', 'req-2')).toBeNull()
+    expect(stored.has('draft:s1')).toBe(false)
+  })
+})
+
+describe('prompt stash migration across hosts', () => {
+  const key = 'kettu.prompt-stash.v1',
+    scope = 'kettu-host:fixtureHost:s'
+  const entry = (id: string, scopeKey: string) => ({
+    id,
+    text: 'saved-' + id,
+    scopeKey,
+    createdAt: 1,
+  })
+  function setup(items: ReturnType<typeof entry>[]) {
+    stored.set('hosts.sessions.hosts', '["fixtureHost"]')
+    stored.set('hosts.sessions:fixtureHost', '{"sessions":[{"id":"s"}]}')
+    stored.set(key, JSON.stringify({ version: 1, items }))
+    return () => JSON.parse(stored.get(key)!).items.map((x: { text: string }) => x.text)
+  }
+  beforeEach(() => {
+    vi.resetModules()
+    vi.doMock('@renderer/stores/account', () => ({
+      useAccountStore: { getState: () => ({ status: null }), subscribe: () => {} },
+    }))
+  })
+  afterEach(() => {
+    vi.doUnmock('@renderer/stores/account')
+    vi.resetModules()
+  })
+  it('keeps a second bare stash when an earlier scoped stash already exists', async () => {
+    const saved = setup([entry('old', 's'), entry('other', scope)])
+    const m = await import('@renderer/lib/session-storage-migration')
+    m.migrateSessionStorage(localStorage)
+    const result = await m.finalizeSessionStorageMigration(
+      localStorage,
+      new Set(),
+      async () => false,
+    )
+    expect(result.finalized).toBe(true)
+    expect(saved().sort()).toEqual(['saved-old', 'saved-other'])
+  })
+  it('keeps all 26 stashes across an unrelated removal while local lookup is pending', async () => {
+    const originals = Array.from({ length: 26 }, (_, i) => entry(String(i), 's'))
+    const saved = setup([entry('remove', 'other'), ...originals])
+    const store = await import('@renderer/stores/prompt-stash')
+    store.setBotStashSessionLookup(() => false)
+    const m = await import('@renderer/lib/session-storage-migration')
+    const final = m.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
+    expect(store.removeStashedPrompt('remove').persisted).toBe(true)
+    expect((await final).finalized).toBe(true)
+    store.reloadPromptStashFromStorage()
+    expect(saved().sort()).toEqual(originals.map((x) => x.text).sort())
+  })
+  it('keeps an unconfirmed original pending until its own copy can be written', async () => {
+    const saved = setup([entry('old', 's'), entry('other', scope)])
+    const m = await import('@renderer/lib/session-storage-migration')
+    const put = localStorage.setItem.bind(localStorage)
+    const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation((k, v) => {
+      if (k === key) throw new Error('quota')
+      put(k, v)
+    })
+    m.migrateSessionStorage(localStorage)
+    const finish = () =>
+      m.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
+    expect((await finish()).finalized).toBe(false)
+    expect(saved().sort()).toEqual(['saved-old', 'saved-other'])
+    blocked.mockRestore()
+    expect((await finish()).finalized).toBe(true)
+    expect(saved().sort()).toEqual(['saved-old', 'saved-other'])
+    expect(JSON.parse(localStorage.getItem(key)!).items).toContainEqual(entryAtDestination('old'))
+  })
+  function entryAtDestination(id: string) {
+    return { ...entry(id, scope), id: 'mig_fixtureH_' + id }
+  }
 })

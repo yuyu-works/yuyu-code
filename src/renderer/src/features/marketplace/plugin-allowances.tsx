@@ -2,16 +2,16 @@
 // and an update that adds to it list them.
 
 import { useId, useRef, useState } from 'react'
-import { Alert02Icon, CommandLineIcon } from '@hugeicons/core-free-icons'
+import { CommandLineIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PluginServer } from '@shared/plugins'
 import { hidesText, markHidden } from '@shared/hidden-text'
 import { allowanceRows, type AllowanceRow, type PluginAllowance } from '@shared/plugin-allowances'
-import { Icon } from '@renderer/components/affect/app-shell'
 import { useRegisterRequestFold } from '@renderer/features/session/entries/request-folds'
 import { copyWithToast } from '@renderer/lib/clipboard'
 import { currentLocale } from '@renderer/lib/i18n'
 import { Group, Line } from './plugin-consent'
+import { LinesShelf, RiskTag } from './plugin-lines'
 
 type Allows = readonly PluginAllowance[] | undefined
 
@@ -104,14 +104,7 @@ function AllowanceLine({ row, added }: { row: AllowanceRow; added: boolean }) {
       note={t(added && row.kind !== 'unknown' ? 'plugin.allows.addedIn' : 'plugin.allows.in', {
         items,
       })}
-      tag={
-        row.high && (
-          <span className="mx-risk">
-            <Icon icon={Alert02Icon} size={12} />
-            <span>{t('plugin.risk.high')}</span>
-          </span>
-        )
-      }
+      tag={row.high && <RiskTag risk="high" />}
     />
   )
 }
@@ -139,14 +132,8 @@ export function AllowanceSection({ allows }: { allows: Allows }) {
   const { t } = useTranslation('marketplace')
   if (!allows?.length) return null
   return (
-    <section className="k-plug-sec">
-      <h3>
-        {t('get.skillSheet.toolsTitle')}
-        <span className="k-plug-sec__count">{allowanceRows(allows).length}</span>
-      </h3>
-      <div className="k-mkt-list">
-        <AllowanceLines allows={allows} />
-      </div>
-    </section>
+    <LinesShelf title={t('get.skillSheet.toolsTitle')}>
+      <AllowanceLines allows={allows} />
+    </LinesShelf>
   )
 }

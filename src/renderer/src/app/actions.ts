@@ -28,6 +28,7 @@ import {
 import { removeStashedPromptsForDeletedSession } from '@renderer/features/session/composer/use-prompt-stash'
 import {
   clearDraft,
+  clearSessionDrafts,
   draftedSessions,
   flushDraft,
   NEW_SESSION_DRAFT,
@@ -207,8 +208,10 @@ import {
 } from '@renderer/stores/pending-sessions'
 import { focusSession, forgetSession } from '@renderer/stores/threads'
 import { clearFileReviewsSession } from '@renderer/stores/file-reviews'
+import { forgetFilePanel } from '@renderer/stores/files'
 import { clearReplyCommentsSession, commentsOf } from '@renderer/stores/reply-comments'
 import { clearSideChatSession } from '@renderer/stores/side-chat'
+import { clearSideWindow } from '@renderer/stores/sides'
 import {
   chooseNewSessionHost,
   clearFloatingBoardAutoHidden,
@@ -246,6 +249,7 @@ import {
   useWorkflowChoice,
 } from '@renderer/features/session/new-session/workflow-choice'
 import { isExistingWorktreeRequest } from '@shared/existing-worktree'
+export { regenerateSessionTitle } from './session-title'
 
 export {
   usePendingSession,
@@ -604,6 +608,9 @@ export async function createSession(
     const createParams = {
       agentId,
       projectPath: startFolder,
+      ...(!parentId && submittedDraft?.projectOwner
+        ? { projectOwner: submittedDraft.projectOwner }
+        : {}),
       ...(parentId ? { parentId } : {}),
       ...(options && Object.keys(options).length > 0 ? { options } : {}),
       ...(provider !== undefined ? { provider } : {}),
@@ -1275,11 +1282,22 @@ export async function pinSession(
   pinned: boolean,
   scope?: SessionPinScope,
 ): Promise<void> {
+  const summary = useSessionsStore.getState().byId[sessionId]
+  const hostId = summary ? hostOfSession(summary) : sessionHost(sessionId)
+  const supportsSidebar = useProjectsStore.getState().noProjects[hostId ?? '']?.sidebarPins === true
+  const wireScope =
+    pinned && scope !== undefined
+      ? scope === 'sidebar' && !supportsSidebar
+        ? undefined
+        : scope
+      : undefined
   await host(
     'sessions.pin',
-    pinned && scope !== undefined ? { sessionId, pinned, scope } : { sessionId, pinned },
+    pinned && wireScope !== undefined
+      ? { sessionId, pinned, scope: wireScope }
+      : { sessionId, pinned },
   )
-  if (pinned && scope !== 'project') {
+  if (pinned && wireScope !== 'project') {
     expandPinnedGroup()
   }
 }
@@ -1624,38 +1642,11 @@ export async function renameSession(sessionId: string, title: string | null): Pr
   await host('sessions.rename', { sessionId, title })
 }
 
-/**
- * Regenerates a session's title with the host's configured lightweight model using its latest
- * conversation context and the client's current UI language.
- */
-export async function regenerateSessionTitle(sessionId: string): Promise<string | null> {
-  const store = useSessionsStore.getState()
-  if (store.regeneratingTitles[sessionId]) return null
-  store.setRegeneratingTitle(sessionId, true)
-  const language = i18n.language || undefined
-  try {
-    const result = await host('sessions.regenerateTitle', {
-      sessionId,
-      ...(language ? { language } : {}),
-    })
-    if (result.fallbackFrom && result.agent) {
-      toast(
-        i18n.t('sidebar:row.regenerateTitleFallback', {
-          from: result.fallbackFrom,
-          agent: result.agent,
-        }),
-      )
-    }
-    return result.title
-  } finally {
-    useSessionsStore.getState().setRegeneratingTitle(sessionId, false)
-  }
-}
-
 /** Releases ephemeral renderer caches held for a session that left active view on archive. */
 function cleanupArchivedSession(sessionId: string): void {
   forgetSession(sessionId)
   clearSideChatSession(sessionId)
+  clearSideWindow(sessionId)
   clearFileReviewsSession(sessionId)
   clearReplyCommentsSession(sessionId)
   clearFloatingBoardAutoHidden(sessionId)
@@ -1666,7 +1657,9 @@ function cleanupDeletedSession(sessionId: string): void {
   noteSessionMentionDeleted(sessionId)
   forgetSession(sessionId)
   clearSideChatSession(sessionId)
+  clearSideWindow(sessionId)
   clearFileReviewsSession(sessionId)
+  forgetFilePanel(sessionId)
   clearFloatingBoardAutoHidden(sessionId)
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
@@ -1674,8 +1667,8 @@ function cleanupDeletedSession(sessionId: string): void {
   setDraftMentions(sessionId, [])
   setDraftSessionMentions(sessionId, [])
   setDraftDelegateTarget(sessionId, null)
-  clearDraft(sessionId)
-  // Clear reply comments after `clearDraft` so any still-mounted selector reading `storedComments`
+  clearSessionDrafts(sessionId)
+  // Clear reply comments after `clearSessionDrafts` so any still-mounted selector reading `storedComments`
   // sees an empty draft and cannot repopulate the module-level `stored` cache.
   clearReplyCommentsSession(sessionId)
   clearSessionCancelRestore(sessionId)
@@ -1719,10 +1712,10 @@ export function sessionRemoved(sessionId: string): void {
 }
 
 /** Takes a session its own host no longer has off the list, as when the host removes it. */
-export function removeGone(sessionId: string): void {
+export function removeGone(sessionId: string, hostId?: string | null): void {
   noteGoneSession(sessionId)
   sessionRemoved(sessionId)
-  forgetSessionHost(sessionId)
+  forgetSessionHost(sessionId, hostId)
 }
 
 /**
@@ -1783,7 +1776,8 @@ export function closeUnlistedPanes(waiting: Set<string>): void {
  */
 export async function removeEmptySessions(): Promise<void> {
   try {
-    await host('sessions.removeEmpty', { keep: draftedSessions() })
+    const localDrafts = draftedSessions().filter((id) => !id.startsWith('kettu-host:'))
+    await host('sessions.removeEmpty', { keep: localDrafts })
   } catch (error) {
     console.warn(`Could not remove the sessions with no message: ${errorMessage(error)}`)
   }

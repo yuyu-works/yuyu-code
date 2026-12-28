@@ -69,6 +69,8 @@ import { opensFreely, originOf } from './origins'
 import { isAllowedNavigation, isHttp, isNeverOpened } from './policy'
 import { listTabs, tabsText, type ListedTab } from './tabs'
 import type { CdpTarget } from './transport'
+import { formatBrowserTargetsText } from './target-description'
+export { formatBrowserTargetsText } from './target-description'
 
 const NAV_WAIT_MS = 25_000
 /** Chrome 直连覆盖层心跳续约周期（毫秒），略小于隔离世界看门狗超时。 */
@@ -239,6 +241,8 @@ export interface ExternalBrowserDeps {
   /** Invoked when the extension popup requests opening Kettu's in-app extension update guide. */
   onOpenExtensionUpdate?(conn: ExtensionConnection): void
   log(level: 'info' | 'warn' | 'error', message: string): void
+  /** Optional predicate identifying isolated Bot work sessions restricted to built-in browser. */
+  isIsolated?(sessionId: string): boolean
   /** Test seam: overrides how `ExternalCdpClient` is instantiated. */
   createClient?(options: ConstructorParameters<typeof ExternalCdpClient>[0]): ExternalCdpClient
   /** Test seam: overrides `findActivePort`. */
@@ -325,45 +329,6 @@ export function builtinBrowserTarget(online: boolean): BrowserCurrentTarget {
   }
 }
 
-/** 将 `browser_targets` 的运行态数据格式化为完整易读的文本摘要。 */
-export function formatBrowserTargetsText(data: {
-  engine: SessionBrowserEngine
-  defaultEngine: SessionBrowserEngine
-  isolated: boolean
-  currentTarget: BrowserCurrentTarget
-  targets: readonly ExternalBrowserTargetInfo[]
-}): string {
-  const lines: string[] = [
-    `Active engine: ${data.engine} (global default: ${data.defaultEngine})`,
-    `Current target: ${data.currentTarget.name}` +
-      (data.currentTarget.id ? ` [id: ${data.currentTarget.id}]` : '') +
-      ` (${data.currentTarget.online ? 'online' : 'offline'})`,
-  ]
-  if (data.isolated) {
-    lines.push(
-      'Session policy: isolated Bot work session — locked to Yuyu Code built-in browser; external desktop browser targets are unavailable.',
-    )
-    return lines.join('\n')
-  }
-  if (data.targets.length === 0) {
-    lines.push('Connected external browser targets: none.')
-    return lines.join('\n')
-  }
-  lines.push(`Connected external browser targets (${data.targets.length}):`)
-  for (const t of data.targets) {
-    const flags = [
-      t.current ? 'current' : null,
-      t.isDefault ? 'default external' : null,
-      t.mode === 'extension' ? 'extension · Native Messaging' : 'autoconnect · Chrome direct',
-      t.extensionVersion ? `ext v${t.extensionVersion}` : null,
-      t.online ? 'online' : 'offline',
-      `${t.activeTabs} active ${t.activeTabs === 1 ? 'tab' : 'tabs'}`,
-    ].filter((part): part is string => part !== null)
-    lines.push(`- ${t.name} [id: ${t.id}] (${flags.join(', ')})`)
-  }
-  return lines.join('\n')
-}
-
 export class ExternalBrowserManager {
   // Chrome 144+ DevToolsActivePort direct-connection state.
   private client: ExternalCdpClient | null = null
@@ -401,6 +366,8 @@ export class ExternalBrowserManager {
   // Shared per-session state.
   private readonly sessions = new Map<string, ExternalSession>()
   private readonly sessionModes = new Map<string, SessionBrowserEngine>()
+  private readonly isolatedSessions = new Set<string>()
+  private isolationCheck: ((sessionId: string) => boolean) | null = null
   private readonly targetCleanups = new Map<string, () => void>()
   /** Monotonic generation counter guarding async attaches, overlay syncs, and callbacks. */
   private nextGeneration = 1
@@ -533,7 +500,7 @@ export class ExternalBrowserManager {
   /** Measures round-trip ping latency to a connected browser extension profile. */
   async pingExtensionInstance(instanceId: string): Promise<ExternalExtensionPingResult> {
     const conn = this.extensionServer.getConnection(instanceId)
-    if (!conn || conn.instanceId !== instanceId) {
+    if (!conn) {
       return { ok: false, error: 'Extension profile is not connected' }
     }
     try {
@@ -575,7 +542,11 @@ export class ExternalBrowserManager {
       prev?.agentName === active?.agentName &&
       prev?.readOnly === active?.readOnly
     this.focusedSession = active
-    if (active && !active.readOnly && this.pendingSharedTabs.size) {
+    if (
+      active &&
+      !this.isIsolated(active.sessionId, active.readOnly) &&
+      this.pendingSharedTabs.size > 0
+    ) {
       const pending = [...this.pendingSharedTabs].filter((share) => share.sessionId === null)
       if (pending.length) {
         for (const share of pending) share.sessionId = active.sessionId
@@ -663,6 +634,7 @@ export class ExternalBrowserManager {
 
     for (const session of this.sessions.values()) {
       if (this.sessionModes.has(session.sessionId)) continue
+      if (this.isIsolated(session.sessionId)) continue
       if (
         previousDefault !== nextDefault ||
         this.hasIncompatibleTabsForEngine(session, nextDefault)
@@ -689,8 +661,50 @@ export class ExternalBrowserManager {
     return 'builtin'
   }
 
-  /** Resolves the active browser engine for `sessionId` (session override or global default). */
-  engineOf(sessionId: string): SessionBrowserEngine {
+  /** Registers an external isolation predicate (for example from BrowserTools / BrowserViews). */
+  setIsolationCheck(check: (sessionId: string) => boolean): void {
+    this.isolationCheck = check
+  }
+
+  /** Marks `sessionId` as an isolated Bot work session permanently locked to built-in browser. */
+  markIsolated(sessionId: string): void {
+    if (this.isolatedSessions.has(sessionId)) return
+    const previousEngine = this.engineOf(sessionId)
+    const hadMode = this.sessionModes.delete(sessionId)
+    const wasActiveExt = this.activeExtensionSessionId === sessionId
+    this.isolatedSessions.add(sessionId)
+    if (this.sessions.has(sessionId) || hadMode || wasActiveExt) {
+      void this.transitionSessionTarget(sessionId, {
+        engine: 'builtin',
+        persistMode: false,
+        emit: true,
+        previousEngine,
+      })
+    }
+  }
+
+  /** True when `sessionId` is restricted to Yuyu Code built-in browser and cannot use external browsers. */
+  isIsolated(sessionId: string, explicitIsolated = false): boolean {
+    return (
+      explicitIsolated ||
+      this.isolatedSessions.has(sessionId) ||
+      this.deps.isIsolated?.(sessionId) === true ||
+      this.isolationCheck?.(sessionId) === true ||
+      (this.focusedSession?.sessionId === sessionId && this.focusedSession.readOnly)
+    )
+  }
+
+  private assertNotIsolated(sessionId: string): void {
+    if (!this.isIsolated(sessionId)) return
+    throw new ToolFailure(
+      'not_allowed',
+      'Isolated Bot sessions cannot control your desktop browser. Use Yuyu Code built-in browser instead.',
+    )
+  }
+
+  /** Resolves the active browser engine for `sessionId` (isolation first, then override, then default). */
+  engineOf(sessionId: string, options?: { isolated?: boolean }): SessionBrowserEngine {
+    if (this.isIsolated(sessionId, options?.isolated === true)) return 'builtin'
     const explicit = this.sessionModes.get(sessionId)
     if (explicit) return explicit
     return this.defaultEngine()
@@ -698,6 +712,7 @@ export class ExternalBrowserManager {
 
   /** 记录本会话已获准切换使用的外部浏览器目标 ID。 */
   allowTarget(sessionId: string, targetId: string): void {
+    if (this.isIsolated(sessionId)) return
     this.ensureSession(sessionId).allowedTargets.add(targetId)
   }
 
@@ -709,11 +724,14 @@ export class ExternalBrowserManager {
     sessionId: string,
     options: { isolated: boolean; builtinOnline: boolean },
   ): Promise<BrowserCallResult> {
+    if (options.isolated) this.markIsolated(sessionId)
+    const isolated = this.isIsolated(sessionId, options.isolated)
     const defaultEngine = this.defaultEngine()
-    if (options.isolated) {
+    const engine = this.engineOf(sessionId, { isolated })
+    if (isolated) {
       const currentTarget = builtinBrowserTarget(options.builtinOnline)
       const value = {
-        engine: 'builtin' as const,
+        engine,
         defaultEngine,
         isolated: true,
         currentTarget,
@@ -725,7 +743,6 @@ export class ExternalBrowserManager {
       }
     }
 
-    const engine = this.engineOf(sessionId)
     const session = this.sessions.get(sessionId)
     const defaultInstanceId = this.extensionServer.getDefaultInstanceId()
     const autoConnected = this.client?.isConnected() ?? false
@@ -844,9 +861,10 @@ export class ExternalBrowserManager {
   ): Promise<BrowserCallAnswer> {
     const query = rawTarget.trim()
     const lower = query.toLowerCase()
+    if (options.isolated) this.markIsolated(sessionId)
 
     // 隔离 Bot 工作会话强制锁定内置浏览器，禁止切换至任何外部桌面浏览器目标。
-    if (options.isolated) {
+    if (this.isIsolated(sessionId, options.isolated)) {
       if (lower === 'builtin') {
         const currentTarget = builtinBrowserTarget(options.builtinOnline)
         return {
@@ -1088,6 +1106,9 @@ export class ExternalBrowserManager {
 
   /** Switches a session between Kettu built-in, Kettu extension, and Chrome 144+ direct. */
   setSessionEngine(sessionId: string, engine: SessionBrowserEngine): ExternalBrowserSessionState {
+    if (this.isIsolated(sessionId) && engine !== 'builtin') {
+      throw new Error('Isolated Bot sessions must use Yuyu Code built-in browser')
+    }
     return this.transitionSessionTarget(sessionId, {
       engine,
       persistMode: true,
@@ -1097,8 +1118,11 @@ export class ExternalBrowserManager {
 
   /** Switches a session directly to a specific connected browser extension profile (user-initiated). */
   setSessionExtensionInstance(sessionId: string, instanceId: string): ExternalBrowserSessionState {
+    if (this.isIsolated(sessionId)) {
+      throw new Error('Isolated Bot sessions must use Yuyu Code built-in browser')
+    }
     const conn = this.extensionServer.getConnection(instanceId)
-    if (!conn || !conn.alive || conn.instanceId !== instanceId) {
+    if (!conn || !conn.alive) {
       throw new Error('Selected browser extension profile is not connected')
     }
     const session = this.ensureSession(sessionId)
@@ -1245,6 +1269,7 @@ export class ExternalBrowserManager {
 
   /** Current agent tab id in external browser for `sessionId`, or null. */
   agentTab(sessionId: string): string | null {
+    if (this.isIsolated(sessionId)) return null
     return this.sessions.get(sessionId)?.agentTab ?? null
   }
 
@@ -1263,6 +1288,7 @@ export class ExternalBrowserManager {
 
   /** Ensures the session's agent tab is attached before a CDP tool call runs. */
   async readyAgentTab(sessionId: string): Promise<void> {
+    this.assertNotIsolated(sessionId)
     this.clearIdleTimer(sessionId)
     const tabId = this.agentTab(sessionId)
     if (!tabId) return
@@ -1485,6 +1511,7 @@ export class ExternalBrowserManager {
    * Never exposed to agents.
    */
   async listUserChromeTabs(sessionId: string): Promise<ExternalChromeTabChoice[]> {
+    if (this.isIsolated(sessionId)) return []
     const session = this.sessions.get(sessionId)
     const owned = new Set(session?.ownedTabs ?? [])
     const shared = new Set(session?.sharedTabs ?? [])
@@ -1541,7 +1568,8 @@ export class ExternalBrowserManager {
     makeActive = false,
   ): Promise<ExternalBrowserSessionState> {
     const { targetId } = share
-    const isCurrent = () => this.pendingSharedTabs.has(share)
+    const isCurrent = () => this.pendingSharedTabs.has(share) && !this.isIsolated(sessionId)
+    this.assertNotIsolated(sessionId)
     const extRef = parseExtensionTabId(targetId)
     if (extRef || this.engineOf(sessionId) === 'extension') {
       const conn = extRef
@@ -1767,7 +1795,7 @@ export class ExternalBrowserManager {
     if (!isHttp(url) || isNeverOpened(parsed) || !isAllowedNavigation(url)) {
       throw new Error('A browser page opens an http or https address only')
     }
-    if (this.focusedSession?.sessionId === sessionId && this.focusedSession.readOnly) {
+    if (this.isIsolated(sessionId)) {
       return false
     }
 
@@ -1932,6 +1960,7 @@ export class ExternalBrowserManager {
 
   /** Grants or revokes agent permission for a user-opened tab when tab isolation is relaxed. */
   allowTab(sessionId: string, targetId: string, allowed: boolean): void {
+    if (this.isIsolated(sessionId)) return
     const session = this.ensureSession(sessionId)
     if (allowed) {
       session.allowedTabs.add(targetId)
@@ -1953,6 +1982,7 @@ export class ExternalBrowserManager {
     tool: string,
     args: Record<string, unknown>,
   ): { id: string; title: string } | null {
+    if (this.isIsolated(sessionId)) return null
     const session = this.sessions.get(sessionId)
     if (!session) return null
     let targetId: string | null = null
@@ -1979,6 +2009,7 @@ export class ExternalBrowserManager {
 
   /** Navigates the session's agent tab (creating a new browser tab when the session has none). */
   async load(sessionId: string, url: string): Promise<LoadOutcome> {
+    this.assertNotIsolated(sessionId)
     this.clearIdleTimer(sessionId)
     let parsed: URL
     try {
@@ -2088,6 +2119,7 @@ export class ExternalBrowserManager {
   }
 
   async back(sessionId: string): Promise<LoadOutcome> {
+    this.assertNotIsolated(sessionId)
     await this.deps.gateControl?.(sessionId)
     const target = await this.requireAttachedAgentTab(sessionId)
     const sessionGen = this.sessions.get(sessionId)?.generation
@@ -2122,6 +2154,7 @@ export class ExternalBrowserManager {
   }
 
   async reload(sessionId: string): Promise<LoadOutcome> {
+    this.assertNotIsolated(sessionId)
     await this.deps.gateControl?.(sessionId)
     const target = await this.requireAttachedAgentTab(sessionId)
     const sessionGen = this.sessions.get(sessionId)?.generation
@@ -2179,8 +2212,13 @@ export class ExternalBrowserManager {
 
   /** Runs `browser_tabs` on external browser while honoring per-session tab isolation. */
   async tabs(sessionId: string, args: Record<string, unknown>): Promise<BrowserCallResult> {
+    this.assertNotIsolated(sessionId)
     this.clearIdleTimer(sessionId)
-    const isExt = this.engineOf(sessionId) === 'extension'
+    const activeEngine = this.engineOf(sessionId)
+    if (activeEngine === 'builtin') {
+      throw new ToolFailure('unavailable', 'External browser is not active for this session.')
+    }
+    const isExt = activeEngine === 'extension'
     let extConn: ExtensionConnection | null = null
     let cdpClient: ExternalCdpClient | null = null
 
@@ -2448,6 +2486,7 @@ export class ExternalBrowserManager {
       }
       const hadSession = this.sessions.delete(sessionId)
       const hadMode = this.sessionModes.delete(sessionId)
+      this.isolatedSessions.delete(sessionId)
       if (this.activeExtensionSessionId === sessionId) {
         this.activeExtensionSessionId = null
         touched = true
@@ -2500,6 +2539,7 @@ export class ExternalBrowserManager {
     }
     this.sessions.delete(sessionId)
     this.sessionModes.delete(sessionId)
+    this.isolatedSessions.delete(sessionId)
     if (this.activeExtensionSessionId === sessionId) {
       this.activeExtensionSessionId = null
     }
@@ -2526,16 +2566,24 @@ export class ExternalBrowserManager {
     if (fromSessionId === toSessionId) return false
     const session = this.sessions.get(fromSessionId)
     const mode = this.sessionModes.get(fromSessionId)
-    if (!session && mode === undefined) return false
+    const wasIsolated = this.isolatedSessions.has(fromSessionId)
+    if (!session && mode === undefined && !wasIsolated) return false
 
     const hadIdleTimer = session?.idleTimer !== null && session?.idleTimer !== undefined
     this.clearIdleTimer(fromSessionId)
-    if (this.sessions.has(toSessionId) || this.sessionModes.has(toSessionId)) {
+    if (
+      this.sessions.has(toSessionId) ||
+      this.sessionModes.has(toSessionId) ||
+      this.isolatedSessions.has(toSessionId)
+    ) {
       this.forget(toSessionId)
     }
 
     this.sessionModes.delete(fromSessionId)
-    if (mode !== undefined) {
+    this.isolatedSessions.delete(fromSessionId)
+    if (wasIsolated) {
+      this.isolatedSessions.add(toSessionId)
+    } else if (mode !== undefined) {
       this.sessionModes.set(toSessionId, mode)
     }
 
@@ -2579,7 +2627,11 @@ export class ExternalBrowserManager {
   /** Releases external browser tracking for sessions or draft keys no longer in the renderer list. */
   setSessions(sessionIds: readonly string[]): void {
     const live = new Set(sessionIds)
-    const tracked = new Set<string>([...this.sessions.keys(), ...this.sessionModes.keys()])
+    const tracked = new Set<string>([
+      ...this.sessions.keys(),
+      ...this.sessionModes.keys(),
+      ...this.isolatedSessions.keys(),
+    ])
     for (const share of this.pendingSharedTabs) {
       if (share.sessionId) tracked.add(share.sessionId)
     }
@@ -2757,10 +2809,7 @@ export class ExternalBrowserManager {
     preferredInstanceId: string | null,
   ): Promise<ExtensionConnection | null> {
     const immediate = this.extensionServer.getConnection(preferredInstanceId)
-    if (
-      immediate?.alive &&
-      (!preferredInstanceId || immediate.instanceId === preferredInstanceId)
-    ) {
+    if (immediate?.alive) {
       return Promise.resolve(immediate)
     }
     const waitMs = this.deps.extensionReconnectWaitMs ?? EXTENSION_RECONNECT_WAIT_MS
@@ -3396,7 +3445,10 @@ export class ExternalBrowserManager {
 
   /** 处理扩展弹窗点击「共享此标签给 Kettu」：绑定当前聚焦会话，无会话时暂存，隔离 Bot 明确拒绝。 */
   private async handlePopupShareTab(conn: ExtensionConnection, extId: string): Promise<void> {
-    if (this.focusedSession?.readOnly) {
+    if (
+      this.focusedSession &&
+      this.isIsolated(this.focusedSession.sessionId, this.focusedSession.readOnly)
+    ) {
       const known = this.extKnownTabs.get(extId)
       this.setActionFeedback(
         'error',
@@ -3509,7 +3561,10 @@ export class ExternalBrowserManager {
   private resolveTargetExtensionSessionId(): string | null {
     // 优先绑定桌面端当前聚焦的非只读普通会话；若渲染进程已同步且当前不在普通会话（如新建会话页），返回 null 以暂存待绑定。
     if (this.hasFocusedSessionSync) {
-      if (this.focusedSession && !this.focusedSession.readOnly) {
+      if (
+        this.focusedSession &&
+        !this.isIsolated(this.focusedSession.sessionId, this.focusedSession.readOnly)
+      ) {
         return this.focusedSession.sessionId
       }
       return null
@@ -3521,7 +3576,7 @@ export class ExternalBrowserManager {
       return this.activeExtensionSessionId
     }
     for (const [sid, mode] of this.sessionModes) {
-      if (mode === 'extension') return sid
+      if (mode === 'extension' && !this.isIsolated(sid)) return sid
     }
     for (const session of this.sessions.values()) {
       if (this.engineOf(session.sessionId) === 'extension') return session.sessionId
@@ -4776,7 +4831,7 @@ export class ExternalBrowserManager {
 
   private resolvedExtensionInstanceId(session: ExternalSession): string | null {
     if (session.extensionInstanceId) return session.extensionInstanceId
-    return this.extensionServer.getConnection(null)?.instanceId ?? null
+    return this.extensionServer.getDefaultConnection()?.instanceId ?? null
   }
 
   private sessionReferencesTab(session: ExternalSession, targetId: string): boolean {
@@ -5918,7 +5973,7 @@ export class ExternalBrowserManager {
           }
         }
       }
-      const preferred = this.extensionServer.getConnection(null)
+      const preferred = this.extensionServer.getDefaultConnection()
       if (preferred && preferred.alive) {
         return { kind: 'extension', conn: preferred }
       }

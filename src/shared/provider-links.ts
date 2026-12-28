@@ -159,14 +159,14 @@ export function redactYuyuDeepLink(raw: string): string {
     const pathname = parsed.pathname.replace(/\/+$/, '') || ''
     // Whoever has the code of a Marketplace listing can see it, so logs leave the listing out.
     if (host === 'marketplace') return `${YUYU_URL_PREFIX}marketplace/[listing]`
-    // A session link can name a computer before the id, which logs leave out like `?host=`, and an
-    // artifact's a place in it after the id, such as a section by its heading.
-    const safePath =
-      host === 'session'
-        ? pathname.replace(/^\/+.*\/(?=[^/]+$)/, '/[host]/')
-        : host === 'artifact'
-          ? pathname.replace(/^(\/+[^/]+)\/.*$/, '$1/[place]')
-          : pathname
+    // Session and request links can name a computer before the id, which logs leave out like `?host=`.
+    let safePath = pathname
+    if (host === 'session' || host === 'request') {
+      safePath = pathname.replace(/^\/+.*\/(?=[^/]+$)/, '/[host]/')
+    } else if (host === 'artifact') {
+      // Artifact links can carry a heading slug, sheet name, or file path after the artifact id.
+      safePath = pathname.replace(/^(\/+[^/]+)\/.+$/, '$1/[place]')
+    }
     return `${YUYU_URL_PREFIX}${host}${safePath}`
   } catch {
     return `${YUYU_URL_PREFIX}[invalid]`

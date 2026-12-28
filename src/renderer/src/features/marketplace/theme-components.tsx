@@ -3,7 +3,6 @@
 
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { componentId, componentSpec, type ComponentId } from '@shared/theme-components/catalog'
 import type { TemplateErrorCode } from '@shared/theme-components/expression'
 import type { ThemeComponentNote, ThemeComponentProblem } from '@shared/theme-components/files'
@@ -12,15 +11,13 @@ import { BUILTIN_THEME_ID, type InstalledTheme } from '@shared/themes'
 import { productName } from '@shared/yuyu/brand-text'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
-import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSelect } from '@renderer/features/settings/controls'
 import { componentSources, setInspecting } from '@renderer/features/theme-components/sync'
 import { errorMessage } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
-import { Icon } from '@renderer/components/affect/app-shell'
-import { glideListRows } from './list-glide'
+import { CardState, MarketButton, Shelf, Tray } from './market-ui'
 import './theme-components.css'
 
 const ComponentPreview = lazyPart(() => import('@renderer/features/theme-components/preview'))
@@ -81,12 +78,19 @@ function Row({
         </div>
         <div className="mx-theme-set-row__ctrl">{end}</div>
       </div>
-      <div className="kc-preview" aria-hidden inert>
-        <div className="kc-preview__part" style={{ width: previewWidth(id) }}>
-          <PartBoundary>
-            <ComponentPreview id={id} by={by} />
-          </PartBoundary>
-        </div>
+      <Drawn id={id} by={by} />
+    </div>
+  )
+}
+
+/** One part, as a theme draws it. */
+function Drawn({ id, by }: { id: ComponentId; by: string }) {
+  return (
+    <div className="kc-preview" aria-hidden inert>
+      <div className="kc-preview__part" style={{ width: previewWidth(id) }}>
+        <PartBoundary>
+          <ComponentPreview id={id} by={by} />
+        </PartBoundary>
       </div>
     </div>
   )
@@ -96,7 +100,7 @@ function Row({
 export function ComponentPackPreview({ item }: { item: InstalledTheme }) {
   const [id] = workingComponents(item)
   return (
-    <div className="mk4-tc__pv kc-preview kc-preview--card" aria-hidden inert>
+    <div className="mkt-pic__v kc-preview kc-preview--card" aria-hidden inert>
       <div className="kc-preview__part" style={{ width: id && previewWidth(id) }}>
         <PartBoundary>{id && <ComponentPreview id={id} by={item.id} />}</PartBoundary>
       </div>
@@ -142,17 +146,11 @@ export function ThemeComponentsSection({ item }: { item: InstalledTheme }) {
   const notesOf = (name: string): ThemeComponentNote[] =>
     (item.componentNotes ?? []).filter(({ file }) => partOf(file) === name)
   return (
-    <section className="mx-group">
-      <div className="mx-themes-head">
-        <h3>
-          {t('choose.title')}
-          <small>{components.length + wrong.length}</small>
-        </h3>
-      </div>
-      <p className="kc-choose__about">
-        {isComponentPack(item) ? t('choose.packHint') : t('choose.description')}
-      </p>
-      <div className="mx-list">
+    <Shelf
+      title={t('choose.title')}
+      note={isComponentPack(item) ? t('choose.packHint') : t('choose.description')}
+    >
+      <Tray className="mkt-tweaks">
         {components.map((id) => {
           const inUse = sources.get(id) === item.id
           const picked = picks[id] === item.id
@@ -164,21 +162,16 @@ export function ThemeComponentsSection({ item }: { item: InstalledTheme }) {
               notes={notesOf(id)}
               end={
                 inUse && !picked ? (
-                  <span className="mx-done">
-                    <Icon icon={Tick02Icon} size={14} />
-                    {t('choose.inUse')}
-                  </span>
+                  <CardState>{t('choose.inUse')}</CardState>
                 ) : (
-                  <Button
-                    size="sm"
-                    variant="secondary"
+                  <MarketButton
                     aria-label={`${inUse ? t('choose.stop') : t('choose.use')} ${nameOf(id)}`}
                     onClick={() =>
                       setPicks(picked ? without(picks, id) : { ...picks, [id]: item.id })
                     }
                   >
                     {inUse ? t('choose.stop') : t('choose.use')}
-                  </Button>
+                  </MarketButton>
                 )
               }
             />
@@ -200,8 +193,8 @@ export function ThemeComponentsSection({ item }: { item: InstalledTheme }) {
             </div>
           )
         })}
-      </div>
-    </section>
+      </Tray>
+    </Shelf>
   )
 }
 
@@ -215,47 +208,53 @@ export function ThemeComponentsMix({ installed }: { installed: readonly Installe
   const shownId = useThemesStore((s) => s.shownId)
   const drawn = [...new Set(installed.flatMap(workingComponents))]
   const sources = componentSources(state, shownId, picks)
+  const inspect = (
+    <MarketButton onClick={() => setInspecting(true)}>{t('inspect.start')}</MarketButton>
+  )
+  if (drawn.length === 0) {
+    return (
+      <div className="mkt-end">
+        {t('inspect.about')}
+        {inspect}
+      </div>
+    )
+  }
   return (
-    <section className="mx-group mx-mix">
-      <div className="mx-mix__head kc-choose__head">
-        <div>
-          <h3>{t('choose.mixTitle')}</h3>
-          <p>{drawn.length > 0 ? t('choose.mixDescription') : t('inspect.about')}</p>
-        </div>
-        <div className="kc-choose__acts">
+    <Shelf
+      title={t('choose.mixTitle')}
+      note={t('choose.mixDescription')}
+      end={
+        <>
           {Object.keys(picks).length > 0 && (
-            <Button size="sm" variant="ghost" onClick={() => setPicks({})}>
-              {t('choose.followAll')}
-            </Button>
+            <MarketButton onClick={() => setPicks({})}>{t('choose.followAll')}</MarketButton>
           )}
-          <Button size="sm" variant="secondary" onClick={() => setInspecting(true)}>
-            {t('inspect.start')}
-          </Button>
-        </div>
-      </div>
-      <div ref={glideListRows} className="mx-list" hidden={drawn.length === 0}>
+          {inspect}
+        </>
+      }
+    >
+      <Tray>
         {drawn.map((id) => (
-          <Row
-            key={id}
-            id={id}
-            by={sources.get(id) ?? BUILTIN_THEME_ID}
-            end={
-              <SettingSelect
-                label={nameOf(id)}
-                value={picks[id] ?? ''}
-                options={[
-                  { value: '', label: t('choose.follow') },
-                  { value: BUILTIN_THEME_ID, label: productName(i18n.language) },
-                  ...installed
-                    .filter((item) => workingComponents(item).includes(id))
-                    .map((item) => ({ value: item.id, label: item.theme.name })),
-                ]}
-                onChange={(by) => setPicks(by ? { ...picks, [id]: by } : without(picks, id))}
-              />
-            }
-          />
+          <div key={id} className="mkt-line mkt-line--drawn">
+            <div>
+              <b>{nameOf(id)}</b>
+              {componentSpec(id).trust && <small>{t('choose.trust')}</small>}
+            </div>
+            <SettingSelect
+              label={nameOf(id)}
+              value={picks[id] ?? ''}
+              options={[
+                { value: '', label: t('choose.follow') },
+                { value: BUILTIN_THEME_ID, label: productName(i18n.language) },
+                ...installed
+                  .filter((item) => workingComponents(item).includes(id))
+                  .map((item) => ({ value: item.id, label: item.theme.name })),
+              ]}
+              onChange={(by) => setPicks(by ? { ...picks, [id]: by } : without(picks, id))}
+            />
+            <Drawn id={id} by={sources.get(id) ?? BUILTIN_THEME_ID} />
+          </div>
         ))}
-      </div>
-    </section>
+      </Tray>
+    </Shelf>
   )
 }

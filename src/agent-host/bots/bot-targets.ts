@@ -41,7 +41,13 @@ import {
   normalizeBotGrants,
 } from '@shared/bot-grants'
 import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
-import { hostReachable, HOSTS_UNANSWERED, staleHost, unreachableText } from '@shared/host-reach'
+import {
+  APP_PAUSED,
+  hostReachable,
+  hostsUnansweredText,
+  staleHost,
+  unreachableText,
+} from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { HostError, ProjectRegistrationWriteError, invalidParams, notFound } from '../errors'
 import { tYuyu } from '../i18n'
@@ -58,6 +64,9 @@ import { requireBotPatch, saveBotPatch } from './bot-write'
 
 /** Why work waits on: its computer is offline, or gave no answer, which does not say it is. */
 export function stillAway(hostName: string, message: string): HostError {
+  if (message.includes(APP_PAUSED)) {
+    return new HostError('conflict', `${hostName} cannot be asked. ${APP_PAUSED}`)
+  }
   const reason = /timed out/i.test(message)
     ? 'did not answer. It may still be online; try again in a moment.'
     : 'is still offline.'
@@ -123,6 +132,8 @@ export class BotTargets {
   remoteTargetsEpoch = 0
   /** The epoch in which the last list got no answer; null once one did. */
   private unansweredEpoch: number | null = null
+  /** Whether it got none because macOS paused the app. */
+  private appPaused = false
 
   constructor(private readonly host: BotTargetsHost) {}
 
@@ -167,8 +178,10 @@ export class BotTargets {
    * Keeps the paired hosts known from before when the bridge does not answer, marked stale, so
    * callers tell a computer that cannot be asked now from one that is offline or not paired.
    */
-  private degradeCachedRemoteTargets(): BotHostTarget[] {
-    this.remoteTargetsCache = this.remoteTargetsCache.map(staleHost)
+  private degradeCachedRemoteTargets(answer: BotRemoteAnswer): BotHostTarget[] {
+    const paused = !answer.ok && answer.paused === true
+    this.appPaused = paused
+    this.remoteTargetsCache = this.remoteTargetsCache.map((host) => staleHost(host, paused))
     this.remoteTargetsCacheAt = 0
     this.unansweredEpoch = this.remoteTargetsEpoch
     return this.remoteTargetsCache
@@ -184,7 +197,7 @@ export class BotTargets {
   /** Why a computer is not among the targets. */
   private missingReason(hostId: string): string {
     return this.unansweredEpoch !== null
-      ? HOSTS_UNANSWERED
+      ? hostsUnansweredText(this.appPaused)
       : `Remote computer "${hostId}" is not a paired host.`
   }
 
@@ -206,8 +219,7 @@ export class BotTargets {
     skipWaitingTrigger?: boolean
   }): Promise<{ targets: BotHostTarget[]; remoteOk: boolean }> {
     await this.host.load()
-    // Count all listed active sessions on this host so local and remote `load.workingSessions`
-    // share the same definition (starting, running, or awaiting_permission sessions).
+    // Match remote workingSessions by counting starting, running and awaiting_permission.
     const selfWorking = this.host.deps.sessions.countWorkingSessions
       ? this.host.deps.sessions.countWorkingSessions()
       : [...this.host.requests.values()].filter(
@@ -272,8 +284,7 @@ export class BotTargets {
       ])
       if (timer) clearTimeout(timer)
       if (remoteRes === null) {
-        // Detach a timed-out probe from future callers so a hung bridge call cannot jam later
-        // probes, while existing concurrent waiters keep awaiting `remoteCall` uninterrupted.
+        // Detach a timed-out probe for future callers without interrupting current waiters.
         if (this.remoteTargetsInFlight?.promise === remoteCall) {
           this.remoteTargetsInFlight = null
         }
@@ -284,7 +295,7 @@ export class BotTargets {
             if (this.remoteTargetsEpoch !== epoch) return
             if (late.ok && Array.isArray(late.data)) {
               this.applyRemoteTargets(late.data as BotHostTarget[], true)
-            } else this.degradeCachedRemoteTargets()
+            } else this.degradeCachedRemoteTargets(late)
           })
           .catch(() => {})
         return { targets: [selfTarget, ...this.remoteTargetsCache], remoteOk: false }
@@ -295,7 +306,7 @@ export class BotTargets {
     if (!remoteRes.ok || !Array.isArray(remoteRes.data)) {
       const remotes =
         this.remoteTargetsEpoch === epoch
-          ? this.degradeCachedRemoteTargets()
+          ? this.degradeCachedRemoteTargets(remoteRes)
           : this.remoteTargetsCache
       return { targets: [selfTarget, ...remotes], remoteOk: false }
     }

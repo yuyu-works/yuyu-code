@@ -143,7 +143,7 @@ export function resolveRoleDraft(
   nativeConfig: (picks: OptionValues | undefined) => ConfigOption[] | null,
   provider?: Pick<
     ResolveProviderEffortParams,
-    'harnessId' | 'providerView' | 'providerRecord' | 'knownLevels'
+    'harnessId' | 'providerView' | 'providerRecord' | 'knownLevels' | 'rememberedEfforts'
   > | null,
 ): {
   config: ConfigOption[] | null

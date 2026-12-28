@@ -35,6 +35,8 @@ interface ShareButtonProps extends ShareProps {
   /** Opened from elsewhere, as a card's menu does: the panel alone, where it is put. */
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** Keep the Share trigger button visible even when `open` is controlled externally. */
+  showButton?: boolean
   /** Its icon alone, where the bar has no room for its word. */
   compact?: boolean
   /** Told who else can open the page, null for nobody, where another control says it. */
@@ -57,6 +59,7 @@ export function ShareButton(props: ShareButtonProps) {
 function ShareButtonBody({
   open: asked,
   onOpenChange,
+  showButton,
   compact = false,
   onOthers,
   ...props
@@ -69,6 +72,7 @@ function ShareButtonBody({
   const [askingPublic, setAskingPublic] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
+  const renderTrigger = showButton ?? asked === undefined
   const share = useShare(props, open, () => setOpen(true))
   const close = (): void => {
     setOpen(false)
@@ -124,7 +128,7 @@ function ShareButtonBody({
   return (
     <>
       <span className="ui-as-anchor k-share">
-        {asked === undefined && (
+        {renderTrigger && (
           // A button of its own with and without the word: one that changed would glide to its width.
           <Tooltip key={compact ? 'icon' : 'word'}>
             <TooltipTrigger

@@ -4,8 +4,10 @@
 // listing and version.
 
 import type { AvatarPackState, MarketAvatarPackSummary } from './avatar-packs'
+import type { MarketCardSummary } from './market-cards'
 import { listingField, localeField, pickLocalized, textInLanguage } from './listing-locale'
 import { skillTitle, type CatalogServer, type MarketServer, type MarketSkill } from './marketplace'
+import type { MarketAuthor, MarketPublisherCard, MarketTipSum } from './market-people'
 import type { ListedNative } from './plugin-native'
 import type { Workflow } from './workflow'
 import {
@@ -343,6 +345,10 @@ export interface CommunityItem {
   version: string | null
   /** Null for an Only me listing, whose installs are not counted for anyone to see. */
   installs: number | null
+  /** Who published it, with their name and picture; absent from an older service. */
+  publisher?: MarketPublisherCard
+  /** The points it was given; absent from an older service. */
+  tips?: MarketTipSum
   updatedAt: string
   /** A workflow's step names in order and those that wait for the user, as its publisher's check listed them. */
   steps?: string[]
@@ -361,6 +367,8 @@ export interface CommunityItem {
   avatarPack?: MarketAvatarPackSummary
   /** Checked preview data URLs for `avatarPack.sample` avatars, keyed by avatar id then state. */
   avatarPackPreviews?: Record<string, Partial<Record<AvatarPackState, string>>>
+  /** When an agent uses a card, and what its columns hold. */
+  card?: MarketCardSummary
 }
 
 export interface CommunityDirectory {
@@ -374,6 +382,8 @@ export interface CommunityDirectory {
   total?: number | null
   /** The account's own Only me listings, which only its own hosts see. */
   yours: CommunityItem[]
+  /** Publishers whose name or handle starts with the words searched for, at most three. */
+  authors?: MarketAuthor[]
   /** Why the directory, or the account's own listings, could not be read. */
   error: string | null
 }
@@ -424,7 +434,7 @@ export type CommunityStanding =
 export interface CommunityInstalled {
   /** Always empty: clients from before Kettu stopped installing harness plugins require the field. */
   plugins: never[]
-  /** By listing id, for every skill, workflow and MCP server installed from the Kettu Marketplace. */
+  /** By listing id, for every skill, workflow, MCP server and card installed from the Marketplace. */
   standings: Record<string, CommunityStanding>
 }
 

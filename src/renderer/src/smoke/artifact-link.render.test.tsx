@@ -184,7 +184,8 @@ it('names the computers that may still have an artifact found on none of the oth
   expect(container.textContent).toContain('It is no longer in Yuyu Code.')
 })
 
-it('opens an artifact from outside the app at the place its link names', () => {
+it('opens an artifact from outside the app at the place its link names', async () => {
+  useArtifactsStore.setState({ list: [{ ...report, id: UNLISTED }] })
   let send: ((command: AppCommand) => void) | undefined
   answering('app', {
     onCommand: (listener: typeof send) => {
@@ -199,5 +200,5 @@ it('opens an artifact from outside the app at the place its link names', () => {
   render(<Window />, guard.rootOptions)
   const place = { kind: 'frame', id: 'p_ab12' } as const
   act(() => send!({ kind: 'open-artifact', artifactId: UNLISTED, place }))
-  expect(opened()).toEqual({ shown: UNLISTED, place })
+  await waitFor(() => expect(opened()).toEqual({ shown: UNLISTED, place }))
 })

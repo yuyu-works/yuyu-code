@@ -78,6 +78,9 @@ export class UnreadableEntries implements UnreadableSource {
   /** Unreadable rows observed from a live database whose file stays untouched. */
   private live: UnreadableEntry[] = []
   private rev = 0
+  /** Live notices for files that could not be read and were left untouched this run. */
+  private untouched: UnreadableNotice[] = []
+  private readonly untouchedSeen = new Set<string>()
   /** Written by a newer version, so this one leaves it alone. yuyu: So is one that did not read. */
   private newer = false
   /** yuyu: Strict state writes failed, so bad records stay in the live file until a strict write succeeds. */
@@ -212,7 +215,12 @@ export class UnreadableEntries implements UnreadableSource {
     const files: string[] = []
     if (this.newer || this.stateStuck) files.push(this.stateFile)
     for (const copy of this.copies) files.push(path.join(this.dir, copy.name))
-    if (this.fileStuck || this.lostStuck || (this.entries.length > 0 && files.length === 0)) {
+    if (
+      this.fileStuck ||
+      this.lostStuck ||
+      this.untouched.length > 0 ||
+      (this.entries.length > 0 && files.length === 0)
+    ) {
       files.push(this.file)
     }
     return [...new Set(files)]
@@ -249,8 +257,24 @@ export class UnreadableEntries implements UnreadableSource {
     // Database backups noted via noteDatabase belong to this ledger too (e.g. botRecords for
     // botRequests), so any full-file loss copy here holds cleanup until the user removes it.
     return (
-      this.newer || this.stateStuck || this.lostStuck || this.copies.some((c) => c.entries === null)
+      this.newer ||
+      this.stateStuck ||
+      this.lostStuck ||
+      this.untouched.length > 0 ||
+      this.copies.some((c) => c.entries === null)
     )
+  }
+
+  /** Records that the file itself could not be read and was left untouched this run. */
+  noteUntouched(id = `${path.basename(this.file)}:unreadable`): void {
+    if (this.untouched.some((item) => item.id === id)) return
+    this.untouched.push({ id, kind: this.kind, entries: null, copy: this.file, untouched: true })
+  }
+
+  /** Clears transient untouched notices once a later load reads the file. */
+  clearUntouched(): void {
+    this.untouched = []
+    this.untouchedSeen.clear()
   }
 
   /** Whether the entry with this id, which was not read, may be one of these. */
@@ -379,7 +403,7 @@ export class UnreadableEntries implements UnreadableSource {
 
   /** What the user has not been told of yet. */
   notices(): UnreadableNotice[] {
-    return this.copies
+    const copies = this.copies
       .filter((copy) => !copy.told)
       .map(({ name, kind, entries, sessionNames }) => ({
         id: name,
@@ -392,9 +416,13 @@ export class UnreadableEntries implements UnreadableSource {
           : {}),
         copy: path.join(this.dir, name),
       }))
+    return [...copies, ...this.untouched.filter((notice) => !this.untouchedSeen.has(notice.id))]
   }
 
   async seen(ids: ReadonlySet<string>): Promise<void> {
+    for (const notice of this.untouched) {
+      if (ids.has(notice.id)) this.untouchedSeen.add(notice.id)
+    }
     const told = this.copies.filter((copy) => !copy.told && ids.has(copy.name))
     if (told.length === 0) return
     for (const copy of told) copy.told = true
