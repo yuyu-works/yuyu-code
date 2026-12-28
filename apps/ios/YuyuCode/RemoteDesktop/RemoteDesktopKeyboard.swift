@@ -157,7 +157,7 @@ struct RemoteDesktopKeyboard: View {
     } label: {
       face(
         cap(of: modifier),
-        ink: state == .off ? .white : Palette.onFill,
+        ink: state == .locked ? Palette.onFill : .white,
         fill: state == .off ? .white.opacity(0.12) : Palette.control.opacity(state == .locked ? 1 : 0.7),
         edge: .white.opacity(state == .off ? 0.14 : 0.5)
       )
