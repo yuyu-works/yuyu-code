@@ -1748,6 +1748,40 @@ describe('branch switch host compatibility', () => {
     },
   )
 
+  it('switches a remote branch with a single stash request on 0.2.18', async () => {
+    targetHost.version = '0.2.18'
+    const status = makeStatus(paired)
+    hostMock.mockReset().mockResolvedValue({ status, log: '' })
+    const target = { branch, create: false, remote: 'origin', remoteBranch: branch }
+    expect(await performBranchSwitch(status, target, { stashFirst: true })).toMatchObject({
+      kind: 'switched',
+    })
+    expect(hostMock.mock.calls).toEqual([
+      ['git.switchBranch', { projectPath: paired, ...target, stash: true }],
+    ])
+  })
+
+  it('stashes separately for local branches and declines tracking on 0.2.17', async () => {
+    targetHost.version = '0.2.17'
+    const status = makeStatus(paired)
+    hostMock.mockReset().mockResolvedValue({ status, log: '' })
+    const target = { branch, create: false }
+    const options = { stashFirst: true }
+    expect(await performBranchSwitch(status, target, options)).toMatchObject({ kind: 'switched' })
+    expect(hostMock.mock.calls).toEqual([
+      ['git.stashPush', { projectPath: paired }],
+      ['git.switchBranch', { projectPath: paired, ...target }],
+    ])
+    hostMock.mockClear()
+    for (const tracking of [{ remote: 'origin' }, { remoteBranch: branch }]) {
+      expect(await performBranchSwitch(status, { ...target, ...tracking }, options)).toEqual({
+        kind: 'failed',
+        detail: 'tasks:hostTooOld',
+      })
+    }
+    expect(hostMock).not.toHaveBeenCalled()
+  })
+
   it('forwards tracking details to a supported host', async () => {
     targetHost.version = '0.2.18'
     const status = makeStatus(paired)
