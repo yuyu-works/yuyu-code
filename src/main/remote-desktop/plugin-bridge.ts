@@ -54,6 +54,7 @@ const READY_TIMEOUT_MS = 10_000
 const STDIO_RPC_TIMEOUT_MS = 10_000
 const SOCKET_CONNECT_TIMEOUT_MS = 5_000
 const QUIT_WAIT_MS = 1_000
+const COVER_QUIT_WAIT_MS = 12_000
 /** A program that hangs must not keep the rest from being closed. */
 const RELEASE_WAIT_MS = 1_000
 const CONTROL_INIT_WINDOW = 262_144
@@ -96,6 +97,7 @@ export type CoverState = { ok: boolean; displays: number[]; inputBlocked: boolea
 export type CoverResult = CoverState & { imageFailed: boolean }
 
 export interface ScreenCover {
+  ended?: 'stop' | 'exit' | 'withdrawn'
   set(request: CoverRequest): Promise<CoverResult>
   /** Stop only the process that owns this channel if input cannot be released. */
   terminate(): void
@@ -392,6 +394,7 @@ class StdioLineSplitter {
 
 interface PendingStdioRequest {
   type: string
+  coverOn?: boolean
   resolve(message: Record<string, unknown>): void
   reject(error: Error): void
   timer: ReturnType<typeof setTimeout>
@@ -415,6 +418,8 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   private starting: Promise<RemoteDesktopPluginState> | null = null
   private startedBinary: string | null = null
   private currentCover?: ScreenCover
+  private covered = false
+  private lastCoverReply = 0
   private readonly picturePaths = new Set<string>()
   private nextRequestId = 1
   private nextLocalStreamId = 1
@@ -500,8 +505,10 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     this.currentCover = channel
   }
 
-  private clearCover(): void {
+  private clearCover(reason: NonNullable<ScreenCover['ended']>): void {
+    if (reason !== 'withdrawn') this.covered = false
     if (!this.currentCover) return
+    this.currentCover.ended = reason
     this.currentCover = undefined
     for (const [id, pending] of this.pendingStdio) {
       if (pending.type !== 'rd.cover') continue
@@ -766,7 +773,8 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     const proc = this.proc
     this.proc = null
     this.startedBinary = null
-    this.clearCover()
+    const wait = this.covered ? COVER_QUIT_WAIT_MS : this.quitWaitMs
+    this.clearCover('stop')
     this.rejectAllPending(new Error('Remote Desktop helper stopped'))
 
     if (proc && !this.exitedProcs.has(proc)) {
@@ -785,7 +793,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         const timer = setTimeout(() => {
           proc.kill('SIGKILL')
           done()
-        }, this.quitWaitMs)
+        }, wait)
         timer.unref?.()
         this.stoppingProc = proc
         this.stoppingResolve = done
@@ -927,7 +935,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       if (this.readyReject) {
         this.readyReject(exitError)
       }
-      this.clearCover()
+      this.clearCover('exit')
       this.rejectAllPending(exitError)
       if (!this.stopping) {
         this.setRunState({
@@ -970,7 +978,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     if (msg.type === 'rd.ready') {
       if (Array.isArray(msg.capabilities) && msg.capabilities.includes('screen.cover')) {
         if (!this.currentCover) this.enableCover()
-      } else this.clearCover()
+      } else this.clearCover('withdrawn')
       // Only `rd.ready` names them. A plugin without the field has none, whatever ran before it.
       this.applyStateFields(msg, knownRemoteDesktopCapabilities(msg.capabilities))
       this.readyResolve?.(this.state)
@@ -992,8 +1000,17 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     if (typeof msg.id === 'number') {
       const pending = this.pendingStdio.get(msg.id)
       if (!pending || msg.type !== pending.type + '.result') return
-      if (pending.type === 'rd.cover' && (!coverState(msg) || typeof msg.imageFailed !== 'boolean'))
-        return
+      if (pending.type === 'rd.cover') {
+        const state = coverState(msg)
+        if (!state || typeof msg.imageFailed !== 'boolean') return
+        // A preview release can overtake the first reply. Keep the last command's outcome.
+        if (msg.id > this.lastCoverReply) {
+          this.lastCoverReply = msg.id
+          if (pending.coverOn && state.ok) this.covered = true
+          if (!pending.coverOn && !state.inputBlocked && !state.displays.length)
+            this.covered = false
+        }
+      }
       clearTimeout(pending.timer)
       this.pendingStdio.delete(msg.id)
       pending.resolve(msg)
@@ -1074,7 +1091,13 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         )
       }, this.rpcTimeoutMs)
       timer.unref?.()
-      this.pendingStdio.set(id, { type, resolve, reject, timer })
+      this.pendingStdio.set(id, {
+        type,
+        resolve,
+        reject,
+        timer,
+        ...(type === 'rd.cover' ? { coverOn: payload.on === true } : {}),
+      })
       try {
         proc.write(`${JSON.stringify({ type, id, ...payload })}\n`)
       } catch (error) {
