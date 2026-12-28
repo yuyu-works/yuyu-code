@@ -153,7 +153,7 @@ struct WorkflowTextButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .threadFont(15.5, .medium, relativeTo: .callout)
-      .foregroundStyle(quiet ? Palette.ink2 : Palette.link)
+      .foregroundStyle(quiet ? Palette.ink2 : Palette.primaryInk)
       .lineLimit(1)
       .frame(minHeight: 38)
       .contentShape(Rectangle().inset(by: -3))

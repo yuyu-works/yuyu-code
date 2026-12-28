@@ -74,7 +74,10 @@ struct WorkflowTabs: View {
       case .workflow:
         TaskRing(states: task.ringStates(away: away), ended: task.endedEarly, size: 14, line: 2)
           .frame(width: 16, height: 16)
-        title.monospacedDigit()
+        ViewThatFits(in: .horizontal) {
+          title.monospacedDigit()
+          Text("Workflow", tableName: "Yuyu").fixedSize()
+        }
       }
     }
     .lineLimit(1)
@@ -118,7 +121,8 @@ struct WorkflowSourceMark: View {
 }
 
 /// Two halves side by side over the pill behind the open one. Room left over is shared; when there
-/// is too little, the conversation's name gives way, so the workflow's progress is always whole.
+/// is too little, the conversation's name gives way, and the workflow's count, which its ring shows
+/// too, once less than four characters or so would be left of the name.
 private struct Halves: Layout {
   /// 0 with the pill on the first half, 1 on the second.
   var at: CGFloat
@@ -130,8 +134,9 @@ private struct Halves: Layout {
 
   private func widths(in total: CGFloat?, _ subviews: Subviews) -> (CGFloat, CGFloat) {
     let first = subviews[1].sizeThatFits(.unspecified).width
-    let second = subviews[2].sizeThatFits(.unspecified).width
+    var second = subviews[2].sizeThatFits(.unspecified).width
     guard let total, total.isFinite else { return (first, second) }
+    if total - second < min(first, 104) { second = subviews[2].sizeThatFits(.zero).width }
     let spare = total - first - second
     if spare >= 0 { return (first + spare / 2, second + spare / 2) }
     let kept = min(second, total * 0.7)

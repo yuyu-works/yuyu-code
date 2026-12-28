@@ -120,7 +120,7 @@ struct WorkflowMovedNotice: View {
         Button {
           withAnimation(.snappy(duration: 0.24)) { since = 0 }
         } label: {
-          Text("Got it", tableName: "Yuyu").fontWeight(.medium).foregroundStyle(Palette.link)
+          Text("Got it", tableName: "Yuyu").fontWeight(.medium).foregroundStyle(Palette.primaryInk)
             .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)

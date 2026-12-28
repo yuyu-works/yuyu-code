@@ -73,8 +73,9 @@ struct TaskRing: View {
   private var arcs: [(state: StepState, start: Double, end: Double)] {
     let count = max(states.count, 1)
     let step = 1 / Double(count)
-    // Past twelve steps the segments join, as on the desktop.
-    let gap = count > 12 || count == 1 ? 0 : (2.2 + line) / (Double.pi * Double(size - line))
+    // The round ends take the line's width of each gap. Past twelve steps the segments join, as on
+    // the desktop.
+    let gap = count > 12 || count == 1 ? 0 : (size * 0.05 + line) / (Double.pi * Double(size - line))
     return states.enumerated().map { index, state in
       (state, (Double(index) * step + gap / 2) * 360 - 90, (Double(index + 1) * step - gap / 2) * 360 - 90)
     }

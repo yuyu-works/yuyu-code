@@ -199,7 +199,7 @@ private struct TaskFlowArrows: View {
         let (dx, dy) = (last.x - before.x, last.y - before.y)
         let length = max(1, hypot(dx, dy))
         // The head stops just short of the card it points at.
-        let tip = CGPoint(x: last.x - dx / length, y: last.y - dy / length)
+        let tip = CGPoint(x: last.x - 2 * dx / length, y: last.y - 2 * dy / length)
         points[points.count - 1] = tip
         context.stroke(Self.path(points, radius: 10), with: color, style: isBack ? back : line)
         context.stroke(Self.head(at: tip, angle: atan2(dy, dx)), with: color, style: line)
@@ -297,7 +297,7 @@ private struct TaskFlowLabel: View {
     let count = uses.taken == 0 ? Text("up to \(uses.limit)") : Text("\(uses.taken) of \(uses.limit) used")
     let ink = used ? Palette.warning : Palette.ink2
     if let width = edge.laneLabel {
-      VStack(spacing: 0) {
+      VStack(spacing: 2) {
         if !name.isEmpty { Text(verbatim: name).lineLimit(2).minimumScaleFactor(0.85) }
         count.lineLimit(1).minimumScaleFactor(0.8)
       }
@@ -538,7 +538,7 @@ private struct TaskFlowNode: View {
     case .stuck: label(Palette.danger, on: Palette.dangerTint) { Text("Stuck") }
     case .unseen: label { Text("Progress unknown", tableName: "Yuyu") }
     case .cut: label { Text("Stopped here", tableName: "Yuyu") }
-    case .ahead: label { Text("Not started", tableName: "Yuyu") }
+    case .ahead: label { Text("Not started", tableName: "Yuyu").fontWeight(.regular) }
     }
   }
 

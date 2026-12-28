@@ -253,6 +253,15 @@ struct WorkflowLostSource: View {
   let act: () -> Void
   @Environment(\.dynamicTypeSize) private var type
 
+  /// Each starts a line of its own, so that none breaks after a word or two of the next.
+  private static func sentences(_ text: String) -> [String] {
+    var out: [String] = []
+    text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { part, _, _, _ in
+      if let part = part?.trimmingCharacters(in: .whitespacesAndNewlines), !part.isEmpty { out.append(part) }
+    }
+    return out.isEmpty ? [text] : out
+  }
+
   var body: some View {
     GeometryReader { room in
       ScrollView {
@@ -267,16 +276,20 @@ struct WorkflowLostSource: View {
             .padding(.top, 20)
             .padding(.bottom, 8)
           if let detail = lack.detail {
-            Text(verbatim: detail).font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(Palette.ink2)
-              .lines(24, of: 15.5)
-              .frame(maxWidth: type.isAccessibilitySize ? nil : 290)
-              .padding(.bottom, 22)
+            VStack(spacing: 0) {
+              ForEach(Self.sentences(detail), id: \.self) { Text(verbatim: $0).lines(24, of: 15.5) }
+            }
+            .font(Typography.scaled(15.5, relativeTo: .callout))
+            .foregroundStyle(Palette.ink2)
+            .frame(maxWidth: type.isAccessibilitySize ? nil : 384)
+            .accessibilityElement(children: .combine)
+            .padding(.bottom, 22)
           }
           WorkflowRemedyButton(remedy: lack.remedy, busy: busy, act: act)
             .buttonStyle(.primary(.thread))
         }
         .multilineTextAlignment(.center)
-        .padding(.horizontal, 44)
+        .padding(.horizontal, 28)
         .padding(.bottom, 130)
         .frame(maxWidth: .infinity, minHeight: room.size.height)
       }

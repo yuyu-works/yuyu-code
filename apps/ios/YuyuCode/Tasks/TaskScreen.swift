@@ -255,6 +255,14 @@ struct TaskScreen: View {
     let needs: [TaskNeed] = host.isCutOff ? [] : view.map(TaskDock.needs) ?? []
     if lost, source.isLost, let gone = lack(task) {
       WorkflowLostSource(lack: gone) { mend(gone.remedy) }
+        // It stands where the conversation would, on that page's ground.
+        .background {
+          ZStack {
+            Palette.app
+            ThemeBackgroundLayer(region: .thread, fallbackRegion: .window)
+          }
+          .ignoresSafeArea()
+        }
     } else {
       ScrollViewReader { scroll in
         ScrollView {

@@ -42,7 +42,7 @@ struct WorkflowSteps: View {
       }
     }
     .padding(EdgeInsets(top: 14, leading: 12, bottom: 12, trailing: 12))
-    .background { DottedGround() }
+    .background { DottedGround(ground: Palette.codeBlock) }
     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     .accessibilityElement(children: .combine)
   }
@@ -75,7 +75,7 @@ struct WorkflowSteps: View {
   }
 }
 
-/// A forward arrow between two steps: a short line with its head.
+/// A forward arrow between two steps: a short, quiet line with a head that stands out from it.
 struct WorkflowArrow: View {
   var weight: CGFloat = 1.5
 
@@ -84,11 +84,13 @@ struct WorkflowArrow: View {
       let y = size.height / 2
       var line = Path()
       line.move(to: CGPoint(x: 0, y: y))
-      line.addLine(to: CGPoint(x: size.width, y: y))
-      line.move(to: CGPoint(x: size.width - 4.5, y: y - 4.5))
       line.addLine(to: CGPoint(x: size.width - 0.5, y: y))
-      line.addLine(to: CGPoint(x: size.width - 4.5, y: y + 4.5))
       context.stroke(line, with: .color(Palette.lineStrong), lineWidth: weight)
+      var head = Path()
+      head.move(to: CGPoint(x: size.width - 4.5, y: y - 4.5))
+      head.addLine(to: CGPoint(x: size.width - 0.5, y: y))
+      head.addLine(to: CGPoint(x: size.width - 4.5, y: y + 4.5))
+      context.stroke(head, with: .color(Palette.faint), lineWidth: weight)
     }
     .frame(width: 18, height: 12)
     .accessibilityHidden(true)
