@@ -2462,19 +2462,21 @@ private extension String {
 }
 
 /// Two answers in equal halves while each fits its half, otherwise one under the other with the
-/// last, the main one, on top.
+/// last, the main one, on top by default.
 struct AnswerPairLayout: Layout {
-  private static let spacing: CGFloat = 8
+  var horizontalSpacing: CGFloat = 8
+  var mainFirstWhenStacked = true
+  private static let verticalSpacing: CGFloat = 8
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
     let count = CGFloat(subviews.count)
-    let width = proposal.width ?? widest * count + Self.spacing * max(0, count - 1)
+    let width = proposal.width ?? widest * count + horizontalSpacing * max(0, count - 1)
     let heights = answerHeights(width: width, subviews)
     guard halfWidth(of: width, subviews) == nil else {
       return CGSize(width: width, height: heights.max() ?? 0)
     }
-    return CGSize(width: width, height: heights.reduce(0, +) + Self.spacing * max(0, count - 1))
+    return CGSize(width: width, height: heights.reduce(0, +) + Self.verticalSpacing * max(0, count - 1))
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -2482,15 +2484,17 @@ struct AnswerPairLayout: Layout {
     if let half = halfWidth(of: bounds.width, subviews) {
       for (index, view) in subviews.enumerated() {
         view.place(
-          at: CGPoint(x: bounds.minX + CGFloat(index) * (half + Self.spacing), y: bounds.minY),
+          at: CGPoint(x: bounds.minX + CGFloat(index) * (half + horizontalSpacing), y: bounds.minY),
           proposal: ProposedViewSize(width: half, height: bounds.height))
       }
     } else {
       var top = bounds.minY
-      for (view, height) in zip(subviews, heights).reversed() {
-        view.place(
+      for offset in subviews.indices {
+        let index = mainFirstWhenStacked ? subviews.count - 1 - offset : offset
+        let height = heights[index]
+        subviews[index].place(
           at: CGPoint(x: bounds.minX, y: top), proposal: ProposedViewSize(width: bounds.width, height: height))
-        top += height + Self.spacing
+        top += height + Self.verticalSpacing
       }
     }
   }
@@ -2498,7 +2502,7 @@ struct AnswerPairLayout: Layout {
   /// The width of each half, or nil when an answer needs more.
   private func halfWidth(of width: CGFloat, _ subviews: Subviews) -> CGFloat? {
     let count = CGFloat(max(1, subviews.count))
-    let half = (width - Self.spacing * (count - 1)) / count
+    let half = (width - horizontalSpacing * (count - 1)) / count
     return subviews.allSatisfy { $0.sizeThatFits(.unspecified).width <= half } ? half : nil
   }
 
