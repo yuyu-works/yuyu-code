@@ -91,6 +91,8 @@ export struct OverviewPanoramaView {
   onGoToReview: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
+  /** Asks before a workflow stops. */
+  onAskStop: (hostId: string, taskId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenArtifact: (art: ArtifactSummary) => void = () => {};
   onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
@@ -219,11 +221,13 @@ export struct OverviewPanoramaView {
 
   private async stopJob(job: PanoramaLiveJob): Promise<void> {
     if (this.stoppingJobId.length > 0) return;
+    if (job.kind === 'workflow' && job.taskId !== undefined) {
+      if (this.store.isHostConnected(job.hostId)) this.onAskStop(job.hostId, job.taskId);
+      return;
+    }
     this.stoppingJobId = job.id;
     try {
-      if (job.kind === 'workflow' && job.taskId !== undefined) {
-        await this.store.cancelTask(job.hostId, job.taskId);
-      } else if (job.kind === 'routine' && job.routineRunId !== undefined) {
+      if (job.kind === 'routine' && job.routineRunId !== undefined) {
         await this.store.cancelRoutineRun(job.hostId, job.routineRunId);
       } else if (job.sessionId !== undefined) {
         const res = await this.store.sessionActionResult(job.sessionId, 'cancel');

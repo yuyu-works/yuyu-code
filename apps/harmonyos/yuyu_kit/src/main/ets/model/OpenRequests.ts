@@ -809,7 +809,10 @@ export function dockOpenRequests(
   return waitingOpenRequests(entries, suggestions).filter((req: OpenRequest): boolean => !req.answeredInline);
 }
 
-/** Filters session dock requests, hiding locally dismissed extension approvals and restricted bot_work asks. */
+/**
+ * Filters session dock requests, hiding locally dismissed extension approvals, restricted bot_work asks and
+ * suggested workflows, which their card in the conversation answers so that the composer stays.
+ */
 export function filterSessionDockRequests(
   requests: ReadonlyArray<OpenRequest>,
   dismissedExtensionIds: ReadonlyArray<string>,
@@ -824,6 +827,7 @@ export function filterSessionDockRequests(
     if (restrictBotWork && isBotWorkHostRestrictedRequest(req.kind)) {
       continue;
     }
+    if (req.kind === 'suggestion') continue;
     out.push(req);
   }
   return out;

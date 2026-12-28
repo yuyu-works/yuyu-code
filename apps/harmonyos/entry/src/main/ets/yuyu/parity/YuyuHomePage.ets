@@ -8,19 +8,25 @@ import { partsWords } from '../YuyuParityText';
 import { personalAgentCopy } from '../YuyuPersonalAgentText';
 import { sessionReasonText } from '../../components/RequestCopy';
 import { SwarmMemberMark } from '../../components/SwarmMarks';
+import { WorkflowRecordList } from '../../components/WorkflowRecord';
 import { YuyuIcon } from '../../components/YuyuIcon';
+import { backSteps } from '../../state/BackSteps';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import { computeHomeProjectReorder } from '@yuyu/kit';
-import type { BotView, HomeProjectReorderAction, HomeProjectRowModel, HostSummary, TaskStepSummary } from '@yuyu/kit';
+import type { BotView, HomeProjectReorderAction, HomeProjectRowModel, HostSummary } from '@yuyu/kit';
 import { relativeTimeText } from '../../theme/BotV2Strings';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
-import { YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
-import type { HomeCardData, HomeFace, HomeHeadingData, HomeRingStep } from './YuyuHomeCards';
-import { blockActions, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeProgress, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
+import { movedNotice, RECORD_SINCE_KEY } from '../YuyuWorkflowRecord';
+import type { RecordedWorkflow } from '../YuyuWorkflowRecord';
+import { sourceRowLine } from '../YuyuWorkflowWords';
+import type { WorkflowLine } from '../YuyuWorkflowWords';
+import { homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
+import type { HomeCardData, HomeFace, HomeHeadingData } from './YuyuHomeCards';
+import { blockActions, homeAway, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeProgress, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
 import type { HomeAction, HomeTarget, HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
-import { homeAll, homeChildren, homeOther, homeRound, homeStep, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
+import { homeAll, homeChildren, homeOther, homeRound, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
 interface HomeRow {
   key: string;
@@ -80,6 +86,7 @@ function homeFace(bot: BotView): HomeFace {
 
 @Component
 export struct YuyuHomePage {
+  @StorageLink(RECORD_SINCE_KEY) @Watch('update') recordSince: number = 0;
   @Prop @Watch('update') input: HomeInput;
   @Prop @Watch('update') language: AppLanguage = 'en';
   @Prop palette: ThemePalette;
@@ -126,6 +133,8 @@ export struct YuyuHomePage {
 
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   @State private menuOpen: boolean = false;
+  @State private recordShown: boolean = false;
+  @State private recordOf: string = '';
   private commands: PopEntry[] = [];
   @State private view: HomeView = { sections: [], empty: false, pair: false, failedPairing: false };
   @State private lanes: HomeLane[] = [];
@@ -241,6 +250,7 @@ export struct YuyuHomePage {
     const w = homeWords(this.language);
     const title = bot?.name ?? project?.name ?? w.noProject;
     const data: HomeHeadingData = {
+      record: block.record?.length, moved: open ? movedNotice(block.record ?? [], this.recordSince, this.language) : [],
       kind: bot ? 'bot' : 'project', title, face: bot ? homeFace(bot) : undefined, agentId: bot?.agentId,
       icon: project?.icon, noProject: !project, collapsed: !open,
       detail: this.input.layout === 'flat' && this.input.hosts.length > 1 ? block.host.name : '',
@@ -271,22 +281,39 @@ export struct YuyuHomePage {
       title, subtitle: state, detail: detail ?? '',
       agentId: line.agentId, agentName: s?.agentName, channel: line.channel,
       state: line.waiting ? 'wait' : line.running ? 'run' : line.failed ? 'error' : line.fresh ? 'new' : 'read',
-      waiting: line.waiting, unread: line.fresh,
+      waiting: line.waiting, unread: line.fresh, away: homeAway(block.host),
     };
-    this.decorate(data, line, key, children);
+    this.decorate(block, data, line, key, children);
     if (block.kind === 'pinned') {
       const host = this.input.hosts.length > 1 ? block.host.name : '';
-      data.detail = [line.pinnedProjectName || w.noProject, host, data.detail ?? '']
-        .filter((part: string): boolean => !!part).join(' · ');
+      const place = [line.pinnedProjectName || w.noProject, host];
+      if (data.line) {
+        data.line.rest = [data.line.rest].concat(place).filter((part: string): boolean => !!part).join(' · ');
+      } else {
+        data.detail = place.concat([data.detail ?? '']).filter((part: string): boolean => !!part).join(' · ');
+      }
     }
-    data.accessibilityLabel = [data.title, data.subtitle, data.detail ?? '', data.tag ?? '',
+    data.accessibilityLabel = [data.title, homeCardLine(data), data.tag ?? '',
       line.fresh ? w.unread : ''].join(' ');
     return data;
   }
 
-  private decorate(data: HomeCardData, line: HomeLine, key: string, children: HomeNested[]): void {
+  /** How long ago its computer went out of reach, unless it is there or on its way back. */
+  private away(block: HomeBlock): string | undefined {
+    return homeAway(block.host) ? relativeTimeText(block.reading?.offlineSince, this.language, this.nowMs) : undefined;
+  }
+
+  /** What a conversation says of the workflow it asks to start, or of the last one it started. */
+  private sourceLine(line: HomeLine): WorkflowLine | undefined {
+    const session = line.session;
+    if (!session || line.batch) return undefined;
+    const asks = line.waiting > 0 && !!this.input.workflowAsks?.includes(session.id);
+    return sourceRowLine(session, this.input.tasks ?? [], asks ? 'asks' : line.waiting || line.running ? 'busy' : 'quiet',
+      (at: number): string => relativeTimeText(at, this.language, this.nowMs), this.language);
+  }
+
+  private decorate(block: HomeBlock, data: HomeCardData, line: HomeLine, key: string, children: HomeNested[]): void {
     const task = line.node?.task;
-    const w = homeWords(this.language);
     const bot = line.dispatchedBy;
     if (bot && line.batch) {
       data.face = homeFace(bot);
@@ -301,18 +328,13 @@ export struct YuyuHomePage {
       data.badge = homeFace(bot);
     }
     if (task) {
-      data.ring = task.steps.map((step: TaskStepSummary): HomeRingStep => {
-        if (step.state === 'done') return 'done';
-        if (step.state === 'running') return 'run';
-        if (step.state === 'error') return 'error';
-        return step.state === 'needs_you' || step.state === 'waiting' ? 'wait' : 'idle';
-      });
-      const current = task.steps.find((step: TaskStepSummary): boolean =>
-        step.state === 'running' || step.state === 'needs_you' || step.state === 'error');
-      if (current) data.detail = current.name;
-      if (task.status === 'done') data.subtitle = w.done;
-      if (children.length) data.tag = homeStep(task.status === 'running' ? task.at ?? 0 : 0, task.steps.length, this.language);
-    } else if (children.length) {
+      workflowCard(data, task, this.away(block), relativeTimeText(task.endedAt ?? task.updatedAt, this.language, this.nowMs),
+        children.length > 0, this.language);
+      data.expanded = data.unfold !== undefined && this.expanded.has(key);
+      return;
+    }
+    data.line = this.sourceLine(line);
+    if (children.length) {
       const kind = line.members?.length ? 'member' : line.node?.children.length ? 'session' : 'agent';
       data.tag = homeChildren(children.length, this.language, kind);
       const waiting = children.filter((child: HomeNested): boolean => child.waiting).length;
@@ -320,6 +342,7 @@ export struct YuyuHomePage {
       if ((waiting && !line.node?.ownWaits) || (running && !line.waiting && line.session?.phase !== 'running')) {
         data.subtitle = homeChildren(waiting || running, this.language, kind, waiting ? 'wait' : 'run');
         data.detail = '';
+        data.line = undefined;
       }
     }
     data.expanded = children.length > 0 && this.expanded.has(key);
@@ -706,12 +729,12 @@ export struct YuyuHomePage {
                 Circle().width(14).height(14).fill(Color.Transparent)
                   .stroke(this.palette.lineStrong).strokeWidth(1.5);
               } else {
-                YuyuIcon({ icon: child.startedHere ? 'message' : 'user', iconSize: 16, tint: this.palette.ink3 });
+                YuyuIcon({ icon: 'user', iconSize: 16, tint: this.palette.ink3 });
               }
             }.width(26).height(26).borderRadius(13).backgroundColor(this.palette.card)
               .margin({ left: child.level > 1 ? 40 : 0 });
           }.height(42).width(child.level > 1 ? 66 : 38);
-          Text(child.startedHere ? homeWords(this.language).started : child.title)
+          Text(child.title)
             .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
           if ((child.step?.rounds ?? 0) > 1) {
             Text(homeRound(child.step?.rounds ?? 0, this.language))
@@ -739,6 +762,8 @@ export struct YuyuHomePage {
     if ($$.row.heading) {
       YuyuHomeHeading({ data: $$.row.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
         clearBackground: this.clearBackground, isDark: this.isDark, reduceMotion: this.reduced(),
+        language: this.language, onRecord: (): void => this.showRecord($$.row.block.key),
+        onReadMoved: (): void => { this.recordSince = 0; },
         onTap: (): void => this.headingTap($$.row.block, $$.row.mode ?? 'closed'),
         onLongPress: (): void => this.rowMenu($$.row),
         onAdd: (): void => this.add($$.row.block) });
@@ -756,6 +781,41 @@ export struct YuyuHomePage {
         childrenContent: (): void => { this.Children({ row: $$.row }); },
         onTap: (): void => { if ($$.row.line) this.openLine($$.row.block, $$.row.line); } });
     }
+  }
+
+  private showRecord(key: string): void {
+    this.recordOf = key;
+    this.recordShown = true;
+  }
+
+  private recordBlock(): HomeBlock | undefined {
+    for (const section of this.view.sections) {
+      const block = section.blocks.find((one: HomeBlock): boolean => one.key === this.recordOf);
+      if (block) return block;
+    }
+    return undefined;
+  }
+
+  private recorded(): RecordedWorkflow[] {
+    return this.recordBlock()?.record ?? [];
+  }
+
+  private recordFaint(): boolean {
+    const block = this.recordBlock();
+    return block !== undefined && !homeOnline(block.host);
+  }
+
+  @Builder
+  private RecordSheet() {
+    WorkflowRecordList({
+      runs: this.recorded(), faint: this.recordFaint(), palette: this.palette, language: this.language,
+      isDark: this.isDark, textSizeIndex: this.textSizeIndex, reduceMotion: this.reduced(),
+      onClose: (): void => { this.recordShown = false; },
+      onOpen: (taskId: string): void => {
+        this.recordShown = false;
+        this.onOpenTask(this.recordBlock()?.host.id ?? '', taskId);
+      },
+    });
   }
 
   private needsUpdate(section: HomeSection): boolean {
@@ -866,6 +926,10 @@ export struct YuyuHomePage {
       PopMenu({ anchor: this.anchor, entries: (): PopEntry[] => this.commands, palette: this.palette,
         isDark: this.isDark, textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu,
         reduceMotion: this.reduced(), open: this.menuOpen, onClose: (): void => { this.menuOpen = false; } });
-    }.id('home-stage').width('100%').height('100%').onSizeChange((): void => { this.menuOpen = false; });
+    }.id('home-stage').width('100%').height('100%').onSizeChange((): void => { this.menuOpen = false; })
+      .bindSheet($$this.recordShown, this.RecordSheet, {
+        height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
+        onWillAppear: (): void => backSteps.notifyCover(),
+      });
   }
 }

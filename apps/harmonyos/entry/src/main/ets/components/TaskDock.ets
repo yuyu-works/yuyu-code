@@ -24,6 +24,7 @@ import {
   workflowCopy,
 } from '../theme/WorkflowStrings';
 import { ANSWER_WAIT_OPACITY } from './AnswerSwitch';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -47,6 +48,8 @@ export struct TaskDock {
   onReview?: (roundId: string, approve: boolean, note?: string) => Promise<boolean>;
   onAnswer?: (roundId: string, outcome: string, note?: string) => Promise<boolean>;
   onRetryStep?: (stepId: string, note?: string) => void;
+  /** Someone else takes over a step that is stuck. */
+  onPickAgent?: (stepId: string) => void;
   onCancelTask?: () => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenDocument?: (artifactId: string, version: number, title: string, reviewRoundId?: string) => void;
@@ -628,6 +631,22 @@ export struct TaskDock {
         .width('100%')
         .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
         .onAreaChange((): void => this.pause.buttonsMoved());
+        if (this.stepOf(item.stepId)?.by === 'agent') {
+          Button({ type: ButtonType.Normal }) {
+            Text(returnCopy(this.lang).chooseWho)
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.approvalPalette().ink);
+          }
+          .height(38)
+          .width('100%')
+          .borderRadius(11)
+          .backgroundColor(this.approvalPalette().subtle)
+          .enabled(this.hostOnline && !this.busy)
+          .onClick((): void => {
+            if (this.onPickAgent !== undefined && item.stepId !== undefined) this.onPickAgent(item.stepId);
+          });
+        }
       } else {
         Text(wordedText(item.errorMessage, item.error ?? workflowCopy(this.lang).endMergeDetail, this.lang))
           .fontSize(12.5)

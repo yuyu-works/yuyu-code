@@ -8,12 +8,16 @@ import {
   parseTaskView,
   parseWorkflowDefinition,
 } from '../../../entry/src/main/ets/state/WorkflowProtocol.ts';
+import { workflowParts } from '../../../entry/src/test/workflow-parts.mjs';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
 
 const workflowStrings = load('theme/WorkflowStrings.ets', { ...kit });
-const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', { ...kit, ownAnswers, ...workflowStrings, resolveProtectedPalette: () => ({}) });
-const { TaskFlowchart } = load('components/TaskFlowchart.ets', { ...kit, ...workflowStrings });
-const { TaskTimeline } = load('components/TaskTimeline.ets', { ...kit, ...workflowStrings });
+const pageParts = workflowParts({ resolveProtectedPalette: () => ({}) });
+const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', pageParts);
+const { TaskFlowchart } = load('components/TaskFlowchart.ets', pageParts);
+const { WorkflowStepDetails } = load('components/WorkflowStepCard.ets', pageParts);
+/** Of a workflow that no conversation started. */
+const chartProps = { rows: [], source: { kind: 'none', tied: false }, palette: {}, isDark: false };
 
 const FRONTEND_BACKEND_RAW = {
   format: 1,
@@ -152,7 +156,7 @@ test('WorkflowProtocol parses locales.outcomes and workflowOutcomeDisplayName lo
   assert.equal(kit.workflowOutcomeDisplayName(wf, 'constructor', 'toString', 'zh-CN'), 'toString');
 });
 
-test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while keeping raw names for matching and answers', (t) => {
+test('the dock, a step\'s earlier rounds and the chart display localized outcomes while keeping raw names for matching and answers', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const personWorkflow = {
     ...FRONTEND_BACKEND_RAW,
@@ -205,6 +209,7 @@ test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while 
         { id: 'r1', stepId: 'integration', n: 1, state: 'reviewing', outcome: 'Frontend problem', note: 'Button misaligned' },
         { id: 'r2', stepId: 'code-review', n: 1, state: 'done', outcome: 'Changes needed', note: 'Fix edge case' },
         { id: 'r3', stepId: 'decide', n: 1, state: 'person' },
+        { id: 'r4', stepId: 'code-review', n: 2, state: 'done', outcome: 'Done' },
       ],
       arrows: [
         { from: 'code-review', outcome: 'Changes needed', to: ['split'], back: true, taken: 1, limit: 3 },
@@ -252,37 +257,26 @@ test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while 
   controls(personPage).find(({ label }) => label.includes('现在修复')).press();
   assert.deepEqual(answers, [['r3', 'Fix them now', undefined]]);
 
-  // TaskTimeline: shows localized outcomes on round cards.
-  const timelinePage = open(TaskTimeline, {
-    store: { reduceMotion: true, agentDisplayName: () => 'Codex' },
-    taskView: view,
+  // A step unfolded: each round before the last one shows its localized outcome.
+  const details = open(WorkflowStepDetails, {
+    store: { textSizeIndex: 2, taskViewFor: () => view, readStepThread: async () => undefined },
     hostId: 'mac',
+    taskId: 't1',
+    stepId: 'code-review',
     palette: {},
     lang: 'zh-CN',
   });
-  const timelineText = String(textOn(timelinePage));
-  assert.match(timelineText, /前端有问题/);
-  assert.match(timelineText, /需要修改/);
-  assert.doesNotMatch(timelineText, /Frontend problem/);
-  assert.doesNotMatch(timelineText, /Changes needed/);
+  const detailText = String(textOn(details));
+  assert.match(detailText, /第 1 轮 · 需要修改/);
+  assert.doesNotMatch(detailText, /Changes needed/);
 
-  // TaskFlowchart: edge labels and footer reportedBack show localized outcomes while edge matching keeps raw names.
-  const chart = Object.assign(new TaskFlowchart.struct(), {
-    store: { reduceMotion: true, agentDisplayName: () => 'Codex' },
-    taskView: view,
-    hostId: 'mac',
-    hostOnline: true,
-    palette: {},
-    lang: 'zh-CN',
-    isDark: false,
-  });
+  // TaskFlowchart: edge labels show localized outcomes while edge matching keeps raw names.
+  const chart = Object.assign(new TaskFlowchart.struct(), { ...chartProps, taskView: view, lang: 'zh-CN' });
   const layout = chart.layout();
   const reviewBack = layout.edges.find((e) => e.from === 'code-review' && e.back);
   assert.ok(reviewBack !== undefined);
   assert.deepEqual(reviewBack.outcomes, ['Changes needed']);
-  assert.equal(chart.isEdgeTaken(reviewBack), true);
-  assert.equal(chart.edgeOutcomeLabel(reviewBack), '需要修改');
-  assert.equal(chart.footerTagOf('code-review'), '↩ 需要修改');
+  assert.deepEqual([chart.back(reviewBack).name, chart.back(reviewBack).times], ['需要修改', '已用 1/3 次']);
 });
 
 test('computeTaskFlowLayout separates overlapping right-side back-arrow labels without hitting step boxes', () => {
@@ -438,19 +432,12 @@ test('computeTaskFlowLayout keeps 1 and 2 left-side back-arrow labels inside can
     pins: {},
   });
   assert.ok(view !== undefined);
-  const chartPage = open(TaskFlowchart, {
-    store: { reduceMotion: true, agentDisplayName: () => 'Codex' },
-    taskView: view,
-    hostId: 'mac',
-    hostOnline: true,
-    palette: {},
-    lang: 'zh-CN',
-    isDark: false,
-  });
+  const chartPage = open(TaskFlowchart, { ...chartProps, taskView: view, lang: 'zh-CN' });
   const labelRows = all(chartPage, 'Row').filter((set) => set.width?.[0] === kit.TASK_FLOW_BACK_LABEL_WIDTH && set.position);
   assert.equal(labelRows.length, 2);
   const renderedXs = labelRows.map((set) => set.position[0].x).sort((a, b) => a - b);
-  const expectedXs = twoLeftBacks.map((e) => kit.taskFlowEdgeLabelRect(e).x).sort((a, b) => a - b);
+  const expectedXs = chartPage.layout().edges.filter((e) => e.back && !e.rightLane)
+    .map((e) => kit.taskFlowEdgeLabelRect(e).x).sort((a, b) => a - b);
   assert.deepEqual(renderedXs, expectedXs);
   for (const x of renderedXs) {
     assert.ok(x >= 0);
@@ -554,19 +541,14 @@ test('workflow localization matches zh, zh-Hans, zh_CN, ranks simplified ahead o
 });
 
 test('TaskFlowchart updates back-arrow label position and text when layout or language changes', () => {
-  const makeView = (splitNeedsReview) => parseTaskView({
+  const view = parseTaskView({
     id: 't-move',
     title: 'Frontend + Backend',
     status: 'running',
     text: 'Test dynamic flowchart updates.',
-    workflow: {
-      ...FRONTEND_BACKEND_RAW,
-      steps: FRONTEND_BACKEND_RAW.steps.map((s) =>
-        s.id === 'split' ? { ...s, youReview: splitNeedsReview } : s,
-      ),
-    },
+    workflow: FRONTEND_BACKEND_RAW,
     steps: [
-      { id: 'split', name: 'Split', state: splitNeedsReview ? 'needs_you' : 'done', rounds: 1 },
+      { id: 'split', name: 'Split', state: 'done', rounds: 1 },
       { id: 'frontend', name: 'Frontend', state: 'done', rounds: 1 },
       { id: 'backend', name: 'Backend', state: 'done', rounds: 1 },
       { id: 'integration', name: 'Integration test', state: 'done', rounds: 1 },
@@ -580,17 +562,8 @@ test('TaskFlowchart updates back-arrow label position and text when layout or la
     pins: {},
   });
 
-  const firstView = makeView(false);
-  assert.ok(firstView !== undefined);
-  const chartPage = open(TaskFlowchart, {
-    store: { reduceMotion: true, agentDisplayName: () => 'Codex' },
-    taskView: firstView,
-    hostId: 'mac',
-    hostOnline: true,
-    palette: {},
-    lang: 'zh-CN',
-    isDark: false,
-  });
+  assert.ok(view !== undefined);
+  const chartPage = open(TaskFlowchart, { ...chartProps, taskView: view, lang: 'zh-CN' });
 
   const firstLayout = chartPage.layout();
   const firstShipBack = firstLayout.edges.find((e) => e.from === 'ship' && e.back);
@@ -605,15 +578,13 @@ test('TaskFlowchart updates back-arrow label position and text when layout or la
   assert.match(langOnlyText, /Changes needed/);
   assert.doesNotMatch(langOnlyText, /需要修改/);
 
-  // 2) Shifting layout downward by making the top card taller moves the rendered label with its line.
-  const secondView = makeView(true);
-  assert.ok(secondView !== undefined);
-  chartPage.taskView = secondView;
+  // 2) The conversation it came from, once known, stands above the first step and moves each label with its line.
+  chartPage.source = { kind: 'here', tied: true, session: { id: 'mac/source', title: 'Plan', agentId: 'codex' } };
 
   const secondLayout = chartPage.layout();
   const secondShipBack = secondLayout.edges.find((e) => e.from === 'ship' && e.back);
   assert.ok(secondShipBack !== undefined);
-  assert.ok(secondShipBack.label.y > firstShipBack.label.y, 'expected taller top card to move ship back-arrow down');
+  assert.ok(secondShipBack.label.y > firstShipBack.label.y, 'expected the conversation above to move ship back-arrow down');
 
   const secondRows = all(chartPage, 'Row').filter((set) => set.width?.[0] === kit.TASK_FLOW_BACK_LABEL_WIDTH && set.position);
   const secondMaxY = Math.max(...secondRows.map((set) => set.position[0].y));

@@ -546,10 +546,18 @@ function parseTaskStepSummary(value: unknown): TaskStepSummary | undefined {
   const sessionId = optStr(raw.sessionId);
   const startedAt = optNum(raw.startedAt);
   const endedAt = optNum(raw.endedAt);
+  const generatedTitle = optStr(raw.generatedTitle);
+  const question = optStr(raw.question);
+  const roundSessions = asArr(raw.roundSessions)
+    .map((round: unknown): string => str(asObj(round)?.sessionId))
+    .filter((session: string): boolean => session.length > 0);
+  if (roundSessions.length > 0) step.roundSessions = roundSessions;
   if (agentId !== undefined) step.agentId = agentId;
   if (sessionId !== undefined) step.sessionId = sessionId;
   if (startedAt !== undefined) step.startedAt = startedAt;
   if (endedAt !== undefined) step.endedAt = endedAt;
+  if (generatedTitle !== undefined) step.generatedTitle = generatedTitle;
+  if (question !== undefined) step.question = question;
   return step;
 }
 
@@ -847,6 +855,8 @@ export function parseTaskDeliveryEntry(value: unknown): TaskDeliveryEntry | unde
     if (parsed !== undefined) deliverables.push(parsed);
   }
   const entry: TaskDeliveryEntry = {
+    heldForUser: raw.heldForUser === true,
+    conclusion: optStr(raw.conclusion),
     id,
     taskId,
     title: str(raw.title),
@@ -961,6 +971,7 @@ export function parseTaskView(value: unknown, hostId: string, hostName: string):
   }
   const from = parseTaskFrom(raw.from) ?? summary.from;
   const view: TaskViewSummary = {
+    hasSourceRecord: raw.from !== undefined,
     summary,
     workflow,
     fullWorkflow,
@@ -980,6 +991,10 @@ export function parseTaskView(value: unknown, hostId: string, hostName: string):
   const workflowHash = optStr(raw.workflowHash);
   if (workflowHash !== undefined) view.workflowHash = workflowHash;
   if (raw.pins !== undefined) view.pins = parsePinsMap(raw.pins);
+  if (raw.stepOverrides !== undefined) view.stepOverrides = parsePinsMap(raw.stepOverrides);
+  const stepModel = asObj(raw.stepModel);
+  const lockedPick = stepModel?.mode === 'locked' ? parseStepPick(stepModel.pick) : undefined;
+  if (lockedPick !== undefined) view.lockedPick = lockedPick;
   if (deliverables !== undefined) view.deliverables = deliverables;
   const keptWorktrees = parseTaskKeptWorktrees(raw.keptWorktrees);
   if (keptWorktrees !== undefined) view.keptWorktrees = keptWorktrees;

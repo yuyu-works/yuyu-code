@@ -141,10 +141,10 @@ import type {
   WorkflowSuggestionProgress,
   WorkflowSuggestionPurpose,
   WorkflowSuggestionSource,
-  WorkflowSuggestionStepPreview,
   WorkflowSuggestionTool,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
+import { parseWorkflowDefinition } from './WorkflowProtocol';
 
 type WireObject = Record<string, unknown>;
 
@@ -1055,18 +1055,6 @@ export function parseWorkflowSuggestion(value: unknown): WorkflowSuggestionItem 
   const wfObj = asObject(obj.workflow);
   const workflowName = asString(wfObj?.name) || asString(obj.title) || id;
   const workflowDescription = asOptionalString(wfObj?.description);
-  const steps: WorkflowSuggestionStepPreview[] = [];
-  if (wfObj !== undefined && Array.isArray(wfObj.steps)) {
-    for (let i = 0; i < wfObj.steps.length; i++) {
-      const st = asObject(wfObj.steps[i]);
-      if (st === undefined) continue;
-      steps.push({
-        id: asString(st.id) || String(i),
-        title: asString(st.title) || asString(st.name) || asString(st.id),
-        role: asOptionalString(st.role),
-      });
-    }
-  }
 
   const tools: WorkflowSuggestionTool[] = [];
   if (Array.isArray(obj.tools)) {
@@ -1138,7 +1126,7 @@ export function parseWorkflowSuggestion(value: unknown): WorkflowSuggestionItem 
     source,
     workflowName,
     workflowDescription,
-    steps,
+    workflow: parseWorkflowDefinition(obj.workflow),
     hash: asString(obj.hash),
     approves: obj.approves === true,
     task: asString(obj.task),

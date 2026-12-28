@@ -154,7 +154,7 @@ struct BotWorkSessionsPage: View {
             byProject: false, searching: !words.isEmpty, chosen: .constant([]))
         }
         if count > 0 && words.isEmpty {
-          SessionListArchive(count: count) { archived = true }.plainRow()
+          SessionListMore(icon: .archive, title: Text("Archived sessions"), count: count) { archived = true }.plainRow()
         }
       }
       .sessionCardList()

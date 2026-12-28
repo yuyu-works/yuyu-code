@@ -58,9 +58,11 @@ import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { DraftOptions } from '../state/ComposerDrafts';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import {
-  chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole, SessionRoleDraft, withManualOption,
+  CarriedDocument, CarriedWork, chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole,
+  SessionRoleDraft, withManualOption,
 } from '../state/SessionRoles';
 import { roleText } from '../yuyu/YuyuRoleText';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import type {
   AgentStartOptions,
   HostWireEvent,
@@ -231,6 +233,9 @@ export struct NewSessionPage {
   private visible: boolean = false;
   // A pane can be recreated under the lock screen. Ignore input until its own draft is back.
   @State private draftPending: boolean = false;
+  /** What a workflow made, to go along with the first message. */
+  @State private documents: CarriedDocument[] = [];
+  @State private room: number = 0;
   // False while a computer's agents and projects load: what the page shows then was not chosen.
   private optionsReady: boolean = false;
   private initialWorkflowApplied: boolean = false;
@@ -293,6 +298,7 @@ export struct NewSessionPage {
     let saved = route?.options;
     if (route?.trial) {
       this.prompt = route.trial.text;
+      this.documents = route.trial.carried?.documents ?? [];
     } else {
       this.ownerDraftId = this.store.newSessionDraftId;
       this.ownerRevision = this.store.newDraftRevision;
@@ -1330,6 +1336,23 @@ export struct NewSessionPage {
     setTimeout((): void => this.editor.caretPosition(1), 0);
   }
 
+  /** Set while this goes on with what a workflow made. */
+  private carried(): CarriedWork | undefined {
+    return this.roleDraft?.trial?.carried;
+  }
+
+  /** Another computer does not have what the workflow made. */
+  private carriedDocuments(): CarriedDocument[] {
+    return this.carried()?.hostId === this.hostId ? this.documents : [];
+  }
+
+  private dropDocument(link: string): void {
+    const carried = this.carried();
+    if (carried === undefined || this.starting) return;
+    carried.documents = carried.documents.filter((document: CarriedDocument): boolean => document.link !== link);
+    this.documents = carried.documents;
+  }
+
   // MARK: - Start Session / Workflow Task
 
   private canStartSession(): boolean {
@@ -1563,7 +1586,7 @@ export struct NewSessionPage {
       .accessibilityText(this.strings.back)
       .onClick((): void => this.onBack());
 
-      if (!this.shareId && this.host() !== undefined) {
+      if (!this.shareId && this.carried() === undefined && this.host() !== undefined) {
         Column() {
           YuyuSegmented({
             options: ['session', 'workflow'],
@@ -1625,12 +1648,24 @@ export struct NewSessionPage {
                   .onClick((): void => this.onResumeShare(item.payload.id));
               }, (item: PendingSystemShare): string => JSON.stringify([item.payload.id, item.note]));
             }
-            NewSessionCompactHero({
-              greeting: this.greeting(),
-              palette: this.palette,
-            });
+            if (this.carried() === undefined) {
+              NewSessionCompactHero({
+                greeting: this.greeting(),
+                palette: this.palette,
+              });
+            }
 
-            if (this.host() === undefined) {
+            if (this.carried() !== undefined && this.host() !== undefined && (this.loading || this.agents.length > 0)) {
+              Text(returnCopy(this.lang()).carryTitle)
+                .fontSize(scaledFont(24, this.store.textSizeIndex))
+                .lineHeight(scaledFont(32, this.store.textSizeIndex))
+                .fontWeight(600)
+                .fontColor(this.palette.ink)
+                .textAlign(TextAlign.Center)
+                .lineBreakStrategy(LineBreakStrategy.BALANCED)
+                .width('100%')
+                .margin({ top: Math.max(24, this.room * 0.39) });
+            } else if (this.host() === undefined) {
               // No computer connected state
               Column({ space: 8 }) {
                 YuyuIcon({ icon: 'wifi-off', iconSize: 22, tint: this.palette.warning });
@@ -1850,7 +1885,10 @@ export struct NewSessionPage {
         .layoutWeight(1)
         .width('100%')
         .align(Alignment.Top)
-        .scrollBar(BarState.Off);
+        .scrollBar(BarState.Off)
+        .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+          if (typeof next.height === 'number') this.room = next.height;
+        });
 
         // Quiet GitHub star line when prompt empty
         if (this.store.shouldShowStarPrompt() && this.prompt.trim().length === 0) {
@@ -1890,6 +1928,10 @@ export struct NewSessionPage {
               : this.canStartSession()) &&
             (this.prompt.trim().length > 0 || this.tiles().length > 0),
           items: this.tiles(),
+          documents: this.carriedDocuments(),
+          note: this.carried() !== undefined && this.prompt === this.carried()!.offered
+            ? returnCopy(this.lang()).written : '',
+          onRemoveDocument: (link: string): void => this.dropDocument(link),
           draftHost: this.hostId, draftOwner: this.draftId(),
           readUnsupported: this.store.draftImageUnsupported[this.hostId] === true,
           readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> =>
@@ -1917,7 +1959,7 @@ export struct NewSessionPage {
           hasUsableProvider: this.boundProviders().length > 0,
           starting: this.starting,
           openCard: this.card,
-          hideLocationRow: true,
+          hideLocationRow: this.carried() === undefined,
           commands: this.availableSlashCommands(),
           mentionFiles: this.mentionFiles,
           mentionPluginGroups: this.mentionPluginGroups,

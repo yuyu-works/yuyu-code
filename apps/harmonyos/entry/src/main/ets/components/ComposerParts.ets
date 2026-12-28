@@ -347,7 +347,7 @@ export struct MenuRule {
 
 /**
  * The kit's segmented control (`.seg`): a gray track with the chosen segment lifted on it,
- * small as the model menu's effort dial.
+ * small as the model menu's effort dial, or a round 40 high for the views of a page.
  */
 @Component
 export struct YuyuSegmented {
@@ -356,6 +356,8 @@ export struct YuyuSegmented {
   @Prop selection: string = '';
   @Prop palette: ThemePalette;
   @Prop dimmed: boolean = false;
+  @Prop round: boolean = false;
+  @Prop textSizeIndex: number = 2;
   onPick: (value: string) => void = () => {};
 
   build() {
@@ -363,28 +365,30 @@ export struct YuyuSegmented {
       ForEach(this.options, (value: string, index: number) => {
         Row() {
           Text(index < this.names.length ? this.names[index] : value)
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
+            .fontSize(this.round ? scaledFont(15, this.textSizeIndex) : 13)
+            .fontWeight(this.round && this.selection === value ? 600 : FontWeight.Medium)
             .fontColor(this.selection === value ? this.palette.ink : this.palette.ink2)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
         }
         .layoutWeight(1)
-        .height(28)
+        .height(this.round ? 34 : 28)
         .justifyContent(FlexAlign.Center)
-        .borderRadius(9)
+        .borderRadius(this.round ? 17 : 9)
         .padding({ left: 4, right: 4 })
         .backgroundColor(this.selection === value ? this.palette.raised : Color.Transparent)
-        .shadow(this.selection === value ? { radius: 1, color: '#19000000', offsetY: 1 } : { radius: 0 })
+        .shadow(this.selection === value ? { radius: this.round ? 4 : 1, color: '#19000000', offsetY: 1 } : { radius: 0 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilitySelected(this.selection === value)
         .onClick(() => {
           if (!this.dimmed) this.onPick(value);
         });
       }, (value: string): string => value);
     }
     .width('100%')
-    .padding(2)
-    .borderRadius(11)
-    .backgroundColor(this.palette.subtle)
+    .padding(this.round ? 3 : 2)
+    .borderRadius(this.round ? 20 : 11)
+    .backgroundColor(this.round ? this.palette.selected : this.palette.subtle)
     .opacity(this.dimmed ? 0.45 : 1);
   }
 }

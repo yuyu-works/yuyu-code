@@ -183,6 +183,12 @@ export interface TaskStepSummary {
   sessionId?: string;
   startedAt?: number;
   endedAt?: number;
+  /** What its agent called the work it does. */
+  generatedTitle?: string;
+  /** What it asks while it waits for the user. */
+  question?: string;
+  /** The session of each round that had one of its own, oldest first. Absent from an older computer. */
+  roundSessions?: string[];
 }
 
 export interface TaskSummary {
@@ -372,6 +378,8 @@ export interface TaskDeliveryWritten {
 export type TaskDeliveryStatus = 'done' | 'dropped' | 'cancelled';
 
 export interface TaskDeliveryEntry {
+  heldForUser?: boolean;
+  conclusion?: string;
   id: string;
   taskId: string;
   title: string;
@@ -395,6 +403,8 @@ export interface TaskRoundSummary {
 }
 
 export interface TaskViewSummary {
+  /** Whether the computer keeps where the workflow was started, even when that was no conversation. */
+  hasSourceRecord?: boolean;
   summary: TaskSummary;
   workflow?: WorkflowLite;
   fullWorkflow?: WorkflowDefinition;
@@ -403,6 +413,10 @@ export interface TaskViewSummary {
   paceReason?: string;
   workflowHash?: string;
   pins?: Record<string, StepPick>;
+  /** Whom the user chose for a step while the workflow ran. */
+  stepOverrides?: Record<string, StepPick>;
+  /** Whom the user chose for every step. */
+  lockedPick?: StepPick;
   notes?: TaskNote[];
   rounds: TaskRoundSummary[];
   fullRounds?: RoundView[];
@@ -695,6 +709,13 @@ export function startedTaskSteps(task: TaskSummary): TaskStepSummary[] {
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
   return out;
+}
+
+/** The sessions of all rounds of a step, oldest first: doing it again leaves the earlier ones be. */
+export function taskStepSessions(step: TaskStepSummary): string[] {
+  const rounds = step.roundSessions ?? [];
+  if (step.sessionId === undefined || step.sessionId.length === 0 || rounds.includes(step.sessionId)) return rounds;
+  return rounds.concat([step.sessionId]);
 }
 
 /** Workflow name in the active locale when TaskView carries locales, falling back to task.workflowName. */

@@ -9,8 +9,10 @@ import { buildPluginTokenParams } from '../main/ets/state/MarketplaceProtocol.ts
 import * as requestFeedback from '../main/ets/state/RequestAnswerFeedback.ts';
 import { HostRequestNotStarted, ownAnswers } from '../main/ets/state/HostSessions.ts';
 import { shouldLeaveOverviewDetail } from '../main/ets/state/OverviewDecisionNote.ts';
+import { WorkflowStepOver } from '../main/ets/state/WorkflowNote.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { openApp } from './app-store.mjs';
+import { workflowParts } from './workflow-parts.mjs';
 
 const choices = [
   ['devices.answerAccess', 'session', 'deny'],
@@ -395,7 +397,7 @@ test('overview stays on a replacement form when the previous answer arrives', as
   assert.equal(page.desk.view.item.needItem.request.entry.permission.requestId, 'next');
 });
 
-const workflow = { ...kit, ownAnswers, scaledFont: n => n, ...load('theme/WorkflowStrings.ets', kit), resolveProtectedPalette: () => ({}) };
+const workflow = workflowParts({ resolveProtectedPalette: () => ({}) });
 const dock = load('components/TaskDock.ets', workflow);
 const { TaskScreen } = load('pages/TaskScreen.ets', { ...workflow, ...dock });
 
@@ -407,7 +409,7 @@ async function taskAnswer(kind) {
     summary: { id: 't', title: 'Task', status: 'running', steps: [] }, rounds: [], needs,
     workflow: { name: 'Workflow', steps: [{ id: 'step', name: 'First' }, { id: 'other', name: 'Next' }] },
   };
-  const screen = Object.assign(new TaskScreen.struct(), { store, hostId: 'h1', taskId: 't', palette: {} });
+  const screen = Object.assign(new TaskScreen.struct(), { store, hostId: 'h1', taskId: 't', palette: { desk: '#F6F6F7' } });
   const page = mountedComponent(screen, dock.TaskDock);
   if (page.answersWait) await new Promise(resolve => setTimeout(resolve, kit.OPEN_PAUSE_MS + 10));
   page.noteText = '  my note  ';
@@ -432,6 +434,33 @@ for (const [kind, method] of [['review', 'tasks.review'], ['person', 'tasks.answ
     assert.equal(page.noteText, '');
   });
 }
+
+test('what is typed with an approval reaches the computer when there is no document too', async () => {
+  const { screen, press, sent } = await taskAnswer('review');
+  assert.equal(screen.taskView().needs[0].artifactId, undefined);
+  press();
+  await settle();
+  assert.deepEqual(sent.map(({ request }) => [request.params.approve, request.params.note]), [[true, 'my note']]);
+});
+
+test('a line for a step is sent only while that step can take it, also when it waits for an answer', async () => {
+  const task = { id: 't', title: 'Task', status: 'running', from: { sessionId: 'source' }, needs: [], rounds: [] };
+  const steps = state => [{ id: 'build', name: 'Build', state, sessionId: 'build', rounds: 1 }];
+  for (const [state, more, taken] of [
+    ['running', {}, true], ['needs_you', {}, true], ['done', {}, false], ['error', {}, false],
+    ['running', { status: 'cancelled' }, false], ['running', { from: { sessionId: 'build' } }, false],
+  ]) {
+    const { store, sent } = await connected(true, { ...task, steps: steps(state), ...more });
+    store.workflowNote('h1', 't').write('Check');
+    const went = await store.sendWorkflowNote('h1', 't', 'build').catch(error => error);
+    assert.equal(went === 'build', taken, state + JSON.stringify(more));
+    assert.equal(went instanceof WorkflowStepOver, !taken);
+    assert.deepEqual(sent.filter(({ request }) => request.method === 'sessions.queue')
+      .map(({ request }) => request.params.sessionId), taken ? ['build'] : []);
+    // What the computer said meanwhile is on the page.
+    assert.equal(store.taskViewFor('h1', 't')?.summary.steps[0].state, state);
+  }
+});
 
 test('a late task receipt leaves the note on the next round alone', async () => {
   const { page, press, sent } = await taskAnswer('review');

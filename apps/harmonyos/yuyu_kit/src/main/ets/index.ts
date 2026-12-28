@@ -124,6 +124,7 @@ export * from './model/AgentInboxModels';
 export * from './model/AnswerPause';
 export * from './model/ReviewDesk';
 export * from './model/HomeTree';
+export * from './model/WorkflowReturn';
 export * from './model/InboxSort';
 export * from './model/CodeHighlighter';
 export * from './model/MarkdownLinks';

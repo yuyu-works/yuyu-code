@@ -1,11 +1,10 @@
-// Home tree grouping ported from Kettu for iOS HomeTree.swift & TreeRows.swift:
-// folds each workflow task's origin conversation and started steps (and any user sub-sessions)
-// under one collapsible parent node, with precomputed TreePlace connector geometry.
+// Conversations keep their own rows. Only workflow steps and their descendants nest under a task.
 
 import type { Project, SessionSummary } from './DomainModels';
 import type { PinScope } from './PinModels';
 import type { TaskStepSummary, TaskSummary } from './WorkflowModels';
-import { hasOwnBlockingTaskNeed, startedTaskSteps } from './WorkflowModels';
+import { hasOwnBlockingTaskNeed, startedTaskSteps, taskStepSessions } from './WorkflowModels';
+import { WorkflowSources } from './WorkflowReturn';
 
 export type HomeGroupKind = 'needs_you' | 'running' | 'recent';
 
@@ -18,8 +17,6 @@ export interface HomeChild {
   /** Full host-prefixed session id to open when tapped, if any. */
   sessionId?: string;
   subagents: SessionSummary[];
-  /** True for the conversation whose suggestion card started the task ("Started here"). */
-  startedHere: boolean;
   waits: boolean;
   running: boolean;
   agentId?: string;
@@ -52,6 +49,8 @@ export interface HomeNode {
   /** Folded by default; a session opens automatically while a child runs or waits, a task stays folded. */
   opensByItself: boolean;
   group: HomeGroupKind;
+  /** A workflow whose computer is out of reach. Nobody knows how far it is, so it does not count as running. */
+  stale?: boolean;
 }
 
 export interface HomeGroups {
@@ -209,7 +208,7 @@ export function isScratchWorkflowTask(
   scratchSessionPaths: Set<string>
 ): boolean {
   if (origin !== undefined) return isSessionScratch(origin);
-  if (task.from !== undefined && task.from.sessionId.length > 0) {
+  if (task.from?.sessionId) {
     const fromSession = allSessionsByRawId.get(stripHostPrefix(hostId, task.from.sessionId));
     if (fromSession !== undefined) return isSessionScratch(fromSession);
   }
@@ -297,8 +296,7 @@ function annotatePlaces(children: HomeChild[]): void {
 function makeSessionChild(
   session: SessionSummary,
   level: number,
-  subagents: SessionSummary[],
-  startedHere: boolean
+  subagents: SessionSummary[]
 ): HomeChild {
   const waits = sessionWaits(session) || subagents.some(sessionWaits);
   const running = sessionWorking(session) || subagents.some(sessionWorking);
@@ -309,7 +307,6 @@ function makeSessionChild(
     session,
     sessionId: session.id,
     subagents,
-    startedHere,
     waits,
     running,
     agentId: session.agentId,
@@ -338,7 +335,6 @@ function makeStepChild(
     step,
     sessionId: sid,
     subagents,
-    startedHere: false,
     waits,
     running,
     agentId: step.agentId ?? session?.agentId,
@@ -352,7 +348,8 @@ function buildHostTree(
   hostId: string,
   hostSessions: SessionSummary[],
   hostTasks: TaskSummary[],
-  hostProjects: ReadonlyArray<Project>
+  hostProjects: ReadonlyArray<Project>,
+  sources: WorkflowSources
 ): HomeNode[] {
   const byRawId: Map<string, SessionSummary> = new Map();
   for (let i = 0; i < hostSessions.length; i++) {
@@ -403,38 +400,32 @@ function buildHostTree(
   kidsMap.forEach((list: SessionSummary[]): void => { list.sort(oldestFirst); });
   agentsMap.forEach((list: SessionSummary[]): void => { list.sort(oldestFirst); });
 
-  const liveTasks: TaskSummary[] = [];
-  const stepSessions: Set<string> = new Set();
-  for (let i = 0; i < hostTasks.length; i++) {
-    const t = hostTasks[i];
-    for (let j = 0; j < t.steps.length; j++) {
-      const sid = t.steps[j].sessionId;
-      if (sid !== undefined && sid.length > 0) {
-        stepSessions.add(stripHostPrefix(hostId, sid));
-      }
-    }
-    if (t.archivedAt === undefined) {
-      liveTasks.push(t);
+  const liveTasks = hostTasks.filter((t: TaskSummary): boolean => t.archivedAt === undefined && !sources.recorded(t));
+  const listedSteps: Set<string> = new Set();
+  for (const task of liveTasks) {
+    for (const step of startedTaskSteps(task)) {
+      for (const id of taskStepSessions(step)) listedSteps.add(stripHostPrefix(hostId, id));
     }
   }
 
-  // A task started from a top-level conversation claims its row and hangs it first as "Started here".
-  const sortedTasksDesc = liveTasks.slice().sort((a: TaskSummary, b: TaskSummary): number => b.createdAt - a.createdAt);
-  const startedFrom: Map<string, string> = new Map();
-  const origins: Map<string, string> = new Map();
-  for (let i = 0; i < sortedTasksDesc.length; i++) {
-    const task = sortedTasksDesc[i];
-    const rawFromId = task.from?.sessionId;
-    if (rawFromId === undefined || rawFromId.length === 0) continue;
-    const originId = stripHostPrefix(hostId, rawFromId);
-    if (startedFrom.has(originId)) continue;
-    const summary = byRawId.get(originId);
-    if (summary === undefined || !isUserOrigin(summary)) continue;
-    if (summary.parentId !== undefined && summary.parentId.length > 0) continue;
-    if (isArchived(originId)) continue;
-    startedFrom.set(originId, task.id);
-    origins.set(task.id, originId);
-  }
+  /**
+   * Whether a session shows in another row: below the one that started it or, started by a step's
+   * agent, below that step for as long as its workflow has a row and knows the step's session. An
+   * older computer names only the one of a step's last round.
+   */
+  const showsBelow = (session: SessionSummary): boolean => {
+    const seen: Set<string> = new Set([rawSessionId(session)]);
+    let id = rawParentId(session);
+    while (id !== undefined && !seen.has(id)) {
+      seen.add(id);
+      if (listedSteps.has(id)) return true;
+      const above = byRawId.get(id);
+      if (above === undefined || above.origin === 'task') return false;
+      if (above.origin !== 'subagent') return true;
+      id = rawParentId(above);
+    }
+    return false;
+  };
 
   // Each session or step owns its agents, including agents they dispatch in turn.
   const homeRowsUnder = (
@@ -449,7 +440,7 @@ function buildHostTree(
       seen.add(kidRaw);
       const kidAgents: SessionSummary[] = [];
       const nested = homeRowsUnder(kidRaw, 2, seen, kidAgents);
-      out.push(makeSessionChild(kid, level, kidAgents, false));
+      out.push(makeSessionChild(kid, level, kidAgents));
       for (let j = 0; j < nested.length; j++) out.push(nested[j]);
     }
     const agents = agentsMap.get(rawId) ?? [];
@@ -469,11 +460,7 @@ function buildHostTree(
   // Top-level user sessions.
   byRawId.forEach((summary: SessionSummary, rawId: string): void => {
     if (!isUserOrigin(summary) || isArchived(rawId)) return;
-    const pId = rawParentId(summary);
-    if (pId !== undefined && (byRawId.has(pId) || stepSessions.has(pId))) {
-      return;
-    }
-    if (startedFrom.has(rawId)) return;
+    if (showsBelow(summary)) return;
     const seen: Set<string> = new Set([rawId]);
     const subagents: SessionSummary[] = [];
     const children = homeRowsUnder(rawId, 1, seen, subagents);
@@ -517,21 +504,7 @@ function buildHostTree(
     const task = liveTasks[i];
     const seen: Set<string> = new Set();
     const children: HomeChild[] = [];
-    let originUpdatedAt = 0;
-    let originSummary: SessionSummary | undefined = undefined;
-    const originId = origins.get(task.id);
-    if (originId !== undefined) {
-      const origin = byRawId.get(originId);
-      if (origin !== undefined) {
-        originSummary = origin;
-        seen.add(originId);
-        originUpdatedAt = origin.updatedAt;
-        const originAgents: SessionSummary[] = [];
-        const nested = homeRowsUnder(originId, 2, seen, originAgents);
-        children.push(makeSessionChild(origin, 1, originAgents, true));
-        for (let j = 0; j < nested.length; j++) children.push(nested[j]);
-      }
-    }
+    const source = task.from ? byRawId.get(stripHostPrefix(hostId, task.from.sessionId)) : undefined;
     const started = startedTaskSteps(task);
     for (let j = 0; j < started.length; j++) {
       const step = started[j];
@@ -539,9 +512,12 @@ function buildHostTree(
       const stepSession = sessionId ? byRawId.get(sessionId) : undefined;
       const stepSubagents: SessionSummary[] = [];
       let nested: HomeChild[] = [];
-      if (sessionId && !seen.has(sessionId)) {
-        seen.add(sessionId);
-        nested = homeRowsUnder(sessionId, 2, seen, stepSubagents);
+      for (const round of taskStepSessions(step)) {
+        const id = stripHostPrefix(hostId, round);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        // The row is of the last round, so it has the agents of that one alone.
+        nested = nested.concat(homeRowsUnder(id, 2, seen, id === sessionId ? stepSubagents : []));
       }
       children.push(makeStepChild(hostId, step, stepSession, stepSubagents));
       for (let k = 0; k < nested.length; k++) children.push(nested[k]);
@@ -557,7 +533,8 @@ function buildHostTree(
         !children.some((c: HomeChild): boolean =>
           c.kind === 'step' && c.step?.id === step.id && c.session !== undefined));
     }
-    const ownWaits = hasOwnBlockingTaskNeed(task, stepSessionWaits, hasUnloadedNeedsYouStep);
+    const ownWaits = hasOwnBlockingTaskNeed(task, stepSessionWaits, hasUnloadedNeedsYouStep) ||
+      (task.status === 'running' && !!task.error);
     const ownRuns = task.status === 'running' && task.running;
     const needsYou = ownWaits || children.some((c: HomeChild): boolean => c.waits);
     const running = ownRuns || children.some((c: HomeChild): boolean => c.running);
@@ -572,7 +549,7 @@ function buildHostTree(
     const scratchTask = isScratchWorkflowTask(
       hostId,
       task,
-      originSummary,
+      source,
       byRawId,
       registeredProjectPaths,
       scratchSessionPaths
@@ -587,10 +564,10 @@ function buildHostTree(
       children,
       subagents: [],
       createdAt: task.createdAt,
-      updatedAt: Math.max(task.updatedAt, originUpdatedAt),
+      updatedAt: task.updatedAt,
       pinnedAt: task.pinnedAt,
       pinScope: task.pinScope,
-      projectPath: task.projectPath,
+      projectPath: source?.projectPath ?? task.projectPath,
       scratch: scratchTask,
       needsYou,
       ownWaits,
@@ -607,14 +584,16 @@ function buildHostTree(
 
 /**
  * Groups sessions and workflow tasks across connected/cached hosts into Needs you / Running / Recent,
- * replicating Kettu for iOS HomeTree.swift.
+ * replicating Kettu for iOS HomeTree.swift. `others` have no row here, yet a workflow may have come
+ * from one: archived conversations and Bot chats.
  */
 export function buildHomeGroups(
   sessions: ReadonlyArray<SessionSummary>,
   tasks: ReadonlyArray<TaskSummary>,
   taskSessions: ReadonlyArray<SessionSummary>,
   hostFilterId: string | null,
-  projectsByHost?: Record<string, Project[]>
+  projectsByHost?: Record<string, Project[]>,
+  others: ReadonlyArray<SessionSummary> = []
 ): HomeGroups {
   const hostIds: Set<string> = new Set();
   const sessionsByHost: Map<string, SessionSummary[]> = new Map();
@@ -643,13 +622,15 @@ export function buildHomeGroups(
   const needsYou: HomeNode[] = [];
   const running: HomeNode[] = [];
   const recent: HomeNode[] = [];
+  const sources = new WorkflowSources(sessions, others);
 
   hostIds.forEach((hostId: string): void => {
     const nodes = buildHostTree(
       hostId,
       sessionsByHost.get(hostId) ?? [],
       tasksByHost.get(hostId) ?? [],
-      projectsByHost !== undefined ? (projectsByHost[hostId] ?? []) : []
+      projectsByHost !== undefined ? (projectsByHost[hostId] ?? []) : [],
+      sources
     );
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
