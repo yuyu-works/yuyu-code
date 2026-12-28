@@ -7,6 +7,8 @@ import { isMacScreenLocked } from './screen-lock'
 
 export const hostSystem = {
   clipboard: ownClipboard(clipboard),
+  cleanPrivacyPictures: async () =>
+    (await import('./privacy-picture-system')).cleanPrivacyPictures(),
   displaySleepBlocker: {
     start: () => powerSaveBlocker.start('prevent-display-sleep'),
     stop: (id) => powerSaveBlocker.stop(id),
