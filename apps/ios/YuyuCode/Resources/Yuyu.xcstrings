@@ -1,6 +1,50 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Allow AI help for this report": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许 AI 协助处理本次报告"
+          }
+        }
+      }
+    },
+    "Third-party AI can use this report’s text, app version and platform to find duplicates, reply and investigate. It can’t read attachments, diagnostic bundles, screenshots or past messages. Technical details may become a public issue without personal information. View replies or stop AI at any time on the website under My account › Feedback. Stopping won’t remove published details.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第三方 AI 可用本次报告的文字、应用版本和平台查重、回复和排查问题。它无法读取附件、诊断包和截图，也不会查看以前的消息。去除个人信息后的技术描述可能会整理成公开议题。可随时在官网「我的账号 › 反馈」查看回复或停止 AI 处理，已公开的内容不会自动删除。"
+          }
+        }
+      }
+    },
+    "We didn’t receive a report ID. Check My account › Feedback on the website before sending again. If the report is there, you can stop AI there. Unchecking the option here won’t revoke earlier permission.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没收到报告编号。请先到官网「我的账号 › 反馈」核对。若已有这份报告，可在那里停止 AI 处理。在这里取消勾选不会撤回之前的授权。"
+          }
+        }
+      }
+    },
+    "I checked and the report is missing": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已核对，未找到这份报告"
+          }
+        }
+      }
+    },
     "Original conversation": {
       "extractionState": "manual",
       "localizations": {
@@ -6083,6 +6127,17 @@
         }
       }
     },
+    "Couldn’t cover %@’s screen. People nearby can still see it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能盖住 %@ 的屏幕，旁边的人还看得到。"
+          }
+        }
+      }
+    },
     "Couldn’t finish": {
       "extractionState": "manual",
       "localizations": {
@@ -9806,6 +9861,17 @@
         }
       }
     },
+    "Only the device in control can uncover the screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在控制的那台设备才能撤掉隐私屏"
+          }
+        }
+      }
+    },
     "Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.": {
       "extractionState": "manual",
       "localizations": {
@@ -10597,6 +10663,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "发送给电脑前先预览"
+          }
+        }
+      }
+    },
+    "Privacy screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐私屏"
           }
         }
       }
@@ -15028,6 +15105,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "这个项目的密钥还没到"
+          }
+        }
+      }
+    },
+    "This request changed. Review it and confirm again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求已变更，请重新核对并确认。"
           }
         }
       }
@@ -22328,6 +22416,149 @@
           "stringUnit": {
             "state": "translated",
             "value": "让 %@ 登录鱼鱼 Code 账号，或者连上你自己的 Cloudflare 账号，就能发布。"
+          }
+        }
+      }
+    },
+    "Viewing settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查看设置"
+          }
+        }
+      }
+    },
+    "Account unavailable. Choose another account.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此账号不可用，请重新选择账号。"
+          }
+        }
+      }
+    },
+    "New session default": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新会话默认"
+          }
+        }
+      }
+    },
+    "Set as default for new sessions": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为新会话默认"
+          }
+        }
+      }
+    },
+    "Turn off all accounts…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停用全部账号…"
+          }
+        }
+      }
+    },
+    "Remove from this computer…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从这台电脑移除…"
+          }
+        }
+      }
+    },
+    "Settings for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下设置属于 %@"
+          }
+        }
+      }
+    },
+    "Manage %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理 %@"
+          }
+        }
+      }
+    },
+    "Running sessions on %@ for these accounts will stop. Sign-ins and settings stay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些账号在 %@ 上运行的会话将停止。保留登录状态和设置。"
+          }
+        }
+      }
+    },
+    "Running sessions on %@ for this account will stop. Sign-in and settings stay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个账号在 %@ 上运行的会话将停止。保留登录状态和设置。"
+          }
+        }
+      }
+    },
+    "Remove %@ from %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %2$@ 移除 %1$@？"
+          }
+        }
+      }
+    },
+    "Running sessions will stop. History, files and the program stay. This does not sign you out.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中的会话将停止。保留会话历史、文件和程序，不会退出登录。"
+          }
+        }
+      }
+    },
+    "Choose another account to continue": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此账号不可用，请重选"
           }
         }
       }

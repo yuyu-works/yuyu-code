@@ -97,7 +97,9 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
-import com.anzhiyu.yuyucode.android.ui.newsession.reconcileNewSessionAgent
+import com.anzhiyu.yuyucode.android.app.ShareLogin
+import com.anzhiyu.yuyucode.android.ui.newsession.sessionLoginId
+import com.anzhiyu.yuyucode.android.ui.newsession.resolveConfiguredDefaultAgentId
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
 import com.anzhiyu.yuyucode.android.ui.usage.formatInteger
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
@@ -554,7 +556,8 @@ private fun ShareSheetScreen(
     var selectedHostId by remember { mutableStateOf(onlineHostStates.firstOrNull()?.first?.id) }
     var selectedProjectPath by remember { mutableStateOf<String?>(null) }
     var selectedAgentId by remember { mutableStateOf<String?>(null) }
-    var agentUserSelected by remember { mutableStateOf(false) }
+    var shareLogin by remember { mutableStateOf<ShareLogin?>(null) }
+    val agentUserSelected = shareLogin != null
     // In Personal Agent mode, keep shared text as a quote card and let the note field stay clean for an extra line.
     val noteState = if (personalSegmentVisible) {
         rememberSaveable { mutableStateOf("") }
@@ -591,7 +594,7 @@ private fun ShareSheetScreen(
             selectedHostId = nextHostId
             selectedProjectPath = null
             selectedAgentId = null
-            agentUserSelected = false
+            shareLogin = null
         }
     }
     LaunchedEffect(selectedOnlineHost?.first?.id, selectedOnlineHost?.second?.hostSettingsLoaded) {
@@ -621,17 +624,10 @@ private fun ShareSheetScreen(
         } else if (selectedProjectPath == null && activeProjects.isNotEmpty() && selectedAgentId == null) {
             selectedProjectPath = activeProjects.first().path
         }
-        val reconciled = reconcileNewSessionAgent(
-            currentAgentId = selectedAgentId,
-            agentNeedsChoice = false,
-            agentUserSelected = agentUserSelected,
-            usableAgents = activeAgents,
-            configuredDefaultAgentId = selectedOnlineHost?.second?.defaultAgentId,
-            disabledAgentIds = selectedOnlineHost?.second?.disabledAgentIds.orEmpty(),
-        )
-        if (reconciled.agentChanged || reconciled.agentUserSelected != agentUserSelected) {
-            selectedAgentId = reconciled.agentId
-            agentUserSelected = reconciled.agentUserSelected
+        if (!agentUserSelected) {
+            selectedAgentId = resolveConfiguredDefaultAgentId(
+                activeAgents, selectedOnlineHost?.second?.defaultAgentId, selectedOnlineHost?.second?.disabledAgentIds.orEmpty(),
+            )
         }
     }
 
@@ -1207,7 +1203,7 @@ private fun ShareSheetScreen(
                                             selectedHostId = host.id
                                             selectedProjectPath = null
                                             selectedAgentId = null
-                                            agentUserSelected = false
+                                            shareLogin = null
                                         },
                                     )
                                 }
@@ -1289,11 +1285,11 @@ private fun ShareSheetScreen(
                             Box {
                                 SharePickerRow(
                                     label = YuyuStrings.t("Agent"),
-                                    value = currentAgent?.name ?: activeAgents.first().name,
+                                    value = currentAgent?.name ?: YuyuStrings.t("Choose agent"),
                                     leading = {
-                                        AgentMark(currentAgent?.id ?: activeAgents.first().id, size = 15.dp)
+                                        if (currentAgent != null) AgentMark(currentAgent.id, size = 15.dp)
                                     },
-                                    enabled = activeAgents.size > 1,
+                                    enabled = activeAgents.size > 1 || currentAgent == null,
                                     onClick = { agentMenuOpen = true },
                                 )
                                 DropdownMenu(
@@ -1325,7 +1321,7 @@ private fun ShareSheetScreen(
                                             onClick = {
                                                 agentMenuOpen = false
                                                 selectedAgentId = agent.id
-                                                agentUserSelected = true
+                                                shareLogin = ShareLogin(agent.sessionLoginId())
                                             },
                                         )
                                     }
@@ -1440,6 +1436,7 @@ private fun ShareSheetScreen(
                                         hostId = selectedHostId,
                                         projectPath = selectedProjectPath,
                                         agentId = if (agentUserSelected) selectedAgentId else null,
+                                        shareLogin = shareLogin,
                                         draft = legacyText,
                                         draftIsTyped = true,
                                         sharedFiles = files,

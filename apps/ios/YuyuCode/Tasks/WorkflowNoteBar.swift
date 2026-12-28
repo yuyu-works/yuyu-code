@@ -42,8 +42,12 @@ struct WorkflowNoteBar: View {
   /// It went to this step.
   var sent: (String) -> Void = { _ in }
   @State private var focused = false
-  @State private var sending = false
 
+  private struct StepOver: Error {}
+
+  /// One for the whole workflow, so that what is half typed stays when the step moves on.
+  private var note: WorkflowNote { model.host.workflowNote(view.id) }
+  private var ready: Bool { model.host.state.isConnected && note.ready }
   private var step: TaskStepSummary? { view.summary.currentWorkflowStep }
   private var target: String? { Self.session(of: view) }
 
@@ -56,14 +60,8 @@ struct WorkflowNoteBar: View {
     return step.sessionId
   }
 
-  /// One for the whole workflow, so that what is half typed stays when the step moves on.
-  private var draft: Binding<String> {
-    Binding(get: { model.host.workflowDrafts[view.id] ?? "" }, set: { model.host.workflowDrafts[view.id] = $0 })
-  }
-
-  private var ready: Bool { model.host.state.isConnected && !sending && draft.wrappedValue.noteValue != nil }
-
   var body: some View {
+    @Bindable var note = note
     let name = step.map { TaskWords.step(view, $0.id) } ?? ""
     WorkflowNoteField(
       placeholder: target == nil
@@ -72,38 +70,44 @@ struct WorkflowNoteBar: View {
       hint: target == nil
         ? Text("Adding doesn't advance the flow")
         : Text("Only sent to “\(name)”, never to the original conversation", tableName: "Yuyu"),
-      text: draft, focused: $focused, ready: ready, send: send)
-  }
-
-  private func send() {
-    let (text, destination, step) = (draft.wrappedValue, target, step?.id)
-    guard let note = text.noteValue, ready else { return }
-    sending = true
-    Task {
-      defer { sending = false }
-      if let destination {
-        guard await pass(note, to: destination) else { return }
-      } else if !(await model.addNote(note)) {
-        return
-      }
-      if model.host.workflowDrafts[view.id] == text { model.host.workflowDrafts[view.id] = nil }
-      if let step { sent(step) }
+      text: $note.text, focused: $focused, ready: ready, send: send
+    )
+    .task(id: Unanswered(requestId: note.unsure?.requestId, sending: note.sending)) {
+      await note.check(with: model.host.client)
     }
   }
 
-  private func pass(_ note: String, to session: String) async -> Bool {
-    do {
-      // The step may have ended since the page was drawn.
-      guard Self.session(of: try await model.host.client.task(view.id)) == session else {
+  /// When the computer is asked whether a note without an answer arrived. The bar is there only
+  /// while the computer is, so it is asked again each time that is back.
+  private struct Unanswered: Hashable {
+    let requestId: String?
+    let sending: Bool
+  }
+
+  private func send() {
+    guard ready else { return }
+    let (host, session, step) = (model.host, target, step?.id)
+    Task {
+      do {
+        let went = try await note.send(through: host.client) {
+          guard let session else { return view.id }
+          // The step may have ended since the page was drawn.
+          guard Self.session(of: try await host.client.task(view.id)) == session else { throw StepOver() }
+          return session
+        } run: { words, requestId in
+          if let session {
+            _ = try await host.client.queue(session, content: [.text(words)], requestId: requestId)
+          } else {
+            try await model.addNote(words, requestId: requestId)
+          }
+        }
+        if let step, went == session ?? view.id { sent(step) }
+      } catch is StepOver {
         await model.read()
         model.actionError = String(localized: "That step just ended, so this was not sent.", table: "Yuyu")
-        return false
+      } catch {
+        model.actionError = PendingSend.mayHaveArrived(error) ? host.unsureWords : host.words(for: error)
       }
-      _ = try await model.host.client.queue(session, content: [.text(note)])
-      return true
-    } catch {
-      model.actionError = model.host.words(for: error)
-      return false
     }
   }
 }

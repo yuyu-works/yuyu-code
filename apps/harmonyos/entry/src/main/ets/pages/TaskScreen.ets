@@ -19,6 +19,9 @@ import type {
 import { SYSTEM_REDUCE_MOTION_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
 import type { TaskUpdatePatch } from '../state/LiveSessions';
+import { mayHaveArrived } from '../state/PendingSend';
+import { WorkflowStepOver } from '../state/WorkflowNote';
+import type { WorkflowNote } from '../state/WorkflowNote';
 import { taskReadFailed } from '../yuyu/YuyuWorkflowText';
 import { taskWorktreeQuestion } from '../state/WorktreeQuestions';
 import { botV2Strings } from '../theme/BotV2Strings';
@@ -54,6 +57,7 @@ import { askWorktreeRemoval } from '../components/WorktreeRemovalSheet';
 import { Scrim } from '../components/Scrim';
 import { partsWords } from '../yuyu/YuyuParityText';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import {
   workflowLeftOutputs, workflowOrigin, workflowStand, workflowStepRow, workflowStepSession,
 } from '../yuyu/YuyuWorkflowPage';
@@ -135,17 +139,21 @@ export struct TaskScreen {
   /** The lists here hold the conversation it came from. */
   private listed: boolean = false;
   private watched: string = '';
+  /** The line without an answer its computer is asked about, by the id of its send. */
+  private asking: string = '';
 
   aboutToAppear(): void {
     this.online = this.hostOnline();
     this.listed = this.isListed();
     this.clock = setInterval((): void => { this.now = Date.now(); }, 30000);
     this.watchFolder();
+    this.askAboutNote();
     void this.loadTask();
   }
 
   aboutToDisappear(): void {
     clearInterval(this.clock);
+    this.asking = '';
     if (this.lostTold) this.onLost(false);
     if (this.watched.length > 0) this.store.unwatchPanelGit(this.hostId, this.watched);
     this.watched = '';
@@ -159,13 +167,12 @@ export struct TaskScreen {
     const listed = this.isListed();
     const left = this.listed && !listed;
     this.listed = listed;
-    if (online === this.online) {
-      // Deleted while this is open, or only out of the lists: its computer knows which.
-      if (left) void this.askForSource();
-      return;
-    }
+    const back = online && !this.online;
     this.online = online;
-    if (online) void this.loadTask();
+    this.askAboutNote();
+    if (back) void this.loadTask();
+    // Deleted while this is open, or only out of the lists: its computer knows which.
+    else if (left) void this.askForSource();
   }
 
   /** The changes in a worktree of its own are its work; those in the project's folder may be anybody's. */
@@ -520,19 +527,28 @@ export struct TaskScreen {
   }
 
   /** One for the whole workflow, so that what is half typed stays when the step moves on. */
-  private draftKey(): string {
-    return this.hostId + '/' + this.taskId;
+  private note(): WorkflowNote {
+    return this.store.workflowNote(this.hostId, this.taskId);
   }
 
   private draft(): string {
-    const revision = this.draftRevision;
-    return this.store.workflowDrafts.get(this.draftKey()) ?? '';
+    const revision = this.draftRevision + this.store.workflowNoteRevision;
+    return this.note().text();
   }
 
   private editDraft(text: string): void {
-    if (text === (this.store.workflowDrafts.get(this.draftKey()) ?? '')) return;
-    this.store.workflowDrafts.set(this.draftKey(), text);
+    if (text === this.note().text()) return;
+    this.note().write(text);
     this.draftRevision++;
+  }
+
+  /** Asks whether a line whose answer never came arrived, while its computer and this page are there. */
+  private askAboutNote(): void {
+    const note = this.note();
+    const id = this.online && !note.isSending() ? note.unanswered()?.requestId ?? '' : '';
+    if (id === this.asking) return;
+    this.asking = id;
+    if (id.length > 0) void note.confirm((): boolean => this.asking === id);
   }
 
   private stepName(): string {
@@ -542,29 +558,27 @@ export struct TaskScreen {
   }
 
   private async sendNote(): Promise<void> {
-    const text = this.draft().trim();
-    const key = this.draftKey();
     const session = this.stepId();
     const run = this.summary();
     const step = run === undefined ? undefined : currentWorkflowStep(run);
-    if (!text || !this.hostOnline()) return;
-    await this.runAction(async (): Promise<void> => {
-      if (session.length === 0) {
-        await this.store.addTaskNote(this.hostId, this.taskId, text);
-      } else if (!await this.store.queueStepMessage(this.hostId, this.taskId, session, text)) {
-        this.store.showToast(returnCopy(this.lang).stepMovedOn, '', undefined, 'alert');
-        return;
-      }
-      if (this.store.workflowDrafts.get(key)?.trim() === text) {
-        this.store.workflowDrafts.delete(key);
-        this.draftRevision++;
-      }
+    if (this.actionBusy || !this.hostOnline()) return;
+    try {
+      const went = await this.store.sendWorkflowNote(this.hostId, this.taskId, session);
       // Its card shows what was just said to it.
-      if (step !== undefined) {
+      if (step !== undefined && went === (session.length > 0 ? session : this.taskId)) {
         this.activeTab = 'timeline';
         this.unfolded = step.id;
       }
-    });
+    } catch (e) {
+      this.store.showToast(this.whyNotSent(e as Error), '', undefined, 'alert');
+    }
+  }
+
+  private whyNotSent(error: Error): string {
+    if (error instanceof WorkflowStepOver) return returnCopy(this.lang).stepMovedOn;
+    // The link can be lost before it goes too, and then it is not kept as one that went.
+    const went = mayHaveArrived(error) && this.note().unanswered() !== undefined;
+    return went ? this.store.sendFailureWords(this.hostId, error, this.lang) : rpcFailureWords(error, this.lang);
   }
 
   // MARK: Actions
@@ -990,7 +1004,7 @@ export struct TaskScreen {
             : fill(returnCopy(this.lang).addNote, 'step', this.stepName()),
           hint: this.stepId().length === 0 ? returnCopy(this.lang).noteKept
             : fill(returnCopy(this.lang).noteOnly, 'step', this.stepName()),
-          busy: this.actionBusy,
+          busy: this.actionBusy || this.note().isSending(),
           returnToSend: this.store.returnToSend,
           bottomInset: this.bottomInset,
           palette: this.palette,

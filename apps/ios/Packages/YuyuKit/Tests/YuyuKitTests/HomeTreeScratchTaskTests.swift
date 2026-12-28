@@ -61,22 +61,31 @@ private func makeTask(
   updatedAt: Double = 4_000,
   fromSessionId: String? = nil,
   stepSessionId: String? = nil,
-  stepState: StepState = .done
+  stepState: StepState = .done,
+  roundSessionIds: [String]? = nil
 ) throws -> TaskSummary {
   var steps: [JSONValue] = []
   if let stepSessionId {
-    steps.append(
-      .object([
-        "id": "step-1",
-        "name": "Run",
-        "state": .string(stepState.rawValue),
-        "rounds": .int(1),
-        "agentId": "claude-code",
-        "sessionId": .string(stepSessionId),
-        "startedAt": .double(createdAt + 100),
-        "endedAt": status == .running ? .null : .double(updatedAt),
-      ])
-    )
+    var step: JSONObject = [
+      "id": "step-1",
+      "name": "Run",
+      "state": .string(stepState.rawValue),
+      "rounds": .int(max(1, roundSessionIds?.count ?? 1)),
+      "agentId": "claude-code",
+      "sessionId": .string(stepSessionId),
+      "startedAt": .double(createdAt + 100),
+      "endedAt": status == .running ? .null : .double(updatedAt),
+    ]
+    step["roundSessions"] = roundSessionIds.map { ids in
+      .array(
+        ids.enumerated().map { place, id in
+          .object([
+            "roundId": .string("r\(place + 1)"), "n": .int(place + 1), "sessionId": .string(id),
+            "agentId": "claude-code",
+          ])
+        })
+    }
+    steps.append(.object(step))
   }
   var json: JSONObject = [
     "id": .string(id),
@@ -192,6 +201,43 @@ private func makeProject(
       #expect(rows() == (read.isEmpty ? [source.id, run.id, deeper.id] : [source.id, run.id]))
       run.status = .cancelled
       #expect(rows() == [source.id, own.id, deeper.id])
+    }
+  }
+
+  @Test func whatAnEarlierRoundStartedStaysInHomeOnce() throws {
+    let source = try makeSession(id: "source", projectPath: "/sample", scratch: false)
+    let before = try makeSession(id: "round-1", projectPath: "/sample", scratch: false, origin: .task)
+    let now = try makeSession(id: "round-2", projectPath: "/sample", scratch: false, origin: .task)
+    let own = try makeSession(id: "own", projectPath: "/sample", scratch: false, parentId: before.id)
+    let helper = try makeSession(
+      id: "helper", projectPath: "/sample", scratch: false, parentId: before.id, origin: .subagent)
+    let deeper = try makeSession(id: "deeper", projectPath: "/sample", scratch: false, parentId: helper.id)
+    let late = try makeSession(
+      id: "late", projectPath: "/sample", scratch: false, createdAt: 1_500, parentId: now.id)
+    // What was started from an earlier round has a workflow of its own by now.
+    let next = try makeTask(
+      id: "next", projectPath: "/sample", title: "Export", status: .running, running: true, fromSessionId: own.id)
+    let sessions = Dictionary(
+      uniqueKeysWithValues: [source, before, now, own, helper, deeper, late].map { ($0.id, $0) })
+    // An older host names only the session of the last round, which draws nothing of the first.
+    for rounds in [[before.id, now.id], nil] {
+      var run = try makeTask(
+        id: "run", projectPath: "/sample", title: "Import", status: .running, running: true, fromSessionId: source.id,
+        stepSessionId: now.id, stepState: .running, roundSessionIds: rounds)
+      func shown() -> (top: Set<String>, below: [String]) {
+        let nodes = HomeTreeBuilder.build(summaries: sessions, tasks: [run.id: run, next.id: next], projects: []).nodes
+        return (Set(nodes.map(\.id)), nodes.first { $0.id == run.id }?.children.map(\.id) ?? [])
+      }
+      let list = shown()
+      if rounds == nil {
+        #expect(list.top == [source.id, run.id, next.id, own.id, deeper.id])
+        #expect(list.below == ["step/step-1", late.id])
+      } else {
+        #expect(list.top == [source.id, run.id, next.id])
+        #expect(list.below == ["step/step-1", own.id, deeper.id, late.id])
+      }
+      run.status = .cancelled
+      #expect(shown().top == [source.id, next.id, own.id, deeper.id, late.id])
     }
   }
 

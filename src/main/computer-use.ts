@@ -3,18 +3,32 @@
 // Settings shows and asks for. The driver is Kettu's child, so its grants are Kettu's.
 
 import { execFile } from 'node:child_process'
-import { access, constants, realpath } from 'node:fs/promises'
+import { access, constants, readFile, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
-import { app, desktopCapturer, nativeImage, shell, systemPreferences, type Session } from 'electron'
-import type {
-  ComputerHold,
-  ComputerPermission,
-  ComputerPermissionKind,
-  ComputerUseStatus,
+import {
+  app,
+  desktopCapturer,
+  dialog,
+  nativeImage,
+  shell,
+  systemPreferences,
+  type BrowserWindow,
+  type OpenDialogOptions,
+  type OpenDialogReturnValue,
+  type Session,
+} from 'electron'
+import {
+  isComputerApp,
+  normalizeComputerAppId,
+  type ComputerApp,
+  type ComputerHold,
+  type ComputerPermissionKind,
+  type ComputerUseStatus,
 } from '@shared/computer-use'
 import { probeFullDiskAccess } from '../agent-host/file-access/probe'
 import { APP_ID } from '@shared/yuyu/brand'
+import { t } from './i18n'
 
 const execFileAsync = promisify(execFile)
 
@@ -88,15 +102,63 @@ export function computerHostOptions(): { driverPath: string; selfPid: number; se
   }
 }
 
-function normalizeScreenRecording(
-  status: ReturnType<typeof systemPreferences.getMediaAccessStatus>,
-): ComputerPermission {
-  if (status === 'granted' || status === 'denied' || status === 'not-determined') return status
-  return status === 'restricted' ? 'denied' : 'unknown'
+// A running process may keep the preflight answer from before the grant.
+async function probeScreenRecording(): Promise<boolean | undefined> {
+  if (process.platform !== 'darwin') return undefined
+  try {
+    const { stdout } = await execFileAsync(
+      '/usr/bin/osascript',
+      [
+        '-l',
+        'JavaScript',
+        '-e',
+        "ObjC.import('CoreGraphics'); ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]); $.CGPreflightScreenCaptureAccess() ? 'yes' : 'no'",
+      ],
+      { timeout: 2500, encoding: 'utf8' },
+    )
+    const answer = stdout.trim()
+    return answer === 'yes' ? true : answer === 'no' ? false : undefined
+  } catch {
+    return undefined
+  }
 }
 
-function screenRecording(): ComputerPermission {
-  return normalizeScreenRecording(systemPreferences.getMediaAccessStatus('screen'))
+export class ScreenRecordingAccess {
+  private pending?: Promise<boolean | undefined>
+  private grantedUntil = 0
+
+  constructor(private readonly probe: () => Promise<boolean | undefined>) {}
+
+  /** The guide and Settings need a real answer even after a recent grant. */
+  fresh(): Promise<boolean | undefined> {
+    return (this.pending ??= this.probe()
+      .catch(() => undefined)
+      .then((answer) => {
+        this.pending = undefined
+        this.grantedUntil = answer ? Date.now() + 10_000 : 0
+        return answer
+      }))
+  }
+
+  async allowed(force = false): Promise<boolean> {
+    if (!force && !this.pending && Date.now() < this.grantedUntil) return true
+    const local = systemPreferences.getMediaAccessStatus('screen') === 'granted'
+    // The live port has a two-second deadline. Let a slower probe update the next check.
+    const answer = this.fresh()
+    const timeout = Promise.withResolvers<undefined>()
+    const timer = setTimeout(() => timeout.resolve(undefined), local ? 300 : 1500)
+    try {
+      return (await Promise.race([answer, timeout.promise])) ?? local
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
+export const screenRecording = new ScreenRecordingAccess(probeScreenRecording)
+
+export function mayRecordScreen(): Promise<boolean> {
+  return screenRecording.allowed()
 }
 
 function sessionType(): ComputerUseStatus['sessionType'] {
@@ -110,12 +172,13 @@ function sessionType(): ComputerUseStatus['sessionType'] {
 export async function computerUseStatus(): Promise<ComputerUseStatus> {
   const mac = process.platform === 'darwin'
   const linux = process.platform === 'linux'
-  const [driver, fullDiskAccess] = await Promise.all([
+  const [driver, fullDiskAccess, screen] = await Promise.all([
     access(computerDriverPath(), constants.X_OK).then(
       () => true,
       () => false,
     ),
     mac ? probeFullDiskAccess().catch(() => 'unknown' as const) : Promise.resolve(null),
+    mac ? screenRecording.fresh() : undefined,
   ])
   return {
     driver,
@@ -125,7 +188,13 @@ export async function computerUseStatus(): Promise<ComputerUseStatus> {
         ? 'granted'
         : 'not-determined'
       : null,
-    screenRecording: mac ? screenRecording() : null,
+    screenRecording: mac
+      ? screen === undefined
+        ? 'unknown'
+        : screen
+          ? 'granted'
+          : 'denied'
+      : null,
     fullDiskAccess,
     sessionType: linux ? sessionType() : null,
     desktop: linux ? (process.env.XDG_CURRENT_DESKTOP ?? null) : null,
@@ -133,9 +202,12 @@ export async function computerUseStatus(): Promise<ComputerUseStatus> {
 }
 
 export interface ComputerPermissionDeps {
+  direct?: boolean
   platform?: NodeJS.Platform
   isTrustedAccessibilityClient?: (prompt: boolean) => boolean
-  getScreenAccessStatus?: () => ReturnType<typeof systemPreferences.getMediaAccessStatus>
+  screen?: ScreenRecordingAccess
+  checked?: boolean | undefined
+  active?: () => boolean
   requestScreenSources?: () => Promise<unknown>
   openExternal?: (url: string) => Promise<void>
 }
@@ -149,16 +221,16 @@ export async function requestComputerPermission(
   deps: ComputerPermissionDeps = {},
 ): Promise<void> {
   const platform = deps.platform ?? process.platform
-  if (platform !== 'darwin') return
+  if (platform !== 'darwin' || deps.active?.() === false) return
   const openExternal = deps.openExternal ?? ((url: string) => shell.openExternal(url))
+  if (deps.direct) return openExternal(PRIVACY_PANES[kind])
   if (kind === 'accessibility') {
     const isTrusted =
       deps.isTrustedAccessibilityClient ??
       ((prompt: boolean) => systemPreferences.isTrustedAccessibilityClient(prompt))
     if (isTrusted(true)) return
   } else {
-    const getStatus =
-      deps.getScreenAccessStatus ?? (() => systemPreferences.getMediaAccessStatus('screen'))
+    const screen = deps.screen ?? screenRecording
     const requestSources =
       deps.requestScreenSources ??
       (() =>
@@ -166,7 +238,11 @@ export async function requestComputerPermission(
           types: ['screen'],
           thumbnailSize: { width: 0, height: 0 },
         }))
-    if (normalizeScreenRecording(getStatus()) === 'granted') return
+    const granted =
+      'checked' in deps
+        ? (deps.checked ?? systemPreferences.getMediaAccessStatus('screen') === 'granted')
+        : await screen.allowed(true)
+    if (granted || deps.active?.() === false) return
     // On macOS, getMediaAccessStatus('screen') checks CGPreflightScreenCaptureAccess() and only
     // returns 'granted' or 'denied' (never 'not-determined'). Always probe desktopCapturer before
     // opening System Settings so Electron calls CGRequestScreenCaptureAccess(), which registers
@@ -176,9 +252,9 @@ export async function requestComputerPermission(
     } catch {
       // Expected when CGRequestScreenCaptureAccess() returns false on macOS.
     }
-    if (normalizeScreenRecording(getStatus()) === 'granted') return
+    if (deps.active?.() === false || (await screen.allowed(true))) return
   }
-  await openExternal(PRIVACY_PANES[kind])
+  if (deps.active?.() !== false) await openExternal(PRIVACY_PANES[kind])
 }
 
 /** Minimal subset of Electron's NativeImage needed to turn an icon into a data URL. */
@@ -420,6 +496,401 @@ const defaultAppIconReader = createComputerAppIconReader()
 /** The icon of the app at `path` as a data URL, for a session's label; null when there is none. */
 export function computerAppIcon(path: string): Promise<string | null> {
   return defaultAppIconReader(path)
+}
+
+export interface ResolveComputerAppDeps {
+  platform?: NodeJS.Platform
+  execFile?: (
+    file: string,
+    args: readonly string[],
+    options: { timeout: number; maxBuffer: number; killSignal: NodeJS.Signals },
+  ) => Promise<{ stdout: string }>
+  readFile?: (filePath: string) => Promise<string>
+  fileExists?: (filePath: string) => Promise<boolean>
+  timeoutMs?: number
+}
+
+export interface PickComputerAppDeps extends ResolveComputerAppDeps {
+  showOpenDialog?: (
+    window: BrowserWindow | null,
+    options: OpenDialogOptions,
+  ) => Promise<OpenDialogReturnValue>
+}
+
+function pathBaseName(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] ?? ''
+}
+
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+const ENV_FLAGS_NO_ARG = new Set(['-i', '--ignore-environment', '-0', '--null', '-v', '--debug'])
+const ENV_FLAGS_WITH_ARG = new Set(['-u', '--unset', '-C', '--chdir', '-P', '-a', '--argv0'])
+const LINUX_WRAPPER_EXECUTABLES = new Set([
+  'sh',
+  'bash',
+  'dash',
+  'zsh',
+  'fish',
+  'ash',
+  'ksh',
+  'csh',
+  'tcsh',
+  'flatpak',
+  'flatpak-spawn',
+  'snap',
+  'firejail',
+  'bwrap',
+  'bubblewrap',
+  'gamemoderun',
+  'primusrun',
+  'optirun',
+  'mangohud',
+  'xdg-open',
+  'gio',
+  'kioclient',
+  'kioclient5',
+  'kde-open',
+  'kde-open5',
+  'dbus-launch',
+  'gtk-launch',
+  'nohup',
+  'setsid',
+  'sudo',
+  'pkexec',
+  'gksu',
+  'kdesudo',
+  'su',
+  'nice',
+  'ionice',
+  'taskset',
+  'timeout',
+  'chrt',
+  'env',
+])
+
+function tokenizeDesktopExec(execLine: string): string[] | null {
+  const tokens: string[] = []
+  let current = ''
+  let inToken = false
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < execLine.length; i++) {
+    const ch = execLine[i]!
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      else current += ch
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null
+      } else if (ch === '\\' && i + 1 < execLine.length) {
+        current += execLine[++i]!
+      } else {
+        current += ch
+      }
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current)
+        current = ''
+        inToken = false
+      }
+      continue
+    }
+    inToken = true
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '\\' && i + 1 < execLine.length) {
+      current += execLine[++i]!
+    } else {
+      current += ch
+    }
+  }
+  if (quote !== null) return null
+  if (inToken) tokens.push(current)
+  return tokens
+}
+
+function resolveDesktopExecCommand(execLine: string): string | null {
+  const tokens = tokenizeDesktopExec(execLine)
+  if (!tokens || tokens.length === 0) return null
+  let i = 0
+  while (i < tokens.length) {
+    const token = tokens[i]!
+    if (ENV_ASSIGNMENT.test(token)) {
+      i++
+      continue
+    }
+    if (normalizeComputerAppId(pathBaseName(token)) === 'env') {
+      i++
+      while (i < tokens.length) {
+        const arg = tokens[i]!
+        if (arg === '--') {
+          i++
+          break
+        }
+        if (ENV_ASSIGNMENT.test(arg) || ENV_FLAGS_NO_ARG.has(arg)) {
+          i++
+          continue
+        }
+        if (ENV_FLAGS_WITH_ARG.has(arg)) {
+          if (i + 1 >= tokens.length) return null
+          i += 2
+          continue
+        }
+        if (
+          arg.startsWith('--unset=') ||
+          arg.startsWith('--chdir=') ||
+          arg.startsWith('--argv0=')
+        ) {
+          i++
+          continue
+        }
+        if (arg.startsWith('-')) return null
+        break
+      }
+      continue
+    }
+    break
+  }
+  const cmd = tokens[i]
+  if (!cmd || cmd.startsWith('-') || cmd.startsWith('%')) return null
+  const base = pathBaseName(cmd)
+  const id = normalizeComputerAppId(base)
+  if (!id || LINUX_WRAPPER_EXECUTABLES.has(id)) return null
+  return base
+}
+
+function parseDesktopEntry(text: string): { app: ComputerApp | null; name: string } {
+  let inDesktopEntry = false
+  let name = ''
+  let execLine = ''
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    if (line.startsWith('[') && line.endsWith(']')) {
+      inDesktopEntry = line === '[Desktop Entry]'
+      continue
+    }
+    if (!inDesktopEntry) continue
+    if (!name && line.startsWith('Name=')) name = line.slice(5).trim()
+    else if (!execLine && line.startsWith('Exec=')) execLine = line.slice(5).trim()
+  }
+  if (!execLine) return { app: null, name }
+  const cmdBase = resolveDesktopExecCommand(execLine)
+  if (!cmdBase) return { app: null, name }
+  const id = normalizeComputerAppId(cmdBase)
+  const appInfo: ComputerApp = { id, name: name || cmdBase || id }
+  return { app: isComputerApp(appInfo) ? appInfo : null, name }
+}
+
+function cannotIdentifyAppError(name: string): Error {
+  return new Error(t('computer.cannotIdentifyApp', { name }))
+}
+
+async function macPlistExists(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath, constants.F_OK)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false
+    throw error
+  }
+}
+
+type ExtractedPlistString = { value: string; foundKey: boolean }
+
+function classifyPlistExtractError(error: unknown): 'missing' | 'non-string' | 'fatal' {
+  if (!error || typeof error !== 'object') return 'fatal'
+  const e = error as {
+    code?: unknown
+    killed?: unknown
+    signal?: unknown
+    stderr?: unknown
+    message?: unknown
+  }
+  if (e.killed || e.signal) return 'fatal'
+  if (e.code !== undefined && e.code !== 1) return 'fatal'
+  const detail = `${typeof e.stderr === 'string' ? e.stderr : ''}\n${typeof e.message === 'string' ? e.message : ''}`
+  if (/expected to be string/i.test(detail)) return 'non-string'
+  if (/No value at that key path/i.test(detail)) return 'missing'
+  return 'fatal'
+}
+
+async function extractMacPlistString(
+  exec: NonNullable<ResolveComputerAppDeps['execFile']>,
+  plistPath: string,
+  key: string,
+  options: { timeout: number; maxBuffer: number; killSignal: NodeJS.Signals },
+): Promise<ExtractedPlistString> {
+  try {
+    const { stdout } = await exec(
+      '/usr/bin/plutil',
+      ['-extract', key, 'raw', '-expect', 'string', '-o', '-', '--', plistPath],
+      options,
+    )
+    return { value: stdout.replace(/\r?\n$/, '').trim(), foundKey: true }
+  } catch (error) {
+    const kind = classifyPlistExtractError(error)
+    if (kind === 'non-string') return { value: '', foundKey: true }
+    if (kind === 'missing') return { value: '', foundKey: false }
+    throw error
+  }
+}
+
+async function findMacInfoPlistPath(
+  bundlePath: string,
+  exists: (filePath: string) => Promise<boolean>,
+): Promise<string | null> {
+  const candidates = [
+    join(bundlePath, 'Contents', 'Info.plist'),
+    join(bundlePath, 'WrappedBundle', 'Info.plist'),
+  ]
+  for (const candidate of candidates) {
+    if (await exists(candidate)) return candidate
+  }
+  return null
+}
+
+/**
+ * Resolves a picked desktop application path into the same `{ id, name }` identity Computer use
+ * policy matches on that platform: bundle id (lowercased) on macOS, executable filename elsewhere.
+ * Throws a user-facing error when the app's real identifier cannot be determined reliably.
+ */
+export async function resolveComputerAppFromPath(
+  filePath: string,
+  deps: ResolveComputerAppDeps = {},
+): Promise<ComputerApp | null> {
+  const trimmed = filePath.trim()
+  if (!trimmed) return null
+  const platform = deps.platform ?? process.platform
+
+  if (platform === 'darwin') {
+    const bundlePath = normalizeMacAppPath(trimmed)
+    const file = pathBaseName(bundlePath)
+    const fallbackName = file.replace(/\.app$/i, '').trim()
+    let bundleId = ''
+    let plistName = ''
+    if (/\.app$/i.test(bundlePath)) {
+      const exec = deps.execFile ?? runOsascript
+      const exists = deps.fileExists ?? macPlistExists
+      const execOptions = {
+        timeout: deps.timeoutMs ?? ICON_TIMEOUT_MS,
+        maxBuffer: JXA_MAX_BUFFER,
+        killSignal: 'SIGKILL' as const,
+      }
+      let plistPath: string | null
+      try {
+        plistPath = await findMacInfoPlistPath(bundlePath, exists)
+      } catch {
+        throw cannotIdentifyAppError(fallbackName || file)
+      }
+      if (!plistPath) throw cannotIdentifyAppError(fallbackName || file)
+      try {
+        const idField = await extractMacPlistString(
+          exec,
+          plistPath,
+          'CFBundleIdentifier',
+          execOptions,
+        )
+        if (idField.value) bundleId = normalizeComputerAppId(idField.value)
+        const displayNameField = await extractMacPlistString(
+          exec,
+          plistPath,
+          'CFBundleDisplayName',
+          execOptions,
+        )
+        plistName = displayNameField.value
+        let foundAnyKey = idField.foundKey || displayNameField.foundKey
+        if (!plistName) {
+          const nameField = await extractMacPlistString(
+            exec,
+            plistPath,
+            'CFBundleName',
+            execOptions,
+          )
+          plistName = nameField.value
+          foundAnyKey = foundAnyKey || nameField.foundKey
+        }
+        if (!foundAnyKey) {
+          // None of the expected bundle keys existed; confirm the plist root is a dictionary
+          // (rejecting arrays or bare OpenStep strings like plain text files) before falling back.
+          await exec(
+            '/usr/bin/plutil',
+            ['-replace', '__kettu_root_check', '-bool', 'true', '-o', '/dev/null', '--', plistPath],
+            execOptions,
+          )
+        }
+      } catch {
+        throw cannotIdentifyAppError(fallbackName || file)
+      }
+    }
+    // Only fall back to the `.app` bundle filename when Info.plist was read cleanly and genuinely
+    // has no CFBundleIdentifier, matching `cua-driver`'s `launch_path` (the `.app` bundle path)
+    // and `appIdentity`'s `bundle || baseName(launchPath).toLowerCase()`.
+    const id = bundleId || normalizeComputerAppId(file)
+    const name = plistName || fallbackName || id
+    const appInfo: ComputerApp = { id, name }
+    if (!isComputerApp(appInfo)) throw cannotIdentifyAppError(fallbackName || file)
+    return appInfo
+  }
+
+  if (platform === 'win32') {
+    const file = pathBaseName(trimmed)
+    const id = normalizeComputerAppId(file)
+    const name = file.replace(/\.exe$/i, '').trim() || id
+    const appInfo: ComputerApp = { id, name }
+    if (!isComputerApp(appInfo)) throw cannotIdentifyAppError(name || file)
+    return appInfo
+  }
+
+  if (trimmed.toLowerCase().endsWith('.desktop')) {
+    const file = pathBaseName(trimmed)
+    const fallbackName = file.replace(/\.desktop$/i, '').trim() || file
+    const read = deps.readFile ?? ((p: string) => readFile(p, 'utf8'))
+    let text: string
+    try {
+      text = await read(trimmed)
+    } catch {
+      throw cannotIdentifyAppError(fallbackName)
+    }
+    const { app: parsed, name } = parseDesktopEntry(text)
+    if (!parsed) throw cannotIdentifyAppError(name || fallbackName)
+    return parsed
+  }
+  const file = pathBaseName(trimmed)
+  const id = normalizeComputerAppId(file)
+  const appInfo: ComputerApp = { id, name: file || id }
+  if (!isComputerApp(appInfo)) throw cannotIdentifyAppError(file)
+  return appInfo
+}
+
+/** Opens the OS file dialog to pick an app on this computer and resolves its Computer use identity. */
+export async function pickComputerApp(
+  window: BrowserWindow | null,
+  deps: PickComputerAppDeps = {},
+): Promise<ComputerApp | null> {
+  const platform = deps.platform ?? process.platform
+  const programs = t('dialogs.programs')
+  const options: OpenDialogOptions = {
+    title: t('dialogs.chooseApp'),
+    properties: ['openFile', 'dontAddToRecent'],
+    ...(platform === 'darwin'
+      ? { defaultPath: '/Applications', filters: [{ name: programs, extensions: ['app'] }] }
+      : platform === 'win32'
+        ? { filters: [{ name: programs, extensions: ['exe'] }] }
+        : {}),
+  }
+  const show =
+    deps.showOpenDialog ??
+    ((win: BrowserWindow | null, opts: OpenDialogOptions) =>
+      win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts))
+  const result = await show(window, options)
+  const [picked] = result.filePaths
+  if (result.canceled || !picked) return null
+  return resolveComputerAppFromPath(picked, deps)
 }
 
 /**

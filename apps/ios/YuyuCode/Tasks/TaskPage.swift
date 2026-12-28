@@ -81,6 +81,8 @@ struct TaskPage<Details: View, Chart: View, Extra: View>: View {
   var clock: (Date) -> Date = { $0 }
   /// Nil once it ended and while it cannot be reached.
   var stop: (() -> Void)?
+  /// It was asked to stop and has not answered.
+  var stopping = false
   var mend: () -> Void = {}
   var pick: (String) -> Void = { _ in }
   var open: (WorkflowStepRow.Output) -> Void = { _ in }
@@ -173,6 +175,7 @@ struct TaskPage<Details: View, Chart: View, Extra: View>: View {
       if let stop {
         Button(action: stop) { Text("Stop").padding(.horizontal, 3) }
           .buttonStyle(YuyuButtonStyle(kind: .quiet, size: .thread, pill: true))
+          .disabled(stopping)
           .accessibilityLabel(Text("Stop workflow", tableName: "Yuyu"))
       }
     }

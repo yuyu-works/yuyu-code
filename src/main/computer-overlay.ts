@@ -22,7 +22,13 @@ import {
   type ComputerOverlayPart,
   type ComputerOverlayState,
 } from '@shared/computer-overlay'
-import { defaultStopShortcut, type ComputerFrame, type ComputerHold } from '@shared/computer-use'
+import type { PrivacyPass } from './remote-desktop/privacy-cover'
+import {
+  acceleratorKey,
+  defaultStopShortcut,
+  type ComputerFrame,
+  type ComputerHold,
+} from '@shared/computer-use'
 import type { Locale } from '@shared/locale'
 import type { RemoteDesktopIndicatorState, RemoteDesktopPointerEvent } from '@shared/remote-desktop'
 import type { SettingsFile } from '@shared/settings'
@@ -53,6 +59,7 @@ export interface ComputerOverlayDeps {
   control(sessionId: string, action: 'take-over' | 'hand-back' | 'stop'): void
   /** Handles actions from the top-of-screen Remote Desktop indicator pill and emergency shortcut. */
   remoteDesktopControl?(action: 'rd-read-only' | 'rd-disconnect'): void
+  privacyPass?(pass: PrivacyPass): void
   frame(): Promise<ComputerFrame | null>
   appIcon(path: string): Promise<string | null>
   /** The settings and themes the pages look as the window does with. */
@@ -123,6 +130,9 @@ export class ComputerOverlay {
     app.on('browser-window-blur', later)
     app.on('did-become-active', later)
     app.on('did-resign-active', later)
+    screen.on?.('display-metrics-changed', () => {
+      if (this.remoteDesktop?.covered) this.placeLabel()
+    })
     app.on('will-quit', () => this.end())
   }
 
@@ -176,7 +186,13 @@ export class ComputerOverlay {
 
   /** Updates the non-dismissible top-of-screen indicator pill for active Remote Desktop viewers. */
   setRemoteDesktop(indicator: RemoteDesktopIndicatorState | null): void {
+    const wasCovered = this.remoteDesktop?.covered
     this.remoteDesktop = indicator
+    if (wasCovered && !indicator?.covered) {
+      this.deps.privacyPass?.({ passRects: [], passKeys: [] })
+      if (this.label && !this.label.window.isDestroyed())
+        this.label.window.setAlwaysOnTop(true, 'floating')
+    }
     if (!indicator) {
       this.endLabelPass()
       this.labelTucked = false
@@ -187,6 +203,42 @@ export class ComputerOverlay {
     }
     this.syncShortcut()
     this.sync()
+  }
+
+  revealPrivacy() {
+    const rd = this.remoteDesktop
+    if (!rd?.covered) return
+    this.endLabelPass()
+    this.remoteDesktop = { ...rd, reveal: (rd.reveal ?? 0) + 1 }
+    this.send()
+  }
+
+  raisePrivacy() {
+    if (!this.remoteDesktop?.covered || !this.label || this.label.window.isDestroyed()) return
+    const { window } = this.label
+    if (process.platform === 'darwin') window.setAlwaysOnTop(true, 'screen-saver', 1)
+    else if (process.platform === 'win32') window.moveTop()
+  }
+
+  private reportPrivacy() {
+    if (!this.remoteDesktop?.covered || !this.deps.privacyPass) return
+    const passKeys = [this.shortcut, this.extraShortcut].flatMap((shortcut) => {
+      if (!shortcut) return []
+      const key = acceleratorKey(shortcut, process.platform)
+      if (!key) log.warn('Cannot pass through the stop shortcut')
+      return key ? [key] : []
+    })
+    const passRects: Rectangle[] = []
+    const win = this.label?.window
+    if (win && !win.isDestroyed() && win.isVisible()) {
+      const bounds = win.getBounds()
+      try {
+        passRects.push(process.platform === 'win32' ? screen.dipToScreenRect(win, bounds) : bounds)
+      } catch {
+        log.warn('Cannot locate the disconnect button')
+      }
+    }
+    this.deps.privacyPass({ passKeys, passRects })
   }
 
   /**
@@ -293,11 +345,12 @@ export class ComputerOverlay {
     this.stopFollowing()
     this.endLabelPass()
     this.syncContentProtection(this.label, false)
-    for (const page of [this.label, this.light]) {
-      if (page && !page.window.isDestroyed()) page.window.destroy()
-    }
+    const pages = [this.label, this.light]
     this.label = null
     this.light = null
+    for (const page of pages) {
+      if (page && !page.window.isDestroyed()) page.window.destroy()
+    }
     this.syncShortcut()
   }
 
@@ -403,13 +456,21 @@ export class ComputerOverlay {
           ? screen.getDisplayMatching(bounds)
           : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
       }
-      const area = display.workArea
+      const covered = this.remoteDesktop?.covered
+      const area = covered ? display.bounds : display.workArea
       const baseX = area.x + (area.width - size.width) / 2
       const minX = area.x
       const maxX = Math.max(area.x, area.x + area.width - size.width)
       const offsetX = isRemoteDesktop ? this.labelOffsetX : 0
       const x = Math.round(Math.min(Math.max(baseX + offsetX, minX), maxX))
-      const y = isRemoteDesktop && this.labelTucked ? area.y : area.y + LABEL_TOP
+      const notch = process.platform === 'darwin' && display.workArea.y - area.y > 30
+      const y = covered
+        ? notch
+          ? display.workArea.y
+          : area.y
+        : isRemoteDesktop && this.labelTucked
+          ? area.y
+          : area.y + LABEL_TOP
       page.window.setBounds({
         x,
         y,
@@ -417,6 +478,10 @@ export class ComputerOverlay {
         height: size.height,
       })
       if (!page.window.isVisible()) page.window.showInactive()
+      if (covered) {
+        this.raisePrivacy()
+        this.reportPrivacy()
+      }
     } catch (error) {
       log.debug(`Could not position the floating label: ${String(error)}`)
     }
@@ -592,7 +657,8 @@ export class ComputerOverlay {
       return
     }
     try {
-      const area = screen.getPrimaryDisplay().workArea
+      const display = screen.getPrimaryDisplay()
+      const area = this.remoteDesktop?.covered ? display.bounds : display.workArea
       const baseX = area.x + (area.width - this.labelSize.width) / 2
       const minOffset = area.x - baseX
       const maxOffset = Math.max(area.x, area.x + area.width - this.labelSize.width) - baseX
@@ -651,6 +717,7 @@ export class ComputerOverlay {
         }
       }
     }
+    this.reportPrivacy()
   }
 
   private stopFromShortcut(): void {

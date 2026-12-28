@@ -9,6 +9,7 @@ import {
   type BotGrantLevel,
 } from '@shared/bots'
 import type { BotChannelReplyLength } from '@shared/plugin-bot-channels'
+import { withoutReplyCards } from '@shared/reply-cards'
 import type { UserContent } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
@@ -55,7 +56,7 @@ export function formatExternalReply(
   mode: BotChannelReplyLength,
   empty: boolean,
 ): string {
-  const clean = (text ?? '').trim()
+  const clean = withoutReplyCards(text ?? '').trim()
   if (!clean) return wordlessReply(empty)
   const limit = mode === 'full' ? 3_800 : 1_200
   if (clean.length <= limit) return clean

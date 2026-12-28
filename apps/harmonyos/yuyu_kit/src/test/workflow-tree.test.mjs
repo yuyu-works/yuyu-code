@@ -231,7 +231,7 @@ test('a line reaches the step at work, also while it waits for an answer, and ot
   assert.equal(to('running', { from: null }), undefined);
 });
 
-test('what a step started stands below its workflow, and as any other conversation once that has no row', () => {
+test('what any round of a step started stands below its workflow, and has a row of its own without one', () => {
   const step = { origin: 'task', task: { taskId: 'task-1', stepId: 'dev', roundId: 'r1' } };
   const sessions = [
     mkSession({ id: 'h1/origin-1' }),
@@ -242,13 +242,26 @@ test('what a step started stands below its workflow, and as any other conversati
     mkSession({ id: 'h1/earlier', parentId: 'step-old' }),
   ];
   const steps = [mkSession({ id: 'h1/step-s3', ...step }), mkSession({ id: 'h1/step-old', ...step }),
-    mkSession({ id: 'h1/helper', parentId: 'step-s3', origin: 'subagent' })];
-  const rows = (task, loaded = steps) => {
+    mkSession({ id: 'h1/helper', parentId: 'step-s3', origin: 'subagent' }),
+    mkSession({ id: 'h1/old-helper', parentId: 'step-old', origin: 'subagent' })];
+  const all = (task, loaded = steps) => {
     const groups = buildHomeGroups(sessions, [mkTask({ status: 'running', ...task })], loaded, null);
-    return [[...groups.needsYou, ...groups.running, ...groups.recent].map(node => node.id.replace('h1/', '')).sort(),
-      groups.totalNeedsYou];
+    return [[...groups.needsYou, ...groups.running, ...groups.recent], groups.totalNeedsYou];
   };
-  assert.deepEqual(rows({}), [['origin-1', 'task/task-1'], 1]);
+  const rows = (...args) => {
+    const [nodes, waiting] = all(...args);
+    return [nodes.map(node => node.id.replace('h1/', '')).sort(), waiting];
+  };
+  const rounds = { steps: mkTask().steps.map(one =>
+    one.id === 'dev' ? { ...one, roundSessions: ['step-old', 'step-s3'] } : one) };
+  assert.deepEqual(rows(rounds), [['origin-1', 'task/task-1'], 1]);
+  const below = all(rounds)[0].find(node => node.kind === 'task').children;
+  assert.deepEqual(below.map(child => child.id.replace('h1/', '')),
+    ['step/spec', 'step/tests', 'step/dev', 'earlier', 'own', 'below', 'deeper', 'step/review']);
+  // The row of a step is that of its last round.
+  assert.deepEqual(below.find(child => child.id === 'step/dev').subagents.map(agent => agent.id), ['h1/helper']);
+  // An older computer names the last round alone. What the others started is not lost.
+  assert.deepEqual(rows({}), [['earlier', 'origin-1', 'task/task-1'], 1]);
   for (const ended of [{ status: 'cancelled' }, { status: 'dropped' }, { status: 'done', endedAt: 9000 }, { archivedAt: 9000 }]) {
     assert.deepEqual(rows(ended), [['deeper', 'earlier', 'origin-1', 'own'], 1], JSON.stringify(ended));
   }
@@ -332,7 +345,8 @@ test('LiveSessions handles tasks.list, tasks.get, tasks.sessions, task.changed, 
     workflowId: 'tdd',
     workflowName: 'Test-first development',
     status: 'done',
-    steps: [{ id: 'spec', name: 'Write spec', state: 'done', rounds: 1, agentId: 'codex', sessionId: 'step-1', startedAt: 10, endedAt: 20 }],
+    steps: [{ id: 'spec', name: 'Write spec', state: 'done', rounds: 2, agentId: 'codex', sessionId: 'step-1', startedAt: 10, endedAt: 20,
+      roundSessions: [{ roundId: 'r0', n: 1, sessionId: 'step-0', agentId: 'codex' }, { roundId: 'r1', n: 2, sessionId: 'step-1' }] }],
     needsYou: false,
     error: false,
     running: false,
@@ -346,6 +360,7 @@ test('LiveSessions handles tasks.list, tasks.get, tasks.sessions, task.changed, 
   const listUpdate = wire.receive({ type: 'response', id: listTasksReq.id, result: [wireTask] });
   assert.equal(listUpdate.tasks.length, 1);
   assert.equal(listUpdate.tasks[0].from.sessionId, 'orig-1');
+  assert.deepEqual(listUpdate.tasks[0].steps[0].roundSessions, ['step-0', 'step-1']);
 
   // Load step sessions
   const stepReq = wire.listTaskSessions('task-1');

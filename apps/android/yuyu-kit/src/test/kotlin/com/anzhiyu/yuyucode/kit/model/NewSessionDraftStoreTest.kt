@@ -32,6 +32,15 @@ class NewSessionDraftStoreTest {
     }
 
     @Test
+    fun `the explicit workspace stays with the draft across restarts`() {
+        val place = app.copy(agentId = "codex", accountId = "first")
+        val before = store()
+        before.write("d", "Keep this", place)
+        before.flushNow()
+        assertEquals(place, store().read("d")?.place)
+    }
+
+    @Test
     fun `an emptied draft is gone`() {
         val before = store()
         before.write("d", "Hello", app)

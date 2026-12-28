@@ -785,21 +785,27 @@ test('a share picks an agent per computer and ignores actions from the previous 
     save: next => { record = next; return true; },
   });
   const page = openShare();
+  store.hostRichAgentsByHost = { h1: [{ id: 'codex', account: { id: 'first' } }] };
+  store.defaultStartAgentForHost = () => store.hostAgentsByHost.h1[1];
   const menu = () => all(page, 'Row').find(row => row.bindMenu)?.bindMenu[0];
   await press(page, copy.shareNewSession);
   await press(page, 'Mac');
   assert.equal(menu(), undefined);
   await press(page, 'App Mac · /app');
+  assert.equal(record.agentId, undefined);
+  assert.ok(textOn(page).includes('Codex'));
   const choices = menu();
   assert.deepEqual(choices?.map(item => item.value), ['Pi', 'Codex']);
   choices[1].action();
+  assert.equal(record.agentAccountId, 'first');
+  assert.equal(record.payload.agentAccountId, undefined);
   assert.equal(record.agentId, 'codex');
   assert.ok(textOn(page).includes('Codex'));
   await press(page, 'Laptop');
   await press(page, 'App Laptop · /app');
   choices[0].action();
   assert.equal(menu(), undefined);
-  assert.equal(record.agentId, 'other');
+  assert.equal(record.agentId, undefined);
   await press(page, 'Mac');
   await press(page, 'App Mac · /app');
   assert.equal(record.agentId, 'codex');

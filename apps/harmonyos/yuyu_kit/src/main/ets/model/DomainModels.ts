@@ -437,6 +437,7 @@ export interface SessionSummary {
   plan?: PlanProgress;
   bot?: BotSessionRef;
   canRetryBotWorkWithAgent?: boolean;
+  supportsTargetedRetry?: boolean;
   botWorkBackup?: BotWorkBackup;
   archivedAt?: number;
   prepared?: boolean;
@@ -509,6 +510,7 @@ export interface PermissionRequest {
   command?: string;
   /** Additional execution input, such as a directory or environment, beyond the displayed command. */
   commandInput?: string;
+  commandPreview?: string;
   filePath?: string;
   /** Every path of the call. */
   locationPaths?: string[];
@@ -802,6 +804,7 @@ export interface ThreadEntry {
   noticeDescription?: string;
   noticeMessages?: NoticeMessages;
   noticeCause?: string;
+  retryTurnId?: string;
   noticeAfter?: string;
   dismissed?: boolean;
   images?: string[];

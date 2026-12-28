@@ -1,3 +1,4 @@
+import './marketplace-item.css'
 import type { ReactNode } from 'react'
 import {
   Alert02Icon,

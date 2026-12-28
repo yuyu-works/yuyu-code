@@ -84,6 +84,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { DesktopBotSyncContext } from './local-adapter'
 import { syncItemTitle, type LocalBotOwnerIdentity } from './provider'
 import { conflictPreview, groupConflicts, providerPairOf, providerPreview } from './provider-pairs'
+import { SnapshotRetries } from './snapshot-retries'
 import { differingHostKeys } from './ssh-bookmarks'
 
 const CONFIG_FILE_VERSION = 1
@@ -510,6 +511,8 @@ export type ConfigSyncServiceErrorCode =
   | 'account_changed'
   | 'vault_has_key'
   | 'recovery_code_mismatch'
+  | 'sync_retry_unavailable'
+  | 'sync_retry_save_failed'
   | SyncRollbackError['code']
   | SyncBackendErrorCode
   | SyncCryptoErrorCode
@@ -638,6 +641,8 @@ export class ConfigSyncService {
   private owner: string | null | undefined = undefined
   private stopped = false
   private manager: ConfigSyncManager | null = null
+  private restoringSnapshot = false
+  private snapshotRetries?: SnapshotRetries
   private managerKey: string | null = null
   private pendingIncoming: PendingIncomingConfirm | null = null
   private enableFreshInFlight = false
@@ -1524,7 +1529,12 @@ export class ConfigSyncService {
   /** 立即触发一轮端到端加密双向同步。 */
   async syncNow(options?: SyncRunOptions): Promise<ConfigSyncState> {
     const acct = await this.current()
-    if (!this.maySync(acct)) return this.buildState(acct)
+    if (
+      !this.maySync(acct) ||
+      (acct.config.backendId === OFFICIAL_BACKEND_ID && acct.accountId === LOCAL_ACCOUNT_FALLBACK)
+    ) {
+      return this.buildState(acct)
+    }
     const manager = await this.requireManager(acct)
     await this.runSyncInternal(acct, manager, options)
     return this.emitChanged(acct)
@@ -1573,20 +1583,57 @@ export class ConfigSyncService {
   }
 
   /** 从指定的同步前本地自动快照一键回滚。 */
-  async restoreSnapshot(snapshotId: string): Promise<ConfigSyncState> {
-    const acct = await this.current()
-    const manager = await this.requireManager(acct)
+  restoreSnapshot(snapshotId: string): Promise<ConfigSyncState> {
+    return this.applySnapshot(snapshotId, null)
+  }
+
+  retrySnapshot(snapshotId: string, token: string): Promise<ConfigSyncState> {
+    return this.applySnapshot(snapshotId, { token })
+  }
+
+  private async applySnapshot(
+    snapshotId: string,
+    retry: { token: string } | null,
+  ): Promise<ConfigSyncState> {
+    const unavailable = () =>
+      new ConfigSyncServiceError('sync_retry_unavailable', 'Snapshot retry is unavailable')
+    if (this.restoringSnapshot) throw unavailable()
+    this.restoringSnapshot = true
     try {
-      await manager.rollback(snapshotId)
-    } catch (error) {
-      if (!(error instanceof SyncRollbackError)) throw error
-      // Part of it may be in place, and the page says so in the user's language.
+      const acct = await this.current()
+      const manager = await this.requireManager(acct)
+      const retries = this.snapshotRetries
+      if (!retries || manager !== this.manager) throw unavailable()
+      const entries = await retries.read(await manager.listBackups())
+      this.requireCurrent(acct)
+      if (!entries || manager !== this.manager) throw unavailable()
+      const pending = entries.find((entry) => entry.snapshotId === snapshotId)
+      if (retry && (!pending || retry.token !== pending.token)) throw unavailable()
+      // Retire the previous attempt before either action can change local data. A crash must
+      // never make the next click reapply a field that already succeeded.
+      const others = entries.filter((entry) => entry.snapshotId !== snapshotId)
+      if (pending && !(await retries.save(others))) throw unavailable()
+      this.requireCurrent(acct)
+      this.requireNoReset(acct)
+      if (manager !== this.manager) throw unavailable()
+      try {
+        if (retry) await manager.rollback(snapshotId, { retryItems: pending!.items })
+        else await manager.rollback(snapshotId)
+      } catch (error) {
+        if (!(error instanceof SyncRollbackError)) throw error
+        let code: ConfigSyncServiceErrorCode = error.code
+        if (error.snapshot?.id === snapshotId && error.failed.length) {
+          if (!(await retries.save(others, error))) code = 'sync_retry_save_failed'
+        }
+        this.localChanged()
+        await this.emitChanged(acct)
+        throw new ConfigSyncServiceError(code, 'Snapshot restore incomplete')
+      }
       this.localChanged()
-      await this.emitChanged(acct)
-      throw new ConfigSyncServiceError(error.code, error.message)
+      return await this.emitChanged(acct)
+    } finally {
+      this.restoringSnapshot = false
     }
-    this.localChanged()
-    return this.emitChanged(acct)
   }
 
   /** 清空云端密文库并刷新加密代次（绝不删除本机现有配置文件）。 */
@@ -2264,6 +2311,7 @@ export class ConfigSyncService {
 
       this.reconcilePeerListening(acct, nextManager)
 
+      this.snapshotRetries = new SnapshotRetries(backendDir, accountId)
       this.manager = nextManager
       this.managerKey = key
       return nextManager
@@ -2409,6 +2457,7 @@ export class ConfigSyncService {
     const keyInitialized = key !== null
     const keyFingerprint = keyEntry ? masterKeyFingerprint(keyEntry.masterKey) : null
     const manager = blocked ? null : this.activeManagerOf(acct)
+    const retries = manager && this.snapshotRetries
     const summary = manager ? await manager.getStatus() : null
     const stats = manager
       ? await manager.getObjectStats()
@@ -2584,6 +2633,7 @@ export class ConfigSyncService {
       })),
       pausedItems: [...pausedTitles.values()],
       snapshots,
+      snapshotRetries: retries ? await retries.summaries(snapshots) : [],
       maxSnapshots: SYNC_MAX_BACKUPS,
       handoff: acct.handoff ? { ...acct.handoff } : null,
       onlinePeers: this.deps.listOnlinePeers?.() ?? [],

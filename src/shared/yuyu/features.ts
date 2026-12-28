@@ -11,6 +11,9 @@ export function canShare(sharing: YuyuSharing | null | undefined): boolean {
   return sharing?.account != null && sharing.offered === true
 }
 
+// Enable after the bundled program and automatic cover lifecycle are ready.
+export const PRIVACY_SCREEN: boolean = false
+
 /** Show browser pairing and the hosted web client in desktop onboarding once it is live. */
 export const HOSTED_WEB_APP: boolean = false
 
@@ -41,6 +44,11 @@ export const LISTING_TEXT: boolean = false
 
 /** Marketplace features whose backend endpoints are not live yet; kept hidden until server support lands. */
 export const MARKETPLACE_FEATURED: boolean = false
+export const MARKETPLACE_PEOPLE: boolean = false
+/** Downloaded or locally authored HTML cards, separate from built-in reply formats. */
+export const MARKETPLACE_CARDS: boolean = false
+/** Bots backed by an account at an external service. */
+export const EXTERNAL_BOTS: boolean = false
 export const MARKETPLACE_SHARE_LINK: boolean = false
 export const MARKETPLACE_REPORT: boolean = false
 export const MARKETPLACE_GITHUB_PUBLISH: boolean = false

@@ -143,7 +143,17 @@ function workflowStepOf(view: TaskViewSummary | undefined, stepId: string): Work
   return view?.fullWorkflow?.steps.find((step: WorkflowStep): boolean => step.id === stepId);
 }
 
-/** `changed` says that the workflow's own worktree holds changes. */
+/** The last step that came to work whose hand-in is its changes to the files. */
+function lastWriterOf(view: TaskViewSummary | undefined): string {
+  const steps = view?.fullWorkflow?.steps ?? [];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i].by === 'agent' && steps[i].handIn !== 'document' && steps[i].reviewOf.length === 0 &&
+      latestWorkflowRound(view, steps[i].id) !== undefined) return steps[i].id;
+  }
+  return '';
+}
+
+/** `changed` says that the workflow's own worktree holds changes, which are of the last step that writes them. */
 export function workflowStepRow(
   step: TaskStepSummary,
   task: TaskSummary,
@@ -167,9 +177,11 @@ export function workflowStepRow(
       kind: 'document', roundId: last.id, artifactId: last.document.artifactId, version: last.document.version,
       title: last.document.title,
     };
-  } else if (changed && (look === 'now' || look === 'wait' || look === 'stuck' || look === 'cut') &&
-    made?.by === 'agent' && made.handIn !== 'document' && made.reviewOf.length === 0) {
-    output = { kind: 'changes', roundId: '', artifactId: '', version: 0, title: copy.changes };
+  } else if (changed && lastWriterOf(view) === step.id) {
+    output = {
+      kind: 'changes', roundId: '', artifactId: '', version: 0,
+      title: look === 'done' ? copy.codeChanges : copy.changes,
+    };
   }
   return {
     id: step.id,

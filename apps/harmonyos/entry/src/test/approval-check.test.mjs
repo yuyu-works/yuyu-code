@@ -8,6 +8,7 @@ import { buildArtifactConsentAnswerParams } from '../main/ets/state/ArtifactsPro
 import { buildPluginTokenParams } from '../main/ets/state/MarketplaceProtocol.ts';
 import { HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import { shouldLeaveOverviewDetail } from '../main/ets/state/OverviewDecisionNote.ts';
+import { WorkflowStepOver } from '../main/ets/state/WorkflowNote.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { openApp } from './app-store.mjs';
 import { workflowParts } from './workflow-parts.mjs';
@@ -87,6 +88,41 @@ async function connected(enabled = true, taskResult = null) {
 }
 
 for (const enabled of [true, false]) {
+  for (const [toolKind, command] of [['read', 'cat file'], ['search', 'rg term']]) {
+    test(`a queued ${toolKind} approval needs a fresh review when a directory appears (verification ${enabled})`, async () => {
+      const { store, sent, prompts } = await connected(enabled);
+      const permission = {
+        requestId: 'p', sessionId: 's', toolKind, title: command, rawInput: command,
+        filePath: toolKind === 'read' ? 'file' : undefined,
+        options: [{ optionId: 'one', kind: 'allow_once' }],
+      };
+      const entry = { id: 'e', kind: 'permission', permission };
+      store.threads['h1/s'].entries = [entry];
+      const reviewed = kit.permissionOpenKey(permission);
+      const link = store.connections.get('h1');
+      const send = link.send;
+      let replay;
+      link.send = async (raw, upload, onRaw, canSend, mode) => {
+        assert.equal(canSend(false, false), true);
+        entry.permission = { ...permission, commandInput: JSON.stringify({ command, cwd: '/demo/sub' }) };
+        replay = canSend(true, false);
+        if (!canSend(false)) throw new HostRequestNotStarted('Review changed');
+        return send(raw, upload, onRaw, canSend, mode);
+      };
+      const allow = () => store.resolvePermission('h1/s', 'p', 'one');
+      await assert.rejects(allow(), /Review changed/);
+      assert.equal(replay, false);
+      assert.deepEqual(sent, []);
+      assert.notEqual(kit.permissionOpenKey(entry.permission), reviewed);
+      assert.equal(kit.dockAllowStep(entry.permission, 'line', false, true), 'open');
+      assert.match(kit.permissionTargetText(kit.permissionTarget(entry.permission), false), /\/demo\/sub/);
+      assert.equal(kit.dockAllowStep(entry.permission, 'open', true, true), 'now');
+      await allow();
+      assert.deepEqual(sent.map(call => [call.request.method, call.mode]), [['permissions.respond', 'noReplay']]);
+      assert.equal(prompts.length, enabled ? 2 : 0);
+    });
+  }
+
   for (const [phone, computer] of [[false, true], [false, false], [true, true]]) {
     test(`paired direct approvals with verification ${enabled}, phone ${phone}, computer ${computer}`, async () => {
       const { store, prompts, sent, accountSession, allow } = await connected(enabled);
@@ -387,7 +423,10 @@ test('a line for a step is sent only while that step can take it, also when it w
     ['running', { status: 'cancelled' }, false], ['running', { from: { sessionId: 'build' } }, false],
   ]) {
     const { store, sent } = await connected(true, { ...task, steps: steps(state), ...more });
-    assert.equal(await store.queueStepMessage('h1', 't', 'build', 'Check'), taken, state + JSON.stringify(more));
+    store.workflowNote('h1', 't').write('Check');
+    const went = await store.sendWorkflowNote('h1', 't', 'build').catch(error => error);
+    assert.equal(went === 'build', taken, state + JSON.stringify(more));
+    assert.equal(went instanceof WorkflowStepOver, !taken);
     assert.deepEqual(sent.filter(({ request }) => request.method === 'sessions.queue')
       .map(({ request }) => request.params.sessionId), taken ? ['build'] : []);
     // What the computer said meanwhile is on the page.

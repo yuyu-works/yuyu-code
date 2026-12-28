@@ -619,4 +619,26 @@ describe('rows of a database that do not read', () => {
     // After restart, neither previously dealt-with row holds back again.
     expect(await start([NEWER, BROKEN])).toMatchObject({ held: [], told: [] })
   })
+
+  it('tracks live untouched notices for files that could not be read and clears them on reload', async () => {
+    const entries = new UnreadableEntries(path.join(state, 'providers.json'), 'providers', log)
+    entries.noteUntouched()
+    entries.noteUntouched()
+    expect(entries.holdFiles()).toEqual([path.join(state, 'providers.json')])
+    expect(entries.any).toBe(true)
+    expect(entries.notices()).toEqual([
+      {
+        id: 'providers.json:unreadable',
+        kind: 'providers',
+        entries: null,
+        copy: path.join(state, 'providers.json'),
+        untouched: true,
+      },
+    ])
+    await entries.seen(new Set(['providers.json:unreadable']))
+    expect(entries.notices()).toEqual([])
+    entries.clearUntouched()
+    expect(entries.holdFiles()).toEqual([])
+    expect(entries.any).toBe(false)
+  })
 })

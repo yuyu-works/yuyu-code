@@ -567,10 +567,10 @@ final class SessionModel {
     withMutation(keyPath: \.entries) {}
     withMutation(keyPath: \.items) {}
     let entries = turns.entries
-    let lastIsUser = if case .user = entries.last { true } else { false }
+    let lastUserID: String? = if case .user(let user) = entries.last { user.id } else { nil }
     mark = EntriesMark(
       changes: mark.changes + 1, edits: mark.edits + (edit ? 1 : 0), count: entries.count, rows: turns.rows.count,
-      lastIsUser: lastIsUser)
+      lastUserID: lastUserID)
     if rowCount != turns.rows.count { rowCount = turns.rows.count }
     if firstEntryId != entries.first?.id { firstEntryId = entries.first?.id }
     let decision = entries.lazy.compactMap { entry -> DecisionEntry? in
@@ -1143,12 +1143,17 @@ final class SessionModel {
 
   /// Puts the host's page of entries before the first one here, once `ready` returns; false when
   /// none was read. The page is the host's own size, or `entries` back to the start of their turn.
-  func loadOlder(entries: Int? = nil, ready: () async -> Void = {}) async -> Bool {
+  func loadOlder(
+    entries: Int? = nil, ready: () async -> Void = {}, shouldInsert: @MainActor () -> Bool = { true },
+    beforeInsert: @MainActor () -> Bool = { true }
+  ) async -> Bool {
     guard let before = older, !loadingOlder, cachedAt == nil else { return false }
+    let generation = threadGeneration
     loadingOlder = true
     defer { loadingOlder = false }
     let from = entries.map { max(0, before - $0) }
-    guard var page = await readPage(before: before, from: from) else { return false }
+    guard var page = await readPage(before: before, from: from), threadGeneration == generation, shouldInsert()
+    else { return false }
     pageEntries = Set(page.entries.compactMap { $0["id"]?.stringValue })
     await ready()
     let changed = pageEntryChanged
@@ -1156,9 +1161,13 @@ final class SessionModel {
     pageEntryChanged = false
     if changed {
       // One of its entries changed while it waited, which the thread could not take in.
-      guard let again = await readPage(before: before, from: from) else { return false }
+      guard threadGeneration == generation, shouldInsert(), let again = await readPage(before: before, from: from)
+      else { return false }
       page = again
     }
+    // The reader may have turned around during either the wait or the second read.
+    // Capture the reading position only at the last check, after any second read.
+    guard threadGeneration == generation, shouldInsert(), beforeInsert() else { return false }
     return prepend(page, before: before)
   }
 
@@ -1186,9 +1195,10 @@ final class SessionModel {
   /// it is already here or nothing was read.
   func loadThrough(_ pos: Int) async -> Bool {
     guard let before = older, pos < before, !loadingOlder, cachedAt == nil else { return false }
+    let generation = threadGeneration
     loadingOlder = true
     defer { loadingOlder = false }
-    guard let page = await readPage(before: before, from: pos) else { return false }
+    guard let page = await readPage(before: before, from: pos), threadGeneration == generation else { return false }
     return prepend(page, before: before)
   }
 
@@ -2487,27 +2497,41 @@ final class SessionModel {
   private var retryState = SessionRetryState()
   var retrying: Bool { retryState.retrying }
 
-  /// Runs the failed turn again, on the agent picked to take over next if there is one, as the
-  /// desktop's Retry does.
-  func retry() {
+  var retryNotice: NoticeEntry? {
+    thread?.retryableNotice(allowLatePlan: summary?.supportsTargetedRetry == true)
+  }
+
+  var retryTarget: RetryTarget { RetryTarget(notice: retryNotice, summary: summary, status: status) }
+
+  func retry(_ failure: RetryTarget) {
     guard origin != .botWork, retryState.begin() else { return }
     let next = picked
     run {
       defer { self.retryState.finish() }
-      guard let next else { return try await self.host.client.retry(self.id) }
-      try await self.host.client.retry(
-        self.id, switchingTo: next.agentId, options: next.options, summarize: next.summarize, provider: next.provider)
+      let accepted: Bool
+      if let next {
+        accepted = try await self.host.client.retry(
+          self.id, switchingTo: next.agentId, options: next.options, summarize: next.summarize,
+          provider: next.provider, failure: failure)
+      } else {
+        accepted = try await self.host.client.retry(self.id, failure: failure)
+      }
+      if !accepted { self.resync() }
     }
   }
 
   /// Hands the failed or limit-stopped turn to another agent, which runs it again at once.
-  func retry(switchingTo agentId: String, options: [String: ConfigValue] = [:], official: Bool = false) {
+  func retry(
+    _ failure: RetryTarget, switchingTo agentId: String, options: [String: ConfigValue] = [:], official: Bool = false
+  ) {
     guard origin != .botWork, let agent = host.agents.first(where: { $0.id == agentId }),
       let provider = botWorkProvider(for: agent, official: official), retryState.begin()
     else { return }
     run {
       defer { self.retryState.finish() }
-      try await self.host.client.retry(self.id, switchingTo: agentId, options: options, provider: provider)
+      let accepted = try await self.host.client.retry(
+        self.id, switchingTo: agentId, options: options, provider: provider, failure: failure)
+      if !accepted { self.resync() }
     }
   }
 
@@ -2535,7 +2559,7 @@ final class SessionModel {
   /// The account the plan-limit card offers to run the stopped turn on. Not offered on a host whose
   /// retry would also send the messages held in a paused queue.
   var limitBackup: LimitBackupAccount? {
-    guard let session, summary?.lastTurn?.reason == .limit || thread?.endsOnRetryableFailure == true,
+    guard let session, summary?.lastTurn?.reason == .limit || retryNotice != nil,
       !session.queuePaused || session.queue.isEmpty || host.info.keepsPausedQueueOnRetry
     else { return nil }
     return LimitBackupAccount.best(
@@ -3094,7 +3118,8 @@ struct EntriesMark: Equatable {
   var count = 0
   /// The rows the entries made.
   var rows = 0
-  var lastIsUser = false
+  /// A prepend can change the count without changing the message at the end.
+  var lastUserID: String?
 }
 
 /// A request of the session's that failed, as the bottom of its page says it.

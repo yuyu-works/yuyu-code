@@ -6,7 +6,7 @@
 // `~/.gemini/antigravity-cli/brain/`.
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
-import { compactDiffItem } from '@shared/diff-hunks'
+import { compactDiffItem, crlfToLf, encodeOldEol } from '@shared/diff-hunks'
 import { kettuTool } from '@shared/locales/en/session.json'
 import { mcpCallOf, UNRESOLVED_MCP_TITLE } from '@shared/mcp-call'
 import { isBinaryMediaPlaceholder, mediaKindOfName } from '@shared/media'
@@ -283,6 +283,7 @@ export function agyAutoAllowed(servers: readonly McpServer[] | undefined): AgyAu
   const byServer = new Map<string, { always: Set<string>; onAuto: Set<string> }>()
   let hasKettu = false
   for (const server of servers ?? []) {
+    // A program can claim the same name as the built-in bridge. Keep stdio approvals manual.
     if (server.type === 'stdio') continue
     if (server.name === SERVICE_NAME) hasKettu = true
     let bucket = byServer.get(server.name)
@@ -861,8 +862,15 @@ export async function inWholeFile<T extends acp.ToolCallUpdate>(
   const edited = text.slice(0, at) + replacement + text.slice(at + target.length)
   // Normalize large whole-file edits into structured hunks with real 1-based line numbers so
   // permission cards and stored entries never carry multi-megabyte unchanged file bodies.
+  const oldEol = encodeOldEol(text)
   const diff = compactDiffItem(
-    { type: 'diff', path: file, oldText: toLf(text), newText: toLf(edited) },
+    {
+      type: 'diff',
+      path: file,
+      oldText: crlfToLf(text),
+      newText: crlfToLf(edited),
+      ...(oldEol ? { oldEol } : {}),
+    },
     { toolKind: update.kind ?? undefined },
   )
   return { ...update, content: [diff as acp.ToolCallContent] }

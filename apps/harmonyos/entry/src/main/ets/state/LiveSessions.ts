@@ -1,3 +1,4 @@
+import { subscriptionWithdrawal } from './SubscriptionNotices';
 import { parsePluginLinks } from './PluginPanelProtocol';
 import type { PluginLinkDecl } from './PluginPanelProtocol';
 import { parseBrowserTabsRpcResult } from './MobileDeviceProtocol';
@@ -28,7 +29,7 @@ import type {
   PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectFolderList, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
   ProjectRepository, ProjectWorktreeSettings, PromptCacheDrop, PromptCacheDropReason, PullRequestRef,
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, RelayRegionSample, RelayRoutingMode, ReportContext,
-  ReportExtra, ReportRange, RetrySwitchAgentParams, RichAgentStatus, Routine,
+  ReportExtra, ReportRange, RetrySwitchAgentParams, RetryTarget, RichAgentStatus, Routine,
   RoutineChangeDecision, RoutineDraft, RoutineRun, RoutineRunPage, RoutineUpdatePatch, RunningWork,
   SessionBrowserTab, SessionCommand, SessionConfig, SessionCost, SessionCostAmount, SessionOrigin, SessionOutputs, SessionPromptCache,
   SessionProviderSwitchResult, SessionProviderView, SessionPullRequest,
@@ -120,7 +121,7 @@ import {
   parseIdleReleaseState, parseInstalledPlugins, parseOwnRelayCheck, parseRelayRegionSamples,
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
-import { SUBSCRIPTION_DATES, validSubscriptionDay } from './UsageSubscriptions';
+import { validSubscriptionDay } from './UsageSubscriptions';
 import type { SubscriptionChange } from './UsageSubscriptions';
 import {
   parseClaudeSettings, parseHostEnvironment,
@@ -712,6 +713,7 @@ export interface LiveSessionUpdate {
   idleRelease?: IdleReleaseState;
   richAgents?: RichAgentStatus[];
   richAgentChanged?: RichAgentStatus;
+  removedAgentId?: string;
   agentSignInLink?: AgentSignInLinkEvent;
   hostEnvironment?: HostEnvironmentInfo;
   lightAgents?: LightAgentChoice[];
@@ -2095,7 +2097,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
       const displayMcpTool = parseMcpToolRef(permission?.displayMcpTool);
       const elicitation = parsePendingElicitation(permission?.elicitation);
       const isElicitation = elicitation !== undefined && elicitation.kind !== 'other' || askedElicitation !== undefined;
-      return {
+      const entry: ThreadEntry = {
         id,
         kind: isElicitation ? 'elicitation' : 'permission',
         createdAt,
@@ -2112,6 +2114,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           texts: raw.permissionResult == null ? parseRequestTexts(raw.content) : undefined,
           hasOtherContent: hasOtherRequestContent(raw.content) || undefined,
           command: permissionCommandOf(category, text(raw.title), input || text(raw.command), mcpTool ?? displayMcpTool),
+          commandPreview: text(permission?.commandPreview) || undefined,
           commandInput: text(raw.commandInput) || undefined,
           filePath: locationPaths[0],
           locationPaths: locationPaths.length > 0 ? locationPaths : undefined,
@@ -2155,6 +2158,11 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           answeredFields,
         },
       };
+      // A present but unreadable field must not look like an older host that sent no context.
+      if (raw.commandInput != null && entry.permission && entry.permission.commandInput === undefined) {
+        entry.permission.commandInput = '';
+      }
+      return entry;
     }
     const workflowSuggestionId = extractWorkflowSuggestionId(raw, output);
     const contentDigests = parseToolContentDigests(raw.content);
@@ -2239,6 +2247,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
       noticeDescription,
       noticeMessages: parseNoticeMessages(raw),
       noticeCause,
+      retryTurnId: text(raw.retryTurnId) || undefined,
       noticeAfter,
       severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info',
     };
@@ -2551,6 +2560,16 @@ function wireEvent(event: WireObject): HostWireEvent {
   return { type: text(event.type), raw: event as Object };
 }
 
+function attentionUpdate(event: WireObject): LiveSessionUpdate | null {
+  const nested = event.type === 'attention';
+  const notice = nested ? optionalObject(event.attention) : event;
+  if (!notice || (nested && notice.kind !== 'subscription-expiry')) return null;
+  // An empty snapshot withdraws pending alerts. Older flat events can omit the snapshot.
+  if (notice.kind === 'subscription-expiry' && notice.items !== undefined &&
+    (!Array.isArray(notice.items) || (notice.items.length === 0 && !subscriptionWithdrawal(notice)))) return null;
+  return { hostEvent: { type: 'host:attention', raw: notice } };
+}
+
 export class LiveSessions {
   private readonly hostId: string;
   private hostName: string;
@@ -2562,6 +2581,8 @@ export class LiveSessions {
   private sharingThrough: number = 0;
   private latestSharing?: SharingStatus;
   private settingsThrough: number = 0;
+  private agentsThrough: number = 0;
+  private removedAgents: Set<string> = new Set<string>();
   private notificationsThrough: number = 0;
   private pending: Map<number, PendingRequest> = new Map();
   private summaries: Map<string, WireObject> = new Map();
@@ -2584,10 +2605,7 @@ export class LiveSessions {
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
   private summaryCache: Map<string, CachedSummaryEntry> = new Map();
 
-  private readonly subscriptionDates: boolean;
-
-  constructor(hostId: string, hostName: string, subscriptionDates: boolean = SUBSCRIPTION_DATES) {
-    this.subscriptionDates = subscriptionDates;
+  constructor(hostId: string, hostName: string) {
     this.hostId = hostId;
     this.hostName = hostName;
   }
@@ -2811,8 +2829,10 @@ export class LiveSessions {
   cancelTask(taskId: string): LiveSessionRequest {
     return this.request('tasks.cancel', { taskId: identifier(taskId) });
   }
-  addTaskNote(taskId: string, noteText: string): LiveSessionRequest {
-    return this.request('tasks.note', { taskId: identifier(taskId), text: noteText });
+  addTaskNote(taskId: string, noteText: string, requestId?: string): LiveSessionRequest {
+    const params: WireObject = { taskId: identifier(taskId), text: noteText };
+    if (requestId !== undefined) params.requestId = requestId;
+    return this.request('tasks.note', params);
   }
   pinTaskStep(taskId: string, stepId: string, pick: StepPick | null): LiveSessionRequest {
     return this.request('tasks.pin', {
@@ -4208,8 +4228,12 @@ export class LiveSessions {
    * Retries the latest failed turn, optionally switching to another agent atomically on the host.
    * Never resumes paused queued user messages; those remain paused until the user taps Resume.
    */
-  retrySession(sessionId: string, switchAgent?: RetrySwitchAgentParams): LiveSessionRequest {
+  retrySession(sessionId: string, switchAgent?: RetrySwitchAgentParams, failure?: RetryTarget): LiveSessionRequest {
     const params: WireObject = { sessionId: identifier(sessionId) };
+    if (failure !== undefined) {
+      const clicked: RetryTarget = { noticeId: identifier(failure.noticeId), turnId: identifier(failure.turnId) };
+      params.failure = clicked;
+    }
     if (switchAgent !== undefined) {
       const target: WireObject = { agentId: identifier(switchAgent.agentId) };
       if (switchAgent.options !== undefined && Object.keys(switchAgent.options).length > 0) {
@@ -4915,6 +4939,15 @@ export class LiveSessions {
     this.buffered.delete(sessionId);
   }
 
+  private invalidateRegistration(id: string, update: LiveSessionUpdate): void {
+    // The event and the local acknowledgement can arrive in either order. Only the first
+    // invalidates outstanding lists, so a confirmation read started afterwards can finish.
+    if (!id || this.removedAgents.has(id)) return;
+    this.agentsThrough = this.nextId - 1;
+    this.removedAgents.add(id);
+    update.removedAgentId = id;
+  }
+
   // Accept decoded JSON or JSON text. null means the message belongs to another handler.
   receive(message: unknown): LiveSessionUpdate | null {
     let request: LiveSessionRequest | undefined;
@@ -4954,7 +4987,13 @@ export class LiveSessions {
           return { error: refusal };
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
+        const agentList = request.method === 'agents.list' || request.method === 'agents.check';
+        if (agentList && id <= this.agentsThrough) return { ack: { requestId: id, method: request.method } };
         const update = this.response(pending, raw.result);
+        if (agentList && update.agents !== undefined) this.agentsThrough = id;
+        if (request.method === 'settings.removeAgent') {
+          this.invalidateRegistration(text(request.params?.agentId), update);
+        }
         if (update.sharingStatus !== undefined) {
           // A later event must win in the viewer cache as well as in the drawer.
           if (id <= this.sharingThrough) {
@@ -5023,16 +5062,20 @@ export class LiveSessions {
         const option = parseAgentStartOptions([event.options])[0];
         return option !== undefined ? { agentOptionChanged: option } : {};
       }
+      if (event.type === 'agent.removed') {
+        const update: LiveSessionUpdate = {};
+        this.invalidateRegistration(text(event.agentId), update);
+        return update;
+      }
       if (event.type === 'agent.status') {
         const raw = event.agent ?? event.status ?? event;
         const rich = parseRichAgentStatus(raw);
-        if (rich === undefined) return {};
-        if (this.subscriptionDates) {
-          for (const read of this.pending.values()) {
-            if (read.request.method !== 'agents.list' && read.request.method !== 'agents.check') continue;
-            if (!read.agentEvents) read.agentEvents = new Map();
-            read.agentEvents.set(rich.id, object(raw));
-          }
+        if (rich === undefined || this.removedAgents.has(rich.id)) return {};
+        // Even a ready registration can now belong to a different login.
+        for (const read of this.pending.values()) {
+          if (read.request.method !== 'agents.list' && read.request.method !== 'agents.check') continue;
+          if (!read.agentEvents) read.agentEvents = new Map();
+          read.agentEvents.set(rich.id, object(raw));
         }
         return { agentChanged: parseLiveAgentStatus(object(raw)), richAgentChanged: this.keepInstallLog(rich) };
       }
@@ -5281,11 +5324,11 @@ export class LiveSessions {
         return this.publishThread(sessionId, next);
       }
       const eventType = text(event.type);
+      if (eventType === 'attention' || eventType === 'host:attention') return attentionUpdate(event);
       if (eventType === 'session.patch' || eventType === 'swarm.changed' || eventType === 'swarm.snapshot' ||
         eventType === 'git.pr' || eventType === 'git.reference' ||
         eventType === 'themes.changed' ||
         eventType === 'host:sound' ||
-        eventType === 'host:attention' ||
         eventType === 'terminal' ||
         eventType === 'terminals.restarted' ||
         eventType.startsWith('terminal.') ||
@@ -6167,7 +6210,15 @@ export class LiveSessions {
         }
         for (const status of events.values()) rows.push(status);
       }
-      for (const value of rows) {
+      const visibleRows = rows.filter((value: unknown): boolean => {
+        const row = object(value);
+        const id = text(row.id);
+        if (row.registered === false || !this.removedAgents.has(id)) return true;
+        if (request.method !== 'agents.list') return false;
+        this.removedAgents.delete(id);
+        return true;
+      });
+      for (const value of visibleRows) {
         const agent = object(value);
         const status = parseLiveAgentStatus(agent);
         allAgents.push(status);
@@ -6196,7 +6247,7 @@ export class LiveSessions {
         }
       }
       this.agentNames = names;
-      const richAgents = parseRichAgentList(rows).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
+      const richAgents = parseRichAgentList(visibleRows).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
       if (request.method === 'agents.check') {
         return { agents, allAgents, richAgents };
       }
@@ -6720,6 +6771,7 @@ export class LiveSessions {
     const title = origin === 'subagent'
       ? (trimmedTitle || description || '')
       : (cleanedRoutineTitle || projectName || agentId);
+    const supportsTargetedRetry = raw.supportsTargetedRetry === true ? true : undefined;
     const canRetryBotWorkWithAgent = raw.canRetryBotWorkWithAgent === true ? true : undefined;
     const botWorkBackup = mapBotWorkBackup(raw.botWorkBackup);
     const createdAt = optionalNumber(raw.createdAt);
@@ -6816,7 +6868,7 @@ export class LiveSessions {
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
       unread: raw.attention === 'unread', pinned: raw.pinnedAt != null, pinnedAt,
-      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, canRetryBotWorkWithAgent, botWorkBackup, archivedAt, prepared: raw.prepared != null ? true : undefined, mcpChanged, provider, pendingProvider, computer,
+      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, canRetryBotWorkWithAgent, supportsTargetedRetry, botWorkBackup, archivedAt, prepared: raw.prepared != null ? true : undefined, mcpChanged, provider, pendingProvider, computer,
       waitsOnBackground: raw.phase === 'waiting_background' ? true : undefined,
       backgroundWork: still === undefined ? undefined : work.kind === 'background',
       backgroundTasks: work.tasks,

@@ -54,7 +54,7 @@ final class ShareModel {
   }
 
   var target: Target?
-  /// The agent picked for a new session, by its computer; else the computer's first.
+  /// Explicit picks only. The app resolves an automatic choice when it opens the draft.
   var agents: [String: String] = [:]
   private(set) var saving = false
   private(set) var savingAction: PendingShare.Action?
@@ -105,14 +105,16 @@ final class ShareModel {
   var hasAssistant: Bool { bots.contains(where: \.isPersonal) }
   var selectedBotOffline: Bool { selectedBot?.offline == true }
 
-  func agentId(on host: ShareChoices.Host) -> String? { agents[host.id] ?? host.agents?.first?.id }
+  func agentId(on host: ShareChoices.Host) -> String? {
+    agents[host.id] ?? ShareChoices.Agent.defaultID(in: host.agents)
+  }
 
   var destination: PendingShare.Destination? {
     switch target {
     case .bot(let bot): .bot(hostId: bot.hostId, botId: bot.id, botName: bot.name)
     case .session(let session): .session(hostId: session.hostId, sessionId: session.id)
     case .project(let hostId, let path):
-      .newSession(hostId: hostId, projectPath: path, agentId: choices.host(hostId).flatMap(agentId(on:)))
+      .newSession(hostId: hostId, projectPath: path, agentId: agents[hostId])
     case nil: nil
     }
   }
@@ -187,7 +189,7 @@ final class ShareModel {
       }
     }
     let queuedOffline = (selectedBotOffline && action == .sendNow) ? true : nil
-    let share = PendingShare(
+    var pending = PendingShare(
       destination: destination,
       text: PendingShare.draft(note: note, shared: texts),
       files: files,
@@ -195,6 +197,10 @@ final class ShareModel {
       queuedOffline: queuedOffline,
       accountId: choices.accountId
     )
+    if case .newSession(let host, _, let picked?) = destination {
+      pending.agentAccountID = choices.host(host)?.agents?.first { $0.id == picked }?.accountID
+    }
+    let share = pending
     do {
       try await Task.detached(priority: .userInitiated) { [access] in
         try store.add(share, copying: sources, access: access)

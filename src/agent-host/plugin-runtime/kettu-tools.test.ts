@@ -20,13 +20,18 @@ import type { Caller } from '../artifacts/tools'
 import type { StandingTarget } from '../session-tools/plugin-caller'
 import type { PluginActivityFact } from './activity'
 import { PART_BYTES } from './held-parts'
-import { KettuTools, type PluginKettuToolResult, type PluginToolCallOptions } from './kettu-tools'
+import {
+  hostPluginToolRule,
+  KettuTools,
+  type PluginKettuToolResult,
+  type PluginToolCallOptions,
+} from './kettu-tools'
 import { PluginSessionCalls } from './session-calls'
 import type { HeldBot, HeldRoutine } from './tool-ceilings'
 
 const ROOT = path.resolve(import.meta.dirname, '../../..')
 const NAMES = [...TOOL_GROUPS.keys()].sort()
-const ruleOf = (name: string) => pluginToolRule(name, TOOL_GROUPS.get(name))
+const ruleOf = (name: string) => hostPluginToolRule(name, TOOL_GROUPS.get(name))
 
 interface Run {
   caller: Caller
@@ -237,6 +242,22 @@ describe('which of Kettu’s tools a plugin may call', () => {
       expect(runs).toHaveLength(0)
     },
   )
+
+  it('keeps save_card agent-only even while a plugin serves the same session', async () => {
+    const { tools, call, runs, working } = setup()
+    const permissions = toolPermissions()
+    expect(ruleOf('save_card')).toEqual({ closed: 'agent' })
+    expect(ruleOf('render_ui')).toEqual({ permission: 'tools', session: true })
+    expect(tools.list({ pluginId: 'p', permissions }).map((tool) => tool.name)).not.toContain(
+      'save_card',
+    )
+    await working.during('p', 's1', async () => {
+      await expect(call(permissions, 'save_card', {}, { session: 's1' })).rejects.toThrow(
+        TOOL_CLOSED.agent,
+      )
+    })
+    expect(runs).toHaveLength(0)
+  })
 
   it('refuses a tool in no group, one of another plugin and one the user turned off', async () => {
     const { call, runs, turnOff } = setup()

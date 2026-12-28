@@ -4,17 +4,27 @@ import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponents, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { ComposerDrafts } from '../main/ets/state/ComposerDrafts.ts';
+import { WorkflowNote, WorkflowStepOver } from '../main/ets/state/WorkflowNote.ts';
 import * as motion from '../main/ets/theme/PopMotion.ts';
 import * as place from '../main/ets/theme/PopPlace.ts';
 import { workflowParts } from './workflow-parts.mjs';
 
 const parts = workflowParts();
 const { TaskScreen } = load('pages/TaskScreen.ets', parts);
+/** What is typed to a workflow, on a disk that holds nothing yet. */
+const newNote = (check = async () => false, changed = () => {}) => {
+  const drafts = new ComposerDrafts({ read: () => '', write: async () => {}, removePrefix: async () => {} }, () => {});
+  let sends = 0;
+  return new WorkflowNote('note', drafts, check, () => `r${++sends}`, changed);
+};
+const untouched = newNote();
 /** What the pages ask of the store about a computer in reach. */
 const reachable = {
   isHostConnected: () => true, isHostCutOff: () => false, hostById: () => ({ id: 'mac', name: 'Mac' }),
   hostSignal: () => 'connected', findSession: () => undefined, agentDisplayName: (_, id) => id,
-  gitStatusByKey: {}, textSizeIndex: 2, activeThread: { entries: [] }, workflowDrafts: new Map(),
+  gitStatusByKey: {}, textSizeIndex: 2, activeThread: { entries: [] }, workflowNoteRevision: 0,
+  workflowNote: () => untouched,
 };
 
 function deliveryFiles(write = async () => {}) {
@@ -354,27 +364,35 @@ test('workflow file errors replace the spinner with a retry for that file', asyn
 
 /** A workflow a conversation handed over, on a page that takes what the user does. */
 function handedOver(steps, more = {}) {
-  const said = { sent: [], notes: [], toasts: [], opened: [], back: [] };
+  const said = { sent: [], checks: [], toasts: [], opened: [], back: [] };
+  const note = newNote(async (...args) => { said.checks.push(args); return more.arrived === true; },
+    () => { store.workflowNoteRevision++; });
   const summary = { id: 'one', hostId: 'a', hostName: 'Mac', title: 'Export', status: 'running', agents: [],
     from: { sessionId: 'source' }, createdAt: 1, updatedAt: 2, steps };
   const view = { summary, rounds: [], needs: [], deliverables: [] };
   const store = {
-    ...reachable, workflowDrafts: new Map(), tasks: [summary], reduceMotion: true,
+    ...reachable, tasks: [summary], reduceMotion: true, workflowNote: () => note, stepOver: false, answer: async () => {},
     findSession: id => id === 'a/source' ? { id, title: 'Notes' } : undefined, taskViewFor: () => view,
     showToast: text => said.toasts.push(text), loadTaskView: async () => {},
-    queueStepMessage: async (...args) => { said.sent.push(args); return true; },
-    addTaskNote: async (...args) => { said.notes.push(args); }, ...more,
+    sendWorkflowNote: (hostId, taskId, stepId) => note.send(async () => {
+      if (store.stepOver) throw new WorkflowStepOver();
+      return stepId || taskId;
+    }, async words => {
+      said.sent.push([hostId, taskId, stepId, words]);
+      await store.answer();
+    }),
+    sendFailureWords: () => 'It may have arrived', ...more,
   };
   const page = open(more.TaskScreen ?? TaskScreen, { hostId: 'a', taskId: 'one', store, palette: { danger: 'red', desk: '#F6F6F7' },
     onReturn: id => said.back.push(id), getUIContext: () => ({ animateTo: (_, change) => change() }) });
-  return { ...said, summary, view, store, page };
+  return { ...said, summary, view, store, page, note };
 }
 
 test('a linked task defaults to its steps and keeps what is half typed when they move on', async () => {
   const build = { id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 };
   const { TaskScreen } = load('pages/TaskScreen.ets',
     { ...parts, ...load('components/WorkflowNoteBar.ets', { ...parts, withAlpha: color => color }) });
-  const { page, store, summary, sent, notes, toasts } = handedOver([build], { TaskScreen });
+  const { page, store, summary, sent, toasts } = handedOver([build], { TaskScreen });
   const copy = parts.returnCopy('en');
   const line = () => all(page, 'TextArea')[0];
   const send = () => controls(page).find(c => c.label === 'send-up');
@@ -385,17 +403,17 @@ test('a linked task defaults to its steps and keeps what is half typed when they
   assert.equal(line().accessibilityDescription[0], copy.noteOnly.replace('{step}', 'Build'));
 
   // It is over before the line is there: nothing is lost, and the user hears why.
-  store.queueStepMessage = async () => false;
+  store.stepOver = true;
   send().press();
   await settle();
-  assert.deepEqual(toasts, [copy.stepMovedOn]);
+  assert.deepEqual([toasts, sent, page.unfolded], [[copy.stepMovedOn], [], '']);
   // The next one takes it, also while it waits for an answer.
-  store.queueStepMessage = async (...args) => { sent.push(args); return true; };
+  store.stepOver = false;
   build.state = 'done';
   summary.steps.push({ id: 'review', state: 'needs_you', sessionId: 'review', name: 'Review', rounds: 1 });
   send().press();
   await settle();
-  assert.deepEqual(sent, [['a', 'one', 'review', 'Check']]);
+  assert.deepEqual([sent, page.unfolded], [[['a', 'one', 'review', 'Check']], 'review']);
   assert.equal(send(), undefined);
 
   // About to begin, it has no session. The workflow keeps the line for it.
@@ -404,9 +422,52 @@ test('a linked task defaults to its steps and keeps what is half typed when they
   line().onChange[0]('And the report');
   send().press();
   await settle();
-  assert.deepEqual(notes, [['a', 'one', 'And the report']]);
-  assert.equal(sent.length, 1);
+  assert.deepEqual(sent.slice(1), [['a', 'one', '', 'And the report']]);
   assert.equal(send(), undefined);
+});
+
+test('a line whose answer was lost says so, and its computer is asked about it for as long as the page is open', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const build = { id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 };
+  const { page, store, note, sent, checks, toasts } = handedOver([build]);
+  const later = async () => {
+    await settle();
+    t.mock.timers.tick(60000);
+    await settle();
+  };
+  store.answer = async () => { throw new Error('host_restarted'); };
+  note.write('Check');
+  const sending = page.sendNote();
+  assert.equal(note.isSending(), true);
+  await sending;
+  assert.deepEqual([sent.length, toasts, page.unfolded], [1, ['It may have arrived'], '']);
+  page.follow();
+  await later();
+  assert.deepEqual(checks, [['build', 'r1'], ['build', 'r1']]);
+  // Asked again when its computer is back, and no more once the page is closed.
+  store.isHostConnected = () => false;
+  page.follow();
+  await later();
+  assert.equal(checks.length, 2);
+  store.isHostConnected = () => true;
+  page.follow();
+  await later();
+  assert.equal(checks.length, 4);
+  page.aboutToDisappear();
+  await later();
+  assert.equal(checks.length, 4);
+});
+
+test('a page opened on a line without an answer asks for it at once', async () => {
+  const build = { id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 };
+  const { page, store, note, checks } = handedOver([build], { arrived: true });
+  store.answer = async () => { throw new Error('timeout'); };
+  note.write('Check');
+  await page.sendNote();
+  assert.deepEqual([page.draft(), checks], ['Check', []]);
+  const again = open(TaskScreen, { hostId: 'a', taskId: 'one', store, palette: { danger: 'red', desk: '#F6F6F7' } });
+  await settle();
+  assert.deepEqual([again.draft(), checks], ['', [['build', 'r1']]]);
 });
 
 test('a stuck step can go to another agent from where the user is asked', () => {

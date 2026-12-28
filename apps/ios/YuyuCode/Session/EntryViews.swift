@@ -882,12 +882,14 @@ struct NoticeCard: View {
   @Environment(AppModel.self) private var app
   @State private var opened = false
   @State private var choosingAgent = false
+  @State private var switchingFailure: RetryTarget = .stale
 
   /// A notice that ended the last turn offers to run it again; one for want of credit also leads
   /// to the usage page. Not once the worktree's record is unreadable: the host never runs the
   /// session again then.
   private var endsLastTurn: Bool {
-    guard entry.cause != nil || entry.severity == .error, model.entries.last?.id == entry.id,
+    guard entry.cause != nil || entry.severity == .error,
+      model.entries.last?.id == entry.id || model.retryNotice?.id == entry.id,
       model.summary?.worktree?.isUnreadable != true
     else {
       return false
@@ -1041,6 +1043,7 @@ struct NoticeCard: View {
 
   @ViewBuilder private var actions: some View {
     if model.origin != .botWork, agentStopped ? resumable : endsLastTurn {
+      let failure = RetryTarget(notice: entry, summary: model.summary, status: model.status)
       WrapLayout(spacing: 8, lineSpacing: 8) {
         if entry.cause == "out_of_credit" {
           Button("View usage") { app.open(.usage(hostId: model.host.id, agent: model.summary?.agentId)) }
@@ -1052,12 +1055,13 @@ struct NoticeCard: View {
           }
           .buttonStyle(.asking(.secondary(.small)))
         } else {
-          Button("Retry") { model.retry() }
+          Button("Retry") { model.retry(failure) }
             .buttonStyle(.asking(.secondary(.small)))
             .disabled(model.retrying)
         }
         if offersAgentSwitch {
           Button {
+            switchingFailure = failure
             choosingAgent = true
           } label: {
             Label("Switch agent", image: .swap).wrapsLargeText()
@@ -1068,7 +1072,8 @@ struct NoticeCard: View {
       }
       .fixedSize()
       .drawer(isPresented: $choosingAgent) {
-        RetryAgentMenu(model: model, retry: { model.retry(switchingTo: $0) }, close: { choosingAgent = false })
+        RetryAgentMenu(
+          model: model, retry: { model.retry(switchingFailure, switchingTo: $0) }, close: { choosingAgent = false })
       }
     }
   }

@@ -109,7 +109,7 @@ extension OpenRequest {
             role: wide ? .more : .extra, allows: option.kind.allows, missing: option.kind.allows ? missing : nil
           ) { answerer.permission(requestId, option, reviewed: tool) })
       }
-      return out
+      return subject.unreadableContext ? out.filter { !$0.allows } : out
     case .botWorkUnshownEdit(let e):
       let options = e.permission?.options ?? []
       let requestId = e.permission?.requestId ?? ""

@@ -820,7 +820,16 @@ data class TaskStepSummary(
     val generatedTitle: String? = null,
     /** What it asks the user and waits for; absent otherwise and from an older host. */
     val question: String? = null,
-)
+    /** A session for each round that had one of its own, oldest first; empty from an older host. */
+    val roundSessions: List<RoundSession> = emptyList(),
+) {
+    @Serializable
+    data class RoundSession(val sessionId: String)
+
+    /** The sessions of all its rounds, oldest first: doing a step again leaves the earlier ones be. */
+    val sessionIds: List<String>
+        get() = (roundSessions.map { it.sessionId } + listOfNotNull(sessionId)).distinct()
+}
 
 /** 任务来源会话。 */
 @Serializable

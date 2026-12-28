@@ -10,6 +10,7 @@ struct NewSessionTarget: Identifiable, Hashable {
   var noProject = false
   /// The agent picked where the session was asked for, as in a share.
   var agentId: String?
+  var fromShare = false
   /// A prompt supplied by another page. Inbox shares are already in the draft store.
   var draft = ""
   /// What a workflow made, when the session goes on with that: its documents go with the prompt.
@@ -40,6 +41,8 @@ struct NewSessionView: View {
   /// No project: the session runs in a scratch folder of its own, as on a host with no projects yet.
   @State private var noProject = false
   @State private var agentId = "claude-code"
+  @State private var choice: NewSessionChoice?
+  private var explicitAgent: String? { choice?.id }
   /// Suggestions stay local until creation. A manual pick retires only its own suggestion.
   @State private var role: YuyuRole?
   @State private var roleModel: String?
@@ -122,15 +125,26 @@ struct NewSessionView: View {
   private var project: String? { noProject ? nil : projectPath ?? place?.projects.first?.path }
   private var agents: [AgentStatus] { place?.agents.menuAgents ?? [] }
   /// The agent the session starts with; nil while the computer has none.
-  private var agent: String? { agents.contains { $0.id == agentId } ? agentId : agents.first?.id }
+  private var account: NewSessionAccount? {
+    guard settled, let place, place.id == hostId else { return nil }
+    return NewSessionAccount(
+      agents: agents, settings: place.hostSettings, last: agentId, explicit: choice,
+      waiting: place.waitingForSettings || place.changingAccount, requiresChoice: place.needsSessionAccountPick)
+  }
+  private var agent: String? { account?.id }
   /// The draft's attachments while their host is the one the session starts on.
   private var attachments: DraftAttachments? { drafts?.host === host ? drafts : nil }
   private var isEmpty: Bool { prompt.isEmpty && (drafts?.isEmpty ?? true) }
-  /// The computer, agent and folder the session would start with.
-  private var startKey: String { "\(host?.id ?? "")\n\(agent ?? "")\n\(project ?? "")" }
+  private var documentLinks: [String] { drafts?.documents.map(\.link) ?? [] }
+  /// The computer, agent, folder and documents the session would start with.
+  private var startKey: String {
+    let id = agent
+    let login = agents.first { $0.id == id }?.sessionLoginID
+    return "\(host?.id ?? "")\n\(id ?? "")\n\(login ?? "")\n\(project ?? "")\n\(documentLinks.joined(separator: "\n"))"
+  }
   /// The host's prepared session, once it answered for what the page shows.
   private var preparedSession: SessionSummary? {
-    guard preparedFor == startKey, let held = host?.prepared, held.agentId == agent else { return nil }
+    guard preparedFor == startKey, let held = host?.prepared, account?.preparedID(held) != nil else { return nil }
     return held
   }
   private var options: [ConfigOption] { startOptions.config }
@@ -472,6 +486,9 @@ struct NewSessionView: View {
         keepDraft()
       }
       .onChange(of: drafts?.saved.items) { keepDraft() }
+      .onChange(of: choice) { if !isEmpty { keepDraft() } }
+      .onChange(of: draftProvider) { if !isEmpty { keepDraft() } }
+      .onChange(of: documentLinks) { keepDraft() }
       .onChange(of: drafts?.sharedFiles) { keepDraft() }
       .task(id: attachments.map(ObjectIdentifier.init)) { await attachments?.confirmRestored() }
       .onChange(of: covered) { _, covered in
@@ -511,11 +528,12 @@ struct NewSessionView: View {
     guard !ready else { return }
     ready = true
     let saved = app.draftStore.newSessionDraft()
-    if let saved, saved.draft.hasSharedFiles,
+    if let saved, saved.draft.hasSharedFiles || saved.draft.newSessionAgent != nil,
       !target.draft.isEmpty || (target.hostId != nil && target.hostId != saved.hostId)
+        || (target.agentId != nil && saved.draft.newSessionAgent != nil && target.agentId != saved.draft.newSessionAgent)
         || saved.hostId.flatMap(app.host) == nil
     {
-      // A separate, explicitly targeted composer cannot change the saved share on another computer.
+      // A separate composer cannot change a share or an account-bound draft for a different target.
       keeping = .separate
       prompt = target.draft
     } else if target.draft.isEmpty {
@@ -547,7 +565,15 @@ struct NewSessionView: View {
     settled = true
     noProject = target.noProject
     if !noProject { projectPath = target.projectPath ?? (last?.host.id == hostId ? last?.projectPath : nil) }
-    if let picked = target.agentId ?? (last?.host.id == hostId ? last?.agentId : nil) { agentId = picked }
+    // The share inbox has already saved the login from the picker. Never recapture it here.
+    if choice == nil, let id = target.agentId {
+      if target.fromShare {
+        choice = NewSessionChoice(id: id, accountID: nil)
+      } else {
+        selectAccount(id)
+      }
+    }
+    if let picked = explicitAgent ?? (last?.host.id == hostId ? last?.agentId : nil) { agentId = picked }
   }
 
   /// Takes a project on a computer, or none with nil.
@@ -561,7 +587,7 @@ struct NewSessionView: View {
   /// stays on the computer it was added on.
   private func switchHost(to next: HostModel) {
     let harness = agent.map(AgentMark.harness)
-    if drafts?.items.contains(where: { $0.sharedFile != nil }) == true {
+    if drafts?.items.contains(where: { $0.sharedFile != nil }) == true || (explicitAgent != nil && agent == nil && !isEmpty) {
       keepDraft()
       keeping = .separate
       prompt = ""
@@ -577,6 +603,7 @@ struct NewSessionView: View {
     roleModel = nil
     roleEffort = nil
     taskPins = [:]
+    choice = nil
     hostId = next.id
     let theirs = next.agents.menuAgents
     if !theirs.contains(where: { $0.id == agentId }),
@@ -586,7 +613,12 @@ struct NewSessionView: View {
     }
   }
 
+  private func selectAccount(_ id: String) {
+    choice = agents.first { $0.id == id }.map(NewSessionChoice.init) ?? NewSessionChoice(id: id, accountID: nil)
+  }
+
   private func choose(agent id: String, values chosen: [String: ConfigValue] = [:]) {
+    selectAccount(id)
     agentId = id
     values = chosen
     picks = chosen
@@ -774,7 +806,11 @@ struct NewSessionView: View {
         ModeButton(mode: mode) { ModeMenu.items(mode) { pick(mode.id, .string($0)) } }.layoutPriority(1)
       }
       Spacer(minLength: 0)
-      if let workflow {
+      if let place, agent == nil, !place.waitingForSettings, !place.changingAccount,
+        let unavailable = explicitAgent ?? (place.needsSessionAccountPick ? agents.first?.id : nil)
+      {
+        agentButton(unavailable, on: place, unavailable: true)
+      } else if let workflow {
         PopButton(items: { workflowItems }) {
           HStack(spacing: 5) {
             Image(icon: .flow).font(Typography.icon(16))
@@ -810,7 +846,7 @@ struct NewSessionView: View {
     .foregroundStyle(Palette.ink)
   }
 
-  private func agentButton(_ agent: String, on place: HostModel) -> some View {
+  private func agentButton(_ agent: String, on place: HostModel, unavailable: Bool = false) -> some View {
     let provider = effectiveProviderArg(for: agent, on: place)?.view
     let providerName = providerName(for: provider, on: place)
     let providerModel = providerModelName(for: provider, on: place)
@@ -818,20 +854,24 @@ struct NewSessionView: View {
     return Button {
       choosingAgent = true
     } label: {
-      ModelChipLabel(
-        agentId: agent, options: options, fallback: place.agentName(agent), role: role?.title,
-        providerName: providerName, modelOverride: providerModel, hideOfficialModel: hideOfficial
-      )
+      if unavailable {
+        Text("Choose another account to continue", tableName: "Yuyu")
+      } else {
+        ModelChipLabel(
+          agentId: agent, options: options, fallback: place.agentName(agent), role: role?.title,
+          providerName: providerName, modelOverride: providerModel, hideOfficialModel: hideOfficial
+        )
+      }
     }
     .buttonStyle(ComposerChipStyle(open: choosingAgent, inset: 10))
     .accessibilityLabel(
-      ComposerOptions.modelLabel(
+      unavailable ? Text("Account unavailable. Choose another account.", tableName: "Yuyu") : ComposerOptions.modelLabel(
         options, fallback: place.agentName(agent), providerName: providerName, modelOverride: providerModel,
         hideOfficialModel: hideOfficial)
     )
     .drawer(isPresented: $choosingAgent) {
       AgentPanel(
-        host: place, agentId: agent, options: options, agentOrder: place.agentOrder,
+        host: place, agentId: unavailable ? "" : agent, options: options, agentOrder: place.agentOrder,
         activeProvider: provider, baseProvider: provider,
         set: { pick($0, $1) },
         pickProvider: { pickProvider($0, agent: agent, host: place) },
@@ -839,6 +879,7 @@ struct NewSessionView: View {
           choose(agent: picked, values: chosen)
           if let selection { pickProvider(selection, agent: picked, host: place) }
         },
+        startsOnOthers: unavailable,
         roles: HostPlugins.of(place).roles, activeRole: role?.ref, pickRole: chooseRole)
     }
   }
@@ -1017,7 +1058,7 @@ struct NewSessionView: View {
   }
 
   private func effectiveProviderArg(for agent: String, on host: HostModel) -> SessionProviderArg? {
-    if let draftProvider {
+    if let draftProvider, explicitAgent == agent {
       if case .official = draftProvider, host.isOfficialDisabled(for: agent) {
         return host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
       }
@@ -1037,6 +1078,7 @@ struct NewSessionView: View {
   }
 
   private func pickProvider(_ selection: ModelMenuProviderSelection, agent: String, host: HostModel) {
+    guard self.agent == agent, self.host === host else { return }
     if selection.provider == nil, host.isOfficialDisabled(for: agent) {
       return
     }
@@ -1048,6 +1090,7 @@ struct NewSessionView: View {
       } else {
         .official
       }
+    selectAccount(agent)
     roleModel = nil
     if selection.provider != nil, let id = draftEffortId {
       values[id] = nil
@@ -1173,7 +1216,7 @@ struct NewSessionView: View {
   // MARK: The prepared session
 
   private func followPrepared() async {
-    guard let host, let agent else { return }
+    guard let host, let account else { return }
     let key = startKey
     let project = project
     setting = []
@@ -1181,14 +1224,15 @@ struct NewSessionView: View {
     host.claimPrepared(key)
     defer { host.releasePrepared(key) }
     let updates = host.updates()
-    await openPrepared(on: host, agent: agent, project: project, key: key)
+    await openPrepared(on: host, account: account, project: project, key: key)
     for await update in updates {
-      if case .connected = update { await openPrepared(on: host, agent: agent, project: project, key: key) }
+      if case .connected = update { await openPrepared(on: host, account: account, project: project, key: key) }
     }
   }
 
-  private func openPrepared(on host: HostModel, agent: String, project: String?, key: String) async {
-    let task = Task { await receivePrepared(on: host, agent: agent, project: project, key: key) }
+  private func openPrepared(on host: HostModel, account: NewSessionAccount, project: String?, key: String) async {
+    guard key == startKey, !Task.isCancelled else { return }
+    let task = Task { await receivePrepared(on: host, account: account, project: project, key: key) }
     preparation = task
     await withTaskCancellationHandler {
       await task.value
@@ -1197,12 +1241,13 @@ struct NewSessionView: View {
     }
   }
 
-  private func receivePrepared(on host: HostModel, agent: String, project: String?, key: String) async {
+  private func receivePrepared(on host: HostModel, account: NewSessionAccount, project: String?, key: String) async {
+    let agent = account.id
     let sent = values.filter { $0.key != draftEffortId }
     let providerArg = effectiveProviderArg(for: agent, on: host)
-    let opening = Task {
-      try? await host.client.prepareSession(
-        agentId: agent, projectPath: project, options: sent, provider: providerArg)
+    let opening = Task { () -> SessionSummary? in
+      guard key == startKey, host === self.host, account == self.account else { return nil }
+      return try? await account.prepare(on: host.client, project: project, options: sent, provider: providerArg)
     }
     guard let summary = await opening.value else { return }
     guard key == startKey, !Task.isCancelled else {
@@ -1222,13 +1267,14 @@ struct NewSessionView: View {
   }
 
   private func chooseRole(_ picked: YuyuRole) {
-    guard !starting else { return }
+    guard !starting, explicitAgent == nil || agent != nil else { return }
     if role?.ref == picked.ref {
       role = nil
       roleModel = nil
       roleEffort = nil
       return
     }
+    if let agent { selectAccount(agent) }
     role = picked
     roleModel = picked.suggests.model
     roleEffort = picked.suggests.effort
@@ -1249,6 +1295,7 @@ struct NewSessionView: View {
         draftEffortId = nil
         draftProvider = nil
       }
+      selectAccount(found.id)
       agentId = found.id
     } else if let agent {
       agentId = agent
@@ -1256,6 +1303,7 @@ struct NewSessionView: View {
   }
 
   private func pick(_ id: String, _ value: ConfigValue) {
+    if let agent { selectAccount(agent) }
     picks[id] = value
     let category = options.first(where: { $0.id == id })?.category
     let isModel = category == .model
@@ -1350,6 +1398,12 @@ struct NewSessionView: View {
 
   private func restoreDraft(_ saved: (draft: SessionDraft, hostId: String?)) {
     prompt = saved.draft.text
+    if let id = saved.draft.newSessionAgent, let owner = saved.hostId.flatMap(app.host),
+      target.hostId == nil || target.hostId == owner.id, target.agentId == nil || target.agentId == id {
+      draftProvider = saved.draft.newSessionProvider
+      choice = saved.draft.newSessionChoice
+      hostId = owner.id
+    }
     guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty || !saved.draft.surfaces.isEmpty,
       let owner = saved.hostId.flatMap(app.host)
     else { return }
@@ -1374,9 +1428,27 @@ struct NewSessionView: View {
     let items = drafts?.saved.items ?? []
     let shared = drafts?.sharedFiles ?? []
     let documents = drafts?.saved.surfaces.filter { DraftAttachments.isDocument($0.ref) } ?? []
-    app.draftStore.saveNewSession(
-      SessionDraft(text: prompt, items: items, surfaces: documents, sharedFiles: shared),
-      on: items.isEmpty && shared.isEmpty && documents.isEmpty ? nil : drafts?.host?.id)
+    var draft = SessionDraft(text: prompt, items: items, surfaces: documents, sharedFiles: shared)
+    draft.newSessionAgent = explicitAgent
+    draft.newSessionAccountID = choice?.accountID
+    draft.newSessionProvider = draftProvider
+    let owner =
+      items.isEmpty && shared.isEmpty && documents.isEmpty ? (explicitAgent == nil ? nil : hostId) : drafts?.host?.id
+    app.draftStore.saveNewSession(draft, on: owner)
+  }
+
+  private func finishSubmittedDraft(
+    _ submitted: String, choice selected: NewSessionChoice?, key: String, store: DraftStore, revision: Int
+  ) -> Bool {
+    guard store === app.draftStore else { return false }
+    guard prompt == submitted, choice == selected, startKey == key else {
+      // The reply can arrive before SwiftUI delivers the editor's onChange.
+      if prompt != submitted && store.newSessionRevision == revision { keepDraft() }
+      return false
+    }
+    guard keeping == .separate || store.clearNewSession(ifUnchanged: revision) else { return false }
+    keeping = .sent
+    return true
   }
 
   private func followHost() {
@@ -1394,12 +1466,16 @@ struct NewSessionView: View {
       return
     }
     guard canStart, let host, let agent else { return }
+    let key = startKey
     let projectPath = project
     starting = true
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let attachments = attachments
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
-    let key = startKey
+    let submitted = prompt
+    let selected = choice
+    let store = app.draftStore
+    let revision = store.newSessionRevision
     let roleRef = role?.ref
     let base = projectPath.flatMap { WorktreeChoice.shared.base(host: host.id, project: $0) }
     let worktree = projectPath.flatMap { path in
@@ -1410,13 +1486,13 @@ struct NewSessionView: View {
       defer { starting = false }
       if !values.isEmpty { await preparation?.value }
       for task in setting { await task.value }
-      guard key == startKey, roleRef == role?.ref else { return }
+      guard key == startKey, host === self.host, roleRef == role?.ref else { return }
       do {
         let providerArg = effectiveProviderArg(for: agent, on: host)
         let preparedId = preparedSession?.id
         let (config, effective, cachedEffort) = startOptions
         let options = config.filter { $0.id != cachedEffort }.startValues(picks: effective)
-        let picked = SessionStart.Picks(options: picks, provider: draftProvider, base: base)
+        let picked = SessionStart.Picks(options: picks, provider: explicitAgent == agent ? draftProvider : nil, base: base)
         let summary = try await SendOnce.shared.startSession(
           SessionStart(
             agentId: agent, projectPath: projectPath, prompt: content,
@@ -1424,9 +1500,11 @@ struct NewSessionView: View {
             worktree: worktree, role: roleRef, provider: providerArg, picks: picked),
           on: host.id, client: host.client)
         if worktree != nil { WorktreeChoice.shared.slug = nil }
-        if keeping != .separate { app.draftStore.saveNewSession(SessionDraft(text: ""), on: nil) }
-        keeping = .sent
-        attachments?.sent()
+        if self.attachments === attachments,
+          finishSubmittedDraft(submitted, choice: selected, key: key, store: store, revision: revision)
+        {
+          attachments?.sent()
+        }
         host.session(summary.id).started(summary, config: config, prompt: content)
         app.openStarted(SessionRef(hostId: host.id, sessionId: summary.id))
       } catch {
@@ -1470,7 +1548,8 @@ struct NewSessionView: View {
   }
 
   private func firstToStepAgent() {
-    guard firstOff, let capable = agents.first(where: { StepAgents.canDoSteps($0.id) }) else { return }
+    guard explicitAgent == nil || agent != nil, firstOff, let capable = agents.first(where: { StepAgents.canDoSteps($0.id) }) else { return }
+    selectAccount(capable.id)
     agentId = capable.id
     values = [:]
     picks = [:]
@@ -1481,7 +1560,9 @@ struct NewSessionView: View {
   private func chose(_ pick: StepPick?, for choice: StepChoice, host: HostModel) {
     guard choice.index > 0 else {
       guard let pick else { return }
-      if pick.agentId != agent {
+      let previous = agent
+      selectAccount(pick.agentId)
+      if pick.agentId != previous {
         agentId = pick.agentId
         draftProvider = nil
         values = StepPicks.values(pick, on: host)
@@ -1511,8 +1592,13 @@ struct NewSessionView: View {
 
   private func startTask(_ entry: WorkflowEntry) {
     guard entry.usable, let host, let agent, let project else { return }
+    let key = startKey
     starting = true
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    let submitted = prompt
+    let selected = choice
+    let store = app.draftStore
+    let revision = store.newSessionRevision
     let start = TaskStart(
       projectPath: project, workflowId: entry.id, text: text, pace: pace, agentId: agent,
       options: options.filter { $0.category != .mode }.startValues(picks: values),
@@ -1521,11 +1607,14 @@ struct NewSessionView: View {
     Task {
       defer { starting = false }
       for task in waiting { await task.value }
+      guard key == startKey, host === self.host else { return }
       do {
         let view = try await host.client.startTask(start)
-        prompt = ""
-        pace = .balanced
-        taskPins = [:]
+        if finishSubmittedDraft(submitted, choice: selected, key: key, store: store, revision: revision) {
+          prompt = ""
+          pace = .balanced
+          taskPins = [:]
+        }
         app.openStarted(TaskRef(hostId: host.id, taskId: view.id))
       } catch {
         failure = error.localizedDescription

@@ -62,6 +62,10 @@ export struct WorkflowStopDialog {
     return id === this.found || this.store.findSession(id) !== undefined ? id : '';
   }
 
+  private quiet(): boolean {
+    return this.store.reduceMotion || this.still;
+  }
+
   private words(): string {
     const task = this.task();
     const copy = returnCopy(this.lang);
@@ -105,7 +109,7 @@ export struct WorkflowStopDialog {
       if (stops && this.stopping) {
         TurnDots({
           phase: 'chase', color: this.palette.danger, dotGridSize: 14,
-          reduceMotion: this.store.reduceMotion || this.still,
+          reduceMotion: this.quiet(),
         });
       }
       Text(label)
@@ -179,6 +183,6 @@ export struct WorkflowStopDialog {
     }
     .width('100%')
     .height('100%')
-    .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Curve.EaseOut }));
+    .transition(TransitionEffect.OPACITY.animation({ duration: this.quiet() ? 0 : 160, curve: Curve.EaseOut }));
   }
 }

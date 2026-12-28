@@ -989,7 +989,7 @@ export struct YuyuRoutineCardsPage {
   @Prop onlyHostId: string = '';
 
   build() {
-    if (BuildProfile.DEBUG === true && routineGalleryScene(AppStorage.get<string>('kettu_demo_launch'))) {
+    if (BuildProfile.DEBUG && routineGalleryScene(AppStorage.get<string>('kettu_demo_launch'))) {
       YuyuRoutineCardsGallery({
         palette: this.palette, language: this.language, isDark: this.isDark, textSizeIndex: this.textSizeIndex,
         topInset: this.topInset, bottomInset: this.bottomInset, reduceMotion: this.reduceMotion, onLeave: this.onLeave,

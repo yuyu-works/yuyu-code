@@ -15,6 +15,7 @@ import type { RowDef, SectionDef } from './model'
 import {
   NotificationPreview,
   NotificationSwitch,
+  NotificationToastDuration,
   WebNotificationsNote,
 } from './notification-controls'
 import { PromptCacheDropNotice, PromptCacheExpiryNotice } from './conversation-controls'
@@ -76,6 +77,14 @@ export function useNotificationsSection(): SectionDef {
       setting: 'notifications.error',
       group: when,
       render: () => <NotificationSwitch field="error" label={t('notifications.error.name')} />,
+    },
+    {
+      id: 'sub-sessions',
+      setting: 'notifications.sub-sessions',
+      group: when,
+      render: () => (
+        <NotificationSwitch field="subSessions" label={t('notifications.subSessions.name')} />
+      ),
     },
     {
       id: 'bot-work',
@@ -141,6 +150,12 @@ export function useNotificationsSection(): SectionDef {
       render: () => (
         <PromptCacheExpiryNotice label={t('conversation.promptCacheExpiryNotice.name')} />
       ),
+    },
+    {
+      id: 'toast-duration',
+      setting: 'notifications.toast-duration',
+      group: how,
+      render: () => <NotificationToastDuration label={t('notifications.toastDuration.name')} />,
     },
     {
       id: 'sound',

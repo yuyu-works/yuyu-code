@@ -401,19 +401,24 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
     ) { it.id }
     val lastRuns = state.tasks.filter { it.archivedAt == null && it.from != null }
         .groupBy { it.from?.sessionId }.mapValues { (_, runs) -> runs.maxBy { it.createdAt } }
-    val steps = state.tasks.flatMapTo(hashSetOf()) { it.steps.mapNotNull { step -> step.sessionId } }
-    val listedSteps = liveTasks.flatMapTo(hashSetOf()) { it.steps.mapNotNull { step -> step.sessionId } }
+    val listedSteps = liveTasks.flatMapTo(hashSetOf()) { it.startedSteps.flatMap { step -> step.sessionIds } }
 
-    // What a step started stands below its workflow. Once that is out of the list, nothing here
-    // leads to it any more, so it has a row of its own.
+    // What a step started stands below its workflow for as long as that has a row and knows the
+    // session: an older host names only the one of a step's last round. Once nothing here leads to
+    // it, it has a row of its own.
     fun hasParentRow(session: SessionSummary): Boolean {
         val seen = hashSetOf(session.id)
         var parent = session.parentId
         while (parent != null && seen.add(parent)) {
-            if (parent in steps) return parent in listedSteps
-            parent = byId[parent]?.takeIf { it.origin == SessionOrigin.SUBAGENT }?.parentId
+            if (parent in listedSteps) return true
+            val above = byId[parent] ?: return false
+            when (above.origin) {
+                SessionOrigin.TASK -> return false
+                SessionOrigin.SUBAGENT -> parent = above.parentId
+                else -> return true
+            }
         }
-        return session.parentId in byId
+        return false
     }
 
     val nodes = mutableListOf<HomeNode>()
@@ -436,23 +441,22 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
     for (task in liveTasks) {
         val seen = mutableSetOf<String>()
         val childRows = mutableListOf<HomeChild>()
-        val startedSteps = task.steps
-            .filter { it.rounds > 0 && it.startedAt != null }
-            .sortedWith(compareBy<TaskStepSummary> { it.startedAt ?: 0.0 }.thenBy { it.id })
-        for (step in startedSteps) {
+        for (step in task.startedSteps) {
             val stepSession = step.sessionId?.let { byId[it] }
             val stepSubagents = step.sessionId?.let { agents[it].orEmpty() } ?: emptyList()
             childRows.add(HomeChild(session = stepSession, step = step, level = 1, subagents = stepSubagents))
-            val sid = step.sessionId
-            if (sid != null && seen.add(sid)) {
-                childRows.addAll(collectChildren(sid, 2, seen))
-            }
+            for (id in step.sessionIds) if (seen.add(id)) childRows.addAll(collectChildren(id, 2, seen))
         }
         nodes.add(HomeNode(host = host, hostState = state, task = task, children = childRows))
     }
 
     return pairedWorkflows(nodes.sortedByDescending { it.updatedAt }, { it.parentId }, { it.task })
 }
+
+/** The steps a workflow has a row for, in the order they began. */
+private val TaskSummary.startedSteps: List<TaskStepSummary>
+    get() = steps.filter { it.rounds > 0 && it.startedAt != null }
+        .sortedWith(compareBy<TaskStepSummary> { it.startedAt ?: 0.0 }.thenBy { it.id })
 
 /** Resolves a project's display name on this host. */
 internal fun HostUiState.projectDisplayName(path: String): String {

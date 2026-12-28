@@ -286,6 +286,7 @@ fun UsageTabScreen(
     hostIdFilter: String? = null,
     accountAgentId: String? = null,
     accountPlanKey: String? = null,
+    fromSubscription: Boolean = false,
     onBack: (() -> Unit)? = null,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -299,23 +300,25 @@ fun UsageTabScreen(
     // Filter state: computer, agent, scope, time range, metric (persisted across visits)
     var localHostFilter by remember(hostIdFilter) { mutableStateOf(hostIdFilter) }
     val effectiveHostId = hostIdFilter ?: localHostFilter ?: appState.hostFilter
-    val allHosts = appState.hosts
+    // An earlier login can have cached usage for the same host ID.
+    val usageCache = remember(fromSubscription) { if (fromSubscription) UsageSessionCacheStore() else UsageSessionCache }
+    val allHosts = if (fromSubscription) appState.hosts.filter { it.id == hostIdFilter } else appState.hosts
     val targetHosts = remember(allHosts, effectiveHostId) {
         if (effectiveHostId == null) allHosts else allHosts.filter { it.id == effectiveHostId }
     }
 
     val pinnedAgent = accountAgentId.takeIf { subscriptionPlansEnabled }
-    var selectedAgentFilter by remember(pinnedAgent) { mutableStateOf(pinnedAgent ?: UsageSessionCache.keptAgent) }
-    var usageScope by remember { mutableStateOf(UsageSessionCache.keptScope) }
-    var usageRange by remember { mutableStateOf(UsageSessionCache.keptRange) }
-    var metric by remember { mutableStateOf(UsageSessionCache.keptMetric) }
+    var selectedAgentFilter by remember(pinnedAgent) { mutableStateOf(pinnedAgent ?: usageCache.keptAgent) }
+    var usageScope by remember { mutableStateOf(usageCache.keptScope) }
+    var usageRange by remember { mutableStateOf(usageCache.keptRange) }
+    var metric by remember { mutableStateOf(usageCache.keptMetric) }
 
     // Sync filter state back into session cache so returning to Usage preserves selections
     SideEffect {
-        UsageSessionCache.keptRange = usageRange
-        if (pinnedAgent == null) UsageSessionCache.keptAgent = selectedAgentFilter
-        UsageSessionCache.keptScope = usageScope
-        UsageSessionCache.keptMetric = metric
+        usageCache.keptRange = usageRange
+        if (pinnedAgent == null) usageCache.keptAgent = selectedAgentFilter
+        usageCache.keptScope = usageScope
+        usageCache.keptMetric = metric
     }
 
     // Generation-tracked usage loader (atomic snapshot, cancellation-safe, timeout-bounded)
@@ -323,7 +326,7 @@ fun UsageTabScreen(
         UsagePageCoordinator(
             scope = scope,
             calendar = cal,
-            cache = UsageSessionCache,
+            cache = usageCache,
         )
     }
     DisposableEffect(coordinator) {
@@ -739,6 +742,7 @@ fun UsageTabScreen(
                         nowMs = nowMs,
                         displayMode = appState.planLimitDisplayMode,
                         offlineHosts = offlineHosts,
+                        usageCache = usageCache,
                         isZh = isZh,
                     )
                 }
@@ -1153,6 +1157,7 @@ private fun UsageHelloHeader(
     nowMs: Double,
     displayMode: PlanLimitDisplayMode,
     offlineHosts: List<HostModel>,
+    usageCache: UsageSessionCacheStore,
     isZh: Boolean,
 ) {
     val colors = Palette.colors
@@ -1235,7 +1240,7 @@ private fun UsageHelloHeader(
         }
         offlineHosts.forEach { host ->
             val hState by host.state.collectAsState()
-            val savedReadAt = UsageSessionCache.lastReadAtMs(host.id)
+            val savedReadAt = usageCache.lastReadAtMs(host.id)
             val note = if (savedReadAt != null) {
                 trU(
                     isZh,

@@ -22,8 +22,6 @@ data class TaskUiState(
     val scroll: Int = 0,
     /** The step whose card was unfolded. */
     val unfolded: String? = null,
-    /** What is half typed for its steps. */
-    val draft: String = "",
     val cachedView: TaskView? = null,
 )
 
@@ -39,8 +37,8 @@ interface TaskScreenStateBackend {
 internal fun taskStateKey(ref: TaskRef): String = "${ref.hostId}/${ref.taskId}"
 
 /**
- * Manages persisted view-mode preferences and in-memory per-task UI state (where the page was left,
- * unsent notes, and the latest loaded snapshot) for [TaskScreen].
+ * Manages persisted view-mode preferences and in-memory per-task UI state (where the page was left
+ * and the latest loaded snapshot) for [TaskScreen].
  *
  * View-mode choices persist across app restarts via [TaskScreenStateBackend], while the rest
  * survives going to the workflow's conversation and back within the running process.
@@ -94,13 +92,6 @@ class TaskScreenStateStore(
     /** Returns the cached in-memory UI state for [ref], if any. */
     fun stateFor(ref: TaskRef): TaskUiState? = synchronized(lock) {
         inMemoryStates[taskStateKey(ref)]
-    }
-
-    fun saveDraft(ref: TaskRef, text: String) = synchronized(lock) {
-        val key = taskStateKey(ref)
-        val existing = inMemoryStates.remove(key) ?: TaskUiState()
-        inMemoryStates[key] = existing.copy(draft = text)
-        trimInMemoryLocked()
     }
 
     /** Records where the page of [ref] was left. */

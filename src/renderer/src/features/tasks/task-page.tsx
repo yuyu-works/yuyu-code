@@ -22,6 +22,7 @@ import {
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
   getTaskStepDraftVersion,
+  resolveFocusNeedDocumentId,
   resolveTaskComposerStepId,
   resolveTaskStepSendMode,
   resolveTaskWorkbenchLayout,
@@ -79,13 +80,20 @@ import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { retryTaskLists, useTaskAbsence } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openNewSession, setTaskFlow } from '@renderer/stores/view'
+import {
+  openArtifact,
+  openArtifactTab,
+  openNewSession,
+  setTaskFlow,
+  taskPanel,
+} from '@renderer/stores/view'
 import { KeptWorktreesCard } from './kept-worktrees'
 import { Flowchart } from './flowchart'
-import { latestRound, progressText, stepTitle, workflowTitle } from './model'
+import { latestRound, needKey, progressText, stepTitle, workflowTitle } from './model'
 import {
   ensureStepAttachmentsUploaded,
   readStepAttachments,
@@ -141,6 +149,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [inspectorPref, setInspectorPref] = useState<boolean | null>(null)
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
+  const [focusNeed, setFocusNeed] = useState<{ key: string; nonce: number } | null>(null)
   // A step that is not at work, whose details asked for the line that runs it again.
   const [redoing, setRedoing] = useState<string | null>(null)
   // The switch went to a conversation that is gone.
@@ -188,10 +197,30 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       ? inspectorTab === 'needs'
       : inspectorTab === 'needs' || (inspectorTab === 'step' && openStepId === need.stepId))
   const handleFocusNeed = () => {
-    if (!need) return
-    if (need.kind !== 'circuit_breaker') setSelectedStepId(need.stepId)
-    setInspectorPref(true)
-    setUserTab(need.kind === 'circuit_breaker' ? 'needs' : 'step')
+    if (!view || view.needs.length === 0) return
+    const firstNeed = view.needs[0]!
+    setFocusNeed((prev) => ({ key: needKey(firstNeed), nonce: (prev?.nonce ?? 0) + 1 }))
+    if (firstNeed.kind === 'circuit_breaker') {
+      if (!inspectorOpen) {
+        setInspectorPref(true)
+      }
+      setUserTab('needs')
+      return
+    }
+    setSelectedStepId(firstNeed.stepId)
+    if (!inspectorOpen) {
+      setInspectorPref(true)
+    }
+    setUserTab('step')
+    const docId = resolveFocusNeedDocumentId(view, firstNeed, useArtifactsStore.getState().hidden)
+    if (docId) {
+      const hasSidePanel = Boolean(task && (task.worktreePath ?? task.projectPath))
+      if (hasSidePanel) {
+        openArtifactTab(taskPanel(view.id), docId, { preview: true })
+      } else {
+        openArtifact(docId)
+      }
+    }
   }
 
   // Shown, it counts as read, but for the user's own mark, which opening it took back already.
@@ -236,6 +265,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         />
       )}
       {view && need && !away && !needShown && <NeedNotice view={view} onGo={handleFocusNeed} />}
+      {view && <PendingRemoteStops view={view} />}
       {view && <KeptWorktreesCard view={view} />}
     </>
   )
@@ -310,6 +340,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           tab={inspectorTab}
           redoing={writes}
           onTabChange={setUserTab}
+          focusNeed={focusNeed}
           onRedo={(on) => setRedoing(on ? effectiveStepId : null)}
           onClose={() => {
             setInspectorPref(false)
@@ -647,6 +678,43 @@ function NeedNotice({ view, onGo }: { view: TaskView; onGo: () => void }) {
         </Button>
       }
     />
+  )
+}
+
+/** Says which steps on other computers still wait to be stopped, and whether that needs one back. */
+function PendingRemoteStops({ view }: { view: TaskView }) {
+  const { t, i18n } = useTranslation('tasks')
+  const pending = view.pendingRemoteStops ?? []
+  const fmt = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
+  const line = (
+    items: typeof pending,
+    key: 'inspector.pendingRemoteStop' | 'inspector.pendingRemoteStopRetry',
+  ) =>
+    items.length > 0 && (
+      <Notice
+        icon={Alert02Icon}
+        title={t(key, {
+          hosts: fmt.format([...new Set(items.map((item) => item.hostName ?? item.hostId))]),
+          steps: fmt.format([
+            ...new Set(
+              items.map((item) => stepPrefixOf(view.workflow, item.stepId, i18n.language)),
+            ),
+          ]),
+          count: items.length,
+        })}
+      />
+    )
+  return (
+    <>
+      {line(
+        pending.filter((item) => (item.reason ?? 'offline') === 'offline'),
+        'inspector.pendingRemoteStop',
+      )}
+      {line(
+        pending.filter((item) => item.reason === 'failed'),
+        'inspector.pendingRemoteStopRetry',
+      )}
+    </>
   )
 }
 

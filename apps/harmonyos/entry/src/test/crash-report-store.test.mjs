@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +7,8 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { launch as launchApp } from './external-arrival.mjs';
 import * as words from '../main/ets/yuyu/YuyuReportText.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { recordReportRetries } from './report-retry.mjs';
 
 const reasons = {
   UNKNOWN: 0, ABILITY_NOT_RESPONDING: 1, NORMAL: 2, CPP_CRASH: 3, JS_ERROR: 4, APP_FREEZE: 5,
@@ -35,7 +36,7 @@ function fixture(t) {
     writeSync: (fd, data) => env.shortWrite ? 0 : fs.writeSync(fd, data),
   };
   const parts = {
-    ...kit, fileIo, accountScopeKey: () => env.scope, accountSession: env.accountSession,
+    ...kit, util: { generateRandomUUID: randomUUID }, fileIo, accountScopeKey: () => env.scope, accountSession: env.accountSession,
     securityLock: env.securityLock, getAppVersionName: () => env.version, deviceInfo: env,
     AbilityConstant: { LastExitReason: reasons },
     cryptoFramework: {
@@ -59,6 +60,19 @@ function fixture(t) {
   const files = () => fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('.json')).map(p => join(root, p));
   return { root, env, launch, create, start, files, parts: { ...parts, EXIT_KEEP_MS } };
 }
+
+test('submission number follows the crash description across restarts without storing it', t => {
+  const { start, files } = fixture(t);
+  const store = start('CPP_CRASH');
+  const [draft] = store.list();
+  assert.match(draft.submissionId, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+  assert.equal(store.submissionId(draft.id, 'first description'), draft.submissionId);
+  assert.equal(start().submissionId(draft.id, 'first description'), draft.submissionId);
+  const changed = start().submissionId(draft.id, 'changed description');
+  assert.notEqual(changed, draft.submissionId);
+  assert.equal(start().submissionId(draft.id, 'changed description'), changed);
+  assert.doesNotMatch(fs.readFileSync(files()[0], 'utf8'), /description|assistantConsent/);
+});
 
 test('only process crashes, freezes and script errors produce reports, never a message alone', t => {
   const { start, env, files } = fixture(t);
@@ -85,7 +99,7 @@ test('raw diagnostics, paths, account fields and arbitrary build strings never r
     const raw = fs.readFileSync(path, 'utf8');
     assert.doesNotMatch(path + raw, /private|alice|users|ABCD|official|login|pairing/i);
     assert.deepEqual(Object.keys(JSON.parse(raw)).sort(),
-      ['api', 'at', 'checkFeedback', 'detail', 'estimated', 'kind', 'seen', 'version']);
+      ['api', 'at', 'checkFeedback', 'detail', 'estimated', 'kind', 'seen', 'submissionId', 'version']);
     assert.ok(Buffer.byteLength(raw) <= 512);
   }
 });
@@ -175,6 +189,7 @@ function review(t, signedIn = true) {
   const calls = [];
   const policy = kit.evaluateInstancePolicy(kit.createOfficialInstanceRecord(), '1.2.3', env.now, {});
   const store = { hosts: [], cloudEnabledByHost: {}, textSizeIndex: 2 };
+  env.accountSession.supportsReportAssistant = async () => false;
   env.accountSession.submitReport = async (report, version, host, allowed) => {
     assert.equal(host, '');
     assert.ok(allowed());
@@ -234,6 +249,49 @@ test('Help opens one full preview offline and exports exactly that description w
   tap(zh, /卡死/);
   assert.match(textOn(zh), /保存手机压缩包/);
   assert.doesNotMatch(textOn(zh), /TypeError|发送问题报告/);
+});
+
+test('a crash preview cannot carry report assistance to another draft', async t => {
+  const { show, env } = review(t);
+  env.accountSession.supportsReportAssistant = async () => true;
+  const page = show();
+  tap(page, /Script error/);
+  await settle();
+  assert.ok(page.assistantAvailable);
+  assert.equal(page.assistantConsent, false);
+  page.assistantConsent = true;
+  tap(page, /Back/);
+  tap(page, /Freeze/i);
+  await settle();
+  assert.equal(page.assistantConsent, false);
+  const choices = [];
+  env.accountSession.submitReport = async (...args) => { choices.push(args[4]); return 'KR-123ABC'; };
+  await page.send();
+  assert.deepEqual(choices, [false]);
+});
+
+test('checking an uncertain crash report requires fresh consent on the same preview', async t => {
+  const { show, env, crashReports } = review(t);
+  const uploads = recordReportRetries(env.accountSession);
+  const page = show();
+  tap(page, /Script error/);
+  await settle();
+  all(page, 'Toggle')[0].onChange[0](true);
+  await page.send();
+  await page.send();
+  tap(page, /I checked my feedback list/);
+  assert.equal(uploads.length, 1);
+  await page.send();
+  assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], []]);
+
+  all(page, 'Toggle')[0].onChange[0](true);
+  await page.send();
+  assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], [], ['v1']]);
+  const ids = uploads.map(form => form.get('submissionId'));
+  assert.match(ids[0], /^[a-f0-9-]{36}$/);
+  assert.equal(new Set(ids).size, 1);
+  assert.equal(page.receipt, 'KR-123ABC');
+  assert.deepEqual(crashReports.list().map(draft => draft.kind), ['freeze']);
 });
 
 test('manual upload requires an eligible service and a valid receipt removes only the reviewed report', async t => {

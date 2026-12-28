@@ -12,6 +12,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   container: ui-as-main / inline-size;
 }
 .kbn {
@@ -4162,6 +4163,13 @@ button.kbs-crumb:hover {
 .kbp-ask--clickable:hover {
   background: var(--bg-hover);
 }
+.kbp-ask--grant .kbp-it__t,
+.kbp-ask--grant .kbp-it__d {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .kbp-ask .kbp-it__tile {
   background: color-mix(in srgb, var(--attention-dot) 10%, transparent);
   color: var(--attention);

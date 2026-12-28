@@ -9,7 +9,7 @@
 import { showAppAlert } from '../state/AppAlert';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { vibrator } from '@kit.SensorServiceKit';
-import { AGENT_DOT_COLORS, isAgentNameTooLong, normalizedAgentName } from '@yuyu/kit';
+import { AGENT_DOT_COLORS, isAgentNameTooLong, manualSetupHint, normalizedAgentName } from '@yuyu/kit';
 import type {
   AgentDotColor,
   AgentProviderInfo,
@@ -85,8 +85,10 @@ export struct HostAgentDetailPage {
   private extrasLoaded: boolean = false;
 
   aboutToAppear(): void {
+    this.closed = false;
     this.syncFromAgent(true);
     if (this.online()) {
+      if (this.store.hostSettingsByHost[this.hostId] === undefined) void this.store.refreshHostSettings(this.hostId);
       if (this.agent() === undefined) {
         this.loadingAgent = true;
       }
@@ -279,31 +281,38 @@ export struct HostAgentDetailPage {
     if (next !== undefined) this.autoCompact = next;
   }
 
-  private confirmRemoveAgent(name: string): void {
+  private accountLabel(): string {
+    return [this.agent()?.name ?? '', this.accountEmail(), this.agentId].filter((s: string): boolean => !!s).join(' · ');
+  }
+
+  private setDefault(): void {
+    const hostId = this.hostId;
+    const agentId = this.agentId;
+    void this.change((): Promise<void> => this.store.setHostDefaultAgent(hostId, agentId, (): boolean =>
+      !this.closed && this.hostId === hostId && this.agentId === agentId));
+  }
+
+  private confirmRemoveAgent(): void {
     const copy = yuyuAgentText(this.strings.language);
     const hostId = this.hostId;
     const agentId = this.agentId;
+    const open = (): boolean => !this.closed && this.hostId === hostId && this.agentId === agentId;
+    const current = this.store.hostAccountGuard(hostId, agentId, open);
     showAppAlert(this.getUIContext(), {
-      title: copy.removeTitle.replace('{name}', name),
-      message: copy.removeMessage,
+      title: copy.removeTitle.replace('{name}', this.accountLabel()),
+      message: copy.removeMessage.replace('{host}', this.hostName()),
       primaryButton: { value: hostAdminStrings(this.strings.language).cancel, action: (): void => {} },
       secondaryButton: {
         value: hostAdminStrings(this.strings.language).remove,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.change(async (): Promise<void> => {
-            await this.store.removeHostAgent(hostId, agentId);
-          }).then((removed: boolean): void => {
-            if (removed && !this.closed && this.hostId === hostId && this.agentId === agentId) this.onBack();
-          });
+          void this.change((): Promise<void> => this.store.removeHostAgent(hostId, agentId, current))
+            .then((removed: boolean): void => {
+              if (removed && open()) this.onBack();
+            });
         },
       },
-    }, (): boolean => !this.closed && this.hostId === hostId && this.agentId === agentId &&
-      this.agent() !== undefined,
-      (): void => {
-        const agent = this.agent();
-        if (agent !== undefined) this.confirmRemoveAgent(agent.name);
-      });
+    }, current, (): void => {});
   }
 
   private promptCacheLabel(value: string): string {
@@ -453,6 +462,32 @@ export struct HostAgentDetailPage {
         palette: this.palette, language: this.strings.language,
       });
     }.width('100%');
+    if (this.agent()?.registered !== false) {
+      Text(yuyuAgentText(this.strings.language).viewing.replace('{name}', this.accountLabel())).fontSize(scaledFont(13, this.store.textSizeIndex))
+        .fontColor(this.palette.ink2).width('100%').margin({ top: 6 });
+      if (this.store.hostSettingsByHost[this.hostId]?.general.defaultAgent !== undefined &&
+        this.store.canSetHostDefaultAgent(this.hostId, this.agentId)) {
+        if (this.store.configuredStartAgentId(this.hostId) === this.agentId) {
+          Text(yuyuAgentText(this.strings.language).defaultLabel)
+            .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).padding(6).borderRadius(8).margin({ top: 8 });
+        } else {
+          Button(yuyuAgentText(this.strings.language).setDefault)
+            .width('100%').constraintSize({ minHeight: 44 }).borderRadius(12).margin({ top: 8 })
+            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).enabled(this.online() && !this.busy)
+            .accessibilityText(yuyuAgentText(this.strings.language).setDefault + ' ' + this.accountLabel())
+            .onClick((): void => this.setDefault());
+        }
+      }
+      Button(yuyuAgentText(this.strings.language).removeAccount)
+        .width('100%').constraintSize({ minHeight: 44 }).borderRadius(12).margin({ top: 8 })
+        .fontSize(scaledFont(14, this.store.textSizeIndex))
+        .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
+        .accessibilityText(yuyuAgentText(this.strings.language).removeAccount + ' ' + this.accountLabel())
+        .enabled(this.online() && !this.busy && this.store.hostSettingsByHost[this.hostId]?.disabledAgents !== undefined)
+        .onClick((): void => this.confirmRemoveAgent());
+    }
   }
 
   @Builder
@@ -862,7 +897,10 @@ export struct HostAgentDetailPage {
                 .onClick((): void => { this.showLogSheet = true; });
               }
 
-              if (!this.agent()!.installed && !this.agent()!.custom) {
+              if (this.agent()!.manualSetup !== undefined) {
+                Text(manualSetupHint(this.agent()!, this.strings.language))
+                  .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+              } else if (!this.agent()!.installed && !this.agent()!.custom) {
                 Button(hostAdminStrings(this.strings.language).agentInstallAction)
                   .width('100%').height(42).borderRadius(12)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
@@ -898,14 +936,7 @@ export struct HostAgentDetailPage {
                 }
               }
 
-              if (this.agent()!.custom) {
-                Button(hostAdminStrings(this.strings.language).remove)
-                  .width('100%').height(40).borderRadius(12)
-                  .fontSize(scaledFont(14, this.store.textSizeIndex))
-                  .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
-                  .enabled(this.online() && !this.busy)
-                  .onClick((): void => this.confirmRemoveAgent(this.agent()!.name));
-              } else if (this.agent()!.supportsUninstall) {
+              if (this.agent()!.registered === false && !this.agent()!.custom && this.agent()!.supportsUninstall) {
                 if (this.confirmRemove) {
                   Row({ space: 10 }) {
                     Button(hostAdminStrings(this.strings.language).cancel)

@@ -293,7 +293,10 @@ describe('what the Remote Desktop plugin left', () => {
     }
     await start()
     disk.before = null
-    expect(changes[0]).toBe(settingsFile())
+    const settingsWrite = changes.indexOf(settingsFile())
+    expect(settingsWrite).toBeGreaterThanOrEqual(0)
+    for (const before of changes.slice(0, settingsWrite))
+      expect(before).toMatch(/^.*settings\.json\.lock(?:\.kettu-[a-f0-9]+\.tmp)?$/)
     expect(changes).toEqual(expect.arrayContaining([pluginFiles(), registryFile()]))
     for (const at of [...cuts, data]) {
       const settings = await start(at)

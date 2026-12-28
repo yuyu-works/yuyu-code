@@ -468,7 +468,7 @@ struct ComputerSections: View {
           if installed > 0 { Text("\(installed) installed") }
         }
         row("New sessions", .newSession, to: .hostSettings(host.id)) {
-          if let agent = admin.settings?.general.defaultAgent { Text(verbatim: host.agentName(agent)) }
+          if let agent = host.sessionDefault { Text(verbatim: host.agentName(agent)) }
         }
       }
     } header: {
@@ -662,8 +662,8 @@ private struct ComputerAgentRow: View {
     let plan =
       agent.account?.plan ?? agent.account?.email ?? agent.accountLines.first
       ?? (bound.isEmpty ? agent.providerLine : bound.map(\.provider.name).joined(separator: " · "))
-    let isDefault = host.adminIfCreated?.settings?.general.defaultAgent == agent.id
-    let parts = [plan, isDefault ? String(localized: "Default") : nil].compactMap(\.self)
+    let isDefault = host.isDefaultAgent(agent)
+    let parts = [plan, isDefault ? String(localized: "New session default", table: "Yuyu") : nil].compactMap(\.self)
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 

@@ -142,6 +142,7 @@ export interface WorkflowReturnCopy {
   unstarted: string;
   picking: string;
   changes: string;
+  codeChanges: string;
   unfold: string;
   choose: string;
   chooseWho: string;
@@ -325,6 +326,7 @@ const english: WorkflowReturnCopy = {
   unstarted: 'Not started',
   picking: 'Picking who’s next',
   changes: 'Changes so far',
+  codeChanges: 'Code changes',
   unfold: 'Shows more of this step',
   choose: 'Chooses who does it',
   chooseWho: 'Choose who does it',
@@ -508,6 +510,7 @@ const chinese: WorkflowReturnCopy = {
   unstarted: '没开始',
   picking: '正在选下一步的人',
   changes: '做到一半的改动',
+  codeChanges: '代码改动',
   unfold: '展开这一步',
   choose: '选谁来做',
   chooseWho: '选谁来做',

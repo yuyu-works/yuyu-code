@@ -1,3 +1,4 @@
+import { util } from '@kit.ArkTS';
 import type { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -135,6 +136,8 @@ export struct HostReportPage {
   @State draftError: string = '';
   @State drafting: boolean = false;
   @State computerReceipt: string = '';
+  @State assistantAvailable: boolean = false;
+  @State assistantConsent: boolean = false;
   @State checkFeedback: boolean = false;
   @State closed: boolean = false;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('checkOwner') accountState: AccountViewState | undefined = undefined;
@@ -181,6 +184,7 @@ export struct HostReportPage {
       this.checkFeedback = draft.checkFeedback;
       this.saved = draft.saved;
       this.errorText = draft.errorText;
+      if (this.phone !== null) void this.checkAssistant();
       const pending = draft.pending;
       if (pending) {
         const revision = this.revision;
@@ -330,6 +334,8 @@ export struct HostReportPage {
   }
 
   private invalidatePhone(): void {
+    this.assistantAvailable = false;
+    this.assistantConsent = false;
     this.revision++;
     this.phone = null;
     if (this.computerReceipt.length === 0) this.builtReport = null;
@@ -447,6 +453,14 @@ export struct HostReportPage {
     };
   }
 
+  private async checkAssistant(): Promise<void> {
+    const revision = this.revision;
+    const allowed = (): boolean => revision === this.revision && this.phone !== null && this.cloudEnabled();
+    if (!allowed()) return;
+    const supported = await accountSession.supportsReportAssistant(allowed);
+    if (allowed()) this.assistantAvailable = supported;
+  }
+
   private async buildBundle(): Promise<void> {
     if (this.busy() || !this.current() || this.description.trim().length === 0) return;
     if (this.shots.some((s: ReportShot): boolean => !this.approved.includes(s))) {
@@ -473,7 +487,10 @@ export struct HostReportPage {
         if (!allowed() || !host.ref || host.ref.length > 100) throw new Error('offline');
         this.builtReport = host;
       }
-      if (current()) this.phone = phone;
+      if (current()) {
+        this.phone = phone;
+        void this.checkAssistant();
+      }
     } catch (err) {
       if (current()) {
         this.errorText = err instanceof Error && err.message === 'report_too_large' ? this.words().tooLong :
@@ -511,6 +528,7 @@ export struct HostReportPage {
     const current = (): boolean => this.current() && revision === this.revision && id === this.selectedHostId;
     const allowed = (): boolean => current() && this.cloudEnabled();
     const language = this.strings.language;
+    const assistantConsent = this.assistantAvailable && this.assistantConsent;
     const pending: ReportSubmission = {
       computerReceipt: this.computerReceipt, receipt: '', checkFeedback: false, errorText: '',
     };
@@ -528,7 +546,8 @@ export struct HostReportPage {
         this.computerReceipt = sent.id;
       }
       if (!allowed()) return;
-      const receipt = await accountSession.submitReport(phone, getAppVersionName(), this.computerReceipt, allowed);
+      const receipt = await accountSession.submitReport(phone, getAppVersionName(), this.computerReceipt, allowed,
+        assistantConsent, this.assistantAvailable ? util.generateRandomUUID().toLowerCase() : '');
       if (typeof receipt !== 'string' || !validReportId(receipt)) throw new AccountError('report_unconfirmed');
       pending.receipt = receipt;
       if (current()) this.finishSubmission(receipt);
@@ -538,6 +557,7 @@ export struct HostReportPage {
         pending.errorText = formatReportSubmitError(err, language, yuyuUiCopy(language).reportSendFailed);
       }
       if (current()) {
+        if (pending.checkFeedback) this.assistantConsent = false;
         this.checkFeedback = pending.checkFeedback;
         this.errorText = pending.errorText;
       }
@@ -742,8 +762,23 @@ export struct HostReportPage {
           Button(this.words().feedbackChecked).width('100%').height(44).borderRadius(12)
             .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).enabled(!this.busy())
-            .onClick((): void => { this.checkFeedback = false; })
+            .onClick((): void => {
+              this.assistantConsent = false;
+              this.checkFeedback = false;
+            })
         } else if (this.cloudEnabled()) {
+          if (this.assistantAvailable) {
+            Row({ space: 8 }) {
+              Text(this.words().assistant)
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.assistantConsent })
+                .accessibilityText(this.words().assistant)
+                .selectedColor(this.palette.switchOn).enabled(!this.busy())
+                .onChange((on: boolean): void => { this.assistantConsent = on; })
+            }.width('100%')
+            Text(this.words().assistantHint)
+              .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+          }
           Text(this.words().destination).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
           Button(this.computerReceipt.length > 0 ? this.words().retry : hostAdminStrings(this.strings.language).reportSendAction)
             .width('100%').height(44).borderRadius(12)

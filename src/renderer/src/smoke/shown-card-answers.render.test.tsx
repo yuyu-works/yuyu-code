@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
@@ -221,6 +221,38 @@ describe('desktop approval cards declare shown parts only after rendering them',
       },
     })
 
+    cleanup()
+    calls = []
+    // Even with the same card id, a preview alone cannot be approved.
+    const fullJob = 'a'.repeat(500) + 'z'
+    const show = (body: string) =>
+      seedThread([
+        {
+          ...entry,
+          reason: fullJob.slice(0, 500),
+          handoff: { ...handoff, text: body, textLength: fullJob.length },
+        },
+      ])
+    show(fullJob.slice(0, 500))
+    render(
+      <TooltipProvider>
+        <BotTargetAccessEntry sessionId={SESSION} entryId={entry.id} />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(protectedText()).toContain('The full task text is unavailable.')
+    clickPrimaryProtectedButton()
+    await settle()
+    expect(calls.some(({ method }) => method === 'sessions.answerBotTargetAccess')).toBe(false)
+    act(() => show(fullJob))
+    await settle()
+    expect(protectedText()).toContain(fullJob)
+    clickPrimaryProtectedButton()
+    await settle()
+    expect(calls).toContainEqual({
+      method: 'sessions.answerBotTargetAccess',
+      params: expect.objectContaining({ entryId: entry.id, shown: ['handoff', 'handoffFullText'] }),
+    })
     cleanup()
     calls = []
     const ask: BotGrantAsk = {

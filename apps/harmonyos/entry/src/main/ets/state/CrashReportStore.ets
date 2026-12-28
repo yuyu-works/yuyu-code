@@ -1,3 +1,4 @@
+import { util } from '@kit.ArkTS';
 import { AbilityConstant } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -18,6 +19,8 @@ interface ExitRecord {
   api: number;
   seen: boolean;
   checkFeedback: boolean;
+  submissionId: string;
+  textHash?: string;
 }
 
 export interface ExitDraft extends ExitRecord {
@@ -82,7 +85,7 @@ function ownerSuffix(): string {
 }
 
 function write(path: string, text: string): boolean {
-  // Only fixed labels, booleans and numbers are written. Short writes must not replace a draft.
+  // Only fixed labels, IDs, hashes, booleans and numbers are written. Short writes must not replace a draft.
   if (text.length > MAX_BYTES) return false;
   const temp = path + '.tmp';
   try {
@@ -110,7 +113,14 @@ function read(path: string, at: number): ExitRecord | undefined {
       typeof r.checkFeedback !== 'boolean' || !Number.isInteger(r.api) || r.api < 0 || r.api > 999 ||
       !['crash', 'freeze', 'script'].includes(r.kind) || typeof r.detail !== 'string' ||
       exitDetail(r.kind, r.detail) !== r.detail || typeof r.version !== 'string' ||
-      appVersion(r.version) !== r.version || Object.keys(r).length !== 8) return undefined;
+      appVersion(r.version) !== r.version) return undefined;
+    if (r.submissionId === undefined && Object.keys(r).length === 8) {
+      r.submissionId = util.generateRandomUUID().toLowerCase();
+      if (!write(path, JSON.stringify(r))) return undefined;
+    }
+    if (typeof r.submissionId !== 'string' || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(r.submissionId) ||
+      (r.textHash !== undefined && (typeof r.textHash !== 'string' || !/^[a-f0-9]{64}$/.test(r.textHash))) ||
+      Object.keys(r).length !== (r.textHash === undefined ? 9 : 10)) return undefined;
     return r;
   } catch {
     return undefined;
@@ -156,7 +166,7 @@ export class CrashReportStore {
       const record: ExitRecord = {
         at, estimated, kind, detail: exitDetail(kind, launch.lastExitMessage ?? ''),
         version: appVersion(getAppVersionName()), api: Number.isInteger(api) && api > 0 && api < 1000 ? api : 0,
-        seen: false, checkFeedback: false,
+        seen: false, checkFeedback: false, submissionId: util.generateRandomUUID().toLowerCase(),
       };
       if (write(this.directory + at.toString() + owner, JSON.stringify(record))) {
         write(last, at.toString());
@@ -202,7 +212,7 @@ export class CrashReportStore {
         const r = read(this.directory + id, Number(id.slice(0, 13)));
         if (r) drafts.push({
           id, at: r.at, estimated: r.estimated, kind: r.kind, detail: r.detail, version: r.version,
-          api: r.api, seen: r.seen, checkFeedback: r.checkFeedback,
+          api: r.api, seen: r.seen, checkFeedback: r.checkFeedback, submissionId: r.submissionId,
         });
       }
     } catch {
@@ -217,6 +227,18 @@ export class CrashReportStore {
     const at = Number(id.slice(0, 13));
     if (!owner || !id.endsWith(owner) || !withinRetention(at, this.now())) return undefined;
     return read(this.directory + id, at);
+  }
+
+  submissionId(id: string, text: string): string {
+    const record = this.current(id);
+    if (!record) return '';
+    const md = cryptoFramework.createMd('SHA256');
+    md.updateSync({ data: utf8Encode(text) });
+    const hash = encodeHex(md.digestSync().data);
+    if (record.textHash === hash) return record.submissionId;
+    if (record.textHash !== undefined) record.submissionId = util.generateRandomUUID().toLowerCase();
+    record.textHash = hash;
+    return write(this.directory + id, JSON.stringify(record)) ? record.submissionId : '';
   }
 
   markSeen(id: string): boolean {

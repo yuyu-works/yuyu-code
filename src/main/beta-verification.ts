@@ -112,6 +112,7 @@ export class BetaVerificationService {
   private started = false
   private stopped = false
   private generation = 0
+  private voteSeq = 0
 
   constructor(private readonly deps: BetaVerificationDeps) {
     this.platform = deps.platform ?? process.platform
@@ -327,6 +328,10 @@ export class BetaVerificationService {
     if (!this.deps.isSignedIn()) {
       throw new NotSignedIn()
     }
+    const generation = this.generation
+    const voteSeq = ++this.voteSeq
+    const isCurrent = (): boolean =>
+      generation === this.generation && !this.stopped && voteSeq === this.voteSeq
     const version = this.deps.currentVersion()
     const activeMinutes = this.ensureCurrentVersionMinutes()
     let reportId: string | null = null
@@ -342,6 +347,7 @@ export class BetaVerificationService {
         this.deps.log?.warn(`Diagnostic report upload skipped for beta vote: ${errorText(error)}`)
         reportId = null
       }
+      if (!isCurrent()) return this.snapshot()
     }
     try {
       const status = await this.deps.submitVote({
@@ -353,12 +359,14 @@ export class BetaVerificationService {
         reason: input.verdict === 'block' ? (input.reason ?? null) : null,
         ...(reportId ? { reportId } : {}),
       })
+      if (!isCurrent()) return this.snapshot()
       this.cached = { version, status, fetchedAt: this.now() }
       this.lastError = null
       const next = this.snapshot()
       this.deps.onChanged?.(next)
       return next
     } catch (error) {
+      if (!isCurrent()) return this.snapshot()
       const looksClosed = isBetaVotingClosedError(error)
       const isClientRejection =
         error instanceof AccountServiceError &&
@@ -370,6 +378,7 @@ export class BetaVerificationService {
       if (looksClosed || isClientRejection) {
         this.cached = null
         const refreshed = await this.getStatus(true)
+        if (!isCurrent()) return this.snapshot()
         if (refreshed.status === null && refreshed.error) {
           this.deps.onChanged?.(refreshed)
         }

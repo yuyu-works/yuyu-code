@@ -78,6 +78,8 @@ internal fun WorkflowPage(
     mend: (SourceLack.Remedy) -> Unit,
     /** Null once it ended and while it cannot be reached. */
     stop: (() -> Unit)?,
+    /** It was asked to stop and has not answered. */
+    stopping: Boolean,
     chart: Boolean,
     /** Null while its arrows are not known, so that there is no chart to go to. */
     onChart: ((Boolean) -> Unit)?,
@@ -89,7 +91,7 @@ internal fun WorkflowPage(
         // No conversation holds what was asked of it.
         if (source == SourceState.None && view != null) Asked(view)
         if (lack != null) SourceNotice(lack, mending, mend, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp))
-        StandCard(stand(task, view, source, lists, away, nowMs), stop)
+        StandCard(stand(task, view, source, lists, away, nowMs), stop, stopping)
         if (onChart != null) PageSegment(chart, onChart, Modifier.padding(start = 12.dp, end = 12.dp, top = 18.dp))
         Column(Modifier.fillMaxWidth().padding(top = 16.dp), content = steps)
     }
@@ -213,7 +215,7 @@ private fun stand(
 }
 
 @Composable
-private fun StandCard(stand: Stand, stop: (() -> Unit)?) {
+private fun StandCard(stand: Stand, stop: (() -> Unit)?, stopping: Boolean) {
     val colors = Palette.colors
     val shape = workflowCardShape(24.dp)
     val card = Modifier.padding(horizontal = 12.dp).fillMaxWidth().background(colors.card, shape)
@@ -238,22 +240,22 @@ private fun StandCard(stand: Stand, stop: (() -> Unit)?) {
     if (largeText()) {
         Column(card, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             words(Modifier.fillMaxWidth())
-            if (stop != null) StopPill(stop)
+            if (stop != null) StopPill(stop, stopping)
         }
     } else {
         Row(card, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             words(Modifier.weight(1f))
-            if (stop != null) StopPill(stop)
+            if (stop != null) StopPill(stop, stopping)
         }
     }
 }
 
 @Composable
-private fun StopPill(stop: () -> Unit) {
+private fun StopPill(stop: () -> Unit, stopping: Boolean) {
     val spoken = YuyuStrings.t("Stop workflow")
     WorkflowButton(
         YuyuStrings.t("Stop"), stop, Modifier.widthIn(min = 69.dp).semantics { contentDescription = spoken },
-        look = WorkflowButtonLook.Quiet, radius = 19.dp,
+        look = WorkflowButtonLook.Quiet, radius = 19.dp, busy = stopping,
     )
 }
 

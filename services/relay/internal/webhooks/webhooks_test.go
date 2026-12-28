@@ -309,7 +309,7 @@ func TestWebhookStatusCodesLimitsAndGraceReconnect(t *testing.T) {
 		t.Fatalf("expected 414, got %d", resp.StatusCode)
 	}
 
-	// Register entry, disconnect host, send call during grace window, reconnect host -> 202.
+	// A call waiting for the host to reconnect gets its rejection (409).
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	entryID := "entry_grace_1234567890"
@@ -321,8 +321,24 @@ func TestWebhookStatusCodesLimitsAndGraceReconnect(t *testing.T) {
 	_ = readJSON(t, ctx, c1)
 	_ = c1.Close(websocket.StatusNormalClosure, "restart")
 
-	// Wait briefly until detach completes.
-	time.Sleep(50 * time.Millisecond)
+	key := hostKey{owner: "default", hostID: hostID}
+	waitFor := func(what string, ready func() bool) {
+		t.Helper()
+		for {
+			gw.mu.Lock()
+			ok := ready()
+			gw.mu.Unlock()
+			if ok {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for %s", what)
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	waitFor("host detach", func() bool { return !gw.disconnected[key].IsZero() })
 
 	callDone := make(chan int, 1)
 	go func() {
@@ -335,10 +351,15 @@ func TestWebhookStatusCodesLimitsAndGraceReconnect(t *testing.T) {
 		callDone <- r.StatusCode
 	}()
 
-	time.Sleep(150 * time.Millisecond)
+	waitFor("call in the grace window", func() bool { return len(gw.waiters[key]) == 1 })
 	c2 := dialWebhookHost(t, srv, "/v1/host", hostID, "krk_1")
-	_ = readJSON(t, ctx, c2)
+	if first := readJSON(t, ctx, c2); first["type"] != "welcome" {
+		t.Fatalf("expected welcome before delivery, got %v", first["type"])
+	}
 	msg := readJSON(t, ctx, c2)
+	if id, _ := msg["deliveryId"].(string); msg["type"] != "webhook" || id == "" {
+		t.Fatalf("expected a webhook with a delivery ID, got %v", msg)
+	}
 	writeJSONFrame(t, ctx, c2, map[string]any{
 		"type":       "webhook_ack",
 		"deliveryId": msg["deliveryId"],

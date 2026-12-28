@@ -1,5 +1,5 @@
 // Pure author avatar URL resolution, initials extraction, semantic palette selection,
-// and deduplicated, bounded client-side avatar loading for the Git branch graph.
+// and bounded client-side avatar loading. Viewing history never submits commit IDs to a forge.
 
 import { useCallback } from 'react'
 import { authors, loadAuthorImage, useAvatar, type Picture } from '@renderer/lib/use-avatar'
@@ -19,6 +19,19 @@ export interface AuthorAvatarPalette {
   id: 'fox' | 'slate' | 'sage' | 'indigo' | 'amber' | 'rose' | 'cyan' | 'plum'
   backgroundColor: string
   color: string
+}
+
+export interface UseCommitAuthorAvatarOptions {
+  /** Repository and commit context from the history row. */
+  projectPath?: string
+  /** Commit OID on which this author/co-author appears. */
+  commitOid?: string
+  /** False when the commit is known to exist only locally (skips redundant GitHub lookup). */
+  onRemote?: boolean
+  /** True when the repository has a GitHub remote. */
+  isGitHubRepo?: boolean
+  /** False for off-screen overscan rows so network lookups only fire for rows in view. */
+  active?: boolean
 }
 
 // Reuses Kettu's eight curated semantic two-tone avatar palettes from tokens.css
@@ -198,8 +211,11 @@ export function pickAuthorPalette(
   return AUTHOR_PALETTES[fnv1a32(key) % AUTHOR_PALETTES.length]!
 }
 
-export function useCommitAuthorAvatar(email: string | null | undefined): Picture {
+export function useCommitAuthorAvatar(
+  email: string | null | undefined,
+  options?: UseCommitAuthorAvatarOptions,
+): Picture {
   const { url } = resolveCommitAuthorAvatar(email)
   const load = useCallback(async () => (url ? loadAuthorImage(url) : null), [url])
-  return useAvatar(authors, url, load)
+  return useAvatar(authors, options?.active === false ? null : url, load)
 }

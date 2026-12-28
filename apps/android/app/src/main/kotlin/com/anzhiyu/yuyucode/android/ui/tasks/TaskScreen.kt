@@ -128,11 +128,11 @@ import com.anzhiyu.yuyucode.android.ui.workflow.shownName
 import com.anzhiyu.yuyucode.android.ui.workflow.stepRows
 import com.anzhiyu.yuyucode.android.ui.workflow.tellsSession
 import com.anzhiyu.yuyucode.android.ui.workflow.workflowLocale
+import com.anzhiyu.yuyucode.kit.client.PendingSend
 import com.anzhiyu.yuyucode.kit.client.addTaskNote
 import com.anzhiyu.yuyucode.kit.client.answerStep
 import com.anzhiyu.yuyucode.kit.client.artifactComments
 import com.anzhiyu.yuyucode.kit.client.artifactFile
-import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.deleteTask
 import com.anzhiyu.yuyucode.kit.client.pinStep
 import com.anzhiyu.yuyucode.kit.client.readArtifact
@@ -163,8 +163,12 @@ import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+/** The step a note was written for is over. */
+private class StepOver : Exception()
 
 /**
  * A workflow's page. Its bar holds the two halves that lead to the conversation it came from and
@@ -219,8 +223,12 @@ fun TaskScreen(
     var stopping by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var pendingUrl by remember { mutableStateOf<String?>(null) }
+    val stopped by host.stoppingWorkflows.collectAsState()
     // One for the whole workflow, so that what is half typed stays when the step moves on.
-    var draft by remember(taskRef) { mutableStateOf(left?.draft.orEmpty()) }
+    val note = remember(host, taskRef) { host.workflowNote(taskRef.taskId) }
+    val typed by note.state.collectAsState()
+    // The field takes what is typed at once. The note itself changes it only when that has gone.
+    var draft by remember(note) { mutableStateOf(note.state.value.text) }
     val scroll = remember(taskRef) { ScrollState(left?.scroll ?: 0) }
 
     fun show(next: TaskView) {
@@ -266,6 +274,8 @@ fun TaskScreen(
             }
         }
     }
+    LaunchedEffect(note, typed.text) { draft = note.state.value.text }
+    LaunchedEffect(note, online, typed.unsure?.requestId, typed.sending) { if (online) note.check(host.client) }
     val leaving by rememberUpdatedState({ if (!gone && !deleted) store.savePlace(taskRef, scroll.value, unfolded) })
     DisposableEffect(taskRef) { onDispose { leaving() } }
     val dragged by scroll.interactionSource.collectIsDraggedAsState()
@@ -419,31 +429,41 @@ fun TaskScreen(
 
     fun write(text: String) {
         draft = text
-        store.saveDraft(taskRef, text)
+        note.write(text)
     }
 
-    fun tell() {
-        val text = draft
-        val words = text.trim()
-        if (words.isEmpty()) return
-        // In the cards, where the step shows what it was told.
-        fun told() {
-            if (draft == text) write("")
-            mode = TaskViewMode.Timeline
-            unfolded = step?.id
-        }
-        perform {
-            if (target == null) return@perform host.client.addTaskNote(task.id, words).also { told() }
-            // The step may have ended since the page was drawn; what was written for it goes to no other unasked.
-            val fresh = host.client.task(task.id)
-            if (tellsSession(fresh) == target) {
-                host.client.queue(target, listOf(UserContent.Text(words)))
-                told()
-            } else {
-                app.showToast(YuyuStrings.t("That step is over, so this was not sent."))
+    fun tell() = perform {
+        var fresh: TaskView? = null
+        try {
+            val went = note.send(
+                host.client,
+                find = {
+                    // The step may have ended since the page was drawn; what was written for it goes to no other unasked.
+                    if (target != null) {
+                        fresh = host.client.task(task.id)
+                        if (fresh?.let(::tellsSession) != target) throw StepOver()
+                    }
+                    target ?: task.id
+                },
+            ) { words, requestId ->
+                if (target == null) {
+                    fresh = host.client.addTaskNote(task.id, words, requestId)
+                } else {
+                    host.client.queue(target, listOf(UserContent.Text(words)), requestId = requestId)
+                }
             }
-            fresh
+            // In the cards, where the step shows what it was told.
+            if (went == (target ?: task.id)) {
+                mode = TaskViewMode.Timeline
+                unfolded = step?.id
+            }
+        } catch (_: StepOver) {
+            app.showToast(YuyuStrings.t("That step is over, so this was not sent."))
+        } catch (error: Exception) {
+            if (error is CancellationException || !PendingSend.mayHaveArrived(error)) throw error
+            actionError = host.unsureWords
         }
+        fresh
     }
 
     val haze = rememberYuyuHazeState()
@@ -459,7 +479,8 @@ fun TaskScreen(
         Column(Modifier.fillMaxSize()) {
             val away = reach.away
             WorkflowPageBar(
-                onBack, open = menu, onOpen = { menu = it }, menu = { WorkflowPageMenu(task, online && !busy, ::act) },
+                onBack, open = menu, onOpen = { menu = it },
+                menu = { WorkflowPageMenu(task, online && !busy, stopping = task.id in stopped, ::act) },
             ) {
                 if (paired) {
                     WorkflowSwitch(
@@ -499,6 +520,7 @@ fun TaskScreen(
                             },
                             mend = ::mend,
                             stop = if (task.status == TaskStatus.RUNNING && online) ({ stopping = true }) else null,
+                            stopping = task.id in stopped,
                             chart = chart,
                             onChart = if (shown == null && !online) null else {
                                 {
@@ -605,8 +627,8 @@ fun TaskScreen(
                                     else YuyuStrings.tf("Add to “%@”…", name),
                                     spoken = if (target == null) YuyuStrings.t("Adding doesn't advance the flow")
                                     else YuyuStrings.tf("Only sent to “%@”, never to the original conversation", name),
-                                    ready = !busy && draft.isNotBlank(),
-                                    sending = busy, returnToSend = settings.returnToSend, send = ::tell,
+                                    ready = !busy && typed.ready, sending = busy || typed.sending,
+                                    returnToSend = settings.returnToSend, send = ::tell,
                                     modifier = Modifier.widthIn(max = 720.dp),
                                 )
                             }
@@ -667,7 +689,7 @@ fun TaskScreen(
         )
     }
 
-    if (stopping && online && task.status == TaskStatus.RUNNING) {
+    if (stopping && online && task.status == TaskStatus.RUNNING && task.id !in stopped) {
         val origin = source.session
         WorkflowStopDialog(
             task, shown,
@@ -675,7 +697,7 @@ fun TaskScreen(
                 stopping = false
                 busy = true
                 // Not held up by another request of this page.
-                scope.launch { finish(null, origin?.let { { openSource(it) } }) { host.client.cancelTask(task.id) } }
+                scope.launch { finish(null, origin?.let { { openSource(it) } }) { host.stopWorkflow(task.id) } }
             },
             onDismiss = { stopping = false },
             back = origin?.let {

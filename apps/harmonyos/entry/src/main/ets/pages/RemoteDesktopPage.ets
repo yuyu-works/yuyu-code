@@ -30,7 +30,7 @@ import { backSteps } from '../state/BackSteps';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
-import { desktopHeight, desktopLayout, overlaps } from '../state/RemoteDesktopLayout';
+import { desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
 import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../state/RemoteDesktopOrientation';
 import { toolbarIsMac, toolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -927,6 +927,13 @@ struct DesktopStage {
   @Builder
   private Notices() {
     Column({ space: 10 }) {
+      if (this.info.privacy.warns) {
+        Row({ space: 8 }) {
+          YuyuIcon({ icon: 'alert', iconSize: 17, tint: this.dark.warning });
+          Text(this.copy().privacyUncovered.replace('%s', () => this.store.hostById(this.hostId)?.name ?? this.copy().title))
+            .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
+        }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
+      }
       if (!this.showsLatency && (this.reconnecting || this.info.askingHost)) {
         Text(this.copy().reconnecting).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
           .backgroundColor('#B3000000').padding(11).borderRadius(15);
@@ -935,8 +942,9 @@ struct DesktopStage {
           .backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
       }
     }
-    .width('100%').height('100%').padding({
-      left: this.side + 12, right: this.side + 12,
+    .width(desktopNoticeBounds(this.plan, this.panel).width).height('100%')
+    .position({ x: desktopNoticeBounds(this.plan, this.panel).x, y: 0 })
+    .padding({
       top: this.top + (this.latencyWords() && !this.plan.sideways && this.plan.latency.y === this.top ? 48 : 10),
     })
     .hitTestBehavior(HitTestMode.None);
@@ -1057,6 +1065,9 @@ struct DesktopStage {
         this.panel = false;
         this.onRotate();
       },
+      privacyVisible: this.info.privacy.visible, privacySelected: this.info.privacy.selected,
+      removalRestricted: this.info.privacy.removalRestricted,
+      privacyEnabled: this.info.privacy.enabled, onPrivacy: (): void => this.viewer?.togglePrivacy(),
       onControl: (): void => {
         if (this.info.control) this.viewer?.setMode('view');
         else this.viewer?.setMode('control', !!this.info.owner || this.info.operator);

@@ -146,6 +146,111 @@ describe('extractPatchTextPaths', () => {
     expect(extractPatchTextPaths('opaque binary patch format', CWD)).toEqual([])
     expect(extractPatchTextPaths('@@ -1 +1 @@\n-a\n+b\n', CWD)).toEqual([])
   })
+
+  it('extracts copy-from and copy-to paths from git and bare copy headers', () => {
+    const ambiguousCopy = [
+      'diff --git a/x b/source.txt b/docs/dest.txt',
+      'similarity index 100%',
+      'copy from x b/source.txt',
+      'copy to docs/dest.txt',
+    ].join('\n')
+    expect(extractPatchTextPaths(ambiguousCopy, CWD)).toEqual([
+      path.resolve(CWD, 'x b/source.txt'),
+      path.resolve(CWD, 'docs/dest.txt'),
+    ])
+
+    const bareCopy = [
+      'similarity index 100%',
+      'copy from src/origin.txt',
+      'copy to docs/copy.txt',
+    ].join('\n')
+    expect(extractPatchTextPaths(bareCopy, CWD)).toEqual([
+      path.resolve(CWD, 'src/origin.txt'),
+      path.resolve(CWD, 'docs/copy.txt'),
+    ])
+
+    const quotedCopy = [
+      'diff --git "a/x b/caf\\303\\251.txt" b/docs/copy.txt',
+      'similarity index 100%',
+      'copy from "x b/caf\\303\\251.txt"',
+      'copy to docs/copy.txt',
+    ].join('\n')
+    expect(extractPatchTextPaths(quotedCopy, CWD)).toEqual([
+      path.resolve(CWD, 'x b/café.txt'),
+      path.resolve(CWD, 'docs/copy.txt'),
+    ])
+  })
+
+  it('keeps quoted binary paths intact and refuses a one-sided diff across files', () => {
+    const pair = 'Binary files "a/notes and old" and "b/docs/caf\\303\\251" differ'
+    expect(extractPatchTextPaths(pair, CWD)).toEqual([
+      path.resolve(CWD, 'notes and old'),
+      path.resolve(CWD, 'docs/café'),
+    ])
+    const ambiguous = 'diff --git a/x b/source b/dest'
+    expect(
+      extractPatchTextPaths(
+        [ambiguous, 'copy to dest', 'diff --git a/ok b/ok', 'copy from ok'].join('\n'),
+        CWD,
+      ),
+    ).toEqual([])
+    expect(
+      extractPatchTextPaths([ambiguous, '--- "/dev/\\156ull"', '+++ b/dest'].join('\n'), CWD),
+    ).toEqual([])
+  })
+
+  it('fails closed when an ambiguous diff header lacks a complete pair of paths', () => {
+    expect(
+      extractPatchTextPaths(
+        ['diff --git a/x b/source.txt b/docs/dest.txt', 'copy to docs/dest.txt'].join('\n'),
+        CWD,
+      ),
+    ).toEqual([])
+
+    expect(
+      extractPatchTextPaths(
+        ['diff --git a/x b/source.txt b/docs/dest.txt', 'copy from x b/source.txt'].join('\n'),
+        CWD,
+      ),
+    ).toEqual([])
+
+    expect(
+      extractPatchTextPaths(
+        ['diff --git a/x b/source.txt b/docs/dest.txt', 'rename to docs/dest.txt'].join('\n'),
+        CWD,
+      ),
+    ).toEqual([])
+
+    expect(
+      extractPatchTextPaths(
+        [
+          'diff --git a/x b/source.txt b/docs/dest.txt',
+          'rename from x b/source.txt',
+          'copy to docs/dest.txt',
+        ].join('\n'),
+        CWD,
+      ),
+    ).toEqual([])
+
+    expect(
+      extractPatchTextPaths(
+        [
+          'diff --git a/x b/source.txt b/docs/dest.txt',
+          '--- /dev/null',
+          '+++ b/docs/dest.txt',
+        ].join('\n'),
+        CWD,
+      ),
+    ).toEqual([])
+
+    expect(
+      extractPatchTextPaths('Binary files a/x and b/one.bin and b/two.bin differ', CWD),
+    ).toEqual([])
+
+    expect(
+      extractPatchTextPaths('Binary files a/one and two.bin and b/one and two.bin differ', CWD),
+    ).toEqual([path.resolve(CWD, 'one and two.bin')])
+  })
 })
 
 describe('extractPatchInputPaths & extractMutationInputPaths', () => {

@@ -81,10 +81,11 @@ internal fun WorkflowPageBar(
 
 /** What can be done with a workflow and what it works on, in the menu of its page. */
 @Composable
-internal fun WorkflowPageMenu(task: TaskSummary, enabled: Boolean, act: (WorkflowPageAct) -> Unit) {
+internal fun WorkflowPageMenu(task: TaskSummary, enabled: Boolean, stopping: Boolean, act: (WorkflowPageAct) -> Unit) {
     val line = @Composable { HorizontalDivider(thickness = 0.5.dp, color = Palette.colors.lineSubtle) }
     val row = @Composable { text: String, icon: YuyuIcon, does: WorkflowPageAct, danger: Boolean ->
-        MenuRow(YuyuStrings.t(text), icon, enabled = enabled, danger = danger) { act(does) }
+        val takes = enabled && !(stopping && does == WorkflowPageAct.Stop)
+        MenuRow(YuyuStrings.t(text), icon, enabled = takes, danger = danger) { act(does) }
     }
     row("Files", YuyuIcon.Folder, WorkflowPageAct.Files, false)
     row("Changes", YuyuIcon.Branch, WorkflowPageAct.Changes, false)

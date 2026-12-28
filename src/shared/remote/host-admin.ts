@@ -2,12 +2,24 @@
 // host-level actions of the Settings page. The remote host hands each call to its parent, the
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
+import { PRIVACY_SCREEN } from '../yuyu/features'
 import type { ThemeComponentSource } from '../theme-components/files'
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
-import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
+import {
+  isComputerApp,
+  isStopShortcut,
+  normalizeComputerAppId,
+  sameComputerAppId,
+  type ComputerApp,
+  type ComputerUseStatus,
+} from '../computer-use'
 import { PortRequestError } from '../port-rpc'
-import { DEFAULT_REMOTE_DESKTOP_SETTINGS, isRemoteDesktopQuality } from '../remote-desktop'
+import {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  isRemoteDesktopQuality,
+  PRIVACY_LOOKS,
+} from '../remote-desktop'
 import type { DebugStatus } from '../debug'
 import type { HostToMain } from '../host-control'
 import type { AppInfo, RemotePairingEvent, ReportRecording, RunningWork } from '../ipc'
@@ -125,6 +137,7 @@ export const HOST_SETTING_KEYS = {
     'agentPasswords',
     'strictPermissions',
     'documentProjectFiles',
+    'replyCards',
     'lightModel',
     'localizeUpstreamTitles',
     'sessionTitleConstraints',
@@ -150,9 +163,9 @@ export const HOST_SETTING_KEYS = {
   bots: 'all',
   updates: 'all',
   diagnostics: 'all',
-  computerUse: ['enabled', 'allowedApps', 'pauseOnUse', 'stopShortcut'],
+  computerUse: ['enabled', 'allowedApps', 'blockedApps', 'pauseOnUse', 'stopShortcut'],
   remoteDesktop: 'all',
-  notifications: ['botWork'],
+  notifications: ['subSessions', 'botWork'],
   usage: ['fromComputer', 'disabledLogAgents', 'customLogPaths'],
   remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
@@ -244,6 +257,8 @@ export interface HostSettingsPart {
     archiveInactiveDays?: SettingsFile['general']['archiveInactiveDays']
     archiveInactiveConfirmedDays?: SettingsFile['general']['archiveInactiveConfirmedDays']
     sponsoredProviders?: boolean // yuyu: absent from older hosts, which list sponsored presets
+    /** Whether agents draw cards in their replies; absent from older hosts, which know none. */
+    replyCards?: SettingsFile['general']['replyCards']
   }
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
@@ -341,9 +356,10 @@ export interface HostSettingsPart {
    */
   computerUse?: SettingsFile['computerUse']
   /** Remote desktop host settings; absent from older hosts or headless daemons without desktop support. */
-  remoteDesktop?: SettingsFile['remoteDesktop']
+  remoteDesktop?: Omit<SettingsFile['remoteDesktop'], 'privacyScreen' | 'privacyLook'> &
+    Partial<Pick<SettingsFile['remoteDesktop'], 'privacyScreen' | 'privacyLook'>>
   /** Host-side notification filtering switches; absent from older hosts (defaults to false). */
-  notifications?: Partial<Pick<SettingsFile['notifications'], 'botWork'>>
+  notifications?: Partial<Pick<SettingsFile['notifications'], 'subSessions' | 'botWork'>>
   /** Local CLI opt-in settings; read-only for paired devices, off by default. */
   cli?: CliSettings
 }
@@ -380,7 +396,9 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
     const rawValue = file[section]
     const value = rawValue === undefined && section === 'cli' ? DEFAULT_CLI_SETTINGS : rawValue
     if (value === undefined) continue
-    if (keys === 'all') {
+    if (section === 'remoteDesktop' && !PRIVACY_SCREEN) {
+      part[section] = pick(value as object, ['privacyScreen', 'privacyLook'], false)
+    } else if (keys === 'all') {
       part[section] = structuredClone(value)
     } else {
       const picked = structuredClone(pick(value as object, keys, true))
@@ -540,6 +558,29 @@ function cloudOf(part: HostSettingsPart['cloud'] | undefined): SettingsFile['clo
     : structuredClone(DEFAULT_SETTINGS.cloud)
 }
 
+function sanitizeAllowedApps(raw: unknown): ComputerApp[] {
+  if (!Array.isArray(raw)) return []
+  const out: ComputerApp[] = []
+  for (const app of raw) {
+    if (!isComputerApp(app)) continue
+    if (out.some((known) => sameComputerAppId(known.id, app.id))) continue
+    out.push({ id: app.id, name: app.name })
+  }
+  return out
+}
+
+function sanitizeBlockedApps(raw: unknown): ComputerApp[] {
+  if (!Array.isArray(raw)) return []
+  const out: ComputerApp[] = []
+  for (const app of raw) {
+    if (!isComputerApp(app)) continue
+    const id = normalizeComputerAppId(app.id)
+    if (!id || out.some((known) => sameComputerAppId(known.id, id))) continue
+    out.push({ id, name: app.name.trim() || id })
+  }
+  return out
+}
+
 /** The host's computer use section as a client keeps it, from a host of any version. */
 function computerUseOf(
   part: HostSettingsPart['computerUse'] | undefined,
@@ -553,9 +594,8 @@ function computerUseOf(
       typeof part.allowRemoteAgentAutomation === 'boolean'
         ? part.allowRemoteAgentAutomation
         : DEFAULT_SETTINGS.computerUse.allowRemoteAgentAutomation,
-    allowedApps: Array.isArray(part.allowedApps)
-      ? part.allowedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
-      : [],
+    allowedApps: sanitizeAllowedApps(part.allowedApps),
+    blockedApps: sanitizeBlockedApps(part.blockedApps),
     pauseOnUse:
       typeof part.pauseOnUse === 'boolean'
         ? part.pauseOnUse
@@ -580,6 +620,14 @@ function remoteDesktopOf(
     defaultQuality: isRemoteDesktopQuality(part.defaultQuality)
       ? part.defaultQuality
       : DEFAULT_REMOTE_DESKTOP_SETTINGS.defaultQuality,
+    privacyScreen:
+      typeof part.privacyScreen === 'boolean'
+        ? part.privacyScreen
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyScreen,
+    privacyLook:
+      part.privacyLook && PRIVACY_LOOKS.includes(part.privacyLook)
+        ? part.privacyLook
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyLook,
     autoLockOnDisconnect:
       typeof part.autoLockOnDisconnect === 'boolean'
         ? part.autoLockOnDisconnect
@@ -595,35 +643,46 @@ function remoteDesktopOf(
   }
 }
 
+type RemoteSettingsMessage =
+  'hostAdmin.settingLocalOnly' | 'hostAdmin.privacyLocalOnly' | 'hostAdmin.privacyUnavailable'
+
 /**
  * Security guard for remote `settings.update` patches: a paired remote device may tighten
  * remote desktop protections or tune its quality, but may never enable `remoteDesktop.enabled`,
- * enable `remoteDesktop.shareClipboard`, or disable `remoteDesktop.autoLockOnDisconnect`.
+ * enable `remoteDesktop.shareClipboard`, or disable auto-lock or the privacy screen.
  */
 export function assertRemoteSettingsPatchAllowed(
   current: SettingsFile,
   patch: Record<string, unknown>,
+  translate?: (key: RemoteSettingsMessage) => string,
 ): void {
+  const deny = (fallback: string, key: RemoteSettingsMessage = 'hostAdmin.settingLocalOnly') => {
+    throw new PortRequestError({ code: 'forbidden', message: translate?.(key) ?? fallback })
+  }
   const rd = patch.remoteDesktop
   if (typeof rd === 'object' && rd !== null && !Array.isArray(rd)) {
     const rdPatch = rd as Record<string, unknown>
     if (rdPatch.enabled === true && !current.remoteDesktop.enabled) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Remote desktop can only be enabled locally on the host computer',
-      })
+      deny('Remote desktop can only be enabled locally on the host computer')
     }
     if (rdPatch.shareClipboard === true && !current.remoteDesktop.shareClipboard) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Clipboard sharing can only be enabled locally on the host computer',
-      })
+      deny('Clipboard sharing can only be enabled locally on the host computer')
+    }
+    const disablesPrivacy = rdPatch.privacyScreen === false && current.remoteDesktop.privacyScreen
+    if (!PRIVACY_SCREEN && ('privacyScreen' in rdPatch || 'privacyLook' in rdPatch)) {
+      deny(
+        'Privacy screen settings are unavailable',
+        disablesPrivacy ? 'hostAdmin.privacyLocalOnly' : 'hostAdmin.privacyUnavailable',
+      )
+    }
+    if (disablesPrivacy) {
+      deny(
+        'The privacy screen can only be disabled locally on the host computer',
+        'hostAdmin.privacyLocalOnly',
+      )
     }
     if (rdPatch.autoLockOnDisconnect === false && current.remoteDesktop.autoLockOnDisconnect) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Auto-lock on disconnect can only be disabled locally on the host computer',
-      })
+      deny('Auto-lock on disconnect can only be disabled locally on the host computer')
     }
   }
   const cu = patch.computerUse
@@ -633,10 +692,7 @@ export function assertRemoteSettingsPatchAllowed(
       allowRemote !== undefined &&
       allowRemote !== current.computerUse.allowRemoteAgentAutomation
     ) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Remote Agent automation can only be changed locally on the host computer',
-      })
+      deny('Remote Agent automation can only be changed locally on the host computer')
     }
   }
 }
@@ -751,6 +807,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       const hostNotifications = (value as HostSettingsPart['notifications'] | undefined) ?? {}
       next.notifications = {
         ...own,
+        subSessions: hostNotifications.subSessions ?? DEFAULT_SETTINGS.notifications.subSessions,
         botWork: hostNotifications.botWork ?? DEFAULT_SETTINGS.notifications.botWork,
       }
       continue
@@ -1061,6 +1118,7 @@ export const ARTIFACT_RECORDS = [
   'repin',
   'deleteComment',
   'deleteCommentMessage',
+  'commentBatches',
   'projectFiles',
   'officeFiles',
 ] as const

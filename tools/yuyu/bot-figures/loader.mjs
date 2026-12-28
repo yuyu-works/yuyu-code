@@ -25,6 +25,29 @@ function find(target) {
   return null
 }
 
+const RESERVED = new Set(
+  (
+    'await break case catch class const continue debugger default delete do else enum export extends ' +
+    'false finally for function if implements import in instanceof interface let new null package ' +
+    'private protected public return static super switch this throw true try typeof var void while with yield'
+  ).split(' '),
+)
+
+// Use aliases so even a key named "data" or "arguments" needs no local binding of that name.
+function jsonModule(source) {
+  const value = JSON.parse(source)
+  const lines = [`const data = JSON.parse(${JSON.stringify(source)})`, 'export default data']
+  if (value && typeof value === 'object') {
+    for (const key of Object.keys(value)) {
+      if (!/^[$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]*$/u.test(key) || RESERVED.has(key))
+        continue
+      const local = `item${lines.length}`
+      lines.push(`const ${local} = data.${key}`, `export { ${local} as ${key} }`)
+    }
+  }
+  return lines.join('\n')
+}
+
 /** @param {(specifier: string, importer: string) => string | null} [stub] */
 export function useRendererSources(stub = () => null) {
   registerHooks({
@@ -50,7 +73,7 @@ export function useRendererSources(stub = () => null) {
       if (file.endsWith('.json')) {
         return {
           format: 'module',
-          source: `export default ${readFileSync(file, 'utf8')}`,
+          source: jsonModule(readFileSync(file, 'utf8')),
           shortCircuit: true,
         }
       }

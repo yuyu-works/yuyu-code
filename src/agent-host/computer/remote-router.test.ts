@@ -24,6 +24,7 @@ it('keeps local screen tools paused after a phone releases input until the user 
     settings: () => ({
       enabled: true,
       allowedApps: [app],
+      blockedApps: [],
       pauseOnUse: false,
       stopShortcut: '',
       allowRemoteAgentAutomation: false,

@@ -290,7 +290,8 @@ function CachePart({
 }) {
   const { t } = useTranslation('composer')
   const tokenUnit = useTokenUnit()
-  const left = useCacheLeft(cache.expiresAt, (ms) => ms, true) ?? 0
+  const leftSeconds = useCacheLeft(cache.expiresAt, (ms) => Math.ceil(ms / 1000), true) ?? 0
+  const left = leftSeconds * 1000
   const expired = phase === 'expired'
   const read = tokens(used, tokenUnit)
   const hours = cache.ttl % HOUR === 0
@@ -363,6 +364,8 @@ export function ContextButton({
   holding,
   account,
   model,
+  effort,
+  showsUsed,
   subagent,
   trigger,
 }: {
@@ -395,6 +398,10 @@ export function ContextButton({
   account: AgentAccount | null
   /** The model's name, for the card's chip. */
   model: string | null
+  /** The effort's name, after the model's in the card's chip. */
+  effort?: string | null
+  /** The tray also says how many tokens are used. */
+  showsUsed?: boolean
   /** A sub-agent's context: its agent counts the total but breaks down only the parent's. */
   subagent?: boolean
   trigger?: ThemedTrigger
@@ -565,6 +572,11 @@ export function ContextButton({
               <span className="tabular kettu-tray-meter__percent">
                 {pending || !sized ? '—' : `${read?.error ? '≈' : ''}${percent}%`}
               </span>
+              {showsUsed && !pending && sized && (
+                <span className="tabular kettu-tray-context__used">
+                  {tokens(shown.used, tokenUnit)}
+                </span>
+              )}
             </span>
           )}
         </PopoverTrigger>
@@ -594,6 +606,7 @@ export function ContextButton({
                 report={read}
                 managed={pushed !== undefined && direct}
                 model={model}
+                effort={effort}
                 subagent={subagent}
                 onLeave={() => setOpen(false)} // yuyu
               />
@@ -1019,6 +1032,7 @@ function ContextPart({
   report,
   managed,
   model,
+  effort,
   subagent,
   onLeave,
 }: {
@@ -1037,6 +1051,7 @@ function ContextPart({
   report: ContextReport | undefined
   managed: boolean
   model: string | null
+  effort?: string | null
   subagent?: boolean
   onLeave: () => void // yuyu
 }) {
@@ -1143,11 +1158,14 @@ function ContextPart({
         <div className="kettu-ctx__head">
           <span className="kettu-ctx__title">{t('usage.context.title')}</span>
           {model && (
-            <span className="kettu-ctx__model" title={model}>
+            <span className="kettu-ctx__model" title={effort ? `${model} ${effort}` : model}>
               <span className="kettu-ctx__model-icon">
                 <NamedModelMark name={model} agentId={agentId} size={12} />
               </span>
-              <span>{model}</span>
+              <span>
+                {model}
+                {effort && <span className="kettu-ctx__effort">{effort}</span>}
+              </span>
             </span>
           )}
         </div>

@@ -1,6 +1,7 @@
 import { randomInt } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { stamped, stampOf } from '@shared/file-stamp'
 import {
   FIGMA_LOCAL_MCP_URL,
@@ -24,10 +25,12 @@ import type { Platform } from '@shared/platform'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import { marketplaceAfter } from '../agent-host/project-move/settings'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
+import { withFileLock } from './atomic-write'
 import {
   JsonFileWriter,
   quarantineFile,
   readJsonFile,
+  writeFileAtomic,
   type JsonFileFlushOptions,
 } from './json-file'
 import { createLogger } from './log'
@@ -94,6 +97,44 @@ export interface SettingsLoadOptions {
    * Remote Desktop, which leaves its switch to be settled by one that has it.
    */
   remoteDesktopWasOn?: () => Promise<boolean | null>
+  locked?: boolean
+}
+
+export type SettingsFileInspection =
+  | { kind: 'missing'; settings: SettingsFile }
+  | { kind: 'ok'; settings: SettingsFile }
+  | { kind: 'newer-version'; settings: SettingsFile; problems: string[] }
+  | { kind: 'invalid'; settings: SettingsFile; problems: string[] }
+  | { kind: 'corrupt'; settings: SettingsFile; reason: string }
+  | { kind: 'failed'; settings: SettingsFile; reason: string }
+
+/**
+ * Reads and validates `settings.json` without modifying, clearing, or quarantining the file.
+ * Shared by read-only CLI inspection and locked on-disk updates.
+ */
+export async function inspectSettingsFile(userDataPath: string): Promise<SettingsFileInspection> {
+  const filePath = join(userDataPath, 'settings.json')
+  const read = await readJsonFile(filePath)
+  if (read.kind === 'missing') {
+    return {
+      kind: 'missing',
+      settings: parseSettingsFile({ version: SETTINGS_VERSION }).settings,
+    }
+  }
+  if (read.kind === 'failed') {
+    return { kind: 'failed', settings: parseSettingsFile(null).settings, reason: read.reason }
+  }
+  if (read.kind === 'unreadable') {
+    return { kind: 'corrupt', settings: parseSettingsFile(null).settings, reason: read.reason }
+  }
+  const parsed = parseSettingsFile(read.value)
+  if (parsed.readOnly) {
+    return { kind: 'newer-version', settings: parsed.settings, problems: parsed.problems }
+  }
+  if (parsed.problems.length > 0) {
+    return { kind: 'invalid', settings: parsed.settings, problems: parsed.problems }
+  }
+  return { kind: 'ok', settings: parsed.settings }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -266,6 +307,7 @@ export class SettingsStore {
     private recovery?: Record<string, unknown>,
     /** What loading asked, for a file that could not be read and is read again. */
     private readonly loadOptions?: SettingsLoadOptions,
+    private readOnlyFile = false,
   ) {
     this.listenWriter = writer && new JsonFileWriter(directListenPath(dataPath), log)
     this.saveListen()
@@ -312,6 +354,15 @@ export class SettingsStore {
     // Likewise a file from before the onboarding belongs to someone who already uses Kettu.
     if (!(read.kind === 'ok' && isRecord(read.value) && 'onboarding' in read.value)) {
       loaded.settings.onboarding = { done: true, step: 'welcome' }
+    }
+    // Quitting before finishing onboarding leaves no mode chosen on the next launch, so any
+    // step past the mode choice resets back to `choose`.
+    const resetUnfinishedOnboarding =
+      !loaded.settings.onboarding.done &&
+      (loaded.settings.onboarding.step === 'sign-in' ||
+        loaded.settings.onboarding.step === 'agents')
+    if (resetUnfinishedOnboarding) {
+      loaded.settings.onboarding = { done: false, step: 'choose' }
     }
     // Direct connections now come on with remote access, so the same network is not routed through
     // the relay. Off was the old default, so a file from before turns them on once, whether remote
@@ -368,7 +419,17 @@ export class SettingsStore {
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(path, settings, null, new Set(), userDataPath, savedListen)
+      return new SettingsStore(
+        path,
+        settings,
+        null,
+        new Set(),
+        userDataPath,
+        savedListen,
+        undefined,
+        options,
+        true,
+      )
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -500,7 +561,8 @@ export class SettingsStore {
       needsStartedSessionsMigration ||
       migratedFigmaMcp ||
       clearedRetiredDefault ||
-      migratedSizes
+      migratedSizes ||
+      resetUnfinishedOnboarding
     ) {
       store.save()
     }
@@ -514,8 +576,52 @@ export class SettingsStore {
     return store
 
     function writer(): JsonFileWriter {
-      return new JsonFileWriter(path, log)
+      const write = options?.locked
+        ? writeFileAtomic
+        : (filePath: string, data: string) =>
+            withFileLock(filePath, () => writeFileAtomic(filePath, data))
+      return new JsonFileWriter(path, log, 500, 5_000, write)
     }
+  }
+
+  /**
+   * Applies a validated settings patch directly to `settings.json` on disk under a cross-process
+   * file lock so concurrent CLI or host processes never lose each other's changes.
+   *
+   * Refuses without modifying, clearing, or quarantining `settings.json` when the file is
+   * unreadable, corrupt, invalid, or written by a newer version of Kettu.
+   */
+  static async updateOnDisk(userDataPath: string, patch: unknown): Promise<SettingsFile> {
+    validateSettingsPatch(patch)
+    const filePath = join(userDataPath, 'settings.json')
+    return withFileLock(filePath, async () => {
+      const inspected = await inspectSettingsFile(userDataPath)
+      if (inspected.kind === 'failed') {
+        throw new SettingsError(
+          `Could not read settings.json (${inspected.reason}); changes were not saved.`,
+        )
+      }
+      if (inspected.kind === 'corrupt') {
+        throw new SettingsError(
+          `settings.json is corrupt (${inspected.reason}); changes were not saved.`,
+        )
+      }
+      if (inspected.kind === 'newer-version') {
+        throw new SettingsError(
+          `settings.json is read-only (newer version of ${PRODUCT_NAME}); changes were not saved.`,
+        )
+      }
+      if (inspected.kind === 'invalid') {
+        throw new SettingsError(
+          `settings.json is invalid (${inspected.problems.join('; ')}); changes were not saved.`,
+        )
+      }
+      const store = await SettingsStore.load(userDataPath, { locked: true })
+      if (store.cannotSaveReason) throw new SettingsError(store.cannotSaveReason)
+      store.update(patch)
+      await store.flush()
+      return store.get()
+    })
   }
 
   get(): SettingsFile {
@@ -636,6 +742,16 @@ export class SettingsStore {
     return this.current.unread === true
   }
 
+  /** Why changes in this store cannot be saved to settings.json, or null when writes are active. */
+  get cannotSaveReason(): string | null {
+    if (this.unread) return 'Could not read settings.json; changes were not saved.'
+    if (this.readOnlyFile) {
+      return `settings.json is read-only (newer version of ${PRODUCT_NAME}); changes were not saved.`
+    }
+    if (!this.writer) return 'settings.json cannot be written; changes were not saved.'
+    return null
+  }
+
   /**
    * The installed MCP servers, or null while the settings are stand-ins: what is kept for a server
    * must not go because they do not name it.
@@ -661,6 +777,7 @@ export class SettingsStore {
         this.listenWriter = read.listenWriter
         this.savedListen = read.savedListen
         this.recovery = read.recovery
+        this.readOnlyFile = read.readOnlyFile
         log.info('Read settings.json again; its settings are used from now on')
         // The host is told even when they equal the stand-ins, as it holds back clean-ups for them,
         // and so is Remote Desktop, which counts as off until now.
@@ -725,12 +842,17 @@ export class SettingsStore {
   }
 
   /** Serialize scope edits only. Other settings still take effect immediately. */
-  saveMcpProjects(patch: unknown, publish: (apply: () => void) => void): Promise<SettingsFile> {
+  saveMcpProjects(
+    patch: unknown,
+    publish: (apply: () => void) => void,
+    beforeWrite?: () => void,
+  ): Promise<SettingsFile> {
     const checked = validateSettingsPatch(patch)
     if (!checked.marketplace?.mcpProjects) throw new SettingsError('Expected a project scope')
     const result = this.projectWrites.then(async () => {
       if (this.readOnly) throw new SettingsError(t('settings.mcpProjectsReadOnly'))
       for (;;) {
+        beforeWrite?.()
         const next = mergeSettings(this.current, checked)
         const changed = changedSections(this.current, next)
         this.save(next)

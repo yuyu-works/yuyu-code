@@ -745,9 +745,10 @@ A sub-agent at work for this session, which opens as a session of its own.
 | `name` | text | Its title |
 | `about` | text | What it was asked to do (may be missing) |
 | `model` | text | Its model (may be missing) |
+| `effort` | text | How hard its model thinks, such as `High` (may be missing) |
 | `tools` | number | Number of tool calls (may be missing) |
 | `seconds` | number | Seconds it has worked (may be missing) |
-| `meta` | text | The model, the tools and the time in one line, or that it waits for you |
+| `meta` | text | The model with its effort, then the tools and the time, or that it waits for you, in one line |
 
 | Action | What a press does |
 | --- | --- |
@@ -1527,7 +1528,7 @@ One row of the side panel's list of what it can show: the kinds of tab, the sess
 
 | Layout | Values |
 | --- | --- |
-| `order`, `hide`, `hover` | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `swarm`, `artifacts`, `sideChat`, `requests`, `computer`, and what plugins and the user add |
+| `order`, `hide`, `hover` | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `swarm`, `artifacts`, `requests`, `computer`, and what plugins and the user add |
 
 To start from:
 

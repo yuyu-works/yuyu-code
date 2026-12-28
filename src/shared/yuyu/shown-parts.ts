@@ -2,6 +2,7 @@
 // names they actually rendered in `shown`; the host refuses confirmation when a required part is
 // absent so an unupdated client can never approve something it did not show.
 
+import { HANDOFF_REASON_CHARS, type BotHandoffAsk } from '../bot-handoff-ask'
 import type { BotToolItem } from '../bot-tools'
 import { permissionRisk } from '../plugin-permissions'
 import type { PluginContents, PluginHeldUpdate } from '../plugins'
@@ -18,6 +19,7 @@ export const SHOWN_PARTS = [
   'files',
   'tools',
   'handoff',
+  'handoffFullText',
   'folderTrust',
   'allowedTools',
   'serverInputs',
@@ -88,6 +90,13 @@ function botToolsChanged(before: BotChangeEntry['before'], after: BotChangeEntry
   return left.some((item, index) => item !== right[index])
 }
 
+// Only clients checking the full job length can attest to a job beyond the preview.
+export function handoffParts(ask: BotHandoffAsk): ShownPart[] {
+  return ask.textLength !== undefined && ask.textLength > HANDOFF_REASON_CHARS
+    ? ['handoff', 'handoffFullText']
+    : ['handoff']
+}
+
 /** Card parts an approval card contains that older clients cannot render. */
 export function partsOf(entry: ThreadEntry | ShownCardEntry): ShownPart[] {
   switch (entry.kind) {
@@ -96,7 +105,7 @@ export function partsOf(entry: ThreadEntry | ShownCardEntry): ShownPart[] {
     case 'bot_change':
       return entry.action !== 'delete' && botToolsChanged(entry.before, entry.bot) ? ['tools'] : []
     case 'bot_target_access':
-      return entry.handoff ? ['handoff'] : []
+      return entry.handoff ? handoffParts(entry.handoff) : []
     case 'project_mcp':
       return entry.folderTrust === true ? ['folderTrust'] : []
     case 'extension_change': {

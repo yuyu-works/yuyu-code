@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { blockFileWrites, clearBlockedFileWrites } from '../testing/block-write'
 import { DAEMON_GRANT_TIMEOUT_MS, type DaemonTarget } from '@shared/host-control'
 import { reportSubmitResult } from '@shared/report'
+import { createReportFormController } from '@shared/report-dialog'
 import type { ProxySettings } from '@shared/settings'
 import type { Logger } from '../log'
 import { detectUnsupportedSocksProxyAuth } from '../proxy'
@@ -12,7 +13,7 @@ import type { IdentityCipher } from '../remote-identity'
 import { desktopCipher } from '../secret-storage'
 import { beginDaemonPairing } from '../daemon-retry'
 import { Account, DEFAULT_FLUSH_TIMEOUT_MS, AVATAR_RETRY_COOLDOWN_MS, NotSignedIn } from './index'
-import { AccountApi, REFRESH_TIMEOUT_MS, type AccountFetch } from './service'
+import { ACCOUNT_URL, AccountApi, REFRESH_TIMEOUT_MS, type AccountFetch } from './service'
 import {
   accountFile,
   openToken,
@@ -238,6 +239,168 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     platform: 'test',
   }
 
+  it.each(['lost', 'invalid', 'timeout', 'gateway'])(
+    'checks feedback before retrying a consented report (%s receipt)',
+    async (receipt) => {
+      const accepted: FormData[] = []
+      let refused = false
+      const fetch: AccountFetch = async (url, init) => {
+        const path = new URL(url).pathname
+        if (path === '/api/oauth/token') {
+          return json({ access_token: 'access', refresh_token: 'next', expires_in: 3600 })
+        }
+        if (path === '/api/v1/reports/capabilities') return json({ assistantConsent: 'v1' })
+        expect(path).toBe('/api/v1/reports')
+        if (!refused) {
+          refused = true
+          return json({ error: 'invalid_request' }, 400)
+        }
+        accepted.push(init.body as FormData)
+        if (accepted.length === 1) {
+          if (receipt === 'lost') throw new Error('Connection closed after acceptance')
+          if (receipt === 'invalid') return json({ id: 'invalid' }, 201)
+          return json({}, receipt === 'timeout' ? 408 : 504)
+        }
+        return json({ id: 'KR-7F3K2Q' }, 201)
+      }
+      const account = await loadAccount(fetch, {
+        api: new AccountApi(ACCOUNT_URL, fetch, () => now),
+      })
+      const offer = (await account.reportAssistantOffer('acct-1'))!
+      expect(offer).toBeTruthy()
+      const form = createReportFormController({
+        dialogKey: 1,
+        initialDescription: upload.description,
+        initialRange: { kind: 'hour' },
+        initialExtras: [],
+        offeredExtras: [],
+        context: null,
+        isDialogActive: () => true,
+        closeDialog: () => true,
+        prepare: async () => ({ ok: true, report: { id: 'local', files: [], size: 4 }, ref: null }),
+        submit: async (bundle) => {
+          const result = await account.submitReport(upload, bundle.offer)
+          return result.ok ? { ...result, version: '1', system: 'test' } : result
+        },
+        save: async () => null,
+        discard: () => {},
+      })
+      await form.run('submit', offer)
+      expect(accepted).toHaveLength(0)
+      await form.run('submit', offer)
+      expect(accepted).toHaveLength(1)
+      await form.run('submit', offer)
+      await form.run('submit')
+      expect(accepted.map((body) => body.get('assistantConsent'))).toEqual(['v1'])
+      expect(form.getSnapshot().submitted).toBeNull()
+      expect(form.getSnapshot().checkFeedback).toBe(true)
+    },
+  )
+
+  it('scopes report assistant consent to the selected upload and sign-in', async () => {
+    const forms: FormData[] = []
+    const fetch: AccountFetch = async (url, init) => {
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token') {
+        return json({ access_token: 'access', refresh_token: 'next', expires_in: 3600 })
+      }
+      expect(new Headers(init.headers).get('authorization')).toBe('Bearer access')
+      if (path === '/api/v1/reports/capabilities') {
+        expect(init.method).toBe('GET')
+        expect(init.body).toBeUndefined()
+        expect(init.redirect).toBe('error')
+        return json({ assistantConsent: 'v1' })
+      }
+      expect(path).toBe('/api/v1/reports')
+      forms.push(init.body as FormData)
+      return forms.length === 2 ? json({}, 503) : json({ id: 'KR-7F3K2Q' })
+    }
+    const account = await loadAccount(fetch, { api: new AccountApi(ACCOUNT_URL, fetch, () => now) })
+    const offer = await account.reportAssistantOffer('acct-1')
+    expect(offer).toBeTruthy()
+    await account.submitReport(upload)
+    expect((await account.submitReport(upload, offer)).ok).toBe(false)
+    expect(forms).toHaveLength(2)
+    await account.submitReport(upload, offer)
+    await account.submitReport(upload)
+    expect(forms.map((form) => form.get('assistantConsent'))).toEqual([null, 'v1', 'v1', null])
+    const ids = forms.map((form) => form.get('submissionId'))
+    expect(new Set(ids).size).toBe(4)
+    for (const form of forms) {
+      expect(form.get('submissionId')).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
+      expect(form.get('description')).toBe(upload.description)
+      expect(new Uint8Array(await (form.get('bundle') as Blob).arrayBuffer())).toEqual(
+        upload.bundle,
+      )
+    }
+    await seedStored('replacement')
+    await account.reload()
+    expect((await account.submitReport(upload, offer)).ok).toBe(false)
+    expect(forms).toHaveLength(4)
+  })
+
+  it('drops both a selected report offer and a late probe when the profile changes', async () => {
+    const forms: FormData[] = []
+    let profileId = 'acct-2'
+    let probes = 0
+    const fetch: AccountFetch = async (url, init) => {
+      switch (new URL(url).pathname) {
+        case '/api/oauth/token':
+          return json({ access_token: 'access', refresh_token: 'next', expires_in: 3600 })
+        case '/api/v1/reports/capabilities':
+          if (++probes === 2) {
+            // Ordinary submission and a profile refresh both finish before the probe returns.
+            await account.submitReport(upload)
+            await account.check()
+          }
+          return json({ assistantConsent: 'v1' })
+        case '/api/v1/me':
+          return json({
+            account: { id: profileId, email: 'other@example.com', name: null, avatarUrl: null },
+            subscription: { status: 'active' },
+          })
+        case '/api/v1/reports':
+          forms.push(init.body as FormData)
+          return json({ id: 'KR-7F3K2Q' })
+        default:
+          throw new Error('Unexpected request')
+      }
+    }
+    const account = await loadAccount(fetch, { api: new AccountApi(ACCOUNT_URL, fetch, () => now) })
+    const selected = await account.reportAssistantOffer('acct-1')
+    expect(selected).toBeTruthy()
+    const late = await account.reportAssistantOffer('acct-1')
+    expect(account.status()).toMatchObject({ account: { id: 'acct-2' } })
+    const result = await account.submitReport(upload, selected)
+    expect(forms.map((form) => form.get('assistantConsent'))).toEqual([null])
+    expect(result).toEqual({ ok: false, reason: 'signed_out' })
+    expect(late).toBeNull()
+    const fresh = await account.reportAssistantOffer('acct-2')
+    expect(fresh).toBeTruthy()
+    expect(fresh).not.toBe(selected)
+    profileId = 'acct-1'
+    await account.check()
+    expect(account.status()).toMatchObject({ account: { id: 'acct-1' } })
+    const back = await account.submitReport(upload, selected)
+    expect(back).toEqual({ ok: false, reason: 'signed_out' })
+    expect((await account.submitReport(upload)).ok).toBe(true)
+    expect(forms.map((form) => form.get('assistantConsent'))).toEqual([null, null])
+  })
+
+  it('hides report assistance on older, unavailable and non-official services', async () => {
+    const fetch = vi.fn<AccountFetch>()
+    const api = new AccountApi(ACCOUNT_URL, fetch)
+    fetch
+      .mockResolvedValueOnce(json({ assistantConsent: 'v1' }, 404))
+      .mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(json({ assistantConsent: true }))
+      .mockRejectedValueOnce(new Error('timeout'))
+    for (let i = 0; i < 4; i++) expect(await api.supportsReportAssistant('access')).toBe(false)
+    const other = new AccountApi('https://example.org', fetch)
+    expect(await other.supportsReportAssistant('access')).toBe(false)
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
+
   it.each(['invalid_token', 'unauthorized'])('retries a report once after %s', async (code) => {
     let refreshes = 0
     const attempts: (string | null)[] = []
@@ -258,26 +421,64 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect(refreshes).toBe(2)
   })
 
-  it('does not retry a report under a replacement sign-in', async () => {
-    const refused = deferred<Response>()
-    const uploading = deferred()
-    let reports = 0
-    const account = await loadAccount(async (url) => {
-      if (new URL(url).pathname === '/api/oauth/token') {
-        return json({ access_token: 'access-1', refresh_token: 'next', expires_in: 3600 })
-      }
-      reports++
-      uploading.resolve()
-      return refused.promise
-    })
-    const pending = account.submitReport(upload)
-    await uploading.promise
-    await seedStored('replacement')
-    await account.reload()
-    refused.resolve(json({ error: 'invalid_token' }, 401))
-    expect(await pending).toEqual({ ok: false, reason: 'signed_out' })
-    expect(reports).toBe(1)
+  it('reuses a submission id only for the token retry and omits it without support', async () => {
+    const ids: unknown[] = []
+    const fetch: AccountFetch = async (url, init) => {
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token')
+        return json({ access_token: 'access', refresh_token: 'next', expires_in: 3600 })
+      if (path.endsWith('/capabilities')) return json({ assistantConsent: 'v1' })
+      ids.push((init.body as FormData).get('submissionId'))
+      return ids.length === 2 ? json({ error: 'invalid_token' }, 401) : json({ id: 'KR-7F3K2Q' })
+    }
+    const account = await loadAccount(fetch, { api: new AccountApi(ACCOUNT_URL, fetch, () => now) })
+    await account.submitReport(upload)
+    const offer = await account.reportAssistantOffer('acct-1')
+    expect((await account.submitReport(upload, offer)).ok).toBe(true)
+    expect(ids).toEqual([null, expect.any(String), ids[1]])
   })
+
+  it.each(['invalid_request', 'Invalid: private text'])(
+    'logs only a safe report code and status for %s',
+    async (error) => {
+      const warn = vi.fn()
+      const account = await loadAccount(
+        async (url) =>
+          new URL(url).pathname === '/api/oauth/token'
+            ? json({ access_token: 'access', refresh_token: 'next', expires_in: 3600 })
+            : json({ error, error_description: 'private text', message: 'private text' }, 400),
+        { log: { ...silent, warn } },
+      )
+      await account.submitReport(upload)
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private text')
+      expect(JSON.stringify(warn.mock.calls)).toContain('400')
+      if (error === 'invalid_request') expect(JSON.stringify(warn.mock.calls)).toContain(error)
+    },
+  )
+
+  it.each([true, false])(
+    'discards a late report result after replacement (success %s)',
+    async (success) => {
+      const refused = deferred<Response>()
+      const uploading = deferred()
+      let reports = 0
+      const account = await loadAccount(async (url) => {
+        if (new URL(url).pathname === '/api/oauth/token') {
+          return json({ access_token: 'access-1', refresh_token: 'next', expires_in: 3600 })
+        }
+        reports++
+        uploading.resolve()
+        return refused.promise
+      })
+      const pending = account.submitReport(upload)
+      await uploading.promise
+      await seedStored('replacement')
+      await account.reload()
+      refused.resolve(success ? json({ id: 'KR-7F3K2Q' }) : json({ error: 'invalid_token' }, 401))
+      expect(await pending).toEqual({ ok: false, reason: 'signed_out' })
+      expect(reports).toBe(1)
+    },
+  )
 
   it('keeps report quota errors distinct from daily limits, including across hosts', async () => {
     const reason = 'report_quota_exceeded'

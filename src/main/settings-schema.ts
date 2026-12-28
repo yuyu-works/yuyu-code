@@ -6,8 +6,6 @@ import {
   type YuyuBuiltinGroup,
 } from '@shared/yuyu-builtin'
 import type { McpConfigSource } from '@shared/mcp-discovery'
-// Pure validation and merging of settings.json and of the renderer's patches.
-
 import {
   AGENT_ICON_MAX_BYTES,
   AGENT_ICON_PX,
@@ -22,6 +20,12 @@ import {
   takesOptionalPermissionModes,
   takesStartMode,
 } from '@shared/agents'
+import {
+  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
+  AGY_AUTO_COMPACT_SPEC,
+  isAgyAutoCompactThreshold,
+  takesKettuAutoCompact,
+} from '@shared/auto-compact'
 import {
   DEFAULT_CLI_AGENTS_SETTINGS,
   DEFAULT_CLI_SETTINGS,
@@ -38,6 +42,7 @@ import {
   resolveExternalMcpSettings,
   type ExternalMcpSettings,
 } from '@shared/external-mcp'
+import { IN_APP_TOAST_DURATIONS } from '@shared/attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { BROWSER_ENGINE_MODES, BROWSER_IDLE_DETACH_MODES } from '@shared/browser'
 import { PROJECT_SORT_MODES } from '@shared/project-sort'
@@ -50,11 +55,11 @@ import {
 } from '@shared/notification-sounds'
 import {
   AGENT_NAME_CHARS,
-  APP_ICONS,
+  CLASSIC_APP_ICONS,
+  ORIGAMI_APP_ICONS,
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
   applyListEdit,
-  checkCustomProxyUrl,
   CODE_SIZE_MAX,
   CODE_SIZE_MIN,
   CONFIG_VARIABLES,
@@ -70,7 +75,7 @@ import {
   migrateCodeSize,
   nextAgentColor,
   DEFAULT_TRAY_ICON_COLOR,
-  normalizeAppIcon,
+  normalizeAppIcon as normalizeSharedAppIcon,
   normalizeCodeSize,
   normalizeTextSize,
   normalizeUiSize,
@@ -115,6 +120,7 @@ import {
   THIS_COMPUTER_NAMES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
+  TURN_USAGE_DISPLAYS,
   USAGE_INDICATORS,
   type AddedAgent,
   type AgentProxySettings,
@@ -145,9 +151,25 @@ import {
   ZOOM_PERCENT_MIN,
   DEFAULT_AGENT_UNSET,
 } from '@shared/settings'
+import { REPLY_CARD_MODES } from '@shared/reply-cards'
 import { isSidebarOrder, isSidebarPageList } from '@shared/sidebar-pages'
-import { isComputerApp, isStopShortcut } from '@shared/computer-use'
-import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
+import {
+  checkAgentProxies,
+  checkAgentProxy,
+  checkBrowserProxy,
+  checkProxy,
+  normalizeAgentProxy,
+  normalizeBrowserProxy,
+  normalizeProxy,
+} from './settings-proxy-schema'
+import {
+  isComputerApp,
+  isStopShortcut,
+  normalizeComputerAppId,
+  sameComputerAppId,
+  readComputerApps,
+} from '@shared/computer-use'
+import { PRIVACY_LOOKS, REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
 import { ROUTINE_PAUSE_PERCENT_MAX, ROUTINE_PAUSE_PERCENT_MIN } from '@shared/routines'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
@@ -182,10 +204,11 @@ import {
   type McpSpec,
   type McpValue,
 } from '@shared/marketplace'
-import { MAX_MCP_PROJECTS, MAX_TOOLS_OFF, type McpProjects } from '@shared/mcp-insight'
+import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { mcpProjectRevision, type McpSwitchEdit } from '@shared/mcp-server-edit'
 import { withParts } from '@shared/mcp-switch'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
+import { withProjects } from '@shared/project-scope'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
 import { checkListen, readListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -237,6 +260,7 @@ import {
 } from '../agent-host/scratch'
 import { parseProjectsFile } from '../agent-host/storage'
 import { readJsonFile } from './json-file'
+import { parseProjects } from './settings-projects-schema'
 import { isRetiredHarness } from '@shared/agents'
 import {
   AUTO_AGENT_HARNESSES,
@@ -447,6 +471,13 @@ const isThemeComponents: Check = (value, path) => {
   return null
 }
 
+// Only offer and sync artwork that is packaged with Yuyu Code.
+const APP_ICONS = [...CLASSIC_APP_ICONS, ...ORIGAMI_APP_ICONS]
+function normalizeAppIcon(value: unknown) {
+  const icon = normalizeSharedAppIcon(value)
+  return icon && APP_ICONS.some((available) => available === icon) ? icon : null
+}
+
 const isAppIconChoice: Check = (value, path) =>
   normalizeAppIcon(value) !== null
     ? null
@@ -561,10 +592,14 @@ const isComputerApps: Check = (value, path) => {
   }
   const ids = new Set<string>()
   for (const app of value) {
-    if (!isComputerApp(app) || Object.keys(app).length !== 2 || ids.has(app.id)) {
+    if (!isComputerApp(app) || Object.keys(app).length !== 2) {
       return `"${path}" must list apps as { id, name }, each id once`
     }
-    ids.add(app.id)
+    const key = normalizeComputerAppId(app.id)
+    if (!key || ids.has(key)) {
+      return `"${path}" must list apps as { id, name }, each id once`
+    }
+    ids.add(key)
   }
   return null
 }
@@ -778,6 +813,44 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
     disabledLogAgents: readDisabledLogAgents,
     customLogPaths: readCustomLogPaths,
   },
+  computerUse: {
+    blockedApps: (value) => readComputerApps(value, MAX_ALLOWED_APPS),
+  },
+}
+
+const LENIENT_RECORD_KEYS = new Set([
+  'pluginSlots',
+  'pluginKinds',
+  'customLogPaths',
+  'agentIcons',
+  'agentIconImages',
+])
+const LENIENT_STRING_KEYS = new Set(['sidebarStyle'])
+const APPEARANCE_NORMALIZERS: Record<string, (value: unknown) => unknown> = {
+  codeSize: migrateCodeSize,
+  textSize: normalizeTextSize,
+  zoom: normalizeZoom,
+  appIcon: normalizeAppIcon,
+}
+
+/** Normalizes one setting field with the same lenient readers `parseSettingsFile` uses. */
+export function normalizeLenientSettingField(
+  section: string,
+  key: string,
+  value: unknown,
+): { handled: true; value: unknown } | { handled: false } {
+  if (section === 'appearance' && Object.hasOwn(APPEARANCE_NORMALIZERS, key)) {
+    const normalized = APPEARANCE_NORMALIZERS[key]!(value)
+    return normalized === null ? { handled: false } : { handled: true, value: normalized }
+  }
+  const lenient = LENIENT_FIELDS[section as FieldSection]?.[key]
+  if (!lenient) return { handled: false }
+  const holds = LENIENT_RECORD_KEYS.has(key)
+    ? isRecord(value)
+    : LENIENT_STRING_KEYS.has(key)
+      ? typeof value === 'string'
+      : Array.isArray(value)
+  return holds ? { handled: true, value: lenient(value) } : { handled: false }
 }
 
 /** Converts a scratch root validation issue code into a localized user-facing error message. */
@@ -954,6 +1027,7 @@ const SECTION_FIELDS = {
     agentPasswords: isBoolean,
     strictPermissions: isBoolean,
     documentProjectFiles: isBoolean,
+    replyCards: oneOf(...REPLY_CARD_MODES),
     lightModel: isLightModel,
     localizeUpstreamTitles: isBoolean,
     sessionTitleConstraints: isSessionTitleConstraintsValue,
@@ -1008,6 +1082,7 @@ const SECTION_FIELDS = {
     codeBlockExpand: isBoolean,
     reduceMotion: oneOf('system', 'always'),
     backgroundMotion: isBoolean,
+    powerSaving: isBoolean,
     zoom: isZoomChoice,
     alwaysOnTop: isBoolean,
     showPet: isBoolean,
@@ -1036,6 +1111,7 @@ const SECTION_FIELDS = {
     turnEnded: isBoolean,
     error: isBoolean,
     routines: isBoolean,
+    subSessions: isBoolean,
     botWork: isBoolean,
     updates: isBoolean,
     planLimits: isBoolean,
@@ -1045,6 +1121,7 @@ const SECTION_FIELDS = {
     sound: isBoolean,
     soundTiming: oneOf(...NOTIFICATION_SOUND_TIMINGS),
     sounds: isNotificationSoundMap,
+    toastDuration: oneOf(...IN_APP_TOAST_DURATIONS),
     badge: isBoolean,
     island: isBoolean,
     islandStyle: oneOf(...ISLAND_STYLES),
@@ -1071,6 +1148,7 @@ const SECTION_FIELDS = {
     sidebar: oneOf('today', 'cost', 'limit', 'off'),
     limits: oneOf('used', 'left'),
     tokenUnit: oneOf(...TOKEN_UNITS),
+    turnDisplay: oneOf(...TURN_USAGE_DISPLAYS),
     indicators: isUsageIndicators,
   },
   idleSessions: {
@@ -1119,12 +1197,15 @@ const SECTION_FIELDS = {
     enabled: isBoolean,
     allowRemoteAgentAutomation: isBoolean,
     allowedApps: isComputerApps,
+    blockedApps: isComputerApps,
     pauseOnUse: isBoolean,
     stopShortcut: isStopShortcutValue,
   },
   remoteDesktop: {
     enabled: isBoolean,
     defaultQuality: oneOf(...REMOTE_DESKTOP_QUALITIES),
+    privacyScreen: isBoolean,
+    privacyLook: oneOf(...PRIVACY_LOOKS),
     autoLockOnDisconnect: isBoolean,
     smartModifierMap: isBoolean,
     shareClipboard: isBoolean,
@@ -1150,103 +1231,8 @@ export function settingFields(section: string): string[] {
 
 const MAX_PATH_LENGTH = 4096
 const MAX_URL_LENGTH = 2048
-const MAX_NO_PROXY_LENGTH = 4096
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function checkProxy(
-  value: unknown,
-  path: string,
-  options: { fromDisk?: boolean } = {},
-): string | null {
-  const { fromDisk = false } = options
-  if (!isRecord(value)) return `"${path}" must be an object`
-  if (value.mode === 'environment' || value.mode === 'off') {
-    const extra = Object.keys(value).find((key) => key !== 'mode')
-    return extra ? `Unknown setting "${path}.${extra}"` : null
-  }
-  if (value.mode !== 'custom') {
-    return `"${path}.mode" must be one of "environment", "custom", "off"`
-  }
-  const extra = Object.keys(value).find(
-    (key) => !['mode', 'url', 'noProxy', 'applyToBrowser'].includes(key),
-  )
-  if (extra) return `Unknown setting "${path}.${extra}"`
-  if (typeof value.url !== 'string' || value.url.length > MAX_URL_LENGTH) {
-    return `"${path}.url" must be a string of at most ${MAX_URL_LENGTH} characters`
-  }
-  const urlIssue = checkCustomProxyUrl(value.url, options)
-  if (urlIssue === 'socks-credentials') {
-    if (!fromDisk) {
-      return `"${path}.url" cannot include SOCKS credentials; Chromium/Electron does not support authenticated SOCKS proxies. Use an HTTP/HTTPS proxy, environment/system proxy, or a local unauthenticated SOCKS bridge.`
-    }
-  } else if (urlIssue === 'invalid') {
-    return `"${path}.url" must be a proxy URL such as http://proxy.example.com:8080`
-  }
-  if (typeof value.noProxy !== 'string' || value.noProxy.length > MAX_NO_PROXY_LENGTH) {
-    return `"${path}.noProxy" must be a string of at most ${MAX_NO_PROXY_LENGTH} characters`
-  }
-  if (value.applyToBrowser !== undefined && typeof value.applyToBrowser !== 'boolean') {
-    return `"${path}.applyToBrowser" must be a boolean`
-  }
-  return null
-}
-
-/** 校验内置浏览器三态独立代理配置（follow / direct / custom）。 */
-function checkBrowserProxy(
-  value: unknown,
-  path: string,
-  options: { fromDisk?: boolean } = {},
-): string | null {
-  const { fromDisk = false } = options
-  if (!isRecord(value)) return `"${path}" must be an object`
-  if (value.mode === 'follow' || value.mode === 'direct') {
-    const extra = Object.keys(value).find((key) => key !== 'mode')
-    return extra ? `Unknown setting "${path}.${extra}"` : null
-  }
-  if (value.mode !== 'custom') {
-    return `"${path}.mode" must be one of "follow", "direct", "custom"`
-  }
-  const extra = Object.keys(value).find((key) => !['mode', 'url', 'noProxy'].includes(key))
-  if (extra) return `Unknown setting "${path}.${extra}"`
-  if (typeof value.url !== 'string' || value.url.length > MAX_URL_LENGTH) {
-    return `"${path}.url" must be a string of at most ${MAX_URL_LENGTH} characters`
-  }
-  const urlIssue = checkCustomProxyUrl(value.url, options)
-  if (urlIssue === 'socks-credentials') {
-    if (!fromDisk) {
-      return `"${path}.url" cannot include SOCKS credentials; Chromium/Electron does not support authenticated SOCKS proxies. Use an HTTP/HTTPS proxy, follow global / no proxy, or a local unauthenticated SOCKS bridge.`
-    }
-  } else if (urlIssue === 'invalid') {
-    return `"${path}.url" must be a proxy URL such as http://proxy.example.com:8080`
-  }
-  if (typeof value.noProxy !== 'string' || value.noProxy.length > MAX_NO_PROXY_LENGTH) {
-    return `"${path}.noProxy" must be a string of at most ${MAX_NO_PROXY_LENGTH} characters`
-  }
-  return null
-}
-
-/** Validates a three-state per-agent proxy override (follow / direct / custom). */
-function checkAgentProxy(
-  value: unknown,
-  path: string,
-  options: { fromDisk?: boolean } = {},
-): string | null {
-  return checkBrowserProxy(value, path, options)
-}
-
-/** Validates a per-agent proxy patch map: each agent id maps to a proxy setting or null to clear. */
-function checkAgentProxies(value: unknown, path: string): string | null {
-  if (!isRecord(value)) return `"${path}" must be an object`
-  for (const [id, entry] of Object.entries(value)) {
-    if (!isAgentId(id)) return `"${path}.${id}" is not an agent id`
-    if (entry === null) continue
-    const problem = checkAgentProxy(entry, `${path}.${id}`)
-    if (problem) return problem
-  }
-  return null
 }
 
 const AGENT_KEYS: readonly string[] = [
@@ -1257,6 +1243,7 @@ const AGENT_KEYS: readonly string[] = [
   'uninstalled',
   'autoUpdate',
   'permissionModes',
+  'autoCompactThreshold',
 ]
 
 /** A list of agents, as the MCP switches and the turned-off agents are: each an id, once. */
@@ -1732,9 +1719,7 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     raw.toolsOff === undefined ? undefined : parseToolsOff(raw.toolsOff, `${path}.toolsOff`)
   if (typeof toolsOff === 'string') return toolsOff
   const projects =
-    raw.projects === undefined
-      ? undefined
-      : parseMcpProjects(raw.projects, `${path}.projects`, strict)
+    raw.projects === undefined ? undefined : parseProjects(raw.projects, `${path}.projects`, strict)
   if (typeof projects === 'string') return projects
   const terminalProblem =
     raw.terminal === undefined ? null : isBoolean(raw.terminal, `${path}.terminal`)
@@ -1784,29 +1769,6 @@ function parseToolsOff(raw: unknown, path: string): string[] | string {
     }
   }
   return [...new Set(raw as string[])]
-}
-
-/** Which projects a server goes to, by their absolute paths. */
-function parseMcpProjects(raw: unknown, path: string, strict: boolean): McpProjects | string {
-  if (!isRecord(raw)) return `"${path}" must be an object`
-  const extra = extraKey(raw, ['mode', 'paths'], path, strict)
-  if (extra) return extra
-  const problem = oneOf('only', 'except')(raw.mode, `${path}.mode`)
-  if (problem) return problem
-  const { paths } = raw
-  if (!Array.isArray(paths) || paths.length > MAX_MCP_PROJECTS) {
-    return `"${path}.paths" must be a list of at most ${MAX_MCP_PROJECTS} folders`
-  }
-  for (const item of paths) {
-    if (
-      typeof item !== 'string' ||
-      item.length > MAX_PATH_LENGTH ||
-      !isAbsolutePath(item, process.platform)
-    ) {
-      return `"${path}.paths" must hold absolute folder paths`
-    }
-  }
-  return { mode: raw.mode as McpProjects['mode'], paths: [...new Set(paths as string[])] }
 }
 
 /** How a server runs, or why it is not that; a file drops what it does not know. */
@@ -1904,6 +1866,7 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     'version',
     'agents',
     'on',
+    'projects',
     'copy',
   ]
   const extra = extraKey(raw, allowed, path, strict)
@@ -1959,6 +1922,9 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
   if (typeof served === 'string') return served
   const onProblem = isBoolean(on, `${path}.on`)
   if (onProblem) return onProblem
+  const projects =
+    raw.projects === undefined ? undefined : parseProjects(raw.projects, `${path}.projects`, strict)
+  if (typeof projects === 'string') return projects
   // It names a folder on the host.
   const copied = from === 'local' && typeof copy === 'string' && SKILL_COPY.test(copy)
   if (copy !== undefined && !copied && strict) return `"${path}.copy" is not a skill's copy`
@@ -1972,6 +1938,7 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     version: version as string | null,
     agents: served.agents,
     on: on as boolean,
+    ...(projects ? { projects } : {}),
     ...(copied ? { copy } : {}),
   }
 }
@@ -2116,7 +2083,7 @@ function checkMarketplace(
       }
       const edit: McpSwitchEdit = { id, expected }
       if (projects !== undefined) {
-        const scope = projects === null ? null : parseMcpProjects(projects, field, true)
+        const scope = projects === null ? null : parseProjects(projects, field, true)
         if (typeof scope === 'string') return scope
         edit.projects = scope
       }
@@ -2640,33 +2607,6 @@ function checkRemote(value: unknown, problems: string[]): void {
   }
 }
 
-function normalizeProxy(proxy: ProxySettings): ProxySettings {
-  if (proxy.mode === 'environment') return { mode: 'environment' }
-  if (proxy.mode === 'off') return { mode: 'off' }
-  return {
-    mode: 'custom',
-    url: proxy.url.trim(),
-    noProxy: proxy.noProxy.trim(),
-    ...(proxy.applyToBrowser ? { applyToBrowser: true } : {}),
-  }
-}
-
-/** 规范化内置浏览器独立代理配置，清理自定义 URL 与绕过列表的首尾空白。 */
-function normalizeBrowserProxy(proxy: BrowserProxySettings): BrowserProxySettings {
-  if (proxy.mode === 'follow') return { mode: 'follow' }
-  if (proxy.mode === 'direct') return { mode: 'direct' }
-  return {
-    mode: 'custom',
-    url: proxy.url.trim(),
-    noProxy: proxy.noProxy.trim(),
-  }
-}
-
-/** Normalizes a per-agent proxy override, trimming custom URL and bypass list whitespace. */
-function normalizeAgentProxy(proxy: AgentProxySettings): AgentProxySettings {
-  return normalizeBrowserProxy(proxy)
-}
-
 /**
  * Validates a change from the renderer. Anything unknown or out of range rejects the whole
  * patch, so a call either applies completely or changes nothing.
@@ -2721,7 +2661,7 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
           Object.keys(entry).some((key) => !AGENT_KEYS.includes(key))
         ) {
           problems.push(
-            `"agents.${harnessId}" accepts only "binaryPath", "configDir", "hidden", "enabled", "uninstalled", "autoUpdate" and "permissionModes"`,
+            `"agents.${harnessId}" accepts only "binaryPath", "configDir", "hidden", "enabled", "uninstalled", "autoUpdate", "permissionModes" and "autoCompactThreshold"`,
           )
         } else {
           if ('binaryPath' in entry && entry.binaryPath !== null) {
@@ -2735,6 +2675,18 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
           if ('permissionModes' in entry && !takesOptionalPermissionModes(harnessId)) {
             problems.push(`"agents.${harnessId}" has no optional permission modes`)
           }
+          if ('autoCompactThreshold' in entry) {
+            if (!takesKettuAutoCompact(harnessId)) {
+              problems.push(`"agents.${harnessId}" has no Yuyu Code auto-compact threshold`)
+            } else if (
+              entry.autoCompactThreshold !== null &&
+              !isAgyAutoCompactThreshold(entry.autoCompactThreshold)
+            ) {
+              problems.push(
+                `"agents.${harnessId}.autoCompactThreshold" must be false, null, or a whole percent from ${AGY_AUTO_COMPACT_SPEC.min} to ${AGY_AUTO_COMPACT_SPEC.max}`,
+              )
+            }
+          }
           for (const key of ['hidden', 'enabled', 'uninstalled', 'autoUpdate', 'permissionModes']) {
             if (key === 'permissionModes' && !takesOptionalPermissionModes(harnessId)) continue
             const problem =
@@ -2746,6 +2698,7 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else if (section === 'proxy') {
       const problem = checkProxy(value, 'proxy')
       if (problem) problems.push(problem)
+      else checked.proxy = normalizeProxy(value as ProxySettings)
     } else if (section === 'agentProxies') {
       const problem = checkAgentProxies(value, 'agentProxies')
       if (problem) problems.push(problem)
@@ -2859,13 +2812,13 @@ export function effectiveDirect(
   return held && !direct.enabled ? { ...direct, enabled: true } : direct
 }
 
+type MarketItem = Pick<MarketServer | MarketSkill, 'id' | 'name' | 'on' | 'agents' | 'projects'>
+
 /**
  * The list a patch leaves, unless it is the plugin service's own: an item a plugin brought stays,
- * none is added, and only its switch and agents take what the patch says.
+ * none is added, and only its switch, agents and projects take what the patch says.
  */
-function settledPluginItems<
-  T extends { id: string; name: string; on: boolean; agents: 'all' | AgentId[] },
->(list: readonly T[], next: readonly T[]): T[] {
+function settledPluginItems<T extends MarketItem>(list: readonly T[], next: readonly T[]): T[] {
   const dropped = list.find(
     (item) => pluginItem(item.id) !== null && !next.some((other) => other.id === item.id),
   )
@@ -2874,7 +2827,7 @@ function settledPluginItems<
     if (pluginItem(item.id) === null) return item
     const before = list.find((other) => other.id === item.id)
     if (!before) throw new SettingsError(t('settings.pluginItemAdded', { name: item.name }))
-    return { ...before, on: item.on, agents: item.agents }
+    return withProjects({ ...before, on: item.on, agents: item.agents }, item.projects ?? null)
   })
 }
 
@@ -2898,7 +2851,7 @@ function settledCopies(list: readonly MarketSkill[], next: readonly MarketSkill[
  * A kept list with an edit applied; throws when it would then repeat a name or run past `max`,
  * or, unless it is the plugin service's own, drop or add an item a plugin brought.
  */
-function editedList<T extends { id: string; name: string; on: boolean; agents: 'all' | AgentId[] }>(
+function editedList<T extends MarketItem>(
   list: readonly T[],
   edit: ListEdit<T>,
   max: number,
@@ -2971,8 +2924,8 @@ export interface MergeOptions {
  * background and direct connections stay on while remote access is. Throws a `SettingsError`
  * when an edit of the servers or skills would leave two with one name, or drop or add an item a
  * plugin brought, which only the plugin service's own patch (`plugins`) may do; any other patch
- * changes such an item's switch and agents alone. Only the skill service's own patch (`copies`)
- * changes which copy a kept skill's files are in.
+ * changes such an item's switch, agents and projects alone. Only the skill service's own patch
+ * (`copies`) changes which copy a kept skill's files are in.
  */
 export function mergeSettings(
   current: SettingsFile,
@@ -3026,6 +2979,14 @@ export function mergeSettings(
   const normalizedZoom = normalizeZoom(next.appearance.zoom)
   if (normalizedZoom !== null && normalizedZoom !== next.appearance.zoom) {
     edit('appearance').zoom = normalizedZoom
+  }
+  if (patch.computerUse !== undefined) {
+    const cu = edit('computerUse')
+    if (cu.blockedApps.length > 0 && cu.allowedApps.length > 0) {
+      cu.allowedApps = cu.allowedApps.filter(
+        (app) => !cu.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id)),
+      )
+    }
   }
   if (patch.shortcuts?.overrides !== undefined) {
     edit('shortcuts').overrides = sanitizeShortcutOverrides(patch.shortcuts.overrides)
@@ -3190,6 +3151,16 @@ export function mergeSettings(
       if (change?.autoUpdate === true) delete entry.autoUpdate
       if (change?.permissionModes === true) entry.permissionModes = true
       if (change?.permissionModes === false) delete entry.permissionModes
+      if (
+        change?.autoCompactThreshold === null ||
+        change?.autoCompactThreshold === AGY_AUTO_COMPACT_DEFAULT_PERCENT
+      ) {
+        delete entry.autoCompactThreshold
+      } else if (change?.autoCompactThreshold === false) {
+        entry.autoCompactThreshold = false
+      } else if (typeof change?.autoCompactThreshold === 'number') {
+        entry.autoCompactThreshold = change.autoCompactThreshold
+      }
       if (Object.keys(entry).length > 0) agents[harnessId] = entry
       else delete agents[harnessId]
     }
@@ -3623,17 +3594,6 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     for (const [key, check] of Object.entries(fields)) {
       if (!(key in value)) continue
       if (section === 'appearance' && TOOLBAR_APPEARANCE_KEYS.has(key)) continue
-      if (section === 'appearance' && key === 'codeSize') {
-        const migrated = migrateCodeSize(value[key])
-        if (migrated === null) {
-          problems.push(
-            `"appearance.codeSize" must be a whole number from ${CODE_SIZE_MIN} to ${CODE_SIZE_MAX}`,
-          )
-        } else {
-          target[key] = migrated
-        }
-        continue
-      }
       if (section === 'shortcuts' && key === 'overrides') {
         target[key] = readShortcutOverrides(value[key], problems)
         continue
@@ -3645,18 +3605,19 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         continue
       }
       if (section === 'browser' && key === 'proxy') {
-        // 与顶层代理一致，宽容读取磁盘上历史/手工写入的带账密 SOCKS 配置以便界面提示引导修复。
+        // Keep legacy on-disk SOCKS-with-credentials or path/query/fragment URLs so Settings can
+        // surface an inline validation error instead of quarantining settings.json.
         const problem = checkBrowserProxy(value[key], 'browser.proxy', {
-          fromDisk: true,
+          rejectSocksCredentials: false,
+          rejectPathQueryFragment: false,
         })
         if (problem) problems.push(problem)
         else target[key] = normalizeBrowserProxy(value[key] as BrowserProxySettings)
         continue
       }
-      const lenient = LENIENT_FIELDS[section]?.[key]
-      const stored = value[key]
-      if (lenient && (Array.isArray(stored) || (isRecord(stored) && isRecord(target[key])))) {
-        target[key] = lenient(stored)
+      const lenient = normalizeLenientSettingField(section, key, value[key])
+      if (lenient.handled) {
+        target[key] = lenient.value
         continue
       }
       const problem = check(value[key], `${section}.${key}`)
@@ -3683,19 +3644,19 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       }
     }
   }
-  const normalizedAppIcon = normalizeAppIcon(settings.appearance.appIcon)
-  if (normalizedAppIcon) settings.appearance.appIcon = normalizedAppIcon
   settings.appearance.trayIconStyle =
     settings.appearance.trayIconStyle === null
       ? null
       : (normalizeTrayIconStyle(settings.appearance.trayIconStyle) ?? null)
   settings.appearance.trayIconColor =
     normalizeTrayIconColor(settings.appearance.trayIconColor) ?? DEFAULT_TRAY_ICON_COLOR
-  const normalizedTextSize = normalizeTextSize(settings.appearance.textSize)
-  if (normalizedTextSize !== null) settings.appearance.textSize = normalizedTextSize
-  const normalizedZoom = normalizeZoom(settings.appearance.zoom)
-  if (normalizedZoom !== null) settings.appearance.zoom = normalizedZoom
   settings.notifications.sounds = normalizeNotificationSounds(settings.notifications.sounds)
+  if (settings.computerUse.blockedApps.length > 0 && settings.computerUse.allowedApps.length > 0) {
+    settings.computerUse.allowedApps = settings.computerUse.allowedApps.filter(
+      (app) =>
+        !settings.computerUse.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id)),
+    )
+  }
   if (raw.agents !== undefined) {
     if (!isRecord(raw.agents)) problems.push('"agents" must be an object')
     else {
@@ -3754,6 +3715,17 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
           if (problem) problems.push(problem)
           else if (entry.permissionModes === true) stored.permissionModes = true
         }
+        if (entry.autoCompactThreshold !== undefined) {
+          const problem = !takesKettuAutoCompact(harnessId)
+            ? `"agents.${harnessId}" has no Yuyu Code auto-compact threshold`
+            : isAgyAutoCompactThreshold(entry.autoCompactThreshold)
+              ? null
+              : `"agents.${harnessId}.autoCompactThreshold" must be false or a whole percent from ${AGY_AUTO_COMPACT_SPEC.min} to ${AGY_AUTO_COMPACT_SPEC.max}`
+          if (problem) problems.push(problem)
+          else if (entry.autoCompactThreshold !== AGY_AUTO_COMPACT_DEFAULT_PERCENT) {
+            stored.autoCompactThreshold = entry.autoCompactThreshold as number | false
+          }
+        }
         if (Object.keys(stored).length > 0) settings.agents[harnessId] = stored
       }
     }
@@ -3766,8 +3738,12 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     else settings.addedAgents = readAddedAgents(raw.addedAgents, problems)
   }
   if (raw.proxy !== undefined) {
-    // 兼容历史已写入磁盘的带账密 SOCKS 代理，避免静默清空掩盖问题，由界面与主进程清晰提示引导修复。
-    const problem = checkProxy(raw.proxy, 'proxy', { fromDisk: true })
+    // Keep legacy on-disk SOCKS-with-credentials or path/query/fragment URLs so the daemon can
+    // start directly with a clear warning and Settings can guide the user to fix or clear it.
+    const problem = checkProxy(raw.proxy, 'proxy', {
+      rejectSocksCredentials: false,
+      rejectPathQueryFragment: false,
+    })
     if (problem) problems.push(problem)
     else settings.proxy = normalizeProxy(raw.proxy as ProxySettings)
   }
@@ -4272,7 +4248,10 @@ function readAgentProxies(raw: unknown, problems: string[]): SettingsFile['agent
       problems.push(`"agentProxies.${id}" is not an agent id`)
       continue
     }
-    const problem = checkAgentProxy(entry, `agentProxies.${id}`, { fromDisk: true })
+    const problem = checkAgentProxy(entry, `agentProxies.${id}`, {
+      rejectSocksCredentials: false,
+      rejectPathQueryFragment: false,
+    })
     if (problem) {
       problems.push(problem)
       continue
@@ -4297,7 +4276,13 @@ function readStartModes(raw: unknown, problems: string[]): SettingsFile['startMo
   return modes
 }
 
-export function hostSettings(settings: SettingsFile, systemLocale: Locale): HostSettings {
+/** Desktop passes `onboardingPending: true` until first-run mode is chosen; daemon omits it. */
+export function hostSettings(
+  settings: SettingsFile,
+  systemLocale: Locale,
+  options?: { onboardingPending?: boolean },
+): HostSettings {
+  const pending = options?.onboardingPending === true
   const enabledOwnUrls = orderedEnabledOwnRelays(settings.remote).map((entry) => entry.url)
   return {
     ...(settings.unread ? { unread: true } : {}),
@@ -4339,9 +4324,11 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     archiveInactiveDays: settings.general.archiveInactiveDays,
     archiveInactiveConfirmedDays: settings.general.archiveInactiveConfirmedDays,
     botWorkNotifications: settings.notifications.botWork,
+    subSessionNotifications: settings.notifications.subSessions,
     agentPasswords: settings.general.agentPasswords,
     strictPermissions: settings.general.strictPermissions,
     documentProjectFiles: settings.general.documentProjectFiles,
+    replyCards: settings.general.replyCards,
     lightModel: structuredClone(settings.general.lightModel),
     localizeUpstreamTitles: settings.general.localizeUpstreamTitles,
     sessionTitleConstraints: settings.general.sessionTitleConstraints,
@@ -4351,22 +4338,29 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     terminalShellPath: settings.terminal.shellPath ?? null,
     defaultAgent: startingAgent(settings.general),
     computerUse: structuredClone(settings.computerUse),
-    downloadService: settings.cloud.enabled && settings.updates.source === 'auto',
-    marketplaceCatalog: marketplaceCatalogEnabled(settings.cloud),
+    downloadService: !pending && settings.cloud.enabled && settings.updates.source === 'auto',
+    marketplaceCatalog: !pending && marketplaceCatalogEnabled(settings.cloud),
     autoUpdateSafeExtensions: settings.updates.autoUpdateSafeExtensions !== false,
-    checkAgentUpdates: settings.updates.checkAgents !== false,
+    checkAgentUpdates: !pending && settings.updates.checkAgents !== false,
   }
 }
 
 /** Always allows an app that a session's card allowed, once, keeping the list's order. */
 export function withAllowedComputerApp(current: SettingsFile, app: unknown): SettingsFile {
   if (!isComputerApp(app)) throw new SettingsError('An allowed app needs an id and a name')
+  if (current.computerUse.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id))) {
+    return current
+  }
   const allowed = current.computerUse.allowedApps
-  if (allowed.some((known) => known.id === app.id) || allowed.length >= MAX_ALLOWED_APPS) {
+  if (
+    allowed.some((known) => sameComputerAppId(known.id, app.id)) ||
+    allowed.length >= MAX_ALLOWED_APPS
+  ) {
     return current
   }
   const next = structuredClone(current)
-  next.computerUse.allowedApps.push({ id: app.id, name: app.name })
+  const id = normalizeComputerAppId(app.id)
+  next.computerUse.allowedApps.push({ id, name: app.name.trim() || id })
   return next
 }
 

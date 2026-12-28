@@ -54,6 +54,7 @@ import type { SessionEntryMap } from './entry-map'
 import type { SessionManagerDeps } from './deps'
 import { ANSWERS_KEPT, ROUTINE_ATTENTION } from './constants'
 import { originKey } from './session-values'
+import { addWorkflowReturn } from './workflow-returns'
 
 /** What it needs of the session manager. */
 export interface RequestCardsHost {
@@ -543,6 +544,7 @@ export class RequestCards {
       decision: 'confirm' | 'later'
       visibility?: PublishVisibility
       notes?: string
+      fixes?: string[]
       handle?: string
       listing?: PublishListingText
     },
@@ -584,6 +586,7 @@ export class RequestCards {
             decision: 'confirm',
             visibility: given.visibility ?? null,
             notes,
+            ...(given.fixes ? { fixes: given.fixes } : {}),
             ...(given.listing ? { listing: given.listing } : {}),
           },
       device,
@@ -721,17 +724,13 @@ export class RequestCards {
       after: agentEntryBefore(live.thread),
     }
     if (report) {
-      const pending = (live.record.workflowReturns ??= [])
       const waiting = live.record.archivedAt !== undefined
-      const item = {
+      // A step done again ends the task again: its newer report replaces the older one.
+      addWorkflowReturn(live.record, {
         taskId: delivery.taskId,
         text: report,
         ...(waiting ? { waiting: entry } : {}),
-      }
-      // A step done again ends the task again: its newer report replaces one not read yet.
-      const unread = pending.findIndex((other) => other.taskId === delivery.taskId)
-      if (unread < 0) pending.push(item)
-      else pending[unread] = item
+      })
       if (waiting) {
         this.host.persist(live)
         return
@@ -1239,7 +1238,7 @@ export class RequestCards {
       this.host.touch(live.id)
       this.host.updateBadge()
     }
-    resolve?.(answer)
+    resolve?.(device && answer.decision === 'change' ? { ...answer, remote: true } : answer)
   }
 
   /**

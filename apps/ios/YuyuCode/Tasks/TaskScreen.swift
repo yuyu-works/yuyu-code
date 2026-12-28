@@ -130,7 +130,8 @@ struct TaskScreen: View {
     .task(id: "\(sourceId ?? "")/\(host.state.isConnected)/\(isSourceListed)") {
       if let sourceId { await host.askForSession(sourceId) }
     }
-    .task(id: worktree) {
+    // The step's session is known only once the workflow has been read, after the worktree.
+    .task(id: [worktree, stepSession?.id]) {
       guard let worktree, let sessionId = stepSession?.id else { return }
       await panelSummary.follow(host, projectPath: worktree, sessionId: sessionId)
     }
@@ -324,8 +325,8 @@ struct TaskScreen: View {
       mending: mending || away && host.signal.isBusy,
       stand: WorkflowStand(task, view: view, source: source, away: away), steps: steps,
       charted: view != nil || host.state.isConnected, chart: $chart, unfolded: $unfolded, clock: clock,
-      stop: stops ? { stopping = true } : nil, mend: { if let missing { mend(missing.remedy) } }, pick: actions.pick,
-      open: { open($0) }
+      stop: stops ? { stopping = true } : nil, stopping: host.stoppingWorkflows.contains(task.id),
+      mend: { if let missing { mend(missing.remedy) } }, pick: actions.pick, open: { open($0) }
     ) { row in
       if let view {
         WorkflowStepDetails(row: row, view: view, host: host, openSession: actions.openSession)
@@ -517,9 +518,10 @@ struct TaskScreen: View {
       .line,
       .row(String(localized: "Archive"), icon: .archive, disabled: off) { archive(task) },
       task.status == .running
-        ? .row(String(localized: "Stop workflow", table: "Yuyu"), icon: .stopCircle, danger: true, disabled: off) {
-          stopping = true
-        }
+        ? .row(
+          String(localized: "Stop workflow", table: "Yuyu"), icon: .stopCircle, danger: true,
+          disabled: off || host.stoppingWorkflows.contains(task.id)
+        ) { stopping = true }
         : .row(String(localized: "Delete…"), icon: .trash, danger: true, disabled: off) { deleting = true },
     ]
   }

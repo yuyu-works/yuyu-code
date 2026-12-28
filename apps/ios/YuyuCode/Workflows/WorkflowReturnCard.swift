@@ -361,7 +361,8 @@ struct WorkflowReturnCard: View {
       WorkflowReturnFace(
         run: run, away: host.isCutOff, archived: archived,
         quick: connected && seen?.updatedAt == task?.updatedAt && seen?.canStopImmediately == true,
-        restarts: card != nil, blocked: !connected || archived || busy, act: act
+        restarts: card != nil,
+        blocked: !connected || archived || busy || host.stoppingWorkflows.contains(taskId), act: act
       ) {
         if let delivery, let written = delivery.written {
           TaskDeliveryWritten(entry: delivery, written: written, model: model).padding(.top, 14)
@@ -419,7 +420,7 @@ struct WorkflowReturnCard: View {
       view = current
       guard current.summary.status == .running, current.from?.sessionId == model.id else { return }
       guard current.canStopImmediately else { return confirming = true }
-      _ = try await host.client.cancelTask(taskId)
+      _ = try await host.stopWorkflow(taskId)
     }
   }
 
