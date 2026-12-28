@@ -7,7 +7,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { GlideList } from '@renderer/components/glide-list'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { clockTime, daysBefore, limitWindowName, monthDayTime } from '@renderer/lib/format'
+import { limitWindowName, subscriptionSeenAt } from '@renderer/lib/format'
 import { limitPercent, type LimitView } from '@renderer/lib/plan-limit'
 import { renewalPage, useSubscriptionCheck } from '../subscription-check'
 import type { PickerAlternative } from './picker-subscription'
@@ -49,13 +49,7 @@ export function StoppedSubscription({
   const stopped = status.subscription?.stopped
   if (!stopped) return null
   const url = renewalPage(status)
-  const days = daysBefore(stopped.at, now)
-  const when =
-    days === 0
-      ? t('seenToday', { time: clockTime(stopped.at) })
-      : days === 1
-        ? t('seenYesterday', { time: clockTime(stopped.at) })
-        : monthDayTime(stopped.at)
+  const when = subscriptionSeenAt(stopped.at, now)
 
   return (
     <section

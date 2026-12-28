@@ -12,7 +12,7 @@
 .k-plan-row {
   display: grid;
   position: relative;
-  grid-template-columns: 17em minmax(0, 1fr) 9.55em 8.5em;
+  grid-template-columns: 17em minmax(0, 1fr) 11.5em 9em;
   align-items: center;
   column-gap: min(1.85em, 2.3cqi);
   padding: 12px 10px 12px 18px;
@@ -23,7 +23,7 @@
     inset -1px 0 var(--border-subtle);
 }
 .k-plan-row:lang(en) {
-  grid-template-columns: 16em minmax(0, 1fr) 10em 10.5em;
+  grid-template-columns: 16em minmax(0, 1fr) 12em 11em;
 }
 .k-plan-row:first-child,
 .k-plan-rows > header + .k-plan-row {

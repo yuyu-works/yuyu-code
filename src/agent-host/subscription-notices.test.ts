@@ -79,7 +79,7 @@ describe('subscription reminders on the host calendar', () => {
     expect(tiers().size).toBe(1)
     f.advance(at(28))
     const last = f.alerts().at(-1)!
-    expect(last.title).toBe('Codex明天到期')
+    expect(last.title).toBe('Codex 明天到期')
     expect(tiers().size).toBe(2)
     f.wake(at(25))
     expect(f.alerts().at(-1)?.key).toBe(last.key)
@@ -95,7 +95,7 @@ describe('subscription reminders on the host calendar', () => {
     expect(fixture(at(25)).alerts()[0]?.title).toContain('4 天')
     const f = fixture(at(21))
     f.wake(at(28, 14))
-    expect(f.alerts().map((item) => item.title)).toEqual(['Codex明天到期'])
+    expect(f.alerts().map((item) => item.title)).toEqual(['Codex 明天到期'])
     expect(fixture(at(29)).alerts()[0]?.title).toContain('今天')
     expect(fixture(at(30)).alerts()).toEqual([])
     const a = profile()
@@ -217,7 +217,7 @@ it('refreshes the remaining days before a delayed delivery without changing its 
   f.wake(at(28))
   const last = f.messages.at(-1)!
   f.wake(at(29))
-  expect(f.messages.at(-1)).toMatchObject({ key: last.key, title: 'Codex今天到期' })
+  expect(f.messages.at(-1)).toMatchObject({ key: last.key, title: 'Codex 今天到期' })
 })
 
 it.each([true, false])(
@@ -242,4 +242,34 @@ it.each([true, false])(
 it('does not follow an old Web Push without an account proof after sign-in changes', () => {
   const changed = profile('codex', 'replacement')
   expect(matchesExpiryAgent([changed], changed.id)).toBe(false)
+})
+
+it('spaces subscription names and affected work in each language', () => {
+  const base = fixture(at(28)).alerts()[0]!.items[0]!
+  const stopped = { ...base, soon: undefined, routines: 1, bots: 1 }
+  expect(expiryMessage([stopped], 'zh-CN')).toMatchObject({
+    title: 'Codex 的订阅停了',
+    body: '没续费，或者扣款没成。1 个定时任务、1 个 Bot 停下来了。',
+  })
+  expect(
+    expiryMessage([{ ...stopped, name: 'Claude 工作室', routines: 0 }], 'zh-CN'),
+  ).toMatchObject({
+    title: 'Claude 工作室的订阅停了',
+    body: '没续费，或者扣款没成。1 个 Bot 停下来了。',
+  })
+  expect(expiryMessage([{ ...stopped, bots: 0 }], 'zh-CN').body).toBe(
+    '没续费，或者扣款没成。1 个定时任务停下来了。',
+  )
+  expect(expiryMessage([{ ...base, routines: 2, bots: 1 }], 'zh-CN').body).toBe(
+    '到期后 2 个定时任务、1 个 Bot 会停下来。可以先换个账号。',
+  )
+  expect(expiryMessage([{ ...base, name: 'Codex 备用' }], 'zh-CN')).toMatchObject({
+    title: 'Codex 备用明天到期',
+    body: '到期以后开不了新会话。可以先换个账号。',
+  })
+  expect(expiryMessage([stopped], 'en')).toMatchObject({
+    title: 'The subscription for Codex has stopped',
+    body: 'The subscription didn’t renew or payment failed. Work has stopped for 1 routine and 1 Bot.',
+  })
+  expect(expiryMessage([base], 'en').title).toBe('Codex expires tomorrow')
 })

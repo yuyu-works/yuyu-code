@@ -16,6 +16,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { openComputerSettings } from '@renderer/features/settings/host-sections'
+import { subscriptionName } from '@renderer/features/sidebar/notices'
 import { openSubscriptionAccount } from '@renderer/features/sidebar/open-subscription-account'
 import { planResetShort } from '@renderer/features/sidebar/plan-usage'
 import { errorMessage, routineHost } from '@renderer/lib/host'
@@ -195,7 +196,9 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
         id: `subscription:${item.targetKey}`,
         tone: 'danger',
         text: t('workbench.alerts.subscriptionStopped', {
-          name: duplicate ? t('workbench.alerts.subscriptionNumbered', { name, number }) : name,
+          name: duplicate
+            ? t('workbench.alerts.subscriptionNumbered', { name, number })
+            : subscriptionName(name),
         }),
         actionLabel: duplicate
           ? t('workbench.alerts.subscriptionActionNumbered', { number })

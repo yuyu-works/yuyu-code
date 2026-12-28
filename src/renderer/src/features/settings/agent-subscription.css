@@ -201,3 +201,10 @@
 .k-detail-page .k-title-edit > :not(.k-name) {
   flex-shrink: 0;
 }
+
+.k-detail-login .k-notice__more > .k-row + .k-row {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.k-detail-stopped-login {
+  padding-top: 12px;
+}
