@@ -362,7 +362,7 @@ struct AgentPage: View {
             }
             if off(account) { Text("Turned off").font(.caption).foregroundStyle(Palette.ink3) }
             if let note = accountNote(account, several: several, expired: expired, needsSignIn: needsSignIn) {
-              note.font(Typography.facts).foregroundStyle(expired ? Palette.att : Palette.ink3)
+              note.font(Typography.facts).foregroundStyle(expired ? Palette.warning : Palette.ink3)
             }
           }
           .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
