@@ -8,6 +8,9 @@ import {
   type ComputerOverlayApi,
   type ComputerOverlayPart,
   type ComputerOverlayState,
+  PERMISSION_CHANNELS,
+  type PermissionPanelApi,
+  type PermissionPanelState,
 } from '@shared/computer-overlay'
 import { isLocale, type Locale } from '@shared/locale'
 import type { SettingsFile } from '@shared/settings'
@@ -36,40 +39,57 @@ function listen<T>(channel: string): (listener: (payload: T) => void) => () => v
   }
 }
 
-const part: ComputerOverlayPart = argument('kettu-overlay-part') === 'light' ? 'light' : 'label'
-
 // Main may send before the page listens, so the latest state waits for its first listener.
-let latest: ComputerOverlayState | null = null
-const listeners = new Set<(state: ComputerOverlayState) => void>()
-ipcRenderer.on(CHANNELS.state, (_event, state: ComputerOverlayState) => {
-  latest = state
-  for (const listener of listeners) listener(state)
-})
-
-const api: ComputerOverlayApi = {
-  platform: process.platform as ComputerOverlayApi['platform'],
-  client: 'desktop',
-  systemLocale: systemLocale(),
-  part,
-  settings: {
-    get: () => ipcRenderer.invoke(CHANNELS.settings) as Promise<SettingsFile>,
-    onChanged: listen<SettingsFile>(CHANNELS.settingsChanged),
-  },
-  themes: {
-    get: () => ipcRenderer.invoke(CHANNELS.themes) as Promise<ThemesState>,
-    onChanged: listen<ThemesState>(CHANNELS.themesChanged),
-  },
-  onState: (listener) => {
+function stateListener<T>(channel: string) {
+  let latest: T | null = null
+  const listeners = new Set<(state: T) => void>()
+  ipcRenderer.on(channel, (_event, state: T) => {
+    latest = state
+    for (const listener of listeners) listener(state)
+  })
+  return (listener: (state: T) => void) => {
     listeners.add(listener)
-    if (latest) listener(latest)
+    if (latest !== null) listener(latest)
     return () => {
       listeners.delete(listener)
     }
-  },
-  act: (action) => ipcRenderer.send(CHANNELS.action, action),
-  resize: (width, height, tucked) => ipcRenderer.send(CHANNELS.resize, width, height, tucked),
-  dragX: (deltaX) => ipcRenderer.send(CHANNELS.dragX, deltaX),
-  resetPosition: () => ipcRenderer.send(CHANNELS.resetPosition),
+  }
 }
 
-contextBridge.exposeInMainWorld('kettu', api)
+function permissionApi(): PermissionPanelApi {
+  return {
+    part: 'permission',
+    onState: stateListener<PermissionPanelState>(PERMISSION_CHANNELS.state),
+    drag: () => ipcRenderer.invoke(PERMISSION_CHANNELS.drag) as Promise<boolean>,
+    close: () => ipcRenderer.send(PERMISSION_CHANNELS.close),
+    height: (value) => ipcRenderer.send(PERMISSION_CHANNELS.height, value),
+  }
+}
+
+function overlayApi(): ComputerOverlayApi {
+  const part: ComputerOverlayPart = argument('kettu-overlay-part') === 'light' ? 'light' : 'label'
+
+  return {
+    platform: process.platform as ComputerOverlayApi['platform'],
+    client: 'desktop',
+    systemLocale: systemLocale(),
+    part,
+    settings: {
+      get: () => ipcRenderer.invoke(CHANNELS.settings) as Promise<SettingsFile>,
+      onChanged: listen<SettingsFile>(CHANNELS.settingsChanged),
+    },
+    themes: {
+      get: () => ipcRenderer.invoke(CHANNELS.themes) as Promise<ThemesState>,
+      onChanged: listen<ThemesState>(CHANNELS.themesChanged),
+    },
+    onState: stateListener<ComputerOverlayState>(CHANNELS.state),
+    act: (action) => ipcRenderer.send(CHANNELS.action, action),
+    resize: (width, height, tucked) => ipcRenderer.send(CHANNELS.resize, width, height, tucked),
+    dragX: (deltaX) => ipcRenderer.send(CHANNELS.dragX, deltaX),
+    resetPosition: () => ipcRenderer.send(CHANNELS.resetPosition),
+  }
+}
+contextBridge.exposeInMainWorld(
+  'kettu',
+  argument('kettu-overlay-part') === 'permission' ? permissionApi() : overlayApi(),
+)

@@ -19,17 +19,13 @@ import {
   GITHUB_REPOSITORY,
   HOME_FOLDER,
   RELAY_COMMAND,
+  PRODUCT_NAME,
+  PRODUCT_NAME_ZH,
 } from './brand'
 import { withMacPermissions } from './mac-permissions'
 import { YUYU_STRINGS } from './strings'
 
-export const PRODUCT_NAME = 'Yuyu Code'
-export const PRODUCT_NAME_ZH = '鱼鱼 Code'
-
-/** Yuyu Code's name as text in `locale` writes it: 鱼鱼 Code in Chinese, Yuyu Code otherwise. */
-export function productName(locale = 'en'): string {
-  return locale.startsWith('zh') ? PRODUCT_NAME_ZH : PRODUCT_NAME
-}
+export { PRODUCT_NAME, PRODUCT_NAME_ZH, productName } from './brand'
 
 // The Chinese name set into Chinese text by a value, as in the Chinese for "Quit {{name}}": the
 // catalogs set a space before a name, which goes before one that starts with Han, as AFTER_HAN
