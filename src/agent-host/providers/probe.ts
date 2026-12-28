@@ -601,7 +601,12 @@ function classifyNetworkFailure(
   const code = err?.code ?? err?.cause?.code ?? ''
   const rawMessage = err?.message ?? 'Connection failed'
   if (isProviderRedirectError(error)) {
-    return { errorKind: 'invalid_address', message: 'Blocked redirect from the provider endpoint.' }
+    // Keep addresses and query parameters out of the diagnostic.
+    const message =
+      code === 'EACCES'
+        ? 'Blocked redirect to this computer or a private network.'
+        : 'Blocked redirect from the provider endpoint.'
+    return { errorKind: 'invalid_address', message }
   }
   if (isLocal) {
     return {
@@ -1429,8 +1434,7 @@ async function readCodexCatalog(
   )
   const authKind = isLocal && !options.apiKey ? 'none' : options.authKind
   try {
-    const response = await (options.fetch ?? hostFetch)(url, {
-      redirect: 'error',
+    const response = await createProviderProbeFetch(options.fetch ?? hostFetch)(url, {
       method: 'GET',
       headers: buildProviderAuthHeaders('responses', authKind, options.apiKey, options.headers),
       signal: AbortSignal.timeout(

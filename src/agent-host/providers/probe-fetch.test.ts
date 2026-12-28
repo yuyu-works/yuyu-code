@@ -3,11 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { publicLookup } from '../plugin-runtime/public-address'
 import { proxyFetch, type Fetch } from '../proxy-fetch'
 import { readProviderBalance } from './balance'
 import { ProviderLibrary } from './library'
 import { fetchProviderModels, testProviderConnection } from './probe'
-import { createProviderProbeFetch } from './probe-fetch'
+import { createProviderProbeFetch, validateProviderRedirect } from './probe-fetch'
 
 const servers: http.Server[] = []
 const tempDirs: string[] = []
@@ -56,7 +57,7 @@ function redirectResponse(location: string, status: 301 | 302 | 303 | 307 | 308 
 }
 
 describe('provider probe redirect validation (#12218)', () => {
-  it('blocks redirects from public endpoints to loopback, private, link-local, metadata, and IPv4-mapped IPv6 targets', async () => {
+  it('blocks redirects from public endpoints to loopback, private, link-local, metadata, and IPv4-mapped IPv6 targets', () => {
     const initial = new URL('https://api.example.com/v1/models')
     const blockedTargets = [
       'http://127.0.0.1:8080/internal',
@@ -86,14 +87,40 @@ describe('provider probe redirect validation (#12218)', () => {
       'http://cdn.example.com/v1/models',
     ]
     for (const target of blockedTargets) {
-      const requests: string[] = []
-      const guarded = createProviderProbeFetch(async (input) => {
-        requests.push(String(input))
-        return redirectResponse(target)
-      })
-      await expect(guarded(initial)).rejects.toThrow(/Blocked/)
-      expect(requests).toEqual([initial.href])
+      expect(
+        () => validateProviderRedirect(new URL(target), initial, initial),
+        `expected ${target} to be blocked`,
+      ).toThrow(/Blocked/)
     }
+
+    // Legitimate public HTTPS redirect is allowed.
+    expect(() =>
+      validateProviderRedirect(new URL('https://cdn.example.com/v1/models'), initial, initial),
+    ).not.toThrow()
+
+    // Same-origin local redirect is allowed, but cross-origin local -> metadata is blocked.
+    const localInitial = new URL('http://127.0.0.1:11434/v1/models')
+    expect(() =>
+      validateProviderRedirect(
+        new URL('http://127.0.0.1:11434/v1/models/'),
+        localInitial,
+        localInitial,
+      ),
+    ).not.toThrow()
+    expect(() =>
+      validateProviderRedirect(
+        new URL('http://169.254.169.254/latest/meta-data/'),
+        localInitial,
+        localInitial,
+      ),
+    ).toThrow(/Blocked/)
+    expect(() =>
+      validateProviderRedirect(
+        new URL('http://127.0.0.1:9999/other-service'),
+        localInitial,
+        localInitial,
+      ),
+    ).toThrow(/Blocked/)
   })
 
   it('rejects 302 GET and 307/308 POST redirects from public endpoints to private or metadata addresses without hitting the target', async () => {
@@ -191,7 +218,7 @@ describe('provider probe redirect validation (#12218)', () => {
     expect(limitFallbackSeen.some((u) => u.includes('127.0.0.1'))).toBe(false)
   })
 
-  it('refuses public HTTPS redirects without sending credentials to another origin', async () => {
+  it('allows normal public -> public HTTPS redirects while stripping cross-origin credentials', async () => {
     const seenHeaders: Record<string, Headers> = {}
     const mockFetch: Fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -211,22 +238,21 @@ describe('provider probe redirect validation (#12218)', () => {
       apiKey: 'sk-top-secret',
       fetch: mockFetch,
     })
-    expect(result.outcome).toBe('unreachable')
-    expect(result.errorKind).toBe('invalid_address')
-    expect(result.models).toEqual([])
+    expect(result.outcome).toBe('ok')
+    expect(result.models.map((m) => m.id)).toEqual(['gpt-4o'])
     expect(seenHeaders['https://api.example.com/v1/models']?.get('authorization')).toBe(
       'Bearer sk-top-secret',
     )
-    expect(seenHeaders['https://cdn.example.com/v1/models']).toBeUndefined()
+    expect(seenHeaders['https://cdn.example.com/v1/models']?.get('authorization')).toBeNull()
   })
 
   it('preserves directly configured loopback and private LAN provider endpoints', async () => {
     const localGateway = await startServer((req, res) => {
-      if (req.url === '/redirect/v1/models') {
-        res.writeHead(301, { location: '/redirect/v1/models/' })
+      if (req.url === '/v1/models') {
+        res.writeHead(301, { location: '/v1/models/' })
         return res.end()
       }
-      if (req.url === '/v1/models') {
+      if (req.url === '/v1/models/') {
         res.writeHead(200, { 'content-type': 'application/json' })
         return res.end(JSON.stringify({ data: [{ id: 'llama3.2' }] }))
       }
@@ -235,16 +261,6 @@ describe('provider probe redirect validation (#12218)', () => {
     })
 
     const realProxyFetch = proxyFetch(() => ({}), 'darwin')
-    const redirect = await fetchProviderModels({
-      endpoints: { chat: `${localGateway.url}/redirect` },
-      authKind: 'none',
-      apiKey: null,
-      fetch: realProxyFetch,
-    })
-    expect(redirect.outcome).toBe('unreachable')
-    expect(redirect.errorKind).toBe('invalid_address')
-    expect(localGateway.requests.map(({ url }) => url)).toEqual(['/redirect/v1/models'])
-
     const localResult = await fetchProviderModels({
       endpoints: { chat: `${localGateway.url}/v1` },
       authKind: 'none',
@@ -269,6 +285,43 @@ describe('provider probe redirect validation (#12218)', () => {
     })
     expect(lanResult.outcome).toBe('ok')
     expect(lanResult.models.map((m) => m.id)).toEqual(['qwen2.5-72b'])
+  })
+
+  it('keeps authorization on a same-origin 307 during model sync and connection testing', async () => {
+    const received: (string | undefined)[] = []
+    const gateway = await startServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(307, { location: '/v1/models/' })
+        return res.end()
+      }
+      if (req.url === '/v1/models/') {
+        received.push(req.headers.authorization)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ data: [{ id: 'gpt-4o' }] }))
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'provider-slash-'))
+    tempDirs.push(dir)
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: proxyFetch(() => ({}), 'darwin'),
+    })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Local relay',
+      endpoints: { chat: `${gateway.url}/v1` },
+      apiKey: 'fixture-key',
+      models: [],
+    })
+
+    const synced = await library.syncModels(id)
+    expect(synced.added.map((model) => model.id)).toEqual(['gpt-4o'])
+    expect(received).toEqual(['Bearer fixture-key'])
+    expect((await library.test({ providerId: id })).outcome).toBe('ok')
+    expect(received).toEqual(['Bearer fixture-key', 'Bearer fixture-key'])
   })
 
   it('guards ProviderLibrary test/sync/refresh and balance reads even when backed by proxyFetch', async () => {
@@ -341,20 +394,25 @@ describe('provider probe redirect validation (#12218)', () => {
     expect(internalTarget.requests).toHaveLength(0)
   })
 
-  it('stops before resolving a redirected address even from a local endpoint', async () => {
+  it('blocks DNS rebinding on redirected direct hops via proxyFetch redirectLookup', async () => {
     const hop0 = await startServer((_req, res) => {
       res.writeHead(302, { location: 'http://rebind.example.com/v1/models' })
       res.end()
     })
     const base = proxyFetch(() => ({}), 'darwin')
+    const guarded = createProviderProbeFetch(base, {
+      lookup: publicLookup((_host, _opts, cb) => {
+        cb(null, [{ address: '169.254.169.254', family: 4 }])
+      }),
+    })
     const result = await fetchProviderModels({
       endpoints: { chat: `${hop0.url}/v1` },
       authKind: 'none',
       apiKey: null,
-      fetch: base,
+      fetch: guarded,
     })
     expect(result.outcome).toBe('unreachable')
     expect(result.errorKind).toBe('invalid_address')
-    expect(result.message).toMatch(/Blocked redirect/)
+    expect(result.message).toMatch(/this computer or a private network/)
   })
 })

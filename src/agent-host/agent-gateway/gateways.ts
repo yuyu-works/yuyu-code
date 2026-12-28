@@ -27,6 +27,7 @@ import { providerSecrets } from '@shared/yuyu/provider-secrets'
 import { hostLabelOf } from '../providers/backup'
 import { knownModels } from '../providers/model-facts'
 import { fetchProviderModels } from '../providers/probe'
+import { ProviderRedirectError } from '../providers/probe-fetch'
 import { mergeUpstreamModels } from '../providers/upstream-models'
 import type { Fetch } from '../proxy-fetch'
 import { isObject } from '../settings-file'
@@ -406,11 +407,17 @@ export class AgentGateways {
       authKind,
       headers,
       apiKey: key,
-      fetch: (url, init) => {
+      fetch: async (url, init) => {
         if (this.live.get(agentId) !== live || !live.approved || !this.deps.inUse(agentId)) {
           throw new Error('Gateway configuration changed')
         }
-        return this.deps.fetch(url, init)
+        // The agent's credentials are approved only for its configured endpoint on every page.
+        const response = await this.deps.fetch(url, { ...init, redirect: 'error' })
+        if (response.status >= 300 && response.status < 400) {
+          void response.body?.cancel()
+          throw new ProviderRedirectError('Blocked redirect from the agent gateway.')
+        }
+        return response
       },
     })
     if (this.live.get(agentId) !== live) return
