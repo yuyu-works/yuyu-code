@@ -278,6 +278,7 @@ describe('permission refresh during startup', () => {
               {
                 sourceHostName: 'Local',
                 sourceSessionId: 'session',
+                sessionTitle: 'Session',
                 agentId: 'agent',
                 agentName: 'Agent',
               },
