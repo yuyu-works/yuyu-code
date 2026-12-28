@@ -12,14 +12,21 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     /// The relay said the computer is not signed in when the app last heard from it, so the share
     /// does not offer it; absent in a file written before.
     public var offline: Bool?
+    /// The agent last used in each project on this host, by project path; absent in a file written
+    /// before it.
+    public var projectAgents: [String: String]?
 
     public var id: String { info.id }
 
-    public init(info: HostInfo, projects: [Project], agents: [Agent]? = nil, offline: Bool = false) {
+    public init(
+      info: HostInfo, projects: [Project], agents: [Agent]? = nil, offline: Bool = false,
+      projectAgents: [String: String]? = nil
+    ) {
       self.info = info
       self.projects = projects.filter { !$0.missing }.sorted { $0.lastOpenedAt > $1.lastOpenedAt }
       self.agents = agents
       self.offline = offline
+      self.projectAgents = projectAgents
     }
   }
 
@@ -205,6 +212,20 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     )
   }
 
+  public init(
+    hosts: [(
+      info: HostInfo,
+      lists: (projects: [Project], sessions: [Session], agents: [Agent], projectAgents: [String: String])?,
+      offline: Bool
+    )],
+    previous: ShareChoices?
+  ) {
+    self.init(
+      hosts: hosts.map { host in
+        (host.info, host.lists.map { ($0.projects, $0.sessions, $0.agents, nil, $0.projectAgents) }, host.offline)
+      }, previous: previous, accountId: previous?.accountId)
+  }
+
   /// Extended builder including per-host Personal Agent Bots. When `lists` is nil for a host (not
   /// yet loaded since launch), or when `lists.bots` is nil (cached offline host whose live feature
   /// flags have not been observed yet), any previously synced Bots for that host are retained with
@@ -219,13 +240,33 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     previous: ShareChoices?,
     accountId: String? = nil
   ) {
+    self.init(
+      hosts: hosts.map { host in
+        (host.info, host.lists.map { ($0.projects, $0.sessions, $0.agents, $0.bots, [:]) }, host.offline)
+      }, previous: previous, accountId: accountId)
+  }
+
+  public init(
+    hosts: [(
+      info: HostInfo,
+      lists: (projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?, projectAgents: [String: String])?,
+      offline: Bool
+    )],
+    previous: ShareChoices?, accountId: String?
+  ) {
     let retainedPrevious = (previous?.accountId == accountId) ? previous : nil
     var listed: [Host] = []
     var sessions: [Session] = []
     var bots: [Bot] = []
     for (info, lists, offline) in hosts {
       if let lists {
-        listed.append(Host(info: info, projects: lists.projects, agents: lists.agents, offline: offline))
+        let keptPaths = Set(lists.projects.map(\.path))
+        var projectAgents = (retainedPrevious?.host(info.id)?.projectAgents ?? [:]).filter { keptPaths.contains($0.key) }
+        projectAgents.merge(lists.projectAgents) { _, latest in latest }
+        listed.append(
+          Host(
+            info: info, projects: lists.projects, agents: lists.agents, offline: offline,
+            projectAgents: projectAgents))
         sessions += lists.sessions
         if let hostBots = lists.bots {
           bots += hostBots.map { bot in
@@ -244,7 +285,8 @@ public struct ShareChoices: Codable, Hashable, Sendable {
         }
       } else {
         let kept = retainedPrevious?.host(info.id)
-        var host = Host(info: info, projects: [], agents: kept?.agents, offline: offline)
+        var host = Host(
+          info: info, projects: [], agents: kept?.agents, offline: offline, projectAgents: kept?.projectAgents)
         host.projects = kept?.projects ?? []
         listed.append(host)
         sessions += retainedPrevious?.sessions.filter { $0.hostId == info.id } ?? []
@@ -257,6 +299,48 @@ public struct ShareChoices: Codable, Hashable, Sendable {
       }
     }
     self.init(hosts: listed, sessions: sessions, bots: bots.isEmpty ? nil : bots, accountId: accountId)
+  }
+
+  /// The agent of the latest updated user session in each project, keyed by project path.
+  public static func projectAgents(from sessions: [SessionSummary]) -> [String: String] {
+    var latest: [String: (agentId: String, updatedAt: Double, createdAt: Double, id: String)] = [:]
+    for session in sessions
+    where session.archivedAt == nil && session.parentId == nil && session.prepared == nil
+      && session.origin == .user && !session.scratch && !session.projectPath.isEmpty
+    {
+      if let current = latest[session.projectPath] {
+        let newer =
+          session.updatedAt != current.updatedAt
+          ? session.updatedAt > current.updatedAt
+          : session.createdAt != current.createdAt
+            ? session.createdAt > current.createdAt
+            : session.id > current.id
+        if !newer { continue }
+      }
+      latest[session.projectPath] = (session.agentId, session.updatedAt, session.createdAt, session.id)
+    }
+    return latest.mapValues(\.agentId)
+  }
+
+  /// The agent a shortcut starts in `projectPath` on `hostId`: the remembered agent for that
+  /// path when it is still offered, else (only for files written before `projectAgents`) the
+  /// matching recent session when still offered, else the host's first offered agent.
+  public func agentId(hostId: String, projectPath: String, projectName: String) -> String? {
+    guard let host = host(hostId) else { return nil }
+    func usable(_ id: String) -> Bool {
+      guard let offered = host.agents else { return true }
+      return offered.contains { $0.id == id }
+    }
+    if let byPath = host.projectAgents {
+      if let recorded = byPath[projectPath], usable(recorded) { return recorded }
+      return host.agents?.first?.id
+    }
+    if let fromSession = sessions.first(where: { $0.hostId == hostId && $0.projectName == projectName })?.agentId,
+      usable(fromSession)
+    {
+      return fromSession
+    }
+    return host.agents?.first?.id
   }
 
   public func host(_ id: String) -> Host? { hosts.first { $0.id == id } }

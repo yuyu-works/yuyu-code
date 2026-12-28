@@ -64,8 +64,16 @@ extension HostClient {
   }
 
   /// Pins or unpins a project (pass `nil` for the No project group).
-  public func pinProject(_ path: String?, pinned: Bool) async throws {
-    try await send("projects.pin", ["path": path.map(JSONValue.string) ?? .null, "pinned": .bool(pinned)])
+  /// Without `sidebarPins`, `scope` is never sent and `'sidebar'` is refused.
+  public func pinProject(
+    _ path: String?,
+    pinned: Bool,
+    scope: PinScope? = nil,
+    sidebarPins: Bool = false
+  ) async throws {
+    let params = try PinWireParams.projectPin(
+      path: path, pinned: pinned, scope: scope, sidebarPins: sidebarPins)
+    try await send("projects.pin", .object(params))
   }
 
   /// Saves the custom order of pinned projects on this host.

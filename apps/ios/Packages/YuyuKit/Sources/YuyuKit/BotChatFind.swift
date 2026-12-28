@@ -40,6 +40,7 @@ public struct SessionFindEngine: Equatable, Sendable {
   public private(set) var matches: [String] = []
   public var index: Int = 0
   public private(set) var capped: Bool = false
+  public private(set) var loadedOnly = false
   public private(set) var positions: [String: Int] = [:]
 
   public init() {}
@@ -59,6 +60,7 @@ public struct SessionFindEngine: Equatable, Sendable {
     matches = []
     index = 0
     capped = false
+    loadedOnly = false
     positions = [:]
   }
 
@@ -84,8 +86,11 @@ public struct SessionFindEngine: Equatable, Sendable {
     }
     do {
       let found = try await client.find(sessionId, query: words)
+      guard !Task.isCancelled else { return }
       apply(found)
     } catch {
+      guard !Task.isCancelled else { return }
+      loadedOnly = (error as? HostRequestError)?.unknownMethod != true
       matches = Self.matchLoaded(loadedEntries, query: words)
       positions = [:]
       capped = false
@@ -98,6 +103,7 @@ public struct SessionFindEngine: Equatable, Sendable {
     matches = found.matches.map(\.entryId).filter { seen.insert($0).inserted }
     positions = Dictionary(found.matches.map { ($0.entryId, $0.pos) }, uniquingKeysWith: { first, _ in first })
     capped = found.capped
+    loadedOnly = false
     index = 0
   }
 
@@ -108,7 +114,7 @@ public struct SessionFindEngine: Equatable, Sendable {
       let text: String
       switch entry {
       case .user(let user): text = SessionMentions.visibleText(user.content.plainText)
-      case .agent(let agent): text = agent.markdown
+      case .agent(let agent): text = ReplyCard.plain(agent.markdown)
       default: return nil
       }
       let lower = text.lowercased()

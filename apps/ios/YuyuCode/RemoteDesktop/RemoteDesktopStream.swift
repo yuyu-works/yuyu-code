@@ -1629,9 +1629,14 @@ final class RemoteDesktopStream {
         requestKeyframeRecovery()
         return
       }
-      if started, binarySession == nil, viewerId == nil || phase.isEnded || !hasRenderedFrame {
-        openStream(bypassBackoff: false)
-      } else if started, usingLegacyRpc {
+      if RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+        started: started,
+        ended: phase.isEnded,
+        hasBinarySession: binarySession != nil,
+        hasViewerId: viewerId != nil,
+        hasRenderedFrame: hasRenderedFrame,
+        usingLegacyRpc: usingLegacyRpc
+      ) {
         openStream(bypassBackoff: false)
       }
 
@@ -1663,7 +1668,7 @@ final class RemoteDesktopStream {
       }
       if let event = openBuffer.push(event) { apply(event) }
 
-    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .resync, .waiting:
+    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .answered, .resync, .waiting:
       break
     }
   }

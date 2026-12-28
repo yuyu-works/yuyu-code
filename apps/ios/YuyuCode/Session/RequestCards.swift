@@ -44,6 +44,7 @@ struct PermissionCard: View {
             return true
           }
         )
+        .holdsNewAnswers()
         // A saved copy shown offline can't answer; the request may be gone by now.
         .disabled(!connected)
       }
@@ -89,13 +90,14 @@ struct PermissionCard: View {
 struct DockedAskLine<Card: View>: View {
   let request: OpenRequest
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @ViewBuilder let card: Card
   @State private var open = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Button {
-        withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+        openInPlace { open.toggle() }
       } label: {
         DoneLine(
           mark: .quiet(request.icon), answer: String(localized: "Needs you"),
@@ -177,6 +179,7 @@ struct AnsweredLine: View {
   var details: (() -> Void)?
   /// What `details` opens is shown.
   var detailsOpen = false
+  @Environment(\.openInPlace) private var openInPlace
   @State private var open = false
 
   /// The paired device that answered, unless it was this one.
@@ -201,7 +204,7 @@ struct AnsweredLine: View {
     VStack(alignment: .leading, spacing: 6) {
       Button {
         if hasQuestions {
-          withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+          openInPlace { open.toggle() }
         } else {
           details?()
         }
@@ -309,7 +312,7 @@ struct AnsweredLine: View {
     {
       words = localized
     } else if let name = answer?.details?.shownName {
-      words = name
+      words = VisibleText.marked(name)
     } else {
       switch answer?.kind {
       case .allowOnce: words = String(localized: "Allowed once")

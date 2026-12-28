@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { openApp } from './app-store.mjs';
-import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { worktreeSetupText } from '../main/ets/yuyu/YuyuWorktreeText.ts';
 import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { projectWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
@@ -14,15 +14,20 @@ for (const file of ['Strings', 'SessionStrings', 'RequestStrings', 'ProjectStrin
   Object.assign(parts, load('theme/' + file + '.ets', parts));
 }
 
-test('session cards and project rows translate known reasons and hide unknown ones', () => {
+/** Home with the rows it is made of. */
+function homeRows() {
   const deps = {
     ...workflowParts(), ...parts, projectWaitingCount, ...load('components/RequestCopy.ets', parts),
     PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
     YuyuType: { facts: { size: 12 } }, formatClockTime: () => '',
   };
-  const { HomeSessionNodeCard, homeWorkflowLine } = load('components/HomeTreeRows.ets', deps);
-  const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', { ...deps, homeWorkflowLine });
-  const store = { homeFolds: {}, tasks: [], pendingAsksBySession: {}, isSessionMuted: () => false, subSessionStats: () => undefined,
+  const rows = load('components/HomeTreeRows.ets', deps);
+  return { ...deps, ...rows, ...load('pages/HomeSessionsTab.ets', { ...deps, homeWorkflowLine: rows.homeWorkflowLine }) };
+}
+
+test('session cards and project rows translate known reasons and hide unknown ones', () => {
+  const { HomeSessionNodeCard, HomeSessionsTab } = homeRows();
+  const store = { onPhoneClock: (_hostId, at) => at, homeFolds: {}, tasks: [], pendingAsksBySession: {}, isSessionMuted: () => false, subSessionStats: () => undefined,
     swarmSidebarMembersFor: () => [], isHostConnected: () => true };
   for (const [needsYouReason, en, zh] of [
     ['awaiting_permission', 'Needs approval', '等待批准'],
@@ -47,9 +52,62 @@ test('session cards and project rows translate known reasons and hide unknown on
   }
 });
 
+for (const homeProjectStyle of ['tree', 'drilldown']) {
+  test(`a pinned row on the ${homeProjectStyle} Home says where a workflow stands`, () => {
+    const { HomeSessionsTab, TaskMark } = homeRows();
+    const at = Date.now() - 5 * 60_000;
+    const project = { hostId: 'mac', projectName: 'demo', projectPath: '/demo', createdAt: at, updatedAt: at };
+    const row = { id: 'row', hostId: 'mac', hostName: 'Mac', updatedAt: at, children: [] };
+    const task = (status, state) => ({
+      ...project, id: 'ship', title: 'Ship it', status, from: { sessionId: 'chat' },
+      ...status === 'running' ? {} : { endedAt: at },
+      steps: [{ id: 'build', name: 'Build', state: 'done', rounds: 1 }, { id: 'review', name: 'Review', state, rounds: 1 }],
+    });
+    const show = (node, { away = false, tasks = [] } = {}) => {
+      const store = {
+        homeProjectStyle, tasks, taskViews: {}, pendingAsksBySession: {}, hostOfflineSince: { mac: at },
+        onPhoneClock: (_hostId, time) => time, isHostCutOff: () => away, isHostConnected: () => !away,
+        isSessionMuted: () => false, swarmSidebarMembersFor: () => [], agentDotColor: () => '',
+      };
+      const tab = Object.assign(new HomeSessionsTab.struct(), {
+        palette: { attDot: 'orange' }, store, strings: parts.stringsFor('en'),
+      });
+      tab.SessionFullContextMenu = () => {};
+      tab.build = () => tab.PinnedNodeRow({ ...row, ...node }, true, true);
+      return {
+        words: textOn(tab).replace(/\s+/g, ' '), ring: mountedComponent(tab, TaskMark)?.statesKey,
+        works: all(tab, 'TurnDots').length,
+        waits: all(tab, 'Column').filter(set => set.backgroundColor?.[0] === 'orange').length,
+      };
+    };
+    const running = { kind: 'task', task: task('running', 'running'), running: true };
+    const waiting = { kind: 'task', task: task('running', 'needs_you'), needsYou: true };
+
+    const atWork = show(running);
+    assert.match(atWork.words, /Running · Review · 2\/2 · demo · Mac/);
+    assert.deepEqual([atWork.ring, atWork.works, atWork.waits], ['done,running', 1, 0]);
+    const asks = show(waiting);
+    assert.match(asks.words, /Needs you · Review · 2\/2 · demo · Mac/);
+    assert.deepEqual([asks.ring, asks.works, asks.waits], ['done,needs_you', 0, 1]);
+    // Nobody knows how it goes on a computer out of reach, so nothing moves or asks.
+    for (const node of [running, waiting]) {
+      const unseen = show(node, { away: true });
+      assert.match(unseen.words, /Progress unknown · 5m ago · demo · Mac/);
+      assert.deepEqual([unseen.ring, unseen.works, unseen.waits], ['done,waiting', 0, 0]);
+    }
+    const stopped = task('cancelled', 'not_reached');
+    assert.match(show({ kind: 'task', task: stopped }).words, /Workflow stopped · 5m ago · demo · Mac/);
+
+    // The conversation it came from says so as well. Any other names its project and branch.
+    const chat = { kind: 'session', session: { ...project, id: 'mac/chat', title: 'Notes', branch: 'main' } };
+    assert.match(show(chat, { tasks: [stopped] }).words, /Workflow stopped · 5m ago · demo · Mac/);
+    assert.match(show(chat).words, /demo · main · Mac/);
+  });
+}
+
 test('the home menu stops an unopened session and reports a failed stop', async () => {
   const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', {
-    ...parts, PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
+    ...parts, ...load('theme/PinStrings.ets', parts), PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
     primaryPullRequestOf: () => undefined, userSubSessionsOf: () => [],
   });
   const { store, calls } = openApp();

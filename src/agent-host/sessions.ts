@@ -21581,6 +21581,13 @@ export class SessionManager {
     }
   }
 
+  /** Prepared agents may already have the card instructions in their system prompt. */
+  replyCardsChanged(): void {
+    for (const live of [...this.live.values()]) {
+      if (live.prepared && !live.prepared.adopting) void this.dropPrepared(live).catch(() => {})
+    }
+  }
+
   /**
    * Kettu's memory was turned on or off: every prepared session started with the old setting, and
    * an open session that takes it ahead of its prompts gets it with its next one.

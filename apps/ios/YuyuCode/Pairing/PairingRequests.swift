@@ -12,6 +12,21 @@ final class PairingRequests {
     let hostId: String
     let requestId: Int
     var confirm: DiscoveryConfirm
+    /// When it ends on this iPhone's clock, in milliseconds since 1970.
+    let endsAt: Double
+
+    init(hostId: String, requestId: Int, confirm: DiscoveryConfirm, arrived: Date = .now, previous: Waiting? = nil) {
+      self.hostId = hostId
+      self.requestId = requestId
+      self.confirm = confirm
+      let deadline = confirm.endsAt(arrived: arrived)
+      // A repeated announcement of the same exchange must not extend its deadline.
+      if let previous, previous.confirm.startedAt == confirm.startedAt, previous.confirm.code == confirm.code {
+        endsAt = min(deadline, previous.endsAt)
+      } else {
+        endsAt = deadline
+      }
+    }
   }
 
   /// What one sheet asks: a single request, or every request of a device connecting several of
@@ -25,7 +40,8 @@ final class PairingRequests {
     var id: String { group?.id ?? "\(requests[0].hostId):\(requests[0].requestId)" }
     var device: PairingRequest { requests[0].confirm.device }
     var startedAt: Double { requests.map(\.confirm.startedAt).min() ?? 0 }
-    var expiresAt: Double { requests.map(\.confirm.expiresAt).min() ?? 0 }
+    /// When the first of them ends on this iPhone's clock.
+    var endsAt: Double { requests.map(\.endsAt).min() ?? 0 }
     /// The asking device's user confirmed the code on every computer.
     var confirmed: Bool { requests.allSatisfy(\.confirm.deviceConfirmed) }
     /// The six-digit code grouped into two threes, such as "482 915".
@@ -96,7 +112,7 @@ final class PairingRequests {
   private func scheduleExpiration() {
     expirationTask?.cancel()
     expirationTask = nil
-    guard let soonest = waiting.map(\.confirm.expiresAt).min() else { return }
+    guard let soonest = waiting.map(\.endsAt).min() else { return }
     let delay = max(0, soonest / 1000 - Date.now.timeIntervalSince1970)
     expirationTask = Task { [weak self] in
       if delay > 0 {
@@ -165,8 +181,10 @@ final class PairingRequests {
     let key = "\(host.id):\(request.requestId)"
     switch request.state {
     case .confirm(let confirm):
-      let next = Waiting(hostId: host.id, requestId: request.requestId, confirm: confirm)
-      if let index = waiting.firstIndex(where: { Self.key($0) == key }) {
+      let index = waiting.firstIndex(where: { Self.key($0) == key })
+      let next = Waiting(
+        hostId: host.id, requestId: request.requestId, confirm: confirm, previous: index.map { waiting[$0] })
+      if let index {
         let becameConfirmed = !waiting[index].confirm.deviceConfirmed && confirm.deviceConfirmed
         waiting[index] = next
         if becameConfirmed || forward == host.id {
@@ -236,12 +254,12 @@ final class PairingRequests {
 
   /// Requests past their time end on the computer too, which the first of them says.
   func expire(now: Date = .now) {
-    let ended = waiting.filter { $0.confirm.expiresAt / 1000 <= now.timeIntervalSince1970 }
+    let ended = waiting.filter { $0.endsAt / 1000 <= now.timeIntervalSince1970 }
     guard let first = ended.first else {
       scheduleExpiration()
       return
     }
-    waiting.removeAll { $0.confirm.expiresAt / 1000 <= now.timeIntervalSince1970 }
+    waiting.removeAll { $0.endsAt / 1000 <= now.timeIntervalSince1970 }
     for request in ended {
       let key = Self.key(request)
       answered.removeValue(forKey: key)
@@ -373,8 +391,17 @@ final class PairingRequests {
 
     for request in card.requests {
       let key = Self.key(request)
-      // Skip requests that already closed while authentication or an earlier host RPC ran.
-      guard waiting.contains(where: { Self.key($0) == key }) else { continue }
+      // Authentication and earlier hosts can outlast the exchange shown on the sheet.
+      let now = Date.now.timeIntervalSince1970 * 1000
+      guard let live = waiting.first(where: { Self.key($0) == key }),
+        live.confirm.startedAt == request.confirm.startedAt, live.confirm.code == request.confirm.code,
+        live.confirm.device == request.confirm.device, live.confirm.group == request.confirm.group,
+        live.confirm.transcript == request.confirm.transcript,
+        !add || (card.confirmed && live.confirm.deviceConfirmed && min(card.endsAt, live.endsAt) > now)
+      else {
+        gone += 1
+        continue
+      }
       guard let host = app.host(request.hostId) else {
         waiting.removeAll { Self.key($0) == key }
         dismissed.remove(key)

@@ -1570,6 +1570,36 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       fake.emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })
     const activity = () => useRemoteDesktopSessionsStore.getState().recentActivity
 
+    it.each([
+      ['user', '你断开了远程桌面。', 'You disconnected the remote desktop.'],
+      [
+        'host_disconnected',
+        '宿主机已断开远程桌面连接。',
+        'The remote desktop session was disconnected from the host computer.',
+      ],
+      [
+        'idle_timeout',
+        '后台挂起超过 5 分钟无操作，已自动断开连接。',
+        'Disconnected after 5 minutes of background inactivity.',
+      ],
+      [
+        'disabled',
+        '宿主机已关闭远程桌面开关。',
+        'Remote Desktop was turned off on the host computer.',
+      ],
+    ] as const)('identifies the disconnect source for %s', (origin, zh, en) => {
+      const { opens } = openLiveSession()
+      if (origin === 'user' || origin === 'idle_timeout') {
+        disconnectRemoteDesktopSession('host-act', origin)
+      } else {
+        opens[0]!.emit({ type: 'closed', reason: origin })
+      }
+      const reason = useRemoteDesktopSessionsStore.getState().byKey['host-act']!.closedReason!
+      expect(i18n.getFixedT('zh-CN', 'remoteDesktop')(`viewer.closed.${reason}`)).toBe(zh)
+      expect(i18n.getFixedT('en', 'remoteDesktop')(`viewer.closed.${reason}`)).toBe(en)
+      expect(activity()).toMatchObject([{ status: 'closed', closeReason: reason }])
+    })
+
     it('continues one entry with its original start through an automatic reconnect', () => {
       const { opens } = openLiveSession()
       const startedAt = fakeNow

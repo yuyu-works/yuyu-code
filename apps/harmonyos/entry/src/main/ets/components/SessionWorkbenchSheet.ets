@@ -9,15 +9,17 @@
 import { backSteps } from '../state/BackSteps';
 import {
   changesTileText,
-  directSubagentsOf,
   isSessionAtWork,
+  isSubSessionRunning,
+  isSubSessionWaiting,
   rawSessionIdOf,
   sessionFolderOf,
   sessionNeedsAnswer,
 } from '@yuyu/kit';
 import type {
-  GitPanelStatus,
   ArtifactSummary,
+  BackgroundTask,
+  GitPanelStatus,
   MobileDeviceInfo,
   SessionBrowserTab,
   SessionComputerUseState,
@@ -38,11 +40,12 @@ import type { PluginPanelEntry } from '../state/PluginPanelProtocol';
 import { countSwarmActivity } from '../state/SwarmProtocol';
 import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
+import { formatCount } from '../state/CountWords';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
+import { sessionStrings } from '../theme/SessionStrings';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
-import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
 import { BrowserLivePage } from '../pages/BrowserLivePage';
 import { ComputerLiveView } from '../pages/ComputerUsePage';
 import { AddPluginPanelSheet, PluginPanelPage } from '../pages/PluginPanelPage';
@@ -51,10 +54,10 @@ import { SwarmPanelPage } from '../pages/SwarmPanelPage';
 import { ChangesPage } from './ChangesPage';
 import { ContextPie } from './ContextMarks';
 import { FilesPage } from './FilesPage';
-import { BackgroundDots } from './BackgroundWait';
 import { YuyuIcon } from './YuyuIcon';
 import { PluginPanelMark } from './PluginPanelMark';
-import { SessionPanelSheet } from './SessionPanelSheets';
+import { panelThread, SessionPanelSheet } from './SessionPanelSheets';
+import { SubSessionsList } from './SubagentViews';
 import { TurnDots } from './TurnDots';
 import { BackArrow } from './BackStep';
 
@@ -153,6 +156,7 @@ export struct SessionWorkbenchGrid {
   @State private changedFiles: number | undefined = undefined;
   private changesRead: number = 0;
   private changesOf: string = '';
+  private telemetryRead: number = 0;
   private online: boolean = false;
   // The git status the last count goes with.
   private statusSeen: GitPanelStatus | undefined = undefined;
@@ -167,8 +171,19 @@ export struct SessionWorkbenchGrid {
     if (this.hostForeground) void this.readChanges();
   }
 
+  aboutToDisappear(): void {
+    this.telemetryRead++;
+    this.changesRead++;
+  }
+
   targetChanged(): void {
+    this.terminals = [];
+    this.devices = [];
+    this.pluginEntries = [];
+    this.openedPluginEntries = [];
+    this.computerState = null;
     void this.readChanges();
+    void this.loadTelemetry();
   }
 
   followOnline(): void {
@@ -180,7 +195,10 @@ export struct SessionWorkbenchGrid {
       return;
     }
     this.online = online;
-    if (online) void this.readChanges();
+    if (online) {
+      void this.readChanges();
+      void this.loadTelemetry();
+    }
   }
 
   /** What the computer last said of the folder, which the session's page has it watch. */
@@ -215,7 +233,10 @@ export struct SessionWorkbenchGrid {
   }
 
   private resolvedHostId(): string {
-    if (this.hostId.length > 0) return this.hostId;
+    if (this.hostId.length > 0) {
+      if (this.sessionId.includes('/') && !this.sessionId.startsWith(this.hostId + '/')) return '';
+      return this.hostId;
+    }
     const summary = this.sessionSummary();
     if (summary !== undefined && summary.hostId.length > 0) return summary.hostId;
     return splitFullSession(this.sessionId)[0];
@@ -227,12 +248,12 @@ export struct SessionWorkbenchGrid {
 
   private sessionSummary(): SessionSummary | undefined {
     if (this.sessionId.length === 0) return undefined;
-    return this.store.findSession(this.sessionId) ?? this.store.activeSummary;
+    return this.store.findSession(this.sessionId);
   }
 
   private resolvedFolder(): string {
     if (this.projectPath.length > 0) return this.projectPath;
-    return sessionFolderOf(this.sessionSummary(), this.store.activeThread);
+    return sessionFolderOf(this.sessionSummary(), panelThread(this.store, this.sessionId));
   }
 
   private agentName(): string {
@@ -242,6 +263,8 @@ export struct SessionWorkbenchGrid {
   }
 
   private async loadTelemetry(): Promise<void> {
+    const read = ++this.telemetryRead;
+    const session = this.sessionId;
     const hId = this.resolvedHostId();
     if (hId.length === 0) return;
     const dir = this.resolvedFolder();
@@ -255,6 +278,8 @@ export struct SessionWorkbenchGrid {
         ? this.store.readPanelSnapshot(hId, rawSid).catch((): Object | null => null)
         : Promise.resolve(null),
     ]);
+    if (read !== this.telemetryRead || session !== this.sessionId || hId !== this.resolvedHostId() ||
+      dir !== this.resolvedFolder()) return;
     this.terminals = results[0];
     this.devices = results[1];
     const metas = parseInstalledPluginsWithViews(results[2], this.strings.language);
@@ -276,8 +301,7 @@ export struct SessionWorkbenchGrid {
 
   private subSessions(): SessionSummary[] {
     if (this.sessionId.length === 0) return [];
-    const hId = this.resolvedHostId();
-    return directSubagentsOf(this.store.allHostSessions(hId), this.sessionId);
+    return this.store.subSessionsOf(this.sessionId);
   }
 
   private projectArtifactCount(): number {
@@ -408,14 +432,17 @@ export struct SessionWorkbenchGrid {
 
     // 7. Computer (session-scoped)
     if (hasSession) {
-      const compAgent = this.computerState !== null && !this.computerState.heldByYou;
+      const computer: SessionComputerUseState | undefined = this.store.activeThread.sessionId === this.sessionId
+        ? (this.store.activeThread.computer ?? undefined)
+        : (this.computerState ?? panelThread(this.store, this.sessionId)?.computer ?? undefined);
+      const compAgent = computer !== undefined && !computer.heldByYou;
       out.push({
         id: 'tile:computer',
         kind: 'computer',
         icon: 'computer',
         title: c.tileComputer,
-        subtitle: this.computerState !== null
-          ? (this.computerState.app ?? fmtWb(c.subAgentUsing, [['agent', this.agentName()]]))
+        subtitle: computer !== undefined
+          ? (computer.app ?? fmtWb(c.subAgentUsing, [['agent', this.agentName()]]))
           : c.subNotInUse,
         agentRunning: compAgent,
         highlight: false,
@@ -428,37 +455,40 @@ export struct SessionWorkbenchGrid {
     if (hasSession) {
       const board = this.store.boardWork(this.sessionId);
       const runningBg = board.runningCount;
+      const waitingAgents = board.live ? board.agents.filter((s: SessionSummary): boolean => isSubSessionWaiting(s)).length : 0;
       out.push({
         id: 'tile:board',
         kind: 'board',
         icon: 'layers',
         title: c.tileBoard,
-        subtitle: board.live && board.unnamed ? (this.strings.language === 'zh-CN' ? '运行中' : 'Running')
+        subtitle: waitingAgents > 0
+          ? fmtWb(waitingAgents === 1 ? c.subNeedsYouOne : c.subNeedsYouOther, [['count', `${waitingAgents}`]])
+        : board.live && board.unnamed ? (this.strings.language === 'zh-CN' ? '运行中' : 'Running')
           : runningBg > 0 ? fmtWb(c.subRunning, [['count', `${runningBg}`]]) : c.subIdle,
         agentRunning: board.live && board.hasWork,
         highlight: false,
         dashed: false,
-        badgeDot: '',
+        badgeDot: waitingAgents > 0 ? this.palette.attDot : '',
       });
     }
 
     // 9. Sub-sessions (session-scoped)
     if (hasSession) {
       const subs = this.subSessions();
-      const waiting = subs.filter((s: SessionSummary): boolean => sessionNeedsAnswer(s)).length;
+      const needsYou = subs.filter((s: SessionSummary): boolean => sessionNeedsAnswer(s)).length;
       const runningSubs = subs.some((s: SessionSummary): boolean => isSessionAtWork(s));
       out.push({
         id: 'tile:subSessions',
         kind: 'subSessions',
         icon: 'subsession',
         title: c.tileSubSessions,
-        subtitle: waiting > 0
-          ? projectWaitingCount(this.strings.language, waiting)
+        subtitle: needsYou > 0
+          ? fmtWb(needsYou === 1 ? c.subNeedsYouOne : c.subNeedsYouOther, [['count', `${needsYou}`]])
           : (subs.length > 0 ? `${subs.length}` : c.subNone),
         agentRunning: runningSubs,
         highlight: false,
         dashed: false,
-        badgeDot: waiting > 0 ? this.palette.attDot : '',
+        badgeDot: needsYou > 0 ? this.palette.attDot : '',
       });
     }
 
@@ -755,20 +785,18 @@ export struct SessionWorkbenchPanelContent {
   onOpenPluginSettings?: (pluginId: string) => void;
 
   private resolvedHostId(): string {
-    if (this.hostId.length > 0) return this.hostId;
-    const summary = this.sessionId.length > 0 ? this.store.findSession(this.sessionId) : this.store.activeSummary;
+    if (this.hostId.length > 0) {
+      if (this.sessionId.includes('/') && !this.sessionId.startsWith(this.hostId + '/')) return '';
+      return this.hostId;
+    }
+    const summary = this.sessionId.length > 0 ? this.store.findSession(this.sessionId) : undefined;
     if (summary !== undefined && summary.hostId.length > 0) return summary.hostId;
     return splitFullSession(this.sessionId)[0];
   }
 
   private resolvedFolder(): string {
     if (this.projectPath.length > 0) return this.projectPath;
-    return sessionFolderOf(this.store.findSession(this.sessionId) ?? this.store.activeSummary, this.store.activeThread);
-  }
-
-  private subSessions(): SessionSummary[] {
-    if (this.sessionId.length === 0) return [];
-    return directSubagentsOf(this.store.allHostSessions(this.resolvedHostId()), this.sessionId);
+    return sessionFolderOf(this.store.findSession(this.sessionId), panelThread(this.store, this.sessionId));
   }
 
   private handleReference(snippet: string): void {
@@ -864,51 +892,21 @@ export struct SessionWorkbenchPanelContent {
           onOpenPluginSettings: this.onOpenPluginSettings,
         });
       } else if (this.target.kind === 'subSessions') {
-        Scroll() {
-          Column({ space: 8 }) {
-            if (this.subSessions().length === 0) {
-              Text(this.strings.language === 'zh-CN' ? '暂无子会话' : 'No sub-sessions yet')
-                .fontSize(14).fontColor(this.palette.ink3).padding({ top: 44 }).width('100%').textAlign(TextAlign.Center);
-            } else {
-              ForEach(this.subSessions(), (sub: SessionSummary) => {
-                Row({ space: 10 }) {
-                  if (isSessionAtWork(sub)) {
-                    TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 13 });
-                  } else if (sub.phase === 'background') {
-                    BackgroundDots({ palette: this.palette });
-                  } else {
-                    Column()
-                      .width(8).height(8).borderRadius(4)
-                      .backgroundColor(sessionNeedsAnswer(sub) ? this.palette.attDot : this.palette.ok);
-                  }
-                  Column({ space: 2 }) {
-                    Text(sub.title)
-                      .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
-                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-                    Text(sub.agentName)
-                      .fontSize(12).fontColor(this.palette.ink3);
-                  }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-                  YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
-                }
-                .width('100%')
-                .padding(12)
-                .borderRadius(12)
-                .backgroundColor(this.palette.card)
-                .border({ width: 0.5, color: this.palette.lineSubtle })
-                .onClick((): void => {
-                  this.onClose();
-                  this.onOpenSession?.(sub.id);
-                });
-              }, (sub: SessionSummary): string => `${sub.id}:${sub.phase}`);
-            }
-          }
+        SubSessionsList({
+          store: this.store,
+          sessionId: this.sessionId,
+          palette: this.palette,
+          strings: this.strings,
+          isDark: this.isDark,
+          embedded: true,
+          onSelectSession: (fullId: string): void => {
+            this.onClose();
+            this.onOpenSession?.(fullId);
+          },
+        })
           .width('100%')
-          .padding(14);
-        }
-        .align(Alignment.Top)
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.desk);
+          .height('100%')
+          .backgroundColor(this.palette.desk);
       } else {
         SessionPanelSheet({
           store: this.store,
@@ -979,6 +977,33 @@ export struct SessionWorkbenchSheet {
     return this.copy().sessionFallback;
   }
 
+  private activePanelSubtitle(): string {
+    if (this.activeTarget === null) return this.headerSubtitle();
+    if (this.activeTarget.kind === 'board' && this.sessionId.length > 0) {
+      const copy = sessionStrings(this.strings.language);
+      const agents = this.store.directSubagentsOf(this.sessionId);
+      const waiting = agents.filter((s: SessionSummary): boolean => isSubSessionWaiting(s)).length;
+      const runningAgents = agents.filter((s: SessionSummary): boolean => !isSubSessionWaiting(s) && isSubSessionRunning(s)).length;
+      const runningTasks = (panelThread(this.store, this.sessionId)?.background ?? []).filter((t: BackgroundTask): boolean => t.status === 'running').length;
+      const running = runningAgents + runningTasks;
+      const parts: string[] = [];
+      if (running > 0) parts.push(copy.runningCount.replace('{count}', String(running)));
+      if (waiting > 0) parts.push(formatCount(waiting, copy.needsYouCount, copy.needYouCount));
+      return parts.join(' · ');
+    }
+    if (this.activeTarget.kind === 'subSessions' && this.sessionId.length > 0) {
+      const copy = sessionStrings(this.strings.language);
+      const kids = this.store.subSessionsOf(this.sessionId);
+      const waiting = kids.filter((s: SessionSummary): boolean => isSubSessionWaiting(s)).length;
+      const running = kids.filter((s: SessionSummary): boolean => !isSubSessionWaiting(s) && isSubSessionRunning(s)).length;
+      const parts: string[] = [];
+      if (waiting > 0) parts.push(formatCount(waiting, copy.needsYouCount, copy.needYouCount));
+      if (running > 0) parts.push(copy.runningCount.replace('{count}', String(running)));
+      return parts.join(' · ');
+    }
+    return '';
+  }
+
   build() {
     Column({ space: 0 }) {
       // Sheet navigation bar
@@ -999,8 +1024,8 @@ export struct SessionWorkbenchSheet {
             .fontColor(this.palette.ink)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
-          if (this.activeTarget === null) {
-            Text(this.headerSubtitle())
+          if (this.activePanelSubtitle().length > 0) {
+            Text(this.activePanelSubtitle())
               .fontSize(12)
               .fontColor(this.palette.ink3)
               .maxLines(1)

@@ -196,7 +196,7 @@ enum SshAuditRow {
   /// The agent that ran it, else the Bot, else what kind of thing it was.
   private static func lead(_ record: SshAuditRecord, host: HostModel) -> SetLead {
     if let bot = host.bots.first(where: { $0.name == record.agentName }) {
-      return .view(BotAvatarView(avatar: bot.avatar, size: 22))
+      return .view(BotAvatarView(avatar: bot.avatar, size: 22, host: host, botId: bot.id, fallbackName: bot.name))
     }
     if let session = host.summaries[record.sessionId] { return .agent(session.agentId) }
     if let agent = host.agents.first(where: { $0.name == record.agentName }) { return .agent(agent.id) }

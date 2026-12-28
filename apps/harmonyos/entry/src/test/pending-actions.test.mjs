@@ -464,7 +464,10 @@ test('AppStore.resolvePermission disconnecting mid-flight surfaces localized dis
   const shownEn = [];
   const pending = tracker.run(
     'allow_once',
-    () => store.resolvePermission('h1/s1', 'req-1', 'allow_once'),
+    async () => {
+      const result = await store.resolvePermission('h1/s1', 'req-1', 'allow_once');
+      if (result.failure) throw new Error(result.failure);
+    },
     {
       groupKey: 'approval:req-1',
       onError: (err, timedOut) => {

@@ -78,6 +78,9 @@ export const DESKTOP_CLIENT_ID = 'yuyu-desktop'
 export const DAEMON_CLIENT_ID = 'yuyu-daemon'
 export const WEB_CLIENT_ID = 'yuyu-web'
 
+/** Public client ID of the Yuyu Code OAuth app for GitHub MCP device sign-in. */
+export const GITHUB_MCP_CLIENT_ID = 'Ov23liOzMpOSO578D4Ps'
+
 /** The website and its account API. */
 export const ACCOUNT_URL = 'https://code.anzhiyu.com'
 /** The main relay. */

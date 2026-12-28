@@ -11,6 +11,7 @@ struct AddedServerSheet: View {
   let added: AddedServer
   @Environment(\.putAway) private var putAway
   @Environment(\.openURL) private var openURL
+  @State private var copiedCode = false
 
   private var host: HostModel { model.host }
   private var server: MarketServer { added.server }
@@ -100,13 +101,21 @@ struct AddedServerSheet: View {
       MarketSheetCard {
         CodeTiles(code: code).padding(.vertical, 8)
         Button {
-          UIPasteboard.general.string = code
+          SensitiveClipboard.copy(code)
+          copiedCode = true
           if let url = URL(string: uri) { openURL(url) }
         } label: {
           Text("Copy code and open \(service)")
         }
         .buttonStyle(.primary(.large, fill: true))
         .padding(.vertical, 10)
+        if copiedCode {
+          Text("Copied on this device · clears in 60 seconds.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 4)
+        }
         HStack(spacing: 8) {
           DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
           Text("Waiting for \(service)…").foregroundStyle(.secondary)

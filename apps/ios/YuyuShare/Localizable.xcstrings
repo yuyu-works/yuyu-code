@@ -23,6 +23,24 @@
     },
     "%lld items": {
       "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld item"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld items"
+                }
+              }
+            }
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -802,6 +820,82 @@
           "stringUnit": {
             "state": "translated",
             "value": "内容会放进那里的草稿，由你在鱼鱼 Code 里发送。"
+          }
+        }
+      }
+    },
+    "Skipped 1 item because it is larger than 20 MB (%@).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过 1 项，因为超过 20 MB（%@）。"
+          }
+        }
+      }
+    },
+    "Skipped %lld items because they are larger than 20 MB.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Skipped %lld item because it is larger than 20 MB."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Skipped %lld items because they are larger than 20 MB."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过 %lld 项，因为超过 20 MB。"
+          }
+        }
+      }
+    },
+    "Skipped %lld items because one message holds up to %lld attachments.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped %#@n@ because one message holds up to %2$lld attachments."
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg item"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg items"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过 %1$lld 项，因为一条消息最多附带 %2$lld 个附件。"
           }
         }
       }

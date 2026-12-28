@@ -12,14 +12,21 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public struct Item: Codable, Hashable, Sendable {
     public var attachment: Attachment
     public var mention: String?
-
-    /// Keep the local original while the uploaded record is still part of an unsent draft.
+    /// Set for an attachment created from a pending share, to prevent duplicate uploads across restarts.
     public var sharedFile: SharedFile?
+    public var shareKey: String?
+    /// Stops an old composer from consuming a share since redirected to another draft.
+    public var shareDestination: PendingShare.Destination?
 
-    public init(attachment: Attachment, mention: String? = nil, sharedFile: SharedFile? = nil) {
-      self.sharedFile = sharedFile
+    public init(
+      attachment: Attachment, mention: String? = nil, shareKey: String? = nil,
+      shareDestination: PendingShare.Destination? = nil, sharedFile: SharedFile? = nil
+    ) {
       self.attachment = attachment
       self.mention = mention
+      self.shareKey = shareKey
+      self.sharedFile = sharedFile
+      self.shareDestination = shareDestination
     }
   }
 
@@ -34,24 +41,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     }
   }
 
-  /// The agent picked to take over with a message, and what was chosen for it.
-  public struct Switch: Codable, Hashable, Sendable {
-    public var agentId: String
-    public var options: [String: ConfigValue]
-    /// It sums up the earlier conversation first.
-    public var summarize: Bool
-    public var provider: SessionProviderArg?
-
-    public init(
-      agentId: String, options: [String: ConfigValue] = [:], summarize: Bool = false,
-      provider: SessionProviderArg? = nil
-    ) {
-      self.agentId = agentId
-      self.options = options
-      self.summarize = summarize
-      self.provider = provider
-    }
-  }
+  public typealias Switch = Held.Switch
 
   /// A message the computer has not answered: one written while it was being reached again, which
   /// goes once it is back, or one on its way.
@@ -115,23 +105,45 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public var surfaces: [Surface]
   /// Oldest first.
   public var held: [Held]
+  /// Messages already sent, kept apart from the offline queue until the host confirms them.
+  public var sending: [Held]
   public var newSessionAgent: String?
   /// The host's opaque workspace hash. Never store the account profile with the text.
   public var newSessionAccountID: String?
   public var newSessionProvider: SessionProviderArg?
   /// The send of this draft that got no answer, kept as long as the draft holds something.
   public var pending: PendingSend?
+  /// The shares whose text is already in the draft.
+  public var appliedShares: [UUID]?
+
+  /// A first send and the next edit share one atomic file, never the same editable fields.
+  /// An explicit send after a lost reply can leave more than one request to check.
+  private struct FirstSend: Codable, Hashable, Sendable {
+    let send: PendingSend
+    let text: String
+    let items: [Item]
+    let surfaces: [Surface]
+    let appliedShares: [UUID]?
+
+    var draft: SessionDraft {
+      SessionDraft(text: text, items: items, surfaces: surfaces, appliedShares: appliedShares)
+    }
+  }
+
+  private var firstSends: [FirstSend]?
 
   public init(
     text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil,
-    sharedFiles: [SharedFile] = []
+    appliedShares: [UUID]? = nil, sending: [Held] = [], sharedFiles: [SharedFile] = []
   ) {
-    self.sharedFiles = sharedFiles
     self.text = text
     self.items = items
     self.surfaces = surfaces
     self.held = held
+    self.sending = sending
+    self.sharedFiles = sharedFiles
     self.pending = pending
+    self.appliedShares = appliedShares?.isEmpty == true ? nil : appliedShares
   }
 
   /// Drafts saved before messages were held, or sends had ids, have none.
@@ -139,25 +151,48 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     text = try container.decode(String.self, forKey: .text)
     items = try container.decode([Item].self, forKey: .items)
-    sharedFiles = try container.decodeIfPresent([SharedFile].self, forKey: .sharedFiles) ?? []
     surfaces = try container.decode([Surface].self, forKey: .surfaces)
     newSessionAgent = try container.decodeIfPresent(String.self, forKey: .newSessionAgent)
     newSessionAccountID = try? container.decode(String.self, forKey: .newSessionAccountID)
     newSessionProvider = try container.decodeIfPresent(SessionProviderArg.self, forKey: .newSessionProvider)
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
     pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
+    appliedShares = try container.decodeIfPresent([UUID].self, forKey: .appliedShares)
+    sharedFiles = try container.decodeIfPresent([SharedFile].self, forKey: .sharedFiles) ?? []
+    sending = try container.decodeIfPresent([Held].self, forKey: .sending) ?? []
+    firstSends = try container.decodeIfPresent([FirstSend].self, forKey: .firstSends)
+    if let firstSends, firstSends.isEmpty || firstSends.last?.send != pending {
+      throw DecodingError.dataCorruptedError(
+        forKey: .firstSends, in: container, debugDescription: "Missing or inconsistent first send")
+    }
   }
 
   public var hasSharedFiles: Bool { !localFiles.isEmpty }
+
+  /// Older shares have a local file but no placement record or share key.
+  public static func keepOnHostSwitch(hasAppliedShares: Bool, hasShareKeys: Bool, hasSharedFile: Bool) -> Bool {
+    hasAppliedShares || hasShareKeys || hasSharedFile
+  }
 
   /// A held message must never be replayed with only part of its original content.
   public func restoring(for accountId: String?) -> SessionDraft {
     var draft = self
     draft.sharedFiles.removeAll { !$0.belongs(to: accountId) }
     draft.items.removeAll { $0.sharedFile?.belongs(to: accountId) == false }
-    if draft.items.count != items.count || draft.sharedFiles.count != sharedFiles.count { draft.pending = nil }
+    if firstSends == nil, draft.items.count != items.count || draft.sharedFiles.count != sharedFiles.count {
+      draft.pending = nil
+    }
     draft.held.removeAll { message in
       message.items.contains { $0.sharedFile?.belongs(to: accountId) == false }
+    }
+    draft.sending.removeAll { $0.items.contains { $0.sharedFile?.belongs(to: accountId) == false } }
+    if let sends = draft.firstSends,
+      sends.contains(where: {
+        $0.items.contains { $0.sharedFile?.belongs(to: accountId) == false }
+      })
+    {
+      draft.firstSends = nil
+      draft.pending = nil
     }
     return draft
   }
@@ -180,10 +215,90 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   }
 
   var localFiles: [SharedFile] {
-    sharedFiles + items.compactMap(\.sharedFile) + held.flatMap { $0.items.compactMap(\.sharedFile) }
+    // Files with an inbox key are retained by the share until delivery.
+    func staged(_ item: Item) -> SharedFile? { item.shareKey == nil ? item.sharedFile : nil }
+    let messages = (held + sending).flatMap { $0.items.compactMap(staged) }
+    let first = (firstSends ?? []).flatMap { $0.items.compactMap(staged) }
+    return sharedFiles + items.compactMap(staged) + messages + first
   }
 
-  public var isEmpty: Bool { text.isEmpty && items.isEmpty && sharedFiles.isEmpty && surfaces.isEmpty && held.isEmpty }
+  public var isEmpty: Bool {
+    text.isEmpty && items.isEmpty && sharedFiles.isEmpty && surfaces.isEmpty && held.isEmpty && sending.isEmpty
+      && firstSends == nil
+  }
+
+  var message: String {
+    PendingSend.message(text: text, attachments: items.map(\.attachment.id), surfaces: surfaces.map(\.token))
+  }
+
+  /// The pending send stays visible to the existing archive and adoption guards.
+  public var firstMessage: SessionDraft? { firstSends?.last?.draft }
+
+  fileprivate func keepsFirstSends(of original: SessionDraft) -> Bool {
+    guard let waiting = original.firstSends else { return true }
+    return firstSends?.starts(with: waiting) == true
+  }
+
+  public func sendingFirst(_ send: PendingSend) -> SessionDraft {
+    let waiting = send.awaitingReply
+    var next = SessionDraft(text: "", held: held, pending: waiting, sending: sending)
+    var sends = firstSends ?? []
+    if sends.last?.send != waiting {
+      sends.append(FirstSend(send: waiting, text: text, items: items, surfaces: surfaces, appliedShares: appliedShares))
+    }
+    next.firstSends = sends
+    return next
+  }
+
+  /// A version-one draft without a separate snapshot may still hold the original message.
+  public func editingFirst(_ edit: SessionDraft) -> SessionDraft {
+    var next = edit
+    next.held = held
+    next.sending = sending
+    next.pending = pending
+    next.firstSends = firstSends
+    if firstSends == nil, let pending, pending.unsure, pending.message == message {
+      next.firstSends = sendingFirst(pending).firstSends
+    }
+    return next
+  }
+
+  fileprivate mutating func finishFirst(_ send: PendingSend, rejected: Bool) -> Bool {
+    guard pending?.awaitingReply == send.awaitingReply else { return false }
+    guard var sends = firstSends, let first = sends.popLast() else {
+      // Older files kept the original directly in the editor. Keep any independent edit.
+      pending = nil
+      if !rejected, sharedFiles.isEmpty, held.isEmpty, sending.isEmpty, message == send.message {
+        self = SessionDraft(text: "")
+      }
+      return true
+    }
+    guard first.send == send.awaitingReply, first.draft.message == send.message else { return false }
+    firstSends = sends.isEmpty ? nil : sends
+    pending = sends.last?.send
+    if rejected {
+      putBack(text: first.text, items: first.items, pending: nil)
+      surfaces = first.surfaces + surfaces.filter { next in !first.surfaces.contains { $0.token == next.token } }
+      if let shares = first.appliedShares {
+        appliedShares = shares + (appliedShares ?? []).filter { !shares.contains($0) }
+      }
+    }
+    return true
+  }
+
+  /// A box's text once one that did not go is back: ahead of anything written since.
+  public static func text(_ unsent: String, aheadOf written: String) -> String {
+    if unsent.isEmpty { return written }
+    return written.isEmpty ? unsent : "\(unsent)\n\(written)"
+  }
+
+  /// Puts a message that did not go back in the draft, ahead of what was written since, with its
+  /// send. A draft that is no longer what was sent goes as a new message.
+  public mutating func putBack(text unsent: String, items taken: [Item], pending: PendingSend?) {
+    text = Self.text(unsent, aheadOf: text)
+    items = taken + items.filter { item in !taken.contains { $0.attachment.id == item.attachment.id } }
+    self.pending = pending ?? self.pending
+  }
 }
 
 /// Each session's draft on this device, and New session's, kept on disk until it is sent or
@@ -191,6 +306,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
 /// thread; the files are left out of backups and unreadable while the phone is locked.
 public final class DraftStore: Sendable {
   private struct Pending: Sendable {
+    var receipt: UUID? = nil
     /// The host whose folder holds the file; for New session's, the host its attachments are on.
     var hostId: String?
     /// The host's generation when it was saved; a removal since makes it void.
@@ -203,7 +319,8 @@ public final class DraftStore: Sendable {
 
   private struct State {
     var pending: [URL: Pending] = [:]
-    /// Reads must still see a draft while the serial writer stages its files.
+    var written: [URL: UUID] = [:]
+    /// A reader must not fall back to the older file while the writer has the latest draft.
     var writing: [URL: Pending] = [:]
     var scheduled = false
     var generations: [String: Int] = [:]
@@ -216,6 +333,11 @@ public final class DraftStore: Sendable {
   private struct File: Codable {
     var version = 1
     var content: SessionDraft
+  }
+
+  /// A Bot chat can acquire its final id while its draft still needs the same local files.
+  public func removeMovedDraft(_ sessionId: String, on hostId: String) {
+    put(nil, in: draftFile(sessionId, on: hostId), hostId: hostId, moving: true)
   }
 
   /// New session's draft, which no host's folder holds since its text belongs to none.
@@ -262,6 +384,29 @@ public final class DraftStore: Sendable {
   /// Whether `discard()` has permanently retired this store, for tests.
   var isDiscarded: Bool { state.withLock { $0.discarded } }
 
+  /// A missing draft is safe to fill. A protected, corrupt or in-flight file is not.
+  public func canReceiveDraft(_ sessionId: String, on hostId: String) -> Bool {
+    canReceive(draftFile(sessionId, on: hostId))
+  }
+
+  public func canReceiveNewSessionDraft() -> Bool { canReceive(newSessionFile) }
+
+  private func canReceive(_ file: URL) -> Bool {
+    state.withLock { Self.canReceive(file, state: $0) }
+  }
+
+  private static func canReceive(_ file: URL, state: State) -> Bool {
+    guard !state.discarded, state.pending[file] == nil, state.writing[file] == nil else { return false }
+    do {
+      _ = try FileManager.default.attributesOfItem(atPath: file.path)
+      return false
+    } catch CocoaError.fileReadNoSuchFile {
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /// The session's draft as last saved, nil when it has none.
   public func draft(_ sessionId: String, on hostId: String) -> SessionDraft? {
     let file = draftFile(sessionId, on: hostId)
@@ -293,9 +438,9 @@ public final class DraftStore: Sendable {
   }
 
   /// Keeps the draft in place of the one saved and waits until the write pass finishes on disk.
-  public func saveAndFlush(_ draft: SessionDraft, for sessionId: String, on hostId: String) async {
-    stage(draft.isEmpty ? nil : draft, in: draftFile(sessionId, on: hostId), hostId: hostId)
-    await flushAndWait()
+  @discardableResult
+  public func saveAndFlush(_ draft: SessionDraft, for sessionId: String, on hostId: String) async -> Bool {
+    await saveAndFlush(draft, in: draftFile(sessionId, on: hostId), hostId: hostId)
   }
 
   /// Removes the session's draft, as once its message went or the session was deleted.
@@ -303,47 +448,99 @@ public final class DraftStore: Sendable {
     put(nil, in: draftFile(sessionId, on: hostId), hostId: hostId)
   }
 
-  /// Only the key changes. Both draft files are in the same host folder, so a rename keeps
-  /// the originals in place and leaves no second draft to replay after a crash.
+  /// A first message can acquire a session while the phone is away. Never replay an uncertain send.
   public func adoptFirstDraft(from target: BotFirstMessageTarget, into sessionId: String) -> SessionDraft? {
-    guard !sessionId.isEmpty else { return nil }
-    let source = draftFile(target.draftKey, on: target.hostId)
-    let destination = draftFile(sessionId, on: target.hostId)
+    moveSavedDraft(from: target.draftKey, to: sessionId, on: target.hostId, matching: nil)
+  }
+
+  /// Reserve an unused chat's draft for Undo, or return it only to a new, empty slot.
+  public func moveDraft(from key: String, to next: String, on hostId: String, matching draft: SessionDraft) -> Bool {
+    moveSavedDraft(from: key, to: next, on: hostId, matching: draft) != nil
+  }
+
+  private func moveSavedDraft(from key: String, to next: String, on hostId: String, matching expected: SessionDraft?)
+    -> SessionDraft?
+  {
+    guard !hostId.isEmpty, !key.isEmpty, !next.isEmpty, key != next else { return nil }
+    let source = draftFile(key, on: hostId)
+    let destination = draftFile(next, on: hostId)
     return state.withLock { state in
-      guard !state.discarded, state.pending[source] == nil, state.writing[source] == nil,
-        state.pending[destination] == nil, state.writing[destination] == nil,
-        !FileManager.default.fileExists(atPath: destination.path),
-        let data = try? Data(contentsOf: source),
-        let saved = try? JSONValue(parsing: data).decode(as: File.self),
-        saved.version == 1, !saved.content.isEmpty, saved.content.pending == nil, saved.content.held.isEmpty
+      guard Self.canReceive(destination, state: state), state.pending[source] == nil, state.writing[source] == nil,
+        let saved = readDraft(source), !saved.isEmpty, saved.pending == nil, saved.held.isEmpty, saved.sending.isEmpty,
+        expected == nil || saved == expected
       else { return nil }
       do {
+        // Both keys are in the same host folder. Keep the bytes and the share references intact.
         try FileManager.default.moveItem(at: source, to: destination)
-        return saved.content
+        state.written[source] = nil
+        state.written[destination] = nil
+        return saved
       } catch {
         return nil
       }
     }
   }
 
-  /// A late reply must not clear the next message typed into the same chat.
-  public func finishFirstSend(_ send: PendingSend, for target: BotFirstMessageTarget) {
-    guard send.scope == target.botId, var saved = draft(target.draftKey, on: target.hostId),
-      saved.pending?.requestId == send.requestId
-    else { return }
-    let message = PendingSend.message(
-      text: saved.text, attachments: saved.items.map(\.attachment.id), surfaces: saved.surfaces.map(\.token))
-    if saved.sharedFiles.isEmpty, message == send.message {
-      remove(target.draftKey, on: target.hostId)
-    } else {
-      saved.pending = nil
-      save(saved, for: target.draftKey, on: target.hostId, immediate: true)
+  /// Compare with the writer's last value under the same lock that stages its replacement.
+  /// A protected or damaged file must not look like an empty composer.
+  public func saveFirstDraft(_ value: SessionDraft, for target: BotFirstMessageTarget, replacing original: SessionDraft)
+    -> Bool
+  {
+    guard value.keepsFirstSends(of: original) else { return false }
+    if let pending = value.pending {
+      guard pending.scope == target.botId else { return false }
+      if pending != original.pending, value.firstMessage?.message != pending.message { return false }
     }
+    let cleared =
+      original.pending == value.pending && value.text.isEmpty && value.items.isEmpty && value.surfaces.isEmpty
+    return put(
+      value.isEmpty ? nil : value, in: draftFile(target.draftKey, on: target.hostId), hostId: target.hostId,
+      immediate: cleared, replacing: original)
   }
 
-  /// A Bot chat can acquire its final id while its draft still needs the same local files.
-  public func removeMovedDraft(_ sessionId: String, on hostId: String) {
-    put(nil, in: draftFile(sessionId, on: hostId), hostId: hostId, moving: true)
+  /// A late reply can settle only its request, including when the editor changed during a write.
+  @discardableResult
+  public func finishFirstSend(_ send: PendingSend, for target: BotFirstMessageTarget, rejected: Bool = false)
+    -> SessionDraft?
+  {
+    guard send.scope == target.botId else { return nil }
+    let file = draftFile(target.draftKey, on: target.hostId)
+    let result = state.withLock { state -> SessionDraft? in
+      guard !state.discarded, var saved = latest(file, state: state), saved.finishFirst(send, rejected: rejected)
+      else { return nil }
+      let consuming = state.pending[file]?.consuming
+      state.written[file] = nil
+      state.pending[file] = Pending(
+        hostId: target.hostId, generation: state.generations[target.hostId, default: 0],
+        draft: saved.isEmpty ? nil : saved, consuming: consuming)
+      return saved
+    }
+    if result != nil { flush() }
+    return result
+  }
+
+  private func latest(_ file: URL, state: State) -> SessionDraft? {
+    if let item = state.pending[file] ?? state.writing[file] { return item.draft }
+    return readDraft(file)
+  }
+
+  /// A late share upload can acknowledge only the draft that still owns it.
+  public func flushFirstDraft(_ value: SessionDraft, for target: BotFirstMessageTarget) async -> Bool {
+    await saveAndFlush(
+      value, in: draftFile(target.draftKey, on: target.hostId), hostId: target.hostId, matching: value)
+  }
+
+  /// Retry a superseded receipt only for a different edit of the same outgoing message.
+  public func flushFirstSend(_ send: PendingSend, for target: BotFirstMessageTarget) async -> Bool {
+    guard send.scope == target.botId else { return false }
+    var attempted: SessionDraft?
+    while let value = draft(target.draftKey, on: target.hostId), value != attempted,
+      value.pending == send.awaitingReply, value.firstMessage?.message == send.message, !Task.isCancelled
+    {
+      if await flushFirstDraft(value, for: target) { return true }
+      attempted = value
+    }
+    return false
   }
 
   /// New session's draft as last saved, with the host its attachments were added on; nil when it
@@ -391,28 +588,71 @@ public final class DraftStore: Sendable {
     put(draft.isEmpty ? nil : draft, in: newSessionFile, hostId: hostId)
   }
 
-  private func stage(_ draft: SessionDraft?, in file: URL, hostId: String?) {
-    state.withLock { state in
-      guard !state.discarded else { return }
-      state.pending[file] = Pending(
-        hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft)
+  @discardableResult
+  public func saveNewSessionAndFlush(
+    _ draft: SessionDraft, on hostId: String, ifUnchanged revision: Int? = nil
+  ) async -> Bool {
+    await saveAndFlush(draft, in: newSessionFile, hostId: hostId, expectedRevision: revision)
+  }
+
+  /// A later write or host removal can empty the queue too. Only acknowledge our own write.
+  private func saveAndFlush(
+    _ draft: SessionDraft, in file: URL, hostId: String, matching expected: SessionDraft? = nil,
+    expectedRevision: Int? = nil
+  )
+    async -> Bool
+  {
+    guard
+      let item = state.withLock({ state -> Pending? in
+        guard !state.discarded, expectedRevision == nil || expectedRevision == state.newSessionRevision,
+          expected == nil || latest(file, state: state) == expected
+        else { return nil }
+        if file == newSessionFile { state.newSessionRevision += 1 }
+        let item = Pending(
+          receipt: UUID(), hostId: hostId, generation: state.generations[hostId, default: 0],
+          draft: draft.isEmpty ? nil : draft)
+        state.pending[file] = item
+        state.written[file] = nil
+        return item
+      })
+    else { return false }
+    return await withCheckedContinuation { continuation in
+      queue.async {
+        self.write()
+        let saved = self.state.withLock { state in
+          guard !state.discarded, state.generations[hostId, default: 0] == item.generation,
+            state.pending[file] == nil, state.written[file] == item.receipt
+          else { return false }
+          state.written[file] = nil
+          return true
+        }
+        continuation.resume(returning: saved)
+      }
     }
   }
 
   @discardableResult
   private func put(
-    _ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false, moving: Bool = false,
-    expectedRevision: Int? = nil
+    _ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false,
+    replacing original: SessionDraft? = nil, moving: Bool = false, expectedRevision: Int? = nil
   ) -> Bool {
     // A draft that went must not wait: an app closed before the write would open with it again.
     let immediate = immediate || draft == nil || draft?.localFiles.isEmpty == false
-    enum Action { case rejected, none, immediate, delayed }
+    enum Action { case refused, none, immediate, delayed }
     let action = state.withLock { state -> Action in
       guard !state.discarded, expectedRevision == nil || expectedRevision == state.newSessionRevision else {
-        return .rejected
+        return .refused
+      }
+      if let original {
+        if original.isEmpty, state.pending[file] == nil, state.writing[file] == nil {
+          guard Self.canReceive(file, state: state) else { return .refused }
+        } else if latest(file, state: state) != (original.isEmpty ? nil : original) {
+          return .refused
+        }
       }
       if file == newSessionFile { state.newSessionRevision += 1 }
       let consuming = state.pending[file]?.consuming
+      state.written[file] = nil
       state.pending[file] = Pending(
         hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft, moving: moving,
         consuming: consuming)
@@ -422,7 +662,7 @@ public final class DraftStore: Sendable {
       return .delayed
     }
     switch action {
-    case .rejected: return false
+    case .refused: return false
     case .none: break
     case .immediate: queue.async { self.write() }
     case .delayed: scheduleWrite(at: .now() + delay) { self.write() }
@@ -445,13 +685,17 @@ public final class DraftStore: Sendable {
     queue.async { self.write() }
   }
 
-  /// Writes what is waiting now and resumes once the write pass has completed on disk.
-  public func flushAndWait() async {
-    guard !state.withLock({ $0.discarded }) else { return }
-    await withCheckedContinuation { continuation in
+  /// A failed write remains pending. The share inbox must keep its only copy in that case.
+  @discardableResult
+  public func flushAndWait() async -> Bool {
+    guard !state.withLock({ $0.discarded }) else { return false }
+    return await withCheckedContinuation { continuation in
       queue.async {
         self.write()
-        continuation.resume()
+        let saved = self.state.withLock { state in
+          !state.discarded && state.pending.isEmpty
+        }
+        continuation.resume(returning: saved)
       }
     }
   }
@@ -463,7 +707,11 @@ public final class DraftStore: Sendable {
     let active = state.withLock { state -> Bool in
       guard !state.discarded else { return false }
       state.generations[hostId, default: 0] += 1
-      state.writing = state.writing.filter { $0.key == newSession || $0.value.hostId != hostId }
+      // Keep the slots occupied until the writer exits, but hide the retired host's contents.
+      for (file, item) in state.writing where item.hostId == hostId {
+        state.writing[file] =
+          file == newSession ? Self.leaving(item) : Pending(hostId: hostId, generation: 0, draft: nil)
+      }
       state.pending = state.pending.filter { $0.key == newSession || $0.value.hostId != hostId }
       if let pending = state.pending[newSession], pending.hostId == hostId {
         state.pending[newSession] = Self.leaving(pending)
@@ -500,7 +748,8 @@ public final class DraftStore: Sendable {
     state.withLock { state in
       state.discarded = true
       state.cleared += 1
-      state.writing = [:]
+      state.written.removeAll()
+      state.writing.removeAll()
       state.pending = [:]
       state.scheduled = false
     }
@@ -542,11 +791,15 @@ public final class DraftStore: Sendable {
       defer { state.pending = [:] }
       return (state.pending, state.cleared)
     }
-    defer { state.withLock { $0.writing = [:] } }
+    defer { state.withLock { $0.writing.removeAll() } }
     for (file, item) in work {
       guard state.withLock({ !$0.discarded && $0.cleared == cleared }) else { break }
       do {
         try write(item, to: file)
+        state.withLock { state in
+          guard !state.discarded, state.pending[file] == nil else { return }
+          state.written[file] = item.receipt
+        }
       } catch {
         Logger.drafts.error("Could not write a draft: \(error.localizedDescription)")
         state.withLock { state in

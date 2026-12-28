@@ -165,6 +165,9 @@ actor TestHost {
     case encoded(Data, String)
     /// A `response.stream` in parts of these bytes, each a message of its own.
     case streamed([Data], deflated: Bool = false)
+    /// This text whole or, `split`, as a `response.stream` in two parts, with these messages before
+    /// it, between its header and its end, and after it.
+    case among(String, split: Bool, before: [JSONValue], during: [JSONValue], after: [JSONValue])
   }
   var rawAnswer: (@Sendable (_ method: String) -> RawAnswer?)?
   /// The next welcome is not sent, and its connection ends, as when it was lost on the way.
@@ -871,6 +874,22 @@ actor TestHost {
       try send(.object(header), on: transport)
       for part in sent { try sendBytes(stream, part, on: transport) }
       try send(["type": "stream.end", "stream": .int(Int(stream))], on: transport)
+    case .among(let result, let split, let before, let during, let after):
+      for value in before { try send(value, on: transport) }
+      if split {
+        let data = Data(result.utf8)
+        let stream = takeStream()
+        try send(
+          ["type": "response.stream", "id": id, "stream": .int(Int(stream)), "size": .int(data.count)], on: transport)
+        try sendBytes(stream, Data(data.prefix(data.count / 2)), on: transport)
+        for value in during { try send(value, on: transport) }
+        try sendBytes(stream, Data(data.dropFirst(data.count / 2)), on: transport)
+        try send(["type": "stream.end", "stream": .int(Int(stream))], on: transport)
+      } else {
+        try answer(.inline(result), to: id, on: transport)
+        for value in during { try send(value, on: transport) }
+      }
+      for value in after { try send(value, on: transport) }
     }
   }
 
@@ -967,6 +986,9 @@ final class Recorder: Sendable {
   var terminal: [Bool] {
     all.compactMap { if case .terminal(let allowed) = $0 { allowed } else { nil } }
   }
+
+  /// Everything the channel said, in order.
+  var messagesSoFar: [ChannelMessage] { all }
 
   var restarted: [[String]] {
     all.compactMap { if case .terminalsRestarted(let ids) = $0 { ids } else { nil } }

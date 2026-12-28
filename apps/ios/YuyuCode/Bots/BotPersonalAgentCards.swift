@@ -206,10 +206,11 @@ struct AskingBotAnswers: View {
 struct OfflineBotSharesBanner: View {
   let shares: [PendingShare]
   let host: HostModel?
-  let canSendNow: (PendingShare) -> Bool
+  var canSendNow: ((PendingShare) -> Bool)? = nil
   let onRetry: (PendingShare) -> Void
   let onCancel: (UUID) -> Void
 
+  @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var typeSize
   @State private var copiedId: UUID?
 
@@ -221,7 +222,7 @@ struct OfflineBotSharesBanner: View {
   }
 
   var body: some View {
-    if !shares.isEmpty {
+    if app.lock.canProcessShares, !shares.isEmpty {
       let anyFailed = shares.contains(where: \.isFailed)
       let allSending = shares.allSatisfy(\.isSending)
       let tone = anyFailed ? Palette.danger : Palette.warning
@@ -341,24 +342,13 @@ struct OfflineBotSharesBanner: View {
     }
   }
 
-  @ViewBuilder private func retryButton(_ share: PendingShare) -> some View {
-    if !share.isSending, canSendNow(share) {
-      Button {
-        onRetry(share)
-      } label: {
-        if share.isFailed {
-          Text("Try again", tableName: "Yuyu")
-        } else {
-          Text("Send now", tableName: "Yuyu")
-        }
-      }
-      .buttonStyle(.primary(.small))
-    }
-  }
-
   /// What was shared and, where it was not sent, why.
   private func item(_ share: PendingShare) -> some View {
     VStack(alignment: .leading, spacing: 2) {
+      if shares.count > 1, let computer = app.host(share.destination.hostId) {
+        Text(verbatim: [computer.displayName, botName(of: share)].compactMap { $0 }.joined(separator: " · "))
+          .font(.caption).foregroundStyle(Palette.ink2)
+      }
       Text(verbatim: previewLabel(for: share))
         .font(Typography.scaled(12.5, relativeTo: .caption))
         .foregroundStyle(Palette.ink2)
@@ -384,7 +374,8 @@ struct OfflineBotSharesBanner: View {
   private func copyButton(_ share: PendingShare, compact: Bool = false) -> some View {
     if let text = share.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
       Button {
-        UIPasteboard.general.string = text
+        guard app.lock.canProcessShares else { return }
+        SensitiveClipboard.copy(text)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         copiedId = share.id
       } label: {
@@ -406,6 +397,23 @@ struct OfflineBotSharesBanner: View {
     }
   }
 
+  @ViewBuilder private func retryButton(_ preview: PendingShare) -> some View {
+    if !preview.isSending, preview.effectiveAction == .sendNow,
+      canSendNow?(preview) != false, app.canRetryOfflineBotShare(preview)
+    {
+      Button {
+        onRetry(preview)
+      } label: {
+        if preview.isFailed {
+          Text("Try again", tableName: "Yuyu")
+        } else {
+          Text("Send now", tableName: "Yuyu")
+        }
+      }
+      .buttonStyle(.primary(.small))
+    }
+  }
+
   private func cancelButton(_ share: PendingShare) -> some View {
     Button(role: .destructive) {
       onCancel(share.id)
@@ -416,8 +424,8 @@ struct OfflineBotSharesBanner: View {
   }
 
   private func botName(of share: PendingShare) -> String? {
-    guard case .bot(_, let botId, let name) = share.destination else { return nil }
-    return host?.bot(botId)?.name.nilIfEmpty ?? name?.nilIfEmpty
+    guard case .bot(let hostId, let botId, let name) = share.destination else { return nil }
+    return app.host(hostId)?.bot(botId)?.name.nilIfEmpty ?? name?.nilIfEmpty
   }
 
   private func previewLabel(for share: PendingShare) -> String {

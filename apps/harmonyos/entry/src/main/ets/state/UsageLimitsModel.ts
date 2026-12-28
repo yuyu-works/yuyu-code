@@ -200,6 +200,32 @@ export interface UsageLimitsFullest {
   window: UsageLimitsCardWindow;
 }
 
+/** One limit pool of a plan, by the window of it that is used the most. */
+export interface UsageLimitsPool {
+  /** The models or the provider the pool is for, such as "Claude/GPT"; null for the plan's own limit. */
+  name: string | null;
+  window: UsageLimitsCardWindow;
+}
+
+/** What a plan's limits come to in one line: a ring for each pool, and whether nothing is left. */
+export interface UsageLimitsSummary {
+  /** The fullest first: one, or two when the plan has independent pools. */
+  pools: UsageLimitsPool[];
+  /** Whether the whole plan is known to be used up, and not only one of its pools. */
+  usedUp: boolean;
+}
+
+export interface UsageLimitsClosest {
+  card: UsageLimitsCard;
+  title: string;
+  summary: UsageLimitsSummary;
+}
+
+interface UsageLimitsPoolId {
+  key: string;
+  name: string | null;
+}
+
 interface UsageLimitsReading {
   limits: UsageLimitsWindow[];
   readAt: number;
@@ -496,6 +522,85 @@ export function usageLimitsFullest(cards: UsageLimitsCard[], now: number): Usage
   const choices = weekly.length > 0 ? weekly : candidates;
   choices.sort((a, b) => Number(b.window.reached) - Number(a.window.reached) || b.window.percent - a.window.percent);
   return choices[0] ?? null;
+}
+
+const PLAN_POOL_KEY = '';
+const MAX_POOLS = 2;
+
+/** The pool a window counts for; the plan's own windows share the pool without a name. */
+function usageLimitsPoolId(limit: UsageLimitsWindow): UsageLimitsPoolId {
+  const scope = usageLimitsScope(limit);
+  if (scope === null && (isWholePlanLength(limit.window) || usageLimitsLength(limit.window) !== null)) {
+    return { key: PLAN_POOL_KEY, name: null };
+  }
+  const named = scope ?? usageLimitsMatchingScope(limit)?.replace(/\s+models?$/i, '') ?? null;
+  // An agent with several providers sends each one's windows as `<provider>:<window>`.
+  const colon = limit.window.indexOf(':');
+  const provider = colon > 0 ? limit.window.substring(0, colon) : null;
+  // Without a scope or a provider a window, such as extra usage, is counted on its own.
+  const name = named ?? (provider !== null ? limit.label.split(' · ')[0] : limit.label);
+  const key = `${provider ?? ''}:${named ?? (provider !== null ? '' : limit.window)}`;
+  return { key: key.toLowerCase(), name: name.replace(/\s+and\s+/gi, '/') };
+}
+
+function fullerWindow(a: UsageLimitsCardWindow, b: UsageLimitsCardWindow): number {
+  return Number(b.reached) - Number(a.reached) || b.percent - a.percent;
+}
+
+/**
+ * Sums a plan up by its pools. When the plan has a limit of its own, that one decides whether it is
+ * used up, and a model's narrower limit is only named. When it has none, its pools are independent:
+ * it is used up once every one of them is known to be, so a pool without a reading keeps it open.
+ * Null without any reading. The rule and its cases (`plan-pools.json`) are the Android app's.
+ */
+export function usageLimitsSummary(limits: UsageLimitsWindow[], now: number): UsageLimitsSummary | null {
+  const all: UsageLimitsPoolId[] = [];
+  for (const limit of limits) {
+    const id = usageLimitsPoolId(limit);
+    if (!all.some((other: UsageLimitsPoolId): boolean => other.key === id.key)) all.push(id);
+  }
+  const windows = usageLimitsWindows(limits, now);
+  // Kept in upstream order, which decides between pools that are as full.
+  const pools: UsageLimitsPool[] = [];
+  for (const id of all) {
+    const own = windows
+      .filter((window: UsageLimitsCardWindow): boolean => usageLimitsPoolId(window.limit).key === id.key)
+      .sort(fullerWindow);
+    if (own.length > 0) pools.push({ name: id.name, window: own[0] });
+  }
+  pools.sort((a: UsageLimitsPool, b: UsageLimitsPool): number => fullerWindow(a.window, b.window));
+  if (pools.length === 0) return null;
+  if (all.some((id: UsageLimitsPoolId): boolean => id.key === PLAN_POOL_KEY)) {
+    const plan = pools.find((pool: UsageLimitsPool): boolean => pool.name === null && pool.window.reached);
+    return { pools: [plan ?? pools[0]], usedUp: plan !== undefined };
+  }
+  if (all.length === 1) {
+    // A model's pool may be one of several, the others not reported; a lone window is the plan.
+    const scoped = limits.some((limit: UsageLimitsWindow): boolean =>
+      usageLimitsScope(limit) !== null || usageLimitsMatchingScope(limit) !== null);
+    return {
+      pools: [{ name: scoped ? pools[0].name : null, window: pools[0].window }],
+      usedUp: !scoped && pools[0].window.reached,
+    };
+  }
+  return {
+    pools: pools.slice(0, MAX_POOLS),
+    usedUp: pools.length === all.length && pools.every((pool: UsageLimitsPool): boolean => pool.window.reached),
+  };
+}
+
+/** The plan closest to its limit: one that is used up, then the one with the fullest pool. */
+export function usageLimitsClosest(cards: UsageLimitsCard[], now: number): UsageLimitsClosest | null {
+  let best: UsageLimitsClosest | null = null;
+  for (const card of cards) {
+    const summary = usageLimitsSummary(card.limits, now);
+    if (summary === null) continue;
+    if (best === null || (Number(summary.usedUp) - Number(best.summary.usedUp) ||
+      fullerWindow(best.summary.pools[0].window, summary.pools[0].window)) > 0) {
+      best = { card: card, title: usageLimitsTitle(card, cards), summary: summary };
+    }
+  }
+  return best;
 }
 
 export interface UsageLimitsModelOptionChoice {

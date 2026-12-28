@@ -109,6 +109,12 @@ private struct ShrinkingHeadLayer<Picture: View>: View {
     let nameX = width / 2 - note / 2 * (1 - aside) + (small + gap) / 2 * aside
     let pictureX = width / 2 - (nameWidth + gap) / 2 * aside
     return ZStack(alignment: .topLeading) {
+      Color.clear
+        .frame(width: small + gap + nameWidth, height: small)
+        .modifier(TitleGround(color: Palette.desk))
+        .opacity(place.docked ? 1 : 0)
+        .animation(.easeOut(duration: 0.15), value: place.docked)
+        .position(x: width / 2, y: nameY)
       picture
         .scaleEffect(size / look.picture)
         .position(x: pictureX, y: pictureTop + size / 2)
@@ -188,8 +194,7 @@ private struct HeadEdge: ViewModifier {
   func body(content: Content) -> some View {
     if #available(iOS 26.0, *) {
       content
-        .scrollEdgeEffectStyle(.hard, for: .top)
-        .scrollEdgeEffectHidden(!place.docked, for: .top)
+        .yuyuScrollEdgeTopHidden(!place.docked)
     } else {
       // The bar's own background would lie over the head.
       content

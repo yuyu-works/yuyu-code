@@ -265,7 +265,7 @@ export function projectListView(input: ProjectListInput, query: string, nowMs: n
     s.archivedAt === undefined && s.bot?.role !== 'main');
   const tasks = (home.tasks ?? []).filter(task => !task.archivedAt && !hiddenTasks.has(task.hostId + '/task/' + task.id));
   const others = home.sessions.concat(home.subSessions ?? [], home.botSessions ?? [], home.archivedSessions ?? []);
-  const tree = buildHomeGroups(sessions, tasks, home.taskSessions ?? [], input.hostId, others);
+  const tree = buildHomeGroups(sessions, tasks, home.taskSessions ?? [], input.hostId, home.projectsByHost, others);
   // A child of a Bot session would otherwise look like a root because
   // HomeTree leaves out the parent. Keep it under its own card only.
   const botRoots = new Set<string>((home.botSessions ?? []).map(s => s.id));

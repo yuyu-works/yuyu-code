@@ -46,6 +46,7 @@ import {
   accountDisplayName, accountHasDistinctName, AccountLimitSummary, AccountViewState,
   computeAccountLimits, initialAccountState,
 } from '@yuyu/kit';
+import { APP_ICON_CATALOG, AppIconOption, yuyuAppText } from '../yuyu/YuyuAppText';
 import { AccountAvatar, AccountLimitBar, AccountPill } from '../components/AccountParts';
 import { HostIcon } from '../components/HostIcon';
 import { HostSwitch } from '../components/HostSwitch';
@@ -108,8 +109,6 @@ import {
 } from '../theme/Palette';
 import { marketplaceStrings } from '../theme/MarketplaceStrings';
 import {
-  APP_ICON_CATALOG,
-  AppIconOption,
   HELP_FAQ_ITEMS,
   HelpFaqItem,
   providersThemesStrings,
@@ -420,7 +419,7 @@ export struct SettingsPage {
   @StorageProp(VOLCENGINE_SELECTED) cloudVoice: boolean = false;
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
   @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
-  @StorageLink(SYSTEM_FONT_SCALE_KEY) systemFontScale: number = 1;
+  @StorageLink(SYSTEM_FONT_SCALE_KEY) @Watch('placeSlider') systemFontScale: number = 1;
   @StorageLink(RELAY_REGION_STATE_KEY) relaySnapshot: RelayRegionSnapshot = emptyRelaySnapshot();
   @StorageLink(SECURITY_LOCK_STATE_KEY) security: SecurityLockSnapshot = emptySecuritySnapshot();
   @StorageLink(APP_UPDATE_STATE_KEY) appUpdate: HarmonyUpdateSnapshot = emptyHarmonyUpdateSnapshot(getAppVersionName());
@@ -435,6 +434,7 @@ export struct SettingsPage {
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
+  onSelectSubPage?: () => void;
   reportRoute: () => ReportRoute | undefined = () => undefined;
   onOpenHosts: () => void = () => {};
   onOpenHost: (hostId: string) => void = () => {};
@@ -474,6 +474,12 @@ export struct SettingsPage {
 
   private readonly scrollers: Map<YouSubPage, Scroller> = new Map();
 
+  /** The slider stands at the size the app shows, also when the system's changes while the page is open. */
+  placeSlider(): void {
+    this.sliderPos = this.store.textSizeFollowsSystem ?
+      systemScaleStepIndex(this.systemFontScale) : this.store.textSizeIndex;
+  }
+
   aboutToAppear(): void {
     themeStore.initialize();
     this.installedThemes = themeStore.installed.slice();
@@ -484,8 +490,7 @@ export struct SettingsPage {
     }).catch((): void => {});
     void refreshAccount(this.isZh() ? 'zh-CN' : 'en');
     this.measureStorage();
-    this.sliderPos = this.store.textSizeFollowsSystem ?
-      systemScaleStepIndex(this.systemFontScale) : this.store.textSizeIndex;
+    this.placeSlider();
     if (this.effectiveSubPage() === 'about' && this.instanceState.policy.allowPublicUpdateCheck) {
       void appUpdateStore.checkForUpdates(false, true);
     }
@@ -784,6 +789,9 @@ export struct SettingsPage {
   /** Opens another page of You over the one that shows; beside the list, the list's own rows start over. */
   private openSub(next: YouSubPage): void {
     const beside = this.splitRole === 'sidebar';
+    if (beside && this.onSelectSubPage !== undefined) {
+      this.onSelectSubPage();
+    }
     this.trail = settingsForward<YouSubPage>(beside ? [] : this.trail, beside ? 'none' : this.subPage);
     this.scroll.opened(next);
     this.subPage = next;
@@ -894,6 +902,7 @@ export struct SettingsPage {
           isDark: this.isDark,
           textStep: this.store.textSizeIndex,
           showBackButton: this.showDetailBackButton(),
+          registerSystemBack: this.splitRole !== 'sidebar',
           onBack: () => this.goBack(),
         });
         if (this.effectiveSubPage() === 'account') {
@@ -2937,7 +2946,7 @@ export struct SettingsPage {
     }, (groupKey: string): string => groupKey);
 
     SettingsGroupFooter({
-      text: providersThemesStrings(this.strings.language).appIconHarmonyNote,
+      text: yuyuAppText(this.strings.language).appIconHarmonyNote,
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
     });
@@ -3179,7 +3188,7 @@ export struct SettingsPage {
           .fontColor(this.palette.control)
           .onClick(() => {
             this.store.followSystemTextSize();
-            this.sliderPos = systemScaleStepIndex(this.systemFontScale);
+            this.placeSlider();
           });
       }
     }

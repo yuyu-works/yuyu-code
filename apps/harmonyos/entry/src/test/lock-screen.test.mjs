@@ -1,3 +1,5 @@
+import { ThreadPlace } from '../main/ets/state/ThreadPlace.ts';
+import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -7,6 +9,7 @@ import { COMPACT_HEIGHT_MAX_VP } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, offered, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { openTeam } from './team-pages.mjs';
 import * as model from '../main/ets/state/SecurityLockModel.ts';
+import { ownAnswers } from '../main/ets/state/HostSessions.ts';
 import * as answers from '../main/ets/state/NotificationAnswers.ts';
 
 const url = (name) => new URL(`../main/ets/${name}.ets`, import.meta.url);
@@ -58,6 +61,7 @@ async function application(enabled = true, waitForContent = async () => {}, dela
     },
   };
   const parts = {
+    KEYBOARD_UP_KEY: 'keyboardUp', systemColorMode: { attach() {} },
     window: { WindowEventType: { WINDOW_DESTROYED: 7 }, ModalityType: { WINDOW_MODALITY: 0, APPLICATION_MODALITY: 1 } },
     ...model, ...answers, MAIN_WINDOW_KEY: 'main', hilog: { info() {}, warn() {}, error() {} },
     AppStorage: { get: (key) => data.get(key), setOrCreate: (key, value) => data.set(key, value) },
@@ -384,6 +388,7 @@ test('Confirm the session and computer shown in the current dialog', async () =>
   const dialogs = [];
   const calls = [];
   const { SessionDetailPage } = load('pages/SessionDetailPage.ets', {
+    ownAnswers, ThreadPlace, PendingActionTracker, ThreadRefDirectory: class {},
     securityLock: lock, allocTargetSightViewportOwner: () => 1,
     sessionStrings: () => ({ deleteConfirmBody: '{title} on {host}' }),
   });

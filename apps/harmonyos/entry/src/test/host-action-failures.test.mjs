@@ -1,3 +1,4 @@
+import { yuyuAppText } from '../main/ets/yuyu/YuyuAppText.ts';
 // The buttons of the plugin, sharing and update pages (#1089), pressed on a computer that refuses them. Its
 // answers go through the app's own reader and store, so a refusal is read here as it is on a phone.
 
@@ -6,8 +7,10 @@ import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { formatAppActionFailure } from '../main/ets/state/ActionFeedback.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
+import { friendlyErrorWords, friendlyToastErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
@@ -27,7 +30,9 @@ afterEach(async () => {
 });
 
 const parts = {
-  ...kit, ...serverCopy, ...marketText, ...batchUpdates, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
+  yuyuAppText,
+  formatAppActionFailure,
+  friendlyErrorWords, friendlyToastErrorWords, ...kit, ...serverCopy, ...marketText, ...batchUpdates, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
   AppStorage: { setOrCreate: (_, toast) => told.push(toast.message), get: () => undefined },
   pasteboard: { getSystemPasteboard: () => ({ setData: async () => {} }), createData: () => ({}) },
 };
@@ -107,6 +112,7 @@ async function paired(status = READY, system = {}) {
 
 const show = async (page, mac) => {
   const shown = open(page, {
+    getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }) }),
     store: mac.store, hostId: 'h1', palette: {}, strings: { language: 'en' }, language: 'en',
   });
   await settled();
@@ -250,7 +256,8 @@ for (const [name, method, act] of [
     mac.asked.length = 0;
     mac.refuse = ERROR;
     await act(page);
-    assert.deepEqual([mac.asked, told], [[`plugins.${method}`], [REASON]]);
+    const message = method === 'checkUpdates' ? `Could not check for plugin updates. ${REASON}` : REASON;
+    assert.deepEqual([mac.asked, told], [[`plugins.${method}`], [message]]);
     const [kept] = mac.store.hostPluginsByHost.h1;
     assert.deepEqual([kept.id, kept.values.size.textValue, kept.secretsSet], ['p1', 'small', []]);
     assert.ok(textOn(page).includes('Linear'));
@@ -272,7 +279,8 @@ for (const [label, method] of [
     mac.asked.length = 0;
     mac.refuse = ERROR;
     await press(page, label);
-    assert.deepEqual([mac.asked, told], [[`sharing.${method}`], [REASON]]);
+    const message = method === 'openLink' ? `Could not get shared link. ${REASON}` : REASON;
+    assert.deepEqual([mac.asked, told], [[`sharing.${method}`], [message]]);
     assert.ok(textOn(page).includes('art-1') && textOn(page).includes('mine.workers.dev'), textOn(page));
   });
 }
@@ -1007,6 +1015,7 @@ test('a computer that drops the connection to restart as asked did not refuse', 
 });
 
 Object.assign(parts, load('theme/ProvidersThemesStrings.ets', parts), await import('../main/ets/yuyu/YuyuRoutineText.ts'));
+Object.assign(parts, load('components/SettingChoices.ets', parts));
 Object.assign(parts, load('theme/GitFilesStrings.ets', parts), await import('../main/ets/yuyu/YuyuHostText.ts'));
 const { HostGeneralSettingsPage } = load('pages/HostGeneralSettingsPage.ets', parts);
 
@@ -1241,6 +1250,20 @@ test('asking each time clears the default agent explicitly and other changes omi
   assert.equal(page.settings().general.defaultAgent, '');
   await store.updateHostSettingsPatch('h1', { general: { promptSuggestions: true } });
   assert.deepEqual(sent, [{ patch: { general: { promptSuggestions: true } } }]);
+});
+
+test('computers with a last-used option can switch back to asking without selecting an account', async () => {
+  const { page, settings, sent } = await computerSettings();
+  settings.disabledAgents = [];
+  settings.general.defaultAgent = 'codex';
+  settings.general.defaultAgentUnset = 'ask';
+  await page.load(false);
+  await press(page, parts.hostAdminStrings('en').generalLastUsedAgent);
+  assert.equal(page.unsetSelected('last'), true);
+  await press(page, parts.providersThemesStrings('en').askEachTimeLabel);
+  assert.equal(page.unsetSelected('ask'), true);
+  assert.deepEqual(sent, ['last', 'ask'].map(defaultAgentUnset =>
+    ({ patch: { general: { defaultAgent: null, defaultAgentUnset } } })));
 });
 
 for (const [index, draft, edited, refreshed] of [

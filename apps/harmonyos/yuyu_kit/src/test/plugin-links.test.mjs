@@ -1,3 +1,4 @@
+import * as math from '../../../entry/src/main/ets/state/InlineMathCache.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as protocol from '../../../entry/src/main/ets/state/PluginPanelProtocol.ts';
@@ -129,7 +130,7 @@ function pluginPage(store) {
   const confirmations = [];
   const copies = [];
   const parts = {
-    ...kit, ...protocol, ...words, HostCallError, scaledFont: size => size, $r: () => '',
+    ...kit, ...protocol, ...words, HostCallError, ...math, scaledFont: size => size, $r: () => '',
     askLinkConfirmation: href => { confirmations.push(href); return false; },
     pasteboard: { createData: (_, text) => text, getSystemPasteboard: () => ({
       setData: async text => { copies.push(text); },

@@ -922,4 +922,25 @@ private func markdown(_ state: ThreadState, _ id: String) -> String? {
     // Another model was picked and the host has not answered yet.
     #expect(reported(on: "plain", config).first { $0.id == "effort" }?.stringValue == "medium")
   }
+
+  @Test func readsTheLevelsOfARelaysClaudeModelFromItsName() {
+    let all = ["low", "medium", "high", "xhigh", "max"]
+    let usual = ["low", "medium", "high", "max"]
+    func levels(_ id: String, _ listed: [String]? = nil) -> [String] {
+      AgentProviderRouting.effortLevels(
+        for: "claude-code", model: ProviderModel(id: id, reasoningLevels: listed, enabled: true, source: .synced))
+    }
+    for id in [
+      "claude-opus-5-6", "anthropic/claude-sonnet-5.6", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-4-7",
+    ] {
+      #expect(levels(id) == all, "\(id)")
+    }
+    for id in [
+      "claude-opus-4-6", "claude-haiku-4-5-20251001", "claude-sonnet-4-20250514", "claude-3-5-sonnet-20241022", "sol",
+    ] {
+      #expect(levels(id) == usual, "\(id)")
+    }
+    // What the provider lists goes first.
+    #expect(levels("claude-opus-5-6", ["low", "high"]) == ["low", "high"])
+  }
 }

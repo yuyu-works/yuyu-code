@@ -364,7 +364,7 @@ struct HandoffResultCard: View {
                 .threadFont(13, relativeTo: .footnote)
                 .foregroundStyle(Palette.ink3)
             } else {
-              Text(failed ? "could not finish" : "handed back")
+              Text(failed ? "could not finish" : handoff.later == true ? "later added" : "handed back")
                 .threadFont(13, relativeTo: .footnote)
                 .foregroundStyle(failed ? Palette.dangerStrong : Palette.ink2)
             }

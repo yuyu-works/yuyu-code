@@ -13,6 +13,7 @@ struct AgentsPage: View {
   @State private var failure: String?
   /// The order shown while a move is being saved.
   @State private var moved: [String]?
+  @State private var dragging: String?
 
   private var admin: HostAdminModel { host.admin }
 
@@ -31,10 +32,24 @@ struct AgentsPage: View {
         }
         ForEach(groups) { group in
           row(group)
-            .draggable(group.id)
-            .dropDestination(for: String.self) { dropped, _ in
-              guard let id = dropped.first else { return false }
-              return move(id, to: group.id, in: groups)
+            .opacity(dragging == group.id ? 0.55 : 1)
+            .background {
+              ListDragReorder(
+                scope: "agents.\(host.id)",
+                id: group.id,
+                enabled: groups.count > 1 && admin.settings != nil,
+                onDragging: { active in
+                  withAnimation(.snappy(duration: 0.2)) {
+                    if active {
+                      dragging = group.id
+                    } else if dragging == group.id {
+                      dragging = nil
+                    }
+                  }
+                }
+              ) { source in
+                _ = move(source, to: group.id, in: groups)
+              }
             }
             .contextMenu { menu(group, in: groups) }
         }
@@ -191,7 +206,7 @@ struct AgentsPage: View {
       if let model = settings.general.lightModel {
         SetMenu(
           Text("Model for lightweight tasks"), note: Text("Titles, summaries, commit messages"),
-          value: Text(verbatim: lightName(model))
+          value: Text(verbatim: lightName(model)), cut: .head
         ) { lightItems(model) }
       }
       if let commands {
@@ -209,7 +224,7 @@ struct AgentsPage: View {
     switch model {
     case .small: String(localized: "A small one")
     case .session: String(localized: "The session's")
-    case .pinned(let agentId, let model): host.formatModelChoiceLabel(agentId: agentId, model: model) ?? model
+    case .pinned(let agentId, let model): host.modelTitle(model, agentId: agentId).words
     case .other(let mode): mode
     }
   }
@@ -225,11 +240,7 @@ struct AgentsPage: View {
       let chosen: String? = if case .pinned(agent.agentId, let model) = model { model } else { nil }
       var item = PopItem.more(
         agent.name,
-        models(agent.agentId).map { choice in
-          .row(choice.name, on: choice.value == chosen) {
-            setLight(.pinned(agentId: agent.agentId, model: choice.value))
-          }
-        })
+        host.modelItems(of: agent.agentId, on: chosen) { setLight(.pinned(agentId: agent.agentId, model: $0)) })
       item.art = AnyView(AgentMark(agent.agentId, size: 19))
       items.append(item)
     }

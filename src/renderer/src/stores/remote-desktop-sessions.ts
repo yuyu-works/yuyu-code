@@ -60,6 +60,8 @@ import { togglePrivacy, updatePrivacy } from './remote-desktop-privacy'
 export type RemoteDesktopSessionPhase =
   'connecting' | 'p2p' | 'reconnecting' | 'live' | 'paused' | 'closed' | 'error'
 
+type ViewerCloseReason = RemoteDesktopCloseReason | 'user_disconnected'
+
 export interface RemoteDesktopSessionSnapshot {
   key: string
   hostId: string | null
@@ -91,7 +93,7 @@ export interface RemoteDesktopSessionSnapshot {
   clipboardNotice: ClipboardNotice | null
   /** The computer is locked: with pictures of it still coming, or with none since. */
   locked: 'pictured' | 'dark' | null
-  closedReason: RemoteDesktopCloseReason | null
+  closedReason: ViewerCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number
   rttMs: number | null
@@ -118,7 +120,7 @@ export interface RemoteDesktopActivityEntry {
   startedAt: number
   endedAt: number | null
   status: 'live' | 'paused' | 'closed'
-  closeReason?: RemoteDesktopCloseReason
+  closeReason?: ViewerCloseReason
 }
 
 export interface RemoteDesktopCanvasSink {
@@ -372,7 +374,7 @@ function commitSnapshot(
 function upsertActivity(
   entry: ManagedSession,
   status: RemoteDesktopActivityEntry['status'],
-  closeReason?: RemoteDesktopCloseReason,
+  closeReason?: ViewerCloseReason,
 ): void {
   const now = transport.now()
   if (!entry.activityId) {
@@ -1351,7 +1353,7 @@ function startConnection(
       switch (inbound.type) {
         case 'rd-consent': {
           if (!entry.snapshot.attached || !binary.answerConsent) {
-            disconnectRemoteDesktopSession(entry.hostId)
+            disconnectRemoteDesktopSession(entry.hostId, 'cancelled')
             return
           }
           clearConnectTimer(entry)
@@ -1601,7 +1603,7 @@ export function detachRemoteDesktopViewer(
 
   if (phase === 'connecting' || phase === 'p2p' || phase === 'reconnecting') {
     // Cancel in-flight connections if the user navigated away before the stream became live.
-    disconnectRemoteDesktopSession(hostId, 'user')
+    disconnectRemoteDesktopSession(hostId, 'cancelled')
     return
   }
 
@@ -1611,15 +1613,16 @@ export function detachRemoteDesktopViewer(
 /** Explicitly disconnects a live or suspended Remote Desktop session and releases host resources. */
 export function disconnectRemoteDesktopSession(
   hostId: string | null,
-  origin: 'user' | 'idle_timeout' | 'moved' = 'user',
+  origin: 'user' | 'idle_timeout' | 'moved' | 'cancelled' = 'user',
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
   releaseEntryInputs(entry)
   entry.connectEpoch += 1
   teardownTransport(entry, true)
-  const reason: RemoteDesktopCloseReason =
-    origin === 'idle_timeout' ? 'idle_timeout' : 'host_disconnected'
+  let reason: ViewerCloseReason = 'host_disconnected'
+  if (origin === 'user') reason = 'user_disconnected'
+  if (origin === 'idle_timeout') reason = origin
   const wasEverConnected = entry.snapshot.connectedAt !== null
   commitSnapshot(entry, {
     viewerId: null,
@@ -1967,7 +1970,7 @@ export function getReenterableRemoteDesktopSession(): RemoteDesktopSessionSnapsh
 export function disconnectAllRemoteDesktopSessions(): void {
   for (const entry of managed.values()) {
     if (isRemoteDesktopSessionAlive(entry.snapshot.phase)) {
-      disconnectRemoteDesktopSession(entry.hostId, 'user')
+      disconnectRemoteDesktopSession(entry.hostId, 'cancelled')
     }
   }
 }

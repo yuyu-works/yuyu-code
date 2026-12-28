@@ -217,4 +217,151 @@ struct RemoteFilesAndSyncTests {
     #expect(state.effectiveAutoTrustHandoff)
     #expect(!state.effectiveRequireExecutableGate)
   }
+
+  @Test("Decodes forwards.status, forwards.listPorts, and inbox.status payloads matching Kettu v0.1.99/dev")
+  func forwardsAndInboxHostWireDecoding() throws {
+    // Shape from KettuAI/Kettu src/shared/remote/user-forwards.ts (same in v0.1.99 and dev).
+    let forwardsEvent = HostAdminEvent(
+      json: [
+        "type": "forwards.changed",
+        "status": [
+          "enabled": true,
+          "activeTunnels": [
+            [
+              "id": "tun-1",
+              "deviceId": "dev-1",
+              "deviceName": "Phone",
+              "host": "127.0.0.1",
+              "port": 5173,
+              "via": "direct",
+              "relayLabel": .null,
+              "openedAt": 1_700_000_000_000.0,
+            ]
+          ],
+        ],
+      ])
+    guard case .forwardsChanged(let forwards) = forwardsEvent else {
+      Issue.record("Expected forwardsChanged event")
+      return
+    }
+    #expect(forwards.enabled)
+    #expect(forwards.activeTunnels.count == 1)
+    #expect(forwards.activeTunnels[0].id == "tun-1")
+    #expect(forwards.activeTunnels[0].host == "127.0.0.1")
+    #expect(forwards.activeTunnels[0].port == 5173)
+    #expect(forwards.activeTunnels[0].via == "direct")
+    #expect(forwards.activeTunnels[0].relayLabel == nil)
+
+    // Missing optional fields do not fail the whole decode.
+    let minimalForwards = try JSONDecoder().decode(UserForwardsStatus.self, from: Data("{}".utf8))
+    #expect(!minimalForwards.enabled)
+    #expect(minimalForwards.activeTunnels.isEmpty)
+
+    let minimalTunnel = try JSONDecoder().decode(
+      ActiveUserForwardTunnel.self, from: Data(#"{"id":"tun-2","host":"::1","port":8080}"#.utf8))
+    #expect(minimalTunnel.id == "tun-2")
+    #expect(minimalTunnel.host == "::1")
+    #expect(minimalTunnel.port == 8080)
+    #expect(minimalTunnel.deviceName.isEmpty)
+    #expect(minimalTunnel.via == nil)
+
+    let ports = try JSONDecoder().decode(
+      [DiscoveredLoopbackPort].self,
+      from: Data(#"[{"host":"127.0.0.1","port":5173,"process":"node"},{"host":"::1","port":8080}]"#.utf8))
+    #expect(ports.count == 2)
+    #expect(ports[0].id == "127.0.0.1:5173")
+    #expect(ports[0].process == "node")
+    #expect(ports[1].id == "::1:8080")
+    #expect(ports[1].process == nil)
+
+    // Shape from KettuAI/Kettu src/shared/remote/inbox.ts + src/main/index.ts (desktop app, v0.1.99 and dev).
+    let inboxEvent = HostAdminEvent(
+      json: [
+        "type": "inbox.changed",
+        "status": [
+          "resolvedDir": "/Users/me/Downloads/Kettu",
+          "defaultDir": "/Users/me/Downloads/Kettu",
+          "isCustomDir": false,
+          "freeBytes": 412_000_000_000,
+          "requireConfirm": false,
+          "canAsk": true,
+          "minFreeBytes": 536_870_912,
+          "activeTransfers": 0,
+          "recent": [
+            [
+              "transferId": "tr-1",
+              "filename": "report.pdf",
+              "savedPath": "/Users/me/Downloads/Kettu/report.pdf",
+              "sizeBytes": 4096,
+              "deviceId": "dev-1",
+              "deviceName": "Phone",
+              "receivedAt": 1_700_000_001_000.0,
+              "sha256Verified": true,
+            ]
+          ],
+        ],
+      ])
+    guard case .inboxChanged(let inbox) = inboxEvent else {
+      Issue.record("Expected inboxChanged event")
+      return
+    }
+    #expect(inbox.resolvedDir == "/Users/me/Downloads/Kettu")
+    #expect(!inbox.isCustomDir)
+    #expect(inbox.freeBytes == 412_000_000_000)
+    #expect(inbox.canAsk == true)
+    #expect(inbox.minFreeBytes == 536_870_912)
+    #expect(inbox.recent.count == 1)
+    #expect(inbox.recent[0].filename == "report.pdf")
+    #expect(inbox.recent[0].deviceId == "dev-1")
+    #expect(inbox.recent[0].deviceName == "Phone")
+    #expect(inbox.recent[0].receivedAt == 1_700_000_001_000.0)
+    #expect(inbox.recent[0].sha256Verified == true)
+
+    // Shape from KettuAI/Kettu src/daemon/hosts.ts (daemon, v0.1.99 and dev: isCustomDir true, freeBytes null, canAsk false).
+    let daemonInbox = try JSONDecoder().decode(
+      HostInboxStatus.self,
+      from: Data(
+        #"{"resolvedDir":"/srv/drop","defaultDir":"/home/me/Downloads/Kettu","isCustomDir":true,"freeBytes":null,"requireConfirm":true,"canAsk":false,"minFreeBytes":536870912,"activeTransfers":1,"recent":[]}"#
+          .utf8))
+    #expect(daemonInbox.resolvedDir == "/srv/drop")
+    #expect(daemonInbox.isCustomDir)
+    #expect(daemonInbox.freeBytes == nil)
+    #expect(daemonInbox.canAsk == false)
+    #expect(daemonInbox.requireConfirm)
+    #expect(daemonInbox.activeTransfers == 1)
+
+    // Missing optional fields from older/minimal hosts (e.g. without canAsk or sha256Verified) do not fail.
+    let v0159Inbox = try JSONDecoder().decode(
+      HostInboxStatus.self,
+      from: Data(
+        #"{"resolvedDir":"/Users/me/Downloads/Kettu","defaultDir":"/Users/me/Downloads/Kettu","isCustomDir":false,"freeBytes":1000,"requireConfirm":false,"minFreeBytes":536870912,"activeTransfers":0,"recent":[{"transferId":"tr-2","filename":"a.pdf","savedPath":"/Users/me/Downloads/Kettu/a.pdf","sizeBytes":10,"deviceId":"d1","deviceName":"Phone","receivedAt":1}]}"#
+          .utf8))
+    #expect(v0159Inbox.canAsk == nil)
+    #expect(v0159Inbox.recent[0].sha256Verified == nil)
+
+    let minimalInbox = try JSONDecoder().decode(HostInboxStatus.self, from: Data("{}".utf8))
+    #expect(minimalInbox.resolvedDir.isEmpty)
+    #expect(!minimalInbox.isCustomDir)
+    #expect(minimalInbox.freeBytes == nil)
+    #expect(minimalInbox.recent.isEmpty)
+  }
+}
+
+/// Answers one byte of a four byte file, then what a file deleted on the computer answers.
+private struct VanishingFileChannel: HostChannel {
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    if params["offset"]?.intValue ?? 0 > 0 { return ["kind": "not_found"] }
+    return ["kind": "granted", "name": "a.txt", "size": 4, "offset": 0, "length": 1, "bytes": .bytes(Data("a".utf8))]
+  }
+
+  func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+}
+
+@Suite struct FileDownload {
+  @Test("A file that goes away mid download fails instead of coming out short")
+  func failsWhenTheFileGoesAway() async {
+    await #expect(throws: HostRequestError.self) {
+      _ = try await HostClient(channel: VanishingFileChannel()).downloadFileToTemp(path: "/tmp/a.txt")
+    }
+  }
 }

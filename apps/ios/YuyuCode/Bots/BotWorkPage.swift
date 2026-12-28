@@ -138,22 +138,6 @@ struct BotWorkPage: View {
   }
 }
 
-/// How many wait for the user, in orange on its tint.
-struct BotWaitTag: View {
-  let count: Int
-
-  var body: some View {
-    Text(count, format: .number)
-      .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
-      .monospacedDigit()
-      .foregroundStyle(Palette.att)
-      .padding(.horizontal, 5)
-      .frame(minWidth: 18, minHeight: 18)
-      .background(Palette.attTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-      .accessibilityLabel(Text("\(count) waiting for you"))
-  }
-}
-
 // MARK: - Rows
 
 extension View {
@@ -335,3 +319,21 @@ extension BotDetailEmptyStage where Action == EmptyView {
     self.init(icon: icon, title: title, description: description, footnote: footnote) { EmptyView() }
   }
 }
+
+/// How many wait for the user, in orange on its tint.
+struct BotWaitTag: View {
+  let count: Int
+
+  var body: some View {
+    Text(count, format: .number)
+      .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
+      .monospacedDigit()
+      .foregroundStyle(Palette.att)
+      .padding(.horizontal, 5)
+      .frame(minWidth: 18, minHeight: 18)
+      .background(Palette.attTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+      .accessibilityLabel(Text("\(count) waiting for you"))
+  }
+}
+
+// MARK: - Rows

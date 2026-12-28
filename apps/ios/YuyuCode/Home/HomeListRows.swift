@@ -118,6 +118,7 @@ struct HomeNodeRow: View {
 struct HomeNodeLabel: View {
   let node: HomeNode
   let run: RunLine?
+  var counts = true
 
   private var host: HostModel { node.host }
 
@@ -133,6 +134,9 @@ struct HomeNodeLabel: View {
         }
       }
       Spacer(minLength: 8)
+      if counts, let session = node.session {
+        SubagentBadge(host: host, session: session, subagents: node.allSubagents).fixedSize()
+      }
       HomeRowEndView(HomeRowEnd.of(node, run: run))
     }
   }
@@ -182,6 +186,40 @@ private struct HomeEntryCard<Mark: View, Content: View>: View {
     .frame(minHeight: 66)
     .contentShape(Rectangle())
     .homeCardSurface()
+  }
+}
+
+/// The way to the rest of a project's sessions or a Bot's chats.
+struct HomeMoreRow: View {
+  let count: Int
+  let dim: Bool
+  var hiddenRunningCount = 0
+  let open: () -> Void
+
+  @ViewBuilder private var title: some View {
+    if hiddenRunningCount > 0 {
+      Text("All \(count) · \(hiddenRunningCount) more running", tableName: "Yuyu")
+        .multilineTextAlignment(.leading)
+        .lineLimit(nil)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 4)
+    } else {
+      Text("All \(count)")
+    }
+  }
+
+  var body: some View {
+    Button(action: open) {
+      HStack(spacing: 9) {
+        Image(icon: .more).font(Typography.icon(17)).foregroundStyle(Palette.ink3).frame(width: 18)
+        title.font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink3)
+          .monospacedDigit()
+        Spacer(minLength: 8)
+        Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint).frame(width: 18)
+      }
+      .homeRow(leading: HomeSize.session, dim: dim)
+    }
+    .buttonStyle(RowPressStyle())
   }
 }
 
@@ -264,6 +302,17 @@ struct HomeNoComputer: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
+    // At the largest text sizes, under the notice, the page is taller than the screen.
+    GeometryReader { proxy in
+      ScrollView {
+        page.frame(maxWidth: .infinity, minHeight: proxy.size.height)
+      }
+      .scrollBounceBehavior(.basedOnSize)
+    }
+    .background(Palette.app)
+  }
+
+  private var page: some View {
     VStack(spacing: 0) {
       FoxMark(size: 60, relativeTo: .largeTitle)
       Text("Connect your computer").font(Typography.scaled(20, .semibold, relativeTo: .title3))
@@ -283,8 +332,6 @@ struct HomeNoComputer: View {
         .buttonStyle(.plain).frame(minHeight: 44).padding(.top, 6)
     }
     .padding(.horizontal, 44)
-    .frame(maxWidth: 480, maxHeight: .infinity)
-    .frame(maxWidth: .infinity)
-    .background(Palette.app)
+    .frame(maxWidth: 480)
   }
 }

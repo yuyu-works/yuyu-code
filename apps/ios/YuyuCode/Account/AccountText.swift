@@ -45,6 +45,31 @@ extension SignInFailure {
   }
 }
 
+extension View {
+  /// Shows why signing in failed, with a link to manage devices when the plan limit is reached.
+  func signInFailureAlert(
+    _ failure: Binding<SignInFailure?>, devicesURL: URL?, onDismiss: (() -> Void)? = nil
+  ) -> some View {
+    alert(
+      "Couldn't sign in",
+      isPresented: Binding(
+        get: { failure.wrappedValue != nil },
+        set: { shown in
+          if !shown, failure.wrappedValue != nil {
+            failure.wrappedValue = nil
+            onDismiss?()
+          }
+        }),
+      presenting: failure.wrappedValue
+    ) { shown in
+      if shown == .deviceLimit, let devicesURL { Link("Manage devices on kettu.sh", destination: devicesURL) }
+      Button("OK", role: .cancel) {}
+    } message: { shown in
+      Text(shown.notice)
+    }
+  }
+}
+
 extension SignedOutReason {
   /// Why the app is signed out although nobody signed it out here.
   var notice: String {

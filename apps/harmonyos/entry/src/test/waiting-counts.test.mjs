@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { directSubagentsOf, isSessionAtWork, sessionNeedsAnswer } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { directSubagentsOf, isSessionAtWork, sessionNeedsAnswer, isSubSessionRunning, isSubSessionWaiting } from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as waitingText from '../main/ets/yuyu/YuyuWaitingText.ts';
+import { formatCount } from '../main/ets/state/CountWords.ts';
 import { openApp } from './app-store.mjs';
 
 const strings = load('theme/Strings.ets');
 const parts = {
+  formatCount, isSubSessionRunning, isSubSessionWaiting,
   ...waitingText, ...strings, ...load('theme/ProjectStrings.ets'), ...load('theme/SessionStrings.ets'),
   hostNeedsKettuUpdate: () => false, hostSignalOf: () => 'connected',
 };
@@ -16,10 +18,12 @@ const { YuyuComputersPage } = load('yuyu/parity/YuyuComputersPage.ets', parts);
 const { ComputerScopeCapsule } = load('components/ComputerPicker.ets', parts);
 const { SubSessionsPage } = load('components/SubagentViews.ets', parts);
 const { SessionWorkbenchGrid } = load('components/SessionWorkbenchSheet.ets', {
+  ...parts, panelThread: load('components/SessionPanelSheets.ets').panelThread,
   ...waitingText, ...load('theme/WorkbenchSwarmStrings.ets'), directSubagentsOf, isSessionAtWork, sessionNeedsAnswer,
 });
 const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', {
-  ...parts, PersistentStorage: { persistProp() {} },
+  ...parts, ...load('theme/PinStrings.ets'), scaledFont: n => n,
+  PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
 });
 const { ComputerRowItem } = load('pages/HostsView.ets', {
   ...parts, scaledFont: n => n, platformDisplayName: () => '',
@@ -31,9 +35,9 @@ for (const count of [1, 2, 8]) {
   test(`the home greeting and computer row count ${count} waiting items`, () => {
     for (const language of ['en', 'zh-CN']) {
       const greeting = HomeSessionsTab.struct.prototype.greetingStatusLine.call({
-        lang: () => language, scopedHosts: () => [{ id: 'home' }],
+        lang: () => language, isGrouped: () => false, scopedHosts: () => [{ id: 'home' }],
         store: { selectedHostId: null, isHostConnected: () => true, globalNeedItems: () => Array(count) },
-        currentSnapshot: () => ({ allFlatEditableItems: [] }),
+        currentSnapshot: () => ({ allDisplayedItems: [], pinned: { nodes: [] } }),
       });
       assert.equal(greeting, language === 'en' ? english : count + ' 项待处理');
       const row = open(ComputerRowItem, {
@@ -84,11 +88,42 @@ for (const count of [1, 2, 8]) {
           lang: language, store: { hostOfflineSince: {} }, runningCountFor: () => 0, needsCountFor: () => count,
         }, { id: 'home', connection: 'direct' }).split(' · ').at(-1),
         SubSessionsPage.struct.prototype.subtitleSummary.call({
-          strings: copy, waitingChildren: () => waiting, runningChildren: () => [],
+          strings: copy, sessionId: 'parent', store: { subSessionsOf: () => waiting.map(() => ({ phase: 'needs_you' })) },
         }),
       ];
     };
     assert.deepEqual(captions('en'), Array(4).fill(english));
     assert.deepEqual(captions('zh-CN'), [' 个等你', ' 个等你处理', ' 项待处理', ' 个待处理'].map(suffix => count + suffix));
+  });
+}
+
+function collapsedPinnedHeader(language, waitingCount, runningCount) {
+  const pinned = { totalCount: 12, waitingCount, runningCount };
+  const tab = Object.assign(new HomeSessionsTab.struct(), {
+    store: { textSizeIndex: 0, reduceMotion: false }, strings: strings.stringsFor(language), palette: {},
+    pinnedCollapsed: true, currentSnapshot: () => ({ pinned }),
+  });
+  tab.build = tab.PinnedSectionHeader;
+  return tab;
+}
+
+for (const language of ['en', 'zh-CN']) {
+  const title = language === 'en' ? 'Pinned' : '置顶';
+  for (const count of [1, 2, 8]) {
+    test(`the collapsed pinned header shows ${count} waiting items before running items in ${language}`, () => {
+      const tab = collapsedPinnedHeader(language, count, 3);
+      const english = count === 1 ? '1 needs you' : count + ' need you';
+      assert.deepEqual(textNodes(tab).map(node => node.text), [title, '12', language === 'en' ? english : count + ' 项待处理']);
+      assert.equal(all(tab, 'TurnDots').length, 0);
+    });
+  }
+
+  test(`the collapsed pinned header only shows running activity when nothing waits in ${language}`, () => {
+    const idle = collapsedPinnedHeader(language, 0, 0);
+    assert.deepEqual(textNodes(idle).map(node => node.text), [title, '12']);
+    assert.equal(all(idle, 'TurnDots').length, 0);
+    const running = collapsedPinnedHeader(language, 0, 3);
+    assert.deepEqual(textNodes(running).map(node => node.text), [title, '12', '3']);
+    assert.equal(all(running, 'TurnDots').length, 1);
   });
 }

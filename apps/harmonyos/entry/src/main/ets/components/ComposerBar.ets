@@ -28,6 +28,8 @@ import {
   hasOpenTurn,
   isBooleanOption,
   mentionQueryAt,
+  modelLine,
+  modelNameOnly,
   previewSuggestionText,
   PromptSuggestionState,
   replaceMentionQuery,
@@ -48,6 +50,7 @@ import type {
   HostSummary,
   MentionQuery,
   PendingConfigWait,
+  ModelWords,
   PromptSuggestionVisibilityInput,
   QueuedMessage,
   QueueMoveOutcome,
@@ -96,7 +99,7 @@ import { AgentBubble } from './AgentMark';
 import type { DraftImageReader } from '../state/AttachmentPreview';
 import { AttachmentTray } from './AttachmentTray';
 import type { ProjectIcon } from '@yuyu/kit';
-import { OnlineMark } from './ComposerParts';
+import { ModelNameLine, OnlineMark } from './ComposerParts';
 import { ProjectIconMark } from './ProjectIconMark';
 import type { SessionBoardWork } from '@yuyu/kit';
 import { ComposerQueue } from './ComposerQueue';
@@ -224,6 +227,8 @@ export struct ComposerBar {
   @Prop canAttach: boolean = false;
   @Prop isDark: boolean = false;
   @Prop openCard: ComposerCardKind = 'none';
+  /** What to add to the computer's times to get this phone's. */
+  @Prop clockOffset: number = 0;
   /** In the empty field in place of the usual words. */
   @Prop hint: string = '';
   /** At the end of the tray, about the words that stand here. */
@@ -250,6 +255,8 @@ export struct ComposerBar {
   @Prop activeProviderName: string = '';
   @Prop activeProviderModelName: string = '';
   @Prop providers: HostModelProvider[] = [];
+  /** The words for the chosen model; null while it is not known. */
+  @Prop modelWords: ModelWords | null = null;
   @Prop officialDisabled: boolean = false;
   @Prop hasUsableProvider: boolean = false;
   @Prop reduceMotion: boolean = false;
@@ -266,6 +273,8 @@ export struct ComposerBar {
   @State private pendingRev: number = 0;
 
   onDraft: (text: string) => void = () => {};
+  /** A message is being written: the text area has the focus. */
+  onWriting: (writing: boolean) => void = () => {};
   /** The text area changed. It also does when the page shown changes, so this is not always typing. */
   onTyped: (text: string) => void = () => {};
   onRefs: (refs: ContentRefItem[]) => void = () => {};
@@ -320,6 +329,7 @@ export struct ComposerBar {
     this.stopRepository?.();
     clearInterval(this.cacheTimer);
     this.cacheTimer = -1;
+    this.onWriting(false);
     this.pending.dispose();
   }
 
@@ -630,7 +640,7 @@ export struct ComposerBar {
   // MARK: Prompt Cache
 
   private cacheSnapshot(): PromptCacheSnapshot {
-    return resolvePromptCacheSnapshot(this.thread, this.session, null);
+    return resolvePromptCacheSnapshot(this.thread, this.session, null, this.clockOffset);
   }
 
   private currentCachePhase(): CacheExpiryPhase | null {
@@ -951,19 +961,32 @@ export struct ComposerBar {
     return this.officialDisabled && this.activeProvider === null && !this.hasUsableProvider && !this.hasSessionTurns();
   }
 
-  private modelChipName(): string {
-    if (this.activeProvider !== null) {
-      return this.activeProviderModelName.length > 0 ? this.activeProviderModelName : this.activeProvider.model;
-    }
+  private modelChipWords(): ModelWords {
     if (this.noModelSourcesActive()) {
-      return providersThemesStrings(this.strings.language).providersNoModelSourcesBadge;
+      return modelNameOnly(providersThemesStrings(this.strings.language).providersNoModelSourcesBadge);
+    }
+    if (this.modelWords !== null) return this.modelWords;
+    if (this.activeProvider !== null) {
+      const name = this.activeProviderModelName.length > 0 ? this.activeProviderModelName : this.activeProvider.model;
+      return { source: this.activeProviderName, upstream: '', name };
     }
     const option = this.modelOption();
-    if (option === undefined) return this.session.agentName;
+    if (option === undefined) return modelNameOnly(this.session.agentName);
     const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
-    if (choice !== undefined && choice.name.length > 0) return choice.name;
+    if (choice !== undefined && choice.name.length > 0) return modelNameOnly(choice.name);
     const fallbackRaw = typeof option.value === 'string' && option.value.length > 0 ? option.value : this.session.model;
-    return formatModelChoiceLabel(this.session.agentId, fallbackRaw, [], this.providers) ?? fallbackRaw;
+    return modelNameOnly(formatModelChoiceLabel(this.session.agentId, fallbackRaw, [], this.providers) ?? fallbackRaw);
+  }
+
+  /** The whole button for the screen reader, however much of it the space cuts. */
+  private modelChipSpoken(): string {
+    return [`${sessionStrings(this.strings.language).model}: ${modelLine(this.modelChipWords())}`, this.speedLabel(), this.effortName()]
+      .filter((part: string): boolean => part.length > 0).join(', ');
+  }
+
+  /** The effort on the button, where neither a speed nor Ultracode stands in its place. */
+  private shownEffort(): string {
+    return this.speedBadge() === null && !ultracodeOn(this.config()) ? this.effortName() : '';
   }
 
   private speedBadge(): string | null {
@@ -1482,8 +1505,14 @@ export struct ComposerBar {
               .constraintSize({ minHeight: 53, maxHeight: 160 })
               .width('100%')
               .padding({ left: 14, right: 14, bottom: 2 })
-              .onFocus((): void => { this.editorFocused = true; })
-              .onBlur((): void => { this.editorFocused = false; })
+              .onFocus((): void => {
+                this.editorFocused = true;
+                this.onWriting(true);
+              })
+              .onBlur((): void => {
+                this.editorFocused = false;
+                this.onWriting(false);
+              })
               .onTouch((event: TouchEvent): void => this.touchEditor(event))
               .onKeyEvent((event: KeyEvent): void => this.handleKeyEvent(event))
               .onSubmit((): void => {
@@ -1859,25 +1888,13 @@ export struct ComposerBar {
         isDark: this.isDark,
         cardColor: this.palette.card,
       }).flexShrink(0);
-      if (this.activeProvider !== null && this.activeProviderName.length > 0) {
-        Text(this.activeProviderName)
-          .fontSize(11.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink3)
-          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-          .borderRadius(5)
-          .backgroundColor(this.palette.subtle)
-          .maxLines(1)
-          .constraintSize({ maxWidth: 82 })
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
-      }
-      Text(this.modelChipName())
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.noModelSourcesActive() ? this.palette.warning : this.palette.ink)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .flexShrink(1);
+      ModelNameLine({
+        words: this.modelChipWords(),
+        note: this.shownEffort(),
+        nameWeight: FontWeight.Medium,
+        nameColor: this.noModelSourcesActive() ? this.palette.warning : this.palette.ink,
+        originColor: this.palette.threadMuted,
+      }).flexShrink(1);
       if (this.speedBadge() !== null) {
         Row({ space: 2.5 }) {
           YuyuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
@@ -1890,13 +1907,6 @@ export struct ComposerBar {
         .height(18)
         .borderRadius(5)
         .backgroundColor(this.speedBadge() === 'ultrafast' ? this.palette.warningTint : this.palette.controlTint);
-      } else if (this.effortName().length > 0 && !ultracodeOn(this.config())) {
-        Text(this.effortName())
-          .fontSize(14)
-          .fontColor(this.palette.threadMuted)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .flexShrink(1);
       }
       YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
     }
@@ -1909,6 +1919,7 @@ export struct ComposerBar {
     .onClick((): void => {
       if (!this.draft.switchTaken) this.onCardToggle('model');
     })
-    .accessibilityText(sessionStrings(this.strings.language).model);
+    .accessibilityGroup(true)
+    .accessibilityText(this.modelChipSpoken());
   }
 }

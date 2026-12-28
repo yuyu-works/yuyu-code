@@ -37,8 +37,11 @@ enum AppRoute: Hashable {
   case task(TaskRef)
   /// A Bot, open on its main chat.
   case bot(BotRef)
-  /// What a Bot is and can do: its tasks, memory, files and settings, from its picture.
-  case botAbout(BotRef)
+  /// What a Bot is and can do: its tasks, memory, files and settings, from its picture. Opened from
+  /// a chat it has that chat's session, whose terminals it leads to.
+  case botAbout(BotRef, chatSessionId: String?)
+  /// The terminals of a Bot's chat, from the Bot's overview.
+  case botTerminals(SessionRef)
   /// A specific chat (main, parallel, or channel) of a Bot.
   case botChat(BotChatRoute)
   /// A Bot's three-tab work panel (Tasks / Memory / Space).
@@ -50,7 +53,7 @@ enum AppRoute: Hashable {
   /// Push-style full-page New Bot flow (with optional proposal prefill).
   case newBot(NewBotRoute)
   /// The document a task's round handed in, to read and review over the task's page.
-  case taskDocument(TaskRef, roundId: String)
+  case taskDocument(TaskRef, roundId: String, toReview: Bool = false)
   case search
   /// Unified Inbox (blocking requests + non-blocking Agent messages + Running now).
   case overview
@@ -149,6 +152,23 @@ enum AppRoute: Hashable {
     }
   }
 
+  /// The Bot's chat page this route opens. No chat id means the main chat.
+  var botPage: (ref: BotRef, chatId: String?, draftQuote: String?, revealRequestId: String?)? {
+    switch self {
+    case .bot(let ref): (ref, nil, nil, nil)
+    case .botChat(let route):
+      (BotRef(hostId: route.hostId, botId: route.botId), route.chatId, route.draftQuote, route.revealRequestId)
+    default: nil
+    }
+  }
+
+  /// What keeps a page beside the list the same page: the chats of one Bot share one, which switches
+  /// between them. A quote to write under gets a page of its own.
+  var pageIdentity: AppRoute {
+    if let page = botPage, page.draftQuote == nil, page.revealRequestId == nil { return .bot(page.ref) }
+    return self
+  }
+
   /// 转换为供 YuyuKit 导航规划器检查的抽象路由节点。
   var externalRoute: ExternalNavRoute {
     switch self {
@@ -227,13 +247,14 @@ struct MainView: View {
     .environment(bars)
     .popHost()
     .coversVoiceInput(
-      requests.sheet || app.pickingComputer || app.pairingRequests.front != nil
+      requests.sheet || app.pickingComputer || app.pinning != nil || app.pairingRequests.front != nil
         || app.pairing != nil || app.teams.flow != nil || app.remoteDesktop != nil
         || app.pairingLinks.needsDeviceReview
         || app.hosts.contains { $0.actionError != nil }
     )
     .drawer(isPresented: $requests.sheet) { NeedDrawer() }
     .drawer(isPresented: $app.pickingComputer) { ComputerDrawer() }
+    .drawer(item: $app.pinning) { PinPlaceDrawer(target: $0) }
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
     .modifier(PairingCover(request: $app.pairing, added: { app.addedComputers += 1 }) { app.pairing = nil })
@@ -301,15 +322,12 @@ extension MainView {
     case .newSession(let share):
       app.startNewSession(
         NewSessionTarget(
-          hostId: share.hostId, projectPath: share.projectPath, agentId: share.agentId, fromShare: true))
+          hostId: share.hostId, projectPath: share.projectPath, agentId: share.agentId,
+          shareId: share.id))
     case .bot(let share):
       app.open(
         .botChat(
-          BotChatRoute(
-            hostId: share.hostId,
-            botId: share.botId,
-            chatId: share.chatId
-          )
+          BotChatRoute(hostId: share.hostId, botId: share.botId, chatId: share.chatId)
         )
       )
     }
@@ -388,7 +406,18 @@ struct RouteView: View {
   let route: AppRoute
   @Environment(AppModel.self) private var app
 
-  var body: some View {
+  var body: some View { page.id(ownPage) }
+
+  /// A link can put another session or task where one is on screen. Named by what it shows, such a
+  /// page is then a new one that reads it, not the old one with its state.
+  private var ownPage: AppRoute? {
+    switch route {
+    case .session, .task, .routineRun: route
+    default: nil
+    }
+  }
+
+  @ViewBuilder private var page: some View {
     switch route {
     case .session(let ref):
       if let host = app.host(ref.hostId) { SessionScreen(model: host.session(ref.sessionId)) }
@@ -406,21 +435,25 @@ struct RouteView: View {
       }
     case .task(let ref):
       if let host = app.host(ref.hostId) { TaskScreen(host: host, taskId: ref.taskId) }
-    case .bot(let ref):
-      if let host = app.host(ref.hostId) {
-        BotChatView(host: host, botId: ref.botId, chatId: host.bot(ref.botId)?.defaultChat?.id ?? "main")
-      }
-    case .botAbout(let ref):
-      if let host = app.host(ref.hostId) { BotAboutView(host: host, botId: ref.botId) }
-    case .botChat(let route):
-      if let host = app.host(route.hostId) {
+    // One case for both, so that a page told of another chat of its Bot is still the same page.
+    case .bot, .botChat:
+      if let page = route.botPage, let host = app.host(page.ref.hostId) {
         BotChatView(
-          host: host,
-          botId: route.botId,
-          chatId: route.chatId,
-          draftQuote: route.draftQuote,
-          revealRequestId: route.revealRequestId
-        )
+          host: host, botId: page.ref.botId,
+          chatId: page.chatId ?? host.bot(page.ref.botId)?.defaultChat?.id ?? "main",
+          draftQuote: page.draftQuote, revealRequestId: page.revealRequestId)
+      }
+    case .botAbout(let ref, let chatSessionId):
+      if let host = app.host(ref.hostId) {
+        let chat = host.bot(ref.botId)?.chat(forSessionId: chatSessionId)
+        BotAboutView(host: host, botId: ref.botId, chatSessionId: chat?.sessionId)
+      }
+    case .botTerminals(let ref):
+      if let host = app.host(ref.hostId), host.state.isConnected, host.terminalAllowed,
+        !ref.sessionId.isEmpty, host.bots.contains(where: { $0.chat(forSessionId: ref.sessionId) != nil })
+      {
+        SurfacesPage(session: host.session(ref.sessionId), initialFocus: .chatTerminals)
+          .toolbarVisibility(.hidden, for: .tabBar)
       }
     case .botPanel(let route):
       if let host = app.host(route.hostId) {
@@ -436,8 +469,10 @@ struct RouteView: View {
       }
     case .newBot(let route):
       NewBotPage(hostId: route.hostId, prefill: route.prefill)
-    case .taskDocument(let ref, let roundId):
-      if let host = app.host(ref.hostId) { TaskDocumentScreen(host: host, taskId: ref.taskId, roundId: roundId) }
+    case .taskDocument(let ref, let roundId, let toReview):
+      if let host = app.host(ref.hostId) {
+        TaskDocumentScreen(host: host, taskId: ref.taskId, roundId: roundId, toReview: toReview)
+      }
     case .search: SearchView()
     case .overview: NeedPage()
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)

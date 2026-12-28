@@ -31,6 +31,19 @@ import Testing
     return try ThreadState(snapshot: SessionSnapshot(session: view, entries: entries, seq: 3, older: 10))
   }
 
+  @Test func retryCapabilitiesAndActivitySurviveTheSummaryCache() throws {
+    var work = try summary()
+    work.supportsTargetedRetry = true
+    work.workPending = true
+    work.botDeliveryAt = 30
+    work.botResumedAt = 35
+    let saved = try JSONEncoder().encode(work)
+    let restored = try JSONDecoder().decode(SessionSummary.self, from: saved)
+    #expect(restored == work)
+    #expect(restored.canRetryBotWorkWithAgent == true)
+    #expect(try thread([notice]).botWorkFailure(restored) == nil)
+  }
+
   @Test func retrySurvivesAPagedOutFailureButNeverInfersOneFromProgress() throws {
     var work = try summary()
     #expect(try thread([notice, kept]).botWorkFailure(work) == .notice("failure"))

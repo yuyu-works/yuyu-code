@@ -43,6 +43,27 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(roles.roles[0].body == "Read it.")
   }
 
+  @Test func editingARoleKeepsItsOriginalSlugEvenWithoutARename() async throws {
+    let channel = StubChannel()
+    try await HostClient(channel: channel).saveRole(
+      RoleDraft(slug: "reviewer", previousSlug: "reviewer", title: "Reviewer", body: "Check the changes."))
+    let sent = try #require(channel.requests.first)
+    #expect(sent.method == "roles.save")
+    #expect(sent.params["slug"]?.stringValue == "reviewer")
+    #expect(sent.params["previousSlug"]?.stringValue == "reviewer")
+  }
+
+  @Test func newRolesAndCopiesOmitThePreviousSlug() async throws {
+    let channel = StubChannel()
+    let client = HostClient(channel: channel)
+    try await client.saveRole(RoleDraft(slug: "reviewer", title: "Reviewer", body: "Read it."))
+    try await client.saveRole(RoleDraft(slug: "reviewer-copy", title: "Reviewer (Copy)", body: "Read it."))
+    #expect(channel.requests.count == 2)
+    for request in channel.requests {
+      #expect(request.params["previousSlug"] == nil)
+    }
+  }
+
   @Test func savesARoleUnderItsNewName() async throws {
     let channel = StubChannel()
     try await HostClient(channel: channel).saveRole(

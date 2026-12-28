@@ -119,7 +119,7 @@ struct UsageResetDrawer: View {
     do {
       switch try await host.client.spendReset(resets.agentId, creditId: chosen, requestId: requestId) {
       case .reset:
-        _ = try? await host.client.refreshLimits(resets.agentId)
+        _ = try? await host.client.refreshLimits(resets.agentId, force: true)
         done(String(localized: "Reset used: \(card.name)’s windows started again."))
         putAway()
       case .nothingToReset: failure = String(localized: "\(card.name) had nothing to reset.")

@@ -348,6 +348,32 @@ private func thread(_ id: String, updatedAt: Double = 1, text: String = "Hi") th
     #expect(!FileManager.default.fileExists(atPath: root.path))
   }
 
+  @Test func aSupersededDraftCannotAcknowledgeTheFirstShare() async throws {
+    let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let gate = SyncGate()
+    defer { gate.release() }
+    let first = Mutex(true)
+    let drafts = DraftStore(
+      folder: base,
+      beforeWrite: { _ in
+        if first.withLock({ pending in
+          defer { pending = false }
+          return pending
+        }) { gate.pause() }
+      }, schedule: { _, _ in })
+    let attempt = Task {
+      await drafts.saveAndFlush(SessionDraft(text: "First", appliedShares: [UUID()]), for: "s", on: "h")
+    }
+    await gate.waitUntilEntered()
+    drafts.save(SessionDraft(text: "Replacement"), for: "s", on: "h")
+    gate.release()
+    let acknowledged = await attempt.value
+    #expect(!acknowledged)
+    await drafts.flushAndWait()
+    #expect(DraftStore(folder: base).draft("s", on: "h")?.text == "Replacement")
+  }
+
   @Test func discardingStopsAWriteAlreadyUnderWay() async throws {
     let base = FileManager.default.temporaryDirectory.appending(path: "company-inflight-\(UUID())")
     defer { try? FileManager.default.removeItem(at: base) }

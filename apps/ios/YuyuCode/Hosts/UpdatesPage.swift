@@ -29,6 +29,7 @@ struct UpdatesPage: View {
         subtitle: hosts.count > 1 ? Text("All computers") : Text(verbatim: hosts.first?.displayName ?? "")
       )
       .safeAreaInset(edge: .bottom, spacing: 0) { bar(summary, digest) }
+      .ignoresSafeArea(.keyboard, edges: .bottom)
     }
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {

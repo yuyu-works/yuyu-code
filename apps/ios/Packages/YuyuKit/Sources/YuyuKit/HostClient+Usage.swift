@@ -42,8 +42,18 @@ extension HostClient {
   }
 
   /// Asks the agent for the current use of its plan limits; they arrive in its status.
-  public func refreshLimits(_ agentId: String) async throws {
-    try await send("agents.refreshLimits", ["agentId": .string(agentId)])
+  /// The host answers from its last read for a minute, and longer after failures, unless `force`,
+  /// which is for a read the user asked for. Older hosts that reject `force` are retried without it.
+  public func refreshLimits(_ agentId: String, force: Bool = false) async throws {
+    guard force else {
+      try await send("agents.refreshLimits", ["agentId": .string(agentId)])
+      return
+    }
+    do {
+      try await send("agents.refreshLimits", ["agentId": .string(agentId), "force": .bool(true)])
+    } catch let error as HostRequestError where error.code == "invalid_params" || error.code == "invalid" {
+      try await send("agents.refreshLimits", ["agentId": .string(agentId)])
+    }
   }
 
   /// The plan windows and balances the host's plugins and API providers report beside its agents;
@@ -54,10 +64,19 @@ extension HostClient {
     { return nil }
   }
 
-  /// Reads the sources again and answers with what they report now.
+  /// Reads the sources again and answers with what they report now. Older hosts that reject `force`
+  /// are retried without it.
   public func refreshExternalQuotas() async throws -> ExternalQuotas? {
-    do { return try await call("usage.refreshExternalQuotas", ["force": .bool(true)]) } catch let error
-      as HostRequestError where error.code == "unknown_method"
-    { return nil }
+    do {
+      return try await call("usage.refreshExternalQuotas", ["force": .bool(true)])
+    } catch let error as HostRequestError where error.code == "unknown_method" {
+      return nil
+    } catch let error as HostRequestError where error.code == "invalid_params" || error.code == "invalid" {
+      do {
+        return try await call("usage.refreshExternalQuotas")
+      } catch let retryError as HostRequestError where retryError.code == "unknown_method" {
+        return nil
+      }
+    }
   }
 }

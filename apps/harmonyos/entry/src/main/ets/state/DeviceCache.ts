@@ -4,7 +4,7 @@
 // logic itself is plain TypeScript the Node tests drive with in-memory or real files.
 
 import type {
-  ArtifactSummary, BotChannelView, BotRequest, BotRoutingMode, BotView, NoProject, Project, ProjectFolderList,
+  ArtifactSummary, BotChannelView, BotPinEntry, BotRequest, BotRoutingMode, BotView, NoProject, Project, ProjectFolderList,
   SessionSummary, SessionThread, TaskSummary, ThreadEntry,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { decodeReadAheadSnapshotBytes } from './LiveSessions';
@@ -31,6 +31,7 @@ export interface CachedLists {
   taskSessions?: SessionSummary[];
   artifacts?: ArtifactSummary[];
   bots?: BotView[];
+  botPins?: Record<string, BotPinEntry>;
   botRequests?: BotRequest[];
   botChannels?: BotChannelView[];
   personalBotId?: string | null;

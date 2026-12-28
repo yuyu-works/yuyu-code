@@ -19,6 +19,9 @@ final class KeyBarHost: UIInputView, UIInputViewAudioFeedback {
     super.init(frame: CGRect(x: 0, y: 0, width: 0, height: KeyBar.height), inputViewStyle: .default)
     allowsSelfSizing = true
     hosting.view.backgroundColor = .clear
+    // Its content would make room for the Home indicator, which the keyboard covers, and then stand
+    // out above the bar over the terminal's last line.
+    hosting.safeAreaRegions = []
     hosting.view.translatesAutoresizingMaskIntoConstraints = false
     addSubview(hosting.view)
     NSLayoutConstraint.activate([

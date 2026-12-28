@@ -175,6 +175,42 @@ private let refused = HostRequestError(code: "invalid_params", message: "No")
     #expect(host.state.withLock { $0.ran.count } == 2)
   }
 
+  @Test func theSameCommentsSentAgainAfterALostAnswerRunOnce() async throws {
+    let host = LossyHost()
+    let once = SendOnce(wait: { _ in throw CancellationError() })
+    host.state.withLock { $0.knowsChecks = false }
+    let client = HostClient(channel: host)
+    var texts: [String] = []
+    func thread(_ id: String, _ body: String) -> CommentThread {
+      CommentThread(
+        id: id, anchor: .page(version: 1, page: nil),
+        comments: [ArtifactComment(author: .init(person: "me"), createdAt: 0, body: body)])
+    }
+    func send(_ threads: [CommentThread], version: Int = 1) async throws {
+      let message = Comments.message(artifactId: "a1", title: "Plan", version: version, threads: threads)
+      texts.append(message.text)
+      _ = try await once(
+        from: "comments:a1", on: "h1", to: "s1", sent: message.sent, client: client,
+        send: { try await client.queue("s1", content: [.text(message.text)], requestId: $0) })
+    }
+    let one = [thread("t1", "Shorter")]
+    host.loseAnswers(1)
+    await #expect(throws: HostRequestError.self) { try await send(one) }
+    try await send(one)
+    #expect(host.state.withLock { $0.ran.count } == 1)
+    #expect(host.state.withLock { Set($0.ids).count } == 1)
+    #expect(texts[0] != texts[1])
+
+    // Anything else to say after a lost answer is another message.
+    host.loseAnswers(1)
+    await #expect(throws: HostRequestError.self) { try await send(one) }
+    try await send(one + [thread("t2", "Add a date")])
+    try await send([thread("t1", "Longer")])
+    try await send(one, version: 2)
+    #expect(host.state.withLock { $0.ran.count } == 5)
+    #expect(host.state.withLock { Set($0.ids).count } == 5)
+  }
+
   @Test func saysWhenALostSendHadArrived() async throws {
     let host = LossyHost()
     let once = SendOnce(wait: { _ in })
@@ -294,4 +330,87 @@ private final class StartingHost: HostChannel {
   }
 
   func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+}
+
+/// What a host says of a send the app closed on, answer by answer.
+private final class CheckingHost: HostChannel {
+  let answers: Mutex<[Result<JSONValue, any Error>]>
+
+  init(_ answers: [Result<JSONValue, any Error>]) { self.answers = Mutex(answers) }
+
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    try answers.withLock { $0.isEmpty ? .failure(dropped) : $0.removeFirst() }.get()
+  }
+
+  func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+}
+
+@MainActor @Suite struct SendFateTests {
+  private let send = PendingSend(scope: "s1", message: "m", options: "a")
+
+  private func fate(_ answers: [Result<JSONValue, any Error>]) async -> PendingSend.Fate? {
+    await send.fate(with: HostClient(channel: CheckingHost(answers)), wait: { _ in })
+  }
+
+  @Test(.timeLimit(.minutes(1))) func theHostSaysWhetherASendRan() async {
+    #expect(await fate([.success(["sent": true])]) == .arrived)
+    #expect(await fate([.success(["sent": false])]) == .missing)
+    // One still running there, or a host not reached, is asked again.
+    #expect(await fate([.success(["sent": false, "pending": true]), .success(["sent": true])]) == .arrived)
+    let offline = HostRequestError(code: "offline", message: "")
+    #expect(await fate([.failure(offline), .success(["sent": false])]) == .missing)
+    #expect(await fate([.failure(HostRequestError(code: "unknown_method", message: ""))]) == .unknown)
+    // An incomplete answer never proves that the send did not run.
+    #expect(await fate([.success([:])]) == nil)
+    #expect(await fate([.success(["sent": false, "pending": "unknown"])]) == nil)
+    // Never reached: nothing is decided, and the message stays kept.
+    #expect(await fate([]) == nil)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aMessageOnItsWayKeepsTheDraftFile() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "kettu-sending-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let draft = SessionDraft(text: "", sending: [.init(text: "Go", pending: send)])
+    #expect(!draft.isEmpty)
+    let store = DraftStore(folder: folder, delay: 60)
+    await store.saveAndFlush(draft, for: "s1", on: "h1")
+    #expect(DraftStore(folder: folder).draft("s1", on: "h1") == draft)
+    let old: JSONValue = ["text": "Go", "items": [], "surfaces": []]
+    #expect(try old.decode(as: SessionDraft.self).sending.isEmpty)
+  }
+
+  @Test func waitingAndUnconfirmedSendsStaySeparateAcrossRelaunch() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "sending-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let waiting = PendingSend(scope: "s1", message: "Later", options: "a")
+    let draft = SessionDraft(
+      text: "Next", held: [.init(text: "Later", pending: waiting)], sending: [.init(text: "Go", pending: send)])
+    let store = DraftStore(folder: folder, delay: 60)
+    await store.saveAndFlush(draft, for: "s1", on: "h1")
+    let saved = try #require(DraftStore(folder: folder).draft("s1", on: "h1"))
+    #expect(saved.held == draft.held)
+    #expect(saved.sending == draft.sending)
+    #expect(saved.text == "Next")
+    #expect(DraftStore(folder: folder).draft("s1", on: "h2") == nil)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aMessageOfAttachmentsAloneOutlastsTheWritesQueuedBeforeIt() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "kettu-sending-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, delay: 0.05)
+    let attachment = Attachment(id: "a1", type: "file", name: "notes.pdf")
+    let sending = SessionDraft(
+      text: "", sending: [.init(text: "", items: [.init(attachment: attachment)], pending: send)])
+    // What the box saved on its way to empty: typing not written yet, then its removal.
+    store.save(SessionDraft(text: "typed"), for: "s1", on: "h1")
+    store.save(SessionDraft(text: ""), for: "s1", on: "h1")
+    store.save(sending, for: "s1", on: "h1", immediate: true)
+    // Past the delayed write, which must not take the message with it.
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(DraftStore(folder: folder).draft("s1", on: "h1") == sending)
+    // Answered, it goes, so the next launch has nothing to ask about.
+    store.save(SessionDraft(text: ""), for: "s1", on: "h1", immediate: true)
+    await store.flushAndWait()
+    #expect(DraftStore(folder: folder).draft("s1", on: "h1") == nil)
+  }
 }
