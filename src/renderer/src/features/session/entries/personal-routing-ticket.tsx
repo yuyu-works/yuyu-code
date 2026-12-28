@@ -34,6 +34,7 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import {
   botDeliveryOutcome,
   botErrorOneLine,
+  botQuotaReason,
   hostWaitEnds,
   isCutOffRequest,
 } from '@renderer/features/bots/bot-tasks'
@@ -690,7 +691,9 @@ export function PersonalHandoffTicket({
 
   const failure =
     tone === 'failed'
-      ? ((linkedRequest ? botErrorOneLine(linkedRequest) : null) ?? entry.summary)
+      ? ((linkedRequest ? botErrorOneLine(linkedRequest) : null) ??
+        botQuotaReason(entry.summary) ??
+        entry.summary)
       : tone === 'expired'
         ? (expiredJobReason(linkedRequest, hostName) ?? t('personalAgent.ticket.status.expired'))
         : null

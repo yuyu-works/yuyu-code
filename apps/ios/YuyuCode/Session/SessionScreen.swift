@@ -869,6 +869,15 @@ struct SessionScreen: View {
         .padding(.horizontal)
         .padding(.vertical, 4)
       }
+      let showBoard = session.origin != .subagent && !model.host.isArchived(model.id)
+      let usesDock =
+        !model.replyingInstead && (model.dockRequest != nil || waitingDecision != nil || botApprovalDock != nil)
+      if showBoard
+        && (usesDock || session.origin == .botWork || session.heldOutside == true || hostAway)
+      {
+        BoardWorkButton(work: model.boardWork, compact: keyboard.isVisible) { openWorkbench(.board) }
+          .padding(.horizontal, 10)
+      }
       Group {
         // A sub-agent takes no messages; its requests are answered on their cards.
         if session.origin == .subagent {
@@ -908,7 +917,8 @@ struct SessionScreen: View {
         } else {
           ComposerArea(
             model: model, session: session, botContext: botHeader, keyboard: keyboard,
-            isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720)
+            isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
+            openBoard: { openWorkbench(.board) })
         }
       }
       .frame(maxWidth: viewportMeasurement.width > 760 ? 760 : .infinity)
@@ -1467,7 +1477,7 @@ struct SessionScreen: View {
       return
     }
     switch panel {
-    case .board: drawer = .board
+    case .board: open(.board)
     case .subSessions: drawer = .subSessions
     default: app.open(.workbenchPanel(ref, panel))
     }

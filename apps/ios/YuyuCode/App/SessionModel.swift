@@ -14,6 +14,8 @@ final class SessionModel {
       if session != thread?.session { session = thread?.session }
       let swarm = thread?.swarm != nil
       if hasSwarm != swarm { hasSwarm = swarm }
+      let members = thread?.swarm?.members ?? []
+      if swarmMembers != members { swarmMembers = members }
     }
   }
   /// The thread's session, kept apart from its entries: a view that reads this is drawn again when
@@ -21,6 +23,18 @@ final class SessionModel {
   private(set) var session: SessionView?
   /// The thread carries a swarm's state.
   private(set) var hasSwarm = false
+  private var swarmMembers: [SwarmMember] = []
+
+  var boardWork: SessionBoardWork {
+    SessionBoardWork(
+      id: id, summaries: host.summaries, index: host.homeIndex,
+      tasks: session?.id == id ? session?.background ?? [] : [],
+      live: host.state.isConnected && host.loaded && host.cachedAt == nil && host.gaps[.sessions] == nil
+        && cachedAt == nil && !retryingSnapshot && session?.id == id,
+      hasSwarm: hasSwarm, swarmMembers: swarmMembers, watched: host.screens.isWatched(id),
+      needsRead: needsRead, awaitingSnapshot: awaitingSnapshot)
+  }
+
   /// The first decision that holds the session up until the user makes it.
   private(set) var waitingDecision: DecisionEntry?
   /// How many rows the thread has.

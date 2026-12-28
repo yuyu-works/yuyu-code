@@ -61,6 +61,8 @@ It writes every symbol at the small, medium and large scales, the names `Image(i
 
 ## Moving pictures in the island
 
+The global Live Activity takes its working count from the unfiltered Overview widget. Notification preferences still decide which session it shows. When a single computer takes over updates in the background, the extension uses the saved Overview total if it is positive, covers that computer and is less than 30 minutes old. Otherwise it keeps the pushed count. Activities for a Bot, project or session the user follows keep their own counts.
+
 Whether a session works, waits on background tasks or has ended is `SessionSummary.work` in YuyuKit, from its status and the `stillRunning` its host sends. A session that replied and left commands, sub-agents, monitors or workflows running is neither running nor done: its Live Activity says how many tasks remain until the last one ends. Scheduled wake-ups do not count, and a host that sends no `stillRunning` leaves only the status. While the app is closed the computer pushes the same state, but only to an app that registers with Live Activity version 3 or later (`PushTarget.liveActivityVersion`); an older computer takes the higher number as it takes 2. One reply alerts once.
 
 The times a host sends are its own clock's, which may be minutes off this device's. `HostClock` in YuyuKit reads the difference from each snapshot's `hostNow`, one for each host; anything that counts from such a time to now goes through `host.clock`, with `local(_:)` for the start or `hostTime(_:)` for now. The App Group's files hold this device's times, except in a Live Activity a host sealed, which the extension corrects with the offset kept in `push-hosts.json`.

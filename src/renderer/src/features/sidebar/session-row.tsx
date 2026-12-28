@@ -24,7 +24,6 @@ import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { botSessionTitle, isActiveBotRequest } from '@shared/bots'
 import { canArchiveSession } from '@shared/session-archive'
-import { subagentRunning } from '@shared/session-groups'
 import { sessionPinScope } from '@shared/session-pin'
 import { shouldShowSessionRowTime } from '@shared/sidebar-activity-time'
 import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
@@ -124,6 +123,7 @@ import { StepTitleDisplay } from '@renderer/features/tasks/step-title'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { PrBadge } from './pr-badge'
 import { SubagentBadge } from './subagent-badge'
+import { activeSubagent } from './subagents'
 import { shownSessionOrder } from './shown-rows'
 import { useIsSessionTabStop } from './tab-stop-store'
 import { TreeLine } from './tree-line'
@@ -603,7 +603,7 @@ export const SessionRow = memo(function SessionRow({
     (s) =>
       !away &&
       nonSwarmSubagents.length > 0 &&
-      (s.showFinishedSubagents || nonSwarmSubagents.some(subagentRunning)),
+      (s.showFinishedSubagents || nonSwarmSubagents.some(activeSubagent)),
   )
   const activeBadgeBits =
     (hasWorktreeBadge ? BADGE_WORKTREE : 0) |

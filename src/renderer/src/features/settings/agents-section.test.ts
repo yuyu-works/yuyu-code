@@ -2,9 +2,23 @@ import { createInstance } from 'i18next'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import { i18n } from '@renderer/lib/i18n'
 import { AgentListItem } from './agents-section'
+
+const flags = vi.hoisted(() => ({ notices: false }))
+vi.mock('@shared/subscription-expiry', async (original) => ({
+  ...(await original<typeof import('@shared/subscription-expiry')>()),
+  get SUBSCRIPTION_NOTICES() {
+    return flags.notices
+  },
+}))
+
+vi.mock(import('@renderer/lib/use-now'), async (original) => ({
+  ...(await original()),
+  useNow: () => new Date(2026, 11, 26, 23, 55).getTime(),
+}))
 
 vi.mock('@renderer/lib/platform', () => ({
   isMac: false,
@@ -71,16 +85,115 @@ function agentStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
   }
 }
 
-function renderRow(overrides: Partial<AgentStatus>): string {
+function renderRow(overrides: Partial<AgentStatus>, language = translations): string {
   return renderToStaticMarkup(
     createElement(I18nextProvider, {
-      i18n: translations,
+      i18n: language,
       children: createElement(AgentListItem, { status: agentStatus(overrides) }),
     }),
   )
 }
 
 const subscription = { kind: 'account', label: 'ChatGPT Plus', email: null } as const
+
+describe('subscription state in the agent list', () => {
+  const stopped = { at: new Date(2026, 11, 25, 12).getTime() }
+  const soon = { day: '2026-12-29', source: 'exact' } as const
+
+  afterEach(async () => {
+    flags.notices = false
+    await i18n.changeLanguage('en')
+  })
+
+  it('keeps the original row with the switch off or a host without subscription data', () => {
+    const original = renderRow({ account: subscription })
+    expect(renderRow({ account: subscription, subscription: { renews: false, stopped } })).toBe(
+      original,
+    )
+    flags.notices = true
+    expect(renderRow({ account: subscription })).toBe(original)
+  })
+
+  it('replaces usage with the refusal date and names it on the settings button', async () => {
+    flags.notices = true
+    const status = { account: subscription, subscription: { renews: true, stopped, date: soon } }
+    const row = renderRow(status, i18n)
+    expect(row).toContain('data-item-row="codex"')
+    expect(row).toContain('aria-label="Codex · Stopped · Since Dec 25"')
+    expect(row).toContain('>Stopped</span>')
+    expect(row).toContain('>Since Dec 25</span>')
+    expect(row).not.toContain('k-list-meter')
+    await i18n.changeLanguage('zh-CN')
+    expect(renderRow(status, i18n)).toContain('aria-label="Codex · 已停 · 12月25日停的"')
+  })
+
+  it('retains the sign-in prompt alongside a confirmed stop', () => {
+    flags.notices = true
+    const row = renderRow({ signIn: 'required', subscription: { renews: false, stopped } })
+    expect(row).toContain('subscriptionState.stopped')
+    expect(row).toContain('agents.needsSignInLine')
+    expect(row).toContain('agents.signInPill')
+  })
+
+  it.each([
+    ['2026-12-26', 'exact', 'Ends today'],
+    ['2026-12-27', 'user', 'Ends in 1 day'],
+    ['2026-12-29', 'estimated', 'Ends in about 3 days'],
+    ['2027-01-02', 'exact', 'Ends in 7 days'],
+  ] as const)('counts local calendar days through %s and keeps usage', (day, source, text) => {
+    flags.notices = true
+    const row = renderRow(
+      { account: subscription, subscription: { renews: false, date: { day, source } } },
+      i18n,
+    )
+    expect(row).toContain(`aria-label="Codex · ${text}"`)
+    expect(row).toContain(`>${text}</span>`)
+    expect(row).toContain('k-list-meter')
+  })
+
+  it.each(['exact', 'estimated'] as const)('uses the shared %s subscription label', (source) => {
+    flags.notices = true
+    const row = renderRow({ subscription: { renews: false, date: { ...soon, source } } })
+    expect(row).toContain(
+      source === 'estimated' ? 'subscriptionState.estimated' : 'subscriptionState.ends',
+    )
+  })
+
+  it('marks an estimated end today in Chinese', async () => {
+    flags.notices = true
+    await i18n.changeLanguage('zh-CN')
+    const row = renderRow(
+      { subscription: { renews: false, date: { day: '2026-12-26', source: 'estimated' } } },
+      i18n,
+    )
+    expect(row).toContain('>约在今天到期</span>')
+  })
+
+  it.each([
+    { renews: false, date: { ...soon, day: '2026-12-25' } },
+    { renews: false, date: { ...soon, day: '2026-12-25', source: 'estimated' as const } },
+    { renews: false, date: { ...soon, day: '2027-01-03' } },
+    { renews: true, date: soon },
+    { renews: false },
+  ])('leaves usage alone without a refusal or an approaching end', (state) => {
+    flags.notices = true
+    expect(renderRow({ account: subscription, subscription: state })).toBe(
+      renderRow({ account: subscription }),
+    )
+  })
+
+  it('keeps sign-in and disabled states ahead of an approaching end', () => {
+    flags.notices = true
+    const state = { renews: false, date: soon }
+    const signIn = renderRow({ signIn: 'required', subscription: state })
+    expect(signIn).toContain('agents.signInPill')
+    expect(signIn).toBe(renderRow({ signIn: 'required' }))
+    expect(renderRow({ disabled: true, subscription: state })).toBe(renderRow({ disabled: true }))
+    expect(renderRow({ officialDisabled: true, subscription: state })).toBe(
+      renderRow({ officialDisabled: true }),
+    )
+  })
+})
 
 describe('agent list usage', () => {
   it.each(['api_key', 'gateway'] as const)('omits an empty meter for %s accounts', (kind) => {

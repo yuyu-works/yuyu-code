@@ -18,7 +18,9 @@ import { promptContent as claudePromptContent } from './claude/connection'
 import { promptParts as clinePromptParts } from './cline/connection'
 import { userInputs as codexUserInputs } from './codex/connection'
 import { promptContent as dshPromptContent } from './dsh/connection'
+import { promptInput as openCodePromptInput } from './opencode/connection'
 import { promptMessage as piPromptMessage } from './pi/connection'
+import { parseReplayedText } from './replayed-content'
 import { corruptName } from './storage'
 import { tempFolder } from './testing/temp'
 
@@ -246,6 +248,102 @@ describe('Attachments.addFile', () => {
     await store.load()
     return { root, store }
   }
+
+  const embed = { image: false, audio: false, embeddedContext: true }
+
+  it('keeps distinct upload names for identical embedded text', async () => {
+    const { store } = await makeStore()
+    const text = 'same notes\r\n'
+    const bytes = new TextEncoder().encode(text).buffer
+    const names = ['first.txt', 'second.txt']
+    const uploads = []
+    for (const name of names) {
+      const added = await store.add({ bytes, name, mimeType: 'text/plain' }, null)
+      expect(added).toMatchObject({ type: 'text', name })
+      uploads.push(await sendAttachment(store, store.get(added.id), embed))
+    }
+    await store.flush()
+    const uri = uploads[0]!.changes.uri!
+    expect(uri).toMatch(/\/[a-f0-9]{64}\.txt$/)
+    expect(uploads[1]!.changes).toEqual(uploads[0]!.changes)
+    expect(await readFile(fileURLToPath(uri), 'utf8')).toBe(text)
+    const blocks = uploads.map(({ block }) => block)
+    const context = `\n<context ref="${uri}">\n${text}\n</context>`
+    const links = names.map((name) => `[@${name}](${uri})`)
+    expect(codexUserInputs(blocks)).toMatchObject(links.map((link) => ({ text: link + context })))
+    expect(claudePromptContent(blocks)).toMatchObject(
+      links.flatMap((link) => [{ text: link }, { text: context }]),
+    )
+    expect(piPromptMessage(blocks).message).toBe(links.map((link) => link + context).join('\n'))
+    expect((await openCodePromptInput(blocks)).files.map((file) => file.name)).toEqual(names)
+  })
+
+  it('uses only a safe label for same-name uploads with different bytes', async () => {
+    const { store } = await makeStore()
+    const name = 'C:/private\\dir\\案内 & café (1) #50%]\n"<tag>\u202e.md'
+    const label = '案内 & café (1) #50%____tag__.md'
+    const mimeType = 'text/markdown'
+    const copies = new Set<string>()
+    for (const text of ['one\n', '二\r\n']) {
+      const bytes = new TextEncoder().encode(text).buffer
+      const added = await store.add({ bytes, name, mimeType }, null)
+      const { block, changes, blob } = await sendAttachment(store, store.get(added.id), embed)
+      const uri = changes.uri!
+      copies.add(uri)
+      expect(blockBytes(block)).toBe(bytes.byteLength)
+      expect(blob?.data).toEqual(new Uint8Array(bytes))
+      expect(block).toMatchObject({ type: 'resource', resource: { text, mimeType } })
+      if (block.type !== 'resource') throw new Error('Expected embedded text')
+      expect(fileURLToPath(block.resource.uri)).toBe(fileURLToPath(uri))
+      expect(decodeURIComponent(block.resource.uri.split('/').pop()!)).toBe(label)
+      expect(dshPromptContent([block])).toEqual([
+        {
+          type: 'text',
+          text: `<file path="${fileURLToPath(uri)}" name="${label.replace('&', '&amp;')}">\n${text}\n</file>`,
+        },
+      ])
+      const [input] = codexUserInputs([block])
+      if (input?.type !== 'text') throw new Error('Expected a text input')
+      expect(input.text).toBe(`[@${label}](${uri})\n<context ref="${uri}">\n${text}\n</context>`)
+      expect(parseReplayedText(input.text, 'turn', [], { patches: [], effects: [] })).toMatchObject(
+        [{ ref: { attachment: { name: label, uri, sent: 'embedded' } } }],
+      )
+    }
+    expect(copies.size).toBe(2)
+    await store.flush()
+  })
+
+  it('keeps percent escapes in an upload name literal on replay', async () => {
+    const { store } = await makeStore()
+    const name = 'report%0A%2F%5D.txt'
+    const bytes = new TextEncoder().encode('test').buffer
+    const added = await store.add({ bytes, name, mimeType: 'text/plain' }, null)
+    const { block, changes } = await sendAttachment(store, store.get(added.id), embed)
+    await store.flush()
+    const { message } = piPromptMessage([block])
+    expect(parseReplayedText(message, 'turn', [], { patches: [], effects: [] })).toMatchObject([
+      { ref: { attachment: { name, uri: changes.uri, sent: 'embedded' } } },
+    ])
+  })
+
+  it('leaves generated paste labels and inline text alone', async () => {
+    const { store } = await makeStore()
+    const text = 'just text'
+    const bytes = new TextEncoder().encode(text).buffer
+    const mimeType = 'text/plain'
+    for (const name of ['Pasted text 1', '粘贴的文本 2', '..', '']) {
+      const added = await store.add({ bytes, name, mimeType }, null)
+      const { block, changes } = await sendAttachment(store, store.get(added.id), embed)
+      expect(block).toEqual({ type: 'resource', resource: { uri: changes.uri, text, mimeType } })
+    }
+    const file = await store.add({ bytes, name: 'Pasted text 1.txt', mimeType }, null)
+    const upload = await sendAttachment(store, store.get(file.id), embed)
+    expect(piPromptMessage([upload.block]).message).toContain('[@Pasted text 1.txt]')
+    const inline = await sendAttachment(store, store.get(file.id), null)
+    expect(inline.block).toEqual({ type: 'text', text })
+    expect(inline.changes).toMatchObject({ uri: null, sent: 'inline' })
+    await store.flush()
+  })
 
   it('attaches a readable outside text file, canonicalizes its path, embeds when supported, and releases cleanly', async () => {
     const { root, store } = await makeStore()

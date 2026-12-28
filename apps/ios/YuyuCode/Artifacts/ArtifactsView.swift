@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Every computer's artifacts by project, narrowed by kind, with the order and the other filters
 /// behind the bar's sliders; from a session's panel, only its project's, newest first. An offline
@@ -15,6 +15,7 @@ struct ArtifactsView: View {
 
   @Environment(AppModel.self) private var app
   @State private var model = ArtifactsModel()
+  @State private var sharing = ArtifactSharing()
   @State private var filter = ""
   /// The kind the page is narrowed to; nil for all.
   @State private var kindFilter: ArtifactKind?
@@ -212,6 +213,7 @@ struct ArtifactsView: View {
       .padding(.bottom, 28)
     }
     .scrollDismissesKeyboard(.immediately)
+    .artifactSharing(sharing)
     .onGeometryChange(for: CGFloat.self) {
       GeometrySafety.nonNegativeFinite($0.size.width)
     } action: { width in
@@ -478,6 +480,8 @@ struct ArtifactsView: View {
       ForEach(items) { item in
         let isSelected = selecting && !item.copy && selectedIds.contains(item.id)
         let cardButton = Button {
+          // A second tap on a closing export menu can land on the card underneath.
+          guard !sharing.busy else { return }
           if selecting {
             toggleSelection(item.id)
           } else {
@@ -536,7 +540,7 @@ struct ArtifactsView: View {
     let host = item.host
     let artifact = item.artifact
     ArtifactMenuItems(
-      host: host, artifact: artifact, published: model.sharing[host.id]?.page(artifact.id),
+      host: host, artifact: artifact, sharing: sharing, published: model.sharing[host.id]?.page(artifact.id),
       share: {
         ArtifactOpens.opened(host.id, artifact.id)
         opened = OpenedArtifact(hostId: host.id, id: artifact.id, opening: .share)

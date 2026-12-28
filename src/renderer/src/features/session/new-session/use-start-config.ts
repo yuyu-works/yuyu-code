@@ -12,11 +12,12 @@ import { isSelect } from '@renderer/features/session/composer/options'
 import { preparedConfig, startConfig, withOwnModels } from './start-options'
 
 /** The prepared session's config once its agent answered, else the cached options. */
-function resolveStartConfig(
+export function resolveStartConfig(
   entry: AgentOptions | undefined,
   picks: OptionValues | undefined,
   prepared: { config: readonly ConfigOption[] } | undefined,
   inheritedMode?: { optionId: string; value: string } | null,
+  role = false,
 ): ConfigOption[] | null {
   if (prepared) {
     return preparedConfig(
@@ -26,6 +27,7 @@ function resolveStartConfig(
       entry?.noLevels,
       entry?.speeds,
       entry?.noSpeeds,
+      role,
     )
   }
   return entry ? startConfig(entry, picks, { startMode: true, inheritedMode }) : null
@@ -41,6 +43,7 @@ export function useStartConfig(
   values?: OptionValues,
   hostId: string | null = null,
   inheritedMode?: { optionId: string; value: string } | null,
+  role = false,
 ): ConfigOption[] | null {
   const entry = useAgentOptionsStore((s) => (agentId ? optionsOn(s, hostId)[agentId] : undefined))
   const picks = useAgentOptionsStore((s) => (agentId ? picksOf(s, hostId, agentId) : undefined))
@@ -48,8 +51,8 @@ export function useStartConfig(
     agentId ? preparedFor(s, hostId, agentId)?.summary?.prepared : undefined,
   )
   return useMemo(
-    () => resolveStartConfig(entry, values ?? picks, prepared, inheritedMode),
-    [entry, picks, prepared, values, inheritedMode],
+    () => resolveStartConfig(entry, values ?? picks, prepared, inheritedMode, role),
+    [entry, picks, prepared, values, inheritedMode, role],
   )
 }
 

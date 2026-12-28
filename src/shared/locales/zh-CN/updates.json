@@ -2,6 +2,7 @@
   "buildUpdateDisabled": "这个版本不会自动更新",
   "whatsNew": "更新内容",
   "close": "关闭",
+  "closeNotice": "关闭「{{label}}」提醒",
   "app": {
     "ready": "Kettu {{version}} 已就绪",
     "missed": "更新没装上",
@@ -306,6 +307,7 @@
     "channelBeta": "测试版",
     "noUpdateOnChannel": "{{host}} 的{{channel}}通道暂无可用更新",
     "updateUnavailableHost": "{{host}} 不支持自动远程更新",
+    "batchStopUnavailable": "无法安全停止 {{host}} 上的更新，更新可能仍在继续。请到那台电脑上查看。",
     "updateManualLinkHost": "{{host}} 需要手动下载安装包更新",
     "taskCommandsTitle_other": "确认 {{host}} 上的 {{count}} 条更新命令",
     "taskCommandsSub": "{{names}} 是你自己安装的，确认命令后才会运行。",

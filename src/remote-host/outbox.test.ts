@@ -28,6 +28,46 @@ function fakeConnection(buffered = 0) {
   }
 }
 
+it('cancels queued and unacknowledged tab picks only for the rebound session', async () => {
+  const outbox = new Outbox({
+    acks: true,
+    limits: { inFlight: 1 },
+    dropped: () => {},
+    overflowed: () => {},
+  })
+  const pick = (sessionId: string, order: number): ChannelMessage => ({
+    kind: 'json',
+    value: {
+      type: 'event',
+      event: { type: 'browser.selectTab', sessionId, tabId: 't2', revision: 1, order },
+    },
+  })
+  const initial = fakeConnection()
+  outbox.attach(initial.connection)
+  await outbox.push(pick('a', 1))
+  await outbox.push(pick('a', 2))
+  await outbox.push(pick('b', 3))
+  expect(initial.sent).toHaveLength(1)
+  initial.sent[0]!.resolve()
+  outbox.detach()
+  await outbox.push({
+    kind: 'json',
+    value: { type: 'event', event: { type: 'browser.cancelTabSelection', sessionId: 'a' } },
+  })
+  expect(outbox.canResume(1)).toBe(true)
+  const resumed = fakeConnection()
+  outbox.attach(resumed.connection, 0)
+  expect(resumed.sent.map(({ message }) => message)).toEqual([pick('b', 3)])
+  resumed.sent[0]!.resolve()
+  outbox.ack(1)
+  await outbox.push(pick('a', 4))
+  expect(resumed.sent.map(({ message }) => message)).toEqual([pick('b', 3), pick('a', 4)])
+  resumed.sent[1]!.resolve()
+  outbox.ack(2)
+  await outbox.flush()
+  outbox.close()
+})
+
 describe('Outbox 送达计时与前方队列字节统计', () => {
   it('统计排在回答前面的队列字节、在写字节与传输缓冲字节，并在最后一帧写出时上报一次', async () => {
     let clock = 1000

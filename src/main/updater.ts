@@ -767,20 +767,19 @@ export class Updater {
     if (run) await run
   }
 
-  /**
-   * Remote Update entry point: synchronously validates, records the accepted request and starts
-   * downloading or moving without racing on async status waiters, returning the updated status.
-   */
+  // Return the accepted status immediately. Progress and completion arrive via updates.changed.
+  startRemoteDownloadOnly(initiator: UpdateInitiator): UpdateStatus {
+    this.beginDownload(initiator, 'downloadOnly').run?.catch(() => undefined)
+    return this.status
+  }
+
   startRemoteDownload(initiator: UpdateInitiator): UpdateStatus {
     if (this.deps.publicUpdatesAllowed?.() === false) return this.status
-    if (this.confirmation) {
-      this.checkConfirmationExpiry()
-    }
+    if (this.confirmation) this.checkConfirmationExpiry()
     if (this.acceptedPhase || this.confirmation || this.hostConfirmation || this.restartingPhase) {
       return this.status
     }
-    const { run } = this.beginDownload(initiator)
-    run?.catch(() => undefined)
+    this.beginDownload(initiator).run?.catch(() => undefined)
     return this.status
   }
 

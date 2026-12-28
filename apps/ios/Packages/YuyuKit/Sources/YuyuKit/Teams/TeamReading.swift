@@ -84,6 +84,11 @@ extension TeamSync {
       }
     }
     guard let projects else { return nil }
+    if !look.isRestoring, look.listed != nil {
+      for project in projects where held.saved[project.id].departure == .pending {
+        cancelDeparture(held, project.id)
+      }
+    }
     held.saved.detail.projectCount = projects.count
     return projects.map(\.id)
   }
@@ -325,7 +330,9 @@ extension TeamSync {
   func bringUp(
     _ id: String, _ held: Held, _ team: TeamRecord, _ look: Look, isListed: Bool
   ) async -> (record: TeamRecord, effective: TeamEffectiveResult)? {
-    guard look.isRecheck || held.saved[id].pause == nil, let bytes = TeamIDs.bytes(id) else { return nil }
+    guard held.saved[id].departure == nil, look.isRecheck || held.saved[id].pause == nil,
+      let bytes = TeamIDs.bytes(id)
+    else { return nil }
     let known = held.commits.projects[id] ?? []
     let pulled: (commits: [TeamRecord.Commit], end: TeamWire.Head?)
     do {
@@ -429,6 +436,10 @@ extension TeamSync {
       }
       held.keys = keys
     }
+    forgetProject(id, held)
+  }
+
+  func forgetProject(_ id: String, _ held: Held) {
     var left = SavedTeam.Scope()
     (left.floors, left.alarms, left.told) = (held.saved[id].floors, held.saved[id].alarms, held.saved[id].told)
     left.isLeft = true

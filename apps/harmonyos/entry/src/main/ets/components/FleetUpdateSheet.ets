@@ -11,7 +11,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
-import { updateProcessingText } from '../yuyu/YuyuUpdateBatch';
+import { supportedFleetStrategy, updateProcessingText } from '../yuyu/YuyuUpdateBatch';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -127,6 +127,10 @@ export struct FleetUpdateSheet {
   private update(id: string, action: 'download' | 'restart' | UpdateConfirmationAction): () => void {
     const send = this.store.updateAction(id, action);
     return (): void => { void send().catch((): void => {}); };
+  }
+
+  private canUpdateAll(): boolean {
+    return supportedFleetStrategy(this.store.fleetStrategy) && this.summary().triggerableCount > 0;
   }
 
   private canCheck(): boolean {
@@ -312,7 +316,6 @@ export struct FleetUpdateSheet {
           .fontColor(this.palette.ink3);
         this.StrategyPill('whenIdle', hostAdminStrings(this.language).fleetStrategyWhenIdle);
         this.StrategyPill('now', hostAdminStrings(this.language).fleetStrategyNow);
-        this.StrategyPill('downloadOnly', hostAdminStrings(this.language).fleetStrategyDownloadOnly);
       }
       .width('100%');
 
@@ -334,9 +337,9 @@ export struct FleetUpdateSheet {
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontWeight(600)
           .fontColor(this.palette.primaryInk)
-          .backgroundColor(this.summary().triggerableCount > 0 ? this.palette.control : this.palette.disabled)
+          .backgroundColor(this.canUpdateAll() ? this.palette.control : this.palette.disabled)
           .borderRadius(12)
-          .enabled(this.summary().triggerableCount > 0)
+          .enabled(this.canUpdateAll())
           .layoutWeight(1)
           .onClick(this.store.fleetUpdateAction());
       }
