@@ -405,7 +405,7 @@ struct OfflineBotSharesBanner: View {
         onRetry(preview)
       } label: {
         if preview.isFailed {
-          Text("Try again", tableName: "Yuyu")
+          Text("Retry")
         } else {
           Text("Send now", tableName: "Yuyu")
         }
@@ -418,7 +418,11 @@ struct OfflineBotSharesBanner: View {
     Button(role: .destructive) {
       onCancel(share.id)
     } label: {
-      Text("Cancel")
+      if share.isFailed {
+        Text("Remove")
+      } else {
+        Text("Cancel")
+      }
     }
     .buttonStyle(.quiet(.small))
   }
