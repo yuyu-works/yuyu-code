@@ -514,6 +514,7 @@ class AccountService(
         platform: String,
         language: String? = null,
         assistantConsent: Boolean = false,
+        submissionId: UUID? = null,
     ): String {
         val boundary = "kettu-${UUID.randomUUID()}"
         val optedIn = assistantConsent && canAskReportAssistant
@@ -523,6 +524,9 @@ class AccountService(
                 add("description" to description)
                 add("version" to version)
                 add("platform" to platform)
+                if (canAskReportAssistant && (submissionId != null || optedIn)) {
+                    add("submissionId" to (submissionId ?: UUID.randomUUID()).toString())
+                }
                 if (optedIn) add("assistantConsent" to "v1")
             },
             fileFieldName = "bundle",

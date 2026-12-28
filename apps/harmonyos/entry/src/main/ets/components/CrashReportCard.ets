@@ -187,7 +187,8 @@ export struct CrashReportCard {
     const id = this.selected;
     const phone = this.preview;
     const allowed = (): boolean => phone === this.preview && this.canSend();
-    if (!crashReports.beginSend(id)) {
+    const submissionId = this.assistantAvailable ? crashReports.submissionId(id, phone.description) : '';
+    if ((this.assistantAvailable && !submissionId) || !crashReports.beginSend(id)) {
       this.message = this.words().storage;
       return;
     }
@@ -195,7 +196,7 @@ export struct CrashReportCard {
     this.message = '';
     try {
       const receipt = await accountSession.submitReport(phone, getAppVersionName(), '', allowed,
-        this.assistantAvailable && this.assistantConsent);
+        this.assistantAvailable && this.assistantConsent, submissionId);
       if (!validReportId(receipt)) throw new AccountError('report_unconfirmed');
       const showReceipt = this.current() && phone === this.preview;
       crashReports.finishSend(id, 'received');

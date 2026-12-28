@@ -324,7 +324,10 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     await account.submitReport(upload, offer)
     await account.submitReport(upload)
     expect(forms.map((form) => form.get('assistantConsent'))).toEqual([null, 'v1', 'v1', null])
+    const ids = forms.map((form) => form.get('submissionId'))
+    expect(new Set(ids).size).toBe(4)
     for (const form of forms) {
+      expect(form.get('submissionId')).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
       expect(form.get('description')).toBe(upload.description)
       expect(new Uint8Array(await (form.get('bundle') as Blob).arrayBuffer())).toEqual(
         upload.bundle,
@@ -418,26 +421,64 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect(refreshes).toBe(2)
   })
 
-  it('does not retry a report under a replacement sign-in', async () => {
-    const refused = deferred<Response>()
-    const uploading = deferred()
-    let reports = 0
-    const account = await loadAccount(async (url) => {
-      if (new URL(url).pathname === '/api/oauth/token') {
-        return json({ access_token: 'access-1', refresh_token: 'next', expires_in: 3600 })
-      }
-      reports++
-      uploading.resolve()
-      return refused.promise
-    })
-    const pending = account.submitReport(upload)
-    await uploading.promise
-    await seedStored('replacement')
-    await account.reload()
-    refused.resolve(json({ error: 'invalid_token' }, 401))
-    expect(await pending).toEqual({ ok: false, reason: 'signed_out' })
-    expect(reports).toBe(1)
+  it('reuses a submission id only for the token retry and omits it without support', async () => {
+    const ids: unknown[] = []
+    const fetch: AccountFetch = async (url, init) => {
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token')
+        return json({ access_token: 'access', refresh_token: 'next', expires_in: 3600 })
+      if (path.endsWith('/capabilities')) return json({ assistantConsent: 'v1' })
+      ids.push((init.body as FormData).get('submissionId'))
+      return ids.length === 2 ? json({ error: 'invalid_token' }, 401) : json({ id: 'KR-7F3K2Q' })
+    }
+    const account = await loadAccount(fetch, { api: new AccountApi(ACCOUNT_URL, fetch, () => now) })
+    await account.submitReport(upload)
+    const offer = await account.reportAssistantOffer('acct-1')
+    expect((await account.submitReport(upload, offer)).ok).toBe(true)
+    expect(ids).toEqual([null, expect.any(String), ids[1]])
   })
+
+  it.each(['invalid_request', 'Invalid: private text'])(
+    'logs only a safe report code and status for %s',
+    async (error) => {
+      const warn = vi.fn()
+      const account = await loadAccount(
+        async (url) =>
+          new URL(url).pathname === '/api/oauth/token'
+            ? json({ access_token: 'access', refresh_token: 'next', expires_in: 3600 })
+            : json({ error, error_description: 'private text', message: 'private text' }, 400),
+        { log: { ...silent, warn } },
+      )
+      await account.submitReport(upload)
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private text')
+      expect(JSON.stringify(warn.mock.calls)).toContain('400')
+      if (error === 'invalid_request') expect(JSON.stringify(warn.mock.calls)).toContain(error)
+    },
+  )
+
+  it.each([true, false])(
+    'discards a late report result after replacement (success %s)',
+    async (success) => {
+      const refused = deferred<Response>()
+      const uploading = deferred()
+      let reports = 0
+      const account = await loadAccount(async (url) => {
+        if (new URL(url).pathname === '/api/oauth/token') {
+          return json({ access_token: 'access-1', refresh_token: 'next', expires_in: 3600 })
+        }
+        reports++
+        uploading.resolve()
+        return refused.promise
+      })
+      const pending = account.submitReport(upload)
+      await uploading.promise
+      await seedStored('replacement')
+      await account.reload()
+      refused.resolve(success ? json({ id: 'KR-7F3K2Q' }) : json({ error: 'invalid_token' }, 401))
+      expect(await pending).toEqual({ ok: false, reason: 'signed_out' })
+      expect(reports).toBe(1)
+    },
+  )
 
   it('keeps report quota errors distinct from daily limits, including across hosts', async () => {
     const reason = 'report_quota_exceeded'

@@ -723,7 +723,8 @@ struct PhoneReportPage: View {
           separator: "\n\n")
         let receipt = try await bundle.review.submit {
           try await account.submitReport(
-            bundle: data, description: full, owner: owner, assistantConsent: allowAssistant)
+            bundle: data, description: full, owner: owner, assistantConsent: allowAssistant,
+            submissionID: bundle.review.submissionID)
         }
         bundle.discard()
         guard visible, current else { return }

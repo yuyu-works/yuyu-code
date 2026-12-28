@@ -31,6 +31,7 @@ final class FakeAccountService: Sendable {
     /// Problem reports sent, each part of the form by its name.
     var reports: [[String: Data]] = []
     var reportAttempts = 0
+    var submissionIDs: [Data?] = []
     var reportExpiryCode = "invalid_token"
     var rejectNextReport = false
     var rejectAllReports = false
@@ -110,6 +111,12 @@ final class FakeAccountService: Sendable {
         return (200, #"{"assistantConsent":"v1"}"#)
       case "/api/v1/reports" where request.httpMethod == "POST":
         state.reportAttempts += 1
+        let type = request.value(forHTTPHeaderField: "Content-Type") ?? ""
+        guard type.hasPrefix("multipart/form-data; boundary="), let body = request.httpBody else {
+          return (400, #"{"error":"invalid_request","message":"The body must be multipart/form-data."}"#)
+        }
+        let parts = Self.parts(body, boundary: String(type.dropFirst("multipart/form-data; boundary=".count)))
+        state.submissionIDs.append(parts["submissionId"])
         if state.rejectNextReport {
           state.rejectNextReport = false
           return (400, #"{"error":"invalid_request"}"#)
@@ -117,11 +124,7 @@ final class FakeAccountService: Sendable {
         guard !state.rejectAllReports, bearer(request, state) != nil else {
           return (401, #"{"error":"\#(state.reportExpiryCode)"}"#)
         }
-        let type = request.value(forHTTPHeaderField: "Content-Type") ?? ""
-        guard type.hasPrefix("multipart/form-data; boundary="), let body = request.httpBody else {
-          return (400, #"{"error":"invalid_request","message":"The body must be multipart/form-data."}"#)
-        }
-        state.reports.append(Self.parts(body, boundary: String(type.dropFirst("multipart/form-data; boundary=".count))))
+        state.reports.append(parts)
         return (201, #"{"id":"KR-7ZQ4MX"}"#)
       case "/api/v1/me":
         guard bearer(request, state) != nil else { return Self.invalidToken }
@@ -657,6 +660,54 @@ struct AccountSetup {
     #expect(headers[2] == "zh-CN" || headers[2] == "en")
   }
 
+  @Test func reportReceiptIsDroppedAfterSignOut() async throws {
+    let fake = FakeAccountService()
+    let active = Mutex<YuyuAccount?>(nil)
+    let service = AccountService(fetch: { request in
+      let result = try fake.answer(request)
+      if request.url?.path() == "/api/v1/reports" {
+        let account = active.withLock { $0 }
+        await account?.signOut()
+      }
+      return result
+    })
+    let account = YuyuAccount(
+      service: service, store: AccountStore(store: MemorySecrets()), client: client, language: { "en" })
+    active.withLock { $0 = account }
+    defer { active.withLock { $0 = nil } }
+    _ = await account.signIn { url in fake.approve(url) }
+    await #expect(throws: AccountNotSignedIn.self) {
+      try await account.submitReport(bundle: Data([1]), description: "sample", version: "1", platform: "ios")
+    }
+    #expect(fake.state.withLock { $0.reports.count } == 1)
+  }
+
+  @Test func reportSubmissionNumbers() async throws {
+    let fake = FakeAccountService()
+    let account = YuyuAccount(
+      service: AccountService(fetch: { try fake.answer($0) }), store: AccountStore(store: MemorySecrets()),
+      client: client, language: { "en" })
+    _ = await account.signIn { url in fake.approve(url) }
+    let owner = account.pairingAccount
+    let bundle = Data([0x50, 0x4B, 0x03, 0x04])
+    _ = try await account.submitReport(bundle: bundle, description: "sample", version: "1", platform: "ios")
+    #expect(await account.supportsReportAssistant(owner: owner))
+    fake.state.withLock { $0.accessTokens.removeAll() }
+    for consent in [true, false] {
+      _ = try await account.submitReport(
+        bundle: bundle, description: "sample", version: "1", platform: "ios", owner: owner, assistantConsent: consent)
+    }
+    let ids = fake.state.withLock { $0.submissionIDs }
+    try #require(ids.count == 4)
+    #expect(ids[0] == nil)
+    #expect(ids[1] == ids[2])
+    #expect(ids[2] != ids[3])
+    for value in ids.dropFirst() {
+      let id = String(decoding: try #require(value), as: UTF8.self)
+      #expect(UUID(uuidString: id)?.uuidString.lowercased() == id)
+    }
+  }
+
   @Test func reportAssistantChoiceBelongsToOneReportAndOwner() async throws {
     let fake = FakeAccountService()
     let account = YuyuAccount(
@@ -703,6 +754,7 @@ struct AccountSetup {
     _ = await account.signIn { url in fake.approve(url) }
     let owner = account.pairingAccount
     let bundle = Data([0x50, 0x4B, 0x03, 0x04])
+    #expect(await account.supportsReportAssistant(owner: owner))
     await #expect(throws: ReportUnconfirmed.self) {
       try await account.submitReport(
         bundle: bundle, description: "sample", version: "1", platform: "ios", owner: owner, assistantConsent: true)

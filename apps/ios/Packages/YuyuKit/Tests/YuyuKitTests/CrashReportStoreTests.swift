@@ -70,6 +70,23 @@ extension CrashReportStoreTests {
     }
   }
 
+  @Test func submissionSurvivesReopeningTheSameDraft() throws {
+    let device = try Device()
+    defer { device.clear() }
+    func submission(_ store: CrashReportStore, _ note: String = "") throws -> UUID {
+      let review = store.review(includingFiles: false, draft: try #require(store.draft), note: note)
+      return try #require(review.submissionID)
+    }
+    let first = device.interrupted()
+    let id = try submission(first)
+    #expect(try submission(first) == id)
+    let next = device.launch()
+    #expect(try submission(next) == id)
+    let changed = try submission(next, "another description")
+    #expect(changed != id)
+    #expect(try submission(device.launch(), "another description") == changed)
+  }
+
   @Test func onlyAnUnfinishedForegroundSurvivesLaunch() throws {
     let device = try Device()
     defer { device.clear() }

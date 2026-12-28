@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
 
 import {
@@ -2833,11 +2833,11 @@ test('report assistant requires an authenticated capability and a separate choic
   }
   f.requests.length = 0;
   f.respond = async () => reply({}, 503);
-  await assert.rejects(f.session.submitReport(report, '1', '', approved, true));
+  await assert.rejects(f.session.submitReport(report, '1', '', approved, true, randomUUID()));
   assert.equal(f.requests.length, 1);
   f.respond = async () => reply({ id: 'KR-7F3K2Q' });
   for (const selected of [true, false]) {
-    await f.session.submitReport(report, '1', '', approved, selected);
+    await f.session.submitReport(report, '1', '', approved, selected, randomUUID());
     const req = f.requests.at(-1);
     const form = await new Response(req.body, { headers: { 'Content-Type': req.headers['Content-Type'] } }).formData();
     assert.equal(form.get('assistantConsent'), selected ? 'v1' : null);
@@ -2863,9 +2863,14 @@ test('report consent is rechecked before bearer renewal and after it, with no re
       if (revokedAt === 'refresh') allowed = false;
       return reply({ access_token: 'renewed', refresh_token: 'next', expires_in: 3600 });
     };
-    const send = f.session.submitReport(report, '1.0', 'KR-7F3K2Q', () => allowed);
+    const submissionId = '00000000-1111-4222-8333-444444444444';
+    const send = f.session.submitReport(report, '1.0', 'KR-7F3K2Q', () => allowed, false, submissionId);
     if (revokedAt === 'never') {
       assert.equal(await send, 'KR-123ABC');
+      for (const req of f.requests.filter(r => r.path === '/api/v1/reports')) {
+        const form = await new Response(req.body, { headers: { 'Content-Type': req.headers['Content-Type'] } }).formData();
+        assert.equal(form.get('submissionId'), submissionId);
+      }
       assert.equal(f.requests.at(-1).headers.Authorization, 'Bearer renewed');
       assert.match(Buffer.from(f.requests.at(-1).body).toString(), /Computer: KR-7F3K2Q/);
     } else {

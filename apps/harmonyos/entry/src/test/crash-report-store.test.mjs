@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,7 +36,7 @@ function fixture(t) {
     writeSync: (fd, data) => env.shortWrite ? 0 : fs.writeSync(fd, data),
   };
   const parts = {
-    ...kit, fileIo, accountScopeKey: () => env.scope, accountSession: env.accountSession,
+    ...kit, util: { generateRandomUUID: randomUUID }, fileIo, accountScopeKey: () => env.scope, accountSession: env.accountSession,
     securityLock: env.securityLock, getAppVersionName: () => env.version, deviceInfo: env,
     AbilityConstant: { LastExitReason: reasons },
     cryptoFramework: {
@@ -60,6 +60,19 @@ function fixture(t) {
   const files = () => fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('.json')).map(p => join(root, p));
   return { root, env, launch, create, start, files, parts: { ...parts, EXIT_KEEP_MS } };
 }
+
+test('submission number follows the crash description across restarts without storing it', t => {
+  const { start, files } = fixture(t);
+  const store = start('CPP_CRASH');
+  const [draft] = store.list();
+  assert.match(draft.submissionId, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+  assert.equal(store.submissionId(draft.id, 'first description'), draft.submissionId);
+  assert.equal(start().submissionId(draft.id, 'first description'), draft.submissionId);
+  const changed = start().submissionId(draft.id, 'changed description');
+  assert.notEqual(changed, draft.submissionId);
+  assert.equal(start().submissionId(draft.id, 'changed description'), changed);
+  assert.doesNotMatch(fs.readFileSync(files()[0], 'utf8'), /description|assistantConsent/);
+});
 
 test('only process crashes, freezes and script errors produce reports, never a message alone', t => {
   const { start, env, files } = fixture(t);
@@ -86,7 +99,7 @@ test('raw diagnostics, paths, account fields and arbitrary build strings never r
     const raw = fs.readFileSync(path, 'utf8');
     assert.doesNotMatch(path + raw, /private|alice|users|ABCD|official|login|pairing/i);
     assert.deepEqual(Object.keys(JSON.parse(raw)).sort(),
-      ['api', 'at', 'checkFeedback', 'detail', 'estimated', 'kind', 'seen', 'version']);
+      ['api', 'at', 'checkFeedback', 'detail', 'estimated', 'kind', 'seen', 'submissionId', 'version']);
     assert.ok(Buffer.byteLength(raw) <= 512);
   }
 });
@@ -274,6 +287,9 @@ test('checking an uncertain crash report requires fresh consent on the same prev
   all(page, 'Toggle')[0].onChange[0](true);
   await page.send();
   assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], [], ['v1']]);
+  const ids = uploads.map(form => form.get('submissionId'));
+  assert.match(ids[0], /^[a-f0-9-]{36}$/);
+  assert.equal(new Set(ids).size, 1);
   assert.equal(page.receipt, 'KR-123ABC');
   assert.deepEqual(crashReports.list().map(draft => draft.kind), ['freeze']);
 });

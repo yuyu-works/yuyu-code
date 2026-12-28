@@ -109,6 +109,8 @@ export interface ReportFormControllerOptions {
   }) => Promise<ReportSubmitResult>
   save: (reportId: string) => Promise<string | null>
   discard: (reportId: string) => Promise<void> | void
+  isOwnerCurrent?: () => boolean
+  onDraftReplaced?: () => void
   onSettle?: () => void
   onAction?: (name: 'report.save' | 'report.submit', fileCount: number) => void
   onEntryAnswered?: (outcome: ReportEntryOutcome) => void
@@ -174,7 +176,8 @@ export function createReportFormController(
     submitted: null,
   }
 
-  const isAlive = (): boolean => mounted && options.isDialogActive(dialogKey)
+  const isAlive = (): boolean =>
+    mounted && options.isDialogActive(dialogKey) && options.isOwnerCurrent?.() !== false
 
   const update = (patch: Partial<ReportFormSnapshot>, notify = mounted): void => {
     snapshot = { ...snapshot, ...patch }
@@ -245,6 +248,7 @@ export function createReportFormController(
     },
     applyAgentDraft(draft) {
       if (!canEdit() || settled) return false
+      if (snapshot.description !== draft) options.onDraftReplaced?.()
       update({ description: draft })
       return true
     },
@@ -306,6 +310,7 @@ export function createReportFormController(
             ...(offer ? { offer } : {}),
           })
           inFlightReportId = null
+          if (options.isOwnerCurrent?.() === false) return
           if (result.ok) {
             options.onEntryAnswered?.({ kind: 'sent', reportId: result.id })
             if (!isAlive()) return

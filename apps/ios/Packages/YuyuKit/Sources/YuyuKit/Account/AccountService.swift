@@ -419,7 +419,7 @@ public struct AccountService: Sendable {
   /// version and platform. The report's id, as `KR-` and six characters.
   public func submitReport(
     _ accessToken: String, bundle: Data, description: String, version: String, platform: String,
-    language: String? = nil, assistantConsent: Bool = false
+    language: String? = nil, assistantConsent: Bool = false, submissionID: UUID? = nil
   ) async throws -> String {
     let boundary = "kettu-\(UUID().uuidString)"
     var request = URLRequest(url: base.appending(path: "api/v1/reports"))
@@ -429,6 +429,9 @@ public struct AccountService: Sendable {
     request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
     var fields = [("description", description), ("version", version), ("platform", platform)]
     let optedIn = assistantConsent && canAskReportAssistant
+    if canAskReportAssistant && (submissionID != nil || optedIn) {
+      fields.append(("submissionId", (submissionID ?? UUID()).uuidString.lowercased()))
+    }
     if optedIn { fields.append(("assistantConsent", "v1")) }
     request.httpBody = Self.multipart(
       boundary: boundary, fields: fields,

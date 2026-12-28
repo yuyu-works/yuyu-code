@@ -105,6 +105,32 @@ function ReportForm({ dialog }: { dialog: Opened }) {
     (extra) => extra !== 'screenshot' || (dialog.hostId === null && !isWeb),
   )
 
+  const [assistant, setAssistant] = useState<{
+    owner: string
+    offer: string
+    selected: boolean
+  } | null>(null)
+  const [ownerGuard] = useState(() => {
+    const readOwner = () => {
+      const { status } = useAccountStore.getState()
+      return dialog.hostId === null && !isWeb && status?.state === 'signed-in'
+        ? status.account.id
+        : null
+    }
+    let initial = readOwner()
+    return () => {
+      const current = readOwner()
+      initial ??= current
+      return current === initial
+    }
+  })
+  useEffect(() => {
+    const check = () => {
+      if (!ownerGuard()) closeReport(dialog.key)
+    }
+    check()
+    return useAccountStore.subscribe(check)
+  }, [dialog.key, ownerGuard])
   const [controller] = useState(() =>
     createReportFormController({
       dialogKey: dialog.key,
@@ -114,6 +140,8 @@ function ReportForm({ dialog }: { dialog: Opened }) {
       offeredExtras: offered,
       context: dialog.context,
       isDialogActive: isReportDialogActive,
+      isOwnerCurrent: ownerGuard,
+      onDraftReplaced: () => setAssistant((choice) => choice && { ...choice, selected: false }),
       closeDialog: closeReport,
       prepare: async (request) => {
         const { result, ref } = await prepare(dialog.hostId, request)
@@ -196,11 +224,6 @@ function ReportForm({ dialog }: { dialog: Opened }) {
   // When the target host turned Kettu cloud off, reports are only saved: nothing goes to Kettu.
   const cloudOff = useHostCloudOff(dialog.hostId)
   const owner = local && !cloudOff ? accountId : null
-  const [assistant, setAssistant] = useState<{
-    owner: string
-    offer: string
-    selected: boolean
-  } | null>(null)
   if (assistant && assistant.owner !== owner) setAssistant(null)
   useEffect(() => {
     if (!owner) return
@@ -227,6 +250,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
       webHostAccount,
     })
 
+  if (!ownerGuard()) return null
   if (state.submitted) {
     return <Submitted report={state.submitted} onClose={() => closeReport(dialog.key)} />
   }

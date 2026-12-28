@@ -84,11 +84,12 @@ final class AccountModel {
 
   /// Sends a problem report of this iPhone with the account; its id.
   func submitReport(
-    bundle: Data, description: String, owner: PairingAccount, assistantConsent: Bool
+    bundle: Data, description: String, owner: PairingAccount, assistantConsent: Bool, submissionID: UUID?
   ) async throws -> String {
     try await core.submitReport(
       bundle: bundle, description: description, version: AboutView.versionAndBuild,
-      platform: UIDevice.current.canonicalPlatform, owner: owner, assistantConsent: assistantConsent)
+      platform: UIDevice.current.canonicalPlatform, owner: owner, assistantConsent: assistantConsent,
+      submissionID: submissionID)
   }
 
   /// The Kettu website home page.

@@ -705,13 +705,17 @@ export class AccountApi {
     accessToken: string,
     upload: ReportUpload,
     assistantConsent = false,
+    submissionId?: string,
   ): Promise<string> {
     const form = new FormData()
     form.set('bundle', new Blob([upload.bundle], { type: 'application/zip' }), 'report.zip')
     form.set('description', upload.description)
     form.set('version', upload.version)
     form.set('platform', upload.platform)
-    if (assistantConsent === true && this.base === ACCOUNT_URL) form.set('assistantConsent', 'v1')
+    if (submissionId && this.base === ACCOUNT_URL) {
+      form.set('submissionId', submissionId)
+      if (assistantConsent === true) form.set('assistantConsent', 'v1')
+    }
     const body = await this.request(
       '/api/v1/reports',
       { method: 'POST', headers: { authorization: `Bearer ${accessToken}` }, body: form },
@@ -860,6 +864,10 @@ export class AccountApi {
         response.status,
       )
     }
+    if (path === '/api/v1/reports' && code !== 'report_quota_exceeded') {
+      const safeCode = reportErrorCode(code)
+      throw new AccountServiceError(safeCode, safeCode, response.status)
+    }
     // For report quotas only message is localized. error_description just spells out the code.
     const description = code === 'report_quota_exceeded' ? undefined : body?.error_description
     const message = description ?? body?.message
@@ -884,6 +892,21 @@ export class AccountApi {
       200,
     )
   }
+}
+
+function reportErrorCode(code: string): string {
+  return /^[a-z_]{1,48}$/.test(code) ? code : 'server_error'
+}
+
+/** Service messages may include text from the report. */
+export function reportFailureLog(error: unknown): string {
+  const detail =
+    error instanceof AccountServiceError
+      ? `${reportErrorCode(error.code)} (${error.status})`
+      : error instanceof AccountNetworkError
+        ? 'network'
+        : 'failed'
+  return `Could not submit a problem report: ${detail}`
 }
 
 /** A timeout, a gateway error or an unreadable success can hide a completed upload. */

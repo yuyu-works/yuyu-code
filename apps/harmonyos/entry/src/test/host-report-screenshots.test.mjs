@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
@@ -33,7 +34,7 @@ function report(hostId = '', online = true) {
   const { HostReportPage } = load('pages/HostReportPage.ets', {
     ...kit, ...words, ...load('theme/HostAdminStrings.ets'), ...load('theme/ProvidersThemesStrings.ets'),
     rpcFailureWords: () => 'failed', scaledFont: size => size,
-    yuyuUiCopy, accountSession, getAppVersionName: () => '1.0.2',
+    util: { generateRandomUUID: randomUUID }, yuyuUiCopy, accountSession, getAppVersionName: () => '1.0.2',
     accountScopeKey: () => env.scope,
     instanceStore: { activePolicy: () => env.policy, activeScopeKey: () => env.scope },
     pickReportShots: async (...args) => env.pick ? env.pick(...args) : env.photos,
@@ -320,6 +321,9 @@ for (const status of [408, 502, 503]) {
     await page.submitBundle();
     assert.equal(page.submitted.id, 'KR-123ABC');
     assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], [], ['v1']]);
+    const ids = uploads.map(form => form.get('submissionId'));
+    assert.equal(new Set(ids).size, 3);
+    for (const id of ids) assert.match(id, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
     for (const form of uploads) assert.match(form.get('description'), /Computer: KR-7F3K2Q$/);
     assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
   });
@@ -805,4 +809,9 @@ test('revocation during computer submission blocks the phone stage and retains t
   env.policy.allowCloudSync = true;
   await page.submitBundle();
   assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+});
+
+test('uncertain receipt explains withdrawal and where to stop AI', () => {
+  assert.match(words.phoneReportWords('en').uncertain, /does not withdraw.*stop AI/);
+  assert.match(words.phoneReportWords('zh').uncertain, /取消勾选不会撤回.*停止 AI/);
 });

@@ -1,3 +1,4 @@
+import { util } from '@kit.ArkTS';
 import type { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -545,7 +546,8 @@ export struct HostReportPage {
         this.computerReceipt = sent.id;
       }
       if (!allowed()) return;
-      const receipt = await accountSession.submitReport(phone, getAppVersionName(), this.computerReceipt, allowed, assistantConsent);
+      const receipt = await accountSession.submitReport(phone, getAppVersionName(), this.computerReceipt, allowed,
+        assistantConsent, this.assistantAvailable ? util.generateRandomUUID().toLowerCase() : '');
       if (typeof receipt !== 'string' || !validReportId(receipt)) throw new AccountError('report_unconfirmed');
       pending.receipt = receipt;
       if (current()) this.finishSubmission(receipt);

@@ -32,6 +32,7 @@ import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
+import java.util.UUID
 
 /**
  * 持久化保存本机登录态（仅存 refreshToken 与最近拉取的账号档案，accessToken 只保存在内存中）。
@@ -286,7 +287,9 @@ class YuyuAccount(
     val sessions = activeSession.asStateFlow()
 
     // A profile refresh can replace the account without a new sign-in.
-    class ReportOwner internal constructor(internal val session: Session)
+    class ReportOwner internal constructor(internal val session: Session) {
+        @Volatile internal var supportsSubmissions = false
+    }
     private val activeReportOwner = MutableStateFlow(ReportOwner(sessions.value))
     val reportOwners = activeReportOwner.asStateFlow()
 
@@ -1112,7 +1115,7 @@ class YuyuAccount(
         return try {
             authorized { token ->
                 owner.isCurrent() && service.supportsReportAssistant(token) && owner.isCurrent()
-            }
+            }.also { owner.supportsSubmissions = it }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -1128,12 +1131,18 @@ class YuyuAccount(
         platform: String,
         owner: ReportOwner = reportOwners.value,
         assistantConsent: Boolean = false,
-    ): String = authorized { token ->
-        if (!owner.isCurrent()) throw AccountNotSignedInException()
-        service.submitReport(
-            token, bundle, description, version, platform, language = language(),
-            assistantConsent = assistantConsent && isOfficial,
-        )
+    ): String {
+        val submissionId = if (owner.supportsSubmissions && isOfficial) UUID.randomUUID() else null
+        if (assistantConsent && submissionId == null) throw AccountNotSignedInException()
+        return authorized { token ->
+            if (!owner.isCurrent()) throw AccountNotSignedInException()
+            val receipt = service.submitReport(
+                token, bundle, description, version, platform, language = language(),
+                assistantConsent = assistantConsent, submissionId = submissionId,
+            )
+            if (!owner.isCurrent()) throw AccountNotSignedInException()
+            receipt
+        }
     }
 
     /**

@@ -67,6 +67,7 @@ class AccountTest {
         val others = mutableListOf(Triple("cli-mac", "desktop", "Mac Studio"))
         var exchangeError: Pair<Int, String>? = null
         val reports = mutableListOf<Map<String, ByteArray>>()
+        val reportIds = mutableListOf<String?>()
         val reportTimeouts = mutableListOf<Long?>()
         val reportAcceptLanguages = mutableListOf<String?>()
         var onReportResponse: (suspend () -> Unit)? = null
@@ -199,11 +200,12 @@ class AccountTest {
                     path == "/api/v1/reports" && req.method == "POST" -> {
                         reportTimeouts.add(req.timeoutMs)
                         reportAcceptLanguages.add(req.headers["Accept-Language"])
-                        if (rejectReportsWithUnauthorized) return@synchronized unauthorizedReport
-                        if (bearer(req) == null) return@synchronized if (useInvalidTokenForReports) invalidToken else unauthorizedReport
                         val ct = req.contentType ?: ""
                         val boundary = ct.removePrefix("multipart/form-data; boundary=")
                         val parts = parseMultipart(req.body ?: ByteArray(0), boundary)
+                        reportIds.add(parts["submissionId"]?.decodeToString())
+                        if (rejectReportsWithUnauthorized) return@synchronized unauthorizedReport
+                        if (bearer(req) == null) return@synchronized if (useInvalidTokenForReports) invalidToken else unauthorizedReport
                         val bundle = parts["bundle"] ?: ByteArray(0)
                         val hasZipLocalHeader = bundle.size >= 4 &&
                             bundle[0] == 0x50.toByte() &&
@@ -758,6 +760,44 @@ class AccountTest {
     }
 
     @Test
+    fun reportSubmissionIdSurvivesRefreshOnly() = runBlocking {
+        val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
+        val account = account(server, MemorySecretStore())
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        val owner = account.reportOwners.value
+        val bundle = byteArrayOf(0x50, 0x4b, 3, 4)
+        account.submitReport(bundle, "sample", "1", "android", owner)
+        assertEquals(null, server.reportIds.single())
+        assertTrue(account.supportsReportAssistant(owner))
+        server.accessTokens.clear()
+        account.submitReport(bundle, "sample", "1", "android", owner, true)
+        account.submitReport(bundle, "sample", "1", "android", owner)
+        val ids = server.reportIds.drop(1)
+        assertEquals(3, ids.size)
+        for (id in ids) assertEquals(id, java.util.UUID.fromString(requireNotNull(id)).toString())
+        assertEquals(ids[0], ids[1])
+        assertTrue(ids[1] != ids[2])
+    }
+
+    @Test
+    fun reportReceiptDoesNotFollowTheNextLogin() = runBlocking {
+        val server = FakeAccountServer()
+        val account = account(server, MemorySecretStore())
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        server.onReportResponse = {
+            server.onReportResponse = null
+            account.signOut()
+            server.accountId = "account-b"
+            account.signIn { server.approve(it) }
+        }
+        val failure = runCatching {
+            account.submitReport(byteArrayOf(0x50, 0x4b, 3, 4), "sample", "1", "android")
+        }.exceptionOrNull()
+        assertEquals(1, server.reports.size)
+        assertTrue(failure is AccountNotSignedInException)
+    }
+
+    @Test
     fun reportAssistantChoiceBelongsToOneUploadAndLogin() = runBlocking {
         val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
         val account = account(server, MemorySecretStore())
@@ -791,6 +831,7 @@ class AccountTest {
         assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
         val owner = account.reportOwners.value
         val bundle = byteArrayOf(0x50, 0x4b, 0x03, 0x04)
+        assertTrue(account.supportsReportAssistant(owner))
         server.onReportResponse = { throw java.io.IOException("Lost receipt") }
         assertThrows(ReportUnconfirmedException::class.java) {
             runBlocking { account.submitReport(bundle, "sample", "1", "android", owner, true) }

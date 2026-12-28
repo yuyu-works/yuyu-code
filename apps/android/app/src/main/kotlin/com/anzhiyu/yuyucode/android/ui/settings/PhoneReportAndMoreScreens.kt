@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -105,6 +106,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountNotSignedInException
 import com.anzhiyu.yuyucode.kit.account.AccountServiceException
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.ReportUnconfirmedException
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.client.buildReport
 import com.anzhiyu.yuyucode.kit.client.draftReport
 import com.anzhiyu.yuyucode.kit.client.submitReport
@@ -1094,12 +1096,24 @@ fun PhoneReportScreen(
     includeCrash: Boolean = false,
     onBack: () -> Unit,
 ) {
+    val reportOwner = app.account.reportOwners.collectAsState().value
+    key(reportOwner, includeCrash) {
+        PhoneReportForm(app, includeCrash, onBack, reportOwner)
+    }
+}
+
+@Composable
+private fun PhoneReportForm(
+    app: AppModel,
+    includeCrash: Boolean,
+    onBack: () -> Unit,
+    reportOwner: YuyuAccount.ReportOwner,
+) {
     val langVersion = LocalLanguageVersion.current
     val _recompose = langVersion
     val ui by app.state.collectAsState()
     val account = app.account
     val accountStatus by account.status.collectAsState()
-    val reportOwner = account.reportOwners.collectAsState().value
     val colors = Palette.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -1270,6 +1284,7 @@ fun PhoneReportScreen(
                     }
                 ) {
                     is HostReportDraftOutcome.Drafted -> {
+                        if (description != outcome.draft) assistantConsent = false
                         description = outcome.draft
                         draftNote = outcome.note
                     }
@@ -1332,6 +1347,7 @@ fun PhoneReportScreen(
                         host.client.submitReport(built.ref).id
                     }
                 }
+                if (account.reportOwners.value !== reportOwner) return@launch
                 submittedHostReportId = hostRefId
 
                 if (signedIn) {
@@ -1357,6 +1373,7 @@ fun PhoneReportScreen(
                         owner = reportOwner,
                         assistantConsent = allowAssistant,
                     )
+                    if (account.reportOwners.value !== reportOwner) return@launch
                     submittedReportId = phoneId
                     if (withCrash) {
                         app.crashReports.closeNotice()

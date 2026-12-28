@@ -245,6 +245,43 @@ describe('report-dialog', () => {
       expect(discard).toHaveBeenCalledWith('rep-2')
     })
 
+    it('drops a replaced draft selection and ignores receipts after an owner switch', async () => {
+      let current = true
+      const onDraftReplaced = vi.fn()
+      const onEntryAnswered = vi.fn()
+      const response = deferred<ReportSubmitResult>()
+      const form = createReportFormController({
+        dialogKey: 1,
+        initialDescription: 'original',
+        initialRange: { kind: 'hour' },
+        initialExtras: [],
+        offeredExtras: [],
+        context: null,
+        isDialogActive: () => true,
+        isOwnerCurrent: () => current,
+        closeDialog: vi.fn(),
+        prepare: async () => ({ ok: true, report: makePreparedReport('rep'), ref: null }),
+        submit: () => response.promise,
+        discard: vi.fn(),
+        save: vi.fn(),
+        onDraftReplaced,
+        onEntryAnswered,
+      })
+      form.applyAgentDraft('original')
+      expect(onDraftReplaced).not.toHaveBeenCalled()
+      form.applyAgentDraft('updated')
+      expect.soft(onDraftReplaced).toHaveBeenCalledOnce()
+      await form.run('view')
+      form.setViewing(false)
+      expect.soft(onDraftReplaced).toHaveBeenCalledOnce()
+      const pending = form.run('submit', 'selected')
+      current = false
+      response.resolve({ ok: true, id: 'KR-ABCDEF', version: '1', system: 'macOS' })
+      await pending
+      expect(onEntryAnswered).not.toHaveBeenCalled()
+      expect(form.getSnapshot().submitted).toBeNull()
+    })
+
     it('locks edits during submit packaging and submission, and handles submit failure vs success', async () => {
       const { slot } = makeSlot()
       const dialog = (await slot.open(null, (key) => ({ key, label: 'submit-1' })))!
