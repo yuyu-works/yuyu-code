@@ -29,7 +29,6 @@ import {
   COMPUTER_SETUP_WAIT_MS,
   computerAppGrantKey,
   computerAppIdFromGrantKey,
-  matchesComputerAppGrant,
   normalizeComputerAppId,
   sameComputerAppId,
 } from '@shared/computer-use'
@@ -59,7 +58,12 @@ import {
 } from './policy'
 import { ComputerToolError, computerCall, tokenSnapshot, type ComputerCall } from './tools'
 import { toRemoteResult } from './remote-result'
-import { createPublisherCache } from './publisher'
+import {
+  createPublisherCache,
+  matchesInstalledApp,
+  noteUnavailablePublisher,
+  type Publisher,
+} from './publisher'
 
 /** A session holds the computer this long after its last call, unless its turn ends first. */
 export const HOLD_IDLE_MS = 2 * 60_000
@@ -165,7 +169,7 @@ export interface ComputerUseDeps {
   /** Test seam for `os.release()`, used to detect macOS 14 (Darwin 23.x) crash guards. */
   osRelease?: string
   /** Optional publisher signature reader for executable approval binding on Windows/Linux. */
-  readPublisher?(launchPath: string, platform: Platform): Promise<string | null>
+  readPublisher?(launchPath: string, platform: Platform): Promise<Publisher>
   log: LogFn
 }
 
@@ -359,10 +363,10 @@ export class ComputerUse {
   private permissionsSeen = false
   private poll: ReturnType<typeof setTimeout> | null = null
   private polling = false
-  private readonly publisherOf: (launchPath: string, platform: Platform) => Promise<string | null>
+  private readonly publisherOf: ReturnType<typeof createPublisherCache>
 
   constructor(private readonly deps: ComputerUseDeps) {
-    this.publisherOf = deps.readPublisher ?? createPublisherCache()
+    this.publisherOf = createPublisherCache(deps.readPublisher)
     this.controls = new SurfaceControls({
       changed: (sessionId, state) => {
         const hold = this.hold
@@ -1109,7 +1113,7 @@ export class ComputerUse {
     const checkStrict = (): void => {
       if (
         this.deps.strictPermissions?.() &&
-        !this.deps.settings().allowedApps.some((allowed) => matchesComputerAppGrant(allowed, app))
+        !this.deps.settings().allowedApps.some((allowed) => matchesInstalledApp(allowed, app))
       ) {
         throw new ComputerToolError(
           'not_allowed',
@@ -1665,7 +1669,7 @@ export class ComputerUse {
     const { allowedApps, blockedApps } = this.deps.settings()
     if (blockedApps?.some((blocked) => sameComputerAppId(blocked.id, app.id))) return false
     return (
-      allowedApps.some((allowed) => matchesComputerAppGrant(allowed, app)) ||
+      allowedApps.some((allowed) => matchesInstalledApp(allowed, app)) ||
       this.granted.get(sessionId)?.has(id) === true ||
       (direct &&
         !this.denied.get(sessionId)?.has(id) &&
@@ -1771,7 +1775,7 @@ export class ComputerUse {
         `No running app has process id ${pid}. List the apps again with computer_list_apps.`,
       )
     }
-    let publisher = found.publisher ?? null
+    let publisher: Publisher = found.publisher ?? null
     if (!publisher && this.deps.platform === 'win32' && found.launchPath) {
       publisher = await this.publisherOf(found.launchPath, this.deps.platform)
     }
@@ -1782,6 +1786,7 @@ export class ComputerUse {
         `No running app has process id ${pid}. List the apps again with computer_list_apps.`,
       )
     }
+    if (publisher === undefined) noteUnavailablePublisher(app)
     // The regular app policy can also use a display name. It cannot identify a capture target.
     const identity = this.deps.platform === 'darwin' ? found.bundleId : found.launchPath
     return { app, path: found.launchPath, identified: Boolean(identity?.trim()) }

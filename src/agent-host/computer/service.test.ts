@@ -3102,6 +3102,40 @@ describe('user-blocked apps (#10200)', () => {
 })
 
 describe('Windows/Linux approval identity binding (#13038)', () => {
+  it('keeps a signed grant on timeout but asks for another signer at the same location', async () => {
+    const driver = new FakeDriver()
+    const apps = [101, 102].map((pid) => ({
+      pid,
+      name: 'Editor',
+      launch_path: 'C:/Editor/app-' + pid + '.0.0/editor.exe',
+      running: true,
+    }))
+    driver.override = (tool) =>
+      tool === 'list_apps' ? Promise.resolve({ content: [], structuredContent: { apps } }) : null
+    const readPublisher = vi.fn(async (path: string) => {
+      if (path.includes('101')) throw new Error('ETIMEDOUT')
+      return 'authenticode:cn=other'
+    })
+    const h = harness({ driver, platform: 'win32', readPublisher })
+    h.settings.allowedApps = [
+      {
+        id: 'editor.exe',
+        name: 'Editor',
+        installRoot: 'c:/editor',
+        publisher: 'authenticode:cn=editor',
+      },
+    ]
+    for (const session of ['a', 'b']) {
+      const result = await h.service.call(session, 'computer_list_windows', { pid: 101 })
+      expect(result.isError).toBeUndefined()
+      h.service.turnEnded(session)
+    }
+    expect(h.asked).toHaveLength(0)
+    expect(readPublisher).toHaveBeenCalledTimes(1)
+    await answered(h, 'c', 'computer_list_windows', { pid: 102 }, 'deny')
+    expect(h.asked).toHaveLength(1)
+  })
+
   it('isolates same-basename apps across install roots and publishers while preserving updates and legacy grants', async () => {
     const winApps = [
       {

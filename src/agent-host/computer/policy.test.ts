@@ -182,6 +182,7 @@ describe('appIdentity', () => {
       'win32',
       {
         execFile: async (_file, _args, options) => {
+          expect(options.timeout).toBe(8_000)
           capturedTarget = options.env?.YUYU_AUTHENTICODE_TARGET
           return { stdout: 'CN=Acme Corp, C=US\r\n', stderr: '' }
         },
@@ -190,6 +191,18 @@ describe('appIdentity', () => {
     expect(capturedTarget).toBe('C:\\Program Files\\Acme\\app.exe')
     expect(pub).toBe('authenticode:cn=acme corp, c=us')
     expect(await readWindowsAuthenticodePublisher('/usr/bin/app', 'linux')).toBeNull()
+    await expect(
+      readWindowsAuthenticodePublisher('C:/Editor.exe', 'win32', {
+        execFile: async () => {
+          throw new Error('ETIMEDOUT')
+        },
+      }),
+    ).resolves.toBeUndefined()
+    await expect(
+      readWindowsAuthenticodePublisher('C:/Editor.exe', 'win32', {
+        execFile: async () => ({ stdout: '', stderr: '' }),
+      }),
+    ).resolves.toBeNull()
   })
 
   it('falls back to the name, and has none without one', () => {
