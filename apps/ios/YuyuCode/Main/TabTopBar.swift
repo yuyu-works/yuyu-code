@@ -30,7 +30,7 @@ struct TabTopBar<Actions: View>: View {
   }
 
   var body: some View {
-    let narrow = showsUsage && inSplitLayout
+    let narrow = showsUsage && (inSplitLayout || UIDevice.current.userInterfaceIdiom == .pad)
     HStack(spacing: narrow ? 4 : 8) {
       Button {
         app.open(.settings)
@@ -157,11 +157,25 @@ extension View {
   /// Puts `TabTopBar` over a tab's root page in place of the navigation bar. `home` adds the
   /// computer switcher and the usage button; `ground` is the page's own, which its edges fade into.
   func tabTopBar(
-    search: TabBarSearch = .app, home: Bool = false, ground: Color = Palette.app, running: Int? = nil
+    search: TabBarSearch = .app, home: Bool = false, ground: Color = Palette.app, running: Int? = nil,
+    activity: Binding<Bool>? = nil
   ) -> some View {
     modifier(
       TabTopBarModifier(search: search, home: home, ground: ground) {
         if let running { OverviewCapsule(count: running) }
+        if let activity {
+          let active = activity.wrappedValue
+          let label = active ? Text("Projects") : Text("Activity")
+          GlassButton {
+            activity.wrappedValue.toggle()
+          } label: {
+            GlassGroupIcon(.activity)
+              .foregroundStyle(active ? Palette.control : Palette.ink)
+              .background(active ? Palette.controlTint : .clear, in: Circle())
+          }
+          .accessibilityLabel(label)
+          .help(label)
+        }
       })
   }
 

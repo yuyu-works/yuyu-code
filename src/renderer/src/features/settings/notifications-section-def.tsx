@@ -1,5 +1,6 @@
 // Settings, Notifications as data.
 
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { Notification01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -102,6 +103,21 @@ export function useNotificationsSection(): SectionDef {
               <NotificationSwitch field="planLimits" label={t('notifications.planLimits.name')} />
             ),
           },
+          ...(SUBSCRIPTION_NOTICES
+            ? [
+                {
+                  id: 'subscription-expiry',
+                  setting: 'notifications.subscription-expiry' as const,
+                  group: when,
+                  render: () => (
+                    <NotificationSwitch
+                      field="subscriptionExpiry"
+                      label={t('notifications.subscriptionExpiry.name')}
+                    />
+                  ),
+                },
+              ]
+            : []),
           {
             id: 'plugins',
             setting: 'notifications.plugins' as const,

@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.client.PendingPublishes
+import com.anzhiyu.yuyucode.kit.core.CancelledBeforeSend
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -452,6 +454,9 @@ class RemoteChannel private constructor(
     val host: KnownHost
         get() = synchronized(lock) { _host }
 
+    override val pendingPublishes: PendingPublishes?
+        get() = synchronized(lock) { store?.pendingPublishes(_host) }
+
     /** 当前是否已存在就绪的 standby 备用中继连接。 */
     val hasStandby: Boolean
         get() = synchronized(lock) { standby?.isStanding == true }
@@ -902,6 +907,9 @@ class RemoteChannel private constructor(
             PlacedAnswer(result, call.place)
         } catch (e: CancellationException) {
             cancelCall(callId)
+            // A cancelled queue entry cannot be posted. A resumed call keeps its connectionId
+            // even when the channel has reset posted and wireId for the next transport.
+            if (method.startsWith("sharing.") && call.connectionId == null) throw CancelledBeforeSend(e)
             throw e
         }
     }
@@ -6432,6 +6440,7 @@ class RemoteChannel private constructor(
             "offline",
             "Host is offline.",
             reason = HostRpcException.REASON_HOST_OFFLINE,
+            notSent = true,
         )
         private fun droppedError(): HostRpcException = HostRpcException(
             "host_restarted",

@@ -73,6 +73,7 @@ enum AppRoute: Hashable {
   case hostProjects(String)
   case hostSessions(String, filter: HostSessionFilter)
   case hostSettings(String)
+  case hostSharing(String)
   /// A host's archived sessions.
   case archivedSessions(String)
   /// A page under a host's Manage.
@@ -458,6 +459,8 @@ struct RouteView: View {
     case .hostSessions(let id, let filter): SessionListView(hostId: id, filter: filter)
     case .hostSettings(let id):
       if let host = app.host(id) { GeneralSettingsPage(host: host) }
+    case .hostSharing(let id):
+      if let host = app.host(id) { SharingSettingsPage(host: host) }
     case .archivedSessions(let id):
       if let host = app.host(id) { ArchivedSessionsView(host: host) }
     case .manage(let id, let page):
@@ -491,12 +494,19 @@ struct RouteView: View {
       if let host = app.host(hostId) { NoProjectPage(host: host) }
     case .artifacts: ArtifactsView()
     case .workflowTasks: WorkflowTasksPage()
-    case .routines(let hostId): RoutinesView(hostId: hostId)
+    case .routines(let hostId):
+      if RoutineCards.isOn { RoutineCardList(hostId: hostId) } else { RoutinesView(hostId: hostId) }
     case .newRoutine(let hostId, let example): NewRoutinePage(hostId: hostId, example: example)
     case .routineRun(let ref):
       if let host = app.host(ref.hostId) { RoutineRunScreen(ref: ref, host: host) }
     case .routine(let hostId, let routineId):
-      if let host = app.host(hostId) { RoutinePage(host: host, routineId: routineId) }
+      if let host = app.host(hostId) {
+        if RoutineCards.isOn {
+          RoutineCardPage(host: host, routineId: routineId)
+        } else {
+          RoutinePage(host: host, routineId: routineId)
+        }
+      }
     case .usage(let hostId, let agent): UsageView(hostId: hostId, agent: agent)
     case .marketplace(let hostId, let tab, let link): MarketplaceView(hostId: hostId, tab: tab, link: link)
     case .plugin(let hostId, let pluginId):

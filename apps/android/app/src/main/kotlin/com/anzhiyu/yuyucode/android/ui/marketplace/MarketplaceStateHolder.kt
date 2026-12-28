@@ -712,7 +712,12 @@ internal class MarketplaceStateHolder {
     /** Applies a live connection update directly into the retained cache. */
     fun applyConnectionChange(serverId: String, connection: MarketConnection) {
         _state.update { cur ->
-            cur.copy(connections = cur.connections + (serverId to connection))
+            // A cancelled sign-in reports an error even if another login is still connected.
+            if (connection is MarketConnection.Error && cur.connections[serverId] is MarketConnection.Connected) {
+                cur.copy(installedDirty = true)
+            } else {
+                cur.copy(connections = cur.connections + (serverId to connection))
+            }
         }
     }
 

@@ -14,6 +14,7 @@
 //   S       = Ed25519 signature, 64 bytes, over "kettu-web-push/1\n" || P || B, P being the
 //             subscription's P-256 public key, 65 bytes, so a signature fits this browser alone
 
+import { validExpiryEvent, type ExpiryEvent } from '../subscription-expiry'
 import type { PushContent } from './push'
 import { decodeRelayBytes, encodeRelayBytes, verifyRelaySignature, type RelayKey } from './relay'
 import { wholeJson } from '../whole-text'
@@ -172,10 +173,25 @@ const isText = (value: unknown, max: number): boolean =>
 export type WebPushContent = PushContent &
   (
     | { kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'; sessionId: string }
+    | ExpiryEvent
     | { kind: 'routine-paused'; agentId: string }
     | { kind: 'device-request'; requestId: number }
     | { kind: 'device-joined'; deviceId: string }
   )
+
+/** Tags are per host. Only the individual event keys identify overlap across hosts.
+ * Reuse a payload's text and click target only if it describes exactly the unseen set. */
+export function unreadWebExpiry<T extends ExpiryEvent>(events: T[], receipts: string[]) {
+  const seen = new Set(receipts)
+  const keys = new Set(events.flatMap((event) => event.keys ?? [event.key]))
+  for (const key of seen) keys.delete(key)
+  if (!keys.size) return null
+  const whole = events.find((event) => {
+    const batch = event.keys ?? [event.key]
+    return batch.length === keys.size && batch.every((key) => keys.has(key))
+  })
+  return { whole, keys: [...keys] }
+}
 
 function parseContent(value: unknown): WebPushContent | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
@@ -191,6 +207,8 @@ function parseContent(value: unknown): WebPushContent | null {
     case 'error':
     case 'routine-ended':
       return isId(content.sessionId) ? (content as WebPushContent) : null
+    case 'subscription-expiry':
+      return validExpiryEvent(value as ExpiryEvent) ? (content as WebPushContent) : null
     case 'routine-paused':
       return isId(content.agentId) ? (content as WebPushContent) : null
     case 'device-request':

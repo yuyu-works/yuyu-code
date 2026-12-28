@@ -1,16 +1,24 @@
 // Asks before a company server or a team is taken off this computer. With it goes all that the app
 // knows of the runs of its tasks, so the copies of the code they left here are decided on first.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Folder01Icon } from '@hugeicons/core-free-icons'
-import type { TeamTaskRef } from '@shared/teams'
+import type { MembershipScope, TeamTaskRef } from '@shared/teams'
 import { Checkbox } from '@renderer/components/ui/checkbox'
+import { toast } from '@renderer/components/ui/toast'
 import { CopyAction } from '@renderer/features/settings/controls'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useTeamText } from '../team-i18n'
 import { Button, TeamIcon, TeamItem, TeamMono } from '../team-parts'
 import { OpenCopy } from './copies'
-import { clearLeft, findLeft, mayBeSome, type Left, type LeftFailure } from './left'
+import {
+  clearLeft,
+  findLeft,
+  leaveWithCopies,
+  mayBeSome,
+  type Left,
+  type LeftFailure,
+} from './left'
 import { changesText, holdsWork } from './look'
 import { mayGoOn } from './model'
 import { useTaskTitle } from './store'
@@ -18,6 +26,12 @@ import { useTaskText } from './text'
 import './tasks.css'
 
 const TEXT = {
+  membership: {
+    body: 'leave.bodyMembership',
+    only: 'leave.keepFiles',
+    notStopped: 'leave.couldNotStop',
+    notDeleted: 'leave.keptSome',
+  },
   server: {
     body: 'leave.body',
     only: 'leave.onlyServer',
@@ -37,13 +51,13 @@ type Doing = 'only' | 'all'
 /** What follows the text of the question: what is left here, and the answers. */
 export function RemoveQuestion({
   of,
+  scope,
   teams,
   isSignedOut = false,
   action,
   onCancel,
   onRemove,
 }: {
-  of: keyof typeof TEXT
   /** The IDs of the teams that go. */
   teams: readonly string[]
   /** The app then knows neither a server's teams nor what their tasks left here. */
@@ -53,7 +67,7 @@ export function RemoveQuestion({
   onCancel: () => void
   /** Removes it. Answers whether that worked. */
   onRemove: () => Promise<boolean>
-}) {
+} & ({ of: 'membership'; scope: MembershipScope } | { of: 'team' | 'server'; scope?: never })) {
   const t = useTaskText()
   const { t: tt } = useTeamText()
   const text = TEXT[of]
@@ -62,10 +76,17 @@ export function RemoveQuestion({
   // Undefined while it is being read.
   const [left, setLeft] = useState<Left[] | null | undefined>()
   const [doing, setDoing] = useState<Doing | null>(null)
-  const [failure, setFailure] = useState<LeftFailure | null>(null)
+  const [failure, setFailure] = useState<LeftFailure | 'changed' | null>(null)
   const [knows, setKnows] = useState(false)
+  const latest = useRef(0)
 
-  const read = useCallback(async () => setLeft(await findLeft(teamIds)), [teamIds])
+  const read = useCallback(async () => {
+    const turn = ++latest.current
+    const found = await findLeft(teamIds, scope)
+    if (turn !== latest.current) return
+    if (scope) setKnows(false)
+    setLeft(found)
+  }, [teamIds, scope])
   useEffect(() => {
     const again = () => void read()
     again()
@@ -85,10 +106,12 @@ export function RemoveQuestion({
   }, [doing])
 
   const isReading = left === undefined && !isSignedOut
-  const isUnknown = mayBeSome && (isSignedOut || left === null)
+  const isUnknown = (!!scope || mayBeSome) && (isSignedOut || left === null)
   const copies = left ?? []
   const isAsked = isUnknown || copies.length > 0
   const isStuck = copies.some(({ run }) => mayGoOn(run))
+  const canDelete =
+    copies.length > 0 && !isStuck && (!scope || copies.every(({ look }) => look?.found))
   // What a run changes until it is stopped is not known yet.
   const loses = copies.some(
     ({ run, look }) => !look || run.endedAt === null || holdsWork(look.found),
@@ -97,6 +120,17 @@ export function RemoveQuestion({
   const remove = async (what: Doing) => {
     setDoing(what)
     setFailure(null)
+    if (scope) {
+      const failed = await leaveWithCopies(scope, left ?? null, what === 'all', knows, onRemove)
+      if (failed && typeof failed === 'object') {
+        toast(t('leave.keptSome', { ...failed }), undefined, { tone: 'warning' })
+      } else if (failed) {
+        setFailure(failed)
+        await read()
+      }
+      setDoing(null)
+      return
+    }
     const failed = await clearLeft(copies, teamIds, what === 'all')
     if (failed) {
       setFailure(failed)
@@ -132,10 +166,10 @@ export function RemoveQuestion({
       )}
       {failure && (
         <p role="alert" className="yy-task-left__failed">
-          {t(text[failure])}
+          {t(failure === 'changed' ? 'leave.changed' : text[failure])}
         </p>
       )}
-      {copies.length > 0 && !isStuck && loses && (
+      {canDelete && loses && (
         <label className="yy-task-ack">
           <Checkbox
             checked={knows}
@@ -171,13 +205,13 @@ export function RemoveQuestion({
         <Button
           size="md"
           variant={isAsked ? 'secondary' : 'destructive'}
-          disabled={doing !== null || isReading}
+          disabled={doing !== null || isReading || (!!scope && (isStuck || isUnknown))}
           loading={doing === 'only'}
           onClick={() => void remove('only')}
         >
           {isAsked ? t(text.only) : action}
         </Button>
-        {copies.length > 0 && !isStuck && (
+        {canDelete && (
           <Button
             size="md"
             variant="destructive"
@@ -185,7 +219,7 @@ export function RemoveQuestion({
             loading={doing === 'all'}
             onClick={() => void remove('all')}
           >
-            {t('leave.withCopies')}
+            {t(scope ? 'leave.deleteFiles' : 'leave.withCopies')}
           </Button>
         )}
       </div>

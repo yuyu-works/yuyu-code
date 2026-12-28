@@ -456,6 +456,12 @@ export interface BotTemporaryGrant {
 /** User decision submitted to settle a Just-In-Time Bot target authorization card. */
 export type BotTargetAccessDecision = 'allow_once' | 'allow_permanent' | 'decline'
 
+/** Permanent access checked after an incomplete registration, independent of the saved level. */
+export interface BotRegistrationStatus {
+  availableLevel: BotGrantLevel | null
+  archived?: true
+}
+
 /** Final settled outcome recorded on a BotTargetAccessEntry thread card. */
 export type BotTargetAccessOutcome =
   | {
@@ -463,8 +469,12 @@ export type BotTargetAccessOutcome =
       projectMode: BotHostProjectMode
       projectPaths: string[]
       level?: BotGrantLevel
-      /** True when the user explicitly promoted an unregistered local folder to a sidebar project. */
+      /** True when the local folder was saved as a sidebar project. */
       promotedProject?: true
+      /** Registration was not confirmed. Only registrationStatus describes current access. */
+      registrationIncomplete?: true
+      /** Absent for older hosts and receipts issued before the sidebar write finishes. */
+      registrationStatus?: BotRegistrationStatus
       /** True when the user explicitly confirmed unregistering one or more local sidebar projects. */
       unregisteredProjects?: true
     }
@@ -2821,6 +2831,13 @@ export interface BotRequest extends ErrorTemplate {
   baseBranch?: string
   /** The last time the user sent the session on over there, by that computer's clock, seen here. */
   remoteResumedAt?: number
+  /** The turn replaced by a remote retry, in the runner's clock. Kept only on the host. */
+  remoteRetry?: {
+    sessionId: string
+    from: AgentId
+    priorEnd: number | null
+    completedAt?: number
+  }
   /** Source base branch the created worktree was actually cut from (e.g. `dev`), persisted for delivery. */
   worktreeBase?: string | null
   branch: string | null
@@ -3414,15 +3431,15 @@ export const BOT_WORKSPACE_READ_MAX_BYTES = 512 * 1024
 export type BotWorkPermissionAnswer =
   { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues }
 
+/** Only the final check of a particular retry can authorize a takeover. */
+export type BotWorkRetryParams =
+  | { sessionId: string; action: 'check' }
+  | { sessionId: string; action: 'prepare' | 'rollback'; attempt: string }
+  | { sessionId: string; action: 'confirm' | 'start'; attempt: string; level: BotGrantLevel }
+
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
-  | {
-      kind: 'work_retry'
-      hostId: string
-      sessionId: string
-      action: 'check' | 'begin' | 'rollback'
-      attempt?: string
-    }
+  | ({ kind: 'work_retry'; hostId: string } & BotWorkRetryParams)
   | { kind: 'list_targets' }
   | { kind: 'account_context' }
   | {
@@ -4020,6 +4037,15 @@ export function isBotAuthorizedHost(value: unknown): value is BotAuthorizedHost 
   )
 }
 
+function isRegistrationStatus(value: unknown): value is BotRegistrationStatus {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    (o.availableLevel === null || isBotGrantLevel(o.availableLevel)) &&
+    (o.archived === undefined || o.archived === true)
+  )
+}
+
 export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAccessOutcome {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const o = value as Record<string, unknown>
@@ -4034,6 +4060,15 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
       o.projectPaths.every((p) => typeof p === 'string' && p.trim().length > 0) &&
       (o.level === undefined || isBotGrantLevel(o.level)) &&
       (o.promotedProject === undefined || o.promotedProject === true) &&
+      (o.registrationStatus === undefined ||
+        (o.registrationIncomplete === true && isRegistrationStatus(o.registrationStatus))) &&
+      (o.registrationIncomplete === undefined ||
+        (o.registrationIncomplete === true &&
+          o.decision === 'allow_permanent' &&
+          o.projectMode === 'selected_projects' &&
+          o.projectPaths.length === 1 &&
+          o.promotedProject === undefined &&
+          o.unregisteredProjects === undefined)) &&
       (o.unregisteredProjects === undefined || o.unregisteredProjects === true) &&
       !(o.promotedProject === true && o.unregisteredProjects === true)
     )
