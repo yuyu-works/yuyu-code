@@ -46,6 +46,8 @@ import {
   type TaskSessions,
   type TaskStepStart,
 } from './engine'
+import { parseWorkflow } from './format'
+import { buildRemoteCreateParams } from './remote'
 import { createTaskGit, type MergeResult, type TaskGit } from './git'
 import { optionsOfPick, pickOfOptions } from './host-agents'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
@@ -11838,13 +11840,13 @@ steps:
     })
   })
 
-  it('sends a ceiling-only step to older hosts using the existing Ask mode', async () => {
+  it('sends a ceiling-only edit step to older hosts using the existing permission mode', async () => {
     const calls: HostBridgeCall[] = []
     const h = await harness({
       workflows: {
         audit: audit.replace(
           '      permission: read-only',
-          '      host: mac-mini\n      project: repo\n      permission: auto',
+          '      host: mac-mini\n      project: repo\n      permission: accept-edits',
         ),
       },
       remote: makeRemoteBridge(() => [{ path: '/remote/repo', name: 'repo' }], calls),
@@ -11859,9 +11861,36 @@ steps:
     await h.settle()
     const sent = calls.find((call) => call.kind === 'create_session')
     if (!sent || sent.kind !== 'create_session') throw new Error('Missing remote session')
-    expect(sent.params.permissionMode).toBe('ask')
+    expect(sent.params.permissionMode).toBe('accept-edits')
     expect(sent.params).not.toHaveProperty('ceiling')
     expect(sent.params.options).not.toHaveProperty('ceiling')
+  })
+
+  it.each([
+    ['ask', false, 'ask'],
+    ['accept-edits', false, 'accept-edits'],
+    ['auto', false, 'auto'],
+    ['full-access', false, undefined],
+    ['full-access', true, 'ask'],
+  ] as const)('sends a remote %s ceiling with readOnly=%s', (ceiling, readOnly, expected) => {
+    const params = buildRemoteCreateParams({
+      step: parseWorkflow(audit).workflow!.steps[0]!,
+      pick: { agentId: 'codex', model: null, effort: null },
+      permission: { source: 'explicit', level: null, ceiling, readOnly },
+      projectPath: '/repo',
+      catalog: null,
+      promptText: 'Review',
+      title: 'Audit',
+      selfHostId: 'local',
+      coordinatorName: 'Local',
+      originSessionId: 'origin',
+    })
+    if (expected === undefined) {
+      expect(params).not.toHaveProperty('permissionMode')
+      expect(params.options).not.toHaveProperty('mode')
+    } else expect(params.permissionMode).toBe(expected)
+    if (readOnly) expect(params.options).toMatchObject({ mode: 'read-only' })
+    expect(params).not.toHaveProperty('ceiling')
   })
 
   it('provides sandbox facts for read-only step grant decisions', async () => {

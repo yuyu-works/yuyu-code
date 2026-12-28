@@ -316,16 +316,15 @@ export function buildRemoteCreateParams(input: {
   from?: FromSession
 }): HostBridgeCreateSessionParams {
   const { step, pick, projectPath, permission, catalog, promptText, title } = input
-  // The bridge carries a granted mode, not a ceiling. Without the remote default,
-  // use Ask so older hosts cannot interpret a limit as a wider grant.
-  const portable =
-    permission?.level === null && (permission.ceiling || permission.readOnly)
-      ? {
-          source: 'explicit' as const,
-          level: 'ask' as const,
-          ...(permission.readOnly ? { readOnly: true } : {}),
-        }
-      : permission
+  // A ceiling alone must never grant full access on a paired host.
+  let portable = permission
+  if (permission?.level === null && (permission.ceiling || permission.readOnly)) {
+    const level = permission.readOnly ? 'ask' : permission.ceiling
+    portable =
+      level && level !== 'full-access'
+        ? { source: permission.source, level, ...(permission.readOnly ? { readOnly: true } : {}) }
+        : null
+  }
   const options = remoteSessionOptions(pick, portable, catalog)
   const tools = stepToolSet(step.tools)
   return {
