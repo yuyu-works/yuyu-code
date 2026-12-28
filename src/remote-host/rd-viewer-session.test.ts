@@ -793,6 +793,32 @@ describe('moving a picture from a relay to a better way', () => {
     expect(heard.at(-1)!.codec).toBe('jpeg')
   })
 
+  it('moves privacy reports to the new picture without replaying a request', async () => {
+    const t = await relayed(3_500)
+    const node = t.viewers()[0]!
+    const request = { type: 'session.setPrivacy', on: true } as const
+    const old = { type: 'privacy.changed', state: 'failed', removable: false } as const
+    const current = { type: 'privacy.changed', state: 'on', removable: true } as const
+    const reports = () =>
+      t
+        .of('control')
+        .flatMap(({ message: { message } }) =>
+          message.type === 'privacy.changed' ? [message] : [],
+        )
+    t.session.control(request)
+    t.host.say(node, old)
+    await passed(200)
+    expect(reports()).toEqual([old])
+    await passed(5_000)
+    const punched = t.viewers()[1]!
+    expect(t.host.controller).toBe(punched.id)
+    t.host.say(punched, current)
+    await passed(100)
+    expect(reports()).toEqual([old, current])
+    expect(node.read.filter((m) => m.type === 'session.setPrivacy')).toEqual([request])
+    expect(punched.read.some((m) => m.type === 'session.setPrivacy')).toBe(false)
+  })
+
   it('keeps every key in order and in one viewer, whichever holds the control', async () => {
     const t = await relayed(3_500)
     t.line('node')!.delay = 4 * RTT

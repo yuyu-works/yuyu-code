@@ -373,8 +373,8 @@ internal fun resolveWidgetRequest(
                     live?.allowOnce?.optionId
                 }
                 )
-                ?.takeIf { !destructive && presentation.offersAllowOnce && saysRequestWhole(presentation.headline) },
-            summary = presentation.headline,
+                ?.takeIf { !destructive && loaded.permission.commandPreview == null && presentation.offersAllowOnce && saysRequestWhole(presentation.headline) },
+            summary = loaded.permission.commandPreview ?: presentation.headline,
             isDestructive = destructive,
         )
     }

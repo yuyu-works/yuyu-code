@@ -325,7 +325,7 @@ import {
 import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound, personalAgentV1DisabledError } from './errors'
-import { currentLocale, setLocale, t, tSettings, tSettingsEnglish } from './i18n'
+import { currentLocale, setLocale, t, tCatalog, tSettings, tSettingsEnglish } from './i18n'
 import { answerFileList, FilesService } from './files'
 import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
@@ -4296,6 +4296,7 @@ export class AgentHost {
               : record && this.sendsEveryTool(record) // yuyu
                 ? 'lean'
                 : this.agents.toolListing(agentId)
+          if (harnessOf(agentId) === 'profer') return tCatalog('yuyu:agent.proferCapabilities')
           if (harnessOf(agentId) === 'openclaw') return t('agent.openclawCapabilities')
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
@@ -7976,7 +7977,6 @@ export class AgentHost {
     })
     return true
   }
-
   /** Undo on a settings line: the rows go back, unless one changed again since. */
   private async undoSettings(sessionId: string, entryId: string, remote: boolean): Promise<void> {
     const items = this.sessions.settingsChange(sessionId, entryId)

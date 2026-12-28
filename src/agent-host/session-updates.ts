@@ -1,6 +1,8 @@
 // What a protocol's mapper produces against Kettu's session model: patches, and effects the host
 // acts on. Every protocol's mapper produces these, and the helpers here hold for each of them.
 
+import { createHash } from 'node:crypto'
+import { canonicalJson } from '@shared/mcp-tool-schema'
 import type { PlanLimit } from '@shared/agent-host'
 import { isCommandDirectory, storedCommand } from '@shared/command-input'
 import type { MappedDriveRoot } from '@shared/mapped-drive'
@@ -557,6 +559,18 @@ const RAW_INPUT_LIMIT = 64 * 1024
 const COMMAND_METADATA =
   /^(?:description|commanddescription|toolsummary|toolaction|timeout(?:ms|s|seconds|milliseconds)?|waitmsbeforeasync|notificationtimeout(?:seconds)?|isdaemon|isbackground|background|runinbackground)$/
 
+// Only top-level explanations are metadata. An argument or variable called "description" counts.
+export function executionFields(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(fields).filter(
+      ([key]) =>
+        !/^(?:description|commanddescription|toolsummary|toolaction|title|reason|explanation|summary|comment|note|rationale)$/i.test(
+          key.replace(/[_-]/g, ''),
+        ),
+    ),
+  )
+}
+
 /** Preserve the original call when its shell text alone would omit execution arguments. */
 export function commandInputOf(
   raw: unknown,
@@ -568,6 +582,8 @@ export function commandInputOf(
   const { command } = raw
   if (Array.isArray(command)) return commandJson(raw, shownCommand)
   if (typeof command !== 'string') return null
+  // Codex read/search actions have no shell text in rawInput, even in the default directory.
+  if (shownCommand === null) return commandJson(raw, shownCommand)
   const hasExtra = Object.entries(raw).some(([name, value]) => {
     if (name === 'command' || value == null || value === '') return false
     const key = name.toLowerCase().replace(/[_-]/g, '')
@@ -604,7 +620,14 @@ function commandJson(raw: Record<string, unknown>, shownCommand?: string | null)
   const rest = inputJson(Object.fromEntries(other), 0)
   if (!rest?.endsWith('\n…')) return JSON.stringify({ command: stored, ...extras })
   // Keep a complete first line so a clipped environment cannot hide the working directory.
-  return JSON.stringify({ command: stored, ...Object.fromEntries(directories) }) + '\n' + rest
+  // A change beyond the budget must still invalidate approvals. No client can safely
+  // display partial JSON, so use a stable digest of the full extras in place of the cut tail.
+  const digest = createHash('sha256')
+    .update(canonicalJson(executionFields(Object.fromEntries(other))))
+    .digest('hex')
+  return (
+    JSON.stringify({ command: stored, ...Object.fromEntries(directories) }) + '\n' + digest + '\n…'
+  )
 }
 
 /** The command or input of a tool call as text: a command when there is one, else JSON. */
