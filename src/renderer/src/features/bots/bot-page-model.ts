@@ -12,10 +12,12 @@ import {
   type BotGrantLevel,
   type BotHostTarget,
   type BotSshGrantLevel,
+  type BotView,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { canStart, menuAgents } from '@renderer/features/session/new-session/start-options'
+import { botHost } from '@renderer/lib/host'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import {
   archivedHostKey,
@@ -24,6 +26,7 @@ import {
 } from '@renderer/stores/archived-sessions'
 import { useBotsStore } from '@renderer/stores/bots'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
+import { isHostOnline, useHostsStore } from '@renderer/stores/hosts'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { refreshSshVault, useHostSshState } from '@renderer/stores/ssh-vault'
 
@@ -31,6 +34,28 @@ export function platformName(platform: Platform): string {
   if (platform === 'darwin') return 'macOS'
   if (platform === 'win32') return 'Windows'
   return 'Linux'
+}
+
+// A reconnecting host can queue requests. Management actions need a live connection.
+function botHostOnline(home: string | null, state = useHostsStore.getState()): boolean {
+  return home === null || isHostOnline(state.status?.hosts?.find((h) => h.id === home)?.connection)
+}
+
+export function useBotHostOnline(home: string | null): boolean {
+  return useHostsStore((s) => botHostOnline(home, s))
+}
+
+/** Recheck the target just before acting, including after a file dialog or an earlier deletion. */
+export function canManageBot(bot: BotView, home: string | null): boolean {
+  const { byId, homes } = useBotsStore.getState()
+  const current = byId[bot.id]
+  return (
+    current?.id === bot.id &&
+    current.createdAt === bot.createdAt &&
+    current.relocatedTo?.at === bot.relocatedTo?.at &&
+    (bot.id in homes ? homes[bot.id] : botHost(bot.id)) === home &&
+    botHostOnline(home)
+  )
 }
 
 const NO_CHANNELS: BotChannelView[] = []

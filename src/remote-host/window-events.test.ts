@@ -45,6 +45,22 @@ function makeWindowPort(): FakeWindowPort {
 }
 
 describe('DirectWindowEvents direct remote RPC routing', () => {
+  it('sends a tab selection to main once without broadcasting to windows', () => {
+    const events = new DirectWindowEvents()
+    events.setEnabled(true)
+    const first = makeWindowPort()
+    const second = makeWindowPort()
+    events.connectWindow(1, first.channel)
+    events.connectWindow(2, second.channel)
+    const sent: unknown[] = []
+    const event = { type: 'browser.selectTab', sessionId: 's', tabId: 'b', revision: 1, order: 2 }
+    const message = { type: 'event', event }
+    events.dispatch(HOST_A, message, (value) => sent.push(value))
+    expect(sent).toEqual([message])
+    expect(first.sent).toEqual([])
+    expect(second.sent).toEqual([])
+  })
+
   it('routes sign-in prompts through the request owner instead of broadcasting to windows', () => {
     const events = new DirectWindowEvents()
     events.setEnabled(true)
