@@ -2193,12 +2193,14 @@ export class AccountSession {
     const response = await this.request({
       method: 'POST', path: REPORT_PATH, body: body.buffer as ArrayBuffer, headers, canSend,
     });
-    if (response.status === 408 || response.status === 504) throw new AccountError('report_unconfirmed');
+    if (response.status === 408) throw new AccountError('report_unconfirmed');
     if (response.status < 200 || response.status >= 300) {
       const code = readServiceFailure(response)?.error ?? '';
       if (['report_quota_exceeded', 'report_too_large', 'reports_full', 'rate_limited', 'invalid_request'].includes(code)) {
         throw new AccountError(code);
       }
+      // A gateway failure can hide a successful upload unless the service explicitly refused it.
+      if (response.status >= 500 && response.status < 600) throw new AccountError('report_unconfirmed');
       if (response.status === 429) throw new AccountError('rate_limited');
       if (response.status === 413) throw new AccountError('report_too_large');
       throw new AccountError('service');

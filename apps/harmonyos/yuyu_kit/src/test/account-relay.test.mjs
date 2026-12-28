@@ -2884,7 +2884,9 @@ test('a phone report timeout or missing receipt is uncertain and never replayed'
     async () => { throw new Error('request timed out'); },
     async () => { throw new AccountError('network'); },
     async () => reply({}, 408),
+    async () => reply({ error: 'internal_error' }, 500),
     async () => reply({}, 504),
+    async () => ({ status: 599, body: '<html>Gateway error</html>' }),
     async () => reply({}),
     async () => reply({ id: 'KR-123ABC\nprivate' }),
     async () => ({ status: 200, body: '{' }),
@@ -2917,7 +2919,9 @@ test('phone report validates ids and maps service failures without leaking error
     f.respond = async () => reply({ error: code, message: 'Authorization: sensitive-text' }, 400);
     await assert.rejects(send(), err => err.code === code && !JSON.stringify(err).includes('sensitive-text'));
   }
-  assert.equal(f.requests.length, 5);
+  f.respond = async () => reply({ error: 'reports_full' }, 503);
+  await assert.rejects(send(), { code: 'reports_full' });
+  assert.equal(f.requests.length, 6);
 });
 
 test('an early welcome cannot replace a local comparison', async () => {

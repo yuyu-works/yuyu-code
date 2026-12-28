@@ -555,6 +555,7 @@ export struct HostReportPage {
         pending.errorText = formatReportSubmitError(err, language, yuyuUiCopy(language).reportSendFailed);
       }
       if (current()) {
+        if (pending.checkFeedback) this.assistantConsent = false;
         this.checkFeedback = pending.checkFeedback;
         this.errorText = pending.errorText;
       }

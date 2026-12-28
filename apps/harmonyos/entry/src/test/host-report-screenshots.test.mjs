@@ -299,28 +299,31 @@ test('report assistant selection stays out of saved drafts and can be cleared on
   assert.match(textOn(next), /第三方 AI/);
 });
 
-test('checking an uncertain phone report requires fresh consent and keeps the computer receipt', async () => {
-  const { page, env, calls } = report('host');
-  const uploads = recordReportRetries(env.accountSession);
-  const optIn = () => all(page, 'Toggle').find(toggle =>
-    toggle.accessibilityText?.[0] === words.phoneReportWords('en').assistant).onChange[0](true);
-  await page.buildBundle();
-  optIn();
-  await page.submitBundle();
-  await page.submitBundle();
-  controls(page).find(button => button.label === 'I checked my feedback list').press();
-  assert.equal(uploads.length, 1);
-  await page.submitBundle();
-  assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], []]);
+for (const status of [408, 502, 503]) {
+  test(`checking a phone report after ${status} requires fresh consent and keeps the computer receipt`, async () => {
+    const { page, env, calls } = report('host');
+    const uploads = recordReportRetries(env.accountSession, status);
+    const optIn = () => all(page, 'Toggle').find(toggle =>
+      toggle.accessibilityText?.[0] === words.phoneReportWords('en').assistant).onChange[0](true);
+    await page.buildBundle();
+    optIn();
+    await page.submitBundle();
+    await page.submitBundle();
+    assert.equal(uploads.length, 1);
+    assert.equal(page.assistantConsent, false);
+    controls(page).find(button => button.label === 'I checked my feedback list').press();
+    await page.submitBundle();
+    assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], []]);
 
-  // The second upload was explicitly refused. The user can opt in and retry it directly.
-  optIn();
-  await page.submitBundle();
-  assert.equal(page.submitted.id, 'KR-123ABC');
-  assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], [], ['v1']]);
-  for (const form of uploads) assert.match(form.get('description'), /Computer: KR-7F3K2Q$/);
-  assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
-});
+    // The second upload was explicitly refused. The user can opt in and retry it directly.
+    optIn();
+    await page.submitBundle();
+    assert.equal(page.submitted.id, 'KR-123ABC');
+    assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], [], ['v1']]);
+    for (const form of uploads) assert.match(form.get('description'), /Computer: KR-7F3K2Q$/);
+    assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  });
+}
 
 test('themed report placeholders stay readable and Done leaves no confirmation on the route', async () => {
   const { page } = report('host');
