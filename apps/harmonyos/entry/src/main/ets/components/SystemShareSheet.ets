@@ -74,6 +74,7 @@ export struct SystemShareSheet {
   @State showAllProjects: boolean = false;
   @State private selectedAgentId: string = '';
   private agentByHost: Map<string, string> = new Map();
+  private loginByHost: Map<string, string> = new Map();
   @State projectStatus: string = '';
   private projectRequest: number = 0;
   private active: boolean = false;
@@ -126,7 +127,11 @@ export struct SystemShareSheet {
     this.showAllProjects = false;
     this.selectedAgentId = '';
     this.agentByHost.clear();
-    if (item?.hostId && item.agentId) this.agentByHost.set(item.hostId, item.agentId);
+    this.loginByHost.clear();
+    if (item?.hostId && item.agentId) {
+      this.agentByHost.set(item.hostId, item.agentId);
+      this.loginByHost.set(item.hostId, item.agentAccountId ?? '');
+    }
     this.projectStatus = '';
     this.newSession = item?.newSession ?? false;
     this.selectDefaultTarget();
@@ -148,11 +153,13 @@ export struct SystemShareSheet {
     if (!this.active || this.submitting) return false;
     const item = this.saved(this.shownPayloadId);
     if (!item) return false;
-    const agentId = this.pickedAgentId();
+    const agentId = this.newSession && this.selectedAgentId ? this.selectedAgentId : undefined;
+    const agentAccountId = agentId ? this.loginByHost.get(this.selectedHostId) || undefined : undefined;
     if (item.note === this.noteText && item.hostId === this.selectedHostId && item.agentId === agentId &&
-      item.projectPath === this.projectPath && item.newSession === this.newSession) return true;
+      item.agentAccountId === agentAccountId && item.projectPath === this.projectPath &&
+      item.newSession === this.newSession) return true;
     const ok = this.save({ owner: item.owner, payload: item.payload, note: this.noteText,
-      hostId: this.selectedHostId, projectPath: this.projectPath, newSession: this.newSession, agentId });
+      hostId: this.selectedHostId, projectPath: this.projectPath, newSession: this.newSession, agentId, agentAccountId });
     if (!ok) this.submitError = this.copy().shareNotStored;
     return ok;
   }
@@ -164,7 +171,11 @@ export struct SystemShareSheet {
     this.selectedHostId = hostId;
     const options = hostId && this.store.hasSharedDraft(this.shownPayloadId)
       ? this.store.draftOptions(this.store.newDraftKey(this.shownPayloadId)) : undefined;
-    this.selectedAgentId = this.agentByHost.get(hostId) ?? (options?.hostId === hostId ? options.agentId ?? '' : '');
+    if (!this.agentByHost.has(hostId) && options?.hostId === hostId && options.agentId && !options.automaticAgent) {
+      this.agentByHost.set(hostId, options.agentId);
+      this.loginByHost.set(hostId, options.accountId ?? '');
+    }
+    this.selectedAgentId = this.agentByHost.get(hostId) ?? '';
     this.projectPath = restore;
     this.projects = [];
     this.showAllProjects = false;
@@ -230,7 +241,7 @@ export struct SystemShareSheet {
   private pickedAgentId(): string | undefined {
     if (!this.newSession) return undefined;
     // Only the editor's fresh list can establish that a saved choice is gone.
-    return this.selectedAgentId || (this.projectPath ? this.projectAgents()[0]?.id : undefined);
+    return this.selectedAgentId || (this.projectPath ? this.store.defaultStartAgentForHost(this.selectedHostId)?.id : undefined);
   }
 
   private pickedAgentName(): string {
@@ -249,6 +260,7 @@ export struct SystemShareSheet {
           !this.projectAgents().some((a: LiveAgent): boolean => a.id === agent.id)) return;
         this.selectedAgentId = agent.id;
         this.agentByHost.set(this.selectedHostId, agent.id);
+        this.loginByHost.set(this.selectedHostId, this.store.sessionLoginId(this.selectedHostId, agent.id) ?? '');
         this.submitError = '';
         this.rememberShare();
       },

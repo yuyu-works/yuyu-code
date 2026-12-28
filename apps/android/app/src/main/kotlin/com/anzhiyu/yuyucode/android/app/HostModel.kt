@@ -137,6 +137,7 @@ import com.anzhiyu.yuyucode.kit.client.unarchiveBotRequests
 import com.anzhiyu.yuyucode.kit.client.unbindBotChannelOwner
 import com.anzhiyu.yuyucode.kit.client.updateBotWebhook
 import com.anzhiyu.yuyucode.kit.client.updateHostSettings
+import com.anzhiyu.yuyucode.kit.client.removeAgent
 import com.anzhiyu.yuyucode.kit.client.uploadBotAvatar
 import com.anzhiyu.yuyucode.kit.client.deleteTask as rpcDeleteTask
 import com.anzhiyu.yuyucode.kit.client.hostDetails
@@ -405,6 +406,12 @@ data class HostUiState(
     val agentOrder: List<String> = emptyList(),
     /** Whether host settings have been loaded via `settings.get`, `settings.update`, or `settings.changed`. */
     val hostSettingsLoaded: Boolean = false,
+    val settingsReadFinished: Boolean = false,
+    val settingsReadFailed: Boolean = false,
+    val reportsDefaultAgent: Boolean = false,
+    val reportsDisabledAgents: Boolean = false,
+    val changingAccount: Boolean = false,
+    val settingsRevision: Long = 0L,
     /** Latest host diagnostics & debug status from `diagnostics.status` / `diagnostics.changed`. */
     val diagnosticsStatus: HostDiagnosticsStatus? = null,
     /** 远程更新全生命周期客户端状态机（含瞬时操作态、跨断连重启会话与升级完成提示）。 */
@@ -1230,6 +1237,7 @@ class HostModel(
     private var lastReportedShownIds: List<String>? = null
     private var isAppForeground = app?.isAppInForegroundForReadAhead() ?: true
     private val refreshMutex = Mutex()
+    private val accountChange = Mutex()
     private var refreshJob: Job? = null
     private var refreshPending = false
     private var updateAdminRefreshJob: Job? = null
@@ -1943,6 +1951,13 @@ class HostModel(
                         sessionViewers = emptyMap(),
                         appIssue = null,
                         connectionEpoch = it.connectionEpoch + 1L,
+                        hostSettingsLoaded = false,
+                        settingsReadFinished = false,
+                        settingsReadFailed = false,
+                        reportsDefaultAgent = false,
+                        reportsDisabledAgents = false,
+                        defaultAgentId = null,
+                        settingsRevision = it.settingsRevision + 1,
                         marketRoutes = MarketRouteCache(),
                     )
                 }
@@ -4431,28 +4446,87 @@ class HostModel(
     }
 
     /** Updates cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`, `agentOrder`) in [HostUiState]. */
-    fun applyHostSettings(settings: HostSettings) {
+    fun applyHostSettings(settings: HostSettings, askedAt: Long? = null) {
         val normalizedDefault = settings.general.defaultAgent?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedDisabled = settings.disabledAgents
             .mapNotNull { it.trim().takeIf { id -> id.isNotEmpty() } }
             .toSet()
         _state.update { cur ->
-            if (cur.cloudEnabled == settings.cloudEnabled &&
-                cur.defaultAgentId == normalizedDefault &&
-                cur.disabledAgentIds == normalizedDisabled &&
-                cur.agentOrder == settings.agentOrder &&
-                cur.hostSettingsLoaded
-            ) {
-                cur
-            } else {
-                cur.copy(
-                    cloudEnabled = settings.cloudEnabled,
-                    defaultAgentId = normalizedDefault,
-                    disabledAgentIds = normalizedDisabled,
-                    agentOrder = settings.agentOrder,
-                    hostSettingsLoaded = true,
-                )
+            if (askedAt != null && cur.settingsRevision != askedAt) cur else cur.copy(
+                cloudEnabled = settings.cloudEnabled,
+                defaultAgentId = normalizedDefault,
+                disabledAgentIds = normalizedDisabled,
+                agentOrder = settings.agentOrder,
+                hostSettingsLoaded = true,
+                settingsReadFinished = true,
+                settingsReadFailed = false,
+                reportsDefaultAgent = settings.reportsDefaultAgent,
+                reportsDisabledAgents = settings.reportsDisabledAgents,
+                settingsRevision = cur.settingsRevision + 1,
+            )
+        }
+    }
+
+    internal suspend fun changeAccount(action: AccountAction, target: AgentStatus?, current: () -> Boolean) {
+        check(accountChange.tryLock())
+        try {
+            fun agentRevision() = synchronized(listRevisionLock) { domainEventRevisions[ListDomain.AGENTS.ordinal] }
+            val confirmedAt = agentRevision()
+            val before = state.value
+            fun here() = isOnline && state.value.connectionEpoch == before.connectionEpoch && current()
+            check(here() && before.hostSettingsLoaded)
+            _state.update { it.copy(changingAccount = true, settingsRevision = it.settingsRevision + 1) }
+            val id = target?.id
+            val revision = state.value.settingsRevision
+            val fresh = if (target != null) {
+                client.agents().singleOrNull { it.id == target.id && it.registered != false }
+            } else null
+            check(here() && state.value.settingsRevision == revision)
+            // Read after the list so another phone's intervening change is part of this patch.
+            val settings = client.hostSettings()
+            check(here() && state.value.settingsRevision == revision)
+            // A list captured before an agent.status or agent.removed event can still match the old login.
+            if (target != null && (agentRevision() != confirmedAt || fresh == null || !target.sameRegistration(fresh))) {
+                throw AccountConfirmationChanged()
             }
+            val reply = when (action) {
+                AccountAction.Default -> {
+                    check(settings.reportsDefaultAgent && settings.reportsDisabledAgents)
+                    check(fresh == null || fresh.eligibleForDefault(settings.disabledAgents.toSet()))
+                    client.updateHostSettings(HostSettingsPatch().defaultAgent(id))
+                }
+                AccountAction.Enable, AccountAction.Disable -> {
+                    check(settings.reportsDisabledAgents && id != null)
+                    val others = settings.disabledAgents.filterNot { it == id }
+                    val next = if (action == AccountAction.Enable) others else others + id
+                    client.updateHostSettings(HostSettingsPatch().disabledAgents(next))
+                }
+                AccountAction.Remove -> {
+                    check(settings.reportsDisabledAgents)
+                    client.removeAgent(requireNotNull(id), trash = false)
+                    client.hostSettings()
+                }
+            }
+            check(here())
+            applyHostSettings(reply, revision)
+            val actual = state.value
+            when (action) {
+                AccountAction.Default -> check(actual.reportsDefaultAgent && actual.defaultAgentId == id)
+                AccountAction.Enable, AccountAction.Disable -> check(actual.reportsDisabledAgents &&
+                    (requireNotNull(id) in actual.disabledAgentIds) == (action == AccountAction.Disable))
+                AccountAction.Remove -> check(actual.reportsDisabledAgents && actual.defaultAgentId != id &&
+                    (!settings.reportsDefaultAgent || actual.reportsDefaultAgent) && requireNotNull(id) !in actual.disabledAgentIds)
+            }
+            if (action != AccountAction.Default) {
+                refreshAll()
+                val remaining = client.agents().firstOrNull { it.id == id && it.registered != false }
+                check(here())
+                if (action == AccountAction.Remove) check(remaining == null)
+                else check(remaining != null && (remaining.disabled == true) == (action == AccountAction.Disable))
+            }
+        } finally {
+            _state.update { it.copy(changingAccount = false) }
+            accountChange.unlock()
         }
     }
 
@@ -4463,9 +4537,22 @@ class HostModel(
 
     /** Refreshes cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`, `agentOrder`) from `settings.get`. */
     suspend fun refreshHostSettings(): HostSettings? {
-        if (!isOnline) return null
-        val settings = runCatching { client.hostSettings() }.getOrNull() ?: return null
-        applyHostSettings(settings)
+        if (!isOnline || state.value.changingAccount) return null
+        val askedAt = state.value.settingsRevision
+        val settings = try {
+            client.hostSettings()
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            val code = (error as? com.anzhiyu.yuyucode.kit.core.HostRpcException)?.code
+            val unsupported = code == "unknown_method" || code == "method_not_found" || code == "not_implemented"
+            _state.update {
+                if (!isOnline || it.settingsRevision != askedAt || it.hostSettingsLoaded) it
+                else it.copy(settingsReadFinished = true, settingsReadFailed = !unsupported)
+            }
+            return null
+        }
+        if (state.value.settingsRevision != askedAt || !isOnline) return null
+        applyHostSettings(settings, askedAt)
         return settings
     }
 
@@ -4540,9 +4627,9 @@ class HostModel(
 
     /** 并发读取 `host.info` 与 `updates.status`，并对跨断连重启会话执行版本升级和解。 */
     suspend fun refreshUpdateAdminState() {
-        val (details, settings, remoteStatus) = coroutineScope {
+        val (details, _, remoteStatus) = coroutineScope {
             val detailsDeferred = async { runCatching { client.hostDetails() }.getOrNull() }
-            val settingsDeferred = async { runCatching { client.hostSettings() }.getOrNull() }
+            val settingsDeferred = async { refreshHostSettings() }
             val remoteStatusDeferred = async { runCatching { client.remoteStatus() }.getOrNull() }
             Triple(detailsDeferred.await(), settingsDeferred.await(), remoteStatusDeferred.await())
         }
@@ -4556,9 +4643,6 @@ class HostModel(
                     version = details.version.takeIf { it.isNotBlank() } ?: cur.version,
                 )
             }
-        }
-        if (settings != null) {
-            applyHostSettings(settings)
         }
         runCatching { refreshPluginRefs() }
         runCatching { refreshYuyuCommands() }
@@ -6017,3 +6101,6 @@ class HostModel(
         remote?.stop()
     }
 }
+
+internal enum class AccountAction { Default, Enable, Disable, Remove }
+internal class AccountConfirmationChanged : IllegalStateException()

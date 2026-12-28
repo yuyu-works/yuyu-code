@@ -374,6 +374,7 @@ public struct RemoteDesktopHostStatus: Codable, Hashable, Sendable {
 public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
   /// Takes `clicks` on a `mouseButton` event.
   public static let clicks = "input.clicks"
+  public static let privacyScreen = "privacy.screen"
 
   public var names: Set<String>
 
@@ -723,6 +724,8 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   case displayReady = "display_ready"
   case displayAsleep = "display_asleep"
   case noActiveDisplay = "no_active_display"
+  case privacyCovered = "privacy_covered"
+  case privacyUncovered = "privacy_uncovered"
   case unknown
 
   /// How long a notice this version does not know stays: it cannot tell which later one ends it.
@@ -751,6 +754,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   }
 
   public func effect(on shown: RemoteDesktopNoticeCode?, message: String) -> Effect {
+    if self == .privacyCovered || self == .privacyUncovered { return .keep }
     if let ends { return shown.map(ends.contains) == true ? .clear : .keep }
     guard self == .unknown else { return .show }
     // Without a message it most likely ends another. With one it says something, but not more than a

@@ -2509,6 +2509,9 @@ class AppModel(val context: Context) {
         _externalNavQueue.value = null
     }
 
+    internal fun viewing(host: HostModel, page: AppRoute): Boolean =
+        _state.value.hosts.any { it === host } && activeTabStacks[_state.value.section]?.lastOrNull() == page
+
     /** Keeps [AppModel] informed of the active Compose back stacks for warm-launch preservation. */
     fun updateActiveNavigationSnapshot(stacks: Map<AppSection, List<AppRoute>>) {
         activeTabStacks = stacks.mapValues { it.value.toList() }

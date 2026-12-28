@@ -27,6 +27,18 @@
       return CGSize(width: sides[0], height: sides[1])
     }
 
+    /// "privacy" adds the tile, "covered" selects it and "uncovered" shows the warning.
+    static var privacy: RemoteDesktopPrivacy {
+      var privacy = RemoteDesktopPrivacy()
+      if has("privacy") || has("covered") || has("uncovered") {
+        privacy.ready(.init(names: [RemoteDesktopCapabilities.privacyScreen]))
+        if has("covered") { privacy.changed(.on, removable: true) }
+        if has("uncovered") { privacy.changed(.failed, removable: false) }
+        if has("reconnecting") || has("asking") { privacy.reconnecting() }
+      }
+      return privacy
+    }
+
     static var cursor: RemoteDesktopCursorState {
       let name = UserDefaults.standard.string(forKey: "KettuRemoteCursor") ?? "arrow"
       return RemoteDesktopCursorState(
