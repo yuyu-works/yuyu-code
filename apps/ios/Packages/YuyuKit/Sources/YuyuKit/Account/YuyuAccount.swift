@@ -1052,13 +1052,12 @@ public actor YuyuAccount {
       kept.accessExpiresAt = nil
     }
     if let session { renewing = try session.adopt(kept, renewable) } else { try store.write(kept) }
-    generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     stored = kept
     access = renewable == nil ? (tokens.accessToken, tokens.accessExpiresAt) : nil
     isUnread = false
-    set(.signedIn(account))
+    set(.signedIn(account), newGeneration: true)
     guard renewing == nil else { return follow() }
     // Nothing of what was said of the sign-in before holds for this one.
     say(SignInRenewal())
@@ -1087,7 +1086,6 @@ public actor YuyuAccount {
   private func forget(_ reason: SignedOutReason?) {
     guard stored != nil else { return }
     pairingAccount.invalidate()
-    generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     stored = nil
@@ -1100,7 +1098,7 @@ public actor YuyuAccount {
     } catch {
       Logger.account.error("Could not forget the sign-in: \(error.localizedDescription)")
     }
-    set(.signedOut(reason: reason, failure: nil))
+    set(.signedOut(reason: reason, failure: nil), newGeneration: true)
     say(SignInRenewal())
     plan()
   }
@@ -1148,8 +1146,7 @@ public actor YuyuAccount {
       if let token = kept.record.accessToken, let expiresAt = kept.record.accessExpiresAt {
         access = (token, expiresAt)
       }
-      generation += 1
-      set(.signedIn(kept.record.account))
+      set(.signedIn(kept.record.account), newGeneration: true)
       follow()
       return true
     } catch {
@@ -1186,9 +1183,8 @@ public actor YuyuAccount {
     guard view.signIn == renewing else {
       guard let next = view.signIn, let account = view.account else { return forget(view.ended) }
       self.renewing = next
-      generation += 1
       stored?.account = account
-      set(.signedIn(account))
+      set(.signedIn(account), newGeneration: true)
       return follow()
     }
     say(view.renewal)
@@ -1223,9 +1219,12 @@ public actor YuyuAccount {
   }
 
   @discardableResult
-  private func set(_ next: AccountStatus) -> AccountStatus {
-    if next != status {
-      if next.account?.profile.id != status.account?.profile.id {
+  private func set(_ next: AccountStatus, newGeneration: Bool = false) -> AccountStatus {
+    // A company sign-in can replace a live one with the same profile. End its work and notify
+    // followers even when the visible status is identical. An ordinary refresh keeps its owner.
+    if newGeneration { generation += 1 }
+    if newGeneration || next != status {
+      if newGeneration || next.account?.profile.id != status.account?.profile.id {
         pairing.withLock { current in
           current.invalidate()
           current = PairingAccount(next.account?.profile.id)
