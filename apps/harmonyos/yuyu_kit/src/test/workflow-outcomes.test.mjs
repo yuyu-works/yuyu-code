@@ -207,7 +207,7 @@ test('the dock, a step\'s earlier rounds and the chart display localized outcome
       ],
       rounds: [
         { id: 'r1', stepId: 'integration', n: 1, state: 'reviewing', outcome: 'Frontend problem', note: 'Button misaligned' },
-        { id: 'r2', stepId: 'code-review', n: 1, state: 'done', outcome: 'Changes needed', note: 'Fix edge case' },
+        { id: 'r2', stepId: 'code-review', sessionId: 'old-review', n: 1, state: 'done', outcome: 'Changes needed', note: 'Fix edge case' },
         { id: 'r3', stepId: 'decide', n: 1, state: 'person' },
         { id: 'r4', stepId: 'code-review', n: 2, state: 'done', outcome: 'Done' },
       ],
@@ -258,7 +258,9 @@ test('the dock, a step\'s earlier rounds and the chart display localized outcome
   assert.deepEqual(answers, [['r3', 'Fix them now', undefined]]);
 
   // A step unfolded: each round before the last one shows its localized outcome.
+  const opened = [];
   const details = open(WorkflowStepDetails, {
+    onOpenSession: id => opened.push(id),
     store: { textSizeIndex: 2, taskViewFor: () => view, readStepThread: async () => undefined },
     hostId: 'mac',
     taskId: 't1',
@@ -269,6 +271,8 @@ test('the dock, a step\'s earlier rounds and the chart display localized outcome
   const detailText = String(textOn(details));
   assert.match(detailText, /第 1 轮 · 需要修改/);
   assert.doesNotMatch(detailText, /Changes needed/);
+  controls(details).find(c => c.label.includes('第 1 轮')).press();
+  assert.deepEqual(opened, ['mac/old-review']);
 
   // TaskFlowchart: edge labels show localized outcomes while edge matching keeps raw names.
   const chart = Object.assign(new TaskFlowchart.struct(), { ...chartProps, taskView: view, lang: 'zh-CN' });
@@ -640,4 +644,50 @@ test('the library and step review explain limits and localized endings before ap
   const simple = parseWorkflowDefinition({ name: 'Old', steps: [{ id: 'a', outcomes: [] }] });
   assert.equal(copy.workflowLimitsText(simple, 'en'), '');
   assert.equal(copy.workflowEndingsText(simple, 'en'), '');
+});
+
+test('a wide workflow step displays the model selected on its own host', () => {
+  const models = [];
+  const { TaskFlowchart } = load('components/TaskFlowchart.ets', {
+    ...pageParts, ModelNameLine: props => models.push(props.words.name),
+  });
+  const view = parseTaskView({
+    id: 't', title: 'Review', status: 'running', workflow: FRONTEND_BACKEND_RAW,
+    steps: FRONTEND_BACKEND_RAW.steps.map(s => ({ id: s.id, name: s.name, state: 'not_reached', rounds: 0 })),
+    rounds: [], needs: [], arrows: [], waiting: [], pins: {},
+  });
+  const store = {
+    modelWordsFor(hostId, agentId, model) {
+      assert.deepEqual([hostId, agentId, model], ['mac', 'codex', 'demo']);
+      return kit.modelNameOnly('Demo');
+    },
+    formatModelChoiceLabel: () => null,
+  };
+  const chart = open(TaskFlowchart, { ...chartProps, store, taskView: view, hostId: 'mac' });
+  const id = chart.layout().nodes.find(node => node.width > 190).id;
+  view.pins = { [id]: { agentId: 'codex', model: 'demo' } };
+  chart.rows = [{ id, who: 'codex', name: 'Check', under: 'Review', look: 'ahead' }];
+  textOn(chart);
+  assert.deepEqual(models, ['Demo']);
+  assert.equal(chart.stepModelWords(id, true).name, '');
+});
+
+test('each round opens its own conversation from the workflow step', () => {
+  const opened = [];
+  const view = {
+    summary: { hostId: 'mac', id: 'run', from: { sessionId: 'source' }, steps: [{ id: 'check' }] },
+    fullRounds: [1, 2, 3].map(n => ({
+      id: 'round-' + n, n, stepId: 'check', sessionId: 'check-' + n, state: 'done',
+    })),
+  };
+  const details = open(WorkflowStepDetails, {
+    store: { textSizeIndex: 2, taskViewFor: () => view, readStepThread: async () => undefined },
+    hostId: 'mac', taskId: 'run', stepId: 'check', lang: 'en', palette: {},
+    onOpenSession: id => opened.push(id),
+  });
+  const rows = controls(details);
+  for (const n of [1, 2]) rows.find(c => c.label.includes(pageParts.returnCopy('en').round.replace('{n}', n))).press();
+  rows.find(c => c.label.includes(pageParts.returnCopy('en').readStep)).press();
+  assert.deepEqual(opened, ['mac/check-1', 'mac/check-2', 'mac/check-3']);
+  details.aboutToDisappear();
 });

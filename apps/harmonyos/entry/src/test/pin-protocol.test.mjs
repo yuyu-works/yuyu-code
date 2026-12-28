@@ -490,3 +490,38 @@ test('demoOnly store stays strictly in memory and never touches paired hosts, ca
 
   assert.deepEqual(diskWrites, []);
 });
+
+test('a workflow and its source are peers with independent pins and unpins', async () => {
+  const { store, callsByHost } = createConnectedStore([{
+    id: 'mac', name: 'Mac', respond(method) {
+      if (method === 'projects.noProject') return { sidebarPins: true };
+      if (method === 'sessions.list') return [{ id: 's', title: 'Notes', agentId: 'codex', projectPath: '/p',
+        status: 'ready', createdAt: AT, updatedAt: AT }];
+      if (method === 'tasks.list') return [{ id: 't', title: 'Run', workflowId: 'w', workflowName: 'W',
+        from: { sessionId: 's' }, projectPath: '/p', status: 'running', createdAt: AT, updatedAt: AT, steps: [] }];
+      return {};
+    },
+  }]);
+  await flush();
+  const pins = () => {
+    const groups = kit.buildHomeGroups(store.sessions, store.tasks, [], 'mac');
+    const rows = groups.running.concat(groups.needsYou, groups.recent);
+    assert.equal(rows.length, 2);
+    const source = rows.find(n => n.session?.id === 'mac/s');
+    const task = rows.find(n => n.task?.id === 't');
+    assert.equal(task.task.from.sessionId, 's');
+    assert.equal(task.children.some(row => row.session?.id === source.session.id), false);
+    return [source.pinScope, task.pinScope];
+  };
+  assert.deepEqual(pins(), [undefined, undefined]);
+  assert.equal(await store.pinSession('mac/s', true, 'sidebar'), true);
+  assert.equal(await store.pinTask('mac', 't', true, 'project'), true);
+  assert.deepEqual(pins(), ['sidebar', 'project']);
+  callsByHost.mac.length = 0;
+  assert.equal(await store.pinTask('mac', 't', false), true);
+  assert.deepEqual(pins(), ['sidebar', undefined]);
+  assert.equal(await store.pinTask('mac', 't', true, 'sidebar'), true);
+  assert.equal(await store.pinSession('mac/s', false), true);
+  assert.deepEqual(pins(), [undefined, 'sidebar']);
+  assert.deepEqual(callsByHost.mac.map(c => c.method), ['tasks.update', 'tasks.update', 'sessions.pin']);
+});

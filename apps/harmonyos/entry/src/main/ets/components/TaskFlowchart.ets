@@ -23,6 +23,7 @@ import { workflowSourceIcon, workflowSourceName } from '../yuyu/YuyuWorkflowSour
 import type { WorkflowSource } from '../yuyu/YuyuWorkflowSource';
 import { DottedGround } from './DottedGround';
 import { TurnDots } from './TurnDots';
+import type { AppStore } from '../state/AppStore';
 import { ModelNameLine } from './ComposerParts';
 import { WorkflowWhoMark } from './WorkflowCardParts';
 import { YuyuIcon } from './YuyuIcon';
@@ -248,6 +249,8 @@ struct FlowEnd {
 
 @Component
 export struct TaskFlowchart {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
   @Prop @Watch('draw') taskView: TaskViewSummary;
   @Prop rows: WorkflowStepRow[] = [];
   @Prop source: WorkflowSource;

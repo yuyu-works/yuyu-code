@@ -195,7 +195,8 @@ test('a request that takes the place of the composer waits before it can be answ
   assert.match(session, /this\.dockPlace\.ask\(\);\s*this\.suppressedDockSignature = '';/);
   assert.match(bot, /@Watch\('onStoreChanged'\) store/);
   assert.match(bot, /onStoreChanged\(\): void \{[\s\S]*?this\.syncDockPlace\(\);/);
-  assert.match(task, /@Watch\('syncDockPlace'\) store/);
+  assert.match(task, /@Watch\('follow'\) store/);
+  assert.match(task, /follow\(\): void \{\s*this\.syncDockPlace\(\);/);
   assert.equal(count(session, /arrival: this\.dockPlace\.entry/g), 1);
   assert.equal(count(bot, /arrival: this\.dockPlace\.entry/g), 2, 'an empty chat has an approval dock of its own');
   assert.equal(count(task, /arrival: this\.dockPlace\.entry/g), 1);

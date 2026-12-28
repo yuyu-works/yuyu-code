@@ -854,6 +854,7 @@ export struct TaskScreen {
       this.Waiting(220);
     } else {
       TaskFlowchart({
+        store: this.store, hostId: this.hostId,
         taskView: this.taskView()!,
         rows: this.rows(),
         source: this.source(),

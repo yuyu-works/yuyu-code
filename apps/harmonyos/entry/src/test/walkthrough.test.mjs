@@ -22,7 +22,7 @@ test('session cards and project rows translate known reasons and hide unknown on
   };
   const { HomeSessionNodeCard, homeWorkflowLine } = load('components/HomeTreeRows.ets', deps);
   const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', { ...deps, homeWorkflowLine });
-  const store = { homeFolds: {}, tasks: [], pendingAsksBySession: {}, isSessionMuted: () => false, subSessionStats: () => undefined,
+  const store = { onPhoneClock: (_hostId, at) => at, homeFolds: {}, tasks: [], pendingAsksBySession: {}, isSessionMuted: () => false, subSessionStats: () => undefined,
     swarmSidebarMembersFor: () => [], isHostConnected: () => true };
   for (const [needsYouReason, en, zh] of [
     ['awaiting_permission', 'Needs approval', '等待批准'],
