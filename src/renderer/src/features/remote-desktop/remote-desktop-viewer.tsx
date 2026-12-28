@@ -70,6 +70,7 @@ import {
 import { LoadingDots } from '@renderer/features/settings/loading'
 import { Segmented } from '@renderer/features/settings/segmented'
 import { SHEET_HEAD } from '@renderer/features/shell/sheet'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
   attachRemoteDesktopViewer,
@@ -286,7 +287,8 @@ export function RemoteDesktopViewer({
   const consent = session?.relayConsent
   const viewerId = session?.viewerId ?? null
   const privacy = session?.privacy
-  const privacyControl = privacy && privacyButton(privacy, phase === 'live' && viewerId !== null)
+  const privacyControl =
+    privacy && privacyButton(privacy, phase === 'live' && viewerId !== null, isWeb)
   const privacyTitle =
     privacy?.state === 'on'
       ? privacy.removable
@@ -715,7 +717,7 @@ export function RemoteDesktopViewer({
       fullscreen.active,
       showShortcutAccess,
     ].join('|'),
-    !!privacy,
+    privacyControl?.visible ?? false,
   )
   const fullscreenLabel = t(fullscreen.active ? 'viewer.exitFullscreen' : 'viewer.fullscreen')
   const toggleFullscreen = (): void => {
@@ -895,7 +897,7 @@ export function RemoteDesktopViewer({
             <span>{t('viewer.readOnly')}</span>
           </button>
 
-          {privacyControl && (
+          {privacyControl?.visible && (
             <button
               type="button"
               className="k-rd-toggle-btn k-rd-bar-privacy"
@@ -1010,7 +1012,7 @@ export function RemoteDesktopViewer({
                   {showShortcutAccess && <ShortcutAccess menu />}
                 </>
               )}
-              {privacyControl && folded.includes('privacy') && (
+              {privacyControl?.visible && folded.includes('privacy') && (
                 <DropdownMenuCheckboxItem
                   checked={privacyControl.pressed}
                   disabled={privacyControl.disabled}
