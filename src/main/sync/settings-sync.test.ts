@@ -180,6 +180,24 @@ async function settle(vault: FakeVault, devices: Device[]) {
 }
 
 describe('settings sync between devices (#8680)', () => {
+  it('leaves a pending settings group alone while taking another one', async () => {
+    const { vault, a, b } = await pair()
+    a.set(MODELS, { codex: ['base', 'added'] })
+    a.set(THEME, 'dark')
+    await a.sync()
+    const get = vault.get.bind(vault)
+    vault.get = async (domain, itemId) => {
+      if (itemId === 'workflow') throw new SyncBackendError('blob_pending', 'waiting')
+      return get(domain, itemId)
+    }
+    expect(await b.sync()).toMatchObject({ pushed: 0, pulled: 1 })
+    expect(b.get(THEME)).toBe('dark')
+    expect(b.get(MODELS)).toEqual({ codex: ['base'] })
+    vault.get = get
+    expect(await b.sync()).toMatchObject({ pushed: 0, pulled: 1 })
+    expect(b.get(MODELS)).toEqual(a.get(MODELS))
+  })
+
   it('keeps the custom model each device added', async () => {
     const { vault, a, b } = await pair()
     a.set(MODELS, { codex: ['base', 'from-a'] })
@@ -1052,6 +1070,22 @@ describe('settings newer than 0.1.96 (#9593)', () => {
     expect(a.adapter.settings.idleSessions).toEqual({ ...both, compact: true })
     expect((await cloud('agent-defaults')).idleSessions?.value).toEqual(both)
   })
+})
+
+it('syncs packaged icons through the existing appIcon field only', async () => {
+  const { vault, device, cloud } = setup()
+  const icon = 'appearance.appIcon'
+  const a = await device('dev_a', { appearance: { appIcon: 'ink', theme: 'system' } })
+  await a.sync()
+  const b = await device('dev_b', { appearance: { appIcon: 'kettu', theme: 'system' } })
+  await settle(vault, [a, b])
+  a.set(icon, 'origami-night')
+  await a.sync()
+  await settle(vault, [a, b])
+  expect(b.get(icon)).toBe('origami-night')
+  const fields = await cloud('appearance')
+  expect(fields[icon]?.value).toBe('origami-night')
+  expect(fields['appearance.appIcon.choice']).toBeUndefined()
 })
 
 describe('what closing the window does, with a device on 0.1.96 (#8675)', () => {

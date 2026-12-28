@@ -389,7 +389,7 @@ struct SkillFilesViewerPage: View {
       }
     }
     .deskForm()
-    .navigationTitle(Text(verbatim: MarketText.title(name)))
+    .yuyuNavigationTitle(Text(verbatim: MarketText.title(name)), ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
   }
 }

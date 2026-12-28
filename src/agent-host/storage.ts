@@ -1,17 +1,15 @@
 // The host's JSON files: versioned, migrated at load, written atomically and debounced.
 
+import { workflowReturnsOf, type WorkflowReturn } from './sessions/workflow-returns'
 import { access, copyFile, link, open, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
-  isPinnedSessionSortMode,
-  isSessionSortMode,
-  MAX_PINNED_PROJECT_ORDER,
-  MAX_SESSION_ORDER,
   sanitizeContinuePaused,
   type AgentAccount,
   type AgentUpdate,
   type LastTurn,
+  type PinnedProjectSortMode,
   type PinnedSessionSortMode,
   type PlanLimit,
   type ProviderBalance,
@@ -22,11 +20,11 @@ import {
 import {
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
-  isSetupMinutes,
   type ProjectWorktreeSettings,
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
+import { parsePendingIdleReports, type PendingIdleReport } from './sessions/idle-reports'
 import { BOT_ROLE_ID } from '@shared/bot-channel-roles'
 import { storedDelivery } from '@shared/routine-delivery'
 import { isRoutineHold } from '@shared/routine-hold'
@@ -57,15 +55,13 @@ import {
   type AgentProviderTerminalConfig,
 } from '@shared/agent-providers'
 import { isProviderProtocol } from '@shared/providers'
-import {
-  parseProjectGroups,
-  sanitizeProjectGroupId,
-  type ProjectGroup,
-} from '@shared/project-groups'
-import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
-import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
+import type { ProjectGroup } from '@shared/project-groups'
+import type { ProjectIcon } from '@shared/project-icon'
+import type { ProjectScript } from '@shared/project-scripts'
+import { parseProjectsFile } from './storage/projects'
 import { isSessionFailureReason, sanitizeRetryAt } from '@shared/session-failure'
 import { isStepMode, parseStepAllowedPaths, type SessionTaskRef } from '@shared/workflow'
+import { parseCommentBatchMessage } from '@shared/artifact-comments'
 import {
   isAgentId,
   isQueuedComments,
@@ -117,11 +113,12 @@ import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
+import { sideRecordOf, type SideRecord } from './sessions/side-record'
 import { isTurnOrigin, isTurnSource, queuedSource, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
-import { launchCwdField, mappedPathField } from './mapped-paths'
+import { launchCwdField } from './mapped-paths'
 import { agentCopiesOf, type AgentDirCopy } from './worktrees/agent-copies'
 
 export type LogFn = (
@@ -688,6 +685,7 @@ export interface ProjectRecord {
   addedAt: number
   lastOpenedAt: number
   pinnedAt?: number
+  pinScope?: 'sidebar'
   archivedAt?: number // when the user archived it; hidden from the sidebar while set
   order?: number // its place once the user moved a project on this host; earlier ones come first
   /** Optional sidebar project group ID on this host (omitted when ungrouped). */
@@ -728,11 +726,14 @@ export interface ProjectsFile {
   projects: ProjectRecord[]
   projectGroups?: ProjectGroup[]
   noProjectPinnedAt?: number // when the user pinned the No project group
+  noProjectPinScope?: 'sidebar'
   noProjectSessionSort?: SessionSortMode
   noProjectSessionOrder?: string[]
   pinnedSessionSort?: PinnedSessionSortMode
   pinnedSessionOrder?: string[]
+  pinnedProjectSort?: PinnedProjectSortMode
   pinnedProjectOrder?: string[]
+  pinnedBotOrder?: string[]
   /** The moves on other hosts that `pinnedProjectOrder` has followed, by id. */
   followedMoves?: string[]
   /** The Bots' own folders that were listed by mistake have been taken out. */
@@ -767,6 +768,8 @@ export interface SessionRecord {
   scratch?: true
   /** Primary path of the owning project when `projectPath` is an additional source folder. */
   projectOwner?: string
+  /** Chosen under shared-folder rules. Legacy owners were inferred before folders could overlap. */
+  projectOwnerChosen?: true
   /** Authorized directory snapshot captured when the session was created (omitted for single-folder sessions). */
   folders?: string[]
   title: string | null
@@ -865,12 +868,16 @@ export interface SessionRecord {
   botDelivery?: BotDelivery
   /** When the user last sent that session on, which its home counts as the work starting again. */
   botResumedAt?: number
+  side?: SideRecord // set on a side chat of the session `parentId` names, which is in no list
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
   resumeWorktreeQueue?: true // keep an unpaused queue waiting for setup across idle release
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession?: QueuedPrompt[]
+  /** Callers that got a "not idle" report and await one final idle or terminal notification. */
+  pendingIdleReports?: PendingIdleReport[]
+  workflowReturns?: WorkflowReturn[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
@@ -963,6 +970,8 @@ export interface SessionRecord {
   instructionsAhead?: true
   /** How its last turn ended; cleared when a turn starts. */
   lastTurn?: LastTurn
+  /** Host-only fingerprint of the account, session and turn that produced a quota pause. */
+  limitActivityOwner?: string
   /** 用户主动点击「不自动继续」取消自动续跑的限额窗口签名；仅在用户主动发起新回合/重试或限额窗口变更时清除。 */
   cancelledLimit?: CancelledLimitWindow
   /** An edit from a message set the turns from it aside; its agent's session is cut at the next send. */
@@ -1009,6 +1018,8 @@ export interface SessionRecord {
   unsureFrom?: FromSession
   /** The last message of a shared app the session took, by the ID its channel gave it. */
   channelMessage?: string
+  /** Original effort kept while a provider model refresh temporarily drops that level. */
+  providerWantedEffort?: string
 }
 
 /** 用户主动取消自动继续时对应的限额窗口签名（窗口标识 + 重置时间）。 */
@@ -1073,6 +1084,11 @@ export interface PendingCarry {
   /** The values chosen for it, set once its session opens. */
   values?: Record<string, string | boolean>
   /**
+   * Keys inside `values` carried over from the prior session (e.g. displayed permission mode on
+   * provider handoff) that must not overwrite the agent's remembered defaults when applied.
+   */
+  skipRemember?: string[]
+  /**
    * Lowest-precedence takeover fallbacks (below remembered options and startMode), such as
    * same-harness mode/thought_level carryover or Bot chat level defaults.
    */
@@ -1113,13 +1129,10 @@ export interface SessionsFile {
 export interface AgentsFile {
   version: 1
   /**
-   * `apiKey`: Kettu handed the agent's harness an API key, which only it keeps. `signIn`: the
-   * sign-in method the agent's last answer showed, for one that names it only that way.
-   * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
-   * `limitsOwner`: hashes of the account the limits are for.
-   * `usageRefusedAt`: when the harness's own usage command last refused the account for its
-   * region, which leaves `limits` to its sessions. `subscription`: when the account's ends, and
-   * whether it has stopped.
+   * Only the harness keeps the API key. `signIn` names the method it last reported.
+   * `acceptedEmail` identifies a shared sign-in the user confirmed. `limitsOwner` holds hashes.
+   * After a regional refusal (`usageRefusedAt`), only sessions supply limits.
+   * `subscription` holds dates and refusals. Delivery receipts belong to each recipient.
    */
   agents: Partial<
     Record<
@@ -1497,115 +1510,11 @@ const isNullable =
   (value: unknown): value is V | null =>
     value === null || guard(value)
 
-export const parseProjectsFile: lists.SyncParser<ProjectsFile> = (data, damaged) => {
-  if (!Array.isArray(data.projects)) return 'projects is not a list'
-  const projectGroups = parseProjectGroups(data.projectGroups)
-  const validGroupIds = new Set(projectGroups.map((group) => group.id))
-  const projects: ProjectRecord[] = []
-  for (const [index, item] of data.projects.entries()) {
-    if (
-      !isRecord(item) ||
-      !isString(item.path) ||
-      !isString(item.name) ||
-      !isTime(item.addedAt) ||
-      !isTime(item.lastOpenedAt)
-    ) {
-      if (!damaged) return `project ${index} is malformed`
-      damaged(item)
-      continue
-    }
-    const uniqueStrings = (raw: unknown, exclude?: string): string[] =>
-      Array.isArray(raw)
-        ? [...new Set(raw.filter((v): v is string => isString(v) && v !== '' && v !== exclude))]
-        : []
-    const folders = uniqueStrings(item.folders, item.path)
-    const ignoreRepositories = uniqueStrings(item.ignoreRepositories)
-    const rememberedRepositories = uniqueStrings(item.rememberedRepositories)
-    const icon = parseProjectIcon(item.icon)
-    const scripts = parseProjectScripts(item.scripts)
-    const sessionOrder = parseSessionOrder(item.sessionOrder)
-    const groupId = sanitizeProjectGroupId(item.groupId, validGroupIds)
-    projects.push({
-      path: item.path,
-      ...mappedPathField(item.mappedPath, item.path),
-      name: item.name,
-      ...(item.customName === true ? { customName: true as const } : {}),
-      ...(icon ? { icon } : {}),
-      ...(scripts.length > 0 ? { scripts } : {}),
-      ...(folders.length > 0 ? { folders } : {}),
-      ...(ignoreRepositories.length > 0 ? { ignoreRepositories } : {}),
-      ...(rememberedRepositories.length > 0 ? { rememberedRepositories } : {}),
-      addedAt: item.addedAt,
-      lastOpenedAt: item.lastOpenedAt,
-      ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
-      ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
-      ...(Number.isSafeInteger(item.order) && (item.order as number) >= 0
-        ? { order: item.order as number }
-        : {}),
-      ...(groupId ? { groupId } : {}),
-      ...(isSessionSortMode(item.sessionSort) && item.sessionSort !== 'activity'
-        ? { sessionSort: item.sessionSort }
-        : {}),
-      ...(sessionOrder.length > 0 ? { sessionOrder } : {}),
-      ...projectWorktreeOf(item.worktree),
-    })
-  }
-  const noProjectSessionOrder = parseSessionOrder(data.noProjectSessionOrder)
-  const pinnedSessionOrder = parseSessionOrder(data.pinnedSessionOrder)
-  const pinnedProjectOrder = parsePinnedProjectOrder(data.pinnedProjectOrder)
-  const followedMoves = Array.isArray(data.followedMoves) ? data.followedMoves.filter(isString) : []
-  return {
-    version: 1,
-    projects,
-    ...(projectGroups.length > 0 ? { projectGroups } : {}),
-    ...(isTime(data.noProjectPinnedAt) ? { noProjectPinnedAt: data.noProjectPinnedAt } : {}),
-    ...(isSessionSortMode(data.noProjectSessionSort) && data.noProjectSessionSort !== 'activity'
-      ? { noProjectSessionSort: data.noProjectSessionSort }
-      : {}),
-    ...(noProjectSessionOrder.length > 0 ? { noProjectSessionOrder } : {}),
-    ...(isPinnedSessionSortMode(data.pinnedSessionSort) && data.pinnedSessionSort !== 'pin'
-      ? { pinnedSessionSort: data.pinnedSessionSort }
-      : {}),
-    ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
-    ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
-    ...(followedMoves.length > 0 ? { followedMoves } : {}),
-    ...(data.botWorkspacesSorted === true ? { botWorkspacesSorted: true } : {}),
-  }
-}
-
-function parsePinnedProjectOrder(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const entry of value) {
-    if (
-      !isString(entry) ||
-      entry === '' ||
-      entry.length > MAX_WORKTREE_REPO_PATH_CHARS ||
-      entry.includes('\0') ||
-      seen.has(entry)
-    ) {
-      continue
-    }
-    seen.add(entry)
-    out.push(entry)
-    if (out.length >= MAX_PINNED_PROJECT_ORDER) break
-  }
-  return out
-}
-
-function parseSessionOrder(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const entry of value) {
-    if (!isString(entry) || entry === '' || seen.has(entry)) continue
-    seen.add(entry)
-    out.push(entry)
-    if (out.length >= MAX_SESSION_ORDER) break
-  }
-  return out
-}
+export {
+  parseProjectsFile,
+  MAX_WORKTREE_COPY_PATHS,
+  MAX_WORKTREE_REPOSITORIES,
+} from './storage/projects'
 
 // A queue that does not parse is dropped rather than failing the whole index.
 export function queuedItemsOf(value: unknown, onMalformed?: () => void): QueuedPrompt[] {
@@ -1639,20 +1548,23 @@ function unsureFromOf(value: unknown): { unsureFrom?: FromSession } {
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt, onMalformed?: () => void): QueuedPrompt[] {
-  const { from, comments, channel, interSessionKind, source, madeAt, ...kept } =
+  const { from, comments, commentBatch, channel, interSessionKind, source, madeAt, ...kept } =
     item as QueuedPrompt & {
       from?: unknown
       comments?: unknown
+      commentBatch?: unknown
       channel?: unknown
       interSessionKind?: unknown
       source?: unknown
     }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
+  const parsedBatch = parseCommentBatchMessage(commentBatch)
+  const withBatch = parsedBatch ? { ...withComments, commentBatch: parsedBatch } : withComments
   const parsedChannel = parseFromChannel(channel)
   // One kept by an older version may still hold what a command of the owner's expanded to.
   const withChannel = parsedChannel
-    ? { ...withComments, content: withoutCommands(kept.content), channel: parsedChannel }
-    : withComments
+    ? { ...withBatch, content: withoutCommands(kept.content), channel: parsedChannel }
+    : withBatch
   const withKind: QueuedPrompt =
     interSessionKind === 'notification' || interSessionKind === 'directive'
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
@@ -1738,6 +1650,9 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
   return {
     lastTurn: {
       reason: value.reason as LastTurn['reason'],
+      ...(typeof value.botTurnId === 'string' && value.botTurnId
+        ? { botTurnId: value.botTurnId }
+        : {}),
       endedAt: value.endedAt,
       ...(typeof value.workedMs === 'number' &&
       Number.isFinite(value.workedMs) &&
@@ -2108,6 +2023,9 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
         ),
       )
     : null
+  const skipRemember = Array.isArray(value.skipRemember)
+    ? value.skipRemember.filter((item): item is string => isString(item) && item !== '')
+    : null
   const maxRank =
     value.maxRank === 1 || value.maxRank === 2 || value.maxRank === 3 || value.maxRank === 4
       ? (value.maxRank as ModeRank)
@@ -2118,55 +2036,14 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
       fromTurn: value.fromTurn,
       ...(value.summarize === true ? { summarize: true } : {}),
       ...(values && Object.keys(values).length > 0 ? { values } : {}),
+      ...(skipRemember && skipRemember.length > 0 ? { skipRemember } : {}),
       ...(fallbackValues && Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
       ...(maxRank !== undefined ? { maxRank } : {}),
     },
   }
 }
 
-export const MAX_WORKTREE_COPY_PATHS = 100
-export const MAX_WORKTREE_REPOSITORIES = 128
-const MAX_BRANCH_TEMPLATE = 200
-const MAX_SETUP_COMMAND = 8192
-const MAX_WORKTREE_REPO_PATH_CHARS = 32_767
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
-
-/** A project's worktree settings, key by key; one that does not read is dropped alone. */
-function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktreeSettings> } {
-  if (!isRecord(value)) return {}
-  const worktree: Partial<ProjectWorktreeSettings> = {}
-  const { branchTemplate, copy, setup, waitForSetup, repositories, defaultWorkspace } = value
-  if (isString(branchTemplate) && branchTemplate.length <= MAX_BRANCH_TEMPLATE) {
-    worktree.branchTemplate = branchTemplate
-  }
-  if (Array.isArray(copy)) {
-    worktree.copy = copy
-      .filter((item): item is string => isString(item) && item !== '' && item.length <= 1024)
-      .slice(0, MAX_WORKTREE_COPY_PATHS)
-  }
-  if (setup === null || (isString(setup) && setup.length <= MAX_SETUP_COMMAND)) {
-    worktree.setup = setup
-  }
-  if (typeof waitForSetup === 'boolean') worktree.waitForSetup = waitForSetup
-  if (repositories === 'all') {
-    worktree.repositories = 'all'
-  } else if (Array.isArray(repositories)) {
-    worktree.repositories = [
-      ...new Set(
-        repositories.filter(
-          (item): item is string =>
-            isString(item) && item !== '' && item.length <= MAX_WORKTREE_REPO_PATH_CHARS,
-        ),
-      ),
-    ].slice(0, MAX_WORKTREE_REPOSITORIES)
-  }
-  if (defaultWorkspace === 'local' || defaultWorkspace === 'worktree') {
-    worktree.defaultWorkspace = defaultWorkspace
-  }
-  if (value.botsOnCurrentBranch === true) worktree.botsOnCurrentBranch = true
-  if (isSetupMinutes(value.setupMinutes)) worktree.setupMinutes = value.setupMinutes
-  return Object.keys(worktree).length > 0 ? { worktree } : {}
-}
 
 // A worktree that does not read must never let the session fall back to its project's folder.
 const UNREADABLE_WORKTREE: WorktreeRecord = {
@@ -2462,7 +2339,10 @@ export function parseSessionsFile(
       ...launchCwdField(item.launchCwd),
       ...(item.scratch === true ? { scratch: true as const } : {}),
       ...(isString(item.projectOwner) && item.projectOwner !== ''
-        ? { projectOwner: item.projectOwner }
+        ? {
+            projectOwner: item.projectOwner,
+            ...(item.projectOwnerChosen === true ? { projectOwnerChosen: true as const } : {}),
+          }
         : {}),
       ...sessionFoldersOf(item.folders),
       title: item.title,
@@ -2526,6 +2406,7 @@ export function parseSessionsFile(
       ...(isTime(item.botResumedAt) ? { botResumedAt: item.botResumedAt } : {}),
       description: item.description,
       branch: item.branch,
+      ...parsePendingIdleReports(item.pendingIdleReports),
       ...(waits && item.resumeWorktreeQueue === true ? { resumeWorktreeQueue: true as const } : {}),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
@@ -2543,13 +2424,13 @@ export function parseSessionsFile(
       ...configValuesOf(item.config),
       ...(item.pendingFirstStart === true ? { pendingFirstStart: true as const } : {}),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
-      ...(isTime(item.pinnedAt) &&
-      item.pinScope === 'project' &&
-      item.scratch !== true &&
-      origin === 'user'
+      ...(isTime(item.pinnedAt) && item.pinScope === 'project' && origin === 'user'
         ? { pinScope: 'project' as const }
-        : {}),
+        : isTime(item.pinnedAt) && item.pinScope === 'sidebar'
+          ? { pinScope: 'sidebar' as const }
+          : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...sideRecordOf(item.side),
       ...(origin === 'bot_main' ? movedChatFields(item.movedChat, item.archivedAt) : {}),
       ...(isTime(item.unarchivedAt) ? { unarchivedAt: item.unarchivedAt } : {}),
       ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0
@@ -2564,6 +2445,7 @@ export function parseSessionsFile(
       ...dismissedReferencesOf(item.dismissedReferences),
       ...earlierOf(item.earlier),
       ...carryOf(item.carry),
+      ...workflowReturnsOf(item.workflowReturns),
       ...worktreeOf(item.worktree),
       ...agentWorktreeOf(item.agentWorktree),
       ...(item.folderMoved === true ? { folderMoved: true as const } : {}),
@@ -2587,6 +2469,9 @@ export function parseSessionsFile(
         : {}),
       ...(item.instructionsAhead === true ? { instructionsAhead: true as const } : {}),
       ...lastTurnOf(item.lastTurn),
+      ...(isString(item.limitActivityOwner) && /^[a-f0-9]{64}$/.test(item.limitActivityOwner)
+        ? { limitActivityOwner: item.limitActivityOwner }
+        : {}),
       ...cancelledLimitOf(item.cancelledLimit),
       ...rewoundOf(item.rewound),
       ...carriedOf(item.carried),
@@ -2611,6 +2496,9 @@ export function parseSessionsFile(
       ...(isMessageContent(item.unsureMessage) ? { unsureMessage: item.unsureMessage } : {}),
       ...unsureFromOf(item.unsureFrom),
       ...(isString(item.channelMessage) ? { channelMessage: item.channelMessage } : {}),
+      ...(isString(item.providerWantedEffort) && item.providerWantedEffort !== ''
+        ? { providerWantedEffort: item.providerWantedEffort }
+        : {}),
     })
   }
   return {

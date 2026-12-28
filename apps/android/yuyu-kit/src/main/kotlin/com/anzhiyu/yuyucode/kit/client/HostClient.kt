@@ -56,6 +56,8 @@ class HostClient(
     /** Told of every session snapshot read, with when it was asked for by [nowMs]. */
     private val onSnapshot: (snapshot: SessionSnapshot, sentAtMs: Long) -> Unit = { _, _ -> },
 ) {
+    internal val sharing by lazy { ShareState(channel.pendingPublishes ?: PendingPublishes()) }
+
     /** Sends an RPC request and decodes the strongly typed result; throws if empty/null. */
     internal suspend inline fun <reified T> call(
         method: String,
@@ -412,9 +414,21 @@ class HostClient(
         val summarize: Boolean = false,
     )
 
-    suspend fun retry(sessionId: String, switchAgent: RetrySwitchAgent? = null) {
-        send("sessions.retry", buildJsonObject {
+    data class RetryTarget(val noticeId: String, val turnId: String)
+
+    suspend fun retry(
+        sessionId: String,
+        switchAgent: RetrySwitchAgent? = null,
+        failure: RetryTarget? = null,
+    ): Boolean {
+        val result = request("sessions.retry", buildJsonObject {
             put("sessionId", sessionId)
+            if (failure != null) {
+                put("failure", buildJsonObject {
+                    put("noticeId", failure.noticeId)
+                    put("turnId", failure.turnId)
+                })
+            }
             if (switchAgent != null) {
                 put("switchAgent", buildJsonObject {
                     put("agentId", switchAgent.agentId)
@@ -424,6 +438,7 @@ class HostClient(
                 })
             }
         })
+        return result != JsonPrimitive("skipped")
     }
 
     suspend fun setConfigOption(sessionId: String, optionId: String, value: ConfigValue) {

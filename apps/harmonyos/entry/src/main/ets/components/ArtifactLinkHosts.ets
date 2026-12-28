@@ -1,12 +1,13 @@
 import type { ArtifactSummary, MarkdownBlock } from '@yuyu/kit';
 import { ArtifactViewerPage } from '../pages/ArtifactViewerPage';
 import type { AppStore } from '../state/AppStore';
+import type { RevisionTarget } from '../state/ArtifactRevision';
 import { backSteps } from '../state/BackSteps';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { MarkdownText } from './MarkdownText';
 
-interface LinkedArtifact {
+export interface LinkedArtifact {
   art: ArtifactSummary;
   inTrash: boolean;
   place: string;
@@ -21,11 +22,13 @@ export struct EmbeddedArtifactViewer {
   @Prop initialPlace: string = '';
   @Prop initialSheet: string = '';
   @Prop openLatest: boolean = false;
+  @Prop ownToasts: boolean = true;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   onClose: () => void = () => {};
   onOpenSession?: (sessionId: string) => void;
+  onRevise?: (target: RevisionTarget, prompt: string) => void;
   @State private linked: LinkedArtifact | undefined = undefined;
   private pending: number | undefined = undefined;
 
@@ -55,11 +58,13 @@ export struct EmbeddedArtifactViewer {
       initialPlace: this.linked?.place ?? this.initialPlace,
       initialSheet: this.linked === undefined ? this.initialSheet : '',
       openLatest: this.linked !== undefined || this.openLatest,
+      ownToasts: this.ownToasts,
       palette: this.palette,
       language: this.language,
       isDark: this.isDark,
       onClose: this.onClose,
       onOpenSession: (session: string): void => this.onOpenSession?.(session),
+      onRevise: this.onRevise,
       onOpenArtifactLink: this.source().length > 0 ? (url: string): void => this.follow(url) : undefined,
     });
   }

@@ -1,13 +1,109 @@
 // Reads the file of hand-offs entry by entry, so one that is damaged never costs the others.
 
 import type { BotHandoffView } from '@shared/bots'
+import { fullAccessHolds, isTurnOrigin, leastTrusted, type TurnOrigin } from '../turn-origin'
 import type { UnreadableEntries, UnreadableEntry } from '../unreadable'
+import type { HandoffDeletion } from './records/calls'
 import type { BotChildHandoffOutcome, BotHandoffRecord } from './storage'
+
+export interface HandoffHistoryEntry extends BotHandoffView {
+  /** History drops the request ids, so a later lookup cannot see a gap at settlement. */
+  allRequestsPresent?: boolean
+  /** Retain the least trusted source, even if one of the works later disappears. */
+  workOrigin?: TurnOrigin
+  workCount?: number
+}
+
+export function historyView(entry: HandoffHistoryEntry): BotHandoffView {
+  const view = { ...entry }
+  delete view.allRequestsPresent
+  delete view.workOrigin
+  delete view.workCount
+  return view
+}
+
+/** Surviving work can lower trust, but cannot establish ownership for a missing part. */
+export function historyOrigin(
+  entry: HandoffHistoryEntry,
+  count: number,
+  current: TurnOrigin | undefined,
+): TurnOrigin | undefined {
+  const origin = leastTrusted(entry.workOrigin, current)
+  return entry.workCount !== count && fullAccessHolds(origin) ? undefined : origin
+}
 
 export interface HandoffLedger {
   handoffs: BotHandoffRecord[]
-  history: BotHandoffView[]
+  history: HandoffHistoryEntry[]
   requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
+}
+
+export function handoffRequestIds(
+  handoff: Pick<BotHandoffRecord, 'requestId' | 'requestIds'>,
+): string[] {
+  const { requestId, requestIds } = handoff
+  return requestId && !requestIds.includes(requestId) ? [requestId, ...requestIds] : requestIds
+}
+
+/** Only immutable identifiers, never the prompt, result or permissions of the work. */
+function deletionIdentity(handoff: BotHandoffRecord, requestId: string): string {
+  return JSON.stringify([
+    requestId,
+    handoff.botId,
+    handoff.id,
+    handoff.createdAt,
+    handoff.entryId,
+    handoff.sourceSessionId,
+    handoff.fromBotId,
+    handoff.sourceRequestId,
+    handoff.parentHandoffId,
+  ])
+}
+
+export function handoffDeletions(
+  handoffs: Iterable<BotHandoffRecord>,
+  removed: ReadonlyMap<string, string>,
+): HandoffDeletion[] {
+  const links: HandoffDeletion[] = []
+  if (!removed.size) return links
+  for (const handoff of handoffs) {
+    for (const requestId of handoffRequestIds(handoff)) {
+      if (removed.get(requestId) !== handoff.botId) continue
+      links.push({
+        requestId,
+        id: handoff.id,
+        at: handoff.createdAt,
+        json: deletionIdentity(handoff, requestId),
+      })
+    }
+  }
+  return links
+}
+
+/** Keep the links for origin checks, even after the work itself goes. */
+export function markDeletedHandoffWork(
+  handoffs: ReadonlyMap<string, BotHandoffRecord>,
+  deletions: readonly HandoffDeletion[],
+  missing: (id: string) => boolean,
+): boolean {
+  let changed = false
+  for (const { requestId, id, at, json } of deletions) {
+    const handoff = handoffs.get(id)
+    if (
+      !handoff ||
+      handoff.createdAt !== at ||
+      deletionIdentity(handoff, requestId) !== json ||
+      !handoffRequestIds(handoff).includes(requestId) ||
+      !missing(requestId) ||
+      handoff.deletedRequestIds?.includes(requestId)
+    ) {
+      continue
+    }
+    handoff.deletedRequestIds ??= []
+    handoff.deletedRequestIds.push(requestId)
+    changed = true
+  }
+  return changed
 }
 
 interface Parsers {
@@ -69,7 +165,16 @@ export function readHandoffLedger(
     })
   const ledger: HandoffLedger = {
     handoffs: read('handoffs', parse.handoff),
-    history: read('history', parse.view),
+    history: read('history', (value) => {
+      const view = parse.view(value)
+      if (!view || !isRecord(value)) return null
+      return {
+        ...view,
+        allRequestsPresent: value.allRequestsPresent === true,
+        workOrigin: isTurnOrigin(value.workOrigin) ? value.workOrigin : undefined,
+        workCount: typeof value.workCount === 'number' ? value.workCount : undefined,
+      }
+    }),
     requestChildHandoffs: {},
   }
   const outcomes = read('outcomes', (value) => {

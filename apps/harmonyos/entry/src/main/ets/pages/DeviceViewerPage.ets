@@ -35,7 +35,10 @@ import { parseMobileDeviceWireEvent } from '../state/MobileDeviceProtocol';
 import type { HostWireEvent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { sessionStrings } from '../theme/SessionStrings';
 import { terminalDevicesCopy } from '../theme/TerminalDevicesStrings';
+import { ChoiceMenu } from '../components/ChoiceMenu';
+import type { ChoiceMenuItem } from '../components/ChoiceMenu';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
   DeviceKeysSheetView,
@@ -90,6 +93,8 @@ export struct DeviceViewerPage {
   @State private keysSheetOpen: boolean = false;
   @State private busy: boolean = false;
   @State private controlBusy: boolean = false;
+  private controlGeneration: number = 0;
+  private controlGuard?: () => boolean;
   @State private tapGuardOpen: boolean = false;
   private savingScreenshot: boolean = false;
   @State private recording: boolean = false;
@@ -135,7 +140,14 @@ export struct DeviceViewerPage {
   onStart?: (device: MobileDeviceInfo) => void;
   onDeviceChange?: (next: MobileDeviceInfo) => void;
 
+  private openedScope?: string;
+
+  private sameServer(): boolean {
+    return this.openedScope === this.store.hostViewScope;
+  }
+
   aboutToAppear(): void {
+    this.openedScope = this.store.hostViewScope;
     deviceViewerWatchSeq += 1;
     this.deviceListWatchToken = `device-viewer-${deviceViewerWatchSeq}`;
     this.isOnScreen = true;
@@ -217,47 +229,67 @@ export struct DeviceViewerPage {
     return this.store.hostById(this.hostId)?.name ?? this.copy().computerTitle;
   }
 
-  private async handleStopTurn(): Promise<void> {
-    if (this.controlBusy) return;
+  private previewReady(): boolean {
+    return this.sameServer() && (this.watching || this.fallbackReason.length > 0);
+  }
+
+  private handleStopTurn(): Promise<void> {
+    return this.controlDevice('stop');
+  }
+
+  private handleTakeOver(): Promise<void> {
+    return this.controlDevice('takeOver');
+  }
+
+  private handleHandBack(): Promise<void> {
+    return this.controlDevice('handBack');
+  }
+
+  private retireControl(): void {
+    this.controlGeneration++;
+    this.controlGuard = undefined;
+    this.controlBusy = false;
+  }
+
+  private async controlDevice(action: 'stop' | 'takeOver' | 'handBack'): Promise<void> {
+    if (this.controlBusy || !this.hostId || !this.sessionId || !this.device.id) return;
+    const token = this.controlGeneration;
+    const host = this.hostId;
+    const session = this.sessionId;
+    const fullId = host + '/' + session;
+    const startedAt = this.store.findSession(fullId)?.startedAt;
+    const operatorSession = this.device.operator?.sessionId;
+    const id = this.device.id;
+    const allowed = this.store.deviceActionGuard(host);
+    const current = (): boolean => {
+      if (token !== this.controlGeneration || !this.isOnScreen || !this.foreground || this.inactive ||
+        this.security.locked || this.blocked || !this.previewReady() || !allowed() || this.hostId !== host ||
+        this.sessionId !== session || (this.fullSessionId && this.fullSessionId !== fullId) ||
+        this.device.id !== id || this.initialDevice.id !== id || this.device.sessionId !== session ||
+        this.device.state === 'unavailable' || this.device.state === 'shutdown') return false;
+      const operator = this.device.operator;
+      const owner = this.store.findSession(fullId);
+      return owner !== undefined && owner.hostId === host && !owner.archivedAt && owner.startedAt === startedAt &&
+        operator !== undefined && operator.sessionId === operatorSession &&
+        (!operatorSession || operatorSession === session) && operator.user === (action === 'handBack');
+    };
+    if (!current()) return;
+    this.controlGuard = current;
     this.controlBusy = true;
     try {
-      const targetFullId = this.fullSessionId.length > 0
-        ? this.fullSessionId
-        : (this.sessionId.length > 0 ? `${this.hostId}/${this.sessionId}` : '');
-      if (targetFullId.length > 0) {
-        await this.store.sessionAction(targetFullId, 'cancel');
+      if (action === 'stop') {
+        const result = await this.store.sessionActionResult(fullId, 'cancel', current);
+        if (!result.ok && current()) this.store.showToast(sessionStrings(this.language).actionFailed);
+      } else if (action === 'takeOver') {
+        this.tapGuardOpen = false;
+        await this.store.deviceStopAgent(host, id, session, current);
       } else {
-        await this.store.deviceStopAgent(this.hostId, this.device.id, this.sessionId);
+        await this.store.deviceHandBack(host, id, session, current);
       }
     } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      if (current()) this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
-      this.controlBusy = false;
-    }
-  }
-
-  private async handleTakeOver(): Promise<void> {
-    if (this.controlBusy) return;
-    this.controlBusy = true;
-    this.tapGuardOpen = false;
-    try {
-      await this.store.deviceStopAgent(this.hostId, this.device.id, this.sessionId);
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      this.controlBusy = false;
-    }
-  }
-
-  private async handleHandBack(): Promise<void> {
-    if (this.controlBusy) return;
-    this.controlBusy = true;
-    try {
-      await this.store.deviceHandBack(this.hostId, this.device.id, this.sessionId);
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      this.controlBusy = false;
+      if (token === this.controlGeneration) this.retireControl();
     }
   }
 
@@ -289,7 +321,7 @@ export struct DeviceViewerPage {
   }
 
   private active(): boolean {
-    return this.isOnScreen && this.foreground && !this.inactive && !this.security.locked &&
+    return this.isOnScreen && this.sameServer() && this.foreground && !this.inactive && !this.security.locked &&
       this.store.desktopReachable(this.hostId) && !this.showSetupChecklist &&
       this.device.state !== 'shutdown' && this.device.state !== 'unavailable' && !!this.controller.surfaceId;
   }
@@ -304,6 +336,8 @@ export struct DeviceViewerPage {
 
   syncVisibility(): void {
     if (!this.isOnScreen) return;
+    // The same operator can return for a new turn without restarting the stream.
+    if (this.controlGuard && !this.controlGuard()) this.retireControl();
     this.showTextNotice();
     const host = this.store.hostById(this.hostId);
     const route = this.active()
@@ -316,6 +350,7 @@ export struct DeviceViewerPage {
 
   private stopStream(): void {
     this.generation++;
+    this.retireControl();
     this.watching = false;
     this.pendingSeed = '';
     this.pendingAck = 0;
@@ -676,6 +711,7 @@ export struct DeviceViewerPage {
   }
 
   private async toggleAppearance(next: MobileDeviceAppearance): Promise<void> {
+    if (!this.sameServer()) return;
     try {
       await this.store.deviceSetAppearance(this.hostId, this.device.id, this.sessionId, next);
       this.appearance = next;
@@ -749,7 +785,7 @@ export struct DeviceViewerPage {
   }
 
   private async closeDevice(shutdown: boolean): Promise<void> {
-    if (this.busy) return;
+    if (!this.sameServer() || this.busy) return;
     this.busy = true;
     try {
       await this.store.deviceClose(this.hostId, this.device.id, this.sessionId, shutdown);
@@ -761,35 +797,42 @@ export struct DeviceViewerPage {
     }
   }
 
-  private moreMenu(): MenuElement[] {
-    const items: MenuElement[] = [
-      { value: this.copy().screenshot, action: (): void => { void this.captureScreenshot(); } },
-      { value: this.copy().hardwareKeys, action: (): void => { this.keysSheetOpen = true; } },
+  private moreMenuItems(): ChoiceMenuItem[] {
+    if (!this.sameServer()) return [];
+    const items: ChoiceMenuItem[] = [
+      { key: 'screenshot', label: this.copy().screenshot, action: (): void => { void this.captureScreenshot(); } },
+      { key: 'keys', label: this.copy().hardwareKeys, action: (): void => { this.keysSheetOpen = true; } },
     ];
     if (this.recording) {
-      items.push({ value: this.copy().stopRecording, action: (): void => this.stopRecording() });
+      items.push({ key: 'stop-record', label: this.copy().stopRecording, action: (): void => this.stopRecording() });
     } else if (this.liveVideo && !this.savingMovie) {
-      items.push({ value: this.copy().record, action: (): void => this.startRecording() });
+      items.push({ key: 'record', label: this.copy().record, action: (): void => this.startRecording() });
     }
     if (this.canType()) {
       items.push({
-        value: this.keyboardOpen ? this.copy().hideKeyboard : this.copy().typeOnDevice,
+        key: 'keyboard',
+        label: this.keyboardOpen ? this.copy().hideKeyboard : this.copy().typeOnDevice,
         action: (): void => { if (this.canType()) this.keyboardOpen = !this.keyboardOpen; },
       });
     }
     if (this.appearance !== null) {
       items.push({
-        value: (this.appearance === 'light' ? '✓ ' : '') + this.copy().appearanceLight,
+        key: 'appearance-light',
+        label: this.copy().appearanceLight,
+        selected: this.appearance === 'light',
         action: (): void => { void this.toggleAppearance('light'); },
       });
       items.push({
-        value: (this.appearance === 'dark' ? '✓ ' : '') + this.copy().appearanceDark,
+        key: 'appearance-dark',
+        label: this.copy().appearanceDark,
+        selected: this.appearance === 'dark',
         action: (): void => { void this.toggleAppearance('dark'); },
       });
     }
     if (this.device.kind === 'physical' && this.device.problems.length > 0) {
       items.push({
-        value: this.showSetupChecklist ? this.copy().waitingForScreen : this.copy().beforeUsingDevice,
+        key: 'setup',
+        label: this.showSetupChecklist ? this.copy().waitingForScreen : this.copy().beforeUsingDevice,
         action: (): void => {
           this.showSetupChecklist = !this.showSetupChecklist;
           this.syncVisibility();
@@ -797,11 +840,16 @@ export struct DeviceViewerPage {
       });
     }
     const disconnectLabel = deviceDisconnectLabel(this.device, this.copy());
-    items.push({ value: disconnectLabel, action: (): void => { void this.closeDevice(false); } });
+    items.push({ key: 'disconnect', label: disconnectLabel, action: (): void => { void this.closeDevice(false); } });
     if (this.device.kind !== 'physical' && this.device.state !== 'shutdown') {
-      items.push({ value: this.copy().shutDown, action: (): void => { void this.closeDevice(true); } });
+      items.push({ key: 'shutdown', label: this.copy().shutDown, action: (): void => { void this.closeDevice(true); } });
     }
     return items;
+  }
+
+  @Builder
+  private MoreMenu() {
+    ChoiceMenu({ items: this.moreMenuItems(), lang: this.language });
   }
 
   @Builder
@@ -830,7 +878,7 @@ export struct DeviceViewerPage {
           }.alignItems(HorizontalAlign.Start).layoutWeight(1);
           Row() { Text('•••').fontSize(14).fontWeight(600).fontColor(this.palette.ink); }
             .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
-            .justifyContent(FlexAlign.Center).bindMenu(this.moreMenu());
+            .justifyContent(FlexAlign.Center).enabled(this.sameServer()).bindMenu(this.MoreMenu);
         }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 10 }).backgroundColor(this.palette.app);
       } else {
         Row({ space: 8 }) {
@@ -848,7 +896,7 @@ export struct DeviceViewerPage {
           Row() { Text('•••').fontSize(13).fontWeight(600).fontColor(this.palette.ink); }
             .width(28).height(28).borderRadius(14).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
-            .bindMenu(this.moreMenu());
+            .enabled(this.sameServer()).bindMenu(this.MoreMenu);
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 6, bottom: 6 })
@@ -952,7 +1000,7 @@ export struct DeviceViewerPage {
           });
 
           // Tap-guard popover when touching live phone while agent operates
-          if (this.tapGuardOpen && this.agentOperating()) {
+          if (this.previewReady() && this.tapGuardOpen && this.agentOperating()) {
             Column() {
               SurfaceTapGuardBubble({
                 title: formatLiveCopy(
@@ -977,7 +1025,7 @@ export struct DeviceViewerPage {
           }
 
           Column({ space: 8 }) {
-            if (this.agentOperating() || this.userTookOver()) {
+            if (this.previewReady() && (this.agentOperating() || this.userTookOver())) {
               SurfaceOperatorCard({
                 mode: this.agentOperating() ? 'agent' : 'you',
                 title: this.agentOperating() ? this.copy().agentUsingDevice : this.copy().youTookOverDevice,

@@ -56,24 +56,16 @@ test('agentMarkMedia maps openclaw and openclaw profiles to light and dark media
   assert.equal(agentMarkMedia('unknown-harness', false), null);
 });
 
-test('OpenClaw light and dark SVG assets exist with dashed square geometry and theme ink', () => {
-  const lightPath = new URL('../main/resources/base/media/agent_openclaw.svg', import.meta.url);
-  const darkPath = new URL('../main/resources/base/media/agent_openclaw_dark.svg', import.meta.url);
+test('OpenClaw light and dark SVG assets match the desktop color mark', () => {
+  const desktop = readFileSync(new URL('../../../../../src/renderer/src/components/agents/marks/openclaw.tsx', import.meta.url), 'utf8');
+  const colorPaths = [...desktop.split('const MONO')[0].matchAll(/'(M[^']+)'/g)].map((m) => m[1]);
+  assert.ok(colorPaths.length > 0);
 
-  assert.equal(existsSync(lightPath), true, 'agent_openclaw.svg must exist');
-  assert.equal(existsSync(darkPath), true, 'agent_openclaw_dark.svg must exist');
-
-  const lightSvg = readFileSync(lightPath, 'utf8');
-  const darkSvg = readFileSync(darkPath, 'utf8');
-
-  for (const [label, svg, ink] of [
-    ['light', lightSvg, '#1F1F1F'],
-    ['dark', darkSvg, '#E9E9EA'],
-  ]) {
-    assert.match(svg, /viewBox="0 0 24 24"/, `${label} SVG should use 24x24 viewBox`);
-    assert.match(svg, /stroke-dasharray="3 3"/, `${label} SVG should use dashed outline`);
-    assert.match(svg, new RegExp(`stroke="${ink}"`), `${label} SVG should use ${ink} ink`);
-    assert.match(svg, /fill="none"/, `${label} SVG should not fill interior`);
+  for (const file of ['agent_openclaw.svg', 'agent_openclaw_dark.svg']) {
+    const svg = readFileSync(new URL(`../main/resources/base/media/${file}`, import.meta.url), 'utf8');
+    assert.match(svg, /viewBox="0 0 24 24"/);
+    assert.match(svg, /stop-color="#FF4D4D"/);
+    assert.deepEqual([...svg.matchAll(/<path d="([^"]+)"/g)].map((m) => m[1]), colorPaths);
   }
 });
 

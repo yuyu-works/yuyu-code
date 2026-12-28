@@ -44,6 +44,13 @@ interface ShareProjects {
   rows: ShareProject[];
 }
 
+// The inbox keeps the same object across sheet rebuilds and replaces it on each edit.
+interface ShareSubmission {
+  resume?: (error: string) => void;
+}
+
+const submissions = new WeakMap<PendingSystemShare, ShareSubmission>();
+
 function canShareToProject(project: Project): boolean {
   return !project.missing && project.archivedAt === undefined && !!project.path;
 }
@@ -67,6 +74,7 @@ export struct SystemShareSheet {
   @State showAllProjects: boolean = false;
   @State private selectedAgentId: string = '';
   private agentByHost: Map<string, string> = new Map();
+  private loginByHost: Map<string, string> = new Map();
   @State projectStatus: string = '';
   private projectRequest: number = 0;
   private active: boolean = false;
@@ -107,8 +115,9 @@ export struct SystemShareSheet {
     const id = this.payload?.id ?? '';
     if (id === this.shownPayloadId) return;
     this.shownPayloadId = id;
-    this.submitting = false;
     const item = this.saved(id);
+    const submission = item && submissions.get(item);
+    this.submitting = submission !== undefined;
     this.noteText = item?.note ?? '';
     this.submitError = '';
     this.projectRequest++;
@@ -118,21 +127,39 @@ export struct SystemShareSheet {
     this.showAllProjects = false;
     this.selectedAgentId = '';
     this.agentByHost.clear();
-    if (item?.hostId && item.agentId) this.agentByHost.set(item.hostId, item.agentId);
+    this.loginByHost.clear();
+    if (item?.hostId && item.agentId) {
+      this.agentByHost.set(item.hostId, item.agentId);
+      this.loginByHost.set(item.hostId, item.agentAccountId ?? '');
+    }
     this.projectStatus = '';
     this.newSession = item?.newSession ?? false;
     this.selectDefaultTarget();
-    if (item?.newSession && item.hostId) void this.loadProjects(item.hostId, item.projectPath);
+    if (submission && item) {
+      submission.resume = (error: string): void => {
+        if (!this.active || this.shownPayloadId !== id) return;
+        this.submitting = false;
+        if (item.newSession && item.hostId && this.saved(id) === item) {
+          void this.loadProjects(item.hostId, item.projectPath);
+        }
+        this.submitError = error;
+      };
+    } else if (item?.newSession && item.hostId) {
+      void this.loadProjects(item.hostId, item.projectPath);
+    }
   }
 
   private rememberShare(): boolean {
+    if (!this.active || this.submitting) return false;
     const item = this.saved(this.shownPayloadId);
     if (!item) return false;
-    const agentId = this.pickedAgentId();
+    const agentId = this.newSession && this.selectedAgentId ? this.selectedAgentId : undefined;
+    const agentAccountId = agentId ? this.loginByHost.get(this.selectedHostId) || undefined : undefined;
     if (item.note === this.noteText && item.hostId === this.selectedHostId && item.agentId === agentId &&
-      item.projectPath === this.projectPath && item.newSession === this.newSession) return true;
+      item.agentAccountId === agentAccountId && item.projectPath === this.projectPath &&
+      item.newSession === this.newSession) return true;
     const ok = this.save({ owner: item.owner, payload: item.payload, note: this.noteText,
-      hostId: this.selectedHostId, projectPath: this.projectPath, newSession: this.newSession, agentId });
+      hostId: this.selectedHostId, projectPath: this.projectPath, newSession: this.newSession, agentId, agentAccountId });
     if (!ok) this.submitError = this.copy().shareNotStored;
     return ok;
   }
@@ -144,7 +171,11 @@ export struct SystemShareSheet {
     this.selectedHostId = hostId;
     const options = hostId && this.store.hasSharedDraft(this.shownPayloadId)
       ? this.store.draftOptions(this.store.newDraftKey(this.shownPayloadId)) : undefined;
-    this.selectedAgentId = this.agentByHost.get(hostId) ?? (options?.hostId === hostId ? options.agentId ?? '' : '');
+    if (!this.agentByHost.has(hostId) && options?.hostId === hostId && options.agentId && !options.automaticAgent) {
+      this.agentByHost.set(hostId, options.agentId);
+      this.loginByHost.set(hostId, options.accountId ?? '');
+    }
+    this.selectedAgentId = this.agentByHost.get(hostId) ?? '';
     this.projectPath = restore;
     this.projects = [];
     this.showAllProjects = false;
@@ -210,7 +241,7 @@ export struct SystemShareSheet {
   private pickedAgentId(): string | undefined {
     if (!this.newSession) return undefined;
     // Only the editor's fresh list can establish that a saved choice is gone.
-    return this.selectedAgentId || (this.projectPath ? this.projectAgents()[0]?.id : undefined);
+    return this.selectedAgentId || (this.projectPath ? this.store.defaultStartAgentForHost(this.selectedHostId)?.id : undefined);
   }
 
   private pickedAgentName(): string {
@@ -229,6 +260,7 @@ export struct SystemShareSheet {
           !this.projectAgents().some((a: LiveAgent): boolean => a.id === agent.id)) return;
         this.selectedAgentId = agent.id;
         this.agentByHost.set(this.selectedHostId, agent.id);
+        this.loginByHost.set(this.selectedHostId, this.store.sessionLoginId(this.selectedHostId, agent.id) ?? '');
         this.submitError = '';
         this.rememberShare();
       },
@@ -455,9 +487,29 @@ export struct SystemShareSheet {
     return out;
   }
 
-  private setSubmitting(busy: boolean, id: string): void {
-    if (this.shownPayloadId === id) this.submitting = busy;
-    this.onBusyChange(busy, id);
+  private beginSubmission(id: string): PendingSystemShare | undefined {
+    const item = this.saved(id);
+    if (item) submissions.set(item, {});
+    this.submitting = true;
+    this.submitError = '';
+    this.onBusyChange(true, id);
+    return item;
+  }
+
+  private endSubmission(id: string, item: PendingSystemShare | undefined): void {
+    if (this.shownPayloadId === id) this.submitting = false;
+    if (item) {
+      const submission = submissions.get(item);
+      submissions.delete(item);
+      submission?.resume?.(this.submitError);
+    }
+    this.onBusyChange(false, id);
+  }
+
+  private canFinishSubmission(id: string, item: PendingSystemShare | undefined): boolean {
+    // A successful Bot claim hides the item before the sheet closes.
+    const current = this.saved(id);
+    return !current || current === item;
   }
 
   private async discardShare(): Promise<void> {
@@ -510,8 +562,7 @@ export struct SystemShareSheet {
     const p = this.payload;
     if (bot === undefined || p === null || this.store.sharesBlocked || !this.canSubmitNow()) return;
     const c = this.copy();
-    this.setSubmitting(true, p.id);
-    this.submitError = '';
+    const item = this.beginSubmission(p.id);
     try {
       const accepted = await this.store.handOverToBot(
         bot,
@@ -526,6 +577,7 @@ export struct SystemShareSheet {
         this.submitError = c.shareQueueFull.replace('{n}', String(BOT_SHARE_QUEUE_MAX));
         return;
       }
+      if (!this.canFinishSubmission(p.id, item)) return;
       if (this.canShowResult(p.id) && !this.store.isHostConnected(bot.hostId)) {
         this.store.showToast((this.isConnecting() ? c.shareQueuedConnectingToast : c.shareQueuedOfflineToast)
           .replace('{host}', this.selectedBotHost()?.name ?? '')
@@ -536,7 +588,7 @@ export struct SystemShareSheet {
     } catch (error) {
       this.submitError = (error as Error).message === 'share_claim_changed' ? c.shareClaimChanged : c.shareNotStored;
     } finally {
-      this.setSubmitting(false, p.id);
+      this.endSubmission(p.id, item);
     }
   }
 
@@ -550,8 +602,7 @@ export struct SystemShareSheet {
       if (!this.rememberShare()) return;
       const current = (): boolean => this.active && this.projectRequest === request && this.payload?.id === p.id &&
         this.selectedHostId === host && this.projectPath === path && this.newSession;
-      this.setSubmitting(true, p.id);
-      this.submitError = '';
+      const item = this.beginSubmission(p.id);
       try {
         await this.store.importSessionShare(p.id, host, path, composeSharedPrompt(p, this.noteText),
           this.fileUrisOf(p), this.fileNamesOf(p), this.fileKindsOf(p), current);
@@ -571,7 +622,7 @@ export struct SystemShareSheet {
           reason === 'share_upload_unconfirmed' ? this.copy().shareUploadUnconfirmed :
           reason === 'extra' ? this.copy().shareExtraFiles : this.copy().shareImportFailed;
       } finally {
-        this.setSubmitting(false, p.id);
+        this.endSubmission(p.id, item);
       }
       return;
     }
@@ -580,8 +631,7 @@ export struct SystemShareSheet {
     const targetName = bot?.name ?? session?.title ?? '';
     const targetHostId = bot?.hostId ?? session?.hostId ?? '';
 
-    this.setSubmitting(true, p.id);
-    this.submitError = '';
+    const item = this.beginSubmission(p.id);
     try {
       await this.store.saveSharedToDraft(
         targetHostId,
@@ -593,6 +643,7 @@ export struct SystemShareSheet {
         this.fileKindsOf(p),
         p.id,
       );
+      if (!this.canFinishSubmission(p.id, item)) return;
       if (this.canShowResult(p.id)) {
         this.store.showToast(this.copy().shareSavedDraftToast.replace('{name}', targetName));
       }
@@ -603,7 +654,7 @@ export struct SystemShareSheet {
     } catch (error) {
       this.submitError = this.store.shareErrorText(error as Error, targetName, targetHostId);
     } finally {
-      this.setSubmitting(false, p.id);
+      this.endSubmission(p.id, item);
     }
   }
 
@@ -1110,7 +1161,11 @@ export struct SystemShareSheet {
                 .padding({ left: 12, right: 12, top: 11, bottom: 11 })
                 .width('100%')
                 .enabled(!this.submitting && (!this.newSession || !this.store.hasSharedDraft(this.shownPayloadId)))
-                .onChange((val: string): void => { this.noteText = val; this.rememberShare(); });
+                .onChange((val: string): void => {
+                  if (!this.active || this.submitting || this.store.sharesBlocked) return;
+                  this.noteText = val;
+                  this.rememberShare();
+                });
 
               // Handing over also works while the computer is not there: the share waits for it.
               if (this.hasPersonalAgentMode() && !this.selectedBotIsOnline()) {

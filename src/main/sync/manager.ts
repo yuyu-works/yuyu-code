@@ -1,6 +1,4 @@
-// 配置同步统一编排管理器：串联密钥存储、E2EE 加密内核、白名单提供器、
-// 细粒度合并与本地备份、可执行资产确认门禁、可插拔存储后端以及在线主机热推通知。
-
+// 配置同步负责密钥、加密、白名单、合并与备份、可执行资产确认、存储和在线通知。
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -93,6 +91,7 @@ import {
 } from './crypto'
 import { isSameRevision, lostPlugins, mayStillExist, unreadGaps, wasUninstalled } from './deletions'
 import * as projectDeletes from './project-deletions'
+import { RemoteReads } from './remote-reads'
 import {
   clearPendingApply,
   notePendingApply,
@@ -202,6 +201,7 @@ import {
   updateKeptBookmarks,
 } from './ssh-bookmarks'
 import { writeForSync, type FolderIssue, type SyncedFilesLoss } from './synced-files'
+import { itemKey, rollbackOutcomeLookupKeys, resolveRollbackSettings } from './rollback-keys'
 
 const STATE_FILE_VERSION = 1
 const STATE_FILE_MODE = 0o600
@@ -298,8 +298,16 @@ export interface SyncApplyItemOutcome {
   reason?: string
 }
 
+/** Per-field outcome for a setting inside `SyncApplyBatch.settings`. */
+export interface SyncApplySettingOutcome {
+  key: string
+  status: SyncApplyItemStatus
+  reason?: string
+}
+
 /** Optional per-item result returned by `LocalSyncAdapter.applyRemoteChanges`. */
 export interface SyncApplyResult {
+  settings?: SyncApplySettingOutcome[]
   upserts?: SyncApplyItemOutcome[]
   deletes?: SyncApplyItemOutcome[]
 }
@@ -310,7 +318,7 @@ export type SyncRollbackOperation = 'upsert' | 'delete'
 /** Selector identifying a specific item operation to retry during backup rollback. */
 export interface SyncRollbackItemRef {
   operation: SyncRollbackOperation
-  domain: Exclude<ConfigSyncDomain, 'settings'>
+  domain: ConfigSyncDomain
   itemId: string
 }
 
@@ -428,24 +436,6 @@ function formatSyncRollbackErrorMessage(params: {
   return `${heading} (${counts.join(', ')}): ${preview}${suffix}`
 }
 
-function rollbackOutcomeLookupKeys(
-  domain: Exclude<ConfigSyncDomain, 'settings'>,
-  rawItemId: string,
-): string[] {
-  const keys = [itemKey(domain, rawItemId)]
-  const decoded = decodeSyncItemId(rawItemId)
-  if (decoded && decoded !== rawItemId) {
-    keys.push(itemKey(domain, decoded))
-  }
-  if (rawItemId.length > 0) {
-    const encoded = encodeSyncItemId(rawItemId)
-    if (encoded !== rawItemId) {
-      keys.push(itemKey(domain, encoded))
-    }
-  }
-  return keys
-}
-
 function resolveRollbackOperationOutcomes(
   operation: SyncRollbackOperation,
   batchItems:
@@ -532,10 +522,7 @@ function resolveRollbackOperationOutcomes(
   }
 }
 
-/**
- * Validates per-item rollback outcomes and throws `SyncRollbackError` whenever any upsert or
- * delete failed or was deferred.
- */
+/** Rejects failed or deferred settings and collection items, keeping progress for retry. */
 export function assertSyncRollbackSucceeded(
   result: SyncApplyResult | void,
   context?: { batch?: SyncApplyBatch; snapshot?: SyncBackupSnapshot },
@@ -562,12 +549,9 @@ export function assertSyncRollbackSucceeded(
     deferred,
   )
 
+  const appliedCount = applied.length + resolveRollbackSettings(result.settings, failed, deferred)
   if (failed.length === 0 && deferred.length === 0) return
 
-  const appliedSettingsCount = context?.batch
-    ? Object.keys(context.batch.settings).filter((key) => key !== 'memory.providers').length
-    : 0
-  const appliedCount = applied.length + appliedSettingsCount
   const status: SyncRollbackFailureStatus =
     appliedCount > 0 ? 'partial' : failed.length > 0 ? 'failed' : 'deferred'
 
@@ -728,8 +712,9 @@ interface PersistedItemState extends BesideItem, PendingApply, projectDeletes.Pr
   preservedLocalChecksum?: string
   /** What this computer made of the version it was given, which nobody changed here. */
   writtenChecksum?: string
-  /** The version that took it knew fewer fields, so it is read once more. */
-  reread?: true
+  pluginValuesChecksum?: string
+  pluginSourceChecksum?: string
+  reread?: true // Read again when the saved record lacks fields needed for comparison.
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
   unanswered?: Unanswered
@@ -851,8 +836,7 @@ interface SyncRound {
   rerun: false | 'write' | 'folder'
   /** The state lost its history in this round, so nothing tells what of the content here synced. */
   hasForgotten: boolean
-  /** The cursor may not move past this revision, since something above it did not land. */
-  holdBelow: number | null
+  reads: RemoteReads
   /** An older relay's list also supplies the cursor needed to open the vault. */
   earlyList?: { since: number; list: Awaited<ReturnType<SyncStorageBackend['list']>> }
   peerChanges: SyncPeerChangeEntry[]
@@ -862,6 +846,7 @@ interface SyncRound {
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
   exported: ExportedSyncItems
+  plugins: LocalSyncInput['plugins']
   /** The settings as they are here, with what does not sync. */
   settings: Record<string, unknown>
   /** The settings whose value is a default that was never chosen or synced here. */
@@ -973,10 +958,6 @@ export interface SyncRunResult {
   error?: string
   /** Trying again cannot help: the sign-in, the key or the cloud's copy needs the user first. */
   needsUser?: true
-}
-
-function itemKey(domain: ConfigSyncDomain, itemId: string): string {
-  return `${domain}\0${itemId}`
 }
 
 function exportedItem(
@@ -1621,6 +1602,7 @@ export class ConfigSyncManager {
       }
       const existingEncrypted = entry.encryptedValue
       const rest: PersistedItemState = { ...entry }
+      pluginIds.noteSecretValues(rest)
       delete rest.encryptedValue
       let encryptedValue: string | undefined
       if (entry.pendingApply && !entry.record.deleted) {
@@ -2979,8 +2961,7 @@ export class ConfigSyncManager {
 
       // Backup and local writes succeeded: the pulled metadata and the cursor become the state.
       const nextCursor = Math.max(round.state.cursor, list.nextCursor)
-      round.state.cursor =
-        round.holdBelow === null ? nextCursor : Math.min(nextCursor, round.holdBelow)
+      round.state.cursor = round.reads.nextCursor(nextCursor)
       for (const removal of incoming.gateRemovals) {
         await this.gate.remove(removal.domain, removal.itemId)
       }
@@ -3018,6 +2999,14 @@ export class ConfigSyncManager {
       this.pruneConfirmedTombstones(this.state)
       const { items } = this.state
       tidyExchanges(this.state, round.now, (key) => items[key]?.pendingUpload === true)
+      if (this.state.issues.some((i) => i.domain === 'settings' && i.reason === 'write_failed')) {
+        await this.saveState(masterKey)
+        this.runState = 'error'
+        this.lastErrorCode = 'write_failed'
+        this.lastError = 'Synced settings could not be written'
+        const result = { ...this.roundResult('error', round), error: this.lastError }
+        return { result, rerun: false }
+      }
       if (round.rerun !== 'write') this.state.lastSyncAt = this.now()
       this.runState = 'idle'
       await this.saveState(masterKey)
@@ -3082,7 +3071,7 @@ export class ConfigSyncManager {
       issues: new Map(),
       rerun: false,
       hasForgotten: false,
-      holdBelow: null,
+      reads: new RemoteReads(this.backend),
       peerChanges: [],
       deferredSettings: new Set(),
     }
@@ -3296,6 +3285,7 @@ export class ConfigSyncManager {
     }
     return {
       exported,
+      plugins: raw.plugins,
       settings,
       unset,
       knownPrefs,
@@ -3362,12 +3352,6 @@ export class ConfigSyncManager {
     const entry = state.items[itemKey('client-prefs', PREFS_ITEM)]
     if (!entry || entry.record.deleted || entry.pendingApply || entry.conflictHold) return {}
     return (entry.record.value as Partial<PortableClientPrefsItem> | null)?.fields ?? {}
-  }
-
-  /** The cursor stays below what could not land now, so a later round sees it again. */
-  private holdCursor(round: SyncRound, revision: number): void {
-    const below = Math.max(0, revision - 1)
-    round.holdBelow = round.holdBelow === null ? below : Math.min(round.holdBelow, below)
   }
 
   private noteRemoteIssue(
@@ -3679,7 +3663,8 @@ export class ConfigSyncManager {
     const groupId = meta.itemId
     const known = state.noticeGroups[groupId]
     if (!meta.deleted && known && isSameRevision(known, meta)) return 'skipped'
-    const fetched = meta.deleted ? null : await this.fetchRemote('settings', groupId)
+    const fetched = meta.deleted ? null : await round.reads.get('settings', groupId, meta.revision)
+    if (fetched === 'blob_pending') return 'skipped'
     if (!fetched || (fetched !== 'blob_missing' && fetched.deleted)) {
       delete state.noticeGroups[groupId]
       return 'merged'
@@ -3747,7 +3732,8 @@ export class ConfigSyncManager {
     if (meta.deleted) return 'skipped'
     const known = state.settingsGroups[knownLogical ?? meta.itemId]
     if (known && isSameRevision(known, meta)) return 'skipped'
-    const fetched = await this.fetchRemote('settings', meta.itemId)
+    const fetched = await round.reads.get('settings', meta.itemId, meta.revision)
+    if (fetched === 'blob_pending') return 'skipped'
     if (fetched === 'blob_missing') {
       if (!known) return 'blob_missing'
       known.etag = meta.etag
@@ -3806,18 +3792,6 @@ export class ConfigSyncManager {
     return 'merged'
   }
 
-  private async fetchRemote(
-    domain: ConfigSyncDomain,
-    wireItemId: string,
-  ): Promise<Awaited<ReturnType<SyncStorageBackend['get']>> | 'blob_missing'> {
-    try {
-      return await this.backend.get(domain, wireItemId)
-    } catch (error) {
-      if (error instanceof SyncBackendError && error.code === 'blob_missing') return 'blob_missing'
-      throw error
-    }
-  }
-
   private async pullItem(
     round: SyncRound,
     local: LocalRead,
@@ -3828,7 +3802,7 @@ export class ConfigSyncManager {
     const { state, now } = round
     const { domain } = meta
     if (local.gaps.has(domain, knownLogical ?? meta.itemId)) {
-      this.holdCursor(round, meta.revision)
+      round.reads.holdCursor(meta.revision)
       return 'skipped'
     }
     if (knownLogical !== null) {
@@ -3853,7 +3827,8 @@ export class ConfigSyncManager {
       return this.pullDeletion(round, local, incoming, meta, knownLogical)
     }
 
-    const fetched = await this.fetchRemote(domain, meta.itemId)
+    const fetched = await round.reads.get(domain, meta.itemId, meta.revision)
+    if (fetched === 'blob_pending') return 'skipped'
     if (fetched === 'blob_missing') {
       const restored =
         knownLogical !== null && this.restoreMissingBlob(round, local, meta, knownLogical)
@@ -3891,7 +3866,7 @@ export class ConfigSyncManager {
     }
     const itemId = payloadItemId ?? knownLogical ?? meta.itemId
     if (local.gaps.has(domain, itemId)) {
-      this.holdCursor(round, meta.revision)
+      round.reads.holdCursor(meta.revision)
       return 'skipped'
     }
 
@@ -3965,7 +3940,10 @@ export class ConfigSyncManager {
     }
 
     const localValue = exportedItem(local.exported, domain, itemId)
-    const localChecksum = localValue === undefined ? null : computeSyncChecksum(localValue)
+    if (existing && pluginIds.keepSecretOnReread(existing, remoteRecord, localValue)) {
+      Object.assign(existing, remoteMeta)
+      return 'merged'
+    }
     const arrived = arrivedBase(existing, remoteRecord)
     if (existing && arrived) existing.record.baseChecksum = arrived
     // A key that is not in use here gives way to one that is.
@@ -4040,7 +4018,7 @@ export class ConfigSyncManager {
     const contentChanged =
       existing?.gated === true ||
       existing?.pendingApply !== undefined ||
-      localChecksum !== merged.record.checksum
+      checksumOf(localValue) !== merged.record.checksum
     if (contentChanged) {
       const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId)
       if (decision && !decision.allowed) {
@@ -4090,10 +4068,8 @@ export class ConfigSyncManager {
     return 'merged'
   }
 
-  /**
-   * This computer's side of a merge. Content that never synced counts as changed, so it meets the
-   * cloud's copy as a conflict; the singletons every computer starts with yield to the cloud.
-   */
+  // Compare a deferred edit like unsynced content. A source tag alone would otherwise
+  // match the old base and queue the whole group for upload. Defaults still yield.
   private localSideOf(
     round: SyncRound,
     domain: CollectionDomain,
@@ -4101,7 +4077,8 @@ export class ConfigSyncManager {
     existing: PersistedItemState | undefined,
     localValue: unknown,
   ): CollectionItemRecord | null {
-    if (existing) {
+    if (existing && !pluginIds.hasDeferredSecretEdit(existing, localValue)) {
+      if (localValue === undefined && pluginIds.isSecretRetry(existing)) return null
       // A deletion the cloud already has no longer competes with an item created again, and a
       // project that changed its key gave nothing up.
       if (existing.record.deleted && (!existing.pendingUpload || existing.moved)) return null
@@ -4135,6 +4112,7 @@ export class ConfigSyncManager {
     const { state } = round
     const key = itemKey(meta.domain, itemId)
     const existing = state.items[key]
+    if (existing && pluginIds.isSecretRetry(existing)) return false
     const remoteMeta = { etag: meta.etag, revision: meta.revision, remoteItemId: meta.itemId }
     if (existing?.record.deleted && existing.pendingUpload) {
       Object.assign(existing, remoteMeta)
@@ -4303,7 +4281,7 @@ export class ConfigSyncManager {
     )
     const retries: SyncUpsert[] = []
     for (const [key, entry] of Object.entries(round.state.items)) {
-      if (!entry.pendingApply) continue
+      if (!entry.pendingApply || round.reads.isItemPending(entry)) continue
       const { domain, itemId, value } = entry.record
       if (entry.record.deleted || entry.gated || value === null || domain === 'settings') {
         clearPendingApply(entry)
@@ -4383,7 +4361,7 @@ export class ConfigSyncManager {
   ): Promise<LocalRead> {
     const { state } = round
     const { batch } = incoming
-    if (this.enabledDomains.has('memory')) projectDeletes.retry(state, first, incoming)
+    if (this.enabledDomains.has('memory')) projectDeletes.retry(state, first, incoming, round.reads)
     const retries = this.pendingRetries(round, first, batch)
     this.dropUnknownValues(state, first, batch, retries)
     await this.holdProviderPairs(round, first, incoming, retries)
@@ -4470,6 +4448,16 @@ export class ConfigSyncManager {
       }),
     })
     const applied = this.recordApplyOutcomes(batch.upserts, result, state)
+    for (const { key, status } of result?.settings ?? []) {
+      if (status === 'applied') continue
+      // A cleared mode needs the previous set of synced agents to be cleared again on retry.
+      if (key === START_MODES) throw new SyncBackendError('write_failed', 'Cannot save start modes')
+      // Retry from the cloud record while the pre-write value stays unchanged here.
+      const held = (state.held ??= {})
+      held[key] = checksumOf(valueHere(before, key))
+      if (Object.hasOwn(this.knownPrefs(state), key)) held[HELD_PREF + key] = held[key]
+      this.addIssue(round, 'settings', key, 'write_failed')
+    }
     if (pulledChanges === 0) {
       const landed = retried.filter((item) => applied.has(itemKey(item.domain, item.itemId)))
       if (landed.length > 0) await backUp(before, landed)
@@ -4588,7 +4576,10 @@ export class ConfigSyncManager {
       const record = this.enabledDomains.has('settings')
         ? state.settingsGroups[settingsGroupOf(key)]?.fields[key]
         : undefined
-      const value = record && !record.deleted ? record.value : prefs[key]
+      // A peer that writes only preferences leaves the group at the pre-write value.
+      const retryPref =
+        state.held?.[key] !== undefined && this.isHeld(state, HELD_PREF + key, record?.value)
+      const value = record && !record.deleted && !retryPref ? record.value : prefs[key]
       const known = field === undefined ? value : isFields(value) ? value[field] : undefined
       if (known === undefined || checksumOf(known) === checksumOf(valueHere(local, name))) continue
       if (field === undefined) {
@@ -4962,7 +4953,7 @@ export class ConfigSyncManager {
     entry: PersistedItemState,
   ): void {
     const { state } = round
-    this.holdCursor(round, entry.revision)
+    round.reads.holdCursor(entry.revision)
     if (!incoming.touched.has(key)) return
     const previous = incoming.touched.get(key)
     if (previous) state.items[key] = previous
@@ -5249,7 +5240,8 @@ export class ConfigSyncManager {
     const { itemId } = entry.record
     const domain = entry.record.domain as CollectionDomain
     const wireItemId = entry.remoteItemId ?? encodeSyncItemId(itemId)
-    const fetched = await this.fetchRemote(domain, wireItemId)
+    const fetched = await round.reads.get(domain, wireItemId)
+    if (fetched === 'blob_pending') return null
     if (fetched === null || fetched === 'blob_missing' || fetched.deleted) return null
     const payload = this.decryptRemote<SyncedCollectionItemPayload>(
       round,
@@ -5336,7 +5328,7 @@ export class ConfigSyncManager {
       if (stampFailed(domain, itemId)) {
         // An old backup still has the same stamp. Keep the write pending so a missing
         // item comes back and a new local edit meets the cloud's version as a conflict.
-        this.holdCursor(round, entry.revision)
+        round.reads.holdCursor(entry.revision)
         entry.pendingApply = 'failed'
         entry.pendingLocalChecksum = checksumOf(exportedItem(before.exported, domain, itemId))
         continue
@@ -5377,7 +5369,7 @@ export class ConfigSyncManager {
         }
         continue
       }
-      this.holdCursor(round, entry.revision)
+      round.reads.holdCursor(entry.revision)
       const previous = incoming.touched.get(key)
       if (previous) state.items[key] = previous
     }
@@ -5513,7 +5505,10 @@ export class ConfigSyncManager {
           }
           continue
         }
-        if (!this.canUploadDeletion(domain, itemId)) continue
+        if (!this.canUploadDeletion(domain, itemId)) {
+          if (!includeUnknown) pluginIds.retrySecret(state, entry, local, this.options.adapter)
+          continue
+        }
         if (domain === 'optional' && isRemoteOwnedSingleHostBot(entry.record.value, local.owner)) {
           // A non-Home Host must never emit a DELETE tombstone for another host's single-host Bot.
           entry.pendingApply = 'deferred'
@@ -5798,6 +5793,7 @@ export class ConfigSyncManager {
     let rawChecksum: string | undefined
     const currentChecksum = (): string => (rawChecksum ??= computeSyncChecksum(value))
     const isOwn = existing?.record.deviceId === this.options.deviceId
+    if (domain === 'secrets' && pluginIds.keepSecretSource(existing, local, isOwn, state)) return
     const checksum =
       existing &&
       ((domain === 'themes' && isDeepStrictEqual(value, existing.record.value)) ||
@@ -6202,8 +6198,9 @@ export class ConfigSyncManager {
     for (const [key, entry] of Object.entries(state.items)) {
       if (!this.isDue(state, local, entry)) continue
       const { deleted } = entry.record
-      if (deleted && entry.etag === null) delete state.items[key]
-      else if (!this.isLeftOut(round, key)) (deleted ? deletions : uploads).push(entry)
+      if (deleted && entry.etag === null) {
+        if (!round.reads.isItemPending(entry)) delete state.items[key]
+      } else if (!this.isLeftOut(round, key)) (deleted ? deletions : uploads).push(entry)
     }
 
     // A key goes after the addresses it was given for, and only if they were taken.
@@ -6390,6 +6387,7 @@ export class ConfigSyncManager {
   ): Promise<SyncRunResult | null> {
     const { state } = round
     const wireItemId = entry.remoteItemId ?? encodeSyncItemId(itemId)
+    if (round.reads.isPending(domain, wireItemId)) return null
     const finish = (revision: number): void => {
       if (domain === 'optional') delete state.legacyProviderHeaders?.[itemId]
       entry.etag = null
@@ -6411,6 +6409,7 @@ export class ConfigSyncManager {
         ...(this.writeAbort ? { signal: this.writeAbort.signal } : {}),
       })
     } catch (error) {
+      if (error instanceof SyncBackendError && error.code === 'blob_pending') return null
       if (error instanceof SyncBackendError && error.code === 'aborted' && this.isStopped()) {
         return this.disabledSyncResult()
       }
@@ -6444,7 +6443,8 @@ export class ConfigSyncManager {
         this.addIssue(round, domain, itemId, 'invalid')
         return null
       case 'etag_mismatch': {
-        const latest = await this.fetchRemote(domain, wireItemId)
+        const latest = await round.reads.get(domain, wireItemId)
+        if (latest === 'blob_pending') return null
         if (latest === null || (latest !== 'blob_missing' && latest.deleted)) {
           finish(latest?.revision ?? entry.revision)
         } else if (latest !== 'blob_missing') {
@@ -6463,6 +6463,7 @@ export class ConfigSyncManager {
     const { state } = round
     const { domain, itemId, entry } = item
     const wireItemId = encodeSyncItemId(itemId)
+    if (round.reads.isPending(domain, wireItemId)) return null
     for (let attempt = 0; attempt < 2; attempt++) {
       const isNew = entry.etag === null
       const limit = limits.all ?? (isNew ? limits.added : null)
@@ -6513,6 +6514,7 @@ export class ConfigSyncManager {
           },
         })
       } catch (error) {
+        if (error instanceof SyncBackendError && error.code === 'blob_pending') return null
         if (error instanceof SyncBackendError && error.code === 'aborted' && this.isStopped()) {
           return this.disabledSyncResult()
         }
@@ -6588,7 +6590,8 @@ export class ConfigSyncManager {
     currentEtag: string | null | undefined,
   ): Promise<boolean> {
     const { domain, entry } = item
-    const latest = await this.fetchRemote(domain, wireItemId)
+    const latest = await round.reads.get(domain, wireItemId)
+    if (latest === 'blob_pending') return false
     if (latest === null) {
       entry.etag = null
       delete entry.remoteItemId

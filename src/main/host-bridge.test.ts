@@ -3,6 +3,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import type { BotToolSet } from '@shared/bot-tools'
 import type {
   HostBridgeCall,
   HostBridgeCreateSessionParams,
@@ -17,6 +18,7 @@ import {
   listBridgeTargets,
   REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
 } from './host-bridge'
+import { locale, setLocale } from './i18n'
 
 function makeHost(overrides: Partial<HostStatus> & { id: string }): HostStatus {
   return {
@@ -311,6 +313,99 @@ describe('main host-bridge', () => {
     if (!offline.ok) expect(offline.code).toBe('offline')
   })
 
+  it.each(['remoteStartedBy.tools', 'tools', 'remoteStartedBy', 'from'])(
+    'refuses to lose a custom tool set when an older host rejects %s',
+    async (field) => {
+      const items: BotToolSet['items'] = [
+        { kind: 'skill', id: 'guide', name: 'guide', source: 'local' },
+      ]
+      const cases: [BotToolSet, 'en' | 'zh-CN'][] = [
+        [{ installed: false, items: [] }, 'en'],
+        [{ installed: false, items }, 'zh-CN'],
+        [{ installed: true, items }, 'en'],
+      ]
+      const previous = locale()
+      try {
+        for (const [tools, language] of cases) {
+          setLocale(language)
+          const params: HostBridgeCreateSessionParams = {
+            agentId: 'codex',
+            projectPath: '/srv/app',
+            permissionMode: 'ask',
+            from: { sessionId: 's0', title: 'Origin' },
+            remoteStartedBy: { hostId: 'h0', sessionId: 's0', tools },
+          }
+          const callHost = vi.fn().mockRejectedValueOnce(
+            new PortRequestError({
+              code: 'invalid_params',
+              message: `unknown field ${field}`,
+              data: { field },
+            }),
+          )
+          const answer = await handleHostBridgeCall({
+            hosts: [makeHost({ id: 'peer', name: 'Old Mac' })],
+            openHostIds: new Set(['peer']),
+            callHost,
+            call: { kind: 'create_session', hostId: 'peer', params, requestId: 'request-1' },
+          })
+          expect(callHost).toHaveBeenCalledTimes(1)
+          expect(callHost).toHaveBeenCalledWith('peer', 'sessions.create', {
+            ...params,
+            requestId: 'request-1',
+          })
+          expect(answer).toMatchObject({
+            ok: false,
+            code: 'invalid',
+            remoteCode: 'invalid_params',
+            data: { field },
+            message: expect.stringMatching(
+              language === 'zh-CN'
+                ? /Old Mac.*工具设置.*未创建会话.*更新/
+                : /Old Mac.*tool settings.*No session was created.*Update/,
+            ),
+          })
+        }
+      } finally {
+        setLocale(previous)
+      }
+    },
+  )
+
+  it('retries a plain tool set without changing the origin, paths or inherited mode', async () => {
+    const starter = { hostId: 'h0', sessionId: 's0', ownerInitiated: true as const }
+    const base: HostBridgeCreateSessionParams = {
+      agentId: 'codex',
+      projectPath: '/srv/app',
+      from: { sessionId: 's0', title: 'Origin' },
+      allowedPaths: ['docs/'],
+      authorizedRoots: ['/srv/app'],
+    }
+    const params = {
+      ...base,
+      remoteStartedBy: { ...starter, tools: { installed: true, items: [] } },
+    }
+    const callHost = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new PortRequestError({
+          code: 'invalid_params',
+          message: 'unknown field remoteStartedBy.tools',
+        }),
+      )
+      .mockResolvedValueOnce({ id: 'legacy-ok' })
+    const answer = await handleHostBridgeCall({
+      hosts: [makeHost({ id: 'peer' })],
+      openHostIds: new Set(['peer']),
+      callHost,
+      call: { kind: 'create_session', hostId: 'peer', params, requestId: 'request-2' },
+    })
+    expect(answer).toEqual({ ok: true, data: { id: 'legacy-ok' } })
+    expect(callHost.mock.calls).toStrictEqual([
+      ['peer', 'sessions.create', { ...params, requestId: 'request-2' }],
+      ['peer', 'sessions.create', { ...base, remoteStartedBy: starter, requestId: 'request-2' }],
+    ])
+  })
+
   it('strips create_session compatibility fields only when the peer reports them as unknown', async () => {
     const hosts: HostStatus[] = [makeHost({ id: 'peer', name: 'Peer', platform: 'linux' })]
     const openHostIds = new Set(['peer'])
@@ -345,7 +440,16 @@ describe('main host-bridge', () => {
       expect(payloads[1]).toMatchObject({ permissionMode: 'ask' })
     }
 
+    const withTools = {
+      ...baseParams,
+      remoteStartedBy: { ...baseParams.remoteStartedBy!, tools: { installed: false, items: [] } },
+    }
     const rejectedCases: Array<[string, PortRequestError, HostBridgeCreateSessionParams]> = [
+      [
+        'does not retry a tool-bearing request on an unrelated rejection',
+        new PortRequestError({ code: 'invalid_params', message: 'invalid projectPath' }),
+        withTools,
+      ],
       [
         'never strips permissionMode even when reported unexpected',
         new PortRequestError({
@@ -440,7 +544,7 @@ describe('main host-bridge', () => {
         },
         call: { kind: 'create_session', hostId: 'peer', params },
       })
-      expect(answer.ok, label).toBe(false)
+      expect(answer, label).toMatchObject({ ok: false, message: error.message })
       expect(payloads, label).toHaveLength(1)
     }
   })
@@ -1075,6 +1179,10 @@ describe('main host-bridge', () => {
         },
       },
       {
+        thrown: new Error('Connection closed'),
+        expected: { ok: false, code: 'offline', message: 'Connection closed' },
+      },
+      {
         thrown: {
           code: 'host_restarted',
           message: 'The connection to the host ended',
@@ -1206,6 +1314,83 @@ describe('main host-bridge', () => {
     })
   })
 
+  describe('remote parameter errors', () => {
+    const hostId = 'peer'
+    it.each([
+      ['git_error', 'failed'],
+      ['forbidden', 'failed'],
+      ['restricted', 'failed'],
+      ['agent_error', 'failed'],
+      ['busy', 'conflict'],
+      ['host_offline', 'offline'],
+      ['host_restarted', 'offline'],
+      ['unavailable', 'offline'],
+    ] as const)('uses %s even when the path contains offline', async (code, expected) => {
+      const projectPath = '/srv/work/offline/closed'
+      const message = `Cannot use ${projectPath}`
+      const data = { reason: 'rejected' }
+      const callHost = vi.fn().mockRejectedValue(new PortRequestError({ code, message, data }))
+      const answer = await handleHostBridgeCall({
+        call: { kind: 'create_session', hostId, params: { agentId: 'codex', projectPath } },
+        hosts: [makeHost({ id: hostId })],
+        openHostIds: new Set([hostId]),
+        callHost,
+      })
+      expect(callHost).toHaveBeenCalledTimes(1)
+      expect(answer).toEqual({ ok: false, code: expected, remoteCode: code, message, data })
+    })
+
+    const from = { sessionId: 's0', title: 'Origin' }
+    const bot = {
+      id: 'bot-1',
+      name: 'Dev',
+      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+      level: 'commands' as const,
+    }
+    const send = { kind: 'send_session' as const, hostId, sessionId: 's1', text: 'hi' }
+    const cases: [HostBridgeCall, string, string][] = [
+      [
+        {
+          kind: 'create_session',
+          hostId,
+          params: { agentId: 'codex', projectPath: '/srv/app', role: 'from', from },
+        },
+        'sessions.create',
+        'Role "from" is not supported',
+      ],
+      [send, 'sessions.toolSend', 'Delivery option is not supported'],
+      [send, 'sessions.toolSend', 'Unknown method "sessions.other"'],
+      [send, 'sessions.toolSend', 'sessions.toolSend not found'],
+      [{ ...send, from }, 'sessions.toolSend', 'Unknown method in message text'],
+      [{ ...send, from: { ...from, bot } }, 'sessions.botSend', 'Role is not supported'],
+      [{ ...send, from: { ...from, bot }, now: true }, 'sessions.botSend', 'Invalid text'],
+      [
+        { kind: 'switch_session_agent', hostId, sessionId: 's1', agentId: 'codex', mode: 'x' },
+        'sessions.toolSwitchAgent',
+        'Mode "x" is not supported',
+      ],
+    ]
+    it.each(cases)('preserves the refusal in case %#', async (call, method, message) => {
+      const data = { reason: 'invalid_option' }
+      const callHost = vi.fn().mockRejectedValue({ code: 'invalid_params', message, data })
+      const answer = await handleHostBridgeCall({
+        call,
+        hosts: [makeHost({ id: hostId })],
+        openHostIds: new Set([hostId]),
+        callHost,
+      })
+      const methods = callHost.mock.calls.map(([, name]) => name)
+      expect(methods, message).toEqual([method])
+      expect(answer, message).toEqual({
+        ok: false,
+        code: 'invalid',
+        remoteCode: 'invalid_params',
+        message,
+        data,
+      })
+    })
+  })
+
   it('tries one message or start under one id, and another under its own', async () => {
     const tried: Array<{ method: string; requestId: unknown }> = []
     const refuse =
@@ -1243,7 +1428,7 @@ describe('main host-bridge', () => {
     const plain = await run(send, refuse('unknown_method'), ok)
     expect(plain.methods).toEqual(['sessions.toolSend', 'sessions.queue'])
     const byBot = { ...send, from: { ...from, bot }, now: true }
-    const asBot = await run(byBot, refuse('invalid_params'), ok)
+    const asBot = await run(byBot, refuse('invalid_params', 'unknown field now'), ok)
     expect(asBot.methods).toEqual(['sessions.botSend', 'sessions.botSend'])
     const params = { agentId: 'pi' as const, projectPath: null, from }
     const create = { kind: 'create_session' as const, hostId: 'box', params }
@@ -1543,6 +1728,23 @@ describe('main host-bridge', () => {
     })
 
     it.each([
+      ['invalid_params', 'Unknown method "sessions.toolSend"'],
+      ['invalid_params', 'Method sessions.toolSend is not supported'],
+      ['not_found', 'Method not found: sessions.toolSend'],
+    ] as const)('recognizes a legacy %s naming the missing method', async (code, message) => {
+      const { answer, methods } = await run({ ...send, from: origin }, { code, message })
+      expect(answer).toMatchObject({ ok: false, message: expect.stringContaining('too old') })
+      expect(methods).toEqual(['sessions.toolSend'])
+    })
+
+    it('preserves a missing session named after a method error', async () => {
+      const message = 'Session "unknown method" not found'
+      const { answer, methods } = await run(send, { code: 'not_found', message })
+      expect(answer).toMatchObject({ ok: false, code: 'not_found', message })
+      expect(methods).toEqual(['sessions.toolSend'])
+    })
+
+    it.each([
       ['its level', { permissionMode: 'read-only' as const }],
       ["someone else's text", { from: { ...origin, outside: true as const } }],
       ["a Bot's level", { from: { ...origin, bot } }],
@@ -1643,5 +1845,102 @@ describe('main host-bridge', () => {
       remoteCode: 'invalid_params',
     })
     expect(payloads.filter((item) => item.hostId === 'strict-host')).toHaveLength(1)
+  })
+
+  it('keeps standby on_demand hosts asleep on list_targets and wakes them on wake_host or targeted calls', async () => {
+    const standby: HostStatus = {
+      ...makeHost({ id: 'ssh-standby', name: 'CloudSandbox', platform: 'linux' }),
+      ssh: { target: 'dev@sandbox', port: 47821, startup: 'on_demand' },
+      connection: { state: 'offline', sshPaused: 'idle' },
+    }
+    const disconnected: HostStatus = {
+      ...makeHost({ id: 'ssh-disc', name: 'ManualOff', platform: 'linux' }),
+      ssh: { target: 'dev@off', port: 47821, startup: 'on_demand' },
+      connection: { state: 'offline', disconnected: true },
+    }
+    const hosts = [standby, disconnected]
+    const openHostIds = new Set<string>()
+    const ensureHostOnline = vi.fn(async (hostId: string) => {
+      if (hostId === 'ssh-standby') {
+        openHostIds.add(hostId)
+        return true
+      }
+      return false
+    })
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      if (method === 'projects.list') return [{ path: '/srv/app', name: 'app' }]
+      if (method === 'agents.list') return []
+      if (method === 'sessions.list') return []
+      if (method === 'sessions.create') {
+        return { id: 'sess-woken', agentId: 'codex', projectPath: '/srv/app' }
+      }
+      return null
+    })
+
+    // 1. list_targets must report onDemand: true without waking the standby host.
+    const listed = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      ensureHostOnline,
+      call: { kind: 'list_targets' },
+    })
+    expect(listed.ok).toBe(true)
+    expect(ensureHostOnline).not.toHaveBeenCalled()
+    if (listed.ok) {
+      expect(listed.data).toEqual([
+        expect.objectContaining({ hostId: 'ssh-standby', online: false, onDemand: true }),
+        expect.not.objectContaining({ onDemand: true }),
+      ])
+    }
+
+    // 2. Manually disconnected host is never auto-woken.
+    const discRes = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      ensureHostOnline,
+      call: { kind: 'list_sessions', hostId: 'ssh-disc' },
+    })
+    expect(discRes).toMatchObject({ ok: false, code: 'offline' })
+    expect(ensureHostOnline).not.toHaveBeenCalled()
+
+    // 3. wake_host wakes the standby on_demand host and returns its live projects.
+    const woken = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      ensureHostOnline,
+      call: { kind: 'wake_host', hostId: 'ssh-standby' },
+    })
+    expect(ensureHostOnline).toHaveBeenCalledWith('ssh-standby')
+    expect(woken).toEqual({
+      ok: true,
+      data: expect.objectContaining({
+        hostId: 'ssh-standby',
+        online: true,
+        projects: [expect.objectContaining({ path: '/srv/app' })],
+      }),
+    })
+
+    // 4. Targeted create_session on a standby host transparently wakes it and succeeds.
+    openHostIds.clear()
+    ensureHostOnline.mockClear()
+    const created = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      ensureHostOnline,
+      call: {
+        kind: 'create_session',
+        hostId: 'ssh-standby',
+        params: { agentId: 'codex', projectPath: '/srv/app' },
+      },
+    })
+    expect(ensureHostOnline).toHaveBeenCalledWith('ssh-standby')
+    expect(created).toEqual({
+      ok: true,
+      data: { id: 'sess-woken', agentId: 'codex', projectPath: '/srv/app' },
+    })
   })
 })

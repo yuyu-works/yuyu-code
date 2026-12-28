@@ -1,6 +1,24 @@
 import SwiftUI
 import YuyuKit
 
+/// What a Bot's chat hands to the session screen and its composer.
+struct BotChatHeaderContext {
+  let bot: BotView
+  let host: HostModel
+  let head: BotHeaderState
+  var chatCeiling: BotGrantLevel = .full
+  var isOutsideGroup = false
+  var hasNewElsewhere = false
+  let creatingChat: Bool
+  let newChat: () -> Void
+  /// The chats button's menu.
+  let chats: (BotChatList) -> [PopItem]
+  let onOpenAbout: () -> Void
+  let onQuickDispatch: () -> Void
+  let onOpenProjects: () -> Void
+  let onOpenEntries: () -> Void
+}
+
 /// Whether the header over a Bot's chat is drawn in: once a finger moves the thread up, until one
 /// moves it down again, and while the user types. A class of its own, so a flip redraws the header
 /// and not the thread under it.
@@ -180,7 +198,7 @@ struct BotChatHeader: View {
     // A name in large type still fits the bar.
     let nameScale = min(1, 27 / max(nameSize.height, 1))
     // Between the bar's buttons there is less room for a long name.
-    let widest = tight ? min(260, width - 184 - small - smallGap - Self.arrow) : 260
+    let widest = tight ? min(260, width - 228 - small - smallGap - Self.arrow) : 260
     return Button(action: open) {
       ZStack(alignment: .top) {
         picture
@@ -206,7 +224,7 @@ struct BotChatHeader: View {
         }
         .lineLimit(1)
         .padding(.leading, Self.arrow)
-        .frame(maxWidth: max(80, widest) + 2 * Self.arrow)
+        .frame(maxWidth: max(44, widest) + 2 * Self.arrow)
         .frame(height: nameHeight)
         .modifier(
           BotNameMove(
@@ -339,16 +357,34 @@ struct BotNavTitleView: View {
   }
 }
 
-/// The chats button at the bar's end, a blue dot on it while another chat has something new.
+/// The two chat controls share a single toolbar item in both empty and populated chats.
 struct BotNavTrailingActions: View {
   let context: BotChatHeaderContext
 
   var body: some View {
+    HStack(spacing: 0) {
+      Button(action: context.newChat) {
+        GlassGroupIcon(.newSession)
+      }
+      .accessibilityLabel("New chat")
+      .disabled(context.creatingChat || !context.host.botsLoadedLive)
+      chatsButton
+    }
+    .buttonStyle(.plain)
+    .foregroundStyle(Palette.ink)
+    .background {
+      if #unavailable(iOS 26.0) { Color.clear.yuyuGlass(in: Capsule()) }
+    }
+  }
+
+  private var chatsButton: some View {
     PopButton(itemsOnOpen: {
-      let list = BotChatList(context.bot, on: context.host, recentFirst: true)
-      return { context.chats(list) }
+      let list = BotChatList(context.bot, on: context.host)
+      let items = context.chats(list)
+      return { items }
     }) {
       Image(icon: .chat)
+        .font(Typography.icon(19))
         .overlay(alignment: .topTrailing) {
           if context.hasNewElsewhere {
             Circle().fill(Palette.control).frame(width: 9, height: 9)
@@ -356,8 +392,12 @@ struct BotNavTrailingActions: View {
               .offset(x: 4, y: -3)
           }
         }
+        .frame(width: 44, height: 44).contentShape(Rectangle())
     }
     .accessibilityLabel("Chats")
     .accessibilityValue(context.hasNewElsewhere ? Text("Something new") : Text(verbatim: ""))
+    #if DEBUG
+      .modifier(BotsGalleryMenu())
+    #endif
   }
 }

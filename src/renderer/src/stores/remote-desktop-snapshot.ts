@@ -11,11 +11,14 @@ import type {
   RemoteDesktopSessionStats,
   RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
+import type { RemoteDesktopPrivacy } from '@shared/remote-desktop-privacy'
 import type { ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
 import type { WatchedCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 
 export type RemoteDesktopSessionPhase =
   'connecting' | 'p2p' | 'reconnecting' | 'live' | 'paused' | 'closed' | 'error'
+
+export type ViewerCloseReason = RemoteDesktopCloseReason | 'user_disconnected'
 
 export interface RemoteDesktopSessionSnapshot {
   key: string
@@ -41,13 +44,14 @@ export interface RemoteDesktopSessionSnapshot {
   heldFrame: boolean
   cursorIncluded: boolean
   cursor: WatchedCursor
+  privacy?: RemoteDesktopPrivacy | null
   notice: { code: RemoteDesktopNoticeCode; message: string } | null
   /** Whether the computer shares its clipboard with the device that controls it. */
   sharesClipboard: boolean
   clipboardNotice: ClipboardNotice | null
   /** The computer is locked: with pictures of it still coming, or with none since. */
   locked: 'pictured' | 'dark' | null
-  closedReason: RemoteDesktopCloseReason | null
+  closedReason: ViewerCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number
   rttMs: number | null
@@ -74,5 +78,54 @@ export interface RemoteDesktopActivityEntry {
   startedAt: number
   endedAt: number | null
   status: 'live' | 'paused' | 'closed'
-  closeReason?: RemoteDesktopCloseReason
+  closeReason?: ViewerCloseReason
+}
+
+export function createEmptySnapshot(
+  key: string,
+  hostId: string | null,
+  hostName: string,
+  codec: RemoteDesktopCodec,
+): RemoteDesktopSessionSnapshot {
+  return {
+    key,
+    hostId,
+    hostName,
+    phase: 'connecting',
+    attached: false,
+    routeKind: null,
+    ownLane: false,
+    viewerId: null,
+    mode: 'control',
+    quality: 'auto',
+    codec,
+    displays: [],
+    activeDisplayIndex: 0,
+    activeController: null,
+    agentOperator: null,
+    hasFirstFrame: false,
+    heldFrame: false,
+    cursorIncluded: true,
+    cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },
+    privacy: null,
+    notice: null,
+    sharesClipboard: false,
+    clipboardNotice: null,
+    locked: null,
+    closedReason: null,
+    viewerError: null,
+    fps: 0,
+    rttMs: null,
+    decodeMs: null,
+    bitrateKbps: 0,
+    resolution: null,
+    idrPerMin: 0,
+    droppedFrames: 0,
+    hostStats: null,
+    capabilities: [],
+    connectedAt: null,
+    pausedAt: null,
+    pauseExpiresAt: null,
+    lastFrameDataUrl: null,
+  }
 }

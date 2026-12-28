@@ -39,6 +39,7 @@ import type { InboxOffer } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
 import { isAccountId } from '@shared/remote/protocol'
+import { LimitActivityScope } from '@shared/remote/limit-activity'
 import { importKeyPair } from '@shared/remote/noise'
 import { selectStunServers, type PeerSystem, type RtcFactory } from '@shared/remote/p2p'
 import {
@@ -637,6 +638,7 @@ export function startRemoteHost(
   let pushUrl = PUSH_URL
   let waiting: Record<string, string[]> = {}
   let liveActivity: HostActivitySnapshot | null = null
+  const limitScope = new LimitActivityScope()
   let present: boolean | null = null
   // Outbound patch pace (ms) requested from connected remote hosts when all desktop windows are hidden.
   let clientPaceMs = 0
@@ -1341,7 +1343,10 @@ export function startRemoteHost(
     const notifications =
       relayKey && relayId
         ? new DeviceNotifications({
+            userDataPath,
+            locale: () => (rdLocale === 'zh-CN' ? 'zh-CN' : 'en'),
             devices,
+            account: () => account,
             key: relayKey,
             hostId: relayId,
             url: pushUrl,
@@ -1822,6 +1827,9 @@ export function startRemoteHost(
       openMainPort: deps.openMainPort,
       dispatchToMain: (hostId, message, toMain) => windowEvents.dispatch(hostId, message, toMain),
       hostPortClosed: (hostId) => windowEvents.hostClosed(hostId),
+      hasActiveHostTunnels: (hostId) =>
+        clientForwards.hasActiveForHost(hostId) ||
+        (pluginRemote?.hasActiveTunnelsForHost(hostId) ?? false),
       relayPreference,
       ...(relayUrl
         ? {
@@ -1923,7 +1931,6 @@ export function startRemoteHost(
     }
     if (typeof message.push === 'string') pushUrl = message.push
     waiting = parseWaiting(message.waiting) ?? {}
-    liveActivity = parseHostActivity(message.liveActivity)
     if (typeof message.present === 'boolean') present = message.present
     if (typeof message.clientPaceMs === 'number' && Number.isFinite(message.clientPaceMs)) {
       clientPaceMs = Math.max(0, Math.round(message.clientPaceMs))
@@ -1931,6 +1938,8 @@ export function startRemoteHost(
     windowEvents.setEnabled(message.directWindowEvents === true)
     discoverable = message.discoverable === true
     account = isAccountId(message.account) ? message.account : null
+    const activity = parseHostActivity(message.liveActivity)
+    liveActivity = activity && limitScope.apply(activity, account)
     daemonEpoch = message.daemonEpoch ?? null
     if (
       message.daemonInfo &&
@@ -2320,6 +2329,7 @@ export function startRemoteHost(
           regions?.update()
           if (Boolean(had) !== Boolean(now)) notifyRelayNodes()
         })
+        const hasPushToken = relayToken !== null
         withServing((current) => {
           const credential = relayCredential()
           const officialActive = officialPoolActive()
@@ -2329,6 +2339,7 @@ export function startRemoteHost(
           current.officialFor = officialTarget()
           current.communityFor = communityTarget()
           applyDiscovery(current)
+          if (hasPushToken) current.notifications?.tokenChanged(!had)
           if (cloudAvailabilityChanged) {
             current.server.ownRelayChanged()
             current.server.options.changed()
@@ -2353,12 +2364,17 @@ export function startRemoteHost(
         daemonEpoch = epoch
         if (next === account) break
         account = next
+        limitScope.changeAccount(account)
+        if (liveActivity?.limit) liveActivity = { ...liveActivity, limit: null }
         relayGroupsFromMain = null
         nodeTokensAskedAt = -Infinity
         finishNodeRefresh?.()
         regions?.update()
         rdRelay?.changed()
-        withServing(({ server: s }) => s.accountChanged())
+        withServing(({ server: s, notifications }) => {
+          s.accountChanged()
+          notifications?.accountChanged()
+        })
         withRunning(() => client?.accountChanged())
         break
       }
@@ -2704,7 +2720,7 @@ export function startRemoteHost(
           communitySwitch.current?.resume()
           for (const active of ownSwitches.values()) active.switch.current?.resume()
         })
-        withRunning(() => client?.resume())
+        withRunning(() => (message.retry ? client?.retryOffline() : client?.resume()))
         break
       case 'remote-host:rename-device': {
         const { requestId, id, name } = message
@@ -2829,7 +2845,13 @@ export function startRemoteHost(
           log('warn', 'Ignored an attention message that is not one')
           break
         }
-        withServing(({ notifications }) => notifications?.attention(attention))
+        const receivedFor =
+          message.attention.kind === 'plan-limit' ? message.attention.limitAccount : null
+        if (attention.kind === 'plan-limit' && (!receivedFor || receivedFor !== account)) break
+        withServing(({ notifications }) => {
+          if (attention.kind === 'plan-limit' && receivedFor !== account) return
+          notifications?.attention(attention)
+        })
         break
       }
       case 'remote-host:waiting': {
@@ -2842,8 +2864,11 @@ export function startRemoteHost(
       case 'remote-host:live-activity': {
         const parsed = parseHostActivity(message.activity)
         if (!parsed) break
-        liveActivity = parsed
-        withServing(({ notifications }) => notifications?.setActivity(parsed))
+        liveActivity = limitScope.apply(parsed, account)
+        withServing(({ notifications }) => {
+          // Serving can finish after an account change. Use the cache as it stands then.
+          if (liveActivity) notifications?.setActivity(liveActivity)
+        })
         break
       }
       case 'remote-host:seen':

@@ -9,15 +9,14 @@ interface RelayRecord {
   joins: number[]
   rests: number
   until: number
+  untilBeforeRetry?: number
   lastFailure: number | null
 }
 
 export type RelayHistory = Record<string, RelayRecord>
 export type RelayEvent =
-  | {
-      kind: 'unreachable' | 'dropped' | 'joined' | 'reachable' | 'answered' | 'closed'
-      url: string
-    }
+  | { kind: 'unreachable' | 'joined'; url: string; retry?: boolean }
+  | { kind: 'dropped' | 'reachable' | 'answered' | 'closed'; url: string }
   | { kind: 'stable'; url: string; since: number }
   | { kind: 'network' }
 
@@ -33,7 +32,11 @@ export function recentRelays(history: RelayHistory, now: number): RelayHistory {
     const lastFailure =
       node.lastFailure !== null && node.lastFailure >= now - OUTAGE_MS ? node.lastFailure : null
     if (failures.length || joins.length || node.rests || lastFailure !== null) {
-      kept[url] = { ...node, failures, joins, lastFailure }
+      const current = { ...node, failures, joins, lastFailure }
+      if (current.untilBeforeRetry !== undefined && current.untilBeforeRetry <= now) {
+        delete current.untilBeforeRetry
+      }
+      kept[url] = current
     }
   }
   return kept
@@ -48,9 +51,10 @@ export function relayEvent(
 ): RelayHistory {
   const next = recentRelays(history, now)
   if (event.kind === 'network') {
+    // An outage on the new network can undo only the extension from this retry.
     for (const node of Object.values(next)) {
       node.lastFailure = null
-      node.until = 0
+      if (node.until > now) node.untilBeforeRetry = node.until
     }
     return next
   }
@@ -63,10 +67,14 @@ export function relayEvent(
   const node = (next[url] ??= { failures: [], joins: [], rests: 0, until: 0, lastFailure: null })
   if (event.kind === 'reachable') {
     node.until = 0
+    delete node.untilBeforeRetry
     return next
   }
   if (event.kind === 'joined') {
-    if (node.until <= now) node.until = 0
+    if (event.retry || node.until <= now) {
+      node.until = 0
+      delete node.untilBeforeRetry
+    }
     node.joins.push(now)
     return next
   }
@@ -76,8 +84,9 @@ export function relayEvent(
   if (Object.keys(next).some((other) => other !== url && next[other]!.lastFailure !== null)) {
     for (const entry of Object.values(next)) {
       entry.failures = entry.failures.filter((at) => at < now - OUTAGE_MS)
+      if (entry.until === entry.untilBeforeRetry) continue
       if (entry.until > now && entry.until - duration(entry.rests) >= now - OUTAGE_MS) {
-        entry.until = 0
+        entry.until = entry.untilBeforeRetry ?? 0
         entry.rests--
       }
     }
@@ -89,7 +98,8 @@ export function relayEvent(
   const frequent = count >= 3 && count * 10 >= (count + node.joins.length) * 3
   // A manual or last-resort dial during a rest cannot extend it. A failed retry can,
   // even when the failures that led to the first rest have aged out.
-  if (node.until <= now && (node.rests > 0 || frequent)) {
+  const failedRetry = event.kind === 'unreachable' && event.retry
+  if ((failedRetry || node.until <= now) && (node.rests > 0 || frequent)) {
     node.until = now + duration(++node.rests)
   }
   return next
@@ -131,6 +141,8 @@ export function parseRelayHistory(value: unknown, now: number): RelayHistory {
   )
     return {}
   const timestamp = (at: number): boolean => Number.isSafeInteger(at) && at >= 0 && at <= now
+  const deadline = (at: number, rests: number): boolean =>
+    Number.isSafeInteger(at) && (at === 0 || (at > 0 && rests > 0 && at <= now + duration(rests)))
   for (const [url, node] of Object.entries(data.nodes)) {
     if (
       !url.startsWith('https://') ||
@@ -142,9 +154,10 @@ export function parseRelayHistory(value: unknown, now: number): RelayHistory {
       (node.lastFailure !== null && !timestamp(node.lastFailure)) ||
       !Number.isSafeInteger(node.rests) ||
       node.rests < 0 ||
-      !Number.isSafeInteger(node.until) ||
-      node.until < 0 ||
-      (node.until > 0 && (!node.rests || node.until > now + duration(node.rests)))
+      !deadline(node.until, node.rests) ||
+      (node.untilBeforeRetry !== undefined &&
+        node.untilBeforeRetry !== node.until &&
+        (!deadline(node.untilBeforeRetry, node.rests - 1) || node.untilBeforeRetry > node.until))
     )
       return {}
   }

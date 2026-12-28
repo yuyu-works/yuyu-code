@@ -3,6 +3,7 @@
 // Pure ArkTS-strict TypeScript with zero Node/DOM globals.
 
 import type { HostMessage } from '../yuyu/HostMessage';
+import type { PinScope } from './PinModels';
 import type { TaskKeptWorktree } from './WorktreeRemoval';
 import { pickLocaleEntry } from './MarketplaceModels';
 
@@ -182,6 +183,12 @@ export interface TaskStepSummary {
   sessionId?: string;
   startedAt?: number;
   endedAt?: number;
+  /** What its agent called the work it does. */
+  generatedTitle?: string;
+  /** What it asks while it waits for the user. */
+  question?: string;
+  /** The session of each round that had one of its own, oldest first. Absent from an older computer. */
+  roundSessions?: string[];
 }
 
 export interface TaskSummary {
@@ -198,12 +205,14 @@ export interface TaskSummary {
   steps: TaskStepSummary[];
   at?: number;
   needsYou: boolean;
+  needKinds?: string[];
   error: boolean;
   running: boolean;
   branch?: string;
   worktreePath?: string;
   agents: string[];
   pinnedAt?: number;
+  pinScope?: PinScope;
   archivedAt?: number;
   unread: boolean;
   createdAt: number;
@@ -369,6 +378,8 @@ export interface TaskDeliveryWritten {
 export type TaskDeliveryStatus = 'done' | 'dropped' | 'cancelled';
 
 export interface TaskDeliveryEntry {
+  heldForUser?: boolean;
+  conclusion?: string;
   id: string;
   taskId: string;
   title: string;
@@ -392,6 +403,8 @@ export interface TaskRoundSummary {
 }
 
 export interface TaskViewSummary {
+  /** Whether the computer keeps where the workflow was started, even when that was no conversation. */
+  hasSourceRecord?: boolean;
   summary: TaskSummary;
   workflow?: WorkflowLite;
   fullWorkflow?: WorkflowDefinition;
@@ -400,6 +413,10 @@ export interface TaskViewSummary {
   paceReason?: string;
   workflowHash?: string;
   pins?: Record<string, StepPick>;
+  /** Whom the user chose for a step while the workflow ran. */
+  stepOverrides?: Record<string, StepPick>;
+  /** Whom the user chose for every step. */
+  lockedPick?: StepPick;
   notes?: TaskNote[];
   rounds: TaskRoundSummary[];
   fullRounds?: RoundView[];
@@ -645,6 +662,35 @@ export function canAgentDoWorkflowSteps(agentId: string): boolean {
     lower.startsWith('claude') || lower.startsWith('codex');
 }
 
+/**
+ * True when this workflow task must appear in Needs you on its own (such as a step question,
+ * review, person step, blocked/stuck state, unknown kind, or an asking step whose session is
+ * not loaded on this device), rather than being represented solely by a waiting step session.
+ */
+export function hasOwnBlockingTaskNeed(
+  task: TaskSummary,
+  stepSessionWaits: boolean,
+  hasUnloadedNeedsYouStep: boolean = !stepSessionWaits,
+): boolean {
+  if (task.archivedAt !== undefined || task.status !== 'running' || !task.needsYou) return false;
+  const rawKinds = task.needKinds;
+  if (rawKinds !== undefined) {
+    const kinds: string[] = [];
+    for (let i = 0; i < rawKinds.length; i++) {
+      const k = rawKinds[i].trim().toLowerCase();
+      if (k.length > 0) kinds.push(k);
+    }
+    if (kinds.length > 0) {
+      for (let i = 0; i < kinds.length; i++) {
+        if (kinds[i] !== 'asking') return true;
+      }
+      if (stepSessionWaits) return false;
+      return hasUnloadedNeedsYouStep;
+    }
+  }
+  return !stepSessionWaits;
+}
+
 /** Started steps in the order they first started, matching iOS TaskSummary.startedSteps. */
 export function startedTaskSteps(task: TaskSummary): TaskStepSummary[] {
   const out: TaskStepSummary[] = [];
@@ -663,6 +709,13 @@ export function startedTaskSteps(task: TaskSummary): TaskStepSummary[] {
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
   return out;
+}
+
+/** The sessions of all rounds of a step, oldest first: doing it again leaves the earlier ones be. */
+export function taskStepSessions(step: TaskStepSummary): string[] {
+  const rounds = step.roundSessions ?? [];
+  if (step.sessionId === undefined || step.sessionId.length === 0 || rounds.includes(step.sessionId)) return rounds;
+  return rounds.concat([step.sessionId]);
 }
 
 /** Workflow name in the active locale when TaskView carries locales, falling back to task.workflowName. */

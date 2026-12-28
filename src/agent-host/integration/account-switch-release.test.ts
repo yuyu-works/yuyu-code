@@ -592,6 +592,8 @@ describe('releasing live sessions on account switch (#2832)', () => {
       content: [{ type: 'text', text: 'before relogin' }],
     })
     await window.until(() => window.thread(session.id).session.status === 'ready')
+    const agents = await window.request('agents.list', undefined)
+    expect(agents.find((agent) => agent.id === 'antigravity')?.signIn).toBe('required')
     primary.account = 'account-c@example.com'
     primary.authStatus = {
       state: 'authenticated',

@@ -40,6 +40,7 @@ import {
   setRemoteDesktopDocumentHidden,
   setRemoteDesktopMode,
   takeOverRemoteDesktopSession,
+  toggleRemoteDesktopPrivacy,
   toggleRemoteDesktopReadOnly,
   useRemoteDesktopSessionsStore,
   type RemoteDesktopCanvasSink,
@@ -1577,6 +1578,36 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       fake.emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })
     const activity = () => useRemoteDesktopSessionsStore.getState().recentActivity
 
+    it.each([
+      ['user', '你断开了远程桌面。', 'You disconnected the remote desktop.'],
+      [
+        'host_disconnected',
+        '宿主机已断开远程桌面连接。',
+        'The remote desktop session was disconnected from the host computer.',
+      ],
+      [
+        'idle_timeout',
+        '后台挂起超过 5 分钟无操作，已自动断开连接。',
+        'Disconnected after 5 minutes of background inactivity.',
+      ],
+      [
+        'disabled',
+        '宿主机已关闭远程桌面开关。',
+        'Remote Desktop was turned off on the host computer.',
+      ],
+    ] as const)('identifies the disconnect source for %s', (origin, zh, en) => {
+      const { opens } = openLiveSession()
+      if (origin === 'user' || origin === 'idle_timeout') {
+        disconnectRemoteDesktopSession('host-act', origin)
+      } else {
+        opens[0]!.emit({ type: 'closed', reason: origin })
+      }
+      const reason = useRemoteDesktopSessionsStore.getState().byKey['host-act']!.closedReason!
+      expect(i18n.getFixedT('zh-CN', 'remoteDesktop')(`viewer.closed.${reason}`)).toBe(zh)
+      expect(i18n.getFixedT('en', 'remoteDesktop')(`viewer.closed.${reason}`)).toBe(en)
+      expect(activity()).toMatchObject([{ status: 'closed', closeReason: reason }])
+    })
+
     it('continues one entry with its original start through an automatic reconnect', () => {
       const { opens } = openLiveSession()
       const startedAt = fakeNow
@@ -1806,6 +1837,26 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     await flushMicrotasks()
     return t
   }
+
+  it('sends privacy changes immediately while waiting for the new display', async () => {
+    vi.stubGlobal('window', { kettu: { client: 'desktop' } })
+    const t = await paintedSession()
+    t.ready(['privacy.screen'])
+    await selectRemoteDesktopDisplay('pointer', 1)
+    t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+    expect(t.snapshot().hasFirstFrame).toBe(false)
+    for (const on of [true, false]) {
+      sendRemoteDesktopInput('pointer', click)
+      expect(t.inputs()).toEqual([])
+      toggleRemoteDesktopPrivacy('pointer')
+      expect(t.fake.sent.at(-1)).toEqual({ type: 'session.setPrivacy', on })
+      const state = on ? 'on' : 'off'
+      t.control({ type: 'privacy.changed', state, removable: on })
+      expect(t.snapshot().privacy).toMatchObject({ state, pending: null })
+    }
+    disconnectRemoteDesktopSession('pointer')
+    expect(t.snapshot().phase).toBe('closed')
+  })
 
   it('blocks cached canvas input until a confirmed picture actually draws', async () => {
     const t = await paintedSession()
@@ -4703,7 +4754,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const tReqEn = i18n.getFixedT('en', 'remoteDesktop')
 
       expect(formatRemoteDesktopViewerError(snap.viewerError, tZh)).toBe(
-        '该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）。',
+        '该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）。',
       )
       expect(formatRemoteDesktopViewerError(snap.viewerError, tEn)).toBe(
         'Not allowed on this computer yet. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override).',

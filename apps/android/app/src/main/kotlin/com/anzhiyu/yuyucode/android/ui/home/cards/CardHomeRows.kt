@@ -7,25 +7,35 @@ import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.bots.chatDisplayTitle
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
+import com.anzhiyu.yuyucode.android.ui.home.HomeChild
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.HomeProject
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.android.ui.home.activeRunPlan
 import com.anzhiyu.yuyucode.android.ui.home.formatAbnormalTurnLine
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
+import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
+import com.anzhiyu.yuyucode.android.ui.home.isWorking
 import com.anzhiyu.yuyucode.android.ui.home.runningSession
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
+import com.anzhiyu.yuyucode.android.ui.workflow.lastOnlineText
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.ProjectOrderItem
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
+import com.anzhiyu.yuyucode.kit.model.waitsForTasks
+import com.anzhiyu.yuyucode.kit.model.workflowStep
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -55,6 +65,33 @@ internal fun SessionSummary.currentWorkText(): String? =
         ?: activity?.title?.trim()?.takeIf { it.isNotEmpty() }?.let { McpCall.displayTitle(it) }
         ?: plan?.current?.text?.takeIf { it.isNotBlank() }
 
+// A locally answered or forwarded approval can still block its session without a request on this card.
+private val SessionSummary.blockedOnApproval: Boolean
+    get() = isWaitingUser || status == SessionStatus.AWAITING_PERMISSION
+
+private fun activeAgent(parent: SessionSummary?, agents: List<SessionSummary>) =
+    parent?.waitsForTasks != true && agents.any { it.isWorking && !it.blockedOnApproval }
+
+private val HomeChild.cardRunning: Boolean
+    get() = when {
+        !running -> false
+        step?.state == StepState.RUNNING && !waits && session?.blockedOnApproval != true -> true
+        // A non-blocking decision leaves an ordinary sub-session running with a pending request.
+        session != null && session.isWorking &&
+            (!session.blockedOnApproval || (step == null && session.status == SessionStatus.RUNNING)) -> true
+        else -> activeAgent(session, subagents)
+    }
+
+private val HomeNode.ownCardRun: Boolean
+    get() = ownRuns && !(session?.blockedOnApproval ?: ownWaits)
+
+/** An open turn includes time spent waiting for approval. Other branches can still be working. */
+internal fun HomeNode.cardRunning(waiting: Boolean): Boolean {
+    if (!running) return false
+    if (ownCardRun && (!waiting || askingSubagent != null || children.any { it.waits })) return true
+    return activeAgent(session, subagents) || children.any { it.cardRunning }
+}
+
 internal data class CardHomeRow(
     val key: String,
     val title: String,
@@ -69,7 +106,9 @@ internal data class CardHomeRow(
     val batch: List<CardHomeRow> = emptyList(),
     val waiting: Int = 0,
     val request: String? = null,
-    val running: Int = if (waiting == 0 && node.running) 1 else 0,
+    /** What waits is a workflow its agent suggests, which is chosen rather than approved. */
+    val decides: Boolean = false,
+    val running: Int = if (node.cardRunning(waiting > 0)) 1 else 0,
     val fresh: Boolean = node.isUnread || chat?.unread == true,
 ) : ProjectOrderItem by node {
     override val sortTitle: String get() = title
@@ -80,9 +119,16 @@ internal data class CardHomeRow(
         else -> 3
     }
 
+    /** Nobody knows how far a workflow is while its computer cannot be reached. */
+    fun runningAt(nowMs: Long): Int = if (node.task != null && node.hostState.isAway(nowMs)) 0 else running
+
     fun subtitle(nowMs: Long): String {
-        val session = node.runningSession ?: node.session
+        node.task?.let { return workflowLine(it, nowMs) }
+        val session = if (running > 0) node.runningSession?.takeUnless { it.blockedOnApproval } else node.session
         val time = formatCardTime(session?.updatedAt ?: chat?.updatedAt ?: node.updatedAt, nowMs)
+        val runningChildren = if (running > 0 && waiting == 0 && !node.ownCardRun && batch.isEmpty()) {
+            node.children.count { it.cardRunning }
+        } else 0
         return when {
             batch.isNotEmpty() -> listOfNotNull(
                 if (running > 0) YuyuStrings.tf("%lld running", running) else null,
@@ -93,25 +139,50 @@ internal data class CardHomeRow(
                 if (waiting == 1) YuyuStrings.t("1 sub-session needs you")
                 else YuyuStrings.tf("^[%lld sub-session](inflect: true) need you", waiting)
             waiting > 0 -> listOfNotNull(
-                YuyuStrings.t(if (node.isTask) "Needs you" else "Waiting for approval (Home)"),
+                YuyuStrings.t(if (decides) "Needs your decision" else "Waiting for approval (Home)"),
                 request?.takeIf { it.isNotBlank() },
             ).distinct().joinToString(" · ")
-            running > 0 && !node.ownRuns && node.children.any { it.running } ->
-                YuyuStrings.tf("^[%lld sub-session](inflect: true) running", node.children.count { it.running })
+            runningChildren > 0 -> YuyuStrings.tf("^[%lld sub-session](inflect: true) running", runningChildren)
             running > 0 -> listOfNotNull(
                 YuyuStrings.t("Running"),
-                session?.currentWorkText()
-                    ?: node.task?.steps?.firstOrNull { it.state == StepState.RUNNING }?.name,
+                session?.currentWorkText(),
                 session?.activeRunPlan()?.let { "${it.number}/${it.total}" },
             ).joinToString(" · ")
-            node.stoppedReason != null -> listOfNotNull(
-                YuyuStrings.t("Failed (Home)"), formatAbnormalTurnLine(session?.lastTurn, nowMs)?.first
-                    ?: node.task?.steps?.firstOrNull { it.state == StepState.ERROR }?.name,
+            node.waitsOnBackground && session != null -> BackgroundWords.of(session).orEmpty()
+            node.endedRun != null -> listOf(
+                YuyuStrings.t(
+                    when (node.endedRun.status) {
+                        TaskStatus.DONE -> "Workflow returned a result"
+                        TaskStatus.DROPPED -> "Workflow ended early"
+                        else -> "Workflow stopped"
+                    },
+                ),
+                formatCardTime(node.endedRun.endedAt ?: node.endedRun.updatedAt, nowMs),
             ).joinToString(" · ")
-            node.task?.status == TaskStatus.DONE -> YuyuStrings.t("Done") + " · " + time
+            node.stoppedReason != null -> listOfNotNull(
+                YuyuStrings.t("Failed (Home)"), formatAbnormalTurnLine(session?.lastTurn, nowMs)?.first,
+            ).joinToString(" · ")
             session?.endedReason == LastTurn.Reason.END_TURN -> YuyuStrings.t("Done") + " · " + time
             else -> time
         }
+    }
+
+    /** How a workflow stands and the step it is at. Its own row outlives it only while its result stays here. */
+    private fun workflowLine(run: TaskSummary, nowMs: Long): String {
+        val step = run.workflowStep
+        val asking = node.children.firstOrNull { it.step != null && it.waits }?.step ?: step
+        val ended = formatCardTime(run.endedAt ?: run.updatedAt, nowMs)
+        return when {
+            run.status == TaskStatus.DONE -> listOf(
+                YuyuStrings.t("Done (workflow)"),
+                if (run.from == null) ended else YuyuStrings.t("The result stays here for now"),
+            )
+            run.status != TaskStatus.RUNNING -> listOf(ended)
+            node.hostState.isAway(nowMs) -> listOf(YuyuStrings.t("Progress unknown for now"), node.hostState.lastOnlineText(nowMs))
+            step?.state == StepState.ERROR -> listOf(YuyuStrings.t("Stuck"), step.name)
+            waiting > 0 || node.ownWaits -> listOf(YuyuStrings.t("Needs you"), asking?.name)
+            else -> listOf(YuyuStrings.t("Running"), step?.name)
+        }.filterNot { it.isNullOrBlank() }.joinToString(" · ")
     }
 }
 
@@ -126,6 +197,7 @@ internal data class CardHomeSection(
 ) {
     val running = rows.sumOf { it.running } + dispatched.sumOf { it.running }
     val waiting = rows.sumOf { it.waiting } + dispatched.sumOf { it.waiting }
+    fun runningAt(nowMs: Long) = rows.sumOf { it.runningAt(nowMs) } + dispatched.sumOf { it.runningAt(nowMs) }
     fun activeOnly(): CardHomeSection? {
         if (rows.none { it.priority < 3 } && dispatched.none { it.priority < 3 }) return null
         return copy(
@@ -149,7 +221,21 @@ internal class Questions(entries: List<WaitingRequestEntry>) {
         "${it.host.id}/${(it.needItem.kind as NeedItem.Kind.BotMain).bot.id}"
     }
 
-    fun forNode(node: HomeNode) = byNode[node.stableListKey] ?: sessions[node.id].orEmpty()
+    fun forNode(node: HomeNode): List<WaitingRequestEntry> {
+        val own = byNode[node.stableListKey] ?: sessions[node.id].orEmpty()
+        if (sessions.isEmpty() || node.session?.isBotWork != true || node.children.isEmpty()) return own
+        // RequestStore reports ordinary children under their own project roots, including nested asks.
+        return buildList {
+            addAll(own)
+            for (child in node.children) {
+                val session = child.session ?: continue
+                if (session.projectPath != node.projectPath || session.scratch != node.scratch) continue
+                addAll(sessions["${node.host.id}/${session.id}"].orEmpty())
+                for (agent in child.subagents) addAll(sessions["${node.host.id}/${agent.id}"].orEmpty())
+            }
+        }.distinctBy { it.id }.sortedByDescending { it.askedAt }
+    }
+
     fun forChat(item: HomeBotItem, chat: BotChat, main: Boolean): List<WaitingRequestEntry> =
         chat.sessionId?.let { sessions["${item.host.id}/$it"] }
             ?: if (main) bots[item.key].orEmpty() else emptyList()
@@ -158,9 +244,14 @@ internal class Questions(entries: List<WaitingRequestEntry>) {
 internal fun List<WaitingRequestEntry>.firstHeadline(): String? {
     val entry = firstOrNull() ?: return null
     entry.request?.let { return requestHeadline(it, entry.hostState.name) }
-    entry.suggestion?.let { return YuyuStrings.tf("Suggests a workflow: %@", it.title ?: it.task) }
+    entry.suggestion?.let {
+        if (it.purpose != WorkflowSuggestion.Purpose.SAVE) return YuyuStrings.t("Start a workflow?")
+        return YuyuStrings.tf("Save a new workflow “%@”", it.workflow.text(if (YuyuStrings.isChinese()) "zh-CN" else null).first)
+    }
     return entry.needItem.node?.task?.steps?.firstOrNull { it.state == StepState.NEEDS_YOU }?.name
 }
+
+internal fun List<WaitingRequestEntry>.firstDecides(): Boolean = firstOrNull()?.suggestion != null
 
 internal fun cardHomeRows(
     snapshot: HomeProjectsSnapshot,
@@ -171,7 +262,9 @@ internal fun cardHomeRows(
     val dispatch = CardHomeDispatch(snapshot, bots, questions)
     val pinned = mutableListOf<CardHomeRow>()
     val hiddenWithWork = snapshot.allFlatEditableItems.filter { it.id in dispatch.byProject && it.nodes.isEmpty() }
-    val projects = (snapshot.allDisplayedItems + hiddenWithWork).distinctBy { it.id }.map { project ->
+    val projects = (snapshot.allDisplayedItems + hiddenWithWork).distinctBy { it.id }.map { item ->
+        val roots = dispatch.projectNodes(item)
+        val project = if (roots === item.nodes) item else item.copy(nodes = roots)
         val rows = project.orderedTreeNodes.mapNotNull { node ->
             val asks = questions.forNode(node)
             val row = CardHomeRow(
@@ -179,7 +272,7 @@ internal fun cardHomeRows(
                 agent = node.session?.agentId ?: node.task?.steps?.firstNotNullOfOrNull { it.agentId }.orEmpty(),
                 route = if (node.isTask) AppRoute.Task(TaskRef(project.host.id, node.parentId))
                     else AppRoute.Session(SessionRef(project.host.id, node.parentId)),
-                waiting = asks.size, request = asks.firstHeadline(),
+                waiting = asks.size, request = asks.firstHeadline(), decides = asks.firstDecides(),
             )
             if (node.pinnedAt == null) row else {
                 pinned.add(row)
@@ -208,13 +301,13 @@ internal fun cardHomeRows(
             val channel = channelKey?.let { key -> item.hostState.botChannels.firstOrNull { it.channelKey == key } }
             CardHomeRow(
                 key = "chat:${item.key}/${chat.id}", chat = chat, bot = item,
-                node = HomeNode(item.host, item.hostState, session = session),
+                node = dispatch.withChildren(HomeNode(item.host, item.hostState, session = session)),
                 title = if (chat.id == main) YuyuStrings.t("Main chat") else chatDisplayTitle(chat, bot, byId),
                 agent = session?.agentId?.takeIf { it.isNotBlank() } ?: bot.agentId,
                 channel = channel?.displayShortLabel ?: channelKey?.substringAfterLast(':'),
                 channelIcon = channel?.pluginIcon,
                 route = AppRoute.BotChat(item.host.id, bot.id, chat.id),
-                waiting = asks.size, request = asks.firstHeadline(),
+                waiting = asks.size, request = asks.firstHeadline(), decides = asks.firstDecides(),
             )
         }
         // A pinned chat is a shortcut. Its Bot still needs the main chat first and the same count as its page.

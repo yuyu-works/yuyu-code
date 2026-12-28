@@ -8,6 +8,7 @@ import { create } from 'zustand'
 import {
   avcCodecFromConfig,
   isRemoteDesktopErrorReason,
+  isRemoteDesktopNoticeCode,
   knownRemoteDesktopCapabilities,
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
@@ -52,11 +53,13 @@ import {
   requestRemoteDesktop,
   subscribeRemoteDesktop,
 } from '@renderer/features/remote-desktop/remote-desktop-client'
-
-import type {
-  RemoteDesktopSessionPhase,
-  RemoteDesktopSessionSnapshot,
-  RemoteDesktopActivityEntry,
+import { togglePrivacy, updatePrivacy } from './remote-desktop-privacy'
+import {
+  createEmptySnapshot,
+  type RemoteDesktopSessionPhase,
+  type RemoteDesktopSessionSnapshot,
+  type RemoteDesktopActivityEntry,
+  type ViewerCloseReason,
 } from './remote-desktop-snapshot'
 export type {
   RemoteDesktopSessionPhase,
@@ -117,6 +120,7 @@ interface ManagedSession {
   /** When the notice that the computer is locked came. */
   lockedAt: number
   pingSeq: number
+  privacyTimer?: ReturnType<typeof setTimeout>
   pingTimer: ReturnType<typeof setInterval> | null
   connectTimer: ReturnType<typeof setTimeout> | null
   watchdogTimers: ReturnType<typeof setTimeout>[]
@@ -185,54 +189,6 @@ export const useRemoteDesktopSessionsStore = create<RemoteDesktopSessionsState>(
   lastActiveKey: null,
   recentActivity: [],
 }))
-
-function createEmptySnapshot(
-  key: string,
-  hostId: string | null,
-  hostName: string,
-  codec: RemoteDesktopCodec,
-): RemoteDesktopSessionSnapshot {
-  return {
-    key,
-    hostId,
-    hostName,
-    phase: 'connecting',
-    attached: false,
-    routeKind: null,
-    ownLane: false,
-    viewerId: null,
-    mode: 'control',
-    quality: 'auto',
-    codec,
-    displays: [],
-    activeDisplayIndex: 0,
-    activeController: null,
-    agentOperator: null,
-    hasFirstFrame: false,
-    heldFrame: false,
-    cursorIncluded: true,
-    cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },
-    notice: null,
-    sharesClipboard: false,
-    clipboardNotice: null,
-    locked: null,
-    closedReason: null,
-    viewerError: null,
-    fps: 0,
-    rttMs: null,
-    decodeMs: null,
-    bitrateKbps: 0,
-    resolution: null,
-    idrPerMin: 0,
-    droppedFrames: 0,
-    hostStats: null,
-    capabilities: [],
-    connectedAt: null,
-    pausedAt: null,
-    pauseExpiresAt: null,
-    lastFrameDataUrl: null,
-  }
-}
 
 function syncNativeCursor(entry: ManagedSession): void {
   const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
@@ -316,7 +272,7 @@ function commitSnapshot(
 function upsertActivity(
   entry: ManagedSession,
   status: RemoteDesktopActivityEntry['status'],
-  closeReason?: RemoteDesktopCloseReason,
+  closeReason?: ViewerCloseReason,
 ): void {
   const now = transport.now()
   if (!entry.activityId) {
@@ -867,6 +823,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
 
 function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): void {
   entry.clipboard.cancelInput()
+  clearTimeout(entry.privacyTimer)
   entry.wheel?.stop()
   entry.moves.clear()
   entry.pointer.attach(undefined)
@@ -909,6 +866,7 @@ function comeBack(entry: ManagedSession): void {
     viewerId: null,
     relayConsent: undefined,
     phase: 'reconnecting',
+    ...updatePrivacy(entry, { type: 'reconnecting' }),
     heldFrame: entry.snapshot.hasFirstFrame || entry.snapshot.heldFrame,
     hasFirstFrame: false,
     fps: 0,
@@ -941,6 +899,7 @@ function connectionFailed(
     viewerError,
     relayConsent: undefined,
     phase: 'error',
+    ...updatePrivacy(entry, { type: 'ended' }),
     pausedAt: null,
     pauseExpiresAt: null,
     fps: 0,
@@ -960,6 +919,7 @@ function sessionClosed(entry: ManagedSession, reason: RemoteDesktopCloseReason):
   commitSnapshot(entry, {
     viewerId: null,
     phase: 'closed',
+    ...updatePrivacy(entry, { type: 'ended' }),
     closedReason: reason,
     relayConsent: undefined,
     pausedAt: null,
@@ -1036,6 +996,7 @@ function startConnection(
     entry,
     {
       phase: options?.automatic ? 'reconnecting' : 'connecting',
+      privacy: options?.automatic ? entry.snapshot.privacy : null,
       relayConsent: undefined,
       mode: requestedMode,
       cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },
@@ -1070,6 +1031,7 @@ function startConnection(
     entry.binary = null
     commitSnapshot(entry, {
       ownLane: false,
+      ...updatePrivacy(entry, { type: 'ended' }),
       ...(fallbackRoute ? { routeKind: fallbackRoute } : {}),
     })
     const openBuffer = new RemoteDesktopOpenEventBuffer()
@@ -1218,6 +1180,7 @@ function startConnection(
           ...(msg.mode ? { mode: msg.mode } : {}),
           codec: msg.codec,
           capabilities: knownRemoteDesktopCapabilities(msg.capabilities),
+          ...updatePrivacy(entry, msg),
           ...(msg.activeController !== undefined ? { activeController: msg.activeController } : {}),
           ...(msg.agentOperator !== undefined ? { agentOperator: msg.agentOperator } : {}),
           sharesClipboard: msg.clipboard === true,
@@ -1244,8 +1207,11 @@ function startConnection(
           activeController: msg.activeController,
         })
         break
+      case 'privacy.changed':
+        if (entry.snapshot.viewerId) commitSnapshot(entry, updatePrivacy(entry, msg))
+        break
       case 'notice':
-        applyNotice(entry, msg.code, msg.message)
+        if (isRemoteDesktopNoticeCode(msg.code)) applyNotice(entry, msg.code, msg.message)
         break
       case 'session.stats':
         if (!entry.metrics.hostDue(transport.monotonicMs())) break
@@ -1311,7 +1277,7 @@ function startConnection(
       switch (inbound.type) {
         case 'rd-consent': {
           if (!entry.snapshot.attached || !binary.answerConsent) {
-            disconnectRemoteDesktopSession(entry.hostId)
+            disconnectRemoteDesktopSession(entry.hostId, 'cancelled')
             return
           }
           clearConnectTimer(entry)
@@ -1565,7 +1531,7 @@ export function detachRemoteDesktopViewer(
 
   if (phase === 'connecting' || phase === 'p2p' || phase === 'reconnecting') {
     // Cancel in-flight connections if the user navigated away before the stream became live.
-    disconnectRemoteDesktopSession(hostId, 'user')
+    disconnectRemoteDesktopSession(hostId, 'cancelled')
     return
   }
 
@@ -1575,19 +1541,21 @@ export function detachRemoteDesktopViewer(
 /** Explicitly disconnects a live or suspended Remote Desktop session and releases host resources. */
 export function disconnectRemoteDesktopSession(
   hostId: string | null,
-  origin: 'user' | 'idle_timeout' | 'moved' = 'user',
+  origin: 'user' | 'idle_timeout' | 'moved' | 'cancelled' = 'user',
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
   releaseEntryInputs(entry)
   entry.connectEpoch += 1
   teardownTransport(entry, true)
-  const reason: RemoteDesktopCloseReason =
-    origin === 'idle_timeout' ? 'idle_timeout' : 'host_disconnected'
+  let reason: ViewerCloseReason = 'host_disconnected'
+  if (origin === 'user') reason = 'user_disconnected'
+  if (origin === 'idle_timeout') reason = origin
   const wasEverConnected = entry.snapshot.connectedAt !== null
   commitSnapshot(entry, {
     viewerId: null,
     phase: 'closed',
+    ...updatePrivacy(entry, { type: 'ended' }),
     relayConsent: undefined,
     closedReason: reason,
     pausedAt: null,
@@ -1615,6 +1583,11 @@ export function reconnectRemoteDesktopSession(
 ): void {
   const entry = getOrCreateEntry(hostId, hostName ?? '')
   startConnection(entry, { bypassP2pBackoff: true, initialMode: options?.initialMode })
+}
+
+export function toggleRemoteDesktopPrivacy(hostId: string | null): void {
+  const entry = managed.get(remoteDesktopSessionKey(hostId))
+  if (entry) togglePrivacy(entry, (patch) => commitSnapshot(entry, patch))
 }
 
 /** Explicitly switches an active viewer between read-only watch (`view`) and interactive (`control`). */
@@ -1951,7 +1924,7 @@ export function getReenterableRemoteDesktopSession(): RemoteDesktopSessionSnapsh
 export function disconnectAllRemoteDesktopSessions(): void {
   for (const entry of managed.values()) {
     if (isRemoteDesktopSessionAlive(entry.snapshot.phase)) {
-      disconnectRemoteDesktopSession(entry.hostId, 'user')
+      disconnectRemoteDesktopSession(entry.hostId, 'cancelled')
     }
   }
 }

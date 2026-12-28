@@ -20,6 +20,7 @@ import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
+import com.anzhiyu.yuyucode.kit.remote.HexCodec
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.NoiseKeyPair
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -28,6 +29,144 @@ import java.io.File
 import java.nio.file.Files
 
 class PushTest {
+    @Test
+    fun `subscription alerts are an optional per-computer boolean`() {
+        assertNull(NotificationChoices().subscriptionExpiry)
+        assertEquals(emptyMap<String, Any>(), NotificationChoices.parsePartial(jsonObj()))
+        for (enabled in listOf(true, false)) {
+            val choices = jsonObj("subscriptionExpiry" to enabled)
+            assertEquals(choices, NotificationsUpdate(subscriptionExpiry = enabled).toJson()["choices"])
+            assertEquals(enabled, YuyuJson.decodeFromJsonElement(NotificationChoices.serializer(), choices).subscriptionExpiry)
+            assertEquals(mapOf("subscriptionExpiry" to enabled), NotificationChoices.parsePartial(choices))
+        }
+        assertNull(NotificationChoices.parsePartial(jsonObj("subscriptionExpiry" to "false")))
+        assertNull(NotificationChoices.parsePartial(jsonObj("subscriptionExpiry" to 1)))
+        assertEquals(jsonObj("planLimits" to false), NotificationsUpdate(planLimits = false).toJson()["choices"])
+    }
+
+    @Test
+    fun `subscription notices route without a session and never show account addresses`() {
+        val host = Relay.hostId(ByteArray(32) { 3 })
+        fun alert(level: String, vararg extra: Pair<String, Any?>) = PushContent.fromJson(jsonObj(
+            "v" to 1, "host" to host, "hostName" to "Studio", "at" to 1000, "tag" to "one",
+            "kind" to "subscription-expiry", "key" to "opaque", "level" to level, *extra,
+        ))
+        assertNull(alert("other"))
+        val single = requireNotNull(alert("stopped", "agentId" to "claude-code",
+            "title" to "Private user@example.invalid", "body" to "user@example.invalid"))
+        val shown = requireNotNull(PushPresentation.from(single))
+        assertFalse("@" in shown.title + shown.body)
+        assertTrue(shown.immediate)
+        val first = NotificationChoices(subscriptionExpiry = true)
+        val other = NotificationChoices(subscriptionExpiry = false)
+        val visible = single.copy(title = "Studio plan stopped", body = "Check the payment.")
+        assertNull(PushPresentation.subscription(visible, other, away = true))
+        assertNull(PushPresentation.subscription(visible, first, away = false))
+        assertEquals("Subscription expiry · Studio", PushPresentation.subscription(visible, first, true)?.subtitle)
+        assertEquals("Studio", PushPresentation.subscription(visible, first.copy(details = false), true)?.subtitle)
+        assertNull(requireNotNull(PushNotice.fromUserInfo(shown.notice.toUserInfo())).agentId)
+        assertNull(shown.notice.sessionId)
+        val merged = requireNotNull(alert("soon", "keys" to listOf("a", "b")))
+        val hidden = requireNotNull(PushPresentation.from(merged))
+        assertFalse(hidden.immediate)
+        assertEquals("Subscription expiry", hidden.title)
+        assertEquals("A subscription needs your attention.", hidden.body)
+        assertNull(requireNotNull(PushNotice.fromUserInfo(hidden.notice.toUserInfo())).agentId)
+    }
+
+    @Test
+    fun `an old subscription tap cannot follow an agent to another account`() {
+        val host = Relay.hostId(ByteArray(32) { 3 })
+        val saved = jsonObj(
+            "host" to host, "hostName" to "Studio", "tag" to "one",
+            "kind" to "SUBSCRIPTION_EXPIRY", "agentId" to "codex",
+        )
+        val tap = requireNotNull(PushNotice.fromUserInfo(mapOf(PushNotice.USER_INFO_KEY to saved.toString())))
+        assertEquals(host, tap.host)
+        assertEquals(PushNotice.Kind.SUBSCRIPTION_EXPIRY, tap.kind)
+        assertNull(tap.agentId)
+        val limit = PushNotice(host, "Studio", "two", PushNotice.Kind.PLAN_LIMIT, agentId = "codex")
+        assertEquals(limit, PushNotice.fromUserInfo(limit.toUserInfo()))
+    }
+
+    @Test
+    fun `only a fresh single alert can match the current account of its paired computer`() {
+        val first = KnownHost("Studio", ByteArray(32) { 1 }, signingKey = ByteArray(32) { 2 })
+        val second = KnownHost("Studio", ByteArray(32) { 3 }, signingKey = ByteArray(32) { 4 })
+        val paired = PushHosts.fromKnownHosts(listOf(first, second))
+        val host = paired.hosts.last().id
+        // The host hashes JSON.stringify(["subscription-expiry", "profile", planAccountKey]).
+        val input = """["subscription-expiry","profile","codex\n#sample-one"]"""
+        val route = HexCodec.encode(CryptoPrimitives.sha256(input.toByteArray()).copyOf(16))
+        val key = "e".repeat(32)
+        fun tap(vararg fields: Pair<String, Any?>): PushNotice {
+            val payload = jsonObj(
+                "v" to 1, "host" to host, "hostName" to "Studio", "at" to 1000, "tag" to "one",
+                "kind" to "subscription-expiry", "key" to key, "level" to "soon",
+                "agentId" to "codex", "route" to route, *fields,
+            )
+            val content = requireNotNull(PushContent.fromJson(payload))
+            val notice = requireNotNull(PushNotice.from(content))
+            assertFalse(route in content.toString() + notice.toString())
+            assertNull(notice.agentId)
+            return requireNotNull(PushNotice.fromUserInfo(notice.toUserInfo())).also { assertEquals(notice, it) }
+        }
+        val usage = PushNotice.SubscriptionTarget(second.id, null)
+        val detail = PushNotice.SubscriptionTarget(second.id, "codex")
+        val single = tap()
+        fun resolve(notice: PushNotice, now: Long = 1001) = notice.subscriptionTarget(paired, now) { id, agent ->
+            assertEquals(second.id, id)
+            assertEquals("codex", agent)
+            "codex\n#sample-one"
+        }
+        assertEquals(detail, resolve(single))
+        assertEquals(usage, single.subscriptionTarget(paired, 1001) { _, _ -> "codex\n#sample-two" })
+        assertEquals(usage, single.subscriptionTarget(paired, 1001) { _, _ -> null })
+        assertEquals(usage, resolve(single, 999))
+        assertEquals(usage, resolve(single, 601_000))
+        val stopped = tap("level" to "stopped")
+        assertEquals(detail, resolve(stopped, 601_000))
+        assertEquals(usage, resolve(stopped, 3_601_000))
+        assertEquals(usage.copy(hostId = first.id), resolve(single.copy(host = paired.hosts.first().id)))
+        for (hosts in listOf(listOf(first), listOf(second, second), listOf(second.copy(wasRemoved = true)))) {
+            assertNull(single.subscriptionTarget(PushHosts.fromKnownHosts(hosts), 1001) { _, _ -> error("Unpaired") })
+        }
+        for (invalid in listOf(
+            "route" to "x".repeat(32), "route" to route.uppercase(), "route" to 42,
+            "key" to "legacy", "agentId" to "", "agentId" to "test@example.invalid",
+            "keys" to emptyList<String>(), "keys" to listOf(key), "keys" to listOf(key, "d".repeat(32)),
+        )) {
+            assertEquals(usage, resolve(tap(invalid)))
+        }
+        val saved = YuyuJson.parseToJsonElement(single.toUserInfo().getValue(PushNotice.USER_INFO_KEY)).jsonObject
+        for (extra in listOf(jsonObj("keys" to listOf(key)), jsonObj("agentId" to "codex"))) {
+            val mixed = JsonObject(saved + extra)
+            val tap = requireNotNull(PushNotice.fromUserInfo(mapOf(PushNotice.USER_INFO_KEY to mixed.toString())))
+            assertNull(tap.agentId)
+            assertEquals(usage, resolve(tap))
+        }
+    }
+
+    @Test
+    fun `subscription routing metadata stays out of notification text and diagnostics`() {
+        val route = "abcdefab".repeat(4)
+        val payload = jsonObj(
+            "v" to 1, "host" to Relay.hostId(ByteArray(32) { 5 }), "hostName" to route,
+            "at" to 1000, "tag" to "alert", "kind" to "subscription-expiry", "level" to "stopped",
+            "key" to "b".repeat(32), "route" to route, "agentId" to "codex",
+            "title" to "Plan $route", "body" to "acct_sample",
+        )
+        val content = requireNotNull(PushContent.fromJson(payload))
+        val shown = requireNotNull(PushPresentation.from(content))
+        val diagnostics = content.toString() + shown.toString()
+        assertFalse(route in diagnostics)
+        assertFalse("acct_sample" in diagnostics)
+        val extras = shown.notice.toUserInfo()
+        val malformed = extras.mapValues { (_, data) -> data.replace(route, "test@example.invalid") }
+        val restored = requireNotNull(PushNotice.fromUserInfo(malformed))
+        assertNull(restored.agentId)
+        assertFalse("test@example.invalid" in restored.toUserInfo().toString())
+    }
 
     @Test
     fun `push-vectors 端到端加密信封、密钥派生、标签与请求签名标准向量全通过`() {
@@ -181,6 +320,25 @@ class PushTest {
         )
 
         // 覆盖全部推送类型：授权、一轮结束、出错、Routine、需求、套餐限额、更新、同账号设备加入请求
+        val otherSeed = CryptoPrimitives.randomBytes(32)
+        val otherPublicKey = CryptoPrimitives.ed25519PublicKey(otherSeed)
+        val otherId = Relay.hostId(otherPublicKey)
+        val subscriptionOpener = PushOpener(device,
+            mapOf(hostId to hostPublicKey, otherId to otherPublicKey), subscriptions = true)
+        val expiry = sealContent(base("subscription-expiry", "level" to "soon", "key" to "a", "agentId" to "a1"))
+        assertNotNull(subscriptionOpener.open(expiry))
+        assertNull(subscriptionOpener.open(expiry))
+        fun otherAlert(key: String) = sealContent(base("subscription-expiry",
+            "host" to otherId, "key" to key, "level" to "soon", "agentId" to "b1"), otherSeed)
+        assertNull(subscriptionOpener.open(otherAlert("a")))
+        val otherNotice = requireNotNull(PushNotice.from(requireNotNull(subscriptionOpener.open(otherAlert("b")))))
+        val paired = KnownHost("Studio", ByteArray(32) { 1 }, signingKey = hostPublicKey)
+        val second = KnownHost("Studio", ByteArray(32) { 2 }, signingKey = otherPublicKey)
+        val targets = PushHosts.fromKnownHosts(listOf(paired, second))
+        assertEquals(second.id, targets.host(otherNotice.host)?.appId)
+        assertNull(otherNotice.agentId)
+        assertNull(PushHosts.fromKnownHosts(listOf(paired, second.copy(wasRemoved = true))).host(otherNotice.host))
+        assertNull(PushOpener(device, mapOf(hostId to hostPublicKey), subscriptions = false).open(expiry))
         val turnEnded = opener.open(sealContent(base("turn-ended", "sessionId" to "s-1")))!!
         assertEquals(PushContent.Kind.TurnEnded("s-1"), turnEnded.kind)
         assertEquals(PushNotice.Kind.TURN_ENDED, PushPresentation.from(turnEnded)?.notice?.kind)

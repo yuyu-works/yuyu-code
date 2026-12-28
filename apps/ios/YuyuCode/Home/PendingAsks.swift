@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// A request waiting in a session: a tool's permission, a question or a plan to approve, an
 /// agent's first use of a mobile device, a change to Kettu's settings, or a use of a terminal or
@@ -136,6 +136,24 @@ final class PendingAsks {
     return "\(key)/\(visits)"
   }
 
+  /// A refresh can leave the old buttons in place, but only a successful read can authorize a tap.
+  func keepsAnswers(_ source: AskSource) -> Bool {
+    source.host.state.isConnected && reader.keepsAnswers(Self.ref(source))
+  }
+
+  func isCurrent(_ source: AskSource) -> Bool {
+    source.host.state.isConnected && reader.isCurrent(Self.ref(source), key: key(source))
+  }
+
+  /// Wait for the shared read, then recheck the host round and page visit as well.
+  func waitUntilCurrent(_ source: AskSource) async -> Bool {
+    let round = key(source)
+    guard source.host.state.isConnected, await reader.waitUntilCurrent(Self.ref(source), key: round) else {
+      return false
+    }
+    return key(source) == round && isCurrent(source)
+  }
+
   /// A page that shows the requests came up: they are read again, and what is shown stays meanwhile.
   func cameUp() { visits += 1 }
 
@@ -203,12 +221,15 @@ final class PendingAsks {
     return hidden[ref] != nil
   }
 
-  /// Whether an item that just went from a list was answered on this device, or only gave way to the
-  /// requests read for its session, which are listed as `now`.
+  /// Whether an item that just went from a list was answered on this device. `itemId` and the items
+  /// listed `now` may carry what they ask for after a tab, as `NeedItem.answersId` does: one still
+  /// listed that asks for something else gave way by itself.
   func answeredHere(itemId: String, now items: [String] = []) -> Bool {
-    if items.contains(where: { $0.hasPrefix(itemId + "/") }) { return true }
+    let item = { (id: String) in id.prefix { $0 != "\t" } }
+    let gone = item(itemId)
+    if items.contains(where: { item($0) == gone }) { return false }
     let now = Date.now.timeIntervalSinceReferenceDate
-    return itemId.split(separator: "/").contains { own.has(String($0), at: now) }
+    return gone.split(separator: "/").contains { own.has(String($0), at: now) }
   }
 
   /// A task's step was answered on this device.

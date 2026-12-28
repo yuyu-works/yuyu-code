@@ -7,7 +7,11 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_REMOTE_DESKTOP_SETTINGS } from '@shared/remote-desktop'
 import type { ManagedNativeProcess } from '../native-plugins/host'
-import { RemoteDesktopHostService, type RemoteDesktopCaller } from './host-service'
+import {
+  RemoteDesktopHostService,
+  type RemoteDesktopCaller,
+  type RemoteDesktopHostServiceDeps,
+} from './host-service'
 import { PluginStreamBus } from '../../remote-host/plugin-stream-bus'
 import { LocalRemoteDesktopPluginBridge } from './plugin-bridge'
 
@@ -58,7 +62,10 @@ function fakeProgram(received: string[]): ManagedNativeProcess {
   }
 }
 
-async function setUp(enabled = true) {
+async function setUp(
+  enabled = true,
+  guidePermission?: RemoteDesktopHostServiceDeps['guidePermission'],
+) {
   const socketDir = await mkdtemp(join(tmpdir(), 'kettu-rd-off-'))
   cleanups.push(() => rm(socketDir, { recursive: true, force: true }))
   const settings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }
@@ -89,6 +96,7 @@ async function setUp(enabled = true) {
     platform: 'darwin',
     getSettings: () => settings,
     program: BINARY,
+    guidePermission,
     bridge,
   })
   cleanups.push(async () => {
@@ -99,6 +107,25 @@ async function setUp(enabled = true) {
 }
 
 describe('permissions while Remote Desktop is off', () => {
+  it('lets the local guide skip a prompt and refreshes the helper after a screen grant', async () => {
+    const guide = vi.fn(async () => {})
+    const h = await setUp(true, guide)
+    await h.service.handleRequest(LOCAL, PROBE, {})
+    await h.service.handleRequest(LOCAL, REQUEST, permission)
+    expect(guide).toHaveBeenCalledOnce()
+    expect(h.received).not.toContain('rd.requestPermission')
+    await h.service.screenPermissionGranted()
+    expect(h.spawnProcess).toHaveBeenCalledTimes(2)
+    expect(h.received.slice(-3)).toEqual(['quit', 'kettu.handshake', 'rd.probe'])
+    h.settings.enabled = false
+    await h.service.screenPermissionGranted()
+    await expect(h.service.handleRequest(LOCAL, REQUEST, permission)).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(guide).toHaveBeenCalledOnce()
+    expect(h.spawnProcess).toHaveBeenCalledTimes(2)
+  })
+
   it('checks without starting the program', async () => {
     const h = await setUp(false)
     expect(await h.service.handleRequest(LOCAL, PROBE, {})).toEqual(h.service.getStatus())
@@ -180,5 +207,108 @@ describe('turned off while the program runs', () => {
     h.service.onSettingsChanged(h.settings)
     await vi.waitFor(() => expect(h.bridge.runState).toEqual({ state: 'off' }))
     expect(h.received.at(-1)).toBe('quit')
+  })
+})
+
+describe('live checks in flight', () => {
+  it.each([
+    ['off', 'remote_disabled'],
+    ['computer', 'disabled'],
+    ['lock', 'locked'],
+    ['quit', 'remote_disabled'],
+    ['revoke', 'idle'],
+  ] as const)('rejects a late screen grant after %s', async (action, reason) => {
+    const settings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const answer = Promise.withResolvers<boolean>()
+    let enabled = true
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: BINARY,
+      getComputerUseEnabled: () => enabled,
+      hasScreenRecording: () => answer.promise,
+    })
+    cleanups.push(() => service.dispose())
+    const check = service.computerLiveUnavailable()
+    if (action === 'off') settings.enabled = false
+    if (action === 'computer') enabled = false
+    if (action === 'lock') service.onScreenLockChanged(true)
+    if (action === 'quit') await service.dispose()
+    if (action === 'revoke') service.revokeComputerLive('idle')
+    answer.resolve(true)
+    expect(await check).toBe(reason)
+  })
+
+  it('asks about recording while the lock check is pending', async () => {
+    const lock = Promise.withResolvers<boolean>()
+    const recording = vi.fn(async () => true)
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      program: BINARY,
+      hasScreenRecording: recording,
+      isScreenLocked: () => lock.promise,
+    })
+    cleanups.push(() => service.dispose())
+    const check = service.computerLiveUnavailable()
+    lock.resolve(false)
+    expect(recording).toHaveBeenCalledOnce()
+    expect(await check).toBeNull()
+  })
+})
+
+describe('permission refresh during startup', () => {
+  it.each(['probe', 'viewer', 'agent'])(
+    'defers overlapping grants during a %s handshake',
+    async (kind) => {
+      const h = await setUp()
+      const ready = Promise.withResolvers<void>()
+      const start = h.bridge.ensureStarted.bind(h.bridge)
+      vi.spyOn(h.bridge, 'ensureStarted').mockImplementationOnce(async (...args) => {
+        await ready.promise
+        return start(...args)
+      })
+      const stop = vi.spyOn(h.bridge, 'stop')
+      const connecting =
+        kind === 'agent'
+          ? h.service.handleAgentCall(
+              'local',
+              {
+                sourceHostName: 'Local',
+                sourceSessionId: 'session',
+                sessionTitle: 'Session',
+                agentId: 'agent',
+                agentName: 'Agent',
+              },
+              'computer_screen_snapshot',
+              {},
+            )
+          : h.service
+              .handleRequest(LOCAL, kind === 'probe' ? PROBE : 'remoteDesktop.open', {})
+              .catch((error: unknown) => error)
+      expect(h.bridge.ensureStarted).toHaveBeenCalledOnce()
+      const grants = [h.service.screenPermissionGranted(), h.service.screenPermissionGranted()]
+      const interrupted = stop.mock.calls.length
+      ready.resolve()
+      await connecting
+      await Promise.all(grants)
+      expect(interrupted).toBe(0)
+      await vi.waitFor(() =>
+        expect(h.received.filter((type) => type === 'kettu.handshake')).toHaveLength(2),
+      )
+      expect(stop).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('does not ask the helper after the guide closed during startup', async () => {
+    let active = true
+    const h = await setUp(true, async (kind, ask) => ask(kind, () => active))
+    h.preparing.mockImplementation(() => {
+      active = false
+    })
+    await h.service.handleRequest(LOCAL, REQUEST, permission)
+    expect(h.received).not.toContain('rd.requestPermission')
   })
 })

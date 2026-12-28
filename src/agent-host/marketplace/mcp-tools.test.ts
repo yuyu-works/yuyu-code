@@ -1,4 +1,12 @@
+import { mkdir, mkdtemp, readFile, rename, rm, rmdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { pluginCallerId } from '@shared/plugin-caller'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { SettingsStore } from '../../main/settings'
+import { answerSettingsCall, applySettingsChange } from '../../main/settings-call'
+import { mergeSettings, validateSettingsPatch } from '../../main/settings-schema'
 import { gateFor, type AccessTier, type GateAction } from '../permission-gates'
 import { mockHomeGrant } from '../testing/home-grant'
 import { describe, expect, it, vi } from 'vitest'
@@ -7,7 +15,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import type { CatalogServer, MarketServer, McpOAuth } from '@shared/marketplace'
 import type { McpServerInsight } from '@shared/mcp-insight'
-import type { McpRestore } from '@shared/mcp-switch'
+import { isMcpRestore, type McpRestore } from '@shared/mcp-switch'
 import type { McpChangeOutcome } from '@shared/thread'
 import {
   ADD_MCP_SERVER,
@@ -19,6 +27,7 @@ import {
   SWITCH_MCP_SERVERS,
   type McpAnswer,
   type McpAsk,
+  type McpToolsDeps,
 } from './mcp-tools'
 
 const CALLER = { sessionId: 's1', project: '/p' }
@@ -99,6 +108,8 @@ function harness(
   options?: {
     canCheck?: boolean
     directSwitch?: boolean
+    beforeWrite?: () => void
+    library?: Pick<McpToolsDeps, 'servers' | 'put' | 'saveProjects'>
     tier?: AccessTier
     detectSignIn?: (url: string) => Promise<McpOAuth | null>
   },
@@ -149,19 +160,30 @@ function harness(
     keysSet: () => [],
     waitsFor: () => [],
     agents: () => AGENTS,
-    project: async (path) => (path === '/p' || path === '/q' ? path : null),
+    project: async (path) => (path === '/p' || path === '/q' ? resolve(path) : null),
     sessionFolder: () => '/p',
     detectSignIn: async (url) => {
       detectedUrls.push(url)
       return options?.detectSignIn ? await options.detectSignIn(url) : null
     },
     catalogServer: async (id) => (id === CATALOG.id ? CATALOG : null),
+    saveProjects: async (mcpProjects) => {
+      options?.beforeWrite?.()
+      const current = {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: servers },
+      }
+      const patch = validateSettingsPatch({ marketplace: { mcpProjects } })
+      servers = mergeSettings(current, patch).marketplace.mcp
+    },
     put: async (next) => {
+      options?.beforeWrite?.()
       puts.push(next)
       const byId = new Map(servers.map((server) => [server.id, server]))
       for (const server of next) byId.set(server.id, server)
       servers = [...byId.values()]
     },
+    ...options?.library,
     ...(options?.directSwitch !== undefined || options?.tier !== undefined
       ? {
           ...(options?.directSwitch !== undefined
@@ -410,6 +432,182 @@ describe('keys an agent passes', () => {
 })
 
 describe('undoing switches', () => {
+  it.each([
+    ['confirm', 'concurrent save', 'tool'],
+    ['undo', 'concurrent save', 'tool'],
+    ['confirm', 'write failure', 'tool'],
+    ['undo', 'write failure', 'tool'],
+    ['confirm', 'concurrent save', 'server'],
+    ['undo', 'concurrent save', 'server'],
+    ['confirm', 'concurrent save', 'agent'],
+    ['undo', 'concurrent save', 'agent'],
+  ] as const)(
+    'protects a mixed card on %s after another window disabled the project (%s, %s)',
+    async (action, problem, kind) => {
+      const { target, before, after } = {
+        tool: {
+          target: { tool: 'inspect' },
+          before: { toolsOff: [] },
+          after: { toolsOff: ['inspect'] },
+        },
+        server: { target: {}, before: { on: true }, after: { on: false } },
+        agent: {
+          target: { agent: 'codex' },
+          before: { agents: 'all' },
+          after: { agents: ['claude-code'] },
+        },
+      }[kind]
+      const dir = await mkdtemp(join(tmpdir(), 'mcp-switch-'))
+      const path = join(dir, 'settings.json')
+      const backup = join(dir, 'original.json')
+      const server = github({
+        id: 'manual:11111111-3c1e-4d7a-9b52-0d7f6f0a4c11',
+        name: 'notes',
+        title: 'Notes',
+        source: 'manual',
+        version: null,
+        spec: { type: 'stdio', command: 'notes', args: [], env: [] },
+      })
+      const insight = {
+        ...INSIGHT,
+        serverId: server.id,
+        tools: [{ ...INSIGHT.tools![0]!, name: 'inspect' }],
+      }
+      try {
+        const settings = await SettingsStore.load(dir)
+        settings.update({ marketplace: { mcp: [server] } })
+        const servers = () => settings.get().marketplace.mcp
+        const scope = (project: string) => ({ mode: 'except' as const, paths: [resolve(project)] })
+        const exclude = (project: string) =>
+          applySettingsChange(settings, {
+            marketplace: { mcpProjects: mcpProjectsEdit(servers()[0]!, scope(project)) },
+          })
+        let interrupt = action === 'confirm'
+        const write = async (marketplace: unknown) => {
+          if (interrupt && problem === 'concurrent save') await exclude('/r')
+          const answer = await answerSettingsCall(
+            { kind: 'change', patch: { marketplace } },
+            { settings, desktop: true, facts: () => ({}) },
+          )
+          if ('error' in answer) throw new Error(answer.error)
+        }
+        const h = harness([server], insight, {
+          library: {
+            servers,
+            saveProjects: (mcpProjects) => write({ mcpProjects }),
+            put: (put) => write({ mcpEdit: { put } }),
+          },
+        })
+        const pending = h.tools.call(CALLER, SWITCH_MCP_SERVERS, {
+          changes: [
+            { server: 'notes', project: '/q', on: false },
+            { server: 'notes', ...target, on: false },
+          ],
+        })
+        await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+        await exclude('/q')
+        const confirm = () => {
+          h.answer({ decision: 'confirm' })
+          return pending
+        }
+        const pendingAtNotification: boolean[] = []
+        settings.onChange(() => pendingAtNotification.push(settings.hasPendingWrite))
+        if (action === 'undo') {
+          expect((await confirm()).isError).not.toBe(true)
+          const restore = h.settled[0]!.restore!
+          expect(restore).toHaveLength(1)
+          expect(isMcpRestore(restore[0])).toBe(true)
+          expect(restore[0]!.serverId).toBe(server.id)
+          expect(restore[0]!.before).toEqual(before)
+          expect(restore[0]!.after).toEqual(after)
+          interrupt = true
+        }
+        const failure = problem === 'write failure'
+        if (failure) {
+          await rename(path, backup)
+          await mkdir(path)
+        }
+        try {
+          const reason = failure ? /could not save/i : /changed/i
+          if (action === 'confirm') {
+            const result = await confirm()
+            expect(result.isError).toBe(true)
+            expect(text(result)).toMatch(reason)
+            expect(h.settled).toEqual([
+              { outcome: { kind: 'failed', message: expect.stringMatching(reason) } },
+            ])
+          } else {
+            const restore = structuredClone(h.settled[0]!.restore!)
+            await expect(h.tools.undo(restore)).rejects.toThrow(reason)
+          }
+        } finally {
+          if (failure) {
+            await rmdir(path)
+            await rename(backup, path)
+          }
+          await settings.flush()
+        }
+        const expected = {
+          ...server,
+          projects: scope(failure ? '/q' : '/r'),
+          ...(action === 'undo' ? after : {}),
+        }
+        if (action === 'undo') expect(pendingAtNotification.shift()).toBe(false)
+        expect(pendingAtNotification).toEqual(failure ? [] : [false])
+        expect(servers()).toEqual([expected])
+        expect(JSON.parse(await readFile(path, 'utf8')).marketplace.mcp).toEqual([expected])
+        settings.update({ appearance: { alwaysOnTop: true } })
+        await settings.flush()
+        const disk = JSON.parse(await readFile(path, 'utf8'))
+        expect(disk.appearance.alwaysOnTop).toBe(true)
+        expect(disk.marketplace.mcp).toEqual([expected])
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it.each(['switch', 'undo'] as const)(
+    'rejects the whole project %s if another window saves between read and write',
+    async (operation) => {
+      const other = github({ id: 'io.github.example/notes', name: 'notes' })
+      let race = operation === 'switch'
+      const h = harness([github(), other], INSIGHT, {
+        directSwitch: true,
+        beforeWrite: () => {
+          if (!race) return
+          const [current, notes] = h.servers()
+          if (current?.spec.type !== 'http') throw new Error('Expected the HTTP server')
+          const spec = { ...current.spec, headers: [{ name: 'X-Team', value: 'fixture-new' }] }
+          h.setServers([{ ...current, spec }, notes!])
+        },
+      })
+      const result = await h.tools.call(CALLER, SWITCH_MCP_SERVERS, {
+        changes: [
+          { server: 'notes', on: false },
+          { server: 'github', project: '/q', on: false },
+          { server: 'github', tool: 'get_me', on: false },
+        ],
+      })
+      if (operation === 'switch') {
+        expect(result.isError).toBe(true)
+        expect(text(result)).toMatch(/changed/)
+        expect(h.recorded).toEqual([])
+      } else {
+        expect(result.isError).not.toBe(true)
+        race = true
+        await expect(h.tools.undo(h.recorded[0]!.restore)).rejects.toThrow(/changed/)
+      }
+      const [current, notes] = h.servers()
+      expect(current!.spec).toMatchObject({ headers: [{ name: 'X-Team', value: 'fixture-new' }] })
+      expect(notes!.on).toBe(operation === 'switch')
+      expect(current!.toolsOff).toEqual(operation === 'switch' ? undefined : ['get_me'])
+      expect(current!.projects).toEqual(
+        operation === 'switch' ? undefined : { mode: 'except', paths: [resolve('/q')] },
+      )
+    },
+  )
+
   async function switchOff(h: ReturnType<typeof harness>, changes: unknown[]) {
     const pending = h.tools.call(CALLER, SWITCH_MCP_SERVERS, { changes })
     await vi.waitFor(() => expect(h.asked).toHaveLength(1))
@@ -454,8 +652,12 @@ describe('undoing switches', () => {
     await pending
     expect(h.servers()[0]).toMatchObject({
       toolsOff: ['get_me'],
-      projects: { mode: 'except', paths: ['/q'] },
+      projects: { mode: 'except', paths: [resolve('/q')] },
     })
+    h.setServers([{ ...h.servers()[0]!, title: 'Renamed' }])
+    await h.tools.undo(h.settled[0]!.restore!)
+    expect(h.servers()).toEqual([github({ title: 'Renamed', toolsOff: ['get_me'] })])
+    expect(h.puts).toEqual([])
   })
 
   it('treats null optional fields and empty agents array as omitted', async () => {

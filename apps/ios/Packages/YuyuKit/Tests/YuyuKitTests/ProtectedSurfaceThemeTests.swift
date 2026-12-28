@@ -1,15 +1,16 @@
 import Foundation
 import Testing
+
 @testable import YuyuKit
 
 struct ProtectedSurfaceThemeTests {
   private static func iosAppRoot() -> URL {
     URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent() // ProtectedSurfaceThemeTests.swift -> YuyuKitTests
-      .deletingLastPathComponent() // YuyuKitTests -> Tests
-      .deletingLastPathComponent() // Tests -> YuyuKit
-      .deletingLastPathComponent() // YuyuKit -> Packages
-      .deletingLastPathComponent() // Packages -> apps/ios
+      .deletingLastPathComponent()  // ProtectedSurfaceThemeTests.swift -> YuyuKitTests
+      .deletingLastPathComponent()  // YuyuKitTests -> Tests
+      .deletingLastPathComponent()  // Tests -> YuyuKit
+      .deletingLastPathComponent()  // YuyuKit -> Packages
+      .deletingLastPathComponent()  // Packages -> apps/ios
       .appendingPathComponent("YuyuCode", isDirectory: true)
   }
 
@@ -110,13 +111,20 @@ struct ProtectedSurfaceThemeTests {
       ("Routines/RoutineChangeCards.swift", ".requestCard()"),
       ("Session/PublishCard.swift", ".requestCard()"),
       ("Session/WorkflowCards.swift", ".requestCard()"),
-      ("Workflows/SuggestionCard.swift", ".requestCard()"),
       ("Tasks/TaskDock.swift", "AnswerDock"),
     ]
     for item in viaSharedContainers {
       let src = try Self.source(item.file)
       #expect(src.contains(item.marker), "\(item.file) must stay wrapped in protected \(item.marker)")
     }
+
+    // The workflow suggestion has its own frame. A protected details sheet alone is not enough.
+    let suggestion = try Self.source("Workflows/SuggestionCard.swift")
+    let start = try #require(suggestion.range(of: "private var pending: some View"))
+    let end = try #require(suggestion[start.upperBound...].range(of: "private var more: some View"))
+    let pending = suggestion[start.upperBound..<end.lowerBound]
+    #expect(pending.contains("SuggestionAnswers("))
+    #expect(pending.contains(".yuyuProtectedSurface()"))
 
     // Standalone approval views that do not use .requestCard() / AnswerDock must attach .yuyuProtectedSurface():
     let directProtectedViews: [(file: String, anchor: String)] = [

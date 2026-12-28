@@ -34,11 +34,12 @@ import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { HostAwayAction } from '@renderer/features/shell/host-away-action'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { isAway, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
 import { openBot, openBotManage } from '@renderer/stores/view'
+import { canManageBot, useBotHostOnline } from './bot-page-model'
 
 function buildTakeoverFallback(bot: BotView): ConfigSyncBotTakeoverFallback {
   const safeAvatar =
@@ -91,6 +92,8 @@ export function BotStateBanner({
   const relocatedPlatform =
     relocatedHost?.platform ?? (home !== null && hasActiveLocalCopy ? here.platform : '')
   const isHostOffline = offline ?? Boolean(home && isAway(home.connection))
+  const homeId = useBotsStore((s) => s.homes[bot.id] ?? botHost(bot.id))
+  const online = useBotHostOnline(homeId)
 
   const handleTakeover = async () => {
     if (takingOver) return
@@ -217,18 +220,22 @@ export function BotStateBanner({
       <span className="kbb-banner__text">
         <b>{t('state.pausedTitle', { name: bot.name })}</b>
         {' · '}
-        {bot.activeCount > 0
-          ? t('state.pausedBodyActive', { count: bot.activeCount })
-          : t('state.pausedBody')}
+        {bot.external
+          ? t('external.away.paused')
+          : bot.activeCount > 0
+            ? t('state.pausedBodyActive', { count: bot.activeCount })
+            : t('state.pausedBody')}
       </span>
       <Button
         type="button"
         size="sm"
-        onClick={() =>
+        disabled={!online}
+        onClick={() => {
+          if (!canManageBot(bot, homeId)) return
           void setPaused(bot.id, false).catch((error: unknown) =>
             toast(errorMessage(error), undefined, { tone: 'warning' }),
           )
-        }
+        }}
       >
         <Glyph icon={PlayIcon} size={14} data-icon="inline-start" />
         {t('resume')}

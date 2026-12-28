@@ -75,6 +75,7 @@ struct InboxDetailPage: View {
       }
     }
     .background(Palette.app)
+    .yuyuScrollEdgeSoftTop()
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.hidden, for: .tabBar)
     .toolbar {
@@ -85,6 +86,7 @@ struct InboxDetailPage: View {
             .foregroundStyle(Palette.ink3)
             .monospacedDigit()
             .lineLimit(1)
+            .modifier(TitleGround())
         }
       }
       if section.routes.count > 1 {
@@ -690,8 +692,7 @@ struct InboxDetailPage: View {
       if let task, !task.steps.isEmpty {
         let done = task.steps.count { $0.state == .done }
         if task.status == .running {
-          let at = task.at ?? min(task.steps.count, done + 1)
-          parts.append(String(localized: "Step \(at) of \(task.steps.count)"))
+          parts.append(String(localized: "Step \(task.workflowStepAt) of \(task.steps.count)"))
         } else {
           parts.append(String(localized: "\(done) of \(task.steps.count) steps"))
         }
@@ -1142,7 +1143,7 @@ struct InboxDetailPage: View {
         InboxTagPill(text: tagLabel, tone: tagTone)
         Spacer(minLength: 4)
         TimelineView(.periodic(from: .now, by: 30)) { context in
-          Text(verbatim: RelativeTime.short(timestampMs, now: context.date))
+          Text(verbatim: RelativeTime.short(host?.clock.local(timestampMs) ?? timestampMs, now: context.date))
             .font(Typography.scaled(14, relativeTo: .subheadline))
             .foregroundStyle(Palette.ink3)
             .monospacedDigit()

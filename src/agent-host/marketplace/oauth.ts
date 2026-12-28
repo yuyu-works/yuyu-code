@@ -1,6 +1,6 @@
 // Signing in to a remote MCP server: asking it whether it needs a sign-in at all, the browser flow
 // through the MCP SDK's client auth (discovery, dynamic registration, PKCE and the code exchange,
-// back on a loopback port of its own), the device flow of an app Kettu registered with a service
+// back on a loopback port of its own), the device flow of an app registered with a service
 // that registers no clients, and renewing a token. What it yields is kept by main, encrypted, as
 // an opaque text only the agent host reads.
 
@@ -15,7 +15,7 @@ import type {
 } from '@modelcontextprotocol/sdk/shared/auth.js'
 import { addLogSecret } from '@shared/log/process-log'
 import type { McpOAuth } from '@shared/marketplace'
-import { CLIENT_NAME } from '@shared/yuyu/brand'
+import { CLIENT_NAME, GITHUB_MCP_CLIENT_ID } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { hostFetch } from '../network'
 import { renderOAuthLanding, type OAuthLandingKind } from './oauth-landing'
@@ -49,10 +49,9 @@ export interface SignIn {
   tokens?: { access: string; refresh?: string; expiresAt?: number; type: string; scope?: string }
 }
 
-// The OAuth App Kettu registered with each service that registers no clients itself. Device flow
-// clients are public: the id is no secret.
+// GitHub shows the registered app's name on the device consent screen.
 const DEVICE_CLIENTS: Readonly<Record<string, string>> = {
-  'https://github.com/login/oauth': 'Ov23liLvsqnYGSdgcs3U',
+  'https://github.com/login/oauth': GITHUB_MCP_CLIENT_ID, // yuyu: ours
 }
 // The servers that sign in with that app, by host. Only these: the app's token is good for the
 // whole service, so a server that merely names the service as its authorization server never
@@ -346,9 +345,9 @@ export async function probe(
 
 /**
  * How a server the user adds by hand signs in: not at all when it answers without a sign-in, or
- * when it asks for one but offers no OAuth Kettu can do, so that it reaches agents as typed. The
- * device flow for a host Kettu has an app for; else the browser flow, which needs PKCE with S256
- * and dynamic client registration. Throws when the server or its metadata cannot be reached.
+ * when it asks for one but offers no supported OAuth flow, so it reaches agents as typed. Use
+ * the device flow for a host with a registered app. The browser flow needs PKCE with S256 and
+ * dynamic client registration. Throws when the server or its metadata cannot be reached.
  */
 export async function detectSignIn(
   url: string,
@@ -789,7 +788,7 @@ async function formPost(
 }
 
 /**
- * The device flow (RFC 8628) of the app Kettu registered with the server's authorization server:
+ * The device flow (RFC 8628) of the app registered with the authorization server:
  * the user enters a code at the service while the host polls, with the scopes the server lists.
  */
 export async function deviceLogin(options: DeviceOptions): Promise<DeviceLogin> {

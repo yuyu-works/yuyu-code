@@ -4,16 +4,15 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as botModel from '../main/ets/yuyu/parity/YuyuBotChatsModel.ts';
-import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import * as homeText from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as project from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
+import { workflowParts } from './workflow-parts.mjs';
 
 const scope = {
-  ...kit, ...words, scaledFont: (size, index) => index === 6 ? size * 1.32 : size,
-  agentMarkMedia: () => null, popMenuOptions: () => ({}),
-  ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
+  ...workflowParts({ scaledFont: (size, index) => index === 6 ? size * 1.32 : size }), ...words,
+  popMenuOptions: () => ({}),
 };
 scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
 const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', scope);
@@ -103,8 +102,7 @@ Object.assign(scope, project, home, homeText, {
     for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i), i);
   },
 });
-for (const path of ['theme/ProjectStrings', 'theme/HomeNewSessionStrings', 'theme/BotV2Strings',
-  'theme/SessionStrings', 'theme/RequestStrings', 'components/RequestCopy',
+for (const path of ['theme/RequestStrings', 'components/RequestCopy', 'components/WorkflowRecord',
   'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuProjectListPage']) {
   Object.assign(scope, load(path + '.ets', scope));
 }
@@ -216,7 +214,7 @@ test('one batch contributes three running sessions or all its sessions to the da
   }
 });
 
-Object.assign(scope, botModel, { partsWords });
+Object.assign(scope, botModel);
 const { YuyuBotChatsPage } = load('yuyu/parity/YuyuBotChatsPage.ets', scope);
 const chat = (id, extra = {}) => ({
   id, kind: 'user', title: id, sessionId: id, createdAt: now, updatedAt: now, archived: false, ...extra,
@@ -421,18 +419,48 @@ test('workflow progress expands in the same card, and only steps with sessions c
       onOpenSession: (...args) => chosen.push(args), onOpenTask: (...args) => chosen.push(args),
     });
     const label = display.language === 'en' ? 'Step 2 of 3' : '第 2 步，共 3 步';
+    const unfold = () => controls(page).find(c => c.label.startsWith(' · 2/3 chevron-')).press();
     assert.equal(all(page, 'Canvas').length, 1);
+    assert.ok(all(page, 'Row').some(row => row.accessibilityText?.[0] === label));
     assert.doesNotMatch(textOn(page), /Review by hand/);
-    press(page, label);
+    unfold();
     assert.match(textOn(page), /Outline.*Publish.*(Round 2|第 2 轮).*Review by hand/);
     assert.equal(all(page, 'Circle').filter(c => c.width?.[0] === 14).length, 1);
     assert.equal(controls(page).some(c => c.label.includes('Review by hand')), false);
     press(page, 'Outline');
     press(page, display.language === 'en' ? 'Round 2' : '第 2 轮');
-    press(page, label);
+    unfold();
     assert.doesNotMatch(textOn(page), /Outline/);
     press(page, 'Export');
     assert.deepEqual(chosen, [['a', 'a/first'], ['a', 'a/second'], ['a', 'workflow']]);
+  }
+});
+
+test('a search in a project also finds workflows in its record', () => {
+  const task = (id, title, extra) => ({
+    id, hostId: 'a', projectName: 'Site', projectPath: '/work', title, status: 'cancelled', at: 1, agents: [],
+    steps: [{ id: 'one', name: 'Outline', rounds: 1, state: 'not_reached', startedAt: now - day, endedAt: now }],
+    from: { sessionId: 'Notes' }, createdAt: now - day, updatedAt: now, endedAt: now, ...extra,
+  });
+  const input = projectInput({ home: snapshot([session('Notes')], [],
+    { tasks: [task('export', 'Export', { branch: 'reports' }), task('rename', 'Rename')] }) });
+  for (const display of displays) {
+    const opened = [];
+    const page = open(scope.YuyuProjectListPage,
+      { ...display, nowMs: now, input, onOpenTask: (...args) => opened.push(args) });
+    const search = text => all(page, 'TextInput')[0].onChange[0](text);
+    // Without a search it is one row that opens the record.
+    assert.doesNotMatch(textOn(page), /Export|Rename/);
+    search('export');
+    assert.doesNotMatch(textOn(page), /Rename/);
+    press(page, 'Export');
+    search('REPORTS');
+    assert.match(textOn(page), /Export/);
+    search('notes');
+    assert.doesNotMatch(textOn(page), /Export|Rename/);
+    search('nothing like it');
+    assert.match(textOn(page), new RegExp(scope.sessionListWords(display.language).noResults));
+    assert.deepEqual(opened, [['a', 'export']]);
   }
 });
 
@@ -517,6 +545,47 @@ test('waiting takes precedence over running for individual sessions, chats, desc
   assert.deepEqual([updated.waiting, updated.running], [2, 0]);
 });
 
+test('collapsed Home and project batches count a child approval once per dispatched session', () => {
+  const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
+  const key = kit.homeProjectFoldKey('a', '/work');
+  for (const child of [{ parentId: 'Busy' }, { parentId: 'a/Busy', origin: 'subagent' }]) {
+    const data = snapshot([], [
+      work('Pending', { pendingRequestCount: 2 }), work('Busy', { phase: 'running' }),
+    ], {
+      shownBotIds: ['a/bot'],
+      subSessions: [session('Approval', { ...child, phase: 'needs_you', pendingRequestCount: 3 })],
+    });
+    const view = project.projectListView(projectInput({ home: data }), '', now);
+    const group = view.groups.find(g => g.kind === 'waiting');
+    assert.deepEqual([view.total, group.count, group.rows[0].running], [2, 2, 0]);
+
+    const page = open(YuyuHomePage, {
+      input: data, palette: LIGHT_PALETTE, nowMs: now, onReadMode: id => id === key ? 'closed' : undefined,
+    });
+    const { rows } = page.lanes.find(lane => lane.section.host?.id === 'a');
+    const row = Array.from({ length: rows.totalCount() }, (_, i) => rows.getData(i))
+      .find(row => row.block.key === key && row.heading);
+    const batch = row.block.lines.find(line => line.batch);
+    assert.deepEqual([batch.waiting, batch.running], [group.count, 0]);
+    assert.equal(row.heading.collapsed, true);
+    assert.deepEqual([row.heading.total, row.heading.waiting, row.heading.running],
+      [String(view.total), group.count, 0]);
+  }
+});
+
+test('hidden, archived and other-host children do not change a project batch', () => {
+  const approval = { parentId: 'Busy', phase: 'needs_you' };
+  const data = snapshot([], [work('Pending', { pendingRequestCount: 2 }), work('Busy', { phase: 'running' })], {
+    shownBotIds: ['a/bot'], dustHiddenSessionIds: ['a/Hidden'],
+    subSessions: [
+      session('Hidden', approval), session('Archived', { ...approval, archivedAt: now }),
+      session('Remote', { ...approval, hostId: 'b', id: 'b/Remote' }),
+    ],
+  });
+  const block = home.homeView(data).sections.find(s => s.host?.id === 'a').blocks.find(b => b.kind === 'project');
+  assert.deepEqual([block.total, block.waiting, block.running], [2, 1, 1]);
+});
+
 test('dispatched work uses the project name on the work computer for rows, headings and search', () => {
   const old = { projectName: 'web', updatedAt: now - 10 * day };
   const input = chatInput({ home: snapshot([], [
@@ -592,4 +661,18 @@ test('running cards show the current plan step and hide completed progress', () 
   assert.equal(list.data(row).detail, '6/6');
   plan.done = 6;
   assert.equal(list.data(row).detail, '');
+});
+
+test('project drill-down keeps both rows together and counts only the request', () => {
+  const task = {
+    id: 'export', hostId: 'a', title: 'Transfer', projectName: 'Site', projectPath: '/work', agents: [],
+    from: { sessionId: 'origin' }, steps: [], status: 'running', needsYou: true, updatedAt: now, createdAt: now,
+  };
+  const home = snapshot([session('origin'), session('other', { title: 'Transfer' })], [], { tasks: [task] });
+  const view = project.projectListView(projectInput({ home }), '', now);
+  const waiting = view.groups.find(group => group.kind === 'waiting');
+  assert.deepEqual(waiting.rows.map(row => row.key), ['a/origin', 'a/task/export']);
+  assert.equal(waiting.count, 1);
+  const filtered = project.projectListView(projectInput({ home }), 'Transfer', now);
+  assert.deepEqual(filtered.groups.flatMap(group => group.rows.map(row => row.key)), ['a/task/export', 'a/other']);
 });

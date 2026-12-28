@@ -23,6 +23,7 @@ export {
 export type SessionMenuItem =
   | 'stop'
   | 'retry'
+  | 'rereadHistory'
   | 'restart'
   | 'open'
   | 'pin'
@@ -124,6 +125,7 @@ export function isRunning(summary: Pick<SessionSummary, 'status'>): boolean {
 /** What the session can do where its menu opens. */
 export interface SessionMenuContext {
   canFork: boolean
+  canRereadHistory?: boolean
   /** A pane shows the session already. */
   shown?: boolean
   /** This session is the currently active session in front (hides Mention in conversation). */
@@ -184,6 +186,7 @@ export function sessionMenuGroups(
   },
   {
     canFork,
+    canRereadHistory = false,
     shown = false,
     current = false,
     place = 'row',
@@ -209,6 +212,10 @@ export function sessionMenuGroups(
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
   const restartItem: SessionMenuItem[] = restart ? ['restart'] : []
+  const historyItem: SessionMenuItem[] =
+    canRereadHistory && summary.origin === 'user' && summary.archivedAt == null
+      ? ['rereadHistory']
+      : []
   const remindItem: SessionMenuItem[] = remind ? ['remindMenu'] : []
   // Its parent archives and deletes a subagent, so its menu opens it, finds it, or stops it.
   // Keep destructive Stop out of the leading slot so touch long-press / More taps cannot hit it.
@@ -290,7 +297,7 @@ export function sessionMenuGroups(
     return groups.filter((group) => group.length > 0)
   }
   const topLevel = summary.parentId === null && summary.origin !== 'task'
-  const pinItems = sessionPinItems(summary)
+  const pinEntry: SessionMenuItem[] = topLevel ? ['pinMenu'] : []
   const canArchive = canArchiveSession(summary)
   const { status } = summary
   const forks: SessionMenuItem[] =
@@ -319,13 +326,7 @@ export function sessionMenuGroups(
     })
     const groups: SessionMenuItem[][] = [
       running ? ['stop'] : recovery,
-      [
-        ...(pinItems.length > 1 ? (['pinMenu'] as const) : pinItems),
-        'unread',
-        ...remindItem,
-        'rename',
-        'regenerateTitle',
-      ],
+      [...pinEntry, 'unread', ...remindItem, 'rename', 'regenerateTitle'],
       [
         ...(summary.origin === 'user' && !current ? (['referenceInConversation'] as const) : []),
         ...(shown ? [] : (['openInSplit'] as const)),
@@ -340,6 +341,7 @@ export function sessionMenuGroups(
         ...(subagents ? (['subagents'] as const) : []),
         ...(worktreeItems.length > 0 ? (['worktreeMenu'] as const) : []),
         'copyMenu',
+        ...historyItem,
         ...restartItem,
       ],
       ['closeTerminals', ...(canArchive ? (['archive'] as const) : []), 'delete'],
@@ -361,7 +363,7 @@ export function sessionMenuGroups(
             ...remindItem,
             'rename',
             'regenerateTitle',
-            ...pinItems,
+            ...pinEntry,
             ...forks,
             ...newInWorktreeItems,
           ],
@@ -372,12 +374,12 @@ export function sessionMenuGroups(
             ...(scripts ? (['projectScripts'] as const) : []),
             'closeTerminals',
           ],
-          ['copyMenu', ...restartItem],
+          ['copyMenu', ...historyItem, ...restartItem],
           ending,
         ]
       : [
           recovery,
-          [...pinItems, 'unread', 'rename', 'regenerateTitle'],
+          [...pinEntry, 'unread', 'rename', 'regenerateTitle'],
           [
             ...forks,
             ...newInWorktreeItems,
@@ -396,6 +398,7 @@ export function sessionMenuGroups(
             'copySessionId',
             'showInFolder',
             'exportConversation',
+            ...historyItem,
             ...restartItem,
           ],
           ending,
@@ -471,6 +474,7 @@ export type MultiSessionMenuItem =
   | 'stop'
   | 'read'
   | 'unread'
+  | 'pinMenu'
   | 'pin'
   | 'pinProject'
   | 'pinGlobal'
@@ -525,34 +529,7 @@ export function multiSessionMenuGroups(
     (s, index) => s.origin !== 'subagent' && (s.origin !== 'bot_work' || isProjectBotWork(index)),
   )
   const reading: MultiSessionMenuItem[] = !canMark ? [] : every(unread) ? ['read'] : ['unread']
-  const allProject =
-    topLevel &&
-    every((s) =>
-      supportsProjectPin({
-        parentId: s.parentId,
-        origin: s.origin,
-        scratch: s.scratch ?? false,
-      }),
-    )
-  const scopeOf = (s: (typeof summaries)[number]) =>
-    sessionPinScope({
-      pinnedAt: s.pinnedAt,
-      pinScope: s.pinScope,
-      scratch: s.scratch ?? false,
-    })
-  const pinning: MultiSessionMenuItem[] = !topLevel
-    ? []
-    : every((s) => scopeOf(s) !== null)
-      ? allProject && every((s) => scopeOf(s) === 'project')
-        ? ['unpin', 'pinGlobal']
-        : allProject && every((s) => scopeOf(s) === 'global')
-          ? ['unpin', 'pinProject']
-          : ['unpin']
-      : every((s) => scopeOf(s) === null)
-        ? allProject
-          ? ['pinProject', 'pinGlobal']
-          : ['pin']
-        : []
+  const pinning: MultiSessionMenuItem[] = topLevel ? ['pinMenu'] : []
   const canReference = every(
     (s) => s.origin === 'user' || (s.origin === 'bot_work' && s.parentId === null),
   )

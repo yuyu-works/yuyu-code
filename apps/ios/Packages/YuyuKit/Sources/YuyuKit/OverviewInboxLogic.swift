@@ -671,15 +671,23 @@ public enum OverviewRunningNowLogic {
     return .running
   }
 
+  /// A Bot handles its own work session's permission. An escalation to the user
+  /// shows up on the dispatch and in the Bot chat instead. Older hosts may omit
+  /// ownership, so a bare awaiting status still counts as waiting for the user.
+  private static func delegated(_ summary: SessionSummary) -> Bool {
+    summary.origin == .botWork && (summary.bot?.role == .work || summary.waits)
+      && (summary.waits || summary.status == .awaitingPermission)
+  }
+
   /// Whether a session is waiting on the user, including `.awaitingPermission` even when `permissionCount == 0`.
   public static func sessionWaits(_ summary: SessionSummary) -> Bool {
-    summary.waits || summary.status == .awaitingPermission
+    !delegated(summary) && (summary.waits || summary.status == .awaitingPermission)
   }
 
   /// Whether a session starts or its turn is at work. A turn held open only to wait on background
   /// tasks is not, as on the desktop and in the Live Activity.
   public static func sessionWorks(_ summary: SessionSummary) -> Bool {
-    summary.status == .starting || summary.work == .running
+    summary.status == .starting || summary.work == .running || delegated(summary)
   }
 
   /// Whether a session's row on Home works: the session, or a sub-agent or sub-session under it.
@@ -726,27 +734,40 @@ public enum OverviewRunningNowLogic {
   ) -> InboxOrdering.RunningNowGroup? {
     guard request.archivedAt == nil else { return nil }
     guard request.status == .running || request.status == .received else { return nil }
-    if let targetSession, sessionWaits(targetSession) { return .needsYou }
+    if let targetSession {
+      if sessionWaits(targetSession) { return .needsYou }
+      if targetSession.work.isBackground && !sessionWorks(targetSession) { return nil }
+    }
     return .running
   }
 
   /// Projects and deduplicates Bot dispatches, workflow tasks, and sessions across paired hosts.
   public static func collect(hosts: [OverviewRunningNowHostSnapshot]) -> [OverviewRunningNowRecord] {
     var sessionLookup: [RunningNowSessionKey: SessionSummary] = [:]
+    var seenSessions: Set<RunningNowSessionKey> = []
     for host in hosts {
+      // An escalation wins even if another computer still reports the dispatch as running.
+      for request in host.botRequests where request.isAwaitingApproval {
+        if let key = botDispatchSessionKey(request: request, homeHostId: host.hostId) {
+          seenSessions.insert(key)
+        }
+      }
       for summary in host.sessions {
         sessionLookup[RunningNowSessionKey(hostId: host.hostId, sessionId: summary.id)] = summary
       }
     }
 
     var out: [OverviewRunningNowRecord] = []
-    var seenSessions: Set<RunningNowSessionKey> = []
 
     // 1. Active Bot dispatches deduplicated by (targetHostId ?? homeHostId, sessionId).
     for host in hosts {
       for req in host.botRequests {
         let targetHostId = botDispatchTargetHostId(request: req, homeHostId: host.hostId)
         let sessionKey = botDispatchSessionKey(request: req, homeHostId: host.hostId)
+        if req.isAwaitingApproval, let sessionKey {
+          seenSessions.insert(sessionKey)
+          continue
+        }
         let targetSession = sessionKey.flatMap { sessionLookup[$0] }
         guard let group = botDispatchGroup(request: req, targetSession: targetSession) else { continue }
         if let sessionKey {
@@ -813,4 +834,3 @@ public enum OverviewRunningNowLogic {
     return InboxOrdering.sortRunningNow(out, group: \.group, updatedAt: \.updatedAt, id: \.id)
   }
 }
-

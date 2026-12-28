@@ -1,7 +1,4 @@
-// Connectivity testing, single-address 3-protocol detection, and `/v1/models` sync
-// for model providers and local gateways. Gemini endpoints are tested when configured, never
-// detected from a single address.
-
+// Probe gateways and sync /v1/models. Test Gemini only when configured, never by detection.
 import {
   PROVIDER_PROTOCOLS,
   isLocalEndpoints,
@@ -18,6 +15,7 @@ import {
   type ProviderDiscoveredModel,
   type ProviderEndpoints,
   type ProviderErrorKind,
+  type ProviderModelSource,
   type ProviderProbeMode,
   type ProviderProtocol,
   type ProviderProtocolTestResult,
@@ -30,7 +28,7 @@ import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 import { providerErrorRedactor } from './headers'
-import { readModelPages } from './model-list-pages'
+import { completeSharedList, readModelPages, type SharedListHistory } from './model-list-pages'
 
 const PROBE_TIMEOUT_MS = 15_000
 /** A request without its content is refused at once; a remote route that has not by then is stuck. */
@@ -408,6 +406,7 @@ function looksModelSpecificProbeError(bodyText: string): boolean {
 
 export interface ProbePreferredModel {
   id: string
+  source?: ProviderModelSource
   enabled?: boolean
   protocols?: readonly ProviderProtocol[]
   missingUpstream?: boolean
@@ -705,6 +704,7 @@ export interface ProbeProviderOptions {
   apiKey: string | null
   modelId?: string
   preferredModels?: readonly ProbePreferredModel[]
+  sharedList?: SharedListHistory
   probeMode?: ProviderProbeMode
   timeoutMs?: number
   fetch?: Fetch
@@ -754,6 +754,7 @@ async function runMinimalProbe(
 
   try {
     const response = await (options.fetch ?? hostFetch)(url, {
+      redirect: 'error',
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -857,6 +858,11 @@ async function runMinimalProbe(
 interface SingleProbeOutcome {
   result: ProviderProtocolTestResult
   models: ProviderDiscoveredModel[]
+  /** Only the URL shared with Anthropic can supply aliases after the other lists arrive. */
+  completeList?: (
+    models: ProviderDiscoveredModel[],
+    states: Map<string, ModelsUrlProbeState>,
+  ) => Promise<ProviderDiscoveredModel[]>
   /** The parsed answer of a model list. */
   body?: unknown
   /** The service may have models that are not in `models`. */
@@ -885,10 +891,13 @@ function recordModelsUrlState(
   if (!prev) states.set(url, next)
 }
 
-function isModelsCatalogComplete(states: ReadonlyMap<string, ModelsUrlProbeState>): boolean {
+function isModelsCatalogComplete(
+  states: ReadonlyMap<string, ModelsUrlProbeState>,
+  completingUrl?: string,
+): boolean {
   let anyOk = false
-  for (const state of states.values()) {
-    if (state === 'ok') {
+  for (const [url, state] of states) {
+    if (state === 'ok' || (state === 'partial' && url === completingUrl)) {
       anyOk = true
     } else if (state !== 'no_models_endpoint') {
       return false
@@ -931,6 +940,7 @@ async function requestInferenceRoute(
     probeModelId && protocol !== 'gemini' ? JSON.stringify({ model: probeModelId }) : '{}'
   try {
     const response = await (options.fetch ?? hostFetch)(url, {
+      redirect: 'error',
       method: 'POST',
       headers,
       body,
@@ -1137,22 +1147,37 @@ async function requestModelsRoute(
   const first = await readModelPages(listUrl, protocol, (url) =>
     probeModelsPage(protocol, baseUrl, url, options, isLocal, signal),
   )
-  const anthropic = options.endpoints?.anthropic
+  const endpoints = options.endpoints ?? {}
+  const anthropic = endpoints.anthropic
   if (
-    !first.modelsPartial ||
+    first.result.status !== 'ok' ||
     !anthropic ||
     (protocol !== 'chat' && protocol !== 'responses') ||
     modelsEndpointUrl(anthropic, 'anthropic') !== listUrl
   ) {
     return first
   }
-  // Only Anthropic can follow the cursor. Keep the plain IDs if the gateway changes them.
-  const paged = await readModelPages(listUrl, 'anthropic', (url) =>
-    probeModelsPage('anthropic', anthropic, url, options, isLocal, signal),
-  )
-  if (paged.result.status !== 'ok') return first
-  const ids = new Set(paged.models.map((model) => model.id))
-  return first.models.every((model) => ids.has(model.id)) ? paged : first
+  const saved = hasHeader(options.headers ?? {}, 'anthropic-version') ? [] : options.preferredModels
+  const history = options.sharedList ?? {}
+  const readAnthropic = () =>
+    readModelPages(listUrl, 'anthropic', (url) =>
+      probeModelsPage('anthropic', anthropic, url, options, isLocal, signal),
+    )
+  // A single list is already the full catalog and can guide the inference probes immediately.
+  if (configuredModelLists(endpoints).size === 1) {
+    return completeSharedList(first, saved ?? [], history, readAnthropic)
+  }
+  return {
+    ...first,
+    async completeList(models, states) {
+      const completed = await completeSharedList(first, saved ?? [], history, readAnthropic, {
+        models,
+        othersComplete: isModelsCatalogComplete(states, listUrl),
+      })
+      states.set(listUrl, listedState(completed))
+      return completed.models
+    },
+  }
 }
 
 async function probeModelsPage(
@@ -1173,6 +1198,7 @@ async function probeModelsPage(
   )
   try {
     const response = await (options.fetch ?? hostFetch)(url, {
+      redirect: 'error',
       method: 'GET',
       headers,
       signal,
@@ -1417,6 +1443,7 @@ async function readCodexCatalog(
   const authKind = isLocal && !options.apiKey ? 'none' : options.authKind
   try {
     const response = await (options.fetch ?? hostFetch)(url, {
+      redirect: 'error',
       method: 'GET',
       headers: buildProviderAuthHeaders('responses', authKind, options.apiKey, options.headers),
       signal: AbortSignal.timeout(
@@ -1734,6 +1761,7 @@ export async function testProviderConnection(
   const effectiveAuthKind = isLocal && !options.apiKey ? 'none' : options.authKind
   const modelsUrlProtocols = configuredModelLists(endpoints)
   const sharedModelsProbes = new Map<string, SingleProbeOutcome>()
+  let completeList: SingleProbeOutcome['completeList']
   const modelsUrlStates = new Map<string, ModelsUrlProbeState>()
   let catalogRead: ReturnType<typeof readCodexCatalog> | null = null
 
@@ -1808,6 +1836,7 @@ export async function testProviderConnection(
         if (modelsProbe.result.errorKind === 'region_blocked') firstForbidden = modelsProbe.result
         if (modelsProbe.result.status === 'ok') {
           anyModelsOk = true
+          completeList ??= modelsProbe.completeList
           models = mergeDiscoveredModels(models, modelsProbe.models)
           recordModelsUrlState(modelsUrlStates, modelsUrl, listedState(modelsProbe))
         } else if (modelsProbe.noModelsEndpoint) {
@@ -1916,6 +1945,7 @@ export async function testProviderConnection(
     }
   }
 
+  if (completeList && !abortive) models = await completeList(models, modelsUrlStates)
   const okResults = PROVIDER_PROTOCOLS.map((p) => protocols[p]).filter(
     (r): r is ProviderProtocolTestResult => r?.status === 'ok',
   )
@@ -2048,6 +2078,7 @@ export async function fetchProviderModels(
   const unreachableUrls = new Set<string>()
   const attemptedHeadersByUrl = new Map<string, Array<Record<string, string>>>()
   const modelsUrlStates = new Map<string, ModelsUrlProbeState>()
+  let completeList: SingleProbeOutcome['completeList']
   const effectiveAuthKind = isLocal && !options.apiKey ? 'none' : options.authKind
 
   for (const proto of [...lists.values()].flat()) {
@@ -2073,6 +2104,7 @@ export async function fetchProviderModels(
     }
     if (probe.result.status === 'ok') {
       succeededUrls.add(modelsUrl)
+      completeList ??= probe.completeList
       recordModelsUrlState(modelsUrlStates, modelsUrl, listedState(probe))
       models = mergeDiscoveredModels(models, probe.models)
       if (probe.result.latencyMs !== null) {
@@ -2113,6 +2145,7 @@ export async function fetchProviderModels(
 
   const protocolsField = Object.keys(protocols).length > 0 ? { protocols } : {}
   if (succeededUrls.size > 0) {
+    if (completeList) models = await completeList(models, modelsUrlStates)
     const catalog = await catalogRead
     return {
       outcome: 'ok',

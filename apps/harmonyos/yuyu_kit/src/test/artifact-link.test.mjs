@@ -21,6 +21,7 @@ import {
   resolveSlideInitialIndex,
   unnamedArtifactId,
 } from '../main/ets/index.ts';
+import * as inlineMath from '../../../entry/src/main/ets/state/InlineMathCache.ts';
 import * as kit from '../main/ets/index.ts';
 import {
   artifactFrameLoadFailedText,
@@ -179,7 +180,7 @@ test('a link that is only an address says the title, which is read while the lin
   const artifactTitles = new ArtifactTitles();
   const plain = () => '';
   const { MarkdownText } = load('components/MarkdownText.ets', {
-    ...kit, artifactTitles, $r: plain, scaledFont: plain, themeCodeFontFamily: plain, themeProseFontFamily: plain,
+    ...kit, artifactTitles, ...inlineMath, $r: plain, scaledFont: plain, themeCodeFontFamily: plain, themeProseFontFamily: plain,
     inlineMathStore: { ensureStorageInitialized() {} },
   });
   const app = openApp();

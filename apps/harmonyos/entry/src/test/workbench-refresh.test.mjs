@@ -44,20 +44,59 @@ test('the count is read again when the git status in the store changed, and only
   assert.equal(reads, 2);
 });
 
-test('the new changes panel suggests git init only with Git installed', () => {
+test('the Sub-sessions tile fills in how many need you', () => {
+  assert.match(source, /fmtWb\(needsYou === 1 \? c\.subNeedsYouOne : c\.subNeedsYouOther, \[\['count', `\$\{needsYou\}`\]\]\)/);
+  assert.doesNotMatch(source, /[?:] c\.subNeedsYou\b/);
+});
+
+for (const active of [true, false]) {
+  test(`the computer tile follows idle and held states on the ${active ? 'active' : 'cached'} thread`, () => {
+    const { panelThread } = load('components/SessionPanelSheets.ets');
+    const { SessionWorkbenchGrid } = load('components/SessionWorkbenchSheet.ets', {
+      panelThread, ...load('theme/WorkbenchSwarmStrings.ets'),
+    });
+    const thread = { sessionId: 'h/s', computer: null };
+    const agent = { app: 'Notes', heldByYou: false, elsewhere: false };
+    const mine = { app: 'Mail', heldByYou: true, elsewhere: false };
+    const store = {
+      activeThread: active ? thread : { sessionId: 'h/other', computer: agent },
+      threads: { 'h/s': thread }, boardWork: () => ({ live: false, agents: [] }), hasSwarmFor: () => false, directSubagentsOf: () => [],
+      browserTabsForSession: () => [], subSessionsOf: () => [],
+    };
+    const page = Object.assign(new SessionWorkbenchGrid.struct(), {
+      store, sessionId: thread.sessionId, strings: { language: 'en' }, palette: {},
+      changesSubtitle: () => '', projectArtifactCount: () => 0,
+    });
+    const state = () => {
+      const tile = page.tiles().find(item => item.kind === 'computer');
+      return [tile.subtitle, tile.agentRunning];
+    };
+    assert.deepEqual(state(), ['Not in use', false]);
+    thread.computer = agent;
+    assert.deepEqual(state(), ['Notes', true]);
+    thread.computer = mine;
+    assert.deepEqual(state(), ['Mail', false]);
+    page.computerState = agent;
+    thread.computer = null;
+    assert.deepEqual(state(), active ? ['Not in use', false] : ['Notes', true]);
+  });
+}
+
+test('both changes panels suggest git init only with Git installed and no repository', () => {
   const words = load('theme/GitFilesStrings.ets');
   for (const enabled of [true, false]) {
     const { ChangesPage } = load('components/ChangesPage.ets', { ...words, IOS_PARITY_UI: enabled, SheetSize: {} });
-    const page = Object.assign(new ChangesPage.struct(), { palette: {}, loading: false, status: { repo: null } });
+    const page = Object.assign(new ChangesPage.struct(), { store: {}, palette: {}, loading: false, status: { repo: null } });
     for (const language of ['zh-CN', 'en']) {
       const copy = words.gitFilesCopy(language);
       page.language = language;
       page.tools = { gitFound: false };
       assert.ok(textOn(page).includes(copy.gitMissing));
-      assert.equal(textOn(page).includes('git init'), !enabled);
+      assert.ok(!textOn(page).includes('git init'));
       page.tools = null;
-      assert.equal(textOn(page).includes('git init'), !enabled);
+      assert.ok(!textOn(page).includes('git init'));
       page.tools = { gitFound: true };
+      assert.ok(textOn(page).includes(copy.notGitRepo));
       assert.ok(textOn(page).includes(copy.notGitRepoHint));
     }
   }

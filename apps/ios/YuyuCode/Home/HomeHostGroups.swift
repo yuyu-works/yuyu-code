@@ -62,7 +62,7 @@ struct HomeProjectsSnapshot: Equatable {
       let sortedHostRows = HomeProjectSorter.sortProjects(
         hostRows, by: sort, keepNoProjectFirstInCustom: true, descriptor: \.sortable
       )
-      let filtered = showEmpty ? sortedHostRows : sortedHostRows.filter { !$0.isEmptyProject }
+      let filtered = showEmpty ? sortedHostRows : sortedHostRows.filter { !$0.isEmptyProject || $0.isPinned }
       let hiddenCount = sortedHostRows.count - filtered.count
       let waiting = hostRows.reduce(0) { $0 + $1.waitingCount }
       let running = hostRows.reduce(0) { $0 + $1.runningCount }
@@ -102,7 +102,7 @@ struct HomeProjectsSnapshot: Equatable {
         baseFlatAll, by: sort, keepNoProjectFirstInCustom: true, descriptor: \.sortable
       )
     }
-    let flatVisible = showEmpty ? sortedFlatAll : sortedFlatAll.filter { !$0.isEmptyProject }
+    let flatVisible = showEmpty ? sortedFlatAll : sortedFlatAll.filter { !$0.isEmptyProject || $0.isPinned }
     let hiddenEmpty = sortedFlatAll.count - flatVisible.count
 
     let displayed = grouped ? orderedGroups.flatMap(\.items) : flatVisible

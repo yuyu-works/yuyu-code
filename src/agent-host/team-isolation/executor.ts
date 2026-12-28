@@ -89,6 +89,8 @@ export interface TeamIsolationExecutorDeps {
   platform: Platform
   /** Isolated root directory on host for team run staging and worktrees (separate from personal data). */
   isolationRoot: string
+  /** Moves whole directories to the system trash when available on this computer. */
+  trash?: (paths: string[]) => Promise<void>
   /** Optional host home path for asserting zero leakage into sandbox env. */
   hostHomeDir?: string
   /** Additional host paths (e.g. personal memory dir) that must never leak into sandbox env. */
@@ -1079,20 +1081,34 @@ export class TeamIsolationExecutor {
    * Explicitly deletes a stopped/completed run's isolated worktree ONLY after user confirmation.
    * Refuses while a run is still active or if `confirmed !== true`.
    */
-  async cleanupWorktree(runId: string, confirmed: boolean): Promise<{ removed: boolean }> {
+  async cleanupWorktree(
+    runId: string,
+    confirmed: boolean,
+    expectedDigest?: string,
+  ): Promise<{ removed: boolean }> {
     if (!confirmed) {
       throw invalidParams('Explicit user confirmation is required to delete a team worktree.')
     }
     const live = this.runs.get(runId)
-    if (!live) {
-      // One of an earlier start of the host. All of it ended with that, so only its files are left.
-      await removeIsolatedDirectory(this.runDirOf(runId))
-      return { removed: true }
-    }
-    if (!live.processesGone) {
+    if (live && !live.processesGone) {
       throw new HostError('conflict', 'Stop the isolated run before cleaning up its worktree.')
     }
-    await removeIsolatedDirectory(live.runDir)
+    const runDir = live?.runDir ?? this.runDirOf(runId)
+    if (expectedDigest !== undefined) {
+      if (!this.deps.trash) return { removed: false }
+      const current = await this.inspectWorktree(runId).catch(() => null)
+      if (!current?.exists || current.contentDigest !== expectedDigest) return { removed: false }
+      // A writer that opened a file before the lock can still save after its last read.
+      // Move the original tree into the trash so those writes remain recoverable.
+      try {
+        await this.deps.trash([runDir])
+      } catch {
+        return { removed: false }
+      }
+    } else {
+      await removeIsolatedDirectory(runDir)
+    }
+    if (!live) return { removed: true }
     live.worktreePreserved = false
     live.updatedAt = this.now()
     this.emitRunChanged(live)

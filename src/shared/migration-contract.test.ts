@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  isBotOnlyMigrationPlan,
   MIGRATION_SCHEMA_VERSION,
+  isBotOnlyMigrationPlan,
   proposeStandaloneBotIdentity,
   trustedMigrator,
   validateMigrationPlanV1,

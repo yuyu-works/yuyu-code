@@ -7,20 +7,29 @@ import type {
   DiffFile,
   GitFileDiffView,
   MobileDeviceInfo,
+  RanModel,
   SessionBrowserTab,
   SessionSummary,
+  SessionThread,
   TerminalInfoFull,
 } from '@yuyu/kit';
 import {
   IOS_PARITY_UI,
-  browserTabDisplayName,
-  browserTabSubtitle,
-  directSubagentsOf,
-  isSessionAtWork,
+  elapsed,
+  isSubSessionFailed,
+  isSubSessionRunning,
+  isSubSessionWaiting,
+  modelLine,
+  modelNameOnly,
   rawSessionIdOf,
   resolveGitFileDiffView,
   sessionFolderOf,
-  sessionNeedsAnswer,
+  subagentDisplayTitle,
+  browserTabDisplayName,
+  browserTabSubtitle,
+  boardAgentRunning,
+  boardAgentWaiting,
+  SessionBoardWork,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
@@ -36,6 +45,7 @@ import type {
   ModelRequestTurnGroup,
 } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
+import { formatCount } from '../state/CountWords';
 import { TurnDots } from './TurnDots';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -44,13 +54,24 @@ import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { ArtifactPreview } from './ArtifactPreview';
 import { ChangesPage } from './ChangesPage';
+import { SwarmMemberMark } from './SwarmMarks';
+import { ModelNameLine } from './ComposerParts';
 import { DiffBlock } from './DiffBlock';
 import { FilesPage } from './FilesPage';
 import { YuyuIcon } from './YuyuIcon';
-import { prStateColor } from './SessionBarMenus';
 import type { SessionSheetPanelKind } from './SessionBarMenus';
 import { SiteIconBadge } from './SiteIconBadge';
-import { SwarmMemberMark } from './SwarmMarks';
+import {
+  SubagentLeadingMark,
+  SubagentLineView,
+  SubagentRowView,
+  SubagentStateMark,
+  formatSubagentTook,
+  formatSubagentTools,
+  isLargeTextScale,
+  subagentStateWord,
+} from './SubagentRows';
+import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import { UsageFormat } from './UsageFormat';
 import { EmbeddedArtifactViewer } from './ArtifactLinkHosts';
 import { DeviceViewerPage } from '../pages/DeviceViewerPage';
@@ -59,16 +80,23 @@ import { modelRequestStatusLabel } from '../yuyu/YuyuServerCopy';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from './BackStep';
 
+export function panelThread(store: AppStore, sessionId: string): SessionThread | undefined {
+  if (sessionId.length === 0) return undefined;
+  if (store.activeThread.sessionId === sessionId) return store.activeThread;
+  const cached = store.threads[sessionId];
+  return cached?.sessionId === sessionId ? cached : undefined;
+}
+
 @Component
 export struct SessionPanelSheet {
   @ObjectLink store: AppStore;
-  @Prop panel: SessionSheetPanelKind = 'files';
-  @Prop sessionId: string = '';
+  @Prop @Watch('panelChanged') panel: SessionSheetPanelKind = 'files';
+  @Prop @Watch('panelChanged') sessionId: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
-  @Prop hostIdOverride: string = '';
-  @Prop projectPathOverride: string = '';
+  @Prop @Watch('panelChanged') hostIdOverride: string = '';
+  @Prop @Watch('panelChanged') projectPathOverride: string = '';
   @Prop embedded: boolean = false;
 
   // Files state
@@ -111,26 +139,55 @@ export struct SessionPanelSheet {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onHandoffToComposer?: (prompt: string) => void;
 
-  aboutToAppear(): void {
+  private onScreen: boolean = false;
+  private panelRead: number = 0;
+  private contentRead: number = 0;
+
+  private panelChanged(): void {
+    if (!this.onScreen) return;
+    this.closeSubView();
+    this.filePaths = [];
+    this.filesTruncated = false;
+    this.fileFilter = '';
+    this.changedFiles = [];
+    this.fullTerminals = [];
+    this.fullDevices = [];
+    this.reqPage = null;
+    this.reqOverview = null;
+    this.rawExpandedId = '';
+    this.rawJsonText = '';
+    this.rawBusy = false;
     void this.loadPanel();
   }
 
+  aboutToAppear(): void {
+    this.onScreen = true;
+    void this.loadPanel();
+  }
+
+  aboutToDisappear(): void {
+    this.onScreen = false;
+    this.panelRead++;
+    this.contentRead++;
+  }
+
   private hostId(): string {
-    if (this.hostIdOverride.length > 0) return this.hostIdOverride;
-    const h = this.store.activeSummary?.hostId;
-    if (h !== undefined && h.length > 0) return h;
     const slash = this.sessionId.indexOf('/');
+    if (this.hostIdOverride.length > 0) {
+      if (slash > 0 && !this.sessionId.startsWith(this.hostIdOverride + '/')) return '';
+      return this.hostIdOverride;
+    }
     return slash > 0 ? this.sessionId.substring(0, slash) : '';
   }
 
   private folder(): string {
     if (this.projectPathOverride.length > 0) return this.projectPathOverride;
-    return sessionFolderOf(this.store.activeSummary, this.store.activeThread);
+    return sessionFolderOf(this.store.findSession(this.sessionId), panelThread(this.store, this.sessionId));
   }
 
   private projectPath(): string {
     if (this.projectPathOverride.length > 0) return this.projectPathOverride;
-    return this.store.activeSummary?.projectPath || this.store.activeThread.projectPath || '';
+    return this.store.findSession(this.sessionId)?.projectPath || panelThread(this.store, this.sessionId)?.projectPath || '';
   }
 
   private wbCopy(): WorkbenchSwarmCopy {
@@ -156,6 +213,19 @@ export struct SessionPanelSheet {
     return this.strings.language === 'zh-CN';
   }
 
+  private panelSubtitle(): string {
+    if (this.panel !== 'board' || this.hasSubView()) return '';
+    const copy = sessionStrings(this.strings.language);
+    const work = this.store.boardWork(this.sessionId);
+    if (!work.live) return '';
+    const waiting = work.agents.filter((s: SessionSummary): boolean => boardAgentWaiting(s)).length;
+    const running = work.runningCount;
+    const parts: string[] = [];
+    if (running > 0) parts.push(copy.runningCount.replace('{count}', String(running)));
+    if (waiting > 0) parts.push(formatCount(waiting, copy.needsYouCount, copy.needYouCount));
+    return parts.join(' · ');
+  }
+
   private panelTitle(): string {
     const copy = sessionStrings(this.strings.language);
     switch (this.panel) {
@@ -169,8 +239,11 @@ export struct SessionPanelSheet {
   }
 
   private async loadPanel(): Promise<void> {
+    const read = ++this.panelRead;
     // FilesPage owns both live and offline listings. A parent read would block it when disconnected.
     if (this.panel === 'files') {
+      this.loading = false;
+      this.errorText = '';
       this.fileRefresh++;
       return;
     }
@@ -178,10 +251,15 @@ export struct SessionPanelSheet {
     this.errorText = '';
     const hId = this.hostId();
     const dir = this.folder();
+    if (hId.length === 0) {
+      this.loading = false;
+      return;
+    }
     try {
       if (this.panel === 'changes') {
         if (dir.length > 0) {
-          this.changedFiles = await this.store.gitChanges(hId, dir);
+          const files = await this.store.gitChanges(hId, dir);
+          if (read === this.panelRead) this.changedFiles = files;
         }
       } else if (this.panel === 'artifacts') {
         await this.store.refreshArtifacts(hId);
@@ -192,6 +270,7 @@ export struct SessionPanelSheet {
           this.store.listTerminalsFull(hId, dir.length > 0 ? dir : undefined).catch((): TerminalInfoFull[] => []),
           this.store.listMobileDevicesFull(hId).catch((): MobileDeviceInfo[] => []),
         ]);
+        if (read !== this.panelRead) return;
         this.fullTerminals = res[2];
         this.fullDevices = res[3];
       } else if (this.panel === 'requests') {
@@ -199,57 +278,70 @@ export struct SessionPanelSheet {
           this.store.fetchModelRequestsOverview(this.sessionId),
           this.store.fetchModelRequests(this.sessionId),
         ]);
+        if (read !== this.panelRead) return;
         this.reqOverview = pair[0];
         this.reqPage = pair[1];
       }
     } catch (error) {
-      this.errorText = error instanceof Error ? error.message : String(error);
+      if (read === this.panelRead) this.errorText = error instanceof Error ? error.message : String(error);
     } finally {
-      this.loading = false;
+      if (read === this.panelRead) this.loading = false;
     }
   }
 
   private async openFile(path: string): Promise<void> {
+    const read = ++this.contentRead;
     this.fileBusy = true;
     this.errorText = '';
     try {
-      this.selectedFile = await this.store.readProjectFile(this.hostId(), this.folder(), path);
+      const file = await this.store.readProjectFile(this.hostId(), this.folder(), path);
+      if (read === this.contentRead) this.selectedFile = file;
     } catch (error) {
-      this.errorText = error instanceof Error ? error.message : String(error);
+      if (read === this.contentRead) this.errorText = error instanceof Error ? error.message : String(error);
     } finally {
-      this.fileBusy = false;
+      if (read === this.contentRead) this.fileBusy = false;
     }
   }
 
   private async openFileDiff(file: GitChangedFile): Promise<void> {
+    const read = ++this.contentRead;
     this.diffBusy = true;
     this.errorText = '';
     try {
-      this.setSelectedDiff(await this.store.gitFileDiff(this.hostId(), this.folder(), file.path, file.oldPath ?? null));
+      const diff = await this.store.gitFileDiff(this.hostId(), this.folder(), file.path, file.oldPath ?? null);
+      if (read === this.contentRead) this.setSelectedDiff(diff);
     } catch (error) {
-      this.errorText = error instanceof Error ? error.message : String(error);
+      if (read === this.contentRead) this.errorText = error instanceof Error ? error.message : String(error);
     } finally {
-      this.diffBusy = false;
+      if (read === this.contentRead) this.diffBusy = false;
     }
   }
 
   private async openTaskOutput(task: BackgroundTask): Promise<void> {
+    const read = ++this.contentRead;
     this.taskOutputTitle = task.title || task.command || task.id;
     this.taskOutputBusy = true;
     this.taskOutputText = '';
     try {
       const res = await this.store.readTaskOutput(this.sessionId, task.id);
-      this.taskOutputText = res.output;
+      if (read === this.contentRead) this.taskOutputText = res.output;
     } catch (error) {
-      this.taskOutputText = error instanceof Error ? error.message : String(error);
+      if (read === this.contentRead) this.taskOutputText = error instanceof Error ? error.message : String(error);
     } finally {
-      this.taskOutputBusy = false;
+      if (read === this.contentRead) this.taskOutputBusy = false;
     }
   }
 
+  private requestModel(req: ModelRequestSummaryItem): RanModel {
+    if (req.model !== undefined && req.model.length > 0) return this.store.ranModelOf(this.sessionId, req.model);
+    return { words: modelNameOnly(this.reqPage?.source || sessionStrings(this.strings.language).model), effort: '' };
+  }
+
   private async toggleRequestRaw(req: ModelRequestSummaryItem): Promise<void> {
+    const read = ++this.contentRead;
     if (this.rawExpandedId === req.id) {
       this.rawExpandedId = '';
+      this.rawBusy = false;
       this.rawJsonText = '';
       return;
     }
@@ -257,11 +349,12 @@ export struct SessionPanelSheet {
     this.rawBusy = true;
     this.rawJsonText = '';
     try {
-      this.rawJsonText = await this.store.fetchModelRequestRaw(this.sessionId, req.raw, false);
+      const text = await this.store.fetchModelRequestRaw(this.sessionId, req.raw, false);
+      if (read === this.contentRead) this.rawJsonText = text;
     } catch (error) {
-      this.rawJsonText = error instanceof Error ? error.message : String(error);
+      if (read === this.contentRead) this.rawJsonText = error instanceof Error ? error.message : String(error);
     } finally {
-      this.rawBusy = false;
+      if (read === this.contentRead) this.rawBusy = false;
     }
   }
 
@@ -294,10 +387,6 @@ export struct SessionPanelSheet {
     return mine.length > 0 ? mine : list;
   }
 
-  private hostSessions(): SessionSummary[] {
-    return this.store.allHostSessions(this.hostId());
-  }
-
   private hasSubView(): boolean {
     return this.selectedFile !== undefined || this.selectedDiff !== undefined ||
       this.detailArtifact !== undefined || this.taskOutputTitle.length > 0 ||
@@ -305,6 +394,10 @@ export struct SessionPanelSheet {
   }
 
   private closeSubView(): void {
+    this.contentRead++;
+    this.diffBusy = false;
+    this.fileBusy = false;
+    this.taskOutputBusy = false;
     this.selectedFile = undefined;
     this.setSelectedDiff(undefined);
     this.detailArtifact = undefined;
@@ -329,15 +422,24 @@ export struct SessionPanelSheet {
             .backgroundColor(this.palette.subtle)
             .onClick((): void => this.closeSubView());
           }
-          Text(this.hasSubView()
-            ? (this.selectedFile?.path || this.selectedDiff?.path || this.detailArtifact?.title || this.taskOutputTitle)
-            : this.panelTitle())
-            .fontSize(scaledFont(17, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1);
+          Column({ space: 1 }) {
+            Text(this.hasSubView()
+              ? (this.selectedFile?.path || this.selectedDiff?.path || this.detailArtifact?.title || this.taskOutputTitle)
+              : this.panelTitle())
+              .fontSize(scaledFont(17, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (this.panelSubtitle().length > 0) {
+              Text(this.panelSubtitle())
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1);
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
 
           if (!this.hasSubView() && this.panel !== 'board' &&
             (this.panel !== 'files' || this.store.hostOnline(this.hostId()))) {
@@ -424,7 +526,7 @@ export struct SessionPanelSheet {
             }
           },
         }).layoutWeight(1).width('100%');
-      } else if (this.panel === 'artifacts') {
+      } else if (this.panel === 'artifacts' || (this.panel === 'board' && this.detailArtifact !== undefined)) {
         this.ArtifactsBody();
       } else if (this.panel === 'surfaces') {
         this.SurfacesBody();
@@ -661,6 +763,7 @@ export struct SessionPanelSheet {
           palette: this.palette,
           language: this.strings.language,
           isDark: this.isDark,
+          ownToasts: !this.embedded,
           onClose: (): void => { this.detailArtifact = undefined; },
         });
       }
@@ -803,16 +906,6 @@ export struct SessionPanelSheet {
 
   // MARK: Board (Sub-agents + Background tasks)
 
-  private swarmMemberForSubagent(sub: SessionSummary): SwarmSidebarMember | undefined {
-    const members = this.store.swarmSidebarMembersFor(this.sessionId);
-    for (let i = 0; i < members.length; i++) {
-      if (members[i].sessionId === sub.id || members[i].summary?.id === sub.id) {
-        return members[i];
-      }
-    }
-    return undefined;
-  }
-
   @Builder
   private BoardBody() {
     if (this.taskOutputTitle.length > 0) {
@@ -836,154 +929,19 @@ export struct SessionPanelSheet {
       .layoutWeight(1)
       .width('100%');
     } else {
-      Scroll() {
-        Column({ space: 14 }) {
-          if (directSubagentsOf(this.hostSessions(), this.sessionId).length === 0 &&
-            (this.store.activeThread.background ?? []).length === 0) {
-            Text(this.zh() ? '当前没有子智能体或后台命令' : 'No sub-agents or background commands')
-              .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .width('100%')
-              .textAlign(TextAlign.Center)
-              .padding({ top: 48 });
-          }
-
-          if (directSubagentsOf(this.hostSessions(), this.sessionId).length > 0) {
-            Text(this.zh() ? '子智能体' : 'Sub-agents')
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink3);
-            ForEach(directSubagentsOf(this.hostSessions(), this.sessionId), (sub: SessionSummary) => {
-              Row({ space: 10 }) {
-                if (this.swarmMemberForSubagent(sub) !== undefined) {
-                  SwarmMemberMark({
-                    name: this.swarmMemberForSubagent(sub)!.name,
-                    colorKey: this.swarmMemberForSubagent(sub)!.colorKey,
-                    markSize: 20,
-                    isDark: this.isDark,
-                  });
-                } else {
-                  YuyuIcon({ icon: 'subagent', iconSize: 17, tint: this.palette.iconInk });
-                }
-                Column({ space: 2 }) {
-                  Text(this.swarmMemberForSubagent(sub)?.name ?? sub.title)
-                    .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  Text(sub.agentName)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1);
-                if (this.swarmMemberForSubagent(sub) !== undefined) {
-                  if (this.swarmMemberForSubagent(sub)!.needsYou) {
-                    Text(this.zh() ? '等你处理' : 'Needs you')
-                      .fontSize(scaledFont(11, this.store.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.att)
-                      .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-                      .borderRadius(999)
-                      .backgroundColor(this.palette.attTint);
-                  } else if (this.swarmMemberForSubagent(sub)!.working) {
-                    TurnDots({
-                      phase: 'chase',
-                      color: this.palette.fox,
-                      dotGridSize: 13,
-                      reduceMotion: this.store.reduceMotion,
-                    });
-                  }
-                } else {
-                  Text(sessionNeedsAnswer(sub)
-                    ? (this.zh() ? '等你处理' : 'Needs you')
-                    : sub.phase === 'background'
-                      ? (this.zh() ? '后台任务' : 'Background')
-                      : isSessionAtWork(sub)
-                        ? (this.zh() ? '运行中' : 'Running')
-                        : (this.zh() ? '已完成' : 'Done'))
-                    .fontSize(scaledFont(11, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(sessionNeedsAnswer(sub) ? this.palette.att
-                      : sub.phase === 'background' ? this.palette.ink2
-                      : isSessionAtWork(sub) ? this.palette.fox
-                      : this.palette.ok)
-                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-                    .borderRadius(999)
-                    .backgroundColor(sessionNeedsAnswer(sub) || isSessionAtWork(sub)
-                      ? this.palette.attTint
-                      : sub.phase === 'background'
-                        ? this.palette.card
-                        : this.palette.successTint);
-                }
-                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
-              }
-              .width('100%')
-              .padding(12)
-              .borderRadius(12)
-              .backgroundColor(this.palette.subtle)
-              .onClick((): void => {
-                this.onClose();
-                this.onOpenSession(sub.id);
-              });
-            }, (sub: SessionSummary): string => `${sub.id}:${sub.status}:${sub.pendingRequestCount}:${this.store.swarmRevision}`);
-          }
-
-          if ((this.store.activeThread.background ?? []).length > 0) {
-            Text(this.zh() ? '后台任务' : 'Background tasks')
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink3);
-            ForEach(this.store.activeThread.background ?? [], (task: BackgroundTask) => {
-              Row({ space: 10 }) {
-                YuyuIcon({
-                  icon: 'terminal',
-                  iconSize: 17,
-                  tint: task.status === 'running' ? this.palette.fox :
-                    task.status === 'failed' ? this.palette.dangerStrong : this.palette.ink3,
-                });
-                Column({ space: 2 }) {
-                  Text(task.title || task.command || task.id)
-                    .fontSize(scaledFont(14, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  Text(task.summary || task.status)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1);
-                if (task.status === 'running') {
-                  Button(sessionStrings(this.strings.language).stopAction)
-                    .height(28)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.dangerStrong)
-                    .backgroundColor(this.palette.dangerTint)
-                    .borderRadius(10)
-                    .padding({ left: 10, right: 10 })
-                    .onClick((): void => { void this.store.stopBackgroundTask(this.sessionId, task.id); });
-                }
-              }
-              .width('100%')
-              .padding(12)
-              .borderRadius(12)
-              .backgroundColor(this.palette.subtle)
-              .onClick((): void => { void this.openTaskOutput(task); });
-            }, (task: BackgroundTask): string => `${task.id}:${task.status}`);
-          }
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .padding(16);
-      }
-      .align(Alignment.Top)
-      .layoutWeight(1)
-      .width('100%');
+      BoardRows({
+        store: this.store,
+        work: this.store.boardWork(this.sessionId),
+        sessionId: this.sessionId,
+        palette: this.palette,
+        strings: this.strings,
+        isDark: this.isDark,
+        onClose: this.onClose,
+        onOpenSession: this.onOpenSession,
+        artifacts: this.sessionArtifacts(),
+        onArtifact: (art: ArtifactSummary): void => { this.detailArtifact = art; },
+        onOutput: (task: BackgroundTask): void => { void this.openTaskOutput(task); },
+      }).layoutWeight(1).width('100%');
     }
   }
 
@@ -1084,12 +1042,17 @@ export struct SessionPanelSheet {
               ForEach(turn.requests, (req: ModelRequestSummaryItem) => {
                 Column({ space: 6 }) {
                   Row({ space: 8 }) {
-                    Text(req.model || this.reqPage?.source || sessionStrings(this.strings.language).model)
-                      .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.ink)
-                      .maxLines(1)
-                      .layoutWeight(1);
+                    Row() {
+                      ModelNameLine({
+                        words: this.requestModel(req).words,
+                        note: this.requestModel(req).effort,
+                        textSize: scaledFont(13.5, this.store.textSizeIndex),
+                        nameWeight: FontWeight.Medium,
+                        nameColor: this.palette.ink,
+                        originColor: this.palette.ink3,
+                      });
+                    }
+                    .layoutWeight(1);
                     Text(modelRequestStatusLabel(req.status, this.strings.language))
                       .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                       .fontColor(req.status === 'failed' ? this.palette.dangerStrong : this.palette.ink3);
@@ -1157,6 +1120,478 @@ export struct SessionPanelSheet {
     }
     .align(Alignment.Top)
     .layoutWeight(1)
+    .width('100%');
+  }
+}
+
+@Component
+struct BoardWaitingSubagentRow {
+  @StorageProp(SYSTEM_FONT_SCALE_KEY) systemFontScale: number = 1;
+  @ObjectLink store: AppStore;
+  @Prop @Watch('onSummaryChanged') summary: SessionSummary;
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop isDark: boolean = false;
+  @Prop swarmMember: SwarmSidebarMember | undefined = undefined;
+  onOpen: () => void = () => {};
+  private watchedId: string = '';
+
+  aboutToAppear(): void {
+    this.watchedId = this.summary.id;
+    this.store.followSubagentDetail(this.summary);
+  }
+
+  aboutToDisappear(): void {
+    if (this.watchedId.length > 0) {
+      this.store.cancelPendingSubagentRead(this.watchedId);
+      this.watchedId = '';
+    }
+  }
+
+  onSummaryChanged(): void {
+    if (this.watchedId !== this.summary.id) {
+      if (this.watchedId.length > 0) {
+        this.store.cancelPendingSubagentRead(this.watchedId);
+      }
+      this.watchedId = this.summary.id;
+      this.store.followSubagentDetail(this.summary);
+    } else {
+      this.store.refreshSubagentDetail(this.summary);
+    }
+  }
+
+  private ran(): RanModel | null {
+    return this.store.subSessionModelOf(this.summary, this.store.subagentDetailOf(this.summary.id));
+  }
+
+  private title(): string {
+    if (this.swarmMember !== undefined && this.swarmMember.name.length > 0) return this.swarmMember.name;
+    const copy = sessionStrings(this.strings.language);
+    return subagentDisplayTitle(this.summary, copy.subagent, copy.newSessionFallback);
+  }
+
+  private wantsText(): string {
+    const copy = sessionStrings(this.strings.language);
+    const ask = this.store.subagentDetailOf(this.summary.id)?.pendingAsk;
+    if (ask === undefined) return copy.boardWaitingForYou;
+    if (ask.kind === 'execute' && ask.preview.length > 0) {
+      return copy.boardWantsToRun.replace('{cmd}', (): string => ask.preview);
+    }
+    return ask.preview.length > 0 ? ask.preview : (ask.title.length > 0 ? ask.title : copy.boardWaitingForYou);
+  }
+
+  private spokenInfo(): string {
+    const lang = this.strings.language;
+    const sep = lang === 'zh-CN' ? '，' : ', ';
+    const detail = this.store.subagentDetailOf(this.summary.id);
+    const ran = this.ran();
+    const modelSpoken = ran !== null
+      ? [modelLine(ran.words), ran.effort].filter((p: string): boolean => p.length > 0).join(' ')
+      : '';
+    const agentName = this.store.agentNameForHost(this.summary.hostId, this.summary.agentId) || this.summary.agentName;
+    const took = formatSubagentTook(this.store, this.summary, detail, 'waiting', Date.now(), lang);
+    const parts: string[] = [
+      this.title(),
+      agentName,
+      modelSpoken,
+      subagentStateWord('waiting', lang),
+      this.wantsText(),
+      formatSubagentTools(detail?.tools, lang),
+      took,
+    ].filter((p: string): boolean => p.length > 0);
+    return parts.join(sep);
+  }
+
+  private isLarge(): boolean {
+    return isLargeTextScale(this.store.textSizeIndex, this.systemFontScale);
+  }
+
+  build() {
+    if (this.isLarge()) {
+      Column({ space: 8 }) {
+        Row({ space: 11 }) {
+          SubagentLeadingMark({
+            agentId: this.summary.agentId,
+            agentName: this.summary.agentName,
+            accountColor: this.store.agentDotColor(this.summary.hostId, this.summary.agentId),
+            isDark: this.isDark,
+            ink: this.palette.ink,
+            markSize: 23,
+            markWidth: 28,
+            inBubble: false,
+            dotRingColor: this.palette.attTint,
+            swarmMember: this.swarmMember,
+          });
+          Column({ space: 2 }) {
+            Text(this.title())
+              .fontSize(scaledFont(15.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .maxLines(3);
+            if (this.ran() !== null) {
+              SubagentLineView({
+                modelWords: this.ran()!.words,
+                effort: this.ran()!.effort,
+                textSize: scaledFont(13, this.store.textSizeIndex),
+                inkColor: this.palette.ink2,
+                quietColor: this.palette.ink3,
+                wraps: true,
+                reserveHeight: false,
+              });
+            }
+            Text(this.wantsText())
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.palette.att);
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+        .accessibilityGroup(true)
+        .accessibilityText(this.spokenInfo());
+
+        Button(sessionStrings(this.strings.language).boardReview, { type: ButtonType.Normal })
+          .height(32)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(10)
+          .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.primaryInk)
+          .backgroundColor(this.palette.primaryBg)
+          .onClick((): void => this.onOpen());
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 13, right: 12, top: 10, bottom: 10 })
+      .backgroundColor(this.palette.attTint)
+      .onClick((): void => this.onOpen());
+    } else {
+      Row({ space: 11 }) {
+        Row({ space: 11 }) {
+          SubagentLeadingMark({
+            agentId: this.summary.agentId,
+            agentName: this.summary.agentName,
+            accountColor: this.store.agentDotColor(this.summary.hostId, this.summary.agentId),
+            isDark: this.isDark,
+            ink: this.palette.ink,
+            markSize: 23,
+            markWidth: 28,
+            inBubble: false,
+            dotRingColor: this.palette.attTint,
+            swarmMember: this.swarmMember,
+          });
+
+          Column({ space: 2 }) {
+            Text(this.title())
+              .fontSize(scaledFont(15.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (this.ran() !== null) {
+              SubagentLineView({
+                modelWords: this.ran()!.words,
+                effort: this.ran()!.effort,
+                textSize: scaledFont(13, this.store.textSizeIndex),
+                inkColor: this.palette.ink2,
+                quietColor: this.palette.ink3,
+                wraps: false,
+                reserveHeight: false,
+              });
+            }
+            Text(this.wantsText())
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.palette.att)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
+        }
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Center)
+        .accessibilityGroup(true)
+        .accessibilityText(this.spokenInfo());
+
+        Button(sessionStrings(this.strings.language).boardReview, { type: ButtonType.Normal })
+          .height(32)
+          .padding({ left: 13, right: 13 })
+          .borderRadius(10)
+          .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.primaryInk)
+          .backgroundColor(this.palette.primaryBg)
+          .flexShrink(0)
+          .onClick((): void => this.onOpen());
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 68 })
+      .padding({ left: 13, right: 12, top: 10, bottom: 10 })
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor(this.palette.attTint)
+      .onClick((): void => this.onOpen());
+    }
+  }
+}
+
+// A builder keeps its arguments from the first draw. A component follows the current board instead.
+@Component
+struct BoardRows {
+  @ObjectLink store: AppStore;
+  @Prop work: SessionBoardWork;
+  @Prop sessionId: string;
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop isDark: boolean;
+  onClose: () => void = (): void => {};
+  onOpenSession: (id: string) => void = (): void => {};
+  @Prop artifacts: ArtifactSummary[] = [];
+  onArtifact: (art: ArtifactSummary) => void = (): void => {};
+  onOutput: (task: BackgroundTask) => void = (): void => {};
+
+  private zh(): boolean {
+    return this.strings.language === 'zh-CN';
+  }
+
+  private failed(sub: SessionSummary): boolean {
+    return sub.status === 'failed' || sub.phase === 'error' || sub.attention === 'error' ||
+      sub.lastTurnReason === 'failed' || sub.lastTurnReason === 'limit';
+  }
+
+  private unlisted(): string {
+    if (this.work.unnamed) return this.zh() ? '仍在后台运行' : 'Still running in background';
+    const tasks = this.work.taskCount - this.work.runningTasks.length;
+    const agents = this.work.agentCount - this.work.runningAgents.length;
+    const parts: string[] = [];
+    if (tasks > 0) parts.push(this.zh() ? `${tasks} 个后台任务` : `${tasks} background task${tasks === 1 ? '' : 's'}`);
+    if (agents > 0) parts.push(this.zh() ? `${agents} 个子智能体` : `${agents} sub-agent${agents === 1 ? '' : 's'}`);
+    return parts.length === 0 ? '' : (this.zh() ? '暂无明细 · ' : 'No details yet · ') + parts.join(' · ');
+  }
+
+  private swarmMemberForSubagent(sub: SessionSummary): SwarmSidebarMember | undefined {
+    const members = this.store.swarmSidebarMembersFor(this.sessionId);
+    for (let i = 0; i < members.length; i++) {
+      if (members[i].sessionId === sub.id || members[i].summary?.id === sub.id) {
+        return members[i];
+      }
+    }
+    return undefined;
+  }
+
+  private backgroundStatus(task: BackgroundTask): string {
+    switch (task.status) {
+      case 'running': return this.zh() ? '运行中' : 'Running';
+      case 'completed': return this.zh() ? '已完成' : 'Completed';
+      case 'failed': return this.zh() ? '失败' : 'Failed';
+      case 'stopped': return this.zh() ? '已停止' : 'Stopped';
+      default: return this.zh() ? '状态未知' : 'Unknown status';
+    }
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: 14 }) {
+        if (!this.work.live) {
+          Text(this.zh() ? '连接中断，重新连接后会自动刷新看板。' : 'Disconnected. The board will update on reconnect.')
+            .fontColor(this.palette.ink3);
+        } else if (this.unlisted().length > 0) {
+          Text(this.unlisted()).fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+        } else if (this.work.agents.length === 0 &&
+          this.work.tasks.length === 0 && this.artifacts.length === 0) {
+          Text(this.zh() ? '当前没有子智能体或后台命令' : 'No sub-agents or background commands')
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .padding({ top: 48 });
+        }
+
+        if (this.work.live && this.work.agents.length > 0) {
+          Text(this.zh() ? '子智能体' : 'Sub-agents')
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink3);
+          ForEach(this.work.agents, (sub: SessionSummary) => {
+            if (boardAgentWaiting(sub)) {
+              BoardWaitingSubagentRow({
+                store: this.store, summary: sub, palette: this.palette, strings: this.strings, isDark: this.isDark,
+                swarmMember: this.swarmMemberForSubagent(sub),
+                onOpen: (): void => {
+                  this.onClose();
+                  this.onOpenSession(sub.id);
+                },
+              });
+            } else {
+              Row({ space: 10 }) {
+                if (this.swarmMemberForSubagent(sub) !== undefined) {
+                  SwarmMemberMark({
+                    name: this.swarmMemberForSubagent(sub)!.name,
+                    colorKey: this.swarmMemberForSubagent(sub)!.colorKey,
+                    markSize: 20,
+                    isDark: this.isDark,
+                  });
+                } else {
+                  YuyuIcon({ icon: 'subagent', iconSize: 17, tint: this.palette.iconInk });
+                }
+                Column({ space: 2 }) {
+                  Text(this.swarmMemberForSubagent(sub)?.name ?? sub.title)
+                    .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis });
+                  Text(sub.agentName)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1);
+                if (this.failed(sub) && !boardAgentRunning(sub) && !boardAgentWaiting(sub)) {
+                  Text(this.zh() ? '失败' : 'Failed')
+                    .fontSize(scaledFont(11, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.dangerStrong)
+                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                    .borderRadius(999)
+                    .backgroundColor(this.palette.dangerTint);
+                } else if (this.swarmMemberForSubagent(sub) !== undefined) {
+                  if (boardAgentWaiting(sub)) {
+                    Text(this.zh() ? '等你处理' : 'Needs you')
+                      .fontSize(scaledFont(11, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.att)
+                      .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                      .borderRadius(999)
+                      .backgroundColor(this.palette.attTint);
+                  } else if (boardAgentRunning(sub)) {
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.palette.fox,
+                      dotGridSize: 13,
+                      reduceMotion: this.store.reduceMotion,
+                    });
+                  }
+                } else {
+                  Text(boardAgentWaiting(sub)
+                    ? (this.zh() ? '等你处理' : 'Needs you')
+                    : sub.phase === 'background'
+                      ? (this.zh() ? '后台任务' : 'Background')
+                      : boardAgentRunning(sub)
+                        ? (this.zh() ? '运行中' : 'Running')
+                        : (this.zh() ? '已完成' : 'Done'))
+                    .fontSize(scaledFont(11, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(boardAgentWaiting(sub) ? this.palette.att
+                      : sub.phase === 'background' ? this.palette.ink2
+                      : boardAgentRunning(sub) ? this.palette.fox
+                      : this.palette.ok)
+                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                    .borderRadius(999)
+                    .backgroundColor(boardAgentWaiting(sub) || boardAgentRunning(sub)
+                      ? this.palette.attTint
+                      : sub.phase === 'background'
+                        ? this.palette.card
+                        : this.palette.successTint);
+                }
+                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+              }
+              .width('100%')
+              .padding(12)
+              .borderRadius(12)
+              .backgroundColor(this.palette.subtle)
+              .onClick((): void => {
+                this.onClose();
+                this.onOpenSession(sub.id);
+              });
+            }
+          }, (sub: SessionSummary): string =>
+            `${sub.id}:${sub.status}:${sub.pendingRequestCount}:${sub.attention}:${sub.phase}:${sub.needsYouReason}:` +
+            `${sub.lastTurnReason}:${sub.title}:${sub.agentName}:${sub.updatedAt}:${this.store.swarmRevision}`);
+        }
+
+        if (this.work.live && this.work.tasks.length > 0) {
+          Text(this.zh() ? '后台任务' : 'Background tasks')
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink3);
+          ForEach(this.work.tasks, (task: BackgroundTask) => {
+            Row({ space: 10 }) {
+              YuyuIcon({
+                icon: 'terminal',
+                iconSize: 17,
+                tint: task.status === 'running' ? this.palette.fox :
+                  task.status === 'failed' ? this.palette.dangerStrong : this.palette.ink3,
+              });
+              Column({ space: 2 }) {
+                Text(task.title || task.command || task.id)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                Text(task.summary || this.backgroundStatus(task))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1);
+              if (task.status === 'running') {
+                Button(sessionStrings(this.strings.language).stopAction)
+                  .height(28)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.dangerStrong)
+                  .backgroundColor(this.palette.dangerTint)
+                  .borderRadius(10)
+                  .padding({ left: 10, right: 10 })
+                  .onClick((): void => { void this.store.stopBackgroundTask(this.sessionId, task.id); });
+              }
+            }
+            .width('100%')
+            .padding(12)
+            .borderRadius(12)
+            .backgroundColor(this.palette.subtle)
+            .onClick((): void => { this.onOutput(task); });
+          }, (task: BackgroundTask): string => `${this.sessionId}:${task.id}:${task.status}:${task.title}:${task.command}:${task.summary}`);
+        }
+        if (this.work.live && this.artifacts.length > 0) {
+          Text(sessionStrings(this.strings.language).boardArtifacts)
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink3)
+            .padding({ left: 20, right: 20, top: 22, bottom: 6 });
+
+          ForEach(this.artifacts, (art: ArtifactSummary) => {
+            Row({ space: 10 }) {
+              YuyuIcon({ icon: 'artifacts', iconSize: 16, tint: this.palette.control });
+              Text(art.title || art.id)
+                .fontSize(scaledFont(15, this.store.textSizeIndex))
+                .fontColor(this.palette.ink)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1);
+              Text(`v${art.version}`)
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .flexShrink(0);
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 36 })
+            .padding({ left: 20, right: 20, top: 4, bottom: 4 })
+            .alignItems(VerticalAlign.Center)
+            .stateStyles({ pressed: { .backgroundColor(this.palette.hover) } })
+            .onClick((): void => { this.onArtifact(art); });
+          }, (art: ArtifactSummary): string => `ba:${art.id}:${art.version}`);
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(16);
+    }
+    .align(Alignment.Top)
+    .height('100%')
     .width('100%');
   }
 }

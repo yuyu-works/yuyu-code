@@ -1,12 +1,14 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   ComputerIcon,
   File01Icon,
+  InformationCircleIcon,
   LinkSquare02Icon,
   PinIcon,
+  RefreshIcon,
   Shield01Icon,
   SparklesIcon,
   UserIcon,
@@ -18,7 +20,9 @@ import {
   WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
+import { resolveTaskStepSendMode } from '@shared/task-workbench'
 import {
+  countCircuitBreakerRounds,
   stepModeOf,
   type AutoModelCandidate,
   type RoundView,
@@ -26,7 +30,6 @@ import {
   type WorkflowStep,
 } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -42,6 +45,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
 import { Markdown } from '@renderer/features/session/markdown'
 import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
+import { ModelWords } from '@renderer/features/agents/model-words'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -60,9 +64,9 @@ import {
   useHandoffNote,
 } from '@renderer/stores/handoff-notes'
 import { useLocalHostLabel } from '@renderer/stores/hosts'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { taskPanel } from '@renderer/stores/view'
+import { openSession, taskPanel } from '@renderer/stores/view'
 import { updateTask } from './actions'
 import { CardRoomContext, useZoneRoom } from './card-room'
 import { DeliverableRows } from './deliverables'
@@ -81,9 +85,12 @@ import {
 } from './model'
 import { NeedCards, StepNeedCards } from './needs'
 import { PinEditor } from './pin-editor'
+import { STEP_LOOK_WORDS, stepAgent, stepLook } from './step-lines'
 import { StepTitleDisplay } from './step-title'
 import { useStepTitleParts } from './use-step-title'
-import { DocumentChip } from './timeline'
+import type { SourceState } from './use-workflow-source'
+import { withPart } from './with-part'
+import { DocumentChip, RoundCard } from './timeline'
 
 export type TaskInspectorTab = 'step' | 'needs' | 'deliverables' | 'pin'
 
@@ -93,21 +100,32 @@ export type TaskInspectorTab = 'step' | 'needs' | 'deliverables' | 'pin'
  */
 export function TaskInspector({
   view,
+  source,
   selectedStepId,
   tab,
+  redoing,
   onTabChange,
+  onRedo,
   onClose,
   overlay,
+  focusNeed = null,
 }: {
   view: TaskView
+  source: SourceState
   selectedStepId: string
   tab: TaskInspectorTab
+  /** The page shows the line that runs this step again. */
+  redoing: boolean
   onTabChange: (tab: TaskInspectorTab) => void
+  onRedo: (on: boolean) => void
   onClose: () => void
   /** Whether it lies over the task instead of beside it, and so takes the window's corner. */
   overlay: boolean
+  /** Incremented by the pinned needs banner to scroll to and focus the active waiting card. */
+  focusNeed?: { key: string; nonce: number } | null
 }) {
   const { t } = useTranslation(['tasks', 'common'])
+  const asideRef = useRef<HTMLElement>(null)
   const needCount = view.status === 'running' ? view.needs.length : 0
   const deliverables = view.deliverables ?? []
 
@@ -140,9 +158,47 @@ export function TaskInspector({
   const hasEmbeddedSession = Boolean(selectedRound?.sessionId && selectedSession)
   const showEmbeddedConversation =
     tab === 'step' && hasEmbeddedSession && stepPane === 'conversation'
+  const running = view.status === 'running'
+  const live =
+    resolveTaskStepSendMode({
+      taskStatus: view.status,
+      viewStatus: view.status,
+      round: selectedRound,
+    }) === 'queue'
+  // What a step did stays to read; its conversation goes on only in its full view.
+  const over = !running || selectedSummary?.state === 'done'
+
+  useEffect(() => {
+    if (!focusNeed) return
+    const frame = requestAnimationFrame(() => {
+      const root = asideRef.current
+      if (!root) return
+      const cards = root.querySelectorAll<HTMLElement>('[data-need-key]')
+      let card: HTMLElement | null = null
+      for (const candidate of cards) {
+        if (candidate.dataset.needKey === focusNeed.key) {
+          card = candidate
+          break
+        }
+      }
+      card ??= cards[0] ?? null
+      if (!card) return
+      card.scrollIntoView({ block: 'nearest' })
+      const target =
+        card.querySelector<HTMLElement>(
+          'textarea:not([disabled]), input:not([type="hidden"]):not([disabled])',
+        ) ?? card.querySelector<HTMLElement>('button:not([disabled])')
+      target?.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [focusNeed])
 
   return (
-    <aside aria-label={t('inspector.label')} className="flex h-full min-h-0 flex-col">
+    <aside
+      ref={asideRef}
+      aria-label={t('inspector.label')}
+      className="flex h-full min-h-0 flex-col"
+    >
       {/* In the title row beside the left sheet's TopBar */}
       <TopBar cornered={overlay} className="gap-1 px-2.5">
         <BarGroup className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
@@ -196,9 +252,12 @@ export function TaskInspector({
           view={view}
           step={selectedStep}
           round={selectedRound}
+          away={source.kind === 'away'}
           hasEmbeddedSession={hasEmbeddedSession}
           stepPane={stepPane}
           onStepPaneChange={setStepPane}
+          redoing={redoing}
+          onRedo={running && !live ? onRedo : undefined}
         />
       )}
 
@@ -210,6 +269,14 @@ export function TaskInspector({
               key={selectedRound.sessionId}
               sessionId={selectedRound.sessionId}
               embedded
+              lockedBar={over ? <StepOverBar source={source} /> : undefined}
+              composerLine={
+                live
+                  ? t('workbench.sendToStepPlaceholder', {
+                      step: stepTitle(view.workflow, selectedStep.id),
+                    })
+                  : undefined
+              }
             />
           </div>
         </div>
@@ -232,20 +299,53 @@ export function TaskInspector({
   )
 }
 
+/** In place of the composer of a step that is over: the way back to the conversation it served. */
+function StepOverBar({ source }: { source: SourceState }) {
+  const { t } = useTranslation('tasks')
+  const session = source.kind === 'here' ? source.session : undefined
+  return (
+    <div className="ks-bar" data-reading="small">
+      <p>{t('return.stepOver')}</p>
+      {session && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="min-w-0 shrink gap-0 rounded-(--button-radius-sm) whitespace-pre"
+          title={sessionTitle(session)}
+          onClick={() => openSession(session.id, session.projectPath)}
+        >
+          {withPart(
+            (name) => t('return.backTo', { name }),
+            <span className="truncate">{sessionTitle(session)}</span>,
+          )}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** Heads a step's panel: which step, how it stands and who does it, then what can be done here. */
 function StepWorkbenchSubbar({
   view,
   step,
   round,
+  away,
   hasEmbeddedSession,
   stepPane,
   onStepPaneChange,
+  redoing,
+  onRedo,
 }: {
   view: TaskView
   step: WorkflowStep
   round: RoundView | undefined
+  away: boolean
   hasEmbeddedSession: boolean
   stepPane: 'conversation' | 'details'
   onStepPaneChange: (pane: 'conversation' | 'details') => void
+  redoing: boolean
+  /** Asks for the line that runs this step again; absent while it is at work or none can run. */
+  onRedo?: (on: boolean) => void
 }) {
   const { t } = useTranslation('tasks')
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
@@ -257,25 +357,50 @@ function StepWorkbenchSubbar({
     round: round ?? null,
     view,
   })
+  const agent = step.by === 'you' || !summaryStep ? null : stepAgent(summaryStep, view)
+  const hostId = agent?.hostId ?? hostOfPath(view.projectPath)
+  const who = step.by === 'you' ? t('flow.you') : agent && agentName(agent.agentId, hostId)
   const canOpenFull = Boolean(round?.sessionId && (session || round.hostId))
   return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) bg-app px-3 py-2">
-      <div className="min-w-0 flex-1">
-        <StepTitleDisplay parts={parts} className="text-meta font-medium text-primary" />
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+    <div className="flex min-h-10.25 shrink-0 items-center gap-2 border-b border-(--border-subtle) bg-app pr-3.5 pl-3 text-meta text-(--shell-muted)">
+      <StepTitleDisplay parts={{ ...parts, suffix: '' }} className="shrink-0" />
+      {summaryStep && (
+        <span className="min-w-0 flex-1 truncate">
+          {t(STEP_LOOK_WORDS[stepLook(view, summaryStep, away)])}
+        </span>
+      )}
+      {who && (
+        <span className="flex min-w-0 items-center gap-1.5">
+          {agent && <AgentMark agent={agent.agentId} size={13} hostId={hostId} />}
+          <span className="truncate">{who}</span>
+        </span>
+      )}
+      <div className="-mr-1.5 flex shrink-0 items-center gap-0.5 empty:hidden">
         {hasEmbeddedSession && (
-          <SegmentedControl<'conversation' | 'details'>
-            aria-label={t('inspector.tabs.step')}
-            variant="tray"
-            size="sm"
-            value={stepPane}
-            onChange={onStepPaneChange}
-            options={[
-              { value: 'conversation', label: t('workbench.liveConversation') },
-              { value: 'details', label: t('workbench.stepDetails') },
-            ]}
-          />
+          <Button
+            size="icon-xs"
+            variant="quiet"
+            aria-label={t('workbench.stepDetails')}
+            title={t('workbench.stepDetails')}
+            aria-pressed={stepPane === 'details'}
+            className={cn(stepPane === 'details' && 'bg-hover text-primary')}
+            onClick={() => onStepPaneChange(stepPane === 'details' ? 'conversation' : 'details')}
+          >
+            <Glyph icon={InformationCircleIcon} size={13} />
+          </Button>
+        )}
+        {onRedo && (
+          <Button
+            size="icon-xs"
+            variant="quiet"
+            aria-label={t(round ? 'return.redo' : 'return.doNow')}
+            title={t(round ? 'return.redo' : 'return.doNow')}
+            aria-pressed={redoing}
+            className={cn(redoing && 'bg-hover text-primary')}
+            onClick={() => onRedo(!redoing)}
+          >
+            <Glyph icon={RefreshIcon} size={13} />
+          </Button>
         )}
         {canOpenFull && round?.sessionId && (
           <Button
@@ -436,7 +561,7 @@ function StepDetailBody({
   onOpenNeeds: () => void
   onOpenPin: () => void
 }) {
-  const { t } = useTranslation(['tasks', 'session', 'common'])
+  const { t, i18n } = useTranslation(['tasks', 'session', 'common'])
   const now = useNow()
   const step = view.workflow.steps.find((s) => s.id === stepId) ?? view.workflow.steps[0]
   const summary = step ? view.steps.find((s) => s.id === step.id) : undefined
@@ -464,6 +589,10 @@ function StepDetailBody({
     null
   const models = useModelText(effectiveHostId, pick)
   const homeLabel = useLocalHostLabel(t('pin.thisComputer'))
+  // A step that was sent back or ran again keeps what each time came to.
+  const earlier = view.rounds.filter(
+    (r) => step && r.stepId === step.id && r.id !== round?.id && r.startedAt !== null,
+  )
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
 
   if (!step || !summary) return null
@@ -493,10 +622,12 @@ function StepDetailBody({
           (cb.tripped ? cb.tripped.at : (view.endedAt ?? now)) - view.createdAt - cb.pausedMs,
         )
       : 0
+  const breakerRoundCount =
+    cb?.maxRounds !== null ? countCircuitBreakerRounds(view.rounds).counted : 0
   const breakerParts = cb
     ? [
         cb.maxRounds !== null
-          ? `${view.rounds.length}/${cb.maxRounds} ${t('circuitBreaker.roundsShort', { count: cb.maxRounds }).replace(String(cb.maxRounds), '').trim()}`.trim()
+          ? `${breakerRoundCount}/${cb.maxRounds} ${t('circuitBreaker.roundsShort', { count: cb.maxRounds }).replace(String(cb.maxRounds), '').trim()}`.trim()
           : null,
         cb.maxDurationMinutes !== null
           ? `${runningFor(breakerElapsedMs)} / ${t('circuitBreaker.durationShort', { count: cb.maxDurationMinutes })}`
@@ -594,7 +725,9 @@ function StepDetailBody({
               {step.by === 'you'
                 ? t('flow.yourCall')
                 : pick
-                  ? (models.model ?? pickLine(pick, effectiveHostId, models))
+                  ? models.model
+                    ? [models.origin, models.model].filter(Boolean).join(' · ')
+                    : pickLine(pick, effectiveHostId, models)
                   : t('flow.picksAtStart')}
             </div>
           </div>
@@ -730,6 +863,17 @@ function StepDetailBody({
             )}
           </div>
         )}
+        {round?.missingTools && round.missingTools.length > 0 && (
+          <div className="rounded-lg bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-2.5 py-2 text-small text-(--attention)">
+            {t('inspector.toolsNotCarried', {
+              host: round.hostName ?? remoteHost ?? round.hostId ?? '',
+              names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
+                round.missingTools,
+              ),
+              count: round.missingTools.length,
+            })}
+          </div>
+        )}
         {hasBreaker && breakerParts.length > 0 && (
           <div
             className={cn(
@@ -841,9 +985,10 @@ function StepDetailBody({
                       {agentName(candidate.agentId, taskHostId)}
                     </span>
                     <span className="text-tertiary">·</span>
-                    <span className="max-w-28 truncate text-secondary">
-                      {modelLabel(candidate.agentId, candidate.model)}
-                    </span>
+                    <ModelWords
+                      {...modelLabel(candidate.agentId, candidate.model)}
+                      className="max-w-48 text-secondary"
+                    />
                   </span>
                 ))}
               </div>
@@ -888,6 +1033,17 @@ function StepDetailBody({
           <Markdown markdown={round?.note?.trim() ? round.note : step.prompt} />
         </div>
       </div>
+
+      {earlier.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <div className="px-0.5 text-small font-medium text-tertiary">
+            {t('inspector.earlierRounds')}
+          </div>
+          {earlier.map((r) => (
+            <RoundCard key={r.id} view={view} round={r} />
+          ))}
+        </div>
+      )}
 
       {/* Direct action bar */}
       <div className="flex flex-wrap items-center gap-2">

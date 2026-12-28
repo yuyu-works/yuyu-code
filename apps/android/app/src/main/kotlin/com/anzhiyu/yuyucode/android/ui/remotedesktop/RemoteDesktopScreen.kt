@@ -559,7 +559,7 @@ fun RemoteDesktopScreen(
             val delayText = when {
                 session.reconnecting -> YuyuStrings.t("Reconnecting…")
                 showsLatency && session.phase is RemoteDesktopSessionUiState.Phase.Live ->
-                    session.displayRttMs?.let { value ->
+                    (session.overlayLatencyMs ?: session.displayRttMs)?.let { value ->
                         val key = if (session.poorNetwork) "Poor network, %@ ms" else "%@ ms"
                         YuyuStrings.tf(key, maxOf(1, value.roundToInt()).toString())
                     }
@@ -581,7 +581,9 @@ fun RemoteDesktopScreen(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
             }
+            val banners = bannerBounds(placement, layout, panelOpen)
             Banners(
+                hostName = hostUi.name,
                 session = session,
                 hintsShown = !toastShown,
                 hints = listOfNotNull(
@@ -598,8 +600,9 @@ fun RemoteDesktopScreen(
                 ),
                 onDismissNotice = { controller.dismissNotice() },
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = besideToolbar.dp)
+                    .align(AbsoluteAlignment.TopLeft)
+                    .absoluteOffset(x = banners.left.dp)
+                    .width(banners.width.dp)
                     .padding(top = if (delayText == null || panelOpen) 0.dp else 48.dp),
             )
 
@@ -699,6 +702,7 @@ fun RemoteDesktopScreen(
                             it()
                         }
                     },
+                    onTogglePrivacy = controller::togglePrivacy,
                     onToggleViewOnly = {
                         val watching = session.mode == RemoteDesktopMode.VIEW
                         if (watching && otherController != null && !localTouchLocked) {
@@ -994,6 +998,7 @@ private fun VoiceCard(
  */
 @Composable
 private fun Banners(
+    hostName: String,
     session: RemoteDesktopSessionUiState,
     hintsShown: Boolean,
     hints: List<String>,
@@ -1002,10 +1007,8 @@ private fun Banners(
 ) {
     Column(
         modifier = modifier
-            .widthIn(max = 480.dp)
-            .fillMaxWidth()
             .topSafeInsetPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1042,6 +1045,13 @@ private fun Banners(
                     "%@ is using Computer Use on this computer. Taking control will pause the agent.",
                     agent.agentName.ifBlank { "Agent" },
                 ),
+            )
+        }
+
+        if (session.privacy.warns) {
+            AmberBanner(
+                icon = YuyuIcon.Alert,
+                text = YuyuStrings.tf("Couldn’t cover %@’s screen. People nearby can still see it.", hostName),
             )
         }
 

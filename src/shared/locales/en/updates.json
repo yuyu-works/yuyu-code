@@ -2,6 +2,7 @@
   "buildUpdateDisabled": "This build doesn't update itself.",
   "whatsNew": "What’s new",
   "close": "Close",
+  "closeNotice": "Close “{{label}}”",
   "app": {
     "ready": "Kettu {{version}} is ready",
     "missed": "Update not installed",
@@ -343,6 +344,7 @@
     "channelBeta": "Beta",
     "noUpdateOnChannel": "No update is available on {{host}}’s {{channel}} channel",
     "updateUnavailableHost": "Automatic updates aren’t available on {{host}}",
+    "batchStopUnavailable": "Couldn’t safely stop the update on {{host}}. It may continue. Check that computer.",
     "updateManualLinkHost": "{{host}} requires downloading and installing updates manually",
     "taskCommandsTitle_one": "Confirm 1 update command on {{host}}",
     "taskCommandsTitle_other": "Confirm {{count}} update commands on {{host}}",
@@ -655,6 +657,7 @@
     "skippedNote": "Skipped · you’ll hear about the next version",
     "skippedVersion": "{{version}} is skipped",
     "skippedInstalls": "Skipped, but already prepared: it installs when Yuyu Code quits",
+    "discardedInstalls": "{{version}} was already prepared by macOS and will install when Kettu quits",
     "skippedToast": "Skipped Yuyu Code {{version}}",
     "skippedToastDesc": "You’ll hear about the next version. You can still update in Settings › Updates.",
     "skipFailed": "Couldn’t change the skipped version"

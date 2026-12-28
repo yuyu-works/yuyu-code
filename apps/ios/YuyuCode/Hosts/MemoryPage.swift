@@ -48,7 +48,7 @@ struct HostMemoryPage: View {
           PopButton {
             addItems(overview)
           } label: {
-            Image(icon: .plus).font(Typography.icon(19)).frame(width: 30, height: 30).contentShape(Rectangle())
+            PlusLabel.memory
           }
           .disabled(!connected)
           .accessibilityLabel("Add memory")
@@ -302,7 +302,9 @@ struct HostMemoryPage: View {
         ForEach(bots) { bot in
           SetLink(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .memory))) {
             SetRow(
-              Text(verbatim: bot.name), lead: .view(BotAvatarView(avatar: bot.avatar, size: 24)),
+              Text(verbatim: bot.name),
+              lead: .view(
+                BotAvatarView(avatar: bot.avatar, size: 24, host: host, botId: bot.id, fallbackName: bot.name)),
               value: Text(bot.memoryCount, format: .number))
           }
         }

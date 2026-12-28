@@ -149,8 +149,16 @@ private struct ShareForm: View {
           .padding(10)
           .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
           .padding(.top, 8)
-        ForEach(model.tooLarge, id: \.self) { name in
-          ShareNote(text: Text("\(name) is larger than 20 MB, so it stays out."))
+        if model.tooLarge.count == 1, let name = model.tooLarge.first {
+          ShareWarningNote(text: Text("Skipped 1 item because it is larger than 20 MB (\(name))."))
+        } else if model.tooLarge.count > 1 {
+          ShareWarningNote(text: Text("Skipped \(model.tooLarge.count) items because they are larger than 20 MB."))
+        }
+        if model.skippedForLimit > 0 {
+          ShareWarningNote(
+            text: Text(
+              "Skipped \(model.skippedForLimit) items because one message holds up to \(AttachmentLimits.count) attachments."
+            ))
         }
         TextField(
           model.selectedBot != nil
@@ -510,17 +518,24 @@ private struct PlaceRow: View {
           icon: place.project.icon, size: 24, fallback: .folder(repo: place.project.isRepository),
           defaultIconTint: Palette.iconInk, dynamicType: false)
       }
-      if chosen, let agents = place.host.agents, agents.count > 1, let picked = model.agentId(on: place.host) {
+      if chosen, let agents = place.host.agents, agents.count > 1 {
+        let picked = model.agentId(on: place.host)
         Menu {
-          Picker(
-            "Agent",
-            selection: Binding(get: { picked }, set: { model.agents[place.host.id] = $0 })
-          ) {
-            ForEach(agents) { Text(verbatim: $0.name).tag($0.id) }
+          ForEach(agents) { agent in
+            Button {
+              model.agents[place.host.id] = agent.id
+            } label: {
+              Text(verbatim: agent.name)
+              if agent.id == picked { Image(icon: .check) }
+            }
           }
         } label: {
           HStack(spacing: 4) {
-            AgentMark(picked, size: 17)
+            if let picked {
+              AgentMark(picked, size: 17)
+            } else {
+              Image(icon: .bot).font(.system(size: 17))
+            }
             Image(icon: .upDown).font(.system(size: 14)).foregroundStyle(Palette.ink3)
           }
           .padding(.horizontal, 10)
@@ -528,7 +543,7 @@ private struct PlaceRow: View {
           .contentShape(Rectangle())
         }
         .accessibilityLabel(Text("Agent"))
-        .accessibilityValue(Text(verbatim: agents.first { $0.id == picked }?.name ?? picked))
+        .accessibilityValue(Text(verbatim: agents.first { $0.id == picked }?.name ?? ""))
       }
     }
   }
@@ -582,9 +597,22 @@ private struct ShareNote: View {
 
   var body: some View {
     text
-      .font(.system(size: 13))
+      .font(.footnote)
       .lineSpacing(2)
       .foregroundStyle(Palette.ink3)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.top, 10)
+  }
+}
+
+private struct ShareWarningNote: View {
+  let text: Text
+
+  var body: some View {
+    text
+      .font(.footnote)
+      .lineSpacing(2)
+      .foregroundStyle(Palette.warning)
       .fixedSize(horizontal: false, vertical: true)
       .padding(.top, 10)
   }

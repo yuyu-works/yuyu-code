@@ -1,4 +1,5 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
+import { hasCompleteHandoffText } from '@shared/bot-handoff-ask'
 import { hasAllShownParts, partsOf, type ShownPart } from '@shared/yuyu/shown-parts'
 import type { AttentionRequest } from '@shared/host-control'
 import { template, type MessageTemplate } from '@shared/message-templates'
@@ -328,9 +329,40 @@ export class BotTargetCards {
     if (!hasAllShownParts(shown, partsOf(entry))) {
       throw new HostError('restricted', t('hostError.cardNeedsUpdate'))
     }
+    // A folder card would otherwise fill in its own path for an empty selection.
+    if (
+      projectMode === 'selected_projects' &&
+      projectPaths?.length === 0 &&
+      (!entry.handoff ||
+        entry.hostId !== null ||
+        entry.requestedProjectPath !== null ||
+        entry.requestedFolder ||
+        entry.registerProjectOnly ||
+        entry.unregisterProjectOnly ||
+        entry.availableProjects.length ||
+        entry.existingProjects.length)
+    ) {
+      throw invalidParams('Select at least one project when authorizing selected_projects')
+    }
     if (entry.handoff) {
+      if (
+        entry.handoff.external ||
+        !entry.handoff.botId.trim() ||
+        (entry.level ?? 'read') !== 'read' ||
+        !hasCompleteHandoffText(entry.handoff)
+      ) {
+        throw new HostError('restricted', t('hostError.cardNeedsUpdate'))
+      }
       if (decision !== 'allow_once') {
         throw invalidParams('Handing on a job can only be allowed once or declined.')
+      }
+      if (
+        projectPaths?.length ||
+        (level && level !== 'read') ||
+        registerProject ||
+        unregisterProject
+      ) {
+        throw invalidParams('A handoff cannot grant project access.')
       }
       this.settleBotTargetAccess(
         sessionId,
@@ -401,12 +433,12 @@ export class BotTargetCards {
       projectMode: resolvedMode,
       projectPaths: resolvedPaths,
       ...(unregister ? { unregisteredProjects: true as const } : { level: allowed }),
-      ...(promote ? { promotedProject: true as const } : {}),
     }
     const migration =
       !folder && !unregister && (entry.existingFolderGrantLevel || wait.reviewingProject)
     const apply = this.host.deps.applyBotTargetGrant
     if (decision !== 'allow_permanent' || !(promote || migration) || !apply) {
+      if (promote) answer.promotedProject = true
       this.settleBotTargetAccess(sessionId, entryId, answer, device)
       return
     }
@@ -435,6 +467,17 @@ export class BotTargetCards {
         throw notFound(t('session.waiting.botTarget.gone'))
       }
     }
+    const appliedAnswer = (
+      applied: NonNullable<BotTargetAccessAnswer['applied']>,
+    ): BotTargetAccessAnswer => ({
+      ...answer,
+      decision,
+      level: applied.level,
+      applied,
+      ...(applied.registrationIncomplete ? { registrationIncomplete: true as const } : {}),
+      ...(applied.registrationStatus ? { registrationStatus: applied.registrationStatus } : {}),
+      ...(applied.promotedProject ? { promotedProject: true as const } : {}),
+    })
     wait.applying = true
     return apply({
       botId: entry.botId,
@@ -473,7 +516,7 @@ export class BotTargetCards {
           checkActive()
           // Only the final file replacement is irreversible. Card teardown waits for its result.
           const committed: NonNullable<BotTargetWait['committed']> = {
-            answer: { ...answer, decision, level: applied.level, applied },
+            answer: appliedAnswer(applied),
             device,
           }
           if (!publish) {
@@ -495,17 +538,7 @@ export class BotTargetCards {
     })
       .then((applied) => {
         if (this.host.botTargetWaits.get(waitKey) !== wait) return
-        this.settleBotTargetAccess(
-          sessionId,
-          entryId,
-          {
-            ...answer,
-            decision,
-            level: applied.level,
-            applied,
-          },
-          device,
-        )
+        this.settleBotTargetAccess(sessionId, entryId, appliedAnswer(applied), device)
       })
       .finally(() => {
         delete wait.applying
@@ -628,6 +661,10 @@ export class BotTargetCards {
               projectPaths: answer.projectPaths,
               ...(answer.level ? { level: answer.level } : {}),
               ...(answer.promotedProject ? { promotedProject: true as const } : {}),
+              ...(answer.registrationIncomplete ? { registrationIncomplete: true as const } : {}),
+              ...(answer.registrationStatus
+                ? { registrationStatus: answer.registrationStatus }
+                : {}),
               ...(answer.unregisteredProjects ? { unregisteredProjects: true as const } : {}),
             }
           : { decision: answer.decision }

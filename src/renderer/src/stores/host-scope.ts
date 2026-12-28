@@ -12,6 +12,7 @@ import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
 import type { AppInfo, YuyuApi } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
+import { toPortRequestError } from '@shared/port-rpc'
 import { normalizeDeviceName } from '@shared/remote/device'
 import {
   hostSettingsPart,
@@ -28,6 +29,7 @@ import {
   type HostAdminResult,
   type HostInfo,
   type HostSettingsPart,
+  type HostThemes,
 } from '@shared/remote/host-admin'
 import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import {
@@ -53,7 +55,6 @@ import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-reque
 import {
   createAgentsStore,
   setHostAgentOrder,
-  setHostAgents,
   useAgentsStore,
   type AgentsStoreHook,
 } from './agents'
@@ -108,6 +109,7 @@ export interface ScopeApi {
     | 'chooseAgentFolder'
     | 'chooseMcpbFile'
     | 'chooseExtensionFile'
+    | 'droppedPath'
     | 'choosePublishZip'
     | 'choosePath'
     | 'chooseAgentBinary'
@@ -262,7 +264,11 @@ export function useHostScope(): HostScope {
 
 interface HostThemesState {
   installed: InstalledTheme[]
-  loaded: boolean
+  read: 'unread' | 'loading' | 'loaded' | 'failed'
+}
+
+function readThemes({ installed, failed, failedPlugins }: HostThemes): HostThemesState {
+  return { installed, read: failed?.length || failedPlugins?.length ? 'failed' : 'loaded' }
 }
 
 interface OtherScope {
@@ -354,6 +360,11 @@ export function getInstalledThemesForHost(hostId: string | null): readonly Insta
   return scopes.get(hostId)?.themes.getState().installed ?? EMPTY_THEMES
 }
 
+/** Subscribe with subscribeHostThemes. An empty cached list alone says nothing about a read. */
+export function remoteThemesReadState(hostId: string): HostThemesState['read'] {
+  return scopes.get(hostId)?.themes.getState().read ?? 'unread'
+}
+
 /** Subscribes to changes in installed themes on `hostId`. */
 export function subscribeHostThemes(hostId: string | null, listener: () => void): () => void {
   if (hostId === null) {
@@ -392,14 +403,19 @@ export async function loadHostThemes(hostId: string | null, force = false): Prom
     return
   }
   const other = ensureScope(hostId)
-  if (!force && other.themes.getState().loaded) return
+  if (!force && other.themes.getState().read === 'loaded') return
   const runRemote = (forced: boolean): Promise<void> => {
+    other.themes.setState({ read: 'loading' })
+    const reading = other.themes.getState()
     const run = adminCall(hostId)('themes.get', forced ? { force: true } : undefined)
       .then((res) => {
-        other.themes.setState({ installed: res.installed, loaded: true })
+        // A themes.changed event may already have delivered a newer list.
+        if (other.themes.getState() !== reading) return
+        other.themes.setState(readThemes(res))
       })
       .catch(() => {
-        // Older hosts or transient disconnects leave cached themes intact.
+        // Keep any cached themes visible without presenting a failed read as an empty list.
+        if (other.themes.getState() === reading) other.themes.setState({ read: 'failed' })
       })
       .finally(() => {
         if (other.themesLoading.promise === run) {
@@ -461,7 +477,7 @@ export async function installMarketplaceThemeOnHost(
   if (answer.status === 'installed') {
     try {
       const res = await adminCall(hostId)('themes.get')
-      other.themes.setState({ installed: res.installed, loaded: true })
+      other.themes.setState(readThemes(res))
     } catch {
       // themes.changed event also keeps the remote themes list fresh.
     }
@@ -487,7 +503,7 @@ export async function replaceThemeOnHost(
   if (answer.status === 'installed') {
     try {
       const res = await adminCall(hostId)('themes.get')
-      other.themes.setState({ installed: res.installed, loaded: true })
+      other.themes.setState(readThemes(res))
     } catch {
       // themes.changed event also keeps the remote themes list fresh.
     }
@@ -506,7 +522,7 @@ export async function removeThemeOnHost(hostId: string | null, id: string): Prom
   const other = ensureScope(hostId)
   await adminCall(hostId)('themes.remove', { id })
   const res = await adminCall(hostId)('themes.get')
-  other.themes.setState({ installed: res.installed, loaded: true })
+  other.themes.setState(readThemes(res))
 }
 
 /**
@@ -668,7 +684,7 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
   } else if (event.type === 'diagnostics.changed') {
     other.diagnostics.setState({ status: event.status })
   } else if (event.type === 'themes.changed') {
-    other.themes.setState({ installed: event.themes.installed, loaded: true })
+    other.themes.setState(readThemes(event.themes))
   } else if (event.type === 'sshVault.changed') {
     receiveSshVault(other.scope.hostId, event.snapshot)
   }
@@ -737,7 +753,9 @@ type AdminCall = <M extends HostAdminMethod>(
 
 function adminCall(hostId: string): AdminCall {
   return (method, ...params) =>
-    window.kettu.hosts.request(hostId, method, params[0]) as Promise<HostAdminResult<typeof method>>
+    window.kettu.hosts.request(hostId, method, params[0]).catch((error: unknown) => {
+      throw toPortRequestError(error)
+    }) as Promise<HostAdminResult<typeof method>>
 }
 
 async function done(call: Promise<unknown>): Promise<void> {
@@ -794,7 +812,7 @@ function createScope(hostId: string): OtherScope {
   const usage = create<{ status: UsageStatus | null }>()(() => ({ status: null }))
   const info = create<{ info: HostInfo | null }>()(() => ({ info: null }))
   const diagnostics = create<DiagnosticsStore>()(() => ({ status: null }))
-  const themes = create<HostThemesState>()(() => ({ installed: [], loaded: false }))
+  const themes = create<HostThemesState>()(() => ({ installed: [], read: 'unread' }))
   const themesLoading: OtherScope['themesLoading'] = {
     promise: null,
     force: false,
@@ -853,7 +871,7 @@ function createScope(hostId: string): OtherScope {
     },
   }))
   const agents = createAgentsStore(request, {
-    onStatuses: (statuses) => setHostAgents(hostId, statuses),
+    hostId,
     getAgentOrder: () => settings.getState().settings.agentOrder,
   })
   const follow = (): void => {
@@ -1073,6 +1091,7 @@ function createScope(hostId: string): OtherScope {
         chooseAgentFolder: () => askPath('agentFolder', null),
         chooseMcpbFile: () => Promise.resolve(null),
         chooseExtensionFile: () => Promise.resolve(null),
+        droppedPath: () => null,
         choosePublishZip: () => Promise.resolve(null),
         choosePath: (kind, current = null) => askPath(kind, current),
         openProject: () => askPath('project', null),

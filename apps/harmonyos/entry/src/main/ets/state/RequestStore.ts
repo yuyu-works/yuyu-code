@@ -3,7 +3,9 @@
 
 import {
   allBotChats,
+  botWorkRequestWaits,
   buildBotHomeHostSnapshots,
+  botChatForSessionId,
   buildHomeGroups,
   isPairedBotHomeHost,
   permissionAnswerKey,
@@ -58,13 +60,58 @@ export interface NeedItem {
 export interface PendingSessionAskState {
   resolutionScope: string;
   requests: OpenRequest[];
+  planDrafts?: Map<string, RequestPlanDraft>;
   askedAt?: number;
   askedAtByEntry?: Record<string, number>;
   answeredHere: boolean;
   answeredRequestIds?: string[];
+  /** Requests optimistically answered here, kept so forwarded Bot work requests stay deduplicated. */
+  answeredRequests?: OpenRequest[];
   loading: boolean;
   failure?: string;
   readKey: string;
+}
+
+/** What a computer said about the requests a session waits with. */
+export interface PendingAskRead {
+  requests: OpenRequest[];
+  askedAt: number;
+  askedAtByEntry?: Record<string, number>;
+}
+
+/** Only editable fields live with a pending plan. A rebuilt card always verifies a new answer. */
+export interface RequestPlanDraft {
+  scope: string;
+  optionId: string;
+  feedback: string;
+  keepMode: boolean;
+}
+
+export interface RequestPlanEdit {
+  draft?: RequestPlanDraft;
+  save: (optionId: string, feedback: string, keepMode: boolean) => void;
+}
+
+export function pendingPlanKey(request: OpenRequest): string {
+  const work = request.entry?.botWorkRequest;
+  const plan = work ? work.step?.permission : request.entry?.permission;
+  if (!plan?.plan || !plan.requestId || plan.resolvedOptionId !== undefined ||
+    (work && (!botWorkRequestWaits(work) || !work.permission?.requestId || !work.workSessionId || !work.step?.id))) {
+    return '';
+  }
+  return JSON.stringify([request.id, request.entryId, work?.id, work?.permission?.requestId,
+    work?.workHostId, work?.workSessionId, work?.step?.id, plan.requestId, plan.planVersion, plan.plan.markdown]);
+}
+
+export function retainPlanDrafts(previous: Map<string, RequestPlanDraft>, state: PendingSessionAskState): void {
+  if (state.answeredHere) return;
+  for (const request of state.requests) {
+    const key = pendingPlanKey(request);
+    const draft = previous.get(key);
+    if (!draft) continue;
+    if (!state.planDrafts) state.planDrafts = new Map<string, RequestPlanDraft>();
+    state.planDrafts.set(key, draft);
+  }
 }
 
 export interface BuildNeedItemsInput {
@@ -83,8 +130,9 @@ export interface BuildNeedItemsInput {
   botHomeHostSnapshots?: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider;
 }
 
-export function pendingAskReadKey(session: SessionSummary): string {
-  return `${session.updatedAt}:${session.pendingRequestCount}:${session.phase}:${session.needsYouReason ?? ''}`;
+/** What a session's requests are read at. `round` is its `RequestRounds.of`, for what the rest does not tell. */
+export function pendingAskReadKey(session: SessionSummary, round: string = ''): string {
+  return `${session.updatedAt}:${session.pendingRequestCount}:${session.phase}:${session.needsYouReason ?? ''}:${round}`;
 }
 
 export function isSessionPending(session: SessionSummary): boolean {
@@ -110,6 +158,33 @@ export function botWorkAskedInChats(bots: BotView[], requests: BotRequest[], bot
   return botWorkAskedIn(chats, requests);
 }
 
+function workRequestAnswerKey(req: OpenRequest): string {
+  const entry = req.entry;
+  const bwrId = entry?.botWorkRequest?.permission?.requestId;
+  if (bwrId !== undefined && bwrId.length > 0) return bwrId;
+  const permId = entry?.permission?.requestId;
+  if (permId !== undefined && permId.length > 0) return permId;
+  const qId = entry?.question?.requestId;
+  if (qId !== undefined && qId.length > 0) return qId;
+  return '';
+}
+
+function workRequestToken(hostId: string, fullOrRawSessionId: string, req: OpenRequest): string {
+  const key = workRequestAnswerKey(req);
+  if (key.length === 0) return '';
+  return `${hostId}/${rawSessionIdOf(fullOrRawSessionId)}/${key}`;
+}
+
+function isArchivedBotMainSession(session: SessionSummary, bots: BotView[]): boolean {
+  if (session.origin !== 'bot_main') return false;
+  if (session.archivedAt !== undefined) return true;
+  const botId = session.bot?.botId;
+  if (botId === undefined || botId.length === 0) return false;
+  const bot = bots.find((b: BotView): boolean => b.id === botId && b.hostId === (session.bot?.homeHostId ?? session.hostId));
+  if (bot === undefined) return false;
+  return botChatForSessionId(bot, rawSessionIdOf(session.id))?.archived === true;
+}
+
 /** Collects every pending NeedItem across all (or filtered) paired hosts, newest ask first. */
 export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
   const allowedHosts: Set<string> | null = input.hostIds !== undefined ? new Set<string>(input.hostIds) : null;
@@ -118,6 +193,30 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
     hostMap.set(input.hosts[i].id, input.hosts[i]);
   }
   const allowHost = (hostId: string): boolean => allowedHosts === null || allowedHosts.has(hostId);
+
+  // Requests of a Bot's work that its waiting chat shows as well, where they are answered.
+  const passedOnWorkRequests = new Set<string>();
+  for (let i = 0; i < input.botSessions.length; i++) {
+    const bs = input.botSessions[i];
+    if (bs.origin !== 'bot_main' || !allowHost(bs.hostId) || !isSessionPending(bs)) continue;
+    if (isArchivedBotMainSession(bs, input.bots)) continue;
+    const askState = input.pendingAsks[bs.id];
+    if (askState === undefined) continue;
+    const allChatAsks: OpenRequest[] = askState.answeredRequests !== undefined
+      ? askState.requests.concat(askState.answeredRequests)
+      : askState.requests;
+    for (let j = 0; j < allChatAsks.length; j++) {
+      const req = allChatAsks[j];
+      if (req.kind !== 'bot_work_request' || req.entry?.botWorkRequest === undefined) continue;
+      const wr = req.entry.botWorkRequest;
+      if (wr.workSessionId.length === 0) continue;
+      const workHost = wr.workHostId !== null && wr.workHostId !== undefined && wr.workHostId.length > 0
+        ? wr.workHostId
+        : bs.hostId;
+      const token = workRequestToken(workHost, wr.workSessionId, req);
+      if (token.length > 0) passedOnWorkRequests.add(token);
+    }
+  }
 
   const items: NeedItem[] = [];
   const botRequestsHere = input.botRequests.filter((r: BotRequest): boolean => allowHost(r.hostId));
@@ -128,6 +227,7 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
     base: NeedItem,
     askState: PendingSessionAskState | undefined,
     fallbackUpdatedAt: number,
+    skipPassedOn: boolean = false,
   ): void => {
     if (askState !== undefined && askState.requests.length > 0) {
       const answeredIds = askState.answeredRequestIds ?? [];
@@ -135,6 +235,10 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
       for (let idx = 0; idx < askState.requests.length; idx++) {
         const req = askState.requests[idx];
         if (answeredIds.includes(permissionAnswerKey(base.sessionId, req) ?? req.id)) continue;
+        if (skipPassedOn && base.sessionId !== undefined) {
+          const token = workRequestToken(base.hostId, base.sessionId, req);
+          if (token.length > 0 && passedOnWorkRequests.has(token)) continue;
+        }
         const entryAskedAt = askState.askedAtByEntry !== undefined ? askState.askedAtByEntry[req.entryId] : undefined;
         const reqAskedAt = entryAskedAt !== undefined
           ? entryAskedAt
@@ -190,6 +294,7 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
     const title = session.title.trim().length > 0 ? session.title.trim()
       : (botWork !== undefined && botWork.title.length > 0 ? botWork.title : session.agentName);
     const askedAt = askState?.askedAt ?? session.updatedAt;
+    const skipPassedOn = session.origin === 'bot_work' || botWork !== undefined;
     pushExpandedSessionItem({
       id: session.id,
       kind: botId !== undefined ? 'bot_work' : 'session',
@@ -209,7 +314,7 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
       folder: session.projectPath,
       projectName: session.projectName,
       agentIds: session.agentId.length > 0 ? [session.agentId] : [],
-    }, askState, session.updatedAt);
+    }, askState, session.updatedAt, skipPassedOn);
   };
 
   // 1. Regular sessions, sub-sessions, subagents, and workflow tasks from HomeTree.
@@ -310,6 +415,11 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
   for (let i = 0; i < waitingBotItems.length; i++) {
     const bw = waitingBotItems[i];
     if (!allowHost(bw.targetHostId)) continue;
+    // Delivered work waits only for its delivery, which Overview lists on its own, unless its session asks again.
+    if (bw.request?.status === 'delivered' && !(bw.summary !== undefined && isSessionPending(bw.summary)) &&
+      (bw.fullSessionId === undefined || (input.pendingAsks[bw.fullSessionId]?.requests.length ?? 0) === 0)) {
+      continue;
+    }
     if (bw.summary !== undefined) {
       pushSessionItem(bw.summary, undefined, bw.botId, bw.homeHostId, bw.botName, bw);
     } else if (bw.fullSessionId !== undefined) {
@@ -334,13 +444,14 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
         folder: '',
         projectName: bw.projectName,
         agentIds: [],
-      }, askState, bw.updatedAt);
+      }, askState, bw.updatedAt, true);
     }
   }
 
   for (let i = 0; i < input.botSessions.length; i++) {
     const bs = input.botSessions[i];
     if (!allowHost(bs.hostId) || !isSessionPending(bs)) continue;
+    if (isArchivedBotMainSession(bs, input.bots)) continue;
     if (seenSessionIds.has(bs.id)) continue;
     const resolvedHomeHostId = resolveBotHomeHost(bs.hostId, bs.bot, homeHostSnapshots);
     const matchedBot = bs.bot !== undefined && isPairedBotHomeHost(hostMap.get(resolvedHomeHostId))

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Signing in to a server that keeps an account: starts it on the computer, shows the code or
 /// where the browser waits, and says when it is ready. Installed first when it is new there.
@@ -132,8 +132,8 @@ struct MarketSignInView: View {
       .padding(14)
       .hairlineCard(radius: 16)
 
-      MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-        Task { await model.cancelConnect() }
+      MarketGrayCapsuleButton(title: Text("Cancel"), tint: Palette.ink2) {
+        model.cancelConnect(serverId: serverId)
         putAway()
       }
       .padding(.top, 4)
@@ -215,8 +215,8 @@ struct MarketSignInView: View {
           .sensoryFeedback(.success, trigger: copiedLink)
         }
 
-        MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-          Task { await model.cancelConnect() }
+        MarketGrayCapsuleButton(title: Text("Cancel"), tint: Palette.ink2) {
+          model.cancelConnect(serverId: serverId)
           putAway()
         }
       }
@@ -259,13 +259,13 @@ struct MarketSignInView: View {
           reopenFallbackToCopy = true
         }
       case .ended:
-        await model.expireConnect(serverId: serverId)
+        break
       }
     }
   }
 
   private func deviceWaitingContent(code: String, uri: String, expiresAt: Double) -> some View {
-    let expiryDate = Date(timeIntervalSince1970: expiresAt / 1000)
+    let expiryDate = Date(timeIntervalSince1970: host.clock.local(expiresAt) / 1000)
     return VStack(spacing: 14) {
       VStack(spacing: 6) {
         Text("Enter this code at \(title)")
@@ -313,7 +313,7 @@ struct MarketSignInView: View {
           title: Text(copiedCode ? "Copied" : "Copy code"),
           icon: copiedCode ? .check : .copy
         ) {
-          UIPasteboard.general.string = code
+          SensitiveClipboard.copy(code)
           copiedCode = true
         }
         MarketBlueCapsuleButton(title: Text("Open \(title)"), icon: .external) {
@@ -322,8 +322,15 @@ struct MarketSignInView: View {
       }
       .sensoryFeedback(.success, trigger: copiedCode)
 
-      MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-        Task { await model.cancelConnect() }
+      if copiedCode {
+        Text("Copied on this device · clears in 60 seconds.")
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink2)
+          .multilineTextAlignment(.center)
+      }
+
+      MarketGrayCapsuleButton(title: Text("Cancel"), tint: Palette.ink2) {
+        model.cancelConnect(serverId: serverId)
         putAway()
       }
     }
@@ -340,8 +347,8 @@ struct MarketSignInView: View {
       MarketBlueCapsuleButton(title: oauthFlow == "device" ? Text("Get a new code") : Text("Try again")) {
         startConnect()
       }
-      MarketGrayCapsuleButton(title: Text(cancelButtonTitle), tint: Palette.ink2) {
-        Task { await model.cancelConnect() }
+      MarketGrayCapsuleButton(title: Text("Cancel"), tint: Palette.ink2) {
+        model.cancelConnect(serverId: serverId)
         putAway()
       }
     }
@@ -435,10 +442,6 @@ struct MarketSignInView: View {
         Text(verbatim: note).font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
       }
     }
-  }
-
-  private var cancelButtonTitle: LocalizedStringKey {
-    kept != nil ? "Cancel" : "Cancel install"
   }
 
   private func startConnect() {

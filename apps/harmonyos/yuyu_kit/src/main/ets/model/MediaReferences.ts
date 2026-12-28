@@ -1544,7 +1544,15 @@ export function prepareMathMarkup(markdown: string, streaming: boolean = false):
     if (trimmedRest.startsWith('$$') && trimmedRest.endsWith('$$') && trimmedRest.length > 4 &&
       !isEscapedAt(trimmedRest, trimmedRest.length - 2)) {
       const inner = trimmedRest.slice(2, trimmedRest.length - 2);
-      if (findClosingDoubleDollar(inner, 0) < 0 && inner.trim().length > 0 && !streaming) {
+      if (findClosingDoubleDollar(inner, 0) < 0 && inner.trim().length > 0) {
+        if (streaming && i === lines.length - 1) {
+          // Hold trailing single-line `$$...$$` as raw source while streaming so it neither flashes as
+          // inline math nor jumps between inline and display modes before a newline or stream end arrives.
+          out.push(line);
+          i++;
+          blankBefore = false;
+          continue;
+        }
         const trimmedInner = inner.trim();
         const delim = svgFenceDelimiter(trimmedInner);
         out.push(`${listIndentPrefix}${delim}math`);
@@ -1562,7 +1570,13 @@ export function prepareMathMarkup(markdown: string, streaming: boolean = false):
       if (matched !== null) {
         const isSingleLine = matched.endIndex === i;
         const hasBody = matched.bodyLines.some((item: string): boolean => item.trim().length > 0);
-        if (hasBody && !(streaming && isSingleLine && i === lines.length - 1)) {
+        if (hasBody && streaming && isSingleLine && i === lines.length - 1) {
+          out.push(line);
+          i++;
+          blankBefore = false;
+          continue;
+        }
+        if (hasBody) {
           const delim = svgFenceDelimiter(matched.bodyLines.join('\n'));
           out.push(`${listIndentPrefix}${delim}math`);
           for (let k = 0; k < matched.bodyLines.length; k++) {

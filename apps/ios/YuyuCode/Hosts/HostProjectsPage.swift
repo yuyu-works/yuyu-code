@@ -81,7 +81,7 @@ struct HostProjectsPage: View {
     let sessionsCount = host.visibleSessions.count { $0.projectPath == project.path }
     let lastActive: String? =
       project.lastOpenedAt > 0
-      ? Date(timeIntervalSince1970: project.lastOpenedAt / 1000).formatted(
+      ? Date(timeIntervalSince1970: host.clock.local(project.lastOpenedAt) / 1000).formatted(
         .relative(presentation: .named, unitsStyle: .abbreviated))
       : nil
     return HStack(alignment: .top, spacing: 12) {

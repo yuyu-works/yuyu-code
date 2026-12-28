@@ -40,9 +40,9 @@ struct WorkflowsPage: View {
     }
     .deskForm()
     .toolbar {
-      ToolbarItem(placement: .principal) { title(host) }
+      ToolbarItem(placement: .principal) { title(host).modifier(TitleGround(color: Palette.desk)) }
       ToolbarItem(placement: .topBarTrailing) {
-        PopButton(items: { adds }) { Image(icon: .plus) }
+        PopButton(items: { adds }) { PlusLabel.toolbar }
           .disabled(!host.state.isConnected)
           .accessibilityLabel("Add a workflow")
       }
@@ -106,7 +106,10 @@ struct WorkflowsPage: View {
 
   @ViewBuilder private func list(_ host: HostModel, _ library: WorkflowLibrary) -> some View {
     Section {
-      if library.rows.isEmpty {
+      if let error = library.error {
+        Text(verbatim: error).foregroundStyle(Palette.danger)
+      }
+      if library.rows.isEmpty && library.error == nil {
         if library.loaded {
           Text("A workflow is a task in steps, each done by the agent you choose. Add one with +.")
             .font(Typography.scaled(14.5, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
@@ -132,6 +135,7 @@ struct WorkflowsPage: View {
             }
             .opacity(entry.isEnabled ? 1 : 0.6)
           }
+          .disabled(entry.workflow == nil)
         } else {
           VStack(alignment: .leading, spacing: 1) {
             if let name = row.name, !name.isEmpty {

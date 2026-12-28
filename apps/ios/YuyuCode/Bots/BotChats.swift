@@ -1,31 +1,17 @@
 import SwiftUI
 import YuyuKit
 
-/// Home keeps the host's order within each group. The menu starts with the most recently used.
-struct BotChatList: Equatable {
-  let mainId: String?
-  let chats: [BotChat]
+extension BotChatList {
+  @MainActor init(_ bot: BotView, on host: HostModel) {
+    self.init(bot) { host.summary($0) }
+  }
+}
 
-  init(_ bot: BotView, on host: HostModel, recentFirst: Bool = false) {
-    let mainId = bot.defaultChat?.id
-    var main: [BotChat] = []
-    var active: [BotChat] = []
-    var other: [BotChat] = []
-    for chat in bot.allChats where !chat.archived {
-      if chat.id == mainId {
-        main.append(chat)
-      } else if let summary = chat.sessionId.flatMap({ host.summary($0) }), summary.working || summary.waits {
-        active.append(chat)
-      } else {
-        other.append(chat)
-      }
-    }
-    if recentFirst {
-      active.sort { $0.updatedAt > $1.updatedAt }
-      other.sort { $0.updatedAt > $1.updatedAt }
-    }
-    self.mainId = mainId
-    chats = main + active + other
+/// The dot of a chat with something new.
+private struct BotChatDot: View {
+  var body: some View {
+    Circle().fill(Palette.control).frame(width: 8, height: 8).padding(.trailing, 4)
+      .accessibilityLabel("Something new")
   }
 }
 
@@ -33,20 +19,40 @@ struct BotChatList: Equatable {
 @MainActor enum BotChatsMenu {
   static func items(
     _ bot: BotView, list: BotChatList, on host: HostModel, current: String, pick: @escaping (String) -> Void,
-    new: @escaping @MainActor () -> Void, archived: @escaping @MainActor () -> Void, this: [PopItem]
+    new: @escaping @MainActor () -> Void, show: @escaping (BotChatsPage) -> Void,
+    this: [PopItem], creating: Bool = false
   ) -> [PopItem] {
-    var items = list.chats.map { chat in
-      row(chat, isMain: chat.id == list.mainId, bot: bot, on: host, current: current, pick: pick)
+    var items: [PopItem] = [
+      .row(String(localized: "New chat"), icon: .newSession, disabled: creating || !host.botsLoadedLive, action: new),
+      .line,
+    ]
+    let listed = list.menu(current: current)
+    for chat in listed {
+      items.append(row(chat, isMain: chat.id == list.mainId, bot: bot, on: host, current: current, pick: pick))
     }
-    items.append(.line)
-    items.append(
-      .row(String(localized: "New chat"), icon: .newSession, disabled: !host.state.isConnected, action: new))
-    if !this.isEmpty { items.append(.more(String(localized: "This chat"), icon: .edit, this)) }
-    let away = bot.chats?.count { $0.archived } ?? 0
-    if away > 0 {
-      items.append(
-        .row(
-          String(localized: "Archived chats"), icon: .archiveBox, value: away.formatted(.number), action: archived))
+    let count = bot.openChatCount
+    let away = bot.archivedChatCount
+    let archived = count < HomeTreeSessionLimiter.defaultMaxShown && away > 0
+    let name = archived ? String(localized: "Archived \(away)", table: "Yuyu") : String(localized: "All \(count)")
+    let shown = Set(listed.map(\.id))
+    let hidden = list.chats.compactMap { chat in
+      shown.contains(chat.id) ? nil : chat.sessionId.flatMap { host.summary($0) }
+    }
+    let waits = hidden.contains(where: OverviewRunningNowLogic.sessionWaits)
+    let drawer = PopItem.row(
+      name, icon: archived ? .archiveBox : .more,
+      value: waits ? String(localized: "Needs you") : nil, warm: waits
+    ) {
+      show(archived ? .archived : .chats)
+    }
+    if !waits && hidden.contains(where: { $0.attention == .unread }) {
+      items.append(drawer.tail(BotChatDot()))
+    } else {
+      items.append(drawer.tail(Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)))
+    }
+    if !this.isEmpty {
+      items.append(.line)
+      items.append(.more(String(localized: "This chat"), icon: .edit, this))
     }
     return items
   }
@@ -58,164 +64,25 @@ struct BotChatList: Equatable {
     let id = chat.id
     let summary = chat.sessionId.flatMap { host.summary($0) }
     let on = id == current
-    let name = isMain ? String(localized: "Main chat") : name(chat, bot: bot, on: host)
-    let warm = summary?.waits == true
+    let name = chat.shownTitle(in: bot, on: host)
+    let warm = summary.map(OverviewRunningNowLogic.sessionWaits) == true
     let unread = summary?.attention == .unread && !on
-    let working = summary?.working == true
+    let working = summary.map(OverviewRunningNowLogic.sessionWorks) == true
     // One mark at the end, for what matters most: it waits, it works, it has something new, else when.
-    let time: String? =
-      isMain || warm || working || unread || on
-      ? nil : BotV2Labels.shortRowTime(chat.updatedAt)
+    let at = summary?.updatedAt ?? chat.updatedAt
+    let time =
+      isMain || warm || working || unread || on || !at.isFinite || at <= 0
+      ? nil : RelativeTime.brief(host.clock.local(at))
     let item = PopItem.row(
-      name, icon: isMain ? .home : icon(chat), value: warm ? String(localized: "Needs you") : time,
+      name, icon: isMain ? .home : chat.icon, value: warm ? String(localized: "Needs you") : time,
       warm: warm, on: on
     ) {
       if !on { pick(id) }
     }
     if warm { return item }
     if working { return item.tail(DotMatrix(phase: .chase, size: 15, tint: Palette.fox)) }
-    if unread { return item.tail(Circle().fill(Palette.control).frame(width: 8, height: 8).padding(.trailing, 4)) }
+    if unread { return item.tail(BotChatDot()) }
     return item
-  }
-
-  /// "Telegram · Amigoer" for a channel's chat, else its own name.
-  private static func name(_ chat: BotChat, bot: BotView, on host: HostModel) -> String {
-    let title = BotDisplay.chatTitle(chat, bot: bot, on: host)
-    guard let key = chat.channel?.channelKey, let channel = host.botChannels.first(where: { $0.channelKey == key })
-    else { return title }
-    let place = channel.shownTitle(locale: WorkflowLocale.code)
-    return title.localizedCaseInsensitiveContains(place) ? title : "\(place) · \(title)"
-  }
-
-  private static func icon(_ chat: BotChat) -> ImageResource {
-    guard let key = chat.channel?.channelKey else { return .chat }
-    return BotChannelBrand(key: key)?.icon ?? .chat
-  }
-}
-
-/// The chats put away, to open, take back or delete.
-struct BotArchivedChatsDrawer: View {
-  let host: HostModel
-  let botId: String
-  let open: (String) -> Void
-
-  @State private var query = ""
-  @State private var deleting: BotChat?
-  @State private var busy: String?
-  @State private var failure: String?
-  @Environment(\.putAway) private var putAway
-
-  private var bot: BotView? { host.bot(botId) }
-  private var online: Bool { host.state.isConnected }
-
-  private var chats: [BotChat] {
-    guard let bot else { return [] }
-    let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    return bot.allChats
-      .filter { $0.archived && (words.isEmpty || title($0).localizedCaseInsensitiveContains(words)) }
-      .sorted { $0.updatedAt > $1.updatedAt }
-  }
-
-  private func title(_ chat: BotChat) -> String {
-    bot.map { BotDisplay.chatTitle(chat, bot: $0, on: host) } ?? chat.title
-  }
-
-  var body: some View {
-    let chats = chats
-    VStack(spacing: 0) {
-      DrawerBar(title: Text("Archived chats"))
-      if chats.isEmpty && query.isEmpty {
-        ContentUnavailableView("No archived chats", image: .archiveBox)
-      } else {
-        Form {
-          if !query.isEmpty || chats.count > 6 {
-            SearchField(prompt: Text("Search chats"), text: $query, raised: true).formBareRow()
-          }
-          Section {
-            ForEach(chats) { chat in row(chat) }
-          } footer: {
-            FormFootnoteMark {
-              Text("What was learned in them stays in the shared memory.")
-            }
-          }
-        }
-        .deskForm()
-      }
-    }
-    .drawerHeight(.half(420, tall: 720))
-    .alert(
-      deleting.map { String(localized: "Delete “\(title($0))”?") } ?? "",
-      isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting
-    ) { chat in
-      Button("Delete permanently", role: .destructive) { delete(chat) }
-      Button("Cancel", role: .cancel) {}
-    } message: { _ in
-      Text("Its messages are gone for good. Memory, files and running work are not affected.")
-    }
-    .failureAlert($failure)
-  }
-
-  private func row(_ chat: BotChat) -> some View {
-    HStack(spacing: 10) {
-      Button {
-        putAway()
-        open(chat.id)
-      } label: {
-        TwoLineLabel(
-          title: Text(verbatim: title(chat)).foregroundStyle(Palette.ink),
-          note: chat.updatedAt > 0 ? Text(verbatim: BotV2Labels.relativeTime(chat.updatedAt)) : nil, icon: .chat
-        )
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      Button("Restore") { restore(chat) }
-        .buttonStyle(.secondary(.small))
-        .disabled(!online || busy == chat.id)
-    }
-    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-      if online {
-        SwipeButton(title: Text("Delete"), icon: .trash, color: Palette.dangerStrong) {
-          deleting = chat
-        }
-      }
-    }
-    .contextMenu {
-      Button {
-        restore(chat)
-      } label: {
-        Label("Restore", image: .undo)
-      }
-      .disabled(!online)
-      Button(role: .destructive) {
-        deleting = chat
-      } label: {
-        Label("Delete…", image: .trash)
-      }
-      .disabled(!online)
-    }
-  }
-
-  private func restore(_ chat: BotChat) {
-    busy = chat.id
-    Task {
-      defer { busy = nil }
-      do {
-        _ = try await host.restoreBotChat(botId: botId, chatId: chat.id)
-      } catch {
-        failure = host.words(for: error)
-      }
-    }
-  }
-
-  private func delete(_ chat: BotChat) {
-    Task {
-      do {
-        _ = try await host.deleteBotChat(botId: botId, chatId: chat.id)
-      } catch {
-        failure = host.words(for: error)
-      }
-    }
   }
 }
 
@@ -295,5 +162,64 @@ struct BotChannelBrand {
     } else {
       return nil
     }
+  }
+}
+
+/// Tells the column beside a Bot's chat which chat is in front, again when another takes its place.
+struct ShowsBotChat: ViewModifier {
+  let chat: ShownBotChat
+
+  @Environment(\.tabletWorkbench) private var tabletWorkbench
+  @State private var inFront = false
+
+  func body(content: Content) -> some View {
+    content
+      .onAppear {
+        inFront = true
+        tabletWorkbench?.show(chat)
+      }
+      .onChange(of: chat) { _, chat in
+        if inFront { tabletWorkbench?.show(chat) }
+      }
+      .onDisappear { inFront = false }
+  }
+}
+
+/// Closes in-session find whenever a Bot chat switches chats, Bots, computers, or leaves the screen.
+private struct BotChatFindLifecycleModifier: ViewModifier {
+  let host: HostModel
+  let sessionId: String?
+
+  @Environment(AppModel.self) private var app
+  @State private var lifecycle = BotChatFindLifecycle()
+
+  private var activeTarget: RunningNowSessionKey? {
+    guard let sessionId, !sessionId.isEmpty else { return nil }
+    return RunningNowSessionKey(hostId: host.id, sessionId: sessionId)
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .onAppear {
+        closeFind(on: lifecycle.update(hostId: host.id, sessionId: sessionId))
+      }
+      .onChange(of: activeTarget, initial: true) { _, next in
+        closeFind(on: lifecycle.update(hostId: next?.hostId ?? host.id, sessionId: next?.sessionId))
+      }
+      .onDisappear {
+        closeFind(on: lifecycle.leave())
+      }
+  }
+
+  private func closeFind(on target: RunningNowSessionKey?) {
+    guard let target else { return }
+    let targetHost = target.hostId == host.id ? host : app.host(target.hostId)
+    targetHost?.session(target.sessionId).finding = false
+  }
+}
+
+extension View {
+  func trackBotChatFindLifecycle(host: HostModel, sessionId: String?) -> some View {
+    modifier(BotChatFindLifecycleModifier(host: host, sessionId: sessionId))
   }
 }

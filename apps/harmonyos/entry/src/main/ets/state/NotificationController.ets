@@ -22,7 +22,6 @@ import {
   buildPersonalAgentNotificationSpec,
   isQuietTurnNotice,
   parseHostSoundScenario,
-  permissionHeadline,
   botWorkEditMissing,
   permissionNotice,
   permissionRiskOf,
@@ -50,16 +49,17 @@ import { notificationPermissionOption } from './NotificationActions';
 import type { NotificationApprovalPolicy } from './NotificationActions';
 import { noticeActionOf, NoticeSubjects, typedReply } from './NotificationAnswers';
 import type { NoticePress, NoticeSubject } from './NotificationAnswers';
+import { PublishedNotices } from './PublishedNotices';
+import type { PublishedNotice } from './PublishedNotices';
 import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
-import { subscriptionNotice } from './SubscriptionNotices';
+import { activeSubscriptionKeys, subscriptionNotice } from './SubscriptionNotices';
 import type { SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
-import { waitingNotification } from '../yuyu/YuyuWaitingText';
 
 export const NOTIFICATION_STATE_KEY: string = 'kettu_notification_state';
 export const NOTIFICATION_INLINE_REPLY_KEY: string = 'kettuReplyText';
@@ -76,6 +76,7 @@ const KEY_SHOW_DETAILS: string = 'notifShowDetails';
 const KEY_REQUIRE_AUTH_ALLOW: string = 'notifRequireAuthAllow';
 const KEY_REQUESTED_ONCE: string = 'notifRequestedOnce';
 const KEY_SUBJECTS: string = 'notifSubjects';
+const KEY_PUBLISHED: string = 'notifPublished';
 
 const GROUP_WAITING: string = 'kettu.waiting';
 const GROUP_EVENTS: string = 'kettu.events';
@@ -184,6 +185,8 @@ class NotificationController {
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
   private sounds: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
   private expiryEvents: Set<string> = new Set();
+  private pendingExpiry: Set<SubscriptionNotice> = new Set();
+  private expirySync: Promise<void> = Promise.resolve();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
   private approvalReadFailed: boolean = false;
@@ -196,8 +199,11 @@ class NotificationController {
   private waitingSync: Promise<void> = Promise.resolve();
   private rev: number = 0;
   private publishedWaitingIds: Map<string, number> = new Map();
+  /** The same across restarts, so that what an earlier run left in the shade can be taken away. */
+  private notices: PublishedNotices = new PublishedNotices((text: string): void => this.writePref(KEY_PUBLISHED, text));
   private publishedSessionKeys: Map<string, Set<string>> = new Map();
-  private summaryPublished: boolean = false;
+  /** True at first: an earlier run may have left it in the shade. */
+  private summaryPublished: boolean = true;
   private lastPairingCardKey: string = '';
   private lastPublishedLanguage: AppLanguage | null = null;
   private lastPairingLanguage: AppLanguage | null = null;
@@ -373,7 +379,8 @@ class NotificationController {
    * Reconciles active waiting NeedItems and pending pairing requests against HarmonyOS
    * local notifications and app icon badge count.
    * - Publishes new approval/question notifications (Deny first, then Allow once; inline reply on questions)
-   * - Withdraws resolved notifications immediately
+   * - Withdraws resolved notifications immediately, and those an earlier run left once `known` says that
+   *   what waits there has been read
    * - Updates unified waiting count badge & live summary notification
    */
   async syncWaitingItems(
@@ -382,6 +389,7 @@ class NotificationController {
     isForeground: boolean,
     language: AppLanguage,
     activeSessionId: string | null = null,
+    known: (notice: PublishedNotice) => boolean = (): boolean => false,
   ): Promise<void> {
     const totalWaiting = unifiedWaitingCount(items.length, pendingPairingCount);
     if (totalWaiting !== this.activeWaitingCount) {
@@ -393,23 +401,33 @@ class NotificationController {
       return;
     }
 
+    // Capture which requests are known before the queue can advance to a different account or list.
+    const activeKeys = new Set<string>();
+    for (let i = 0; i < items.length; i++) {
+      activeKeys.add(items[i].id);
+    }
+    const leftBehind = this.notices.gone(activeKeys, known);
+
     // A new account can arrive while the system is still accepting the previous notification.
     // Reconcile in order so the next pass can withdraw every completed publication.
     const revision = ++this.waitingRevision;
     const sync = this.waitingSync.then((): Promise<void> =>
-      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId));
+      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId, activeKeys, leftBehind));
     this.waitingSync = sync.catch((): void => {});
     await sync;
   }
 
   private async reconcileWaiting(revision: number, items: NeedItem[], totalWaiting: number,
-    isForeground: boolean, language: AppLanguage, activeSessionId: string | null): Promise<void> {
+    isForeground: boolean, language: AppLanguage, activeSessionId: string | null,
+    activeKeys: Set<string>, leftBehind: PublishedNotice[]): Promise<void> {
     if (revision !== this.waitingRevision) return;
     await this.syncBadgeNumber(totalWaiting);
 
-    const activeKeys = new Set<string>();
-    for (let i = 0; i < items.length; i++) {
-      activeKeys.add(items[i].id);
+    for (const notice of leftBehind) {
+      if (revision !== this.waitingRevision) return;
+      if (this.publishedWaitingIds.has(notice.key)) continue;
+      this.notices.remove(notice.key);
+      await this.cancelById(notice.id);
     }
 
     // Withdraw any notifications whose waiting request was already answered or dismissed.
@@ -420,6 +438,7 @@ class NotificationController {
       const notifId = existingEntries[i][1];
       if (!activeKeys.has(key)) {
         this.publishedWaitingIds.delete(key);
+        this.notices.remove(key);
         this.untrackSessionNotification(key);
         await this.cancelById(notifId);
       }
@@ -452,7 +471,7 @@ class NotificationController {
 
     // Live summary notification groups waiting counts in the shade when >= 2 items wait (or liveUpdates enabled).
     if (this.prefs.liveUpdates && totalWaiting > 0 && !isForeground) {
-      await this.publishWaitingSummary(items, totalWaiting, copy, language);
+      await this.publishWaitingSummary(items, totalWaiting, copy, language === 'zh-CN');
     } else if (this.summaryPublished && (totalWaiting === 0 || isForeground || !this.prefs.liveUpdates)) {
       this.summaryPublished = false;
       await this.cancelById(SUMMARY_NOTIFICATION_ID);
@@ -657,6 +676,7 @@ class NotificationController {
     request: notificationManager.NotificationRequest,
     scenario: NotificationSoundScenario,
     silent: boolean,
+    stillCurrent?: () => boolean,
   ): Promise<boolean> {
     const plan = this.soundPlan(scenario);
     if (plan.source === 'app') {
@@ -666,6 +686,7 @@ class NotificationController {
         return true;
       }
       // A device that refuses the tone still shows the notification.
+      if (stillCurrent && !stillCurrent()) return false;
       request.sound = undefined;
     }
     const ok = await this.publishRequest(request);
@@ -676,11 +697,30 @@ class NotificationController {
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
   handleHostSoundEvent(eventType: string, raw: Object | null | undefined, source?: SubscriptionNoticeSource): boolean {
     if (eventType === 'host:attention' && raw && (raw as Record<string, Object>)['kind'] === 'subscription-expiry') {
-      if (!SUBSCRIPTION_DATES || !source || !this.enabled || !canIUse('SystemCapability.Notification.Notification')) return false;
-      const notice = subscriptionNotice(raw, source, this.prefs.showDetails, this.expiryEvents);
+      if (!SUBSCRIPTION_DATES || !source?.hostId || !canIUse('SystemCapability.Notification.Notification')) return false;
+      const id = stableNotificationId('subscription/' + source.hostId);
+      const active = activeSubscriptionKeys(raw);
+      if (active !== undefined) {
+        for (const pending of this.pendingExpiry) {
+          if (pending.link.hostId === source.hostId && pending.keys.some((key: string): boolean => !active.has(key))) {
+            this.pendingExpiry.delete(pending);
+          }
+        }
+      }
+      if (active?.size === 0) {
+        // Cancel after any publish already handed to the system, before a replacement can post.
+        this.expirySync = this.expirySync.then((): Promise<void> => this.cancelById(id));
+        return false;
+      }
+      if (!this.enabled) return false;
+      const seen = new Set<string>(this.expiryEvents);
+      for (const pending of this.pendingExpiry) {
+        for (const key of pending.keys) seen.add(key);
+      }
+      const notice = subscriptionNotice(raw, source, this.prefs.showDetails, seen);
       if (!notice || (notice.stopped ? !this.prefs.errors : !this.prefs.turnEnded)) return false;
-      for (const key of notice.keys) this.expiryEvents.add(key);
-      void this.publishSubscription(notice);
+      this.pendingExpiry.add(notice);
+      void this.publishSubscription(notice, id);
       return true;
     }
     const scenario = parseHostSoundScenario(eventType, raw);
@@ -695,9 +735,9 @@ class NotificationController {
   }
 
   // Only live alerts from a connected computer. Let the notification deliver the tone once.
-  private async publishSubscription(notice: SubscriptionNotice): Promise<void> {
-    const id = stableNotificationId('subscription/' + notice.keys[0]);
+  private async publishSubscription(notice: SubscriptionNotice, id: number): Promise<void> {
     const tap = await this.createWantAgent(notice.link, id);
+    if (!this.pendingExpiry.has(notice)) return;
     const request: notificationManager.NotificationRequest = {
       id, notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
       groupName: GROUP_EVENTS, tapDismissed: true, wantAgent: tap,
@@ -706,11 +746,15 @@ class NotificationController {
         normal: { title: notice.title, text: notice.text, additionalText: notice.additionalText },
       },
     };
-    // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
-    if (!await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true)) {
-      for (const key of notice.keys) this.expiryEvents.delete(key);
-    }
-    if (this.expiryEvents.size > 256) this.expiryEvents = new Set(Array.from(this.expiryEvents).slice(-256));
+    this.expirySync = this.expirySync.then(async (): Promise<void> => {
+      const current = (): boolean => this.pendingExpiry.has(notice);
+      if (!current()) return;
+      // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
+      const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
+      if (!this.pendingExpiry.delete(notice) || !sent) return;
+      for (const key of notice.keys) this.expiryEvents.add(key);
+      if (this.expiryEvents.size > 256) this.expiryEvents = new Set(Array.from(this.expiryEvents).slice(-256));
+    });
   }
 
   /** Publishes or withdraws the local notification for incoming remote device pairing requests. */
@@ -773,6 +817,7 @@ class NotificationController {
       const id = this.publishedWaitingIds.get(list[i]);
       if (id !== undefined) {
         this.publishedWaitingIds.delete(list[i]);
+        this.notices.remove(list[i]);
         await this.cancelById(id);
       }
     }
@@ -785,6 +830,7 @@ class NotificationController {
     if (notice === undefined) return null;
     const subject = this.subjects.take(notice, action);
     if (subject === null || action === undefined) return null;
+    this.notices.removeId(subject.id);
     void this.cancelById(subject.id);
     const rawOption = params[PARAM_OPTION];
     const parsedOption = rawOption !== undefined && rawOption.length > 0 ? Number(rawOption) : NaN;
@@ -809,6 +855,7 @@ class NotificationController {
 
   async cancelAll(): Promise<void> {
     this.publishedWaitingIds.clear();
+    this.notices.clear();
     this.publishedSessionKeys.clear();
     this.subjects.clear();
     this.summaryPublished = false;
@@ -1010,6 +1057,9 @@ class NotificationController {
     const ok = await this.publishWithSound(request, scenario, silent);
     if (ok) {
       this.publishedWaitingIds.set(item.id, notifId);
+      const hostIds: string[] = [item.hostId];
+      if (item.botHomeHostId !== undefined && item.botHomeHostId !== item.hostId) hostIds.push(item.botHomeHostId);
+      this.notices.add({ key: item.id, id: notifId, hostIds, sessionId: item.sessionId ?? '' });
       if (item.sessionId !== undefined && item.sessionId.length > 0) {
         let set = this.publishedSessionKeys.get(item.sessionId);
         if (set === undefined) {
@@ -1025,17 +1075,18 @@ class NotificationController {
     items: NeedItem[],
     totalWaiting: number,
     copy: SystemTabletStrings,
-    language: AppLanguage,
+    zh: boolean = false,
   ): Promise<void> {
-    const summary = waitingNotification(language, totalWaiting);
-    const title = summary.title;
-    let body = summary.hiddenBody;
+    const title = (totalWaiting === 1 ? copy.notifNeedsYouCountOne : copy.notifNeedYouCount)
+      .replace('{n}', String(totalWaiting));
+    let body = (totalWaiting === 1 ? copy.notifHiddenSummaryOne : copy.notifHiddenSummary)
+      .replace('{n}', String(totalWaiting));
     if (this.prefs.showDetails && items.length > 0) {
       const first = items[0];
       const firstReq = first.request?.asks ?? first.request;
       const firstPermission = firstReq?.kind === 'permission' ? firstReq.entry?.permission : undefined;
       const permCmd = firstPermission !== undefined
-        ? permissionHeadline(firstPermission, first.folder, language === 'zh-CN')
+        ? permissionNotice(firstPermission, first.folder, zh).body
         : firstReq?.entry?.question?.prompt ?? '';
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
@@ -1112,10 +1163,15 @@ class NotificationController {
         bundleName: this.context?.abilityInfo?.bundleName ?? BUNDLE_NAME,
         abilityName: ABILITY_NAME,
       };
-      // Standard page link + NoticeSubjects button path: URI safely opens the page when the notice token is gone.
-      const uri = buildNotificationDeepLinkUri(params);
       const wantParams: Record<string, Object> = {};
-      if (params.hostId !== undefined) wantParams['kettuHostId'] = params.hostId;
+      if (params.kind === 'usage' && params.hostId) {
+        // The usage card path checks the current owner and pairing after unlock. A URI takes precedence over it.
+        wantParams['homeCard'] = 'usage/' + params.hostId;
+      } else {
+        // A button without a valid notice token can still open its page.
+        targetWant.uri = buildNotificationDeepLinkUri(params);
+        if (params.hostId !== undefined) wantParams['kettuHostId'] = params.hostId;
+      }
       if (params.sessionId !== undefined) wantParams['kettuSessionId'] = params.sessionId;
       if (params.entryId !== undefined) wantParams['kettuEntryId'] = params.entryId;
       if (params.taskId !== undefined) wantParams['kettuTaskId'] = params.taskId;
@@ -1127,7 +1183,6 @@ class NotificationController {
         wantParams[PARAM_ACTION] = button.action;
         if (button.optionIndex !== undefined) wantParams[PARAM_OPTION] = String(button.optionIndex);
       }
-      targetWant.uri = uri;
       targetWant.parameters = wantParams;
       const requestCode: number = requestCodeOrButtonIndex;
       const info: wantAgent.WantAgentInfo = {
@@ -1253,6 +1308,7 @@ class NotificationController {
     this.sounds = parseNotificationSounds(this.readText(KEY_SOUNDS), NOTIFICATION_SOUND_SCENARIOS);
     this.permissionRequested = this.readBoolean(KEY_REQUESTED_ONCE, false);
     this.restoreSubjects();
+    this.restoreNotices();
   }
 
   private readPrefs(): LocalNotificationPrefs {
@@ -1310,6 +1366,26 @@ class NotificationController {
       if (typeof saved === 'string' && saved.length > 0) this.subjects.restore(saved);
     } catch {
       // The buttons of earlier notifications open their session then.
+    }
+  }
+
+  private restoreNotices(): void {
+    try {
+      const saved = this.prefsStore?.getSync(KEY_PUBLISHED, '');
+      if (typeof saved === 'string' && saved.length > 0) this.notices.restore(saved);
+    } catch {
+      return;
+    }
+    void this.forgetDismissed();
+  }
+
+  private async forgetDismissed(): Promise<void> {
+    if (!canIUse('SystemCapability.Notification.Notification')) return;
+    try {
+      const shown = await notificationManager.getActiveNotifications();
+      this.notices.keepShown(shown.map((request: notificationManager.NotificationRequest): number => request.id ?? 0));
+    } catch {
+      // They stay listed; taking one away that is not shown does nothing.
     }
   }
 

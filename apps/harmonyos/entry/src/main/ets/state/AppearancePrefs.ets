@@ -8,6 +8,7 @@ import { preferences } from '@kit.ArkData';
 const PREFS_NAME: string = 'kettu-appearance';
 
 export const APPEARANCE_KEY_THEME: string = 'theme';
+export const APPEARANCE_KEY_APP_ICON: string = 'appIcon';
 export const APPEARANCE_KEY_LANGUAGE: string = 'language';
 export const APPEARANCE_KEY_TEXT_SIZE_INDEX: string = 'textSizeIndex';
 export const APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM: string = 'textSizeFollowsSystem';
@@ -25,7 +26,6 @@ export const APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: string = 'homeBotOrderUnsent'
 export const APPEARANCE_KEY_HOME_PROJECT_STYLE: string = 'homeProjectStyle';
 export const APPEARANCE_KEY_OVERVIEW_MODE: string = 'overviewMode';
 export const APPEARANCE_KEY_READING_FONT: string = 'readingFont';
-export const APPEARANCE_KEY_APP_ICON: string = 'appIcon';
 export const APPEARANCE_KEY_SELECTED_THEME_ID: string = 'selectedThemeId';
 export const APPEARANCE_KEY_CACHED_THEMES: string = 'cachedThemesJson';
 export const APPEARANCE_KEY_THEME_SOURCE_HOST: string = 'themeSourceHost';
@@ -43,6 +43,7 @@ export const APPEARANCE_KEY_DESKTOP_POINTER: string = 'desktopPointer';
 export const APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS: string = 'desktopMouseButtons';
 export const APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS: string = 'desktopTouchMouseButtons';
 export const APPEARANCE_KEY_DESKTOP_POINTER_SPEED: string = 'desktopPointerSpeed';
+export const APPEARANCE_KEY_SHOW_FINISHED_SUBAGENTS: string = 'showFinishedSubagents';
 
 export interface AppearancePreferences {
   theme: string;

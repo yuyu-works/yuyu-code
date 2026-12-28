@@ -5,7 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.anzhiyu.yuyucode.android.BuildConfig
 
-internal const val HOME_CARDS = false
+internal val HOME_CARDS = true
 
 /** Keep the launch choice across navigation, including the tablet sidebar. */
 @Composable

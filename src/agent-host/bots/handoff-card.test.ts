@@ -24,6 +24,18 @@ describe('handoffCard', () => {
     expect(card.reason.startsWith('Deploy staging hotfix')).toBe(true)
   })
 
+  it('keeps the whole job when the preview ends just before a surrogate pair', () => {
+    const job = 'a'.repeat(496) + '\u{1f41f}b'
+    const card = handoffCard(
+      fromBot,
+      targetBot,
+      { title: 'T', text: job, contextSummary: 'cc' },
+      'darwin',
+    )
+    expect(card.reason).toBe('T\n\n' + 'a'.repeat(496))
+    expect(card.handoff).toMatchObject({ text: 'T\n\n' + job + '\n\ncc', textLength: 506 })
+  })
+
   it('does not repeat the title when it matches the first line of text', () => {
     const card = handoffCard(
       fromBot,

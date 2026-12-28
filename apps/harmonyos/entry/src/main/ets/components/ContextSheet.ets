@@ -2,12 +2,13 @@
 // session MCP servers with actions, live prompt cache countdown, output speed sparkline & stats,
 // account plan limits, and session token totals/cost. Parts unsupported by older hosts stay out.
 
-import { firstTokenAverageMs, generationSpeed, isBooleanOption, shownEffortName } from '@yuyu/kit';
+import { firstTokenAverageMs, generationSpeed, isBooleanOption, modelLine, shownEffortName } from '@yuyu/kit';
 import type {
-  ConfigChoice, McpLibraryServer, OutputSpeed, OutputSpeedReading, OutputSpeedTotals, PromptCacheDrop, SessionConfig,
+  ConfigChoice, McpLibraryServer, ModelWords, OutputSpeed, OutputSpeedReading, OutputSpeedTotals, PromptCacheDrop, SessionConfig,
   SessionTokenTotals, SessionUsage,
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { friendlyErrorWords, friendlyServiceErrorWords } from '../state/ErrorWords';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { parseMarketWireEvent } from '../state/McpProtocol';
 import {
@@ -76,6 +77,8 @@ interface McpStateDisplay {
 export struct ContextSheet {
   @ObjectLink store: AppStore;
   @Prop sessionId: string = '';
+  /** The words for the model the session runs on; null while unknown. */
+  @Prop modelWords: ModelWords | null = null;
   @Prop @Watch('onMetricsChanged') metricsKey: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -191,7 +194,8 @@ export struct ContextSheet {
 
   private cacheSnapshot(): PromptCacheSnapshot {
     const reading = this.agentReading();
-    return resolvePromptCacheSnapshot(this.store.activeThread, this.store.activeSummary, reading.agent?.account);
+    return resolvePromptCacheSnapshot(this.store.activeThread, this.store.activeSummary, reading.agent?.account,
+      this.store.onPhoneClock(this.hostId(), 0));
   }
 
   private scheduleCacheTick(): void {
@@ -232,7 +236,7 @@ export struct ContextSheet {
         this.breakdownFailure = '';
       } else {
         this.breakdown = null;
-        this.breakdownFailure = msg;
+        this.breakdownFailure = friendlyErrorWords(error, this.strings.language);
       }
     } finally {
       if (this.alive && gen === this.breakdownGen) {
@@ -301,7 +305,7 @@ export struct ContextSheet {
       if (this.alive) this.mcpFailure = '';
     } catch (error) {
       if (this.alive) {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = friendlyServiceErrorWords(error, this.strings.language, 'mcp');
         this.mcpFailure = `${server.name}: ${msg}`;
       }
     }
@@ -320,7 +324,7 @@ export struct ContextSheet {
       await this.loadMcpServers();
     } catch (error) {
       if (this.alive) {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = friendlyServiceErrorWords(error, this.strings.language, 'mcp');
         this.mcpFailure = this.t(`Could not use the servers now: ${msg}`, `目前无法启用这些服务器：${msg}`);
       }
     } finally {
@@ -335,7 +339,7 @@ export struct ContextSheet {
     const modelOption = config.find((opt: SessionConfig): boolean => opt.category === 'model' && !isBooleanOption(opt));
     const modelChoice = modelOption?.choices.find((c: ConfigChoice): boolean => c.value === modelOption.value);
     const rawModel = typeof modelOption?.value === 'string' && modelOption.value.length > 0 ? modelOption.value : summary.model;
-    const modelName = modelChoice?.name
+    const modelName = this.modelWords !== null ? modelLine(this.modelWords) : modelChoice?.name
       ?? this.store.formatModelChoiceLabel(summary.hostId, summary.agentId, rawModel)
       ?? rawModel;
     const effortOption = config.find((opt: SessionConfig): boolean => opt.category === 'thought_level' && !isBooleanOption(opt));
@@ -637,7 +641,7 @@ export struct ContextSheet {
               Text(this.headingSubtitle())
                 .fontSize(this.font(12.5))
                 .fontColor(this.palette.ink3)
-                .maxLines(1)
+                .maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
           }
@@ -958,7 +962,7 @@ export struct ContextSheet {
                 .padding({ top: 14, bottom: 8 })
                 .bindSheet($$this.connectSheetOpen, this.McpConnectSheetBuilder, {
                   height: SheetSize.MEDIUM,
-                  showClose: true,
+                  showClose: false,
                   backgroundColor: this.palette.app,
                 });
 

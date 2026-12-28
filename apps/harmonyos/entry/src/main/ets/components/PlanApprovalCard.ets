@@ -2,6 +2,7 @@
 // ported from Kettu for iOS AskCards.swift (PlanApprovalCard, PlanChanges) & FullPlanPage.swift.
 
 import { backSteps } from '../state/BackSteps';
+import type { RequestPlanEdit } from '../state/RequestStore';
 import {
   diffPlanLines,
   parseMarkdown,
@@ -37,6 +38,7 @@ export struct PlanApprovalCard {
   @Prop textSizeIndex: number = 2;
   @Prop online: boolean = true;
   @Prop answersInDock: boolean = false;
+  @Prop fieldAnchorPrefix: string = '';
   @State viewTab: 'plan' | 'changes' = 'plan';
   @State selectedOptionId: string = '';
   @State feedbackText: string = '';
@@ -50,9 +52,18 @@ export struct PlanApprovalCard {
   });
   onRespond: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
+  planEdit?: RequestPlanEdit;
+  onFieldFocus: (fieldId: string) => void = () => {};
+  onFieldBlur: (fieldId: string) => void = () => {};
+
+  private feedbackFieldId(): string {
+    return this.fieldAnchorPrefix.length > 0 ? `${this.fieldAnchorPrefix}:plan-feedback` : '';
+  }
 
   aboutToAppear(): void {
-    this.selectedOptionId = preferredPlanOptionId(this.request.options);
+    const draft = this.planEdit?.draft;
+    this.selectedOptionId = draft?.optionId || preferredPlanOptionId(this.request.options);
+    this.feedbackText = draft?.feedback ?? '';
   }
 
   aboutToDisappear(): void {
@@ -437,6 +448,7 @@ export struct PlanApprovalCard {
               .onClick((): void => {
                 this.selectedOptionId = opt.optionId;
                 this.feedbackText = '';
+                this.planEdit?.save(opt.optionId, '', false);
               });
             }, (opt: PermissionOption): string => opt.optionId);
 
@@ -445,6 +457,7 @@ export struct PlanApprovalCard {
                 text: this.feedbackText,
                 placeholder: requestStrings(this.strings.language).keepPlanningPlaceholder,
               })
+                .id(this.feedbackFieldId())
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontColor(this.palette.ink)
                 .placeholderColor(this.palette.faint)
@@ -457,7 +470,22 @@ export struct PlanApprovalCard {
                 })
                 .constraintSize({ minHeight: 42, maxHeight: 100 })
                 .enabled(this.online && !this.isBusy())
-                .onChange((val: string): void => { this.feedbackText = val; });
+                .onFocus((): void => {
+                  const id = this.feedbackFieldId();
+                  if (id.length > 0) this.onFieldFocus(id);
+                })
+                .onBlur((): void => {
+                  const id = this.feedbackFieldId();
+                  if (id.length > 0) this.onFieldBlur(id);
+                })
+                .onDisAppear((): void => {
+                  const id = this.feedbackFieldId();
+                  if (id.length > 0) this.onFieldBlur(id);
+                })
+                .onChange((val: string): void => {
+                  this.feedbackText = val;
+                  this.planEdit?.save(this.selectedOptionId, val, false);
+                });
             }
 
             Button() {

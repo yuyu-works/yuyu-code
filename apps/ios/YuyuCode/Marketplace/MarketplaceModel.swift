@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What a Marketplace row or page shows: a server of the catalog or one Kettu keeps, or a skill.
 enum MarketItem: Hashable, Identifiable {
@@ -144,7 +144,7 @@ struct ConnectFlow: Equatable {
 
   var serverId: String
   var title: String
-  /// Added to the settings by this Connect, so taken out again if it does not finish.
+  /// Added by this Connect and hidden from the installed list until it ends.
   var fresh: Bool
   /// Keeps the sheet open in the ready state after sign-in completes.
   var showReady = true
@@ -172,7 +172,22 @@ final class MarketplaceModel {
   private(set) var searching = false
   /// What is being installed or changed, by item id.
   var busy: Set<String> = []
+  /// Per-channel queued edits for installed plugins, keyed by plugin id and channel id.
+  var pluginChannelQueues: [String: PluginSwitchQueue<[String]>] = [:]
+  /// Per-plugin queued edits for tool-agent assignment, keyed by plugin id.
+  var pluginToolAgentQueues: [String: PluginSwitchQueue<MarketAgents>] = [:]
+  /// Plugins whose tool-agent assignment drawer is currently open.
+  var openToolAgentsDrawers: Set<String> = []
+  @ObservationIgnored var pluginTurns: [String: Task<Void, Never>] = [:]
   var connecting: ConnectFlow?
+  @ObservationIgnored private var loginTimeout: Task<Void, Never>?
+  @ObservationIgnored private var activeLogin: MarketLogin? {
+    willSet {
+      activeLogin?.cancel()
+      loginTimeout?.cancel()
+      loginTimeout = nil
+    }
+  }
   /// The latest change, for the page's toast.
   var toast: MarketToast?
   var query = ""
@@ -207,8 +222,12 @@ final class MarketplaceModel {
   /// Workflow listings' flows as their current versions' files read, by listing id.
   var listingFlows: [String: ListingFlow] = [:]
   var account: MarketAccount? { host.marketAccount }
+  var accountState = MarketAccountLoadState()
+  var publishedRead = 0
   /// 是否已完成一次账号状态检查，避免未登录时在 Published 持续转圈。
-  var accountLoaded = false
+  var accountLoaded: Bool { accountState.loaded }
+  /// Last failure from checking the host's Kettu account, if any.
+  var accountError: String? { accountState.error }
   var published: MarketPublished?
   var publishedError: String?
   /// A server added by hand and what its sign-in check found, for the sheet that follows Add.
@@ -226,6 +245,14 @@ final class MarketplaceModel {
 
   func clearAccountData() {
     accountRevision &+= 1
+    accountState = MarketAccountLoadState()
+    publishedRead &+= 1
+    // The host invalidates this model on disconnect as well as on an account change.
+    if activeLogin != nil {
+      activeLogin = nil
+      connecting?.fresh = false
+      connecting?.phase = .failed(String(localized: "The sign-in did not finish."))
+    }
     communityPages = [:]
     communityInstalled = nil
     listings = [:]
@@ -256,8 +283,10 @@ final class MarketplaceModel {
   /// Takes what the host says changed.
   private func take(_ event: JSONValue, allowPublic: Bool = true) async {
     if let change = MarketConnectionChange(event: event) {
-      connections[change.serverId] = change.connection
-      finishConnect(change)
+      if change.updatesConnection { connections[change.serverId] = change.connection }
+      if let attempt = activeLogin, let result = attempt.receive(change, from: host.id) {
+        finishConnect(result, for: attempt)
+      }
       return
     }
     switch event["type"]?.stringValue {
@@ -376,7 +405,12 @@ final class MarketplaceModel {
   func savedInputs(_ serverId: String) -> [String] { (keys[serverId] ?? []) + (heldKeys[serverId] ?? []) }
 
   private func loadConnections() async {
-    if let read = try? await host.client.marketConnections() { connections = read }
+    let revision = accountRevision
+    let attempt = activeLogin
+    guard let read = try? await host.client.marketConnections(), accountRevision == revision,
+      activeLogin === attempt
+    else { return }
+    connections = read
   }
 
   private func loadStatus() async {
@@ -494,6 +528,17 @@ final class MarketplaceModel {
 
   /// Toggles a built-in Kettu skill by name and updates the host settings and local snapshot.
   func setBuiltInSkill(name: String, on: Bool) async {
+    do {
+      try await host.saves.run("market/builtin-skills") { [self] in
+        guard !host.wasRemoved, host.app?.lock.locked != true else { throw CancellationError() }
+        try await saveBuiltInSkill(name: name, on: on)
+      }
+    } catch {
+      show(String(localized: "Couldn't change \(name): \(error.localizedDescription)"), ok: false)
+    }
+  }
+
+  private func saveBuiltInSkill(name: String, on: Bool) async throws {
     var off: Set<String>
     if let keptOff = kept?.disabledBuiltinSkills {
       off = Set(keptOff)
@@ -501,19 +546,15 @@ final class MarketplaceModel {
       off = Set((skills?.builtIn ?? []).filter { !$0.isEnabled }.map(\.name))
     }
     if on { off.remove(name) } else { off.insert(name) }
-    do {
-      let updated = try await host.client.setDisabledBuiltinSkills(off.sorted())
-      kept = updated
-      let resolvedOff = Set(updated.disabledBuiltinSkills ?? [])
-      if var currentSkills = skills, var builtIn = currentSkills.builtIn {
-        for idx in builtIn.indices {
-          builtIn[idx].enabled = !resolvedOff.contains(builtIn[idx].name)
-        }
-        currentSkills.builtIn = builtIn
-        skills = currentSkills
+    let updated = try await host.client.setDisabledBuiltinSkills(off.sorted())
+    kept = updated
+    let resolvedOff = Set(updated.disabledBuiltinSkills ?? [])
+    if var currentSkills = skills, var builtIn = currentSkills.builtIn {
+      for idx in builtIn.indices {
+        builtIn[idx].enabled = !resolvedOff.contains(builtIn[idx].name)
       }
-    } catch {
-      show(String(localized: "Couldn't change \(name): \(error.localizedDescription)"), ok: false)
+      currentSkills.builtIn = builtIn
+      skills = currentSkills
     }
   }
 
@@ -589,7 +630,7 @@ final class MarketplaceModel {
         updatedCount += 1
       } else if skillUpdates[skill.id]?.hasUpdate == true {
         if let reloaded = try? await host.client.reloadSkill(skill.id) {
-          try? await saveSkills((kept?.skills ?? []).map { $0.id == reloaded.id ? reloaded : $0 })
+          try? await editSkills { $0.map { $0.id == reloaded.id ? reloaded : $0 } }
           updatedCount += 1
         }
       }
@@ -661,12 +702,43 @@ final class MarketplaceModel {
 
   // MARK: Servers
 
-  func saveServers(_ servers: [MarketServer]) async throws {
-    kept = try await host.client.setMarketServers(servers)
+  /// A missing snapshot cannot be treated as an empty list on a whole-list write.
+  private func settingsForEdit() async throws -> MarketSettings {
+    guard !host.wasRemoved, host.app?.lock.locked != true else { throw CancellationError() }
+    if let kept { return kept }
+    let read = try await host.client.marketplace()
+    guard !host.wasRemoved, host.app?.lock.locked != true else { throw CancellationError() }
+    return kept ?? read
   }
 
-  func saveSkills(_ skills: [MarketSkill]) async throws {
-    kept = try await host.client.setMarketSkills(skills)
+  /// Changes the saved servers, built on the list the change before it left.
+  func editServers(_ edit: @escaping @MainActor ([MarketServer]) -> [MarketServer]) async throws {
+    try await host.saves.run("market/servers") { [self] in
+      let current = try await settingsForEdit()
+      kept = try await host.client.setMarketServers(edit(current.mcp))
+    }
+  }
+
+  /// Changes the saved skills, built on the list the change before it left.
+  func editSkills(_ edit: @escaping @MainActor ([MarketSkill]) -> [MarketSkill]) async throws {
+    try await host.saves.run("market/skills") { [self] in
+      let current = try await settingsForEdit()
+      kept = try await host.client.setMarketSkills(edit(current.skills))
+    }
+  }
+
+  /// Sends some servers to change or remove by id, after the server changes before it.
+  private func editByID(
+    put: @escaping @MainActor ([MarketServer]) -> [MarketServer], remove: [String] = []
+  ) async throws {
+    try await host.saves.run("market/servers") { [self] in
+      let current = try await settingsForEdit()
+      let servers = current.mcp.filter { !remove.contains($0.id) }
+      let changed = put(servers)
+      guard !changed.isEmpty || !remove.isEmpty else { throw CancellationError() }
+      let next = servers.map { server in changed.first { $0.id == server.id } ?? server }
+      kept = try await host.client.editMarketServers(put: changed, remove: remove, kept: next)
+    }
   }
 
   func show(
@@ -709,12 +781,15 @@ final class MarketplaceModel {
     guard !busy.contains(server.id) else { return false }
     busy.insert(server.id)
     defer { busy.remove(server.id) }
-    let others = (kept?.mcp ?? []).filter { $0.id != server.id }
-    let entry = MarketServer(
-      id: server.id, name: MarketServer.name(for: server.id, kept: others), title: server.title,
-      source: Self.source(of: server.id), version: server.version, spec: server.spec, agents: agents, on: true)
     do {
-      try await saveServers(others + [entry])
+      try await editServers { list in
+        let others = list.filter { $0.id != server.id }
+        return others + [
+          MarketServer(
+            id: server.id, name: MarketServer.name(for: server.id, kept: others), title: server.title,
+            source: Self.source(of: server.id), version: server.version, spec: server.spec, agents: agents, on: true)
+        ]
+      }
     } catch {
       show(String(localized: "Couldn't install \(server.title): \(error.localizedDescription)"), ok: false)
       return false
@@ -772,24 +847,30 @@ final class MarketplaceModel {
     }
   }
 
-  func changeServer(_ id: String, _ change: (inout MarketServer) -> Void) async {
-    guard var servers = kept?.mcp, let index = servers.firstIndex(where: { $0.id == id }) else { return }
-    change(&servers[index])
+  func changeServer(_ id: String, _ change: @escaping @MainActor (inout MarketServer) -> Void) async {
+    guard let title = keptServer(id)?.title else { return }
     do {
       // By id, so a change made at the same time on the computer or another device is kept.
-      kept = try await host.client.editMarketServers(put: [servers[index]], kept: servers)
+      try await editByID(put: { servers in
+        guard var server = servers.first(where: { $0.id == id }) else { return [] }
+        change(&server)
+        return [server]
+      })
     } catch {
-      show(String(localized: "Couldn't change \(servers[index].title): \(error.localizedDescription)"), ok: false)
+      show(String(localized: "Couldn't change \(title): \(error.localizedDescription)"), ok: false)
     }
   }
 
   /// 仅更新单个 MCP 服务器的 `terminal` 开关字段并无损保留其余字段；若旧版宿主（< v0.1.57）拒绝该字段，提示升级且不破坏配置。
   @discardableResult
   func setServerTerminal(_ id: String, on: Bool) async -> Bool {
-    guard var servers = kept?.mcp, let index = servers.firstIndex(where: { $0.id == id }) else { return false }
-    servers[index].terminal = on
+    guard let title = keptServer(id)?.title else { return false }
     do {
-      kept = try await host.client.editMarketServers(put: [servers[index]], kept: servers)
+      try await editByID(put: { servers in
+        guard var server = servers.first(where: { $0.id == id }) else { return [] }
+        server.terminal = on
+        return [server]
+      })
       return true
     } catch let error as HostRequestError where error.rejectsMarketServerTerminal {
       show(
@@ -797,15 +878,14 @@ final class MarketplaceModel {
         ok: false)
       return false
     } catch {
-      show(String(localized: "Couldn't change \(servers[index].title): \(error.localizedDescription)"), ok: false)
+      show(String(localized: "Couldn't change \(title): \(error.localizedDescription)"), ok: false)
       return false
     }
   }
 
   func uninstallServer(_ server: MarketServer) async {
     do {
-      kept = try await host.client.editMarketServers(
-        remove: [server.id], kept: (kept?.mcp ?? []).filter { $0.id != server.id })
+      try await editByID(put: { _ in [] }, remove: [server.id])
       show(String(localized: "\(server.title) uninstalled."))
     } catch {
       show(String(localized: "Couldn't change \(server.title): \(error.localizedDescription)"), ok: false)
@@ -825,48 +905,80 @@ final class MarketplaceModel {
   ) async {
     guard let id = server?.id ?? keptOne?.id, let title = server?.title ?? keptOne?.title else { return }
     if let flow = connecting, flow.serverId == id, flow.phase == .starting { return }
+    let attempt = MarketLogin(hostId: host.id, serverId: id)
+    let revision = accountRevision
+    activeLogin = attempt
     connecting = ConnectFlow(serverId: id, title: title, fresh: false, showReady: showReady, phase: .starting)
     if let server, keptServer(id) == nil {
-      connecting?.fresh = true
-      let others = (kept?.mcp ?? []).filter { $0.id != id }
       do {
-        try await saveServers(
-          others + [
-            MarketServer(
-              id: id, name: MarketServer.name(for: id, kept: others), title: title, source: Self.source(of: id),
+        try await host.saves.run("market/servers") { [self] in
+          guard activeLogin === attempt, !host.wasRemoved, host.app?.lock.locked != true else {
+            throw CancellationError()
+          }
+          let current = try await host.client.marketplace()
+          guard activeLogin === attempt, !host.wasRemoved, host.app?.lock.locked != true else {
+            throw CancellationError()
+          }
+          if current.mcp.contains(where: { $0.id == id }) {
+            kept = current
+          } else {
+            let entry = MarketServer(
+              id: id, name: MarketServer.name(for: id, kept: current.mcp), title: title, source: Self.source(of: id),
               version: server.version, spec: server.spec, agents: agents, on: true)
-          ])
+            let saved = try await host.client.editMarketServers(put: [entry], kept: current.mcp)
+            guard revision == accountRevision else { return }
+            guard activeLogin === attempt else {
+              if activeLogin == nil, saved.mcp.contains(entry) {
+                kept = saved
+                showUnsigned(id, title)
+              }
+              return
+            }
+            kept = saved
+            connecting?.fresh = true
+          }
+        }
+        guard activeLogin === attempt else { return }
+        guard !host.wasRemoved, host.app?.lock.locked != true else {
+          throw CancellationError()
+        }
       } catch {
-        connecting = ConnectFlow(
-          serverId: id, title: title, fresh: false, showReady: showReady, phase: .failed(error.localizedDescription))
-        return
+        return fail(attempt, error.localizedDescription)
       }
-      // Cancelled while it was saved.
-      guard connecting?.serverId == id else { return await dropFresh(id) }
     }
     let openOnHost = (server?.spec.oauthFlow ?? keptOne?.spec.oauthFlow) != "device"
     let start: ConnectStart
+    attempt.begin()
     do {
       start = try await host.client.marketConnect(serverId: id, openOnHost: openOnHost)
     } catch {
-      return await fail(id, error.localizedDescription)
+      return fail(attempt, error.localizedDescription)
     }
-    guard let flow = connecting, flow.serverId == id, flow.phase == .starting else {
-      try? await host.client.cancelConnect(start.loginId)
+    guard revision == accountRevision, host.id == attempt.hostId else { return }
+    guard activeLogin === attempt else {
+      if !start.loginId.isEmpty { try? await host.client.cancelConnect(start.loginId) }
       return
     }
     connecting?.phase = .waiting(start)
-    // The sign-in ends in `market.connectionChanged`; past five minutes it is given up.
-    try? await Task.sleep(for: .seconds(300))
-    if case .waiting(let waiting)? = connecting?.phase, waiting.loginId == start.loginId {
-      try? await host.client.cancelConnect(start.loginId)
-      await fail(id, String(localized: "It timed out before the sign-in finished."))
+    if let result = attempt.started(start) {
+      return finishConnect(result, for: attempt)
+    }
+    loginTimeout = Task { [weak self, weak attempt, loginId = start.loginId] in
+      do { try await Task.sleep(for: .seconds(300)) } catch { return }
+      guard let self, let attempt, self.activeLogin === attempt else { return }
+      self.loginTimeout = nil
+      self.fail(attempt, String(localized: "It timed out before the sign-in finished."))
+      if !loginId.isEmpty, self.accountRevision == revision {
+        try? await self.host.client.cancelConnect(loginId)
+      }
     }
   }
 
-  private func finishConnect(_ change: MarketConnectionChange) {
-    guard let flow = connecting, case .waiting(let start) = flow.phase, start.loginId == change.loginId else { return }
-    if case .connected(let account) = change.connection {
+  private func finishConnect(_ change: MarketConnectionChange, for attempt: MarketLogin) {
+    guard activeLogin === attempt, let flow = connecting else { return }
+    if change.signedIn, case .connected(let account) = change.connection {
+      connections[change.serverId] = change.connection
+      activeLogin = nil
       if flow.showReady {
         connecting = ConnectFlow(
           serverId: flow.serverId, title: flow.title, fresh: false, showReady: true, phase: .ready(account: account))
@@ -878,57 +990,74 @@ final class MarketplaceModel {
     } else {
       let why: String =
         switch change.connection {
-        case .error(let message): message
+        case .error(let message, _): message
         case .needsReconnect(let reason): reason
         default: change.error ?? String(localized: "The sign-in did not finish.")
         }
-      Task { await fail(flow.serverId, change.error ?? why) }
+      fail(attempt, change.error ?? why)
     }
   }
 
-  private func fail(_ id: String, _ why: String) async {
-    guard let flow = connecting, flow.serverId == id else { return }
-    if flow.fresh { await dropFresh(id) }
+  private func fail(_ attempt: MarketLogin, _ why: String) {
+    guard activeLogin === attempt, let flow = connecting else { return }
+    activeLogin = nil
     connecting = ConnectFlow(
-      serverId: id, title: flow.title, fresh: false, showReady: flow.showReady, phase: .failed(why))
+      serverId: flow.serverId, title: flow.title, fresh: false, showReady: flow.showReady, phase: .failed(why))
+    if flow.fresh { showUnsigned(flow.serverId, flow.title) }
   }
 
-  private func dropFresh(_ id: String) async {
-    try? await saveServers((kept?.mcp ?? []).filter { $0.id != id })
+  private func showUnsigned(_ id: String, _ title: String) {
+    if case .connected? = connections[id] { return }
+    show(String(localized: "Added \(title). Not signed in yet."), ok: false)
   }
 
   /// 通知宿主机重新在本地浏览器中打开进行中的 OAuth 授权页；无头宿主或旧版宿主优雅降级为复制链接。
   func openConnectOnHost(loginId: String) async -> ReopenConnectOutcome {
+    guard let attempt = activeLogin, case .waiting(let start)? = connecting?.phase, start.loginId == loginId else {
+      return .ended
+    }
+    guard !loginId.isEmpty else { return .fallbackToCopy }
     do {
       let result = try await host.client.marketOpenConnect(loginId: loginId)
+      guard activeLogin === attempt else { return .ended }
       return result.opened ? .opened : .fallbackToCopy
-    } catch let error as HostRequestError {
-      if error.code == "not_found" { return .ended }
-      return .fallbackToCopy
     } catch {
+      guard activeLogin === attempt else { return .ended }
+      if (error as? HostRequestError)?.code == "not_found" {
+        fail(attempt, String(localized: "This sign-in expired. Try again."))
+        return .ended
+      }
       return .fallbackToCopy
     }
   }
 
-  /// 将等待中的登录流标记为已失效，便于提示用户重新发起授权。
-  func expireConnect(serverId: String) async {
-    await fail(serverId, String(localized: "This sign-in expired. Try again."))
-  }
-
-  /// Stops a Connect under way; a server it added goes again.
-  func cancelConnect() async {
-    guard let flow = connecting else { return }
+  /// Stops only this sign-in, even when its start reply is still pending.
+  func cancelConnect(serverId: String) {
+    guard let flow = connecting, flow.serverId == serverId else { return }
+    let revision = accountRevision
+    activeLogin = nil
     connecting = nil
-    if case .waiting(let start) = flow.phase { try? await host.client.cancelConnect(start.loginId) }
-    if flow.fresh { await dropFresh(flow.serverId) }
+    if flow.fresh { showUnsigned(serverId, flow.title) }
+    guard case .waiting(let start) = flow.phase, !start.loginId.isEmpty else { return }
+    Task {
+      guard revision == accountRevision else { return }
+      try? await host.client.cancelConnect(start.loginId)
+    }
   }
 
   func disconnect(_ server: MarketServer) async {
+    if activeLogin?.serverId == server.id {
+      activeLogin = nil
+      connecting = nil
+    }
+    let revision = accountRevision
     do {
       try await host.client.disconnectServer(server.id)
+      guard revision == accountRevision, activeLogin?.serverId != server.id else { return }
       connections[server.id] = .disconnected
       show(String(localized: "Disconnected from \(server.title)."))
     } catch {
+      guard revision == accountRevision, activeLogin?.serverId != server.id else { return }
       show(String(localized: "Couldn't disconnect \(server.title): \(error.localizedDescription)"), ok: false)
     }
   }
@@ -946,7 +1075,8 @@ final class MarketplaceModel {
       var skill = try await host.client.addSkill(source)
       skill.agents = agents
       skill.on = true
-      try await saveSkills((kept?.skills ?? []).filter { $0.id != skill.id } + [skill])
+      let added = skill
+      try await editSkills { $0.filter { $0.id != added.id } + [added] }
       ready(MarketText.title(skill.name), agents, onChange: onChange)
       return true
     } catch {
@@ -955,21 +1085,22 @@ final class MarketplaceModel {
     }
   }
 
-  func changeSkill(_ id: String, _ change: (inout MarketSkill) -> Void) async {
-    guard var skills = kept?.skills, let index = skills.firstIndex(where: { $0.id == id }) else { return }
-    change(&skills[index])
+  func changeSkill(_ id: String, _ change: @escaping @MainActor (inout MarketSkill) -> Void) async {
+    guard let name = kept?.skills.first(where: { $0.id == id })?.name else { return }
     do {
-      try await saveSkills(skills)
+      try await editSkills { skills in
+        var skills = skills
+        if let index = skills.firstIndex(where: { $0.id == id }) { change(&skills[index]) }
+        return skills
+      }
     } catch {
-      show(
-        String(localized: "Couldn't change \(MarketText.title(skills[index].name)): \(error.localizedDescription)"),
-        ok: false)
+      show(String(localized: "Couldn't change \(MarketText.title(name)): \(error.localizedDescription)"), ok: false)
     }
   }
 
   func removeSkill(_ skill: MarketSkill) async {
     do {
-      try await saveSkills((kept?.skills ?? []).filter { $0.id != skill.id })
+      try await editSkills { $0.filter { $0.id != skill.id } }
       show(String(localized: "\(MarketText.title(skill.name)) removed."))
     } catch {
       show(

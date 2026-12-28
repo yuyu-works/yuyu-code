@@ -44,17 +44,58 @@ public enum LocalFileLink {
     return !MediaReferences.hasScheme(value)
   }
 
+  /// Result of classifying a local file link against one or more candidate roots (e.g. a
+  /// session's worktree folder and its main project folder).
+  public struct ResolvedAction: Equatable, Sendable {
+    public var action: Action
+    /// The root against which `action` resolved (for `.projectFile`, `.media`, or `.audio`), if any.
+    public var matchedRoot: String?
+
+    public init(action: Action, matchedRoot: String?) {
+      self.action = action
+      self.matchedRoot = matchedRoot
+    }
+  }
+
+  /// Wraps a raw local path or `file:` URI string into an absolute `kettu-file://open?target=...`
+  /// URL, even when the string contains unencoded spaces or non-ASCII characters.
+  public static func wrap(target raw: String) -> URL? {
+    let trimmed = raw.trimmingCharacters(in: .whitespaces)
+    guard isLocalTarget(trimmed) else { return nil }
+    var components = URLComponents()
+    components.scheme = scheme
+    components.host = "open"
+    components.queryItems = [URLQueryItem(name: "target", value: trimmed)]
+    return components.url
+  }
+
   /// Wraps a local link `URL` into an absolute `kettu-file://open?target=...` URL; returns `nil`
   /// for web URLs, mailto links, fragments, or other non-local schemes.
   public static func wrap(_ url: URL) -> URL? {
     if url.scheme?.lowercased() == scheme { return url }
-    let raw = url.relativeString
-    guard isLocalTarget(raw) else { return nil }
-    var components = URLComponents()
-    components.scheme = scheme
-    components.host = "open"
-    components.queryItems = [URLQueryItem(name: "target", value: raw)]
-    return components.url
+    return wrap(target: url.relativeString)
+  }
+
+  /// Extracts a local file target from a sent-message `@` mention token (e.g. `@docs/spec.pdf` or
+  /// `@README.md:12`), returning `nil` for non-file mentions (`@terminal:`, `@device:`, `@page:`,
+  /// folder mentions ending in `/`, plain handles like `@alice`, or traversal paths).
+  public static func fileMentionTarget(for token: String) -> String? {
+    guard token.hasPrefix("@") else { return nil }
+    guard !token.hasPrefix("@terminal:"), !token.hasPrefix("@device:"), !token.hasPrefix("@page:") else { return nil }
+    let raw = String(token.dropFirst()).trimmingCharacters(in: .whitespaces)
+    guard !raw.isEmpty, !raw.hasSuffix("/"), !raw.hasSuffix("\\"), isLocalTarget(raw) else { return nil }
+    let (clean, _) = splitLineSuffix(raw)
+    guard !clean.isEmpty, !MediaReferences.containsGlob(clean) else { return nil }
+    if clean.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..") { return nil }
+    let hasSeparator = clean.contains("/") || clean.contains("\\")
+    if !hasSeparator {
+      // Bare `@name` without `/` must have a non-empty stem and extension (e.g. `@README.md`), so
+      // `@username` mentions stay plain non-tappable chips.
+      guard let dot = clean.lastIndex(of: "."), dot > clean.startIndex,
+        clean.index(after: dot) < clean.endIndex
+      else { return nil }
+    }
+    return raw
   }
 
   /// Extracts the original target string from a wrapped `kettu-file:` URL, or returns the raw
@@ -81,6 +122,40 @@ public enum LocalFileLink {
       return path
     }
     return raw.removingPercentEncoding ?? raw
+  }
+
+  /// Classifies a local link target against one or more candidate roots in priority order (e.g.
+  /// `[sessionWorktree, sessionProject]`), returning the first root that grants a project file,
+  /// media, or audio action while preserving traversal and outside-project boundaries.
+  public static func classify(
+    _ rawTarget: String,
+    roots: [String],
+    relativeToFile: String? = nil
+  ) -> ResolvedAction? {
+    var uniqueRoots: [String] = []
+    for root in roots where !root.isEmpty && !uniqueRoots.contains(root) {
+      uniqueRoots.append(root)
+    }
+    guard !uniqueRoots.isEmpty else {
+      return classify(rawTarget, projectPath: nil, relativeToFile: relativeToFile).map {
+        ResolvedAction(action: $0, matchedRoot: nil)
+      }
+    }
+    var fallback: Action?
+    for root in uniqueRoots {
+      guard let action = classify(rawTarget, projectPath: root, relativeToFile: relativeToFile) else {
+        return nil
+      }
+      switch action {
+      case .media, .audio, .projectFile:
+        return ResolvedAction(action: action, matchedRoot: root)
+      case .unreadable(_, let reason):
+        if fallback == nil || reason != .outsideProject {
+          fallback = action
+        }
+      }
+    }
+    return fallback.map { ResolvedAction(action: $0, matchedRoot: nil) }
   }
 
   /// Classifies a local link target for routing on tap. Returns `nil` when `rawTarget` is not a
@@ -354,8 +429,10 @@ public enum LocalFileLink {
     var root = projectPath
     while root.count > 1, root.hasSuffix("/") || root.hasSuffix("\\") { root.removeLast() }
     if !MediaReferences.hasDrive(root) && !root.hasPrefix("\\\\") {
-      if path.hasPrefix(root + "/") || path.hasPrefix(root + "\\") {
-        return String(path.dropFirst(root.count + 1))
+      let normalizedPath = stripMacOSPrivatePrefix(path)
+      let normalizedRoot = stripMacOSPrivatePrefix(root)
+      if normalizedPath.hasPrefix(normalizedRoot + "/") || normalizedPath.hasPrefix(normalizedRoot + "\\") {
+        return String(normalizedPath.dropFirst(normalizedRoot.count + 1))
       }
       return nil
     }
@@ -365,6 +442,17 @@ public enum LocalFileLink {
       slashed.prefix(prefix.count).lowercased() == prefix.lowercased()
     else { return nil }
     return String(slashed.dropFirst(prefix.count))
+  }
+
+  /// Normalizes macOS `/private/tmp`, `/private/var`, and `/private/etc` symlink prefixes so a
+  /// resolved path matches its `/tmp`, `/var`, or `/etc` project root.
+  private static func stripMacOSPrivatePrefix(_ path: String) -> String {
+    for alias in ["/private/tmp", "/private/var", "/private/etc"] {
+      if path == alias || path.hasPrefix(alias + "/") {
+        return String(path.dropFirst("/private".count))
+      }
+    }
+    return path
   }
 
   private static func normalizeSegments(_ segments: [Substring]) -> String? {

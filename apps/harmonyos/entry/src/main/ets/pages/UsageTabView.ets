@@ -6,8 +6,12 @@ import type { HostSummary } from '@yuyu/kit';
 import { HostCallError, isUnsentHostRequest } from '../state/HostSessions';
 import type { AppStore } from '../state/AppStore';
 import type { UsageHostState, UsagePage, UsageState } from '../state/UsageTypes';
-import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsFullest } from '../state/UsageLimitsModel';
-import { refreshUsageLimits, usageLimitsFullest, usageLimitsLength, usageLimitsTitle } from '../state/UsageLimitsModel';
+import type {
+  PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsFullest, UsageLimitsPool,
+} from '../state/UsageLimitsModel';
+import {
+  formattedPlanPercent, refreshUsageLimits, usageLimitsFullest, usageLimitsLength, usageLimitsSummary, usageLimitsTitle,
+} from '../state/UsageLimitsModel';
 import { usageLimitsFullestLine, usageLimitsFullestShare } from '../state/UsageLimitsFormat';
 import { formatBytes } from '../state/DeviceCache';
 import type { UsageCacheHost } from '../state/UsageFeed';
@@ -254,7 +258,8 @@ export struct UsageTabView {
       return host.name + ' · ' + words.offline + ' · ' + label + ' · ' + this.t('Not read yet', '尚未读取');
     }
     if (host.readAt === null) return host.name + this.t(' is offline · its usage shows once it is back', ' 已离线，重新连接后可查看用量');
-    return host.name + this.t(' is offline · as read ', ' 已离线 · 读取于 ') + this.readTime(host.readAt);
+    const coverage = host.cachedRange ? ' · ' + UsageFormat.range(host.cachedRange, this.strings.language) : '';
+    return host.name + this.t(' is offline · as read ', ' 已离线 · 读取于 ') + this.readTime(host.readAt) + coverage;
   }
 
   private allHostsValue(state: UsageState): string {
@@ -273,8 +278,11 @@ export struct UsageTabView {
 
   private allAgentsValue(page: UsagePage | null): string {
     if (!page) return '—';
-    const value = page.summary.models.reduce((total: number, row) =>
-      total + (usageValue(row.parts, this.selection.metric, page.scope) ?? 0), 0);
+    let value = 0;
+    for (const row of page.summary.days) {
+      const at = page.starts[row.day];
+      if (at >= page.range.from && at < page.range.to) value += usageValue(row.parts, this.selection.metric, page.scope) ?? 0;
+    }
     return value > 0 ? UsageFormat.value(value, usageKind(this.selection.metric, page.scope), this.strings.language) : '—';
   }
 
@@ -423,7 +431,7 @@ export struct UsageTabView {
       onSaveSubscription: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) =>
         this.store.saveUsageSubscription(key, change, retry),
       onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.store.setPlanLimitDisplayMode(mode),
-      today: this.cardToday(), refreshing: this.accountBusy, refreshFailed: this.accountRefreshFailed,
+      now: Date.now(), today: this.cardToday(), refreshing: this.accountBusy, refreshFailed: this.accountRefreshFailed,
       onBack: () => this.closeAccount(), onRefresh: () => { void this.refreshAccount(); },
       onOpenUsage: (host: string, agent: string) => {
         if (!this.fromAgent()) this.selectHost(host);
@@ -440,7 +448,7 @@ export struct UsageTabView {
         this.onOpenAgent(host, agent);
       },
       onSpendReset: (card: UsageLimitsCard) => this.showReset(card)
-    }).bindSheet(this.resetOpen && this.accountOpen, this.Reset, { height: SheetSize.MEDIUM, dragBar: false,
+    }).bindSheet(this.resetOpen && this.accountOpen, this.Reset, { height: SheetSize.MEDIUM, dragBar: false, showClose: false,
       onWillDismiss: (action: DismissSheetAction) => { if (!this.resetBusy) action.dismiss(); },
         onDisappear: () => { this.resetOpen = false; }, backgroundColor: this.palette.card });
   }
@@ -655,7 +663,17 @@ export struct UsageTabView {
         },
       });
     } else {
-      this.Empty(this.t('Reset unavailable', '重置已不可用'), this.t('This account no longer reports a reset credit.', '此账号目前没有可用的重置次数。'));
+      Column({ space: 12 }) {
+        this.Empty(this.t('Reset unavailable', '重置已不可用'), this.t('This account no longer reports a reset credit.', '此账号目前没有可用的重置次数。'));
+        Button(this.t('Close', '关闭'))
+          .height(40)
+          .padding({ left: 24, right: 24 })
+          .borderRadius(12)
+          .fontSize(this.font(14))
+          .fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle)
+          .onClick(() => { this.resetOpen = false; });
+      }.width('100%').padding({ bottom: 20 });
     }
   }
 
@@ -672,9 +690,9 @@ export struct UsageTabView {
   private Notices() {
     ForEach(this.store.usage!.hosts.filter((host: UsageHostState) => !host.online || this.store.usage!.late.includes(host.id) || (host.error !== null && this.store.usage!.error === null)), (host: UsageHostState) => {
       Row({ space: 6 }) {
-        YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.ink3 });
-        Text(this.hostNotice(host)).fontSize(this.font(13)).fontColor(this.palette.ink3);
-      }.width('100%').padding({ left: 4, top: 8 })
+        YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.ink3 }).margin({ top: 3 });
+        Text(this.hostNotice(host)).fontSize(this.font(13)).fontColor(this.palette.ink3).layoutWeight(1);
+      }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 4, right: 4, top: 8 })
     }, (host: UsageHostState) => host.id + '/' + this.hostNotice(host))
     if (this.store.usage!.status?.unavailable || this.store.usage!.error !== null) {
       Row({ space: 8 }) {
@@ -831,7 +849,7 @@ export struct UsageTabView {
       }.alignItems(HorizontalAlign.Start).width('100%')
         .padding({ top: 8, left: 16, right: 16, bottom: this.bottomSpace })
     }.align(Alignment.Top).width('100%').height('100%').backgroundColor(this.palette.app)
-      .bindSheet(this.resetOpen && !this.accountOpen, this.Reset, { height: SheetSize.MEDIUM, dragBar: false,
+      .bindSheet(this.resetOpen && !this.accountOpen, this.Reset, { height: SheetSize.MEDIUM, dragBar: false, showClose: false,
         onWillDismiss: (action: DismissSheetAction) => { if (!this.resetBusy) action.dismiss(); },
         onDisappear: () => { this.resetOpen = false; }, backgroundColor: this.palette.card })
       .onDidScroll((_x: number, y: number) => { this.onDockScroll(y, this.scroller.currentOffset().yOffset <= 1); })
@@ -846,6 +864,26 @@ struct UsagePlanHeadline {
   @Prop textSizeIndex: number;
   @Prop displayMode: PlanLimitDisplayMode = 'used';
 
+  /** The plan's independent pools, which the line shows one by one; empty when it has one limit. */
+  private pools(): UsageLimitsPool[] {
+    const summary = usageLimitsSummary(this.fullest.card.limits, Date.now());
+    return summary !== null && summary.pools.length > 1 ? summary.pools : [];
+  }
+
+  private poolShare(pool: UsageLimitsPool): string {
+    return formattedPlanPercent(pool.window.percent, this.displayMode, pool.window.reached);
+  }
+
+  private poolText(pool: UsageLimitsPool): string {
+    return `${pool.name ?? ''} ${this.poolShare(pool)}`;
+  }
+
+  private spoken(): string {
+    const pools = this.pools();
+    if (pools.length === 0) return usageLimitsFullestLine(this.fullest, this.language, this.displayMode);
+    return `${this.leadText()} ${pools.map((pool: UsageLimitsPool): string => this.poolText(pool)).join(', ')}`;
+  }
+
   private leadText(): string {
     if (this.displayMode === 'left') {
       return this.fullest.title + (this.language === 'zh-CN' ? ' 剩余' : ' has');
@@ -857,20 +895,45 @@ struct UsagePlanHeadline {
     return usageLimitsFullestShare(this.fullest, this.language, this.displayMode);
   }
 
+  /** Each pool with its share. They wrap, and only a long name is shortened, never the share. */
+  @Builder
+  private PoolShares() {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+      ForEach(this.pools(), (pool: UsageLimitsPool) => {
+        Row({ space: 5 }) {
+          UsageLimitsRings({
+            windows: [pool.window],
+            palette: this.palette,
+            ringSize: 15,
+            showRemaining: this.displayMode === 'left',
+          });
+          Text(pool.name ?? '').fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(500)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 180 });
+          Text(this.poolShare(pool)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(500);
+        }.margin({ right: 14 });
+      }, (pool: UsageLimitsPool): string => `${this.poolText(pool)}:${pool.window.level}`);
+    }.width('100%').padding({ left: 25 });
+  }
+
   build() {
-    Row({ space: 5 }) {
-      AgentBubble({ agentId: this.fullest.card.agentId, agentName: this.fullest.title, isDark: this.palette.app === '#141416',
-        bubbleColor: '#00000000', bubbleSize: 20 });
-      Text(this.leadText()).fontSize(scaledFont(15, this.textSizeIndex))
-        .fontColor(this.palette.ink2).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
-      UsageLimitsRings({
-        windows: [this.fullest.window],
-        palette: this.palette,
-        ringSize: 15,
-        showRemaining: this.displayMode === 'left',
-      });
-      Text(this.period()).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(500);
-    }.width('100%').padding({ left: 4, top: 6 }).accessibilityGroup(true)
-      .accessibilityText(usageLimitsFullestLine(this.fullest, this.language, this.displayMode))
+    Column({ space: 2 }) {
+      Row({ space: 5 }) {
+        AgentBubble({ agentId: this.fullest.card.agentId, agentName: this.fullest.title, isDark: this.palette.app === '#141416',
+          bubbleColor: '#00000000', bubbleSize: 20 });
+        Text(this.leadText()).fontSize(scaledFont(15, this.textSizeIndex))
+          .fontColor(this.palette.ink2).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+        if (this.pools().length === 0) {
+          UsageLimitsRings({
+            windows: [this.fullest.window],
+            palette: this.palette,
+            ringSize: 15,
+            showRemaining: this.displayMode === 'left',
+          });
+          Text(this.period()).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(500);
+        }
+      }.width('100%');
+      if (this.pools().length > 0) this.PoolShares();
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 4, top: 6 }).accessibilityGroup(true)
+      .accessibilityText(this.spoken())
   }
 }

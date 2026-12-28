@@ -1,7 +1,7 @@
 import type { ConfigChoice, RoleSuggests, SessionConfig, YuyuRole } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { AttachmentDraft } from './AttachmentDraft';
 import type { DraftOptions } from './ComposerDrafts';
-import { harnessIdOf, isBooleanOption } from '../../../../../yuyu_kit/src/main/ets/index';
+import { harnessIdOf, isBooleanOption, optionTakes } from '../../../../../yuyu_kit/src/main/ets/index';
 
 export interface SessionRole {
   hostId: string;
@@ -9,10 +9,28 @@ export interface SessionRole {
   hints: RoleSuggests;
 }
 
+/** Something a workflow handed in, by its link. */
+export interface CarriedDocument {
+  link: string;
+  name: string;
+}
+
+/** What a new conversation goes on with: the results of a workflow, and the user's own draft before them. */
+export interface CarriedWork {
+  /** The computer the documents are on. */
+  hostId: string;
+  documents: CarriedDocument[];
+  /** What the box held at first, to tell when the user has written something else. */
+  offered: string;
+  /** The part of it that was being written already, which stays the draft until this is sent. */
+  before: string;
+}
+
 // A starter from the marketplace lives only as long as its navigation entry.
 export interface SessionTrial {
   id: number;
   text: string;
+  carried?: CarriedWork;
   box?: AttachmentDraft;
   changed?: () => void;
   closed?: boolean;
@@ -25,6 +43,7 @@ export interface SessionRoleDraft {
   revision?: number;
   selected?: SessionRole;
   options?: DraftOptions;
+  draftEffortId?: string;
   needsProject?: boolean;
   trial?: SessionTrial;
 }
@@ -38,7 +57,8 @@ export function currentSessionRole(selected: SessionRole | null, hostId: string,
   const previous = selected.role;
   const role = roles.find((r: YuyuRole): boolean => r.ref === previous.ref &&
     r.origin.kind === previous.origin.kind && r.origin.id === previous.origin.id);
-  return role === undefined ? null : { hostId, role, hints: selected.hints };
+  // Re-read the suggestions even when the reference is unchanged. Manual picks live in the draft.
+  return role === undefined ? null : chooseSessionRole(hostId, role);
 }
 
 export function roleAgent(wanted: string | undefined, agents: string[]): string | undefined {
@@ -63,7 +83,9 @@ function suggest(options: SessionConfig[], picks: Picks, category: string, wante
   const key = wanted?.trim().toLowerCase();
   if (!key) return false;
   const option = options.find((o: SessionConfig): boolean => o.category === category && !isBooleanOption(o));
-  if (option === undefined || picks.has(option.id)) return false;
+  if (option === undefined) return false;
+  const manual = picks.get(option.id);
+  if (manual !== undefined && optionTakes(option, manual)) return false;
   const choice = option.choices.find((c: ConfigChoice): boolean => c.value.toLowerCase() === key) ??
     option.choices.find((c: ConfigChoice): boolean => c.name.toLowerCase() === key);
   if (choice === undefined) return false;
@@ -74,10 +96,26 @@ function suggest(options: SessionConfig[], picks: Picks, category: string, wante
 // Resolve hints against the latest options without persisting them as the user's own picks.
 // The model may change the available efforts, so resolve it first.
 export function roleConfig(selected: SessionRole, picks: Picks, resolve: (picks: Picks) => SessionConfig[],
-  allowModel: boolean): SessionConfig[] {
+  allowModel: boolean, cachedLevels?: Set<string>): SessionConfig[] {
   const effective = new Map<string, string | boolean>(picks);
   let options = resolve(effective);
-  if (allowModel && suggest(options, effective, 'model', selected.hints.model)) options = resolve(effective);
-  if (suggest(options, effective, 'thought_level', selected.hints.effort)) options = resolve(effective);
+  const switched = allowModel && suggest(options, effective, 'model', selected.hints.model);
+  if (switched) options = resolve(effective);
+  const level = options.find((o: SessionConfig): boolean => o.category === 'thought_level');
+  if (level === undefined) return options;
+  const manual = effective.get(level.id);
+  if (manual !== undefined && optionTakes(level, manual)) return options;
+  if (suggest(options, effective, 'thought_level', selected.hints.effort)) return resolve(effective);
+  if (!switched) return options;
+
+  // An incompatible pick must not hide the prepared level or turn a cached default into a pick.
+  const base = new Map<string, string | boolean>(picks);
+  base.delete(level.id);
+  const original = resolve(base).find((o: SessionConfig): boolean => o.category === 'thought_level');
+  if (original && optionTakes(level, original.value)) {
+    effective.set(level.id, original.value);
+    return resolve(effective);
+  }
+  cachedLevels?.add(level.id);
   return options;
 }

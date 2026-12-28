@@ -3,11 +3,15 @@
 
 import { isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import type { SettingFacts, SettingsCallAnswer } from '@shared/host-control'
+import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
+import type { SettingsFile } from '@shared/settings'
+import { t } from './i18n'
 import type { MarketKeys } from './market-keys'
 import type { SettingsStore } from './settings'
 
 export interface SettingsOwner {
-  settings: Pick<SettingsStore, 'get' | 'update'> & Partial<Pick<SettingsStore, 'confirmMcpKeys'>>
+  settings: Pick<SettingsStore, 'get' | 'update'> &
+    Partial<Pick<SettingsStore, 'confirmMcpKeys' | 'saveMcpProjects'>>
   /** Only the daemon accepts plugin confirmations through the host. */
   marketKeys?: Pick<MarketKeys, 'confirm'>
   /** The desktop app, whose window's and computer's rows apply. */
@@ -24,6 +28,44 @@ export interface SettingsOwner {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Keep the device's editor identity scoped to the synchronous publication of a change. */
+export function applySettingsChange(
+  settings: SettingsOwner['settings'],
+  patch: unknown,
+  options: { plugins?: boolean; copies?: boolean } = {},
+  publish: <T>(apply: () => T) => T = (apply) => apply(),
+  beforeWrite?: () => void,
+): SettingsFile | Promise<SettingsFile> {
+  if (
+    isRecord(patch) &&
+    isRecord(patch.marketplace) &&
+    patch.marketplace.mcpProjects !== undefined
+  ) {
+    if (!settings.saveMcpProjects) throw new Error('Cannot save MCP project scope')
+    return settings.saveMcpProjects(patch, publish, beforeWrite)
+  }
+  return publish(() => {
+    beforeWrite?.()
+    return settings.update(patch, options)
+  })
+}
+
+/** Directory checks and queued project edits may outlive a newer local settings change. */
+export function applyRemoteSettingsChange(
+  settings: SettingsOwner['settings'],
+  patch: Record<string, unknown>,
+  keys: Pick<MarketKeys, 'editedBy'>,
+  deviceId: string,
+): SettingsFile | Promise<SettingsFile> {
+  return applySettingsChange(
+    settings,
+    patch,
+    {},
+    (apply) => keys.editedBy(deviceId, apply),
+    () => assertRemoteSettingsPatchAllowed(settings.get(), patch),
+  )
 }
 
 export async function answerSettingsCall(
@@ -78,8 +120,24 @@ export async function answerSettingsCall(
   } else if (call.kind === 'change') {
     const plugins = call.plugins === true
     try {
-      await owner.beforeChange?.(call.patch, { plugins })
-      owner.settings.update(call.patch, { plugins, copies: call.copies === true })
+      const { patch } = call
+      const check = () => {
+        if (call.remote === true && isRecord(patch)) {
+          assertRemoteSettingsPatchAllowed(owner.settings.get(), patch, t)
+        }
+      }
+      check()
+      await owner.beforeChange?.(patch, { plugins })
+      await applySettingsChange(
+        owner.settings,
+        patch,
+        {
+          plugins,
+          copies: call.copies === true,
+        },
+        undefined,
+        check,
+      )
     } catch (error) {
       return { error: (error as Error).message }
     }
@@ -95,4 +153,16 @@ export async function answerSettingsCall(
     result: { file: owner.settings.get(), desktop: owner.desktop, facts },
     ...(addedAgentId !== undefined ? { addedAgentId } : {}),
   }
+}
+
+export function writesHostSettings(method: string): boolean {
+  return (
+    (method.startsWith('settings.') && method !== 'settings.get') ||
+    method === 'remote.useOwnRelay' ||
+    method === 'remote.addOwnRelay' ||
+    method === 'remote.updateOwnRelay' ||
+    method === 'remote.removeOwnRelay' ||
+    method === 'remote.reorderRelays' ||
+    method === 'remote.setRelayMode'
+  )
 }

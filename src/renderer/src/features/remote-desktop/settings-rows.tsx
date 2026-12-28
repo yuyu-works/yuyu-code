@@ -1,14 +1,17 @@
 // Settings › Remote access › Remote Desktop: whether this computer may be controlled, what macOS has
 // to allow for it, and how a session behaves.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { remoteDesktopSwitch, type RemoteDesktopHostStatus } from '@shared/remote-desktop'
+import { PRIVACY_SCREEN } from '@shared/yuyu/features'
 import type { GroupDef, RowDef } from '@renderer/features/settings/model'
 import { GroupNote } from '@renderer/features/settings/rows'
+import { permissionDescription } from '@renderer/lib/mac-permissions'
 import { isMac } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
+import { PrivacyControl } from './privacy-control'
 import { Permission, Quality, SwitchText, Toggle } from './settings-controls'
 
 /** How often macOS is asked again while the user is in System Settings. */
@@ -50,12 +53,45 @@ function useOwnStatus(here: boolean, on: boolean): [Status, (status: Status) => 
   return [status, setStatus]
 }
 
+function usePrivacyInfo(enabled: boolean) {
+  const shown = useViewStore((s) => enabled && s.settings.open && s.settings.section === 'remote')
+  const [info, setInfo] = useState<{ supported: boolean; thumbnail: string | null }>({
+    supported: true,
+    thumbnail: null,
+  })
+  const revision = useRef(0)
+  useEffect(() => {
+    if (!shown) return
+    const read = revision.current
+    let live = true
+    window.kettu.remoteDesktop.request('remoteDesktop.privacyInfo', {}).then(
+      (next) => {
+        if (live && read === revision.current) setInfo(next)
+      },
+      () => {
+        // A helper still starting has not answered whether it supports covers.
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [shown])
+  return {
+    ...info,
+    picked(thumbnail: string) {
+      revision.current++
+      setInfo({ supported: true, thumbnail })
+    },
+  }
+}
+
 /** The rows, on a Mac or a Windows computer's own page. The rest follow once it is on. */
 export function useRemoteDesktopRows(here: boolean): RowDef[] {
   const { t } = useTranslation('settings')
   const on = useSettingsStore((s) => s.loaded && remoteDesktopSwitch(s.settings) === true)
   const reachable = useSettingsStore((s) => s.settings.remote.enabled)
   const [status, setStatus] = useOwnStatus(here, on)
+  const privacy = usePrivacyInfo(PRIVACY_SCREEN && here && on)
   if (!here) return []
 
   const noProgram = status !== null && !status.installed
@@ -82,12 +118,26 @@ export function useRemoteDesktopRows(here: boolean): RowDef[] {
   const permissions: RowDef[] = [
     {
       id: 'remote-desktop-screen-recording',
+      ...(isMac && {
+        description: permissionDescription(
+          t('remote.remoteDesktop.screenRecording.description'),
+          'screen-recording',
+          status?.permissions.screenRecording === true,
+        ),
+      }),
       setting: 'remote.remote-desktop-screen-recording',
       group,
       render: () => <Permission kind="screenRecording" status={status} onStatus={setStatus} />,
     },
     {
       id: 'remote-desktop-accessibility',
+      ...(isMac && {
+        description: permissionDescription(
+          t('remote.remoteDesktop.accessibility.description'),
+          'accessibility',
+          status?.permissions.accessibility === true,
+        ),
+      }),
       setting: 'remote.remote-desktop-accessibility',
       group,
       render: () => <Permission kind="accessibility" status={status} onStatus={setStatus} />,
@@ -102,6 +152,17 @@ export function useRemoteDesktopRows(here: boolean): RowDef[] {
       group,
       render: () => <Quality label={t('remote.remoteDesktop.quality.name')} />,
     },
+    ...(PRIVACY_SCREEN && privacy.supported
+      ? [
+          {
+            id: 'remote-desktop-privacy',
+            setting: 'remote.remote-desktop-privacy',
+            group,
+            layout: 'block',
+            render: (text) => <PrivacyControl text={text} {...privacy} />,
+          } satisfies RowDef,
+        ]
+      : []),
     {
       id: 'remote-desktop-lock',
       setting: 'remote.remote-desktop-lock',

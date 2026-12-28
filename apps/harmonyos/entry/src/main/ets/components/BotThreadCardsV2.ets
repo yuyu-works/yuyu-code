@@ -12,6 +12,8 @@
 
 import { showAppAlert } from '../state/AppAlert';
 import {
+  AnswerNotShown,
+  AnswerPause,
   botChatForSessionId,
   botDeliveryAwaitsAction,
   botGrantLevelsUpTo,
@@ -31,12 +33,14 @@ import {
   permissionAllows,
   ASKED_ACCESS_FOLD_LIMIT,
   askedAccess,
+  rejectOnceFirst,
   boxAllowStep,
   foldedAllowStep,
   listHasHidden,
   permissionDiffs,
   permissionEditContentMissing,
   permissionOpenKey,
+  permissionToVerify,
   approvalCardCopy,
   formatCardBytes,
   handoffSettledText,
@@ -89,7 +93,12 @@ import type {
   BotNoticeDisplay,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { RequestPlanEdit } from '../state/RequestStore';
 import { backSteps } from '../state/BackSteps';
+import { botActionFailedLead, formatBotActionFailure } from '../state/BotActionFeedback';
+import { ownAnswers } from '../state/HostSessions';
+import { evaluateAnswerOutcome } from '../state/RequestAnswerFeedback';
+import type { AnswerOutcome } from '../state/RequestAnswerFeedback';
 import { discardQuestion } from '../state/WorktreeQuestions';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -106,6 +115,7 @@ import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { agentMarkMedia } from './AgentMark';
 import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
+import { ANSWER_WAIT_OPACITY } from './AnswerSwitch';
 import { BotAvatarView } from './BotAvatarView';
 import { BotMiniTag, BotSourceBadge } from './BotBadges';
 import { BotDeliverableList } from './BotDeliverableList';
@@ -120,15 +130,16 @@ import type { BotJobSheetRequest } from './PersonalAgentSheets';
 import { PlanApprovalCard } from './PlanApprovalCard';
 import { QuestionCard } from './QuestionCard';
 import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
+import { ChoiceMenu } from './ChoiceMenu';
+import type { ChoiceMenuItem } from './ChoiceMenu';
 import { botRemovalDetails, botRemovalResult, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { confirmAllowUnseen, ExpandableCode, PermissionTargetBox } from './PermissionTargetBox';
 import { TurnDots } from './TurnDots';
 import { askWorktreeRemoval } from './WorktreeRemovalSheet';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
-import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { botAsksText, personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
 import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
@@ -381,7 +392,7 @@ export struct BotDeliveryCard {
       {
         groupKey: 'delivery',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -402,7 +413,7 @@ export struct BotDeliveryCard {
       {
         groupKey: 'delivery',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -812,7 +823,7 @@ export struct BotTargetAccessCard {
       {
         groupKey: 'target_access',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -820,14 +831,18 @@ export struct BotTargetAccessCard {
     );
   }
 
+  private levelMenuItems(): ChoiceMenuItem[] {
+    return botGrantLevelsUpTo(botTargetAccessRequestedLevel(this.entry)).map((lvl: BotGrantLevel): ChoiceMenuItem => ({
+      key: `lvl-${lvl}`,
+      label: grantLevelTitle(lvl, this.lang),
+      selected: this.chosenLevel === lvl,
+      action: (): void => { this.chosenLevel = minBotGrantLevel(lvl, botTargetAccessRequestedLevel(this.entry)); },
+    }));
+  }
+
   @Builder
   private LevelMenu() {
-    Menu() {
-      ForEach(botGrantLevelsUpTo(botTargetAccessRequestedLevel(this.entry)), (lvl: BotGrantLevel) => {
-        MenuItem({ content: (this.chosenLevel === lvl ? '✓ ' : '') + grantLevelTitle(lvl, this.lang) })
-          .onClick((): void => { this.chosenLevel = lvl; });
-      }, (lvl: BotGrantLevel): string => lvl);
-    }
+    ChoiceMenu({ items: this.levelMenuItems(), lang: this.lang });
   }
 
   build() {
@@ -1252,7 +1267,7 @@ export struct BotSshAccessCard {
       {
         groupKey: 'ssh_access',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -1552,7 +1567,7 @@ export struct BotChannelReplyCard {
       {
         groupKey: 'channel_reply',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -1833,6 +1848,7 @@ export struct BotWorkRequestCard {
   @Prop lang: AppLanguage = 'en';
   /** Stands in the Bot's chat, and not in Overview or the Needs you panel. */
   @Prop inThread: boolean = false;
+  planEdit?: RequestPlanEdit;
   onOpenArtifactLink?: (url: string, hostId: string) => void;
   @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
@@ -1842,6 +1858,11 @@ export struct BotWorkRequestCard {
   });
   @State openedKey: string = '';
   @State accessOpenedKey: string = '';
+  @State answersWait: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+  });
   onOpenSession: (fullSessionId: string) => void = () => {};
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
@@ -1858,6 +1879,7 @@ export struct BotWorkRequestCard {
 
   aboutToDisappear(): void {
     this.closed = true;
+    this.pause.dispose();
     this.pendingActions.dispose();
   }
 
@@ -1873,6 +1895,14 @@ export struct BotWorkRequestCard {
     return this.pendingActions.isShowingSpinner(`opt:${optionId}`);
   }
 
+  aboutToAppear(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
   private isDestructiveWorkPermission(): boolean {
     return this.entry.permission !== undefined && isDestructivePermission(this.entry.permission);
   }
@@ -1882,7 +1912,9 @@ export struct BotWorkRequestCard {
   }
 
   private setTargetOpen(open: boolean): void {
+    const wasOpen = this.targetOpen();
     this.openedKey = open && this.entry.permission !== undefined ? permissionOpenKey(this.entry.permission) : '';
+    if (open && !wasOpen && botWorkRequestWaits(this.entry)) this.pause.reveal();
   }
 
   private accessOpen(): boolean {
@@ -1890,6 +1922,7 @@ export struct BotWorkRequestCard {
   }
 
   private setAccessOpen(open: boolean): void {
+    if (open && !this.accessOpen()) this.pause.reveal();
     this.accessOpenedKey = open && this.entry.permission !== undefined ? permissionOpenKey(this.entry.permission) : '';
   }
 
@@ -1912,9 +1945,10 @@ export struct BotWorkRequestCard {
   }
 
   private async choose(permission: PermissionRequest, option: PermissionOption): Promise<void> {
+    if (this.answersWait) return;
     const shown = this.entry.permission;
-    const key = permissionOpenKey(permission);
-    if (shown === undefined || !botWorkRequestWaits(this.entry) || permissionOpenKey(shown) !== key) return;
+    const key = permissionToVerify(permission, option.optionId);
+    if (key === undefined || !botWorkRequestWaits(this.entry) || permissionToVerify(shown, option.optionId) !== key) return;
     if (permissionAllows(option.kind)) {
       const step = this.allowStep();
       if (step === 'warn') {
@@ -1925,7 +1959,7 @@ export struct BotWorkRequestCard {
         }, (): boolean => {
           const now = this.entry.permission;
           return !this.closed && this.hostId === hostId && this.sessionId === sessionId &&
-            now !== undefined && botWorkRequestWaits(this.entry) && permissionOpenKey(now) === key;
+            now !== undefined && botWorkRequestWaits(this.entry) && permissionToVerify(now, option.optionId) === key;
         });
         return;
       }
@@ -1946,11 +1980,12 @@ export struct BotWorkRequestCard {
     const rs = requestStrings(this.lang);
     if (opt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return rs.alwaysAllowForBot;
     if (opt.optionId === KETTU_ALLOW_SESSION_OPTION_ID) return rs.allowForSession;
+    if (opt.kind === 'reject_always') return rs.alwaysDeny;
     return permissionOptionLabel(opt, this.lang);
   }
 
   private visibleWorkOptions(): PermissionOption[] {
-    const opts = this.entry.permission?.options ?? [];
+    const opts = rejectOnceFirst(this.entry.permission?.options ?? []);
     const filtered = this.isDestructiveWorkPermission()
       ? opts.filter((o: PermissionOption): boolean => o.kind !== 'allow_always')
       : opts;
@@ -2038,7 +2073,7 @@ export struct BotWorkRequestCard {
   }
 
   private async respond(requestId: string, optionId: string): Promise<void> {
-    if (!this.store.isHostConnected(this.hostId)) return;
+    if (this.isBusy() || this.answersWait || !this.hostForeground || !this.store.isHostConnected(this.hostId)) return;
     this.actionError = '';
     await this.pendingActions.run(
       `opt:${optionId}`,
@@ -2046,7 +2081,8 @@ export struct BotWorkRequestCard {
       {
         groupKey: 'work_req',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          if (err instanceof AnswerNotShown) return;
+          const msg = formatBotActionFailure(botActionFailedLead('bot_answer_request', this.lang), timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -2054,11 +2090,37 @@ export struct BotWorkRequestCard {
     );
   }
 
+  private finishReply(outcome: AnswerOutcome | void): void {
+    // Older calls also return without sending when the host restricts a reply.
+    if (typeof outcome !== 'object' || this.closed) return;
+    const decision = evaluateAnswerOutcome(outcome, this.lang);
+    if (decision.kind === 'failed') throw new Error(decision.message);
+    if (decision.kind === 'accepted') this.onAnswered();
+  }
+
   private async sendPermission(requestId: string, optionId: string, note?: string): Promise<void> {
-    const currentId = this.entry.permission?.requestId ?? this.planOrForm()?.requestId;
-    if (currentId !== undefined && currentId !== requestId) return;
-    await this.store.resolvePermission(this.sessionId, requestId, optionId, note, this.check);
-    this.onAnswered();
+    const permission = this.planOrForm() ?? this.entry.permission;
+    const key = permissionToVerify(permission, optionId);
+    if (this.closed || !this.hostForeground || this.answersWait || !botWorkRequestWaits(this.entry) ||
+      permission?.requestId !== requestId || key === undefined || !this.store.isHostConnected(this.hostId)) return;
+    const sessionId = this.sessionId;
+    const hostId = this.hostId;
+    const check = this.check;
+    const stillShown = (sentTo: string): void => {
+      if (this.closed || !this.hostForeground || this.answersWait || this.hostId !== hostId ||
+        this.sessionId !== sessionId || sentTo !== requestId || !botWorkRequestWaits(this.entry) ||
+        permissionToVerify(this.planOrForm() ?? this.entry.permission, optionId) !== key) {
+        throw new AnswerNotShown('');
+      }
+      check?.(sentTo);
+    };
+    const outcome = await this.store.resolvePermissionOutcome(sessionId, requestId, optionId, note, stillShown);
+    if (this.closed || this.hostId !== hostId || this.sessionId !== sessionId ||
+      (this.planOrForm() ?? this.entry.permission)?.requestId !== requestId) return;
+    if (outcome.status === 'failed') {
+      throw new Error(outcome.error ?? botActionFailedLead('bot_answer_request', this.lang));
+    }
+    if (outcome.status === 'answered') this.onAnswered();
   }
 
   build() {
@@ -2227,14 +2289,16 @@ export struct BotWorkRequestCard {
           isDark: this.isDark,
           nested: true,
           onSubmit: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
-            if (this.entry.step?.question?.requestId !== requestId) return;
-            await this.store.submitQuestion(this.sessionId, requestId, answers, this.check);
-            this.onAnswered();
+            if (this.closed || !this.hostForeground || this.answersWait || this.entry.step?.question?.requestId !== requestId) return;
+            const sessionId = this.sessionId;
+            const outcome = await this.store.submitQuestion(sessionId, requestId, answers, this.check);
+            if (sessionId === this.sessionId && this.entry.step?.question?.requestId === requestId) this.finishReply(outcome);
           },
         });
       } else if (this.planOrForm()?.plan !== undefined) {
         PlanApprovalCard({
           request: this.planOrForm()!,
+          planEdit: this.planEdit,
           onOpenArtifactLink: this.onOpenArtifactLink !== undefined && this.workHostId().length > 0
             ? (url: string): void => this.onOpenArtifactLink?.(url, this.workHostId()) : undefined,
           palette: this.cardPalette(),
@@ -2253,9 +2317,10 @@ export struct BotWorkRequestCard {
           online: this.store.isHostConnected(this.hostId),
           isDark: this.isDark,
           onSubmitForm: async (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> => {
-            if (this.planOrForm()?.requestId !== requestId) return;
-            await this.store.submitElicitationForm(this.sessionId, requestId, values, this.check);
-            this.onAnswered();
+            if (this.closed || !this.hostForeground || this.answersWait || this.planOrForm()?.requestId !== requestId) return;
+            const sessionId = this.sessionId;
+            const outcome = await this.store.submitElicitationForm(sessionId, requestId, values, this.check);
+            if (sessionId === this.sessionId && this.planOrForm()?.requestId === requestId) this.finishReply(outcome);
           },
           onRespondOption: (requestId: string, optionId: string): Promise<void> => this.sendPermission(requestId, optionId),
         });
@@ -2288,7 +2353,23 @@ export struct BotWorkRequestCard {
                     },
                   })
                   .borderRadius(10)
-                  .enabled(!this.isBusy() && this.store.isHostConnected(this.hostId))
+                  .enabled(!this.isBusy() && !this.answersWait && this.store.isHostConnected(this.hostId))
+                  .onClick((): void => {
+                    if (this.entry.permission !== undefined) {
+                      void this.choose(this.entry.permission, opt);
+                    }
+                  });
+              } else if (opt.kind === 'reject_always') {
+                Button(this.workOptionLabel(opt))
+                  .layoutWeight(1)
+                  .height(36)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.cardPalette().dangerStrong)
+                  .backgroundColor(this.cardPalette().card)
+                  .border({ width: 1, color: this.cardPalette().dangerBorder })
+                  .borderRadius(10)
+                  .enabled(!this.isBusy() && !this.answersWait && this.store.isHostConnected(this.hostId))
                   .onClick((): void => {
                     if (this.entry.permission !== undefined) {
                       void this.choose(this.entry.permission, opt);
@@ -2315,14 +2396,14 @@ export struct BotWorkRequestCard {
                   .height(36)
                   .backgroundColor(opt.tone === 'primary' ? this.cardPalette().primaryBg : (opt.tone === 'danger' ? this.cardPalette().dangerTint : this.cardPalette().subtle))
                   .borderRadius(10)
-                  .enabled(!this.isBusy() && this.store.isHostConnected(this.hostId))
+                  .enabled(!this.isBusy() && !this.answersWait && this.store.isHostConnected(this.hostId))
                   .onClick((): void => {
                     if (this.entry.permission !== undefined) {
                       void this.choose(this.entry.permission, opt);
                     }
                   });
               }
-            }, (opt: PermissionOption): string => `${opt.optionId}:${this.isDestructiveWorkPermission() ? 1 : 0}`);
+            }, (opt: PermissionOption): string => `${this.entry.permission?.requestId}:${opt.optionId}:${opt.kind}:${this.isDestructiveWorkPermission() ? 1 : 0}`);
 
             if (this.allowStep() === 'open' || this.allowStep() === 'elsewhere') {
               Button(this.allowStep() === 'open' ? requestStrings(this.lang).targetOpen : requestStrings(this.lang).open)
@@ -2333,7 +2414,10 @@ export struct BotWorkRequestCard {
                 .fontColor(this.cardPalette().primaryInk)
                 .backgroundColor(this.cardPalette().primaryBg)
                 .borderRadius(10)
+                .enabled(!this.answersWait)
                 .onClick((): void => {
+                  if (this.answersWait) return;
+                  if (this.allowStep() === 'open') this.setTargetOpen(true);
                   if (this.allowStep() === 'open') { this.setTargetOpen(true); this.setAccessOpen(true); }
                   else this.onOpenSession(this.fullWorkSessionId());
                 });
@@ -2360,7 +2444,7 @@ export struct BotWorkRequestCard {
             .backgroundColor(this.cardPalette().controlTint)
             .border({ width: 0.5, color: this.cardPalette().control })
             .borderRadius(10)
-            .enabled(!this.isBusy() && this.store.isHostConnected(this.hostId))
+            .enabled(!this.isBusy() && !this.answersWait && this.store.isHostConnected(this.hostId))
             .onClick((): void => {
               const mcpOpt = this.botMcpWorkOption();
               if (this.entry.permission !== undefined && mcpOpt !== undefined) {
@@ -2369,7 +2453,9 @@ export struct BotWorkRequestCard {
             });
           }
         }
-        .width('100%');
+        .width('100%')
+        .enabled(!this.answersWait)
+        .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1);
       } else if (this.entry.permissionResult !== undefined) {
         Text(this.resultLabel())
           .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -2451,7 +2537,7 @@ export struct BotWorkReadOnlyBar {
       },
       {
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -2500,7 +2586,7 @@ export struct BotWorkReadOnlyBar {
     const reqs: BotRequest[] = bid !== undefined && bid.length > 0
       ? this.store.requestsForBot(homeHostId, bid)
       : this.store.botRequests.filter((r: BotRequest): boolean => r.hostId === homeHostId);
-    const matchedReq = findBotWorkRequest(reqs, this.rawSessionId(), this.botRef()?.requestId);
+    const matchedReq = findBotWorkRequest(reqs, this.rawSessionId(), this.botRef()?.requestId, this.sessionHostId());
     const agentId = this.summary?.agentId ?? this.thread.agentId ?? '';
     return resolveBotWorkExecutionLevel(agentId, matchedReq, this.thread.config);
   }
@@ -2562,7 +2648,7 @@ export struct BotWorkReadOnlyBar {
       },
       {
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },

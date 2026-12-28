@@ -31,6 +31,7 @@ import type { GitHubDetail } from '../state/GitFilesProtocol';
 import { instanceStore } from '../state/InstanceStore';
 import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { referenceStateLabel } from './GitHubReferenceChip';
@@ -40,12 +41,19 @@ import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
 import { TurnDots } from './TurnDots';
 
+// Replace the entry on each edit so a pending draft or receipt can recognize newer text.
+// An empty string is an intentional deletion.
+export interface GitSheetText {
+  title?: string;
+  body?: string;
+}
+
 // MARK: - CommitSheet
 
 @Component
 export struct CommitSheet {
   @ObjectLink store: AppStore;
-  current: () => boolean = (): boolean => true;
+  current: (result?: GitRepoStatus) => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop status: GitRepoStatus;
@@ -59,6 +67,8 @@ export struct CommitSheet {
   @State private description: string = '';
   @State private drafting: boolean = false;
   @State private aiDraftedSummary: string = '';
+  beginDraft?: () => Map<string, GitSheetText>;
+  private edits: Map<string, GitSheetText> = new Map();
   @State private submitting: boolean = false;
   @State private errorText: string = '';
   onDone: (nextStatus: GitRepoStatus) => void = () => {};
@@ -68,7 +78,15 @@ export struct CommitSheet {
     this.selectedPaths = this.initialSelectedPaths.length > 0
       ? this.initialSelectedPaths.slice()
       : this.files.map((f: GitChangedFileItem): string => f.path);
-    void this.draftMessageWithAi();
+    if (!this.current()) return;
+    if (this.beginDraft) this.edits = this.beginDraft();
+    const text = this.edits.get('commit');
+    if (text) {
+      this.summary = text.title ?? '';
+      this.description = text.body ?? '';
+    } else {
+      void this.draftMessageWithAi();
+    }
   }
 
   private copy() {
@@ -88,17 +106,17 @@ export struct CommitSheet {
   }
 
   private async draftMessageWithAi(): Promise<void> {
-    if (this.selectedPaths.length === 0 || this.drafting) return;
+    if (this.selectedPaths.length === 0 || this.drafting || !this.current()) return;
+    const previous = this.edits.get('commit');
     this.drafting = true;
     try {
       const drafted = await this.store.gitDraftCommitMessage(this.hostId, this.projectPath, this.selectedPaths);
-      if (drafted !== null && drafted.trim().length > 0) {
+      if (this.current() && previous === this.edits.get('commit') && drafted !== null && drafted.trim().length > 0) {
         const parts = splitCommitMessage(drafted);
-        if (this.summary.trim().length === 0 || this.summary === this.aiDraftedSummary) {
-          this.summary = parts.summary;
-          this.description = parts.description;
-          this.aiDraftedSummary = parts.summary;
-        }
+        this.summary = parts.summary;
+        this.description = parts.description;
+        this.aiDraftedSummary = parts.summary;
+        this.edits.delete('commit');
       }
     } catch {
       // Hosts < 0.1.10 or missing light agent fail silently per iOS spec.
@@ -108,33 +126,39 @@ export struct CommitSheet {
   }
 
   private async submit(andPush: boolean): Promise<void> {
-    if (!this.current()) return;
+    const current = this.current;
+    if (!current()) return;
     const msg = formatCommitMessage(this.summary, this.description);
     if (msg.length === 0 || this.selectedPaths.length === 0 || this.submitting) return;
     this.submitting = true;
     this.errorText = '';
+    const host = this.hostId;
+    const path = this.projectPath;
+    let committed: GitRepoStatus | undefined;
+    const submitted = this.edits.get('commit');
     try {
-      const committed = await this.store.gitCommitChanges(this.hostId, this.projectPath, msg, this.selectedPaths, this.current);
-      if (!this.current()) return;
-      let finalStatus = committed.status;
+      committed = (await this.store.gitCommitChanges(host, path, msg, this.selectedPaths, current)).status;
+      if (!current(committed)) return;
+      if (submitted === this.edits.get('commit')) this.edits.delete('commit');
+      let finalStatus = committed;
       if (andPush && this.canPush() && this.status.push !== null) {
         const remote = this.status.push.remote ?? this.status.remote?.name ?? 'origin';
         const branch = this.status.push.branch ?? this.status.head.branch ?? '';
         if (this.status.push.setUpstream === true || this.status.upstream === null) {
-          const pub = await this.store.gitPublishBranch(this.hostId, this.projectPath, remote, undefined, this.current);
+          const pub = await this.store.gitPublishBranch(host, path, remote, undefined, current);
           finalStatus = pub.status;
         } else if (branch.length > 0) {
-          const pushed = await this.store.gitPush(this.hostId, this.projectPath, remote, branch, undefined, this.current);
+          const pushed = await this.store.gitPush(host, path, remote, branch, undefined, current);
           finalStatus = pushed.status;
         }
       }
-      if (!this.current()) return;
+      if (!current(finalStatus)) return;
       this.store.showToast(this.language === 'zh-CN'
         ? (andPush ? '已提交并推送' : '已提交更改')
         : (andPush ? 'Committed and pushed' : 'Changes committed'));
       this.onDone(finalStatus);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      if (current(committed)) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.submitting = false;
     }
@@ -175,7 +199,11 @@ export struct CommitSheet {
                 .fontColor(this.palette.ink)
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
-                .onChange((val: string): void => { this.summary = val; });
+                .onChange((val: string): void => {
+                  if (val === this.summary || !this.current()) return;
+                  this.summary = val;
+                  this.edits.set('commit', { title: val, body: this.edits.get('commit')?.body });
+                });
               Row() {
                 if (this.drafting) {
                   TurnDots({ phase: 'read', color: this.palette.control, dotGridSize: 14 });
@@ -186,10 +214,7 @@ export struct CommitSheet {
               .width(32).height(32).borderRadius(10).backgroundColor(this.palette.controlTint)
               .justifyContent(FlexAlign.Center)
               .accessibilityText(this.copy().draftAgain)
-              .onClick((): void => {
-                this.aiDraftedSummary = this.summary;
-                void this.draftMessageWithAi();
-              });
+              .onClick((): void => { void this.draftMessageWithAi(); });
             }
             .width('100%')
             .alignItems(VerticalAlign.Center);
@@ -203,7 +228,11 @@ export struct CommitSheet {
               .backgroundColor(Color.Transparent)
               .height(84)
               .width('100%')
-              .onChange((val: string): void => { this.description = val; });
+              .onChange((val: string): void => {
+                if (val === this.description || !this.current()) return;
+                this.description = val;
+                this.edits.set('commit', { title: this.edits.get('commit')?.title, body: val });
+              });
           }
           .width('100%')
           .padding(12)
@@ -319,7 +348,7 @@ export struct CommitSheet {
 @Component
 export struct CreatePullRequestSheet {
   @ObjectLink store: AppStore;
-  current: () => boolean = (): boolean => true;
+  current: (result?: GitRepoStatus) => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop status: GitRepoStatus;
@@ -331,7 +360,8 @@ export struct CreatePullRequestSheet {
   @State private draft: boolean = false;
   @State private baseOptions: string[] = [];
   @State private drafting: boolean = false;
-  @State private userEdited: boolean = false;
+  beginDraft?: () => Map<string, GitSheetText>;
+  private edits: Map<string, GitSheetText> = new Map();
   @State private aiDrafted: boolean = false;
   @State private submitting: boolean = false;
   @State private errorText: string = '';
@@ -339,13 +369,21 @@ export struct CreatePullRequestSheet {
   onClose: () => void = () => {};
 
   aboutToAppear(): void {
+    if (!this.current()) return;
+    if (this.beginDraft) this.edits = this.beginDraft();
+    this.baseBranch = this.status.defaultBranch ?? 'main';
+    this.restoreEdits();
+    void this.loadBranchesAndDraft();
+  }
+
+  private restoreEdits(): void {
     const branch = this.status.head.branch ?? '';
     const subjects = this.status.commits.map((c: GitCommitSummary): string => c.subject);
     const suggested = suggestPullRequestDraft(branch, subjects);
-    this.title = suggested.title;
-    this.body = suggested.body;
-    this.baseBranch = this.status.defaultBranch ?? 'main';
-    void this.loadBranchesAndDraft();
+    const text = this.edits.get(this.baseBranch);
+    this.title = text?.title ?? suggested.title;
+    this.body = text?.body ?? suggested.body;
+    this.aiDrafted = false;
   }
 
   private copy() {
@@ -353,8 +391,10 @@ export struct CreatePullRequestSheet {
   }
 
   private async loadBranchesAndDraft(): Promise<void> {
+    if (!this.current()) return;
     try {
       const list: BranchList = await this.store.listGitBranches(this.hostId, this.projectPath);
+      if (!this.current()) return;
       const current = this.status.head.branch ?? '';
       const opts = list.branches
         .map((b: BranchInfo): string => b.name)
@@ -363,17 +403,21 @@ export struct CreatePullRequestSheet {
         opts.unshift(this.baseBranch);
       }
       this.baseOptions = opts;
-      if (this.baseBranch.length === 0 && opts.length > 0) this.baseBranch = opts[0];
+      if (this.baseBranch.length === 0 && opts.length > 0) {
+        this.baseBranch = opts[0];
+        this.restoreEdits();
+      }
     } catch { /* fallback to defaultBranch */ }
     await this.requestAiDraft();
   }
 
   private async requestAiDraft(): Promise<void> {
-    if (this.baseBranch.length === 0) return;
+    const base = this.baseBranch;
+    if (base.length === 0 || this.edits.has(base) || !this.current()) return;
     this.drafting = true;
     try {
-      const res = await this.store.gitPullRequestDraft(this.hostId, this.projectPath, this.baseBranch);
-      if (res !== null && !this.userEdited) {
+      const res = await this.store.gitPullRequestDraft(this.hostId, this.projectPath, base);
+      if (this.current() && res !== null && this.baseBranch === base && !this.edits.has(base)) {
         if (res.title.length > 0) this.title = res.title;
         if (res.body.length > 0) this.body = res.body;
         this.aiDrafted = true;
@@ -386,37 +430,44 @@ export struct CreatePullRequestSheet {
   }
 
   private async submit(): Promise<void> {
-    if (!this.current()) return;
+    const current = this.current;
+    if (!current()) return;
     const cleanTitle = this.title.trim();
     if (cleanTitle.length === 0 || this.baseBranch.length === 0 || this.submitting) return;
     this.submitting = true;
     this.errorText = '';
+    const host = this.hostId;
+    const path = this.projectPath;
+    let pushed: GitRepoStatus | undefined;
     try {
       const unpushed = this.status.upstream?.ahead ?? (this.status.upstream === null ? this.status.commits.length : 0);
       if (unpushed > 0 && this.status.push !== null && this.status.push.kind === 'remote') {
         const remote = this.status.push.remote ?? this.status.remote?.name ?? 'origin';
         const branch = this.status.push.branch ?? this.status.head.branch ?? '';
         if (this.status.push.setUpstream === true || this.status.upstream === null) {
-          await this.store.gitPublishBranch(this.hostId, this.projectPath, remote, undefined, this.current);
+          pushed = (await this.store.gitPublishBranch(host, path, remote, undefined, current)).status;
         } else if (branch.length > 0) {
-          await this.store.gitPush(this.hostId, this.projectPath, remote, branch, undefined, this.current);
+          pushed = (await this.store.gitPush(host, path, remote, branch, undefined, current)).status;
         }
       }
-      if (!this.current()) return;
+      if (!current(pushed)) return;
+      const base = this.baseBranch;
+      const submitted = this.edits.get(base);
       const created = await this.store.gitCreatePullRequest(
-        this.hostId,
-        this.projectPath,
+        host,
+        path,
         cleanTitle,
         this.body,
-        this.baseBranch,
+        base,
         this.draft,
-        this.current,
+        current,
       );
-      if (!this.current()) return;
+      if (!current(pushed)) return;
+      if (submitted === this.edits.get(base)) this.edits.delete(base);
       this.store.showToast(this.language === 'zh-CN' ? `已创建 PR #${created.number}` : `Created PR #${created.number}`);
       this.onCreated(created);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      if (current(pushed)) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.submitting = false;
     }
@@ -451,8 +502,9 @@ export struct CreatePullRequestSheet {
               .fontSize(15).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
               .borderRadius(12).padding(12)
               .onChange((val: string): void => {
+                if (val === this.title || !this.current()) return;
                 this.title = val;
-                this.userEdited = true;
+                this.edits.set(this.baseBranch, { title: val, body: this.edits.get(this.baseBranch)?.body });
               });
           }.alignItems(HorizontalAlign.Start).width('100%');
 
@@ -463,8 +515,9 @@ export struct CreatePullRequestSheet {
               .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
               .borderRadius(12).padding(12).height(128).width('100%')
               .onChange((val: string): void => {
+                if (val === this.body || !this.current()) return;
                 this.body = val;
-                this.userEdited = true;
+                this.edits.set(this.baseBranch, { title: this.edits.get(this.baseBranch)?.title, body: val });
               });
           }.alignItems(HorizontalAlign.Start).width('100%');
 
@@ -492,6 +545,7 @@ export struct CreatePullRequestSheet {
                     .onClick((): void => {
                       if (this.baseBranch !== b) {
                         this.baseBranch = b;
+                        this.restoreEdits();
                         void this.requestAiDraft();
                       }
                     });
@@ -582,7 +636,7 @@ export struct BranchSheet {
       const list = await this.store.listGitBranches(this.hostId, this.projectPath);
       this.branches = list.branches;
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.loading = false;
     }
@@ -611,7 +665,7 @@ export struct BranchSheet {
       this.store.showToast(this.language === 'zh-CN' ? `已切换到 ${name}` : `Switched to ${name}`);
       this.onSwitched(res.status);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.switching = false;
     }
@@ -756,7 +810,7 @@ export struct PublishRepoSheet {
       this.store.showToast(this.language === 'zh-CN' ? '已发布到 GitHub' : 'Published to GitHub');
       this.onPublished(res.status);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.submitting = false;
     }

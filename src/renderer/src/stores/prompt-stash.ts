@@ -6,6 +6,7 @@
 // compatible with legacy unscoped (`scopeKey: null`) items. Never auto-sends.
 
 import { create } from 'zustand'
+import type { BotView } from '@shared/bots'
 import {
   applyRestoreRemovedStashedPrompts,
   applySwapStashedPrompt,
@@ -40,7 +41,10 @@ import {
   type StashedPromptInput,
 } from '@shared/prompt-stash'
 import { randomId } from '@shared/random-id'
+import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
+import { BOT_DRAFT_PREFIX, isNewSessionDraft } from '@shared/sidebar-drafts'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
+import { useAccountStore } from './account'
 
 export {
   botEmptyPromptStashScopeKey,
@@ -74,7 +78,7 @@ interface PersistedPromptStash {
 }
 
 interface PromptStashStore {
-  /** All stashed prompt entries in reverse chronological order (newest first). */
+  /** Entries visible to the current account, newest first. */
   items: readonly StashedPrompt[]
 }
 
@@ -90,23 +94,89 @@ function nextStashId(used: ReadonlySet<string>): string {
 }
 
 function loadFromStorage(): StashedPrompt[] {
+  ensureSessionStorageMigrated()
   return parseStashedPrompts(readJson<unknown>(PROMPT_STASH_STORAGE_KEY, null))
 }
 
+/** Reloads in-memory prompt stash after Phase 2 storage migration cleans obsolete bare scopes. */
+export function reloadPromptStashFromStorage(): void {
+  latestItems()
+}
+
+export function botStashAccountId({ status } = useAccountStore.getState()): string | null {
+  return status?.state === 'signed-in' ? status.account.id : null
+}
+
+function botScope(scope: string | null | undefined): boolean | undefined {
+  if (!scope) return false
+  if (scope.startsWith(BOT_DRAFT_PREFIX) || scope.startsWith('new:bot:')) return true
+  return isNewSessionDraft(scope) ? false : isBotSession(scope)
+}
+
+function visible(entry: StashedPrompt): boolean {
+  // Old Bot stashes carry no proof of ownership. Neither the first sign-in nor a restore
+  // identifies their author. Keep them on disk, apart from genuinely unscoped entries.
+  if (entry.botAccountId === undefined) return botScope(entry.scopeKey) === false
+  return entry.botAccountId === botStashAccountId()
+}
+
+let isBotSession: (id: string) => boolean | undefined = () => undefined
+
+/** An unlisted session is unknown until the host supplies its summary. */
+export function setBotStashSessionLookup(lookup: (id: string) => boolean | undefined): void {
+  isBotSession = lookup
+  refreshStashVisibility()
+}
+
+function botOwner(
+  scope: string | null | undefined,
+  previous?: StashedPrompt,
+): Pick<StashedPrompt, 'botAccountId'> {
+  if (previous?.botAccountId !== undefined) return { botAccountId: previous.botAccountId }
+  if (botScope(scope) !== false) {
+    return { botAccountId: botStashAccountId() }
+  }
+  return {}
+}
+
+function writeIntact(items: readonly StashedPrompt[], compact = false): boolean {
+  if (items.length > MAX_STASHED_PROMPTS) return false
+  const raw = JSON.stringify({ version: 1, items })
+  if (raw.length * 2 <= MAX_STASH_BYTES && writeRaw(PROMPT_STASH_STORAGE_KEY, raw)) return true
+  if (!compact) return false
+  // A longer scope can exceed quota. The v1 reader already supplies empty lists and a null
+  // delegate. Omit only those top-level defaults, never content or another saved entry.
+  const smaller = items.map((item) =>
+    Object.fromEntries(
+      Object.entries(item).filter(
+        ([key, value]) =>
+          !(Array.isArray(value) && value.length === 0) &&
+          !(key === 'delegateTarget' && value === null),
+      ),
+    ),
+  )
+  const retry = JSON.stringify({ version: 1, items: smaller })
+  return retry.length * 2 <= MAX_STASH_BYTES && writeRaw(PROMPT_STASH_STORAGE_KEY, retry)
+}
+
 function persistItems(
-  items: readonly StashedPrompt[],
-  options?: { allowEviction?: boolean },
+  active: readonly StashedPrompt[],
+  options?: { allowEviction?: boolean; compact?: boolean },
 ): {
   kept: StashedPrompt[]
   evicted: StashedPrompt[]
   persisted: boolean
 } {
+  // Other accounts share this storage key. Never trim their entries to make a write fit.
+  const hidden = allItems.filter((item) => !visible(item))
+  const items = hidden.length
+    ? applyRestoreRemovedStashedPrompts(active, hidden, Infinity).kept
+    : active
   if (items.length === 0) {
     return { kept: [], evicted: [], persisted: removeKey(PROMPT_STASH_STORAGE_KEY) }
   }
-  if (options?.allowEviction === false) {
-    const raw = JSON.stringify({ version: 1, items: [...items] } satisfies PersistedPromptStash)
-    const persisted = raw.length * 2 <= MAX_STASH_BYTES && writeRaw(PROMPT_STASH_STORAGE_KEY, raw)
+  if (options?.allowEviction === false || hidden.length > 0) {
+    const persisted = writeIntact(items, options?.compact)
     return { kept: [...items], evicted: [], persisted }
   }
   const { raw, kept, evicted } = serializeStashedPrompts(items)
@@ -129,17 +199,32 @@ function persistItems(
 
 /** The entries localStorage held when this window last read or wrote it. */
 let stored: readonly StashedPrompt[] = loadFromStorage()
+let allItems = stored
 
 export const usePromptStashStore = create<PromptStashStore>()(() => ({
-  items: stored,
+  items: allItems.filter(visible),
 }))
+
+useAccountStore.subscribe((next, previous) => {
+  if (botStashAccountId(next) !== botStashAccountId(previous)) {
+    refreshStashVisibility()
+  }
+})
+
+export function refreshStashVisibility(): void {
+  const current = usePromptStashStore.getState().items
+  const items = allItems.filter(visible)
+  if (items.length !== current.length || items.some((item, i) => item !== current[i])) {
+    usePromptStashStore.setState({ items })
+  }
+}
 
 /**
  * Reads the stash again before a change, since another window may have written it without this one
  * hearing of it yet. Keeps this window's own changes that storage refused.
  */
 function latestItems(): readonly StashedPrompt[] {
-  const { items } = usePromptStashStore.getState()
+  const items = allItems
   const next = loadFromStorage()
   let merged = next
   if (items !== stored) {
@@ -156,19 +241,26 @@ function latestItems(): readonly StashedPrompt[] {
     merged = applyRestoreRemovedStashedPrompts(kept, unsaved, Infinity).kept
   }
   stored = next
-  usePromptStashStore.setState({ items: merged })
-  return merged
+  commitItems(merged, false)
+  return usePromptStashStore.getState().items
 }
 
 /** Shows `items` after a write; `persisted` tells whether localStorage holds them too. */
 function commitItems(items: readonly StashedPrompt[], persisted: boolean): void {
   if (persisted) stored = items
-  usePromptStashStore.setState({ items })
+  allItems = items
+  usePromptStashStore.setState({ items: items.filter(visible) })
 }
 
-/** Reads all stashed entries across all scopes (newest first). */
 export function stashedPrompts(): readonly StashedPrompt[] {
   return usePromptStashStore.getState().items
+}
+
+/** Cleanup must leave attachments referenced by hidden stashes alone. */
+export function retainStashedAttachmentIds(ids: Set<string>): void {
+  for (const entry of allItems) {
+    for (const item of entry.attachments) ids.add(item.attachment.id)
+  }
 }
 
 /** Reads stashed entries visible to `scopeKey` (own scope + legacy unscoped `scopeKey: null` items). */
@@ -177,9 +269,9 @@ export function stashedPromptsForScope(scopeKey: string | null | undefined): Sta
 }
 
 /** Collects all attachment IDs retained by stashed prompts grouped by hostId for startup TTL renewal. */
-export function stashedAttachmentIdsByHost(): Map<string | null, string[]> {
+export function stashedAttachmentIdsByHost(items = stashedPrompts()): Map<string | null, string[]> {
   const byHost = new Map<string | null, string[]>()
-  for (const entry of stashedPrompts()) {
+  for (const entry of items) {
     for (const { attachment, hostId } of entry.attachments) {
       const target = hostId ?? null
       const ids = byHost.get(target) ?? []
@@ -190,11 +282,130 @@ export function stashedAttachmentIdsByHost(): Map<string | null, string[]> {
   return byHost
 }
 
+/** Account and session reads may complete after the startup attachment check. */
+export function followStashedAttachments(
+  renew: (hostId: string | null, ids: string[]) => void,
+): () => void {
+  const waiting = new Set(allItems.filter((item) => !visible(item)).map((item) => item.id))
+  return usePromptStashStore.subscribe(({ items }) => {
+    if (waiting.size === 0) return
+    const added = items.filter((item) => waiting.delete(item.id))
+    for (const [hostId, ids] of stashedAttachmentIdsByHost(added)) renew(hostId, ids)
+  })
+}
+
 /** Reloads stashed prompts from localStorage (used for cross-tab storage synchronization). */
 export function reloadStashedPrompts(): readonly StashedPrompt[] {
-  stored = loadFromStorage()
-  usePromptStashStore.setState({ items: stored })
-  return stored
+  return latestItems()
+}
+
+// A list or answer can complete a migration before older pushes bring the empty main back.
+// Guard the destination until its own push arrives, even if the owner had nothing to move.
+const awaitingRestorePush = new Set<{
+  botId: string
+  chatId: string
+  sessionId: string
+  owner: string | null
+}>()
+
+function showsRestoredChat(
+  bot: BotView | undefined,
+  target: { chatId: string; sessionId: string },
+): boolean {
+  return !!bot?.chats?.some(
+    (c) => !c.archived && c.id === target.chatId && c.sessionId === target.sessionId,
+  )
+}
+
+/** Save the exact destination with the initiating owner's entries before the host can reply. */
+export function prepareBotStashRestore(botId: string, chatId: string, sessionId: string): boolean {
+  const scope = botEmptyPromptStashScopeKey(botId)
+  const owner = botStashAccountId()
+  latestItems()
+  // A bulk restore can start its next request before the first one's push arrives.
+  const matches = (item: StashedPrompt) =>
+    item.scopeKey === scope && item.botAccountId === owner && !item.botRestore
+  if (allItems.some(matches)) {
+    const items = allItems.map((item) =>
+      matches(item) ? { ...item, botRestore: { chatId, sessionId } } : item,
+    )
+    if (!writeIntact(items, true)) return false
+    commitItems(items, true)
+  }
+  awaitingRestorePush.add({ botId, chatId, sessionId, owner })
+  return true
+}
+
+export function cancelBotStashRestore(botId: string, chatId: string, owner: string | null): void {
+  for (const entry of awaitingRestorePush) {
+    if (entry.botId === botId && entry.chatId === chatId && entry.owner === owner) {
+      awaitingRestorePush.delete(entry)
+    }
+  }
+  const scope = botEmptyPromptStashScopeKey(botId)
+  const matches = (item: StashedPrompt) =>
+    item.scopeKey === scope && item.botAccountId === owner && item.botRestore?.chatId === chatId
+  if (!allItems.some(matches)) return
+  latestItems()
+  const items = allItems.map((item) => {
+    if (!matches(item)) return item
+    const copy = { ...item }
+    delete copy.botRestore
+    return copy
+  })
+  commitItems(items, writeIntact(items, true))
+}
+
+/**
+ * Only the recorded destination may claim an empty main, including on the first view after
+ * restart. A different default must not trigger the ordinary first-send or close fallback.
+ */
+export function reconcileBotStashRestore(bot: BotView, push?: BotView): boolean {
+  const scope = botEmptyPromptStashScopeKey(bot.id)
+  const pending = (item: StashedPrompt) =>
+    item.scopeKey === scope && item.botAccountId !== undefined && item.botRestore !== undefined
+  let protectedMain = false
+  for (const entry of awaitingRestorePush) {
+    if (entry.botId !== bot.id) continue
+    // A stale push can be displayed with the newer list's chats. Check the actual event.
+    if (showsRestoredChat(push, entry)) awaitingRestorePush.delete(entry)
+    if (entry.sessionId === bot.mainSessionId && showsRestoredChat(bot, entry)) protectedMain = true
+  }
+  if (!allItems.some(pending)) return protectedMain
+  const sessionId = bot.mainSessionId
+  const chat = bot.chats?.find((item) => item.sessionId === sessionId && !item.archived)
+  const matches = (item: StashedPrompt) =>
+    pending(item) &&
+    item.botRestore?.chatId === chat?.id &&
+    item.botRestore?.sessionId === sessionId
+  const source = allItems.find(matches)
+  if (
+    !sessionId ||
+    chat?.kind !== 'user' ||
+    (bot.defaultChatId != null && bot.defaultChatId !== chat.id) ||
+    bot.chats?.some((item) => item.kind === 'main' && !item.archived && !item.sessionId) ||
+    !source?.botRestore
+  ) {
+    return protectedMain || allItems.some((item) => pending(item) && visible(item))
+  }
+  // On restart only the saved destination survives. A list can replay it before the push.
+  if (!protectedMain && !showsRestoredChat(push, source.botRestore)) {
+    awaitingRestorePush.add({
+      botId: bot.id,
+      ...source.botRestore,
+      owner: source.botAccountId ?? null,
+    })
+  }
+  latestItems()
+  const items = allItems.map((item) => {
+    if (!matches(item)) return item
+    const moved = { ...item, scopeKey: sessionId }
+    delete moved.botRestore
+    return moved
+  })
+  // A failed final write leaves the original, owner and destination together on disk for retry.
+  commitItems(items, writeIntact(items, true))
+  return true
 }
 
 export interface StashPromptOptions {
@@ -222,11 +433,12 @@ export function stashPrompt(
     return { entry: null, evicted: [], persisted: true }
   }
   const current = latestItems()
-  const usedIds = new Set(current.map((item) => item.id))
+  const usedIds = new Set(allItems.map((item) => item.id))
   const entry: StashedPrompt = {
     id: nextStashId(usedIds),
     createdAt: now,
     ...normalized,
+    ...botOwner(normalized.scopeKey),
   }
   const combined = [entry, ...current]
   const overflow = combined.slice(MAX_STASHED_PROMPTS)
@@ -285,9 +497,13 @@ export function swapStashedPrompt(
   const normalized = normalizeStashedPromptInput(currentInput)
   const replacement: StashedPrompt | null = hasStashableContent(normalized)
     ? {
-        id: nextStashId(new Set(current.map((item) => item.id))),
+        id: nextStashId(new Set(allItems.map((item) => item.id))),
         createdAt: now,
         ...normalized,
+        ...botOwner(
+          normalized.scopeKey,
+          current.find((item) => item.id === id),
+        ),
       }
     : null
   const result = applySwapStashedPrompt(current, id, replacement, normalized.scopeKey)
@@ -380,6 +596,7 @@ export function removeStashedPromptsByScope(scopeKey: string): {
 export function migratePromptStashScope(
   fromScope: string,
   toScope: string,
+  options?: { allowEviction?: boolean },
 ): {
   migrated: number
   evicted: StashedPrompt[]
@@ -388,7 +605,14 @@ export function migratePromptStashScope(
   const current = latestItems()
   const { items, migrated } = applyMigratePromptStashScope(current, fromScope, toScope)
   if (migrated === 0) return { migrated: 0, evicted: [], persisted: true }
-  const { kept, evicted, persisted } = persistItems(items)
+  const { kept, evicted, persisted } = persistItems(items, {
+    ...options,
+    compact: options?.allowEviction === false,
+  })
+  // An unsolicited restore has no saved destination to replay after a failed write.
+  if (!persisted && options?.allowEviction === false) {
+    return { migrated: 0, evicted: [], persisted: false }
+  }
   commitItems(kept, persisted)
   return { migrated, evicted: persisted ? evicted : [], persisted }
 }

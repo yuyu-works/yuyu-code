@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Navigation payload pushed when tapping any row in the Inbox list (or selected in iPad Column 3).
 enum InboxDetailRoute: Hashable {
@@ -177,6 +177,16 @@ struct RunningNowItem: Identifiable {
       return built
     }
 
+    // A pending escalation belongs to the Bot chat. Reserve its work session before
+    // any computer can contribute an older running dispatch for the same target.
+    for host in app.hosts {
+      for request in host.botRequests where request.isAwaitingApproval {
+        if let key = OverviewRunningNowLogic.botDispatchSessionKey(request: request, homeHostId: host.id) {
+          seenSessions.insert(key)
+        }
+      }
+    }
+
     // 1. Active Bot dispatches (running / received, unarchived; queued excluded) deduplicated by
     // (targetHostId ?? homeHostId, sessionId) so the dispatched work session is not counted twice.
     for homeHost in app.hosts {
@@ -184,6 +194,12 @@ struct RunningNowItem: Identifiable {
         let targetHostId = OverviewRunningNowLogic.botDispatchTargetHostId(request: req, homeHostId: homeHost.id)
         let targetHost = app.host(targetHostId)
         let sessionKey = OverviewRunningNowLogic.botDispatchSessionKey(request: req, homeHostId: homeHost.id)
+        // An escalation is answered in the Bot chat. Do not pick its work session
+        // up again as an unclaimed, Bot-handled permission.
+        if req.isAwaitingApproval, let sessionKey {
+          seenSessions.insert(sessionKey)
+          continue
+        }
         let targetSummary = sessionKey.flatMap { targetHost?.summary($0.sessionId) }
         guard let group = OverviewRunningNowLogic.botDispatchGroup(request: req, targetSession: targetSummary) else {
           continue
@@ -258,8 +274,7 @@ struct RunningNowItem: Identifiable {
             }
           let stepText: String? = {
             guard !task.steps.isEmpty else { return nil }
-            let current = task.at ?? min(task.steps.count, task.steps.count { $0.state == .done } + 1)
-            return "\(current)/\(task.steps.count)"
+            return "\(task.workflowStepAt)/\(task.steps.count)"
           }()
           out.append(
             RunningNowItem(
@@ -348,11 +363,13 @@ struct RunningNowItem: Identifiable {
       for routine in app.requests.routines.lists[host.id]?.routines ?? [] {
         guard let run = routine.activeRun, run.status == .starting || run.status == .running else { continue }
         if let sid = run.sessionId, !sid.isEmpty,
-          seenSessions.contains(RunningNowSessionKey(hostId: host.id, sessionId: sid))
+          !seenSessions.insert(RunningNowSessionKey(hostId: host.id, sessionId: sid)).inserted
         {
           continue
         }
-        let waiting = run.sessionId.flatMap { host.summary($0).map(OverviewRunningNowLogic.sessionWaits) } == true
+        let session = run.sessionId.flatMap { host.summary($0) }
+        let waiting = session.map(OverviewRunningNowLogic.sessionWaits) == true
+        if !waiting, let session, session.work.isBackground, !OverviewRunningNowLogic.sessionWorks(session) { continue }
         let group: InboxOrdering.RunningNowGroup = waiting ? .needsYou : .running
         let subject = routine.projectPath.map { host.projectName($0) } ?? String(localized: "Routine")
         let runRef = RoutineRunRef(host: host, routine: routine, run: run, sessionId: run.sessionId ?? "")

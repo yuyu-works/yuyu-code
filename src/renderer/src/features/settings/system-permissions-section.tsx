@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { SquareLock02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ComputerUseStatus } from '@shared/computer-use'
-import { macControlPermission } from '@shared/yuyu/mac-permissions'
+import { permissionDescription } from '@renderer/lib/mac-permissions'
+import { macControlPermission, macPermissionItem } from '@shared/yuyu/mac-permissions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useHostPlatform } from '@renderer/lib/host-platform'
@@ -86,6 +87,12 @@ export function useSystemPermissionsSection(): SectionDef | null {
   const rows: RowDef[] = [
     {
       id: 'full-disk-access',
+      description: permissionDescription(
+        t('systemPermissions.fullDiskAccess.description'),
+        'full-disk-access',
+        status?.fullDiskAccess === 'granted',
+        remote,
+      ),
       setting: 'system-permissions.full-disk-access',
       group,
       render: () => (
@@ -99,10 +106,20 @@ export function useSystemPermissionsSection(): SectionDef | null {
     },
     {
       id: 'accessibility',
+      item: macPermissionItem(
+        'accessibility',
+        currentLocale(),
+        remote ? undefined : window.kettu.macVersion,
+      ),
       setting: 'system-permissions.accessibility',
-      ...(remote && {
-        description: i18n.t('yuyu:macControl', { names: macControlPermission(currentLocale()) }),
-      }),
+      description: permissionDescription(
+        remote
+          ? i18n.t('yuyu:macControl', { names: macControlPermission(currentLocale()) })
+          : i18n.t('mac-permissions:macGuide.systemControl'),
+        'accessibility',
+        status?.accessibility === 'granted',
+        remote,
+      ),
       group,
       render: () => (
         <SystemPermissionControl
@@ -115,6 +132,17 @@ export function useSystemPermissionsSection(): SectionDef | null {
     },
     {
       id: 'screen-recording',
+      item: macPermissionItem(
+        'screen-recording',
+        currentLocale(),
+        remote ? undefined : window.kettu.macVersion,
+      ),
+      description: permissionDescription(
+        t('systemPermissions.screenRecording.description'),
+        'screen-recording',
+        status?.screenRecording === 'granted',
+        remote,
+      ),
       setting: 'system-permissions.screen-recording',
       group,
       render: () => (

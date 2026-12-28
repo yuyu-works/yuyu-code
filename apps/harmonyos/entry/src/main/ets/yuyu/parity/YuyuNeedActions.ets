@@ -6,7 +6,7 @@ import type { BatchPermissionTarget, TeamDeskState } from '@yuyu/kit';
 import {
   buildOverviewResolvedEntries, buildPanoramaLiveJobs, buildUnifiedReviewItems, inboxMessageReviewKey, overviewAlreadyAnswered,
 } from '../../components/OverviewReviewTypes';
-import type { AppStore, OverviewResolutionTarget } from '../../state/AppStore';
+import type { AppStore, OverviewResolutionTarget, VerifiedPermissionBatch } from '../../state/AppStore';
 import type { NeedItem } from '../../state/RequestStore';
 import { securityLock } from '../../state/SecurityLockStore';
 import { overviewStrings } from '../../theme/OverviewStrings';
@@ -44,9 +44,14 @@ function choiceTarget(item: NeedItem, allow: boolean): BatchPermissionTarget | u
 }
 
 // Rebuild just this answer, including the offered option. A reused list key alone cannot authorize anything.
-function currentChoice(store: AppStore, pick: NeedChoice, allow: boolean): NeedItem | undefined {
+function currentChoice(
+  store: AppStore, pick: NeedChoice, allow: boolean, phase: 'display' | 'select' | 'send' = 'send',
+): NeedItem | undefined {
   if (!pick.connected() || !store.isCurrentOverviewResolution(pick)) return undefined;
   const target = pick.target;
+  // A routine can still show the previous choice. A confirmed batch rechecks the exact
+  // permission even if a placeholder remains, but never sends through a live read.
+  if (phase !== 'display' && store.readingPendingAsks(target.sessionId, phase === 'select')) return undefined;
   const rows = store.globalNeedItems().filter(row => {
     if (row.hostId !== pick.hostId) return false;
     const request = row.request?.asks ?? row.request;
@@ -64,6 +69,7 @@ function currentChoice(store: AppStore, pick: NeedChoice, allow: boolean): NeedI
 
 export function choosePermissions(
   store: AppStore, items: NeedItem[], allow: boolean, language: AppLanguage, guard: (id: string) => () => boolean,
+  showPrevious: boolean = false,
 ): NeedChoice[] {
   const picked: NeedChoice[] = [];
   const seen = new Set<string>();
@@ -79,7 +85,7 @@ export function choosePermissions(
       readKey: store.pendingAsksBySession[target.sessionId]?.readKey,
       title: permissionTargetLine(permissionTarget(permission), language === 'zh-CN'),
     };
-    if (!currentChoice(store, pick, allow)) continue;
+    if (!currentChoice(store, pick, allow, showPrevious ? 'display' : 'select')) continue;
     seen.add(key);
     picked.push(pick);
   }
@@ -88,19 +94,35 @@ export function choosePermissions(
 
 export async function answerChoices(
   store: AppStore, picked: NeedChoice[], allow: boolean, language: AppLanguage, active: () => boolean,
-  stopOnChange: boolean = false,
+  stopOnChange: boolean = false, source: 'batch' | 'routine' = 'batch',
 ): Promise<void> {
   const strings = overviewStrings(language);
   const words = needWords(language);
   const label = allow ? strings.detailAnsweredAllowed : strings.detailAnsweredDenied;
   const lockCount = securityLock.lockCount;
-  const confirmed = (): boolean => securityLock.lockCount === lockCount;
+  if (!active()) return;
+  const needsVerification = allow && store.requiresApprovalVerification();
+  // A single routine choice authenticates in sendPermissionChoice, which also waits for a concurrent reread.
+  const verifyAtSend = needsVerification && source === 'routine' && picked.length === 1;
+  let verified: VerifiedPermissionBatch | undefined = undefined;
+  const confirmed = (): boolean => securityLock.lockCount === lockCount &&
+    (!allow || verifyAtSend || verified !== undefined || !store.requiresApprovalVerification());
   const sessions = new Set<string>();
   let failure = '';
   let skipped = false;
   let unconfirmed = false;
   let answered = 0;
   const elsewhere = new Set<string>();
+  if (needsVerification && !verifyAtSend) {
+    try {
+      const current = picked.filter(pick => currentChoice(store, pick, allow) !== undefined);
+      verified = await store.verifyPermissionBatch(current.map(pick => pick.target));
+    } catch (error) {
+      const message = error instanceof AnswerNotShown ? words.skipped : (error as Error).message;
+      if (active()) store.showToast(message || words.writeFailed, '', undefined, 'alert');
+      return;
+    }
+  }
   for (const pick of picked) {
     if (!active()) return;
     if (!confirmed()) {
@@ -120,7 +142,8 @@ export async function answerChoices(
     sessions.add(target.sessionId);
     const valid = (): boolean => active() && confirmed() && currentChoice(store, pick, allow) !== undefined;
     try {
-      const result = await store.resolveBatchPermission(target.sessionId, target.requestId, target.optionId, valid, active);
+      const result = verified ? await verified(target, valid, active) :
+        await store.resolveBatchPermission(target.sessionId, target.requestId, target.optionId, valid, active);
       if (!active()) return;
       if (!store.isCurrentOverviewResolution(pick)) {
         skipped = true;
@@ -141,7 +164,7 @@ export async function answerChoices(
       answered++;
       // A refresh keeps the previous rows while it reads the new list.
       const state = store.pendingAsksBySession[target.sessionId];
-      if (state && !state.loading && state.readKey === pick.readKey && currentChoice(store, pick, allow)) {
+      if (state && state.readKey === pick.readKey && currentChoice(store, pick, allow)) {
         store.markRequestAnsweredOptimistically(target.sessionId, openId, target.requestId, original);
       }
       store.recordOverviewResolved({

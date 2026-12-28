@@ -1,8 +1,8 @@
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
-import { isBooleanOption, picksFullAccess, resolveSessionProviderModelLabel, startConfigOptions, startValues } from '@yuyu/kit';
-import type { BoundModelProvider, HostSummary, SessionConfig, SessionProviderView, SessionSummary } from '@yuyu/kit';
+import { isBooleanOption, picksFullAccess, startConfigOptions, startValues } from '@yuyu/kit';
+import type { BoundModelProvider, HostSummary, ModelWords, SessionConfig, SessionProviderView, SessionSummary } from '@yuyu/kit';
 import { AgentBubble } from '../components/AgentMark';
 import { formatClockTime } from '../components/HomeTreeRows';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -114,16 +114,8 @@ export struct NewSubSessionPage {
     return this.isOfficialDisabled() && this.effectiveProvider() === null && this.boundProviders().length === 0;
   }
 
-  private activeProviderName(): string {
-    const prov = this.effectiveProvider();
-    if (prov === null) return '';
-    return this.store.providerForHost(this.hostId(), prov.providerId)?.name ?? prov.providerId;
-  }
-
-  private activeProviderModelName(): string {
-    const prov = this.effectiveProvider();
-    if (prov === null) return '';
-    return resolveSessionProviderModelLabel(prov, this.store.providersForHost(this.hostId()));
+  private chosenModelWords(): ModelWords | null {
+    return this.store.chosenModelWords(this.hostId(), this.agentId(), this.effectiveProvider(), this.config());
   }
 
   private async pick(key: string, value: string | boolean): Promise<void> {
@@ -293,8 +285,7 @@ export struct NewSubSessionPage {
           project: this.store.projectFor(this.hostId(), this.parent()?.projectPath ?? ''),
           agents: this.agents(), agentId: this.agentId(), config: this.config(),
           activeProvider: this.effectiveProvider(),
-          activeProviderName: this.activeProviderName(),
-          activeProviderModelName: this.activeProviderModelName(),
+          modelWords: this.chosenModelWords(),
           officialDisabled: this.isOfficialDisabled(),
           hasUsableProvider: this.boundProviders().length > 0,
           openCard: this.card,

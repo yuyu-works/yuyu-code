@@ -32,7 +32,6 @@ import { resolveBotHomeHost } from '@shared/new-session-targets'
 import {
   providerEffortOptionId,
   resolveAgentDefaultProviderView,
-  resolveProviderEffortOption,
   supportsModelProviders,
 } from '@shared/agent-providers'
 import {
@@ -75,6 +74,7 @@ import {
 } from '@shared/worktree-workspace'
 import { limitsForModel } from '@shared/plan-limits'
 import { startNewSession } from '@renderer/app/actions'
+import { MissingProjectNote } from '@renderer/features/session/new-session/missing-project-note'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { Button } from '@renderer/components/ui/button'
@@ -112,11 +112,13 @@ import { HeaderTools } from '@renderer/features/shell/header-tools'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { ComposerSlot } from '@renderer/features/slots/composer-slot'
+import { chosenProjectOwner } from '@renderer/features/split/new-session-project'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { problemText } from '@renderer/lib/host-words'
 import { isMod } from '@renderer/lib/platform'
@@ -163,7 +165,7 @@ import {
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showDraftProvider } from '@renderer/stores/shown-provider'
-import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
+import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
@@ -197,16 +199,12 @@ import {
 import { DropOverlay } from './attachments/drop-overlay'
 import { useFileDrop } from './attachments/use-file-drop'
 import {
-  formatAttachedArtifactsPrompt,
   keepHostArtifactAttachments,
   useDraftArtifactAttachments,
 } from './composer/artifact-attachments'
 import { attachmentsBlock } from './composer/attachments'
-import {
-  formatBrowserAnnotationsPrompt,
-  useDraftBrowserAnnotations,
-} from './composer/browser-annotations'
-import { draftQuotes, serializeComposerQuotes } from './composer/draft-quotes'
+import { useDraftBrowserAnnotations } from './composer/browser-annotations'
+import { draftInlineRefs, expandComposerPrompt } from './composer/expand-prompt'
 import { clearArrived } from './composer/draft-send'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
@@ -222,8 +220,7 @@ import { useAddMenu } from './composer/add-menu'
 import { StartStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
-import { draftModelMentions } from './composer/model-mentions'
-import { draftSessionMentions, toastRemovedMentions } from './composer/session-mentions'
+import { toastRemovedMentions } from './composer/session-mentions'
 import { Notice } from './composer/notice'
 import { PromptStashTray } from './composer/prompt-stash-tray'
 import { StartFoot } from './composer/start-foot'
@@ -233,7 +230,8 @@ import { usePromptStash } from './composer/use-prompt-stash'
 import { useAgentNewestLimits } from './composer/use-agent-plan-limits'
 import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
-import { BoxReads, useBoxText, usePromptBox, type BoxText } from './composer/use-prompt-box'
+import { DraftTextBridge } from './new-session/draft-text-bridge'
+import { BoxReads, useBoxText, usePromptBox } from './composer/use-prompt-box'
 import { useStableCallback } from './composer/use-stable-callback'
 import { SharedAccountNotice } from './composer/cache-notice'
 import { useSharedAccount } from './composer/use-shared-account'
@@ -254,15 +252,16 @@ import { startNewSessionBotChat } from './new-session/send-bot-chat'
 import { SourceFolderMenu } from './new-session/source-folder-menu'
 import {
   clearOptionRefused,
+  dropEffortPicksForSelection,
   dropPick,
   enterNewSession,
   leaveNewSession,
   noteActivity,
-  prepareFor,
   readFirstOptions,
   refreshOnMenu,
   setOption,
   settleOptions,
+  usePrepareFor,
 } from './new-session/prepared'
 import { useArchivedStatsStore } from '@renderer/stores/archived-sessions'
 import {
@@ -285,18 +284,22 @@ import {
   canStart,
   menuAgents,
   noAgentCanStart,
+  providerStartOptions,
   startValues,
   type NoAgentReason,
 } from './new-session/start-options'
 import {
-  applyRole,
+  overrideRole,
+  resolveRoleDraft,
   roleStarted,
   suggestedAgent,
   toggleRole,
   useRoleChoice,
+  useStartRole,
+  type RoleNotice,
 } from './new-session/role-choice'
 import { usePreparedCommands } from './new-session/use-prepared-commands'
-import { useStartConfig } from './new-session/use-start-config'
+import { resolveStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
 import {
   chooseWorkflowPermissionMode,
@@ -353,42 +356,6 @@ function draftHoldsMessage(key: string): boolean {
     readDraftArtifacts(key),
     readDraftBrowserAnnotations(key),
   )
-}
-
-/**
- * Bridges live `BoxText` updates from `DraftComposer` to sibling/child `holdsMessage` consumers
- * (`StartList`, `StarLine`) in the same synchronous commit without re-rendering `NewSessionView`.
- */
-class DraftTextBridge {
-  private draftKey: string | null = null
-  private source: BoxText | null = null
-  private detach: (() => void) | null = null
-  private readonly listeners = new Set<() => void>()
-
-  attach(draftKey: string | null, source: BoxText | null): void {
-    if (this.draftKey === draftKey && this.source === source) return
-    this.detach?.()
-    this.detach = null
-    this.draftKey = draftKey
-    this.source = source
-    if (source) {
-      this.detach = source.subscribe(() => this.emit())
-    }
-    this.emit()
-  }
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
-  }
-
-  liveText(draftKey: string): string | null {
-    return this.draftKey === draftKey && this.source ? this.source.text : null
-  }
-
-  private emit(): void {
-    for (const listener of this.listeners) listener()
-  }
 }
 
 function useDraftHoldsMessage(bridge: DraftTextBridge, draftKey: string): boolean {
@@ -745,6 +712,8 @@ function DraftComposer({
   // A sub-session of a session started with No project shares its parent's scratch folder.
   const inScratch = noProject || !!parent?.scratch
   const projectPath = parent?.projectPath ?? (noProject ? null : (folder ?? project?.path ?? null))
+  // Other projects may have the folder too, so the host is told which one it was chosen in.
+  const projectOwner = parent || noProject ? null : chosenProjectOwner(project, projectPath)
   const folderMissing =
     !inBotMode && !inScratch && !!project && !!projectPath && isFolderMissing(project, projectPath)
   // A sub-session works in its parent's worktree, so only a top-level session in a repository
@@ -1120,7 +1089,7 @@ function DraftComposer({
         : null,
     [parent, agentId, parentConfig, cachedEntry?.config],
   )
-  const config = useStartConfig(agentId, undefined, hostId, inheritedMode)
+  const { roles, role } = useStartRole(hostId, workflowMode)
   const providerState = useAgentProviderConfig(hostId, agentId)
   const { providers: hostProviders, config: agentProviderConfig } = providerState
   // 记录用户在当前 (hostId, agentId) 下显式选中的服务商或官方登录；未选时为 undefined。
@@ -1167,44 +1136,43 @@ function DraftComposer({
     if (!paneId || !agentId) return
     return showDraftProvider(paneId, { hostId, agentId, providerId: shownProviderId })
   }, [paneId, hostId, agentId, shownProviderId])
-  // The role chosen for the next session, which a workflow's steps replace with their own.
-  const roles = useYuyuRoles(hostId)
-  useEffect(() => {
-    void loadYuyuRoles(hostId)
-  }, [hostId])
-  const roleRef = useRoleChoice((s) => s.ref)
-  const role = workflowMode ? null : (roles.find((r) => r.ref === roleRef) ?? null)
-  const roleAgents = useMemo(() => (onAgents ?? []).filter(canStart), [onAgents])
-  useEffect(() => {
-    if (role) applyRole(role, agentId, roleAgents, hostId, config)
-  }, [role, agentId, roleAgents, hostId, config])
-  const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
-  const activePicks = useAgentOptionsStore((s) =>
-    agentId ? picksOf(s, hostId, agentId) : undefined,
+  const roleAgents = useMemo(() => menuAgents(onAgents ?? []), [onAgents])
+  const overrides = useRoleChoice((s) => s.overrides)
+  const manual = useAgentOptionsStore((s) => (agentId ? picksOf(s, hostId, agentId) : undefined))
+  const readyConfig = useAgentOptionsStore((s) =>
+    agentId ? preparedFor(s, hostId, agentId)?.summary?.prepared : undefined,
   )
-  const rawEffort = agentId
-    ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
-    : undefined
-  const effort = useMemo<SelectOption | undefined>(() => {
-    if (!agentId) return undefined
-    const harnessId = harnessOf(agentId)
-    const providerRecord = displayProvider
-      ? hostProviders.find((p) => p.id === displayProvider.providerId)
-      : undefined
-    const effortOptId = providerEffortOptionId(harnessId)
-    const picked =
-      effortOptId && typeof activePicks?.[effortOptId] === 'string'
-        ? (activePicks[effortOptId] as string)
-        : undefined
-    return resolveProviderEffortOption({
-      harnessId,
-      providerView: displayProvider,
-      providerRecord,
-      knownLevels: cachedEntry?.levels,
-      fallbackOption: rawEffort,
-      pickedValue: picked,
-    })
-  }, [agentId, displayProvider, rawEffort, hostProviders, activePicks, cachedEntry?.levels])
+  const draftFor = useCallback(
+    (entry: typeof cachedEntry, picks: typeof manual, prepared: typeof readyConfig) =>
+      resolveRoleDraft(
+        role,
+        agentId,
+        roleAgents,
+        hostId,
+        overrides,
+        picks,
+        (values) => resolveStartConfig(entry, values, prepared, inheritedMode, !!role),
+        agentId && displayProvider
+          ? {
+              harnessId: harnessOf(agentId),
+              providerView: displayProvider,
+              providerRecord: hostProviders.find((p) => p.id === displayProvider.providerId),
+              knownLevels: entry?.levels,
+              rememberedEfforts: entry?.rememberedEfforts,
+            }
+          : null,
+      ),
+    [agentId, displayProvider, hostId, hostProviders, inheritedMode, overrides, role, roleAgents],
+  )
+  const draft = useMemo(
+    () => draftFor(cachedEntry, manual, readyConfig),
+    [draftFor, cachedEntry, manual, readyConfig],
+  )
+  const { config } = draft
+  const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
+  const effort = config?.find(
+    (o): o is SelectOption => o.category === 'thought_level' && isSelect(o),
+  )
   // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
   const sessionPick = useMemo<StepPick | null>(() => {
     if (!agentId) return null
@@ -1298,13 +1266,11 @@ function DraftComposer({
 
   // The session the first message will use opens while it is written, so the menu shows what the
   // agent reports for it and the send only adopts it.
-  useEffect(() => {
-    prepareFor(
-      !inBotMode && agentId && ready && agentsRead && !signIn
-        ? { hostId, agentId, projectPath: projectPath ?? scratchFolder, parentId }
-        : null,
-    )
-  }, [inBotMode, hostId, agentId, ready, agentsRead, signIn, projectPath, scratchFolder, parentId])
+  usePrepareFor(
+    !inBotMode && agentId && ready && agentsRead && !signIn
+      ? { hostId, agentId, projectPath: projectPath ?? scratchFolder, projectOwner, parentId }
+      : null,
+  )
 
   // Without a folder nothing is prepared, so an agent with no options cached reads them once, and
   // the menu lists its models before a project is chosen.
@@ -1386,15 +1352,11 @@ function DraftComposer({
         } as const)
       : ({ mode: 'follow' } as const)
     try {
-      const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
       const view = await useTasksStore.getState().start(
         {
           projectPath: taskPath,
           workflowId: entry.id,
-          text: formatAttachedArtifactsPrompt(
-            formatBrowserAnnotationsPrompt(expandedPrompt, taken.browserAnnotations),
-            taken.artifacts,
-          ),
+          text: expandComposerPrompt({ ...taken, text: taken.prompt }),
           agentId,
           autoAgent: usesAutoMode,
           options,
@@ -1499,7 +1461,9 @@ function DraftComposer({
       const entry = optionsOn(optionsState, hostId)[activeAgentId]
       const prepared = preparedFor(optionsState, hostId, activeAgentId)
       const preparedList = prepared?.summary?.prepared?.config
-      const picks = picksOf(optionsState, hostId, activeAgentId)
+      const latest = picksOf(optionsState, hostId, activeAgentId)
+      const resolvedDraft = draftFor(entry, latest, prepared?.summary?.prepared)
+      const picks = resolvedDraft.picks
       // Include the prepared session's effective values under any unsettled picks so sessions that
       // cannot adopt it (such as new worktrees or roles) keep one-off choices like permission mode.
       const baseOptions =
@@ -1508,18 +1472,30 @@ function DraftComposer({
               startMode: true,
               inheritedMode,
               prepared: preparedList,
+              role: !!role,
+              localModel: resolvedDraft.localModel,
+              provider: !!providerEffortId,
             })
           : null
-      const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
-      const options =
-        providerEffortId && typeof providerEffortPick === 'string'
-          ? { ...(baseOptions ?? {}), [providerEffortId]: providerEffortPick }
-          : baseOptions
+      const options = providerArg
+        ? providerStartOptions({
+            agentId: activeAgentId,
+            baseOptions,
+            picks,
+            entry,
+            preparedConfig: preparedList,
+          })
+        : baseOptions
       // In-place Stage 1 AI planning: generate a format: 2 workflow right inside the planning canvas
       // instead of kicking the user out to a plain chat session.
       if (aiGenerateMode && taskPath) {
         const rawText = editor.current?.text() ?? box.source.text
-        const planPrompt = serializeComposerQuotes(rawText, draftQuotes(draftKey)).trim()
+        const planPrompt = expandComposerPrompt({
+          text: rawText,
+          ...draftInlineRefs(draftKey),
+          browserAnnotations,
+          artifacts,
+        }).trim()
         if (!planPrompt) return
         await runWorkflowAiPlan({
           hostId,
@@ -1573,10 +1549,12 @@ function DraftComposer({
         let targetEntry: WireWorkflowEntry | undefined = workflow
         if (aiDraftReady && aiDraft) {
           try {
+            const prepared = prepareWorkflowForHostSave(aiDraft.yaml, hostId)
             const saved = await hostAt(hostId, 'workflows.save', {
-              text: aiDraft.yaml,
+              text: prepared.text,
               approve: true,
             })
+            prepared.notifyIfStripped()
             targetEntry = saved.entry
             await useWorkflowsStore.getState().load(hostId)
           } catch (error) {
@@ -1601,9 +1579,7 @@ function DraftComposer({
         : null
       const { baseText, content } = buildNewSessionFirstPrompt({
         rawText,
-        quotes: draftQuotes(draftKey),
-        sessionMentions: draftSessionMentions(draftKey),
-        modelMentions: draftModelMentions(draftKey),
+        ...draftInlineRefs(draftKey),
         browserAnnotations,
         artifacts,
         attachments,
@@ -1611,6 +1587,7 @@ function DraftComposer({
         pluginMentions: draftMentions(draftKey),
         aiGenerateHeaderLines,
       })
+      const submitted = { draft: draftKey, text: baseText, ...(projectOwner && { projectOwner }) }
       const structurallyIneligible = !workingPath || inScratch || !!parent || workflowMode
       const knownNonGit =
         project?.repositories !== undefined &&
@@ -1634,7 +1611,7 @@ function DraftComposer({
           role?.ref ?? null,
           hostId,
           paneId,
-          { draft: draftKey, text: baseText },
+          submitted,
           providerArg,
         )
         return
@@ -1809,7 +1786,7 @@ function DraftComposer({
         role?.ref ?? null,
         hostId,
         paneId,
-        { draft: draftKey, text: baseText, ...(scratchFolder ? { scratchFolder } : {}) },
+        { ...submitted, ...(scratchFolder ? { scratchFolder } : {}) },
         providerArg,
       )
     } finally {
@@ -1874,6 +1851,7 @@ function DraftComposer({
 
   // The role's suggested agent, when this computer has it, is the tray's agent; the user may change it.
   const chooseRole = (picked: YuyuRole, suggested: AgentId | null) => {
+    if (sending.current) return
     toggleRole(picked.ref)
     if (useRoleChoice.getState().ref !== null && suggested && paneId) {
       choosePaneAgent(paneId, suggested)
@@ -1954,11 +1932,11 @@ function DraftComposer({
     switchTarget(buildHostTargetChange(next, nextPath), () => chooseNewSessionHost(next, nextPath))
   }
 
-  const chooseProject = (nextPath: string | null, nextHost?: string | null) => {
+  const chooseProject = (nextPath: string | null, nextHost?: string | null, chosenIn?: string) => {
     if (sending.current) return
     if (workingPath && nextPath !== workingPath) clearExistingWorktree(workingPath)
     switchTarget(buildProjectTargetChange(nextPath, nextHost), () =>
-      chooseNewSessionProject(nextPath, nextHost),
+      chooseNewSessionProject(nextPath, nextHost, chosenIn),
     )
   }
 
@@ -1978,14 +1956,25 @@ function DraftComposer({
     return targetConfig?.some((o) => o.id === optionId && o.category === 'thought_level') ?? false
   }
 
-  // New session's picks only change what the session starts with, which the send reads.
-  const pick = (optionId: string, value: string | boolean) => {
-    if (agentId) {
-      const sendToPrepared = !(
-        displayProvider !== null && isProviderEffortOption(agentId, optionId)
-      )
-      setOption(hostId, agentId, optionId, value, { sendToPrepared })
+  const pickDraftOption = (
+    targetId: AgentId,
+    optionId: string,
+    value: string | boolean,
+    onProvider = false,
+  ) => {
+    const level = isProviderEffortOption(targetId, optionId)
+    const localModel = targetId === agentId && draft.localModel
+    if (role) {
+      if (level) overrideRole('effort', hostId, targetId)
+      if (targetId === agentId && model?.id === optionId) overrideRole('model', hostId, targetId)
     }
+    setOption(hostId, targetId, optionId, value, {
+      sendToPrepared: !(level && (onProvider || localModel)),
+      roleModel: localModel && !onProvider,
+    })
+  }
+  const pick = (optionId: string, value: string | boolean) => {
+    if (agentId) pickDraftOption(agentId, optionId, value, displayProvider !== null)
     return Promise.resolve(true)
   }
   const mode: SelectOption | undefined = useMemo(() => {
@@ -2032,7 +2021,7 @@ function DraftComposer({
         ? { left: [], right: [], all: [] }
         : composerExtraSelectOptions(
             config,
-            { modeId: rawMode?.id, modelId: model?.id, effortId: rawEffort?.id },
+            { modeId: rawMode?.id, modelId: model?.id, effortId: effort?.id },
             { workflowMode },
           ),
     [
@@ -2044,7 +2033,7 @@ function DraftComposer({
       config,
       rawMode?.id,
       model?.id,
-      rawEffort?.id,
+      effort?.id,
     ],
   )
   const modeControl = useModeControl(mode, pickMode, { scopeKey: modeScopeKey })
@@ -2106,11 +2095,13 @@ function DraftComposer({
     modelOptionId,
     pendingOptions,
   }: UnifiedModelPick): void => {
+    if (sending.current) return
     for (const [optId, optVal] of Object.entries(pendingOptions)) {
-      setOption(hostId, nextAgentId, optId, optVal)
+      pickDraftOption(nextAgentId, optId, optVal)
     }
     if (modelOptionId && modelValue !== null) {
-      setOption(hostId, nextAgentId, modelOptionId, modelValue)
+      if (role && nextAgentId !== agentId) overrideRole('model', hostId, nextAgentId)
+      pickDraftOption(nextAgentId, modelOptionId, modelValue)
     }
     if (nextAgentId !== agentId) {
       choose(nextAgentId)
@@ -2123,15 +2114,35 @@ function DraftComposer({
     pendingOptions: Record<string, string | boolean>,
   ): void => {
     const selectingProvider = Boolean(selection.provider && selection.protocol)
+    if (sending.current) return
+    if (role) overrideRole('model', hostId, targetAgentId)
+    const targetKey = `${hostId ?? ''}:${targetAgentId}`
+    const currentProvider =
+      targetAgentId === agentId
+        ? displayProvider
+        : draftProviderState?.key === targetKey
+          ? draftProviderState.value
+          : undefined
+    const sameProviderModel =
+      selectingProvider &&
+      currentProvider !== undefined &&
+      currentProvider !== null &&
+      currentProvider.providerId === selection.provider!.id &&
+      currentProvider.model === selection.modelId
+    dropEffortPicksForSelection({
+      hostId,
+      agentId: targetAgentId,
+      selectingProvider,
+      sameProviderModel,
+      keepIds: new Set(Object.keys(pendingOptions)),
+    })
     if (selectingProvider) {
       const effortId = providerEffortOptionId(harnessOf(targetAgentId))
       if (effortId) clearOptionRefused(hostId, targetAgentId, effortId)
     }
     for (const [optId, optVal] of Object.entries(pendingOptions)) {
-      const sendToPrepared = !(selectingProvider && isProviderEffortOption(targetAgentId, optId))
-      setOption(hostId, targetAgentId, optId, optVal, { sendToPrepared })
+      pickDraftOption(targetAgentId, optId, optVal, selectingProvider)
     }
-    const targetKey = `${hostId ?? ''}:${targetAgentId}`
     const targetModelOptId =
       targetAgentId === agentId
         ? model?.id
@@ -2152,13 +2163,14 @@ function DraftComposer({
       return
     }
     setDraftProviderState({ key: targetKey, value: null })
-    if (targetModelOptId) setOption(hostId, targetAgentId, targetModelOptId, selection.modelId)
+    if (targetModelOptId) pickDraftOption(targetAgentId, targetModelOptId, selection.modelId)
     if (targetAgentId !== agentId) choose(targetAgentId)
   }
 
   const stableKeyDown = useStableCallback(onKeyDown)
   const stableChooseRole = useStableCallback(chooseRole)
   const stableClearRole = useCallback(() => {
+    if (sending.current) return
     roleStarted()
     requestAnimationFrame(() => editor.current?.focus())
   }, [editor])
@@ -2460,7 +2472,9 @@ function DraftComposer({
                       <SourceFolderMenu
                         project={project}
                         folder={projectPath}
-                        onChoose={(nextFolder) => chooseProject(nextFolder)}
+                        onChoose={(nextFolder) =>
+                          chooseProject(nextFolder, undefined, project?.path)
+                        }
                         disabled={submitting}
                       />
                     )}
@@ -2548,9 +2562,7 @@ function DraftComposer({
           </div>
         )}
         {(projectError || folderMissing) && (
-          <p className="kettu-start__error" title={projectError ?? undefined}>
-            {projectError ?? t('newSession.missingLine')}
-          </p>
+          <MissingProjectNote projectError={projectError} projectPath={project?.path ?? null} />
         )}
         <BoxReads box={box} read={holdsMessage}>
           {(holds) =>
@@ -2589,7 +2601,13 @@ function DraftComposer({
             )
           ))}
         {!inBotMode && agentId && role && (
-          <RoleNotices role={role} agentId={agentId} agents={roleAgents} hostId={hostId} />
+          <RoleNotices
+            role={role}
+            agentId={agentId}
+            agents={roleAgents}
+            hostId={hostId}
+            notices={draft.notices}
+          />
         )}
         {!inBotMode && agentId && <StartNotices agentId={agentId} hostId={hostId} />}
         {!inBotMode && stopped && !(noAgent && guide) && (
@@ -2612,14 +2630,15 @@ function RoleNotices({
   agentId,
   agents,
   hostId,
+  notices,
 }: {
   role: YuyuRole
   agentId: AgentId
   agents: readonly { id: AgentId }[]
   hostId: string | null
+  notices: RoleNotice[]
 }) {
   const { t } = useTranslation('session')
-  const notices = useRoleChoice((s) => s.notices)
   const { agent } = role.suggests
   const lines = [
     ...(agent && !suggestedAgent(agents, agent)

@@ -265,6 +265,23 @@ private let session: JSONObject = [
     #expect(channel.requests[2].params == ["sessionId": "s1", "before": 100])
   }
 
+  @Test(arguments: [-1, 100, 101])
+  func rejectsInvalidHistoryCursors(_ next: Int) async {
+    let channel = CallRecorder(["sessions.page": ["entries": [], "older": .int(next)]])
+    await #expect(throws: HostRequestError.self) {
+      try await HostClient(channel: channel).page("s1", before: 100)
+    }
+  }
+
+  @Test func acceptsShortAndFinalHistoryPages() async throws {
+    for cursor: JSONValue in [.int(99), .null] {
+      let channel = CallRecorder(["sessions.page": ["entries": [["id": "e:99"]], "older": cursor]])
+      let page = try await HostClient(channel: channel).page("s1", before: 100, from: 0)
+      #expect(page.older == cursor.intValue)
+      #expect(page.entries.first?["id"] == "e:99")
+    }
+  }
+
   @Test func readsTheOutlineTitles() async throws {
     let channel = CallRecorder(["sessions.outlineTitles": ["titles": [["pos": 3, "title": "Set up the export"]]]])
     let titles = try await HostClient(channel: channel).outlineTitles("s1")
@@ -414,6 +431,8 @@ private let session: JSONObject = [
     var view = session
     view["status"] = status
     view["origin"] = "bot_work"
+    view["updatedAt"] = summary["updatedAt"]
+    if status != "running" { view["turnStartedAt"] = nil }
     return try ThreadState(snapshot: SessionSnapshot(session: view, entries: entries, seq: 1))
   }
 
@@ -430,6 +449,12 @@ private let session: JSONObject = [
     #expect(!legacy.canSwitchAgent(after: "n"))
   }
 
+  /// A workflow's result comes from beside the conversation, whatever that is doing.
+  private let result: JSONObject = [
+    "kind": "task_delivery", "id": "d", "taskId": "t", "title": "Export", "status": "done", "steps": 1,
+    "durationMs": 5, "deliverables": [], "written": nil, "after": nil,
+  ]
+
   @Test func onlyAFailureTheThreadStillEndsOnCanBeRetried() throws {
     let error: JSONObject = [
       "kind": "notice", "id": "n", "severity": "error", "title": "Failed", "cause": "turn_failed",
@@ -439,6 +464,8 @@ private let session: JSONObject = [
     var dismissed = error
     dismissed["dismissed"] = true
     #expect(try workThread("ready", [error, push]).endsOnRetryableFailure)
+    #expect(try workThread("ready", [error, result]).endsOnRetryableFailure)
+    #expect(try !workThread("ready", [error, result, reply]).endsOnRetryableFailure)
     #expect(try !workThread("ready", [error, reply]).endsOnRetryableFailure)
     #expect(try !workThread("ready", [reply, dismissed]).endsOnRetryableFailure)
   }
@@ -456,6 +483,7 @@ private let session: JSONObject = [
     #expect(failed.botWorkFailure(work) == nil)
     work.canRetryBotWorkWithAgent = true
     #expect(failed.botWorkFailure(work) == .notice("n"))
+    #expect(try workThread("ready", [error, result]).botWorkFailure(work) == .notice("n"))
     #expect(try workThread("auth_required").botWorkFailure(work) == .startup)
     #expect(try workThread("failed").botWorkFailure(work) == .startup)
     #expect(try workThread("running", [error]).botWorkFailure(work) == nil)

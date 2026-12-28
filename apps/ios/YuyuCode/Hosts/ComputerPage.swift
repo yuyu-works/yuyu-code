@@ -468,7 +468,7 @@ struct ComputerSections: View {
           if installed > 0 { Text("\(installed) installed") }
         }
         row("New sessions", .newSession, to: .hostSettings(host.id)) {
-          if let agent = admin.settings?.general.defaultAgent { Text(verbatim: host.agentName(agent)) }
+          if let agent = host.sessionDefault { Text(verbatim: host.agentName(agent)) }
         }
       }
     } header: {
@@ -559,7 +559,7 @@ struct ComputerSections: View {
 
   @ViewBuilder private var away: some View {
     Section {
-      NavigationLink(value: AppRoute.hostSessions(host.id, filter: .all)) {
+      RouteRow(route: .hostSessions(host.id, filter: .all)) {
         LabeledContent {
           count(host.visibleSessions.count)
         } label: {
@@ -602,7 +602,7 @@ struct ComputerSections: View {
   private func row<Value: View>(
     _ title: LocalizedStringKey, _ icon: ImageResource, to route: AppRoute, @ViewBuilder value: () -> Value
   ) -> some View {
-    NavigationLink(value: route) {
+    RouteRow(route: route) {
       LabeledContent {
         value().monospacedDigit()
       } label: {
@@ -627,11 +627,7 @@ private struct ComputerAgentRow: View {
   var body: some View {
     let signIn = host.requiresOfficialSignIn(agent)
     let route = AppRoute.manage(host.id, .agent(agent.id))
-    if signIn {
-      RowLink(value: route) { row(signIn: true) }
-    } else {
-      NavigationLink(value: route) { row(signIn: false) }
-    }
+    RouteRow(route: route, chevron: !signIn) { row(signIn: signIn) }
   }
 
   private func row(signIn: Bool) -> some View {
@@ -662,8 +658,8 @@ private struct ComputerAgentRow: View {
     let plan =
       agent.account?.plan ?? agent.account?.email ?? agent.accountLines.first
       ?? (bound.isEmpty ? agent.providerLine : bound.map(\.provider.name).joined(separator: " · "))
-    let isDefault = host.adminIfCreated?.settings?.general.defaultAgent == agent.id
-    let parts = [plan, isDefault ? String(localized: "Default") : nil].compactMap(\.self)
+    let isDefault = host.isDefaultAgent(agent)
+    let parts = [plan, isDefault ? String(localized: "New session default", table: "Yuyu") : nil].compactMap(\.self)
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 

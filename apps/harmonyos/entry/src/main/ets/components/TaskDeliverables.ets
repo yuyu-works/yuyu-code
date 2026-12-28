@@ -1,22 +1,17 @@
-// Task deliverables list and `task_delivery` thread entry card,
-// ported 1:1 from Kettu for iOS TaskDeliverables.swift and TaskDelivery.swift.
+// What a workflow made, a row each that opens where the thing lives: on the gray ground of a card,
+// or one line high on the workflow's own page.
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import { parseGitHubPrUrl, resolveRelativeMediaPath } from '@yuyu/kit';
-import type {
-  TaskDeliverable,
-  TaskDeliveryEntry,
-  TaskSummary,
-} from '@yuyu/kit';
+import type { TaskDeliverable, TaskSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { backSteps } from '../state/BackSteps';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
-import {
-  formatCompactDuration,
-  workflowCopy,
-} from '../theme/WorkflowStrings';
+import { scaledFont } from '../theme/Typography';
+import { workflowCopy } from '../theme/WorkflowStrings';
+import { fill, returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { deliveryPathCopyFailed } from '../yuyu/YuyuWorkflowText';
 import { LocalFilePreviewSheet } from './MediaViewerSheet';
 import { YuyuIcon } from './YuyuIcon';
@@ -33,12 +28,16 @@ export struct TaskDeliverablesList {
   @Prop hostId: string = '';
   @Prop taskId: string = '';
   @Prop deliverables: TaskDeliverable[] = [];
+  /** The branch the changes are on, in a row of its own. */
+  @Prop branch: string = '';
+  @Prop compact: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   onOpenDocument?: (artifactId: string, version: number, title: string) => void;
   onOpenLink?: (url: string) => void;
   @State private preview: DeliveryFile | undefined = undefined;
   @State private showingFile: boolean = false;
+  @State private pressed: number = -1;
 
   private fileTarget(path: string): DeliveryFile | undefined {
     // A delivery in chat may come from a different worktree than the conversation.
@@ -70,31 +69,28 @@ export struct TaskDeliverablesList {
     if (item.kind === 'pull_request') return 'pr';
     if (item.kind === 'document') return 'doc';
     if (item.kind === 'file') return 'file';
-    return 'external';
-  }
-
-  private tintOf(item: TaskDeliverable): string {
-    if (item.kind === 'pull_request') return this.palette.ok;
-    if (item.kind === 'document') return this.palette.control;
-    return this.palette.ink2;
+    return 'link';
   }
 
   private titleOf(item: TaskDeliverable): string {
-    if (item.kind === 'pull_request') {
-      const url = item.url ?? '';
-      const parsed = url.length > 0 ? parseGitHubPrUrl(url) : null;
-      if (parsed !== null) return `${parsed.repo} #${parsed.number}`;
-      return url.length > 0 ? url : (item.title ?? '');
-    }
-    return item.title ?? item.path ?? item.url ?? '';
+    if (item.title) return item.title;
+    if (item.kind === 'pull_request') return workflowCopy(this.lang).deliverablePullRequest;
+    return item.path ?? item.url ?? workflowCopy(this.lang).deliverableDocument;
   }
 
-  private subtitleOf(item: TaskDeliverable): string {
-    const c = workflowCopy(this.lang);
-    if (item.kind === 'pull_request') return c.deliverablePullRequest;
-    if (item.kind === 'document') return `${c.deliverableDocument} · v${item.version ?? 1}`;
-    if (item.kind === 'file') return item.detail ?? item.path ?? '';
-    return item.detail ?? item.url ?? '';
+  private detailOf(item: TaskDeliverable): string {
+    if (item.kind === 'document') return fill(returnCopy(this.lang).version, 'n', String(item.version ?? 1));
+    if (item.kind === 'pull_request') {
+      const parsed = parseGitHubPrUrl(item.url ?? '');
+      return parsed === null ? item.url ?? '' : `${parsed.repo} #${parsed.number}`;
+    }
+    const detail = item.detail ?? item.path ?? item.url ?? '';
+    return detail === this.titleOf(item) ? '' : detail;
+  }
+
+  /** A file outside the project cannot be read here; its path can be copied. */
+  private copies(item: TaskDeliverable): boolean {
+    return item.kind === 'file' && this.fileTarget(item.path ?? '') === undefined;
   }
 
   private async copyPath(path: string): Promise<void> {
@@ -124,54 +120,105 @@ export struct TaskDeliverablesList {
     }
   }
 
+  @Builder
+  private Words(title: string, detail: string, middle: boolean) {
+    Column() {
+      Text(title)
+        .fontSize(scaledFont(this.compact ? 15 : 15.5, this.store.textSizeIndex))
+        .lineHeight(scaledFont(20, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .ellipsisMode(middle ? EllipsisMode.CENTER : EllipsisMode.END);
+      if (detail.length > 0 && !this.compact) {
+        Text(detail)
+          .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .lineHeight(scaledFont(17, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3).fontFeature("'tnum' 1")
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+    }
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private Mark(icon: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      YuyuIcon({ icon, iconSize: 18, tint: this.palette.ink2 });
+    }
+    .width(this.compact ? 18 : 31)
+    .height(this.compact ? 18 : 31)
+    .borderRadius(9)
+    .backgroundColor(this.compact ? Color.Transparent : this.palette.card)
+    .border({ width: this.compact ? 0 : 0.5, color: this.palette.line })
+    .accessibilityLevel('no');
+  }
+
+  @Builder
+  private Line() {
+    Divider().color(this.palette.line).strokeWidth(0.5).margin({ left: 52 });
+  }
+
   build() {
-    Column({ space: 0 }) {
+    Column({ space: this.compact ? 8 : 0 }) {
       ForEach(
         this.deliverables,
         (item: TaskDeliverable, idx: number) => {
           Column() {
-            if (idx > 0) {
-              Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+            if (idx > 0 && !this.compact) {
+              this.Line();
             }
-            Row({ space: 10 }) {
-              YuyuIcon({ icon: this.iconOf(item), iconSize: 16, tint: this.tintOf(item) });
-              Column({ space: 2 }) {
-                Text(this.titleOf(item))
-                  .fontSize(13.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-                Text(this.subtitleOf(item))
-                  .fontSize(12)
-                  .fontColor(this.palette.ink3)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1);
-
-              if (item.kind === 'file' && this.fileTarget(item.path ?? '') === undefined) {
-                Text(artifactCopy(this.lang).copyPath).fontSize(13).fontColor(this.palette.control);
+            Row({ space: this.compact ? 9 : 11 }) {
+              this.Mark(this.iconOf(item));
+              this.Words(this.titleOf(item), this.detailOf(item), false);
+              if (this.copies(item)) {
+                Text(artifactCopy(this.lang).copyPath)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.primaryInk);
               } else {
-                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+                YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.faint });
               }
             }
             .width('100%')
-            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .constraintSize({ minHeight: this.compact ? 44 : 51 })
+            .padding({ left: this.compact ? 13 : 10, right: 13, top: 6, bottom: 6 })
             .alignItems(VerticalAlign.Center)
+            .borderRadius(this.compact ? 14 : 0)
+            .backgroundColor(this.pressed === idx ? this.palette.selected
+              : this.compact ? this.palette.subtle : Color.Transparent)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onTouch((event: TouchEvent): void => {
+              if (event.type === TouchType.Down) this.pressed = idx;
+              else if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.pressed = -1;
+            })
             .onClick((): void => this.handleTap(item));
           }
           .width('100%');
         },
         (item: TaskDeliverable, idx: number): string => `${idx}:${JSON.stringify(item)}`,
       );
+      ForEach(this.compact || this.branch.length === 0 ? [] : [this.branch], (branch: string) => {
+        Column() {
+          if (this.deliverables.length > 0) {
+            this.Line();
+          }
+          Row({ space: 11 }) {
+            this.Mark('branch');
+            this.Words(branch, returnCopy(this.lang).branch, true);
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 51 })
+          .padding({ left: 10, right: 13, top: 6, bottom: 6 })
+          .alignItems(VerticalAlign.Center)
+          .accessibilityGroup(true);
+        }
+        .width('100%');
+      }, (branch: string): string => branch);
     }
     .width('100%')
-    .borderRadius(12)
-    .backgroundColor(this.palette.card)
-    .border({ width: 0.75, color: this.palette.lineSubtle })
-    .clip(true)
+    .borderRadius(this.compact ? 0 : 14)
+    .backgroundColor(this.compact ? Color.Transparent : this.palette.subtle)
+    .clip(!this.compact)
     .bindSheet($$this.showingFile, this.FileSheet, {
       height: SheetSize.LARGE,
       dragBar: true,
@@ -179,133 +226,5 @@ export struct TaskDeliverablesList {
       backgroundColor: this.palette.card,
       onWillAppear: (): void => backSteps.notifyCover(),
     });
-  }
-}
-
-/** Thread entry block rendered inside StoreThreadEntryView for `task_delivery` entries. */
-@Component
-export struct TaskDeliveryBlock {
-  @ObjectLink store: AppStore;
-  @Prop entry: TaskDeliveryEntry;
-  @Prop hostId: string = '';
-  @Prop palette: ThemePalette;
-  @Prop lang: AppLanguage = 'en';
-  onOpenTask?: (hostId: string, taskId: string) => void;
-  onOpenDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
-  onOpenLink?: (url: string) => void;
-  onSaveWorkflow?: (hostId: string, taskId: string) => void;
-
-  private statusIcon(): string {
-    if (this.entry.status === 'done') return 'check-circle';
-    if (this.entry.status === 'cancelled') return 'stop-circle';
-    return 'minus-circle';
-  }
-
-  private statusTint(): string {
-    if (this.entry.status === 'done') return this.palette.ok;
-    if (this.entry.status === 'cancelled') return this.palette.warning;
-    return this.palette.ink3;
-  }
-
-  private statusTitle(): string {
-    const c = workflowCopy(this.lang);
-    if (this.entry.status === 'done') return c.deliveryCompleted;
-    if (this.entry.status === 'cancelled') return c.deliveryCancelled;
-    return c.deliveryDropped;
-  }
-
-  private metaLine(): string {
-    const parts: string[] = [];
-    if (this.entry.steps > 0) {
-      parts.push(this.lang === 'zh-CN' ? `${this.entry.steps} 个步骤` : `${this.entry.steps} steps`);
-    }
-    if (this.entry.durationMs > 0) {
-      parts.push(formatCompactDuration(this.entry.durationMs, this.lang));
-    }
-    return parts.join(' · ');
-  }
-
-  build() {
-    Column({ space: 10 }) {
-      Row({ space: 8 }) {
-        YuyuIcon({ icon: this.statusIcon(), iconSize: 16, tint: this.statusTint() });
-        Column({ space: 1 }) {
-          Text(this.entry.title.length > 0 ? this.entry.title : this.statusTitle())
-            .fontSize(14)
-            .fontWeight(600)
-            .fontColor(this.palette.ink)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
-          Text(this.metaLine().length > 0 ? `${this.statusTitle()} · ${this.metaLine()}` : this.statusTitle())
-            .fontSize(12)
-            .fontColor(this.palette.ink3);
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1);
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center);
-
-      if (this.entry.deliverables.length > 0) {
-        TaskDeliverablesList({
-          store: this.store,
-          hostId: this.hostId,
-          taskId: this.entry.taskId,
-          deliverables: this.entry.deliverables,
-          palette: this.palette,
-          lang: this.lang,
-          onOpenDocument: (artifactId: string, version: number, title: string): void => {
-            if (this.onOpenDocument !== undefined) {
-              this.onOpenDocument(this.hostId, artifactId, version, title);
-            }
-          },
-          onOpenLink: this.onOpenLink,
-        });
-      }
-
-      Row({ space: 8 }) {
-        if (this.onOpenTask !== undefined) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
-              YuyuIcon({ icon: 'flowchart', iconSize: 13, tint: this.palette.control });
-              Text(workflowCopy(this.lang).deliveryOpenTask)
-                .fontSize(12.5)
-                .fontWeight(600)
-                .fontColor(this.palette.control);
-            }
-          }
-          .height(34)
-          .padding({ left: 12, right: 12 })
-          .borderRadius(10)
-          .backgroundColor(this.palette.controlTint)
-          .onClick((): void => {
-            if (this.onOpenTask !== undefined) this.onOpenTask(this.hostId, this.entry.taskId);
-          });
-        }
-
-        if (this.entry.written !== undefined && this.onSaveWorkflow !== undefined) {
-          Button({ type: ButtonType.Normal }) {
-            Text(workflowCopy(this.lang).deliverySaveWorkflow)
-              .fontSize(12.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink2);
-          }
-          .height(34)
-          .padding({ left: 12, right: 12 })
-          .borderRadius(10)
-          .backgroundColor(this.palette.subtle)
-          .onClick((): void => {
-            if (this.onSaveWorkflow !== undefined) this.onSaveWorkflow(this.hostId, this.entry.taskId);
-          });
-        }
-      }
-      .width('100%');
-    }
-    .width('100%')
-    .padding(14)
-    .borderRadius(14)
-    .backgroundColor(this.palette.card)
-    .border({ width: 0.75, color: this.palette.line })
-    .alignItems(HorizontalAlign.Start);
   }
 }

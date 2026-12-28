@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import com.anzhiyu.yuyucode.android.ui.bots.BotPanelSection
 import com.anzhiyu.yuyucode.android.ui.bots.BotSettingsTab
 import com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 
 /** Top-level navigation tabs matching iOS AppSection order. */
@@ -40,6 +41,9 @@ data class TaskRef(
     val taskId: String,
 )
 
+/** Kept only between the share activity and the composer, outside intents and saved routes. */
+class ShareLogin(val accountId: String?)
+
 /** 新建会话目标参数（支持从项目、分享面板或主按钮带入预填信息）。 */
 @Serializable
 data class NewSessionTarget(
@@ -51,6 +55,9 @@ data class NewSessionTarget(
     val draftIsTyped: Boolean = false,
     val sharedFiles: List<SharedFile> = emptyList(),
     val noProject: Boolean = false,
+    /** The documents a workflow made, when the session goes on with what came out of it. */
+    val carried: List<NewSessionDraftDocument>? = null,
+    @kotlinx.serialization.Transient val shareLogin: ShareLogin? = null,
 )
 
 /** A file shared from another app, copied into the app's cache while the grant to read it lasted. */
@@ -253,7 +260,12 @@ sealed interface AppRoute {
     @SerialName(LEGACY_ROUTE_PREFIX + "NewRoutine")
     @Serializable data class NewRoutine(val hostId: String? = null) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Usage")
-    @Serializable data class Usage(val hostId: String? = null) : AppRoute
+    @Serializable data class Usage(
+        val hostId: String? = null,
+        val agentId: String? = null,
+        val planKey: String? = null,
+        val subscriptionTag: String? = null,
+    ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "PlanLimits")
     @Serializable data class PlanLimits(val hostId: String, val cardKey: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Marketplace")

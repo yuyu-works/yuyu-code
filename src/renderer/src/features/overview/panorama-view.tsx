@@ -16,6 +16,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest } from '@shared/agent-host'
+import { artifactModifiedAt, compareArtifactsByModifiedAt } from '@shared/artifacts'
 import { botDeliveryMerged, botDeliveryPr } from '@shared/bot-delivery'
 import { discardedDeliverySessions, isRecentBotDelivery } from '@shared/home-inbox'
 import { isLimitExhausted } from '@shared/plan-limits'
@@ -36,7 +37,7 @@ import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { planResetShort } from '@renderer/features/sidebar/plan-usage'
 import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
 import type { PartButton } from '@renderer/features/theme-components/data'
-import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
+import { CancelTaskDialog } from '@renderer/features/tasks/cancel-task-dialog'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { HostCardSlot } from '@renderer/features/slots/card-slot'
@@ -58,7 +59,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useHostLoadStore, watchLoad } from '@renderer/stores/host-load'
 import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -321,7 +322,7 @@ export function PanoramaView({
     for (const summary of Object.values(sessionsById)) {
       if (summary.archivedAt !== null || summary.updatedAt < cutoff24h) continue
       if (discarded.has(summary.id)) continue
-      const hid = hostOfPath(summary.projectPath)
+      const hid = hostOfSession(summary)
       if (!matchesOverviewHostFilter(hid, hostFilter)) continue
       const prs: SessionPullRequest[] = sessionPullRequests(summary)
       for (const pr of prs) {
@@ -397,11 +398,12 @@ export function PanoramaView({
     return artifactsList
       .filter((art) => {
         if (art.deletedAt !== null) return false
-        if (art.updatedAt < cutoff24h) return false
+        const modifiedAt = artifactModifiedAt(art)
+        if (modifiedAt === null || modifiedAt < cutoff24h) return false
         const hid = artifactHost(art.id)
         return matchesOverviewHostFilter(hid, hostFilter)
       })
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .sort(compareArtifactsByModifiedAt)
       .slice(0, 6)
   }, [artifactsList, cutoff24h, hostFilter])
 
@@ -1237,6 +1239,7 @@ export function PanoramaView({
                       const projectLabel = art.scratch
                         ? ts('project.noProject')
                         : basename(hostPath(art.project))
+                      const modifiedAt = artifactModifiedAt(art)
                       return (
                         <ThemePart
                           key={art.id}
@@ -1252,7 +1255,7 @@ export function PanoramaView({
                                 version: art.version,
                                 versionText: `v${art.version}`,
                                 facts: [kindName, `v${art.version}`],
-                                time: longAgo(art.updatedAt, now),
+                                time: modifiedAt !== null ? longAgo(modifiedAt, now) : null,
                                 project: projectLabel,
                               }),
                               parts: {
@@ -1295,7 +1298,7 @@ export function PanoramaView({
                             </div>
                             <div className="k-ov-art-card__foot">
                               <span className="truncate">{projectLabel}</span>
-                              <span>{longAgo(art.updatedAt, now)}</span>
+                              {modifiedAt !== null && <span>{longAgo(modifiedAt, now)}</span>}
                             </div>
                           </button>
                         </ThemePart>

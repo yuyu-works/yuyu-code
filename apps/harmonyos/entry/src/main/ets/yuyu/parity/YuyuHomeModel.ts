@@ -1,7 +1,7 @@
 import {
   allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
-  homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, orderBotsWithPersonalFirst, orderHomeBots,
-  orderProjectTreeNodes, resolveHomeTreeOpenStates,
+  homeNodeParentId, homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, isSubSessionWaiting, orderBotsWithPersonalFirst, orderHomeBots,
+  activeProjectOwnerByPath, orderProjectTreeNodes, projectGroupPath, resolveHomeTreeOpenStates, WorkflowPairs, WorkflowSources,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChannelView, BotChat, BotView, HomeChild, HomeNode, HomeTreeProjectMeta, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
@@ -11,6 +11,8 @@ import type {
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import { homeListPlan } from './YuyuHomeListPlan';
 import type { HomeListItem, HomeListStack } from './YuyuHomeListPlan';
+import { workflowRecords } from '../YuyuWorkflowRecord';
+import type { RecordedWorkflow } from '../YuyuWorkflowRecord';
 
 export type HomeState = 'reading' | 'failed' | 'offline' | 'empty' | 'ready';
 
@@ -41,6 +43,10 @@ export interface HomeInput {
   readings: HomeReading[];
   sessions: SessionSummary[];
   subSessions?: SessionSummary[];
+  /** Conversations in the archive, which may have started workflows that still run. */
+  archivedSessions?: SessionSummary[];
+  /** Conversations that wait for nothing but whether a workflow they suggest should start. */
+  workflowAsks?: string[];
   tasks?: TaskSummary[];
   taskSessions?: SessionSummary[];
   projectsByHost: Record<string, Project[]>;
@@ -88,6 +94,8 @@ export interface HomeLine {
 }
 
 export interface HomeBlock {
+  /** The project's workflows that were stopped or gave their result back, the last first. */
+  record?: RecordedWorkflow[];
   key: string;
   kind: 'project' | 'bot' | 'pinned';
   host: HostSummary;
@@ -134,6 +142,11 @@ export function homeOnline(host: HostSummary): boolean {
   return host.connection !== 'offline' && (host.signal === undefined || host.signal === 'connected');
 }
 
+/** Out of reach, rather than being connected to. */
+export function homeAway(host: HostSummary): boolean {
+  return !homeOnline(host) && host.signal !== 'connecting' && host.signal !== 'reconnecting';
+}
+
 export function homeCan(host: HostSummary, reading: HomeReading | undefined, method: string): boolean {
   return host.connectionReason !== 'update_host' && homeOnline(host) && reading?.phase === 'ready' && !reading.updateRequired &&
     !(reading.missing ?? []).includes(method);
@@ -143,8 +156,57 @@ function priority(line: HomeLine): number {
   return line.waiting > 0 ? 0 : line.running > 0 ? 1 : line.fresh ? 2 : 3;
 }
 
+/** The rows with each running workflow right below the conversation it came from. */
+export function workflowPairs<T extends HomeLine>(lines: T[]): WorkflowPairs<T> {
+  return new WorkflowPairs<T>(lines, (line: T): TaskSummary | undefined => line.node?.task,
+    (line: T): string | undefined => line.session?.id);
+}
+
+/** How pressing a row is. A conversation is as pressing as the workflows below it. */
+function pressing(line: HomeLine, pairs: WorkflowPairs<HomeLine>): number {
+  return Math.min(priority(line), ...pairs.runs(line).map(priority));
+}
+
 function byActivity(a: HomeLine, b: HomeLine): number {
   return priority(a) - priority(b);
+}
+
+// HomeTree normally skips Bot roots. Supply a tree-only root for the
+// descendants of an already selected conversation. Keep the original summary
+// for display and routing. No visibility decisions are made on these roots.
+function treeRoot(s: SessionSummary): SessionSummary {
+  return {
+    id: s.id, hostId: s.hostId, hostName: s.hostName, title: s.title, projectName: s.projectName,
+    projectPath: s.projectPath, scratch: s.scratch, agentId: s.agentId, agentName: s.agentName, model: s.model,
+    effort: s.effort, permissionMode: s.permissionMode, phase: s.phase, pendingRequestCount: s.pendingRequestCount,
+    contextPercent: s.contextPercent, updatedAt: s.updatedAt, unread: s.unread,
+  };
+}
+
+export function attachListChildren(rows: HomeLine[], home: HomeInput): void {
+  const parents = new Map<string, HomeLine>();
+  for (const row of rows) {
+    if (!row.session || row.node || row.chat?.archived) continue;
+    parents.set(row.session.id, row);
+  }
+  if (!parents.size) return;
+  const hidden = new Set<string>(home.dustHiddenSessionIds ?? []);
+  const sessions = home.sessions.concat(home.subSessions ?? []).filter(s =>
+    !!s.parentId && !hidden.has(s.id) && s.archivedAt === undefined);
+  if (!sessions.length && !home.swarmBySession) return;
+  parents.forEach((row: HomeLine): void => {
+    if (row.session) sessions.push(treeRoot(row.session));
+  });
+  const tree = buildHomeGroups(sessions, [], [], null);
+  for (const node of tree.needsYou.concat(tree.running, tree.recent)) {
+    const row = parents.get(node.id);
+    if (!row) continue;
+    node.session = row.session;
+    row.node = node;
+    row.members = home.swarmBySession?.[node.id];
+    row.waiting = Math.max(row.waiting, node.requests);
+    row.running = !row.waiting && (node.running || row.running) ? 1 : 0;
+  }
 }
 
 function sessionLine(node: HomeNode, input: HomeInput): HomeLine {
@@ -159,10 +221,19 @@ function sessionLine(node: HomeNode, input: HomeInput): HomeLine {
   };
 }
 
+// A single session can have several requests. A batch already counts sessions.
+function waitingSessions(line: HomeLine): number {
+  return line.batch ? line.waiting : line.waiting > 0 ? 1 : 0;
+}
+
+function runningSessions(line: HomeLine): number {
+  return line.node?.stale ? 0 : line.running;
+}
+
 function summarize(block: HomeBlock): HomeBlock {
   for (const line of block.lines.concat(block.unplaced ?? [])) {
-    block.running += line.running;
-    if (line.waiting > 0) block.waiting += line.batch ? line.waiting : 1;
+    block.running += runningSessions(line);
+    block.waiting += waitingSessions(line);
   }
   return block;
 }
@@ -231,7 +302,7 @@ export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | 
   };
   for (const line of block.unplaced ?? []) {
     stack.running += line.running;
-    if (line.waiting) stack.waiting++;
+    if (line.waiting) stack.waiting += waitingSessions(line);
     else if (!line.running && line.fresh) stack.fresh++;
   }
   if (!stack.running && !stack.waiting && !stack.fresh) {
@@ -249,10 +320,13 @@ function workLine(s: SessionSummary): HomeLine {
 interface HomeWork {
   placed: Map<string, HomeLine[]>;
   unplaced: Map<string, HomeLine[]>;
+  batchedChildren: Set<string>;
 }
 
 function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
-  const work: HomeWork = { placed: new Map<string, HomeLine[]>(), unplaced: new Map<string, HomeLine[]>() };
+  const work: HomeWork = {
+    placed: new Map<string, HomeLine[]>(), unplaced: new Map<string, HomeLine[]>(), batchedChildren: new Set<string>(),
+  };
   const batches = new Map<string, HomeLine[]>();
   const bots = new Map<string, BotView>();
   const paths = new Set<string>();
@@ -287,6 +361,14 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
       batches.set(batchKey, lines);
     }
   }
+  // Resolve all batches in one tree while each session still has its own row.
+  const members: HomeLine[] = [];
+  batches.forEach((lines: HomeLine[]): void => {
+    if (lines.length > 1 && lines[0].dispatchedBy) {
+      for (const line of lines) members.push(line);
+    }
+  });
+  attachListChildren(members, input);
   batches.forEach((lines: HomeLine[], key: string): void => {
     const first = lines[0];
     const project = homeProjectFoldKey(first.hostId, first.session?.projectPath ?? null);
@@ -300,6 +382,10 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
         dispatchedBy: bot, batch: lines.length, updatedAt: 0, waiting: 0, running: 0, fresh: false, failed: false,
       };
       for (const item of lines) {
+        // HomeTree omits Bot parents, so an attached child could also appear as a root.
+        for (const child of item.node?.children ?? []) {
+          if (child.sessionId) work.batchedChildren.add(child.sessionId);
+        }
         batch.running += item.running;
         if (item.waiting) batch.waiting++;
         batch.fresh = batch.fresh || item.fresh;
@@ -328,12 +414,16 @@ export function homeView(input: HomeInput): HomeView {
   const work = homeWork(input, hiddenSessions);
   const hiddenTasks = new Set<string>(input.dustHiddenTaskIds ?? []);
   const sessions = input.sessions.concat(input.subSessions ?? []).filter((s: SessionSummary): boolean =>
-    !hiddenSessions.has(s.id) && !s.archivedAt && s.bot?.role !== 'main');
+    !hiddenSessions.has(s.id) && !work.batchedChildren.has(s.id) && !s.archivedAt && s.bot?.role !== 'main');
   const tasks = (input.tasks ?? []).filter((task: TaskSummary): boolean =>
     !task.archivedAt && !hiddenTasks.has(task.hostId + '/task/' + task.id));
-  const tree = buildHomeGroups(sessions, tasks, input.taskSessions ?? [], null);
+  // Those without a row of their own still say what became of the workflows they started.
+  const others = input.sessions.concat(input.subSessions ?? [], input.botSessions ?? [], input.archivedSessions ?? []);
+  const records = workflowRecords(input.tasks ?? [], new WorkflowSources(sessions, others));
+  const tree = buildHomeGroups(sessions, tasks, input.taskSessions ?? [], null, input.projectsByHost, others);
   const nodes = tree.needsYou.concat(tree.running, tree.recent);
   const pinsByHost = new Map<string, HomeNode[]>();
+  const away = new Set<string>(input.hosts.filter(homeAway).map((host: HostSummary): string => host.id));
   // The tree owns these nodes. Swarm activity is supplied separately from session snapshots.
   for (const node of nodes) {
     // A pin can arrive before its project list, so collect it independently of the folder rows.
@@ -342,6 +432,7 @@ export function homeView(input: HomeInput): HomeView {
       pins.push(node);
       pinsByHost.set(node.hostId, pins);
     }
+    node.stale = node.task !== undefined && away.has(node.hostId);
     if (!node.session) continue;
     const members = input.swarmBySession?.[node.session.id] ?? [];
     if (members.some((member: SwarmSidebarMember): boolean => member.working)) node.running = true;
@@ -391,6 +482,17 @@ export function homeView(input: HomeInput): HomeView {
     const reading = input.readings.find((read: HomeReading): boolean => read.hostId === host.id);
     const blocks = byHost.get(host.id) ?? [];
     const prefs = input.noProjectByHost?.[host.id];
+    const pinnedNodes = pinsByHost.get(host.id) ?? [];
+    const detachedPins = new Map<string, number>();
+    if (pinnedNodes.length) {
+      const owners = activeProjectOwnerByPath(input.projectsByHost[host.id] ?? []);
+      for (const node of pinnedNodes) {
+        // Project pins remain in row.nodes. Computer and sidebar pins have been moved out.
+        if (node.pinScope === 'project') continue;
+        const key = homeProjectFoldKey(host.id, projectGroupPath(owners, node.projectPath, node.scratch));
+        detachedPins.set(key, (detachedPins.get(key) ?? 0) + 1);
+      }
+    }
     let hidden = 0;
     for (const row of group.items) {
       const path = row.project?.path ?? null;
@@ -403,20 +505,24 @@ export function homeView(input: HomeInput): HomeView {
         if (node.pinnedAt === undefined) lines.push(sessionLine(node, input));
       }
       // Pinned nodes are shown separately but still belong to this project's total.
-      let total = row.nodes.length;
+      let total = row.nodes.length + (detachedPins.get(key) ?? 0);
       for (const line of work.placed.get(key) ?? []) {
         lines.push(line);
         total += line.batch ?? 1;
       }
-      if (!lines.length && !input.showEmpty) {
-        if (!row.nodes.length) hidden++;
+      const record = records.get(key);
+      if (!lines.length && !input.showEmpty && !record) {
+        if (!total) hidden++;
         continue;
       }
       if (order?.sessionSort === undefined || order?.sessionSort === 'activity') {
         lines.sort((a: HomeLine, b: HomeLine): number => b.updatedAt - a.updatedAt);
       }
       const drilldown = input.style === 'drilldown' || !lines.length;
-      const block = summarize({ kind: 'project', key, host, reading, project: row, total, lines: lines.sort(byActivity),
+      const pairs = workflowPairs(lines);
+      pairs.rest.sort((a: HomeLine, b: HomeLine): number => pressing(a, pairs) - pressing(b, pairs));
+      const block = summarize({ kind: 'project', key, host, reading, project: row, total, record,
+        lines: order?.sessionSort === 'custom' ? lines.sort(byActivity) : pairs.place(pairs.rest),
         running: 0, waiting: 0, open: !drilldown && defaults[key], drilldown });
       blocks.push(block);
       projects.set(row.id, block);
@@ -424,7 +530,6 @@ export function homeView(input: HomeInput): HomeView {
     hiddenTotal += hidden;
     const current = section(homeHostFoldKey(host.id), 'host', blocks, hidden, host, reading);
     const pins: HomeLine[] = [];
-    const pinnedNodes = pinsByHost.get(host.id) ?? [];
     if (pinnedNodes.length) {
       const byPath = new Map<string, Project>();
       for (const project of input.projectsByHost[host.id] ?? []) byPath.set(project.path, project);
@@ -488,15 +593,27 @@ export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
     return { mode: block.drilldown ? 'closed' : 'full', visible: block.drilldown ? [] : block.lines,
       hidden: [], canShorten: false };
   }
-  const result = homeListPlan(block.kind, block.lines.map((line: HomeLine): HomeListItem => {
-    return { id: line.key, running: line.running, state: line.waiting ? 'wait' : line.running ? 'run' :
-      line.fresh ? 'new' : 'read' };
+  // A conversation shows or hides together with the workflows below it.
+  const pairs = workflowPairs(block.lines);
+  const result = homeListPlan(block.kind, pairs.rest.map((line: HomeLine): HomeListItem => {
+    const item: HomeListItem = { id: line.key, running: runningSessions(line), waitingSessions: waitingSessions(line),
+      state: line.waiting ? 'wait' : line.running ? 'run' : line.fresh ? 'new' : 'read' };
+    for (const run of pairs.runs(line)) {
+      item.running += runningSessions(run);
+      item.waitingSessions = (item.waitingSessions ?? 0) + waitingSessions(run);
+      if (run.waiting) item.state = 'wait';
+      else if (run.running && item.state !== 'wait') item.state = 'run';
+    }
+    return item;
   }), max, short);
   const mode = saved ?? ((result.opensByItself ?? block.open) ? 'full' : 'closed');
   if (mode === 'closed' || mode === 'closedShort') return { mode, visible: [], hidden: [], canShorten: false };
   const shortened = mode === 'short' && result.canShorten && result.short !== null;
   const ids = shortened && result.short ? result.short : result.full;
   const listed = new Set<string>(ids);
+  for (const line of pairs.rest) {
+    if (listed.has(line.key)) for (const run of pairs.runs(line)) listed.add(run.key);
+  }
   const visible = block.lines.filter((line: HomeLine): boolean => listed.has(line.key));
   const hidden = block.lines.filter((line: HomeLine): boolean => !listed.has(line.key));
   return { mode, visible, hidden,
@@ -510,14 +627,18 @@ export function retainHomeOrder(block: HomeBlock, previous: string[]): void {
   const rank = new Map<string, number>();
   previous.forEach((id: string, index: number): void => { rank.set(id, index); });
   const main = block.bot ? block.lines[0]?.key : undefined;
-  block.lines.sort((a: HomeLine, b: HomeLine): number => {
+  const pairs = workflowPairs(block.lines);
+  pairs.rest.sort((a: HomeLine, b: HomeLine): number => {
     if (a.key === b.key) return 0;
     if (a.key === main) return -1;
     if (b.key === main) return 1;
+    const left = pressing(a, pairs);
+    const right = pressing(b, pairs);
     // Idle rows follow the fresh snapshot, including the configured project sort.
-    if (priority(a) === 3 && priority(b) === 3) return 0;
-    return byActivity(a, b) || (rank.get(a.key) ?? previous.length) - (rank.get(b.key) ?? previous.length);
+    if (left === 3 && right === 3) return 0;
+    return left - right || (rank.get(a.key) ?? previous.length) - (rank.get(b.key) ?? previous.length);
   });
+  block.lines = pairs.place(pairs.rest);
 }
 
 export interface HomeNested {
@@ -529,7 +650,6 @@ export interface HomeNested {
   session?: SessionSummary;
   member?: SwarmSidebarMember;
   step?: TaskStepSummary;
-  startedHere?: boolean;
   running: boolean;
   waiting: boolean;
   done: boolean;
@@ -544,28 +664,54 @@ function memberRow(member: SwarmSidebarMember, index: number): HomeNested {
 }
 
 function childRow(child: HomeChild): HomeNested {
+  // HomeTree includes subagent activity in the child totals. Each has its own row here.
+  const waiting = !!child.session && isSubSessionWaiting(child.session);
   return {
     key: child.id, title: child.session?.title ?? '', level: Math.min(2, child.level),
     session: child.session, agentId: child.agentId ?? '', sessionId: child.sessionId,
-    startedHere: child.startedHere, waiting: child.waits, running: child.running, done: false,
+    waiting, running: !waiting && child.session?.phase === 'running', done: false,
   };
 }
 
 function stepRow(step: TaskStepSummary, hostId: string, child?: HomeChild): HomeNested {
   const id = step.sessionId;
+  const waiting = step.state === 'needs_you' || (!!child?.session && isSubSessionWaiting(child.session));
   return {
     key: 'step:' + step.id, step, title: step.name, level: 1, session: child?.session,
     agentId: child?.agentId ?? step.agentId ?? '',
     sessionId: child?.sessionId ?? (id && !id.startsWith(hostId + '/') ? hostId + '/' + id : id),
-    waiting: step.state === 'needs_you' || !!child?.waits,
-    running: step.state === 'running' || !!child?.running, done: step.state === 'done',
+    waiting, running: !waiting && step.state === 'running', done: step.state === 'done',
   };
 }
 
 export function homeNested(line: HomeLine): HomeNested[] {
   const node = line.node;
-  if (!node) return [];
+  if (!node || (!node.task && !node.children.length && !node.subagents.length && !line.members?.length)) return [];
   const result: HomeNested[] = [];
+  // HomeTree already flattened the descendants. Keep session and swarm targets ahead of duplicate agents.
+  const seen = new Set<string>([node.id]);
+  for (const child of node.children) {
+    if (child.sessionId) seen.add(child.sessionId);
+  }
+  for (const member of line.members ?? []) {
+    if (member.sessionId) seen.add(member.sessionId);
+  }
+  const rootId = node.session ? homeNodeParentId(node) : undefined;
+  const addAgents = (rows: HomeNested[], agents: SessionSummary[]): void => {
+    for (const agent of agents) {
+      if (seen.has(agent.id)) continue;
+      seen.add(agent.id);
+      const waiting = isSubSessionWaiting(agent);
+      const level = rootId && (agent.parentId === node.id || agent.parentId === rootId) ? 1 : 2;
+      rows.push({ key: 'agent:' + agent.id, title: agent.title, level,
+        session: agent, sessionId: agent.id, agentId: agent.agentId, waiting,
+        running: !waiting && agent.phase === 'running', done: !waiting && agent.phase === 'idle' });
+    }
+  };
+  const addChild = (rows: HomeNested[], child: HomeChild): void => {
+    rows.push(childRow(child));
+    addAgents(rows, child.subagents);
+  };
   if (node.task) {
     const children = new Map<string, HomeChild>();
     const nested = new Map<string, HomeNested[]>();
@@ -576,21 +722,19 @@ export function homeNested(line: HomeLine): HomeNested[] {
         children.set(current, child);
       } else if (current) {
         const rows = nested.get(current) ?? [];
-        rows.push(childRow(child));
+        addChild(rows, child);
         nested.set(current, rows);
-      } else result.push(childRow(child));
+      } else addChild(result, child);
     }
     for (const step of node.task.steps) {
-      result.push(stepRow(step, node.hostId, children.get(step.id)));
+      const child = children.get(step.id);
+      result.push(stepRow(step, node.hostId, child));
+      if (child) addAgents(result, child.subagents);
       for (const row of nested.get(step.id) ?? []) result.push(row);
     }
   } else {
-    for (const child of node.children) result.push(childRow(child));
-    for (const agent of node.subagents) {
-      result.push({ key: 'agent:' + agent.id, title: agent.title, level: 1,
-        session: agent, sessionId: agent.id, agentId: agent.agentId, waiting: agent.phase === 'needs_you',
-        running: agent.phase === 'running', done: agent.phase === 'idle' });
-    }
+    for (const child of node.children) addChild(result, child);
+    addAgents(result, node.subagents);
     (line.members ?? []).forEach((member: SwarmSidebarMember, index: number): void => {
       result.push(memberRow(member, index));
     });

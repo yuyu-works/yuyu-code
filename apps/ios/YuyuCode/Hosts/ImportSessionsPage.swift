@@ -53,6 +53,7 @@ struct ImportSessionsPage: View {
       }
     }
     .animation(.snappy, value: state.sending || !state.selected.isEmpty)
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .refreshable { await state.refresh() }
     .task(id: connection) {
       guard !Task.isCancelled else { return }
@@ -233,7 +234,8 @@ struct ImportSessionsPage: View {
     var parts: [String] = []
     if let count = session.messageCount { parts.append(Inflected.text("^[\(count) message](inflect: true)")) }
     if let date = session.updated {
-      parts.append(date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
+      let local = date.addingTimeInterval(host.clock.offset / 1000)
+      parts.append(local.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
     }
     if session.held == true { parts.append(String(localized: "Open in a terminal")) }
     if session.earlierVersion == true { parts.append(String(localized: "Earlier version")) }

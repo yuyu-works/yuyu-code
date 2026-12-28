@@ -195,7 +195,7 @@ export class ViewerSession {
   private paused = false
   private readonly pressed = new Set<string>()
   private freed: (() => void) | null = null
-  private resumed: (() => void) | null = null
+  private readonly resumeWaiters = new Set<() => void>()
   /** The settings the window has by now, for a viewer opened later. */
   private readonly settings: RemoteDesktopOpenParams
   private sawPicture = false
@@ -243,7 +243,9 @@ export class ViewerSession {
         return this.shown.viewer.write(message)
       case 'video.pause':
         this.paused = message.paused
-        if (!message.paused) this.resumed?.()
+        if (!message.paused) {
+          for (const resume of this.resumeWaiters) resume()
+        }
         return this.both(message)
       case 'session.setQuality':
         this.settings.quality = message.quality
@@ -556,7 +558,7 @@ export class ViewerSession {
     let shortest = Infinity
     for (let i = 0; i < 3; i++) {
       if (i) await sleep(200, viewer.signal)
-      if (this.paused) await this.watched()
+      if (this.paused) await this.watched(viewer.signal)
       if (!current()) return
       const before = performance.now()
       // Only a matching reply can prove this route is fast. A timeout counts as slow.
@@ -569,7 +571,7 @@ export class ViewerSession {
     let shortRuns = 0
     let failures = 0
     while (current()) {
-      if (this.paused) await this.watched()
+      if (this.paused) await this.watched(viewer.signal)
       if (!current()) return
       const began = performance.now()
       let switched: number | undefined
@@ -624,22 +626,21 @@ export class ViewerSession {
         `still over ${this.route()} (better way: ${failure}); next try in ${wait / 1000} s`,
       )
       await sleep(wait, signal)
-      await this.watched()
+      await this.watched(signal)
       if (!this.over) found = await this.better()
     }
   }
 
-  /** Until somebody sees the picture: a move meanwhile would have the host send it to nobody. */
-  private async watched(): Promise<void> {
-    const { signal } = this.ending
-    while (this.paused && !this.over) {
+  /** Media retries belong to one viewer, but the search for a better route spans the session. */
+  private async watched(signal: AbortSignal): Promise<void> {
+    while (this.paused && !signal.aborted) {
       await new Promise<void>((resolve) => {
         const done = (): void => {
           signal.removeEventListener('abort', done)
-          this.resumed = null
+          this.resumeWaiters.delete(done)
           resolve()
         }
-        this.resumed = done
+        this.resumeWaiters.add(done)
         signal.addEventListener('abort', done, { once: true })
       })
     }
@@ -652,6 +653,8 @@ export class ViewerSession {
     await Promise.race([direct.settled, sleep(TRIAL_DIRECT_MS, signal)])
     if (direct.path) return direct
     direct.giveUp()
+    if (this.paused) await this.watched(signal)
+    if (signal.aborted) return direct
     return new Attempt('p2p', connect, signal, true)
   }
 
@@ -665,7 +668,7 @@ export class ViewerSession {
       if (i > 0) await sleep(STEADY_EVERY_MS, signal)
       if (this.over || !(await lane.answers(STEADY_ANSWER_MS))) return 'no steady answer'
       if (!this.paused) continue
-      await this.watched()
+      await this.watched(signal)
       i = -1
     }
     if (this.over) return 'over'

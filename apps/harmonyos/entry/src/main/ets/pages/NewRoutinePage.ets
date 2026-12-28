@@ -15,6 +15,7 @@ import type {
   RoutineSchedule,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { routineCopy } from '../theme/RoutineStrings';
@@ -108,7 +109,7 @@ export struct NewRoutinePage {
       const created = await this.store.createRoutine(this.hostId, draft);
       this.onCreated(created);
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
       this.saving = false;
     }
   }

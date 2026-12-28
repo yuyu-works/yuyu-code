@@ -730,6 +730,7 @@ export interface BotRequest {
   summary?: string;
   error?: string;
   errorMessage?: HostMessage;
+  failureSeen?: boolean;
   dedupKey?: string;
   createdAt: number;
   updatedAt: number;

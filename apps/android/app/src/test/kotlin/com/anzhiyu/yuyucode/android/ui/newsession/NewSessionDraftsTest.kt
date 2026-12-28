@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SharedFile
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import java.io.File
@@ -57,7 +58,8 @@ class NewSessionDraftsTest {
         target: NewSessionTarget = NewSessionTarget(),
         place: NewSessionPlace? = app,
         adding: Boolean = false,
-    ) = keep(id, target, text, emptyList(), place, adding)
+        documents: List<NewSessionDraftDocument> = emptyList(),
+    ) = keep(id, target, text, emptyList(), documents, place, adding)
 
     private fun picture(name: String): suspend () -> Triple<ByteArray, String, String> =
         { Triple(byteArrayOf(1), "image/png", name) }
@@ -114,6 +116,20 @@ class NewSessionDraftsTest {
     }
 
     @Test
+    fun `a late receipt cannot clear edits made while uploading`() = runTest {
+        val drafts = drafts()
+        val id = drafts.open(null, NewSessionTarget()).draft.id
+        drafts.type(id, "First")
+        val submitted = drafts.store.read(id)
+        drafts.type(id, "Second")
+        drafts.attachments(id).addPickedBatch(listOf(picture("later.png")))
+        drafts.sent(id, submitted) { error("Cleared the replacement draft") }
+        assertEquals("Second", drafts.store.read(id)?.text)
+        assertEquals("later.png", drafts.attachments(id).state.value.items.single().preview.name)
+        assertTrue(storage.copies.isNotEmpty())
+    }
+
+    @Test
     fun `another project starts empty`() = runTest {
         val drafts = drafts()
         drafts.type(drafts.open(null, NewSessionTarget()).draft.id, "For the app")
@@ -122,6 +138,23 @@ class NewSessionDraftsTest {
         assertEquals("", other.draft.text)
         drafts.type(other.draft.id, "For the site", place = NewSessionPlace("mac", "/site"))
         assertEquals("For the app", drafts.open(null, NewSessionTarget("mac", "/app")).draft.text)
+    }
+
+    @Test
+    fun `documents a page was opened with stay with its text`() = runTest {
+        val drafts = drafts()
+        drafts.type(drafts.open(null, NewSessionTarget()).draft.id, "Half written")
+        val made = listOf(NewSessionDraftDocument("art-1", "Plan"), NewSessionDraftDocument("art-2", "Notes"))
+        val offer = NewSessionTarget(hostId = "mac", projectPath = "/app", draft = "Go on from these", carried = made)
+        val id = drafts.open(null, offer).draft.let { opened ->
+            assertEquals(made, opened.documents)
+            opened.id
+        }
+        drafts.type(id, "Go on from these", offer, documents = made)
+        assertEquals("Half written", drafts.store.latest()?.text)
+
+        drafts.type(id, "Go on from these", offer, documents = made.take(1))
+        assertEquals(made.take(1), drafts.open(id, offer).draft.documents)
     }
 
     @Test

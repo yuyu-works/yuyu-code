@@ -17,6 +17,7 @@ import type {
   BotView,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botPlural, botStrings } from '../theme/BotStrings';
@@ -278,7 +279,7 @@ export struct BotProjectsSheet {
       await this.store.updateBot(this.hostId, live.id, changes);
       this.onClose();
     } catch (error) {
-      this.errorMessage = (error as Error).message;
+      this.errorMessage = friendlyErrorWords(error, this.lang);
     } finally {
       this.saving = false;
     }

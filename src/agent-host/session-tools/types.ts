@@ -88,6 +88,8 @@ export interface ToolSession {
   parentId: string | null
   /** The parent of a sub-session now shown at the top level, which binds it as `parentId` did. */
   formerParentId?: string
+  /** The session it is a side chat of, whose tools it lists; a side chat is in no list itself. */
+  sideOf?: string
   startedBy: string | null
   /** Off the sidebar, its own archive or a parent's. */
   archived: boolean
@@ -140,6 +142,8 @@ export interface BotDispatchBridgeResult {
 export interface SessionToolsDeps {
   /** The session, or null for one Kettu does not list: a subagent, prepared or unknown. */
   info(sessionId: string): ToolSession | null
+  /** Whether it may change nothing: a side chat that only looks, or a subagent of one. */
+  looksOnly?(sessionId: string): boolean
   /** The project's top-level sessions and their sub-sessions, newest first. */
   list(projectPath: string): ToolSession[]
   /** Ordinary sessions of every local project, for list_sessions across projects. */
@@ -264,6 +268,12 @@ export interface SessionToolsDeps {
   }): Promise<RemoteStops>
   /** Releases a `beginStop` guard if `stop_session` fails before stopping the target. */
   cancelStop?(stopId: string): void
+  /** Reconciles matching unfinished remote Bot work when a remote stop/archive confirms not_found. */
+  reconcileMissingRemoteWork?(
+    hostId: string,
+    sessionId: string,
+    options?: { callerBotId?: string | null; archive?: boolean },
+  ): Promise<{ reconciled: number; requestIds: string[]; archived: boolean }>
   /**
    * Removes already-queued completion reports from `stoppedSessionIds` waiting in
    * `targetSessionId`'s inter-session channel or composer queue.
@@ -450,6 +460,12 @@ export interface SessionToolsDeps {
   ): void
   /** Whether the session's agent has `handoff_to_bot` now. */
   canHandOff?(sessionId: string): boolean
+  /**
+   * Originating session ID of the workflow task that owns `sessionId` as a step session (on
+   * `hostId` when remote, or locally when null/omitted); null when not a workflow step or the task
+   * was not started from a session.
+   */
+  workflowStepInitiator?(sessionId: string, hostId?: string | null): string | null
   /** Lists authorized computers, projects, and extra folders for a Bot main session. */
   botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */

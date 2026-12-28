@@ -1131,6 +1131,7 @@ data class SessionSummary(
     val interrupted: SessionInterrupted? = null,
     /** Older hosts ignore switchAgent on Bot retries. Require explicit support from this session's host. */
     val canRetryBotWorkWithAgent: Boolean = false,
+    val supportsTargetedRetry: Boolean = false,
     val botWorkBackup: BotWorkBackup? = null,
     /**
      * True while the running turn only waits on background work. Every other phase reads as false,
@@ -1297,6 +1298,8 @@ data class AgentAccount(
     val label: String,
     val email: String? = null,
     val tier: String? = null,
+    /** Opaque workspace identity for comparisons only. Never display it. */
+    val id: String? = null,
 )
 
 /** 主机上单个 Agent 的完整运行与安装状态。 */
@@ -1359,6 +1362,7 @@ data class AgentStatus(
      * on no such account and on older hosts. A host that sends it takes `agents.setSubscription`.
      */
     val subscription: Subscription? = null,
+    val limitsError: String? = null,
 ) {
     val shownDetail: String? get() = detailTemplate?.text ?: detail
 
@@ -1568,6 +1572,17 @@ data class AgentStatus(
 
     /** 是否应当在主界面与菜单中列出。 */
     val isListed: Boolean get() = registered != false && disabled != true
+
+    fun sameRegistration(other: AgentStatus): Boolean =
+        id == other.id && name == other.name && account == other.account && configDir == other.configDir &&
+            signIn == other.signIn && other.registered != false
+
+    fun eligibleForDefault(disabledIds: Set<String>): Boolean =
+        isListed && canStart && hidden != true && uninstalled != true && id !in disabledIds &&
+            (state == "available" || state == "ready" || state == "starting") &&
+            cli?.installed?.problem?.kind != "too-old" &&
+            credentialExpired != true && signIn != "expired" && signIn != "required" &&
+            subscription?.stopped == null && (officialDisabled != true || hasUsableProvider == true)
 
     /** 跨主机识别同一订阅账号的唯一键（harness + email + label + tier）。 */
     val accountKey: String?
@@ -3007,6 +3022,8 @@ data class BackgroundTask(
     val startedAt: Double = 0.0,
     val endedAt: Double? = null,
     val summary: String? = null,
+    val daemon: Boolean? = null,
+    val schedule: JsonObject? = null,
 ) {
     @Serializable(with = BackgroundTaskStatusSerializer::class)
     enum class Status(val rawValue: String) {

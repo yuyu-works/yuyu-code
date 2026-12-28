@@ -213,7 +213,7 @@ struct SideChatSheet: View {
           Label("Quote in composer", image: .quote)
         }
         Button {
-          UIPasteboard.general.string = entry.answer
+          UIPasteboard.general.string = ReplyCard.plain(entry.answer)
         } label: {
           Label("Copy", image: .copy)
         }

@@ -359,6 +359,15 @@ describe.each(['en', 'zh-CN'] as const)(
   'Marketplace offline and installed states (%s)',
   (locale) => {
     const isZh = locale === 'zh-CN'
+    const emptyKind = isZh ? '这里还没有东西' : 'Nothing here yet'
+    const retryLabel = isZh ? '重试' : 'Try again'
+    const appearanceLabel = isZh ? '外观' : 'Appearance'
+    const chip = (root: HTMLElement, name: string) => {
+      const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('.mkt-chips button'))
+      const found = buttons.find((button) => button.querySelector('.mkt-w')?.textContent === name)
+      if (!found) throw new Error(`Missing installed filter ${name}`)
+      return found
+    }
     const catalogRawError = isZh
       ? '连不上 MCP Registry：net::ERR_NAME_NOT_RESOLVED'
       : 'Could not reach the MCP Registry: net::ERR_NAME_NOT_RESOLVED'
@@ -376,10 +385,8 @@ describe.each(['en', 'zh-CN'] as const)(
       const view = render(<MarketplacePage item={null} tab="mcp" />)
       await settle()
 
-      expect(screen.queryByText(isZh ? '目录是空的' : 'The catalog is empty')).toBeNull()
-      expect(
-        screen.getByText(isZh ? '无法连接 MCP Registry' : 'Couldn’t reach the MCP Registry'),
-      ).toBeTruthy()
+      expect(screen.queryByText(emptyKind)).toBeNull()
+      expect(screen.getByText(isZh ? '连不上市场' : 'Couldn’t reach the Marketplace')).toBeTruthy()
       expect(view.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
       expect(view.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
 
@@ -387,12 +394,12 @@ describe.each(['en', 'zh-CN'] as const)(
       fireEvent.click(detailsToggle)
       const detailCode = view.container.querySelector('.k-mkt-details__code')?.textContent ?? ''
       expect(detailCode).toContain('net::ERR_NAME_NOT_RESOLVED')
-      expect(detailCode).toContain(isZh ? 'MCP 目录、市场：' : 'MCP catalog, Marketplace: ')
+      expect(detailCode).toContain(isZh ? '市场、MCP 目录：' : 'Marketplace, MCP catalog: ')
       expect(detailCode).not.toContain(isZh ? '发现' : 'Discover')
 
       const beforeCatalog = catalogCalls.mock.calls.length
       const beforeCommunity = communityCalls.mock.calls.length
-      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      fireEvent.click(screen.getByRole('button', { name: retryLabel }))
       await settle()
       expect(catalogCalls.mock.calls.length).toBeGreaterThan(beforeCatalog)
       expect(communityCalls.mock.calls.length).toBeGreaterThan(beforeCommunity)
@@ -408,8 +415,8 @@ describe.each(['en', 'zh-CN'] as const)(
       render(<MarketplacePage item={null} tab="mcp" />)
       await settle()
 
-      expect(screen.getByText(isZh ? '目录是空的' : 'The catalog is empty')).toBeTruthy()
-      expect(screen.queryByRole('button', { name: isZh ? '重试' : 'Retry' })).toBeNull()
+      expect(screen.getByText(emptyKind)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: retryLabel })).toBeNull()
     })
 
     it('places offline notes below the Discover header without duplicated text or exposed net::ERR codes', async () => {
@@ -423,8 +430,8 @@ describe.each(['en', 'zh-CN'] as const)(
       const view = render(<MarketplacePage item={null} tab="all" />)
       await settle()
 
-      const head = view.container.querySelector('header.mk4-head')
-      const notes = view.container.querySelector('.k-mkt-notes')
+      const head = view.container.querySelector('nav.mkt-nav')
+      const notes = view.container.querySelector('.mkt-alert[role=status]')
       expect(head).not.toBeNull()
       expect(notes).not.toBeNull()
       if (!head || !notes) throw new Error('Expected header and offline notes')
@@ -455,13 +462,13 @@ describe.each(['en', 'zh-CN'] as const)(
       const view = render(<MarketplacePage item={null} tab="all" />)
       await settle()
 
-      expect(screen.queryByText(isZh ? '目录是空的' : 'The catalog is empty')).toBeNull()
-      expect(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })).toBeTruthy()
+      expect(screen.queryByText(emptyKind)).toBeNull()
+      expect(screen.getByRole('button', { name: retryLabel })).toBeTruthy()
       expect(view.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
       expect(view.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
     })
 
-    it('matches Installed header count to user-installed items when nothing is installed', async () => {
+    it('excludes the built-in appearance from the installed counts', async () => {
       setupMarketMocks({
         locale,
         catalog: { sections: [], fetchedAt: Date.now(), error: null },
@@ -471,13 +478,10 @@ describe.each(['en', 'zh-CN'] as const)(
       const view = render(<MarketplacePage item={null} tab="installed" subtab="plugins" />)
       await settle()
 
-      const subtitle =
-        view.container.querySelector('header.mk4-head .ui-as-page-sub')?.textContent ?? ''
-      expect(subtitle).toContain(isZh ? '这台电脑上共 0 项' : '0 on this computer')
-      expect(subtitle).not.toContain(isZh ? '这台电脑上共 1 项' : '1 on this computer')
-
-      const themesTab = view.container.querySelector('[data-installed-tab="themes"]')
-      expect(themesTab?.querySelector('.mk5-ktab__n')?.textContent).toBe('0')
+      const counts = Array.from(view.container.querySelectorAll('.mkt-chips button small'))
+      expect(counts.length).toBeGreaterThan(0)
+      expect(counts.every((count) => count.textContent === '0')).toBe(true)
+      expect(chip(view.container, appearanceLabel).querySelector('small')?.textContent).toBe('0')
     })
 
     it('shows unreachable with Retry instead of empty state on Plugins, Skills, and Workflows tabs when offline', async () => {
@@ -513,7 +517,7 @@ describe.each(['en', 'zh-CN'] as const)(
         })
         const view = render(<MarketplacePage item={null} tab={tab} />)
         await settle()
-        expect(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: retryLabel })).toBeTruthy()
         expect(view.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
         expect(view.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
         if (tab === 'skills') {
@@ -526,14 +530,12 @@ describe.each(['en', 'zh-CN'] as const)(
       }
     })
     it('distinguishes loading, failed, partial failure, and truly empty Bot avatar packs on Appearance', async () => {
-      const emptyDiscoverText = isZh
-        ? '市场暂未上架 Bot 头像包'
-        : 'No Marketplace Bot avatar packs published yet'
+      const emptyDiscoverText = emptyKind
       const sampleTheme = sampleCommunityItem('theme', 'sunset-theme', 'Sunset Theme')
       const sampleAvatarPack = sampleCommunityItem('avatar-pack', 'fox-pack', 'Fox Pack')
 
       // 1. Both theme and avatar-pack fail offline on All (no installed avatar packs):
-      // top note reports only theme failure (not avatar-pack twice); bottom section owns avatar-pack failure.
+      // One warning retries every failed source exactly once.
       const bothFail = setupMarketMocks({
         locale,
         catalog: { sections: [], fetchedAt: null, error: null },
@@ -543,28 +545,22 @@ describe.each(['en', 'zh-CN'] as const)(
       await settle()
       expect(view1.container.textContent).not.toContain(emptyDiscoverText)
       expect(view1.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
-      const topNote1 = view1.container.querySelector('.k-mkt-notes')
+      const topNote1 = view1.container.querySelector('.mkt-alert[role=status]')
       expect(topNote1).not.toBeNull()
       expect(topNote1?.textContent).toContain(
-        isZh ? '没能加载市场里的主题。' : 'Couldn’t load Marketplace themes.',
+        isZh ? '连不上市场' : 'Couldn’t reach the Marketplace',
       )
       bothFail.communityCalls.mockClear()
-      const retryButtons1 = screen.getAllByRole('button', { name: isZh ? '重试' : 'Retry' })
-      expect(retryButtons1).toHaveLength(2)
-      const [firstRetry1, secondRetry1] = retryButtons1
-      if (!firstRetry1 || !secondRetry1)
-        throw new Error('Expected theme and avatar-pack Retry buttons')
-      fireEvent.click(firstRetry1)
+      fireEvent.click(screen.getByRole('button', { name: retryLabel }))
       await settle()
-      expect(bothFail.communityCalls.mock.calls.map(([p]) => p?.kind)).toEqual(['theme'])
-      bothFail.communityCalls.mockClear()
-      fireEvent.click(secondRetry1)
-      await settle()
-      expect(bothFail.communityCalls.mock.calls.map(([p]) => p?.kind)).toEqual(['avatar-pack'])
+      expect(bothFail.communityCalls.mock.calls.map(([p]) => p?.kind).sort()).toEqual([
+        'avatar-pack',
+        'theme',
+      ])
       cleanup()
 
       // 2. Theme succeeds, only avatar-pack fails on All (no installed avatar packs):
-      // themes list normally, top note does not repeat avatar-pack failure, only one Retry + Details on screen.
+      // The shared warning leaves the working theme list visible.
       const avatarOnlyFail = setupMarketMocks({
         locale,
         catalog: { sections: [], fetchedAt: null, error: null },
@@ -578,9 +574,9 @@ describe.each(['en', 'zh-CN'] as const)(
       await settle()
       expect(view2.container.textContent).toContain('Sunset Theme')
       expect(view2.container.textContent).not.toContain(emptyDiscoverText)
-      expect(view2.container.querySelector('.k-mkt-notes')).toBeNull()
+      expect(view2.container.querySelectorAll('.mkt-alert[role=status]')).toHaveLength(1)
       expect(view2.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
-      const retryButtons2 = screen.getAllByRole('button', { name: isZh ? '重试' : 'Retry' })
+      const retryButtons2 = screen.getAllByRole('button', { name: retryLabel })
       expect(retryButtons2).toHaveLength(1)
       expect(screen.getAllByRole('button', { name: isZh ? '详情' : 'Details' })).toHaveLength(1)
       avatarOnlyFail.communityCalls.mockClear()
@@ -592,24 +588,11 @@ describe.each(['en', 'zh-CN'] as const)(
         'avatar-pack',
       ])
 
-      // Switch to Bot avatars sub-tab: still unreachable with Retry and folded Details, no emptyDiscover.
-      fireEvent.click(
-        screen.getByRole('button', { name: new RegExp(isZh ? 'Bot 头像' : 'Bot avatars') }),
-      )
-      await settle()
-      expect(view2.container.textContent).not.toContain(emptyDiscoverText)
+      // A kind with no usable rows has no filter. Details stay folded until requested.
       expect(view2.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
-      expect(view2.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
-      avatarOnlyFail.communityCalls.mockClear()
-      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
-      await settle()
-      expect(avatarOnlyFail.communityCalls.mock.calls.map(([p]) => p?.kind)).toEqual([
-        'avatar-pack',
-      ])
+      expect(screen.queryByRole('button', { name: isZh ? 'Bot 头像' : 'Bot avatars' })).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: isZh ? '详情' : 'Details' }))
       expect(view2.container.textContent).toContain('net::ERR_NAME_NOT_RESOLVED')
-      // Reset sub-tab memory back to All for subsequent renders.
-      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${isZh ? '全部' : 'All'}`) }))
       cleanup()
 
       // 3. Avatar-pack succeeds, only theme fails: avatar packs list normally, top Retry reloads only theme.
@@ -626,7 +609,7 @@ describe.each(['en', 'zh-CN'] as const)(
       await settle()
       expect(view3.container.textContent).toContain('Fox Pack')
       themeOnlyFail.communityCalls.mockClear()
-      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      fireEvent.click(screen.getByRole('button', { name: retryLabel }))
       await settle()
       expect(themeOnlyFail.communityCalls.mock.calls.map(([p]) => p?.kind)).toEqual(['theme'])
       cleanup()
@@ -643,7 +626,7 @@ describe.each(['en', 'zh-CN'] as const)(
               resolveAvatars = resolve
             })
           }
-          return { signedIn: true, items: [sampleTheme], yours: [], next: null, error: null }
+          return { signedIn: true, items: [], yours: [], next: null, error: null }
         },
       })
       const view4 = render(<MarketplacePage item={null} tab="themes" />)
@@ -667,8 +650,8 @@ describe.each(['en', 'zh-CN'] as const)(
       })
       render(<MarketplacePage item={null} tab="mcp" />)
       await settle()
-      expect(screen.queryByText(isZh ? '目录是空的' : 'The catalog is empty')).toBeNull()
-      expect(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })).toBeTruthy()
+      expect(screen.queryByText(emptyKind)).toBeNull()
+      expect(screen.getByRole('button', { name: retryLabel })).toBeTruthy()
       cleanup()
 
       // 2. skills.repositories: [] with a top-level skills error must still render failed and hide top-right controls.
@@ -688,8 +671,8 @@ describe.each(['en', 'zh-CN'] as const)(
       const skillsView = render(<MarketplacePage item={null} tab="skills" />)
       await settle()
       expect(screen.queryByText(isZh ? '没有可显示的技能' : 'No skills to show')).toBeNull()
-      expect(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })).toBeTruthy()
-      expect(skillsView.container.querySelectorAll('header.mk4-head .mx-drop').length).toBe(0)
+      expect(screen.getByRole('button', { name: retryLabel })).toBeTruthy()
+      expect(skillsView.container.querySelector('.mkt-filters')).toBeNull()
     })
 
     it('retries only failed sources on Workflows and Skills without flashing empty state during retry', async () => {
@@ -709,11 +692,11 @@ describe.each(['en', 'zh-CN'] as const)(
       })
       const wfView = render(<MarketplacePage item={null} tab="workflow" />)
       await settle()
-      expect(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: retryLabel })).toBeTruthy()
       retryPending = true
       wfMocks.communityCalls.mockClear()
       wfMocks.workflowsCalls.mockClear()
-      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      fireEvent.click(screen.getByRole('button', { name: retryLabel }))
       await settle()
       expect(wfMocks.workflowsCalls).toHaveBeenCalledTimes(1)
       expect(wfMocks.communityCalls).not.toHaveBeenCalled()
@@ -761,7 +744,7 @@ describe.each(['en', 'zh-CN'] as const)(
       skMocks.communityCalls.mockClear()
       skMocks.skillsCalls.mockClear()
       skMocks.skillRepoCalls.mockClear()
-      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      fireEvent.click(screen.getByRole('button', { name: retryLabel }))
       await settle()
       expect(skMocks.skillRepoCalls).toHaveBeenCalledTimes(1)
       expect(skMocks.skillRepoCalls).toHaveBeenCalledWith({
@@ -814,7 +797,7 @@ describe.each(['en', 'zh-CN'] as const)(
       await settle()
       expect(screen.getByText(isZh ? '搜索没有完成' : 'Couldn’t finish the search')).toBeTruthy()
       expect(view2.container.textContent).not.toContain(
-        isZh ? '没有找到“ab”' : 'Nothing found for “ab”',
+        isZh ? '没有找到「ab」' : 'Nothing matches “ab”',
       )
       cleanup()
 
@@ -859,7 +842,7 @@ describe.each(['en', 'zh-CN'] as const)(
     })
 
     it('keeps short offline searches pending instead of flashing nothing found during cold load and retry', async () => {
-      const nothingFoundText = isZh ? '没有找到“ab”' : 'Nothing found for “ab”'
+      const nothingFoundText = isZh ? '没有找到「ab」' : 'Nothing matches “ab”'
       const searchFailedTitle = isZh ? '搜索没有完成' : 'Couldn’t finish the search'
 
       // 1. Catalog off + short query: cold load and Retry while catalog request is pending must never flash Nothing found.
@@ -1060,7 +1043,7 @@ describe.each(['en', 'zh-CN'] as const)(
       })
       const localWfView = render(<MarketplacePage item={null} tab="workflow" />)
       await settle()
-      const wfRetryBtn = screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })
+      const wfRetryBtn = screen.getByRole('button', { name: retryLabel })
       localRetryMocks.workflowsCalls.mockClear()
       fireEvent.click(wfRetryBtn)
       await settle()
@@ -1093,8 +1076,8 @@ describe.each(['en', 'zh-CN'] as const)(
       const view = render(<YourListingsPage />)
       await settle()
 
-      const head = view.container.querySelector('header.pf-yl__head')
-      const notes = view.container.querySelector('.k-mkt-notes')
+      const head = view.container.querySelector('header.mkt-head')
+      const notes = view.container.querySelector('.mkt-list .k-alert[role=status]')
       expect(head).not.toBeNull()
       expect(notes).not.toBeNull()
       if (!head || !notes) throw new Error('Expected Published header and read-failed note')
@@ -1105,8 +1088,8 @@ describe.each(['en', 'zh-CN'] as const)(
         isZh ? '第一次发布时定发布者名' : 'You choose your publisher name at your first publish',
       )
     })
-    it('labels the in-use built-in theme and links empty Installed tabs to tabs that hold items', async () => {
-      // 1. Local Installed > Themes with zero user themes shows built-in label on ThemeInUseCard.
+    it('labels the built-in appearance and switches installed filters by their counts', async () => {
+      // The built-in appearance has a label, but never counts as an installation.
       setupMarketMocks({
         locale,
         catalog: { sections: [], fetchedAt: Date.now(), error: null },
@@ -1114,17 +1097,17 @@ describe.each(['en', 'zh-CN'] as const)(
       })
       const themesView = render(<MarketplacePage item={null} tab="installed" subtab="themes" />)
       await settle()
-      const inUseCard = themesView.container.querySelector('.mk5-inuse')
-      expect(inUseCard).not.toBeNull()
-      expect(inUseCard?.textContent).toContain(
-        isZh ? '内置 · 不能卸载' : "Built in · can't be uninstalled",
+      const inUseCard = themesView.container.querySelector('.mkt-use')
+      expect(inUseCard?.querySelector(':scope > div:last-child > p')?.textContent).toBe(
+        isZh ? '内置' : 'Built in',
       )
-      // When nothing is installed anywhere, no elsewhere note is shown.
-      expect(themesView.container.querySelector('.mk5-elsewhere')).toBeNull()
+      expect(inUseCard?.querySelector('.mkt-tag')?.textContent).toBe(isZh ? '使用中' : 'In use')
+      expect(chip(themesView.container, appearanceLabel).querySelector('small')?.textContent).toBe(
+        '0',
+      )
       cleanup()
 
-      // 2. When Plugins is 0 while MCP (1) and Themes (1) have user-installed items, empty Plugins shows
-      // clickable links naming those tabs and their counts, and clicking switches directly to Themes.
+      // A user-installed theme and MCP server count even when the plugin filter is empty.
       setupMarketMocks({
         locale,
         catalog: { sections: [], fetchedAt: Date.now(), error: null },
@@ -1179,22 +1162,15 @@ describe.each(['en', 'zh-CN'] as const)(
       const view = render(<InstalledHarness />)
       await settle()
 
-      const elsewhere = view.container.querySelector('.mk5-elsewhere')
-      expect(elsewhere).not.toBeNull()
-      expect(elsewhere?.textContent).toContain(isZh ? 'MCP' : 'MCP')
-      expect(elsewhere?.textContent).toContain('1')
-      expect(elsewhere?.textContent).toContain(isZh ? '主题' : 'Themes')
-
-      const themesJump = screen.getByRole('button', {
-        name: isZh ? '主题（1）' : 'Themes (1)',
-      })
+      const mcp = chip(view.container, isZh ? 'MCP 服务器' : 'MCP servers')
+      const themesJump = chip(view.container, appearanceLabel)
+      expect(mcp.querySelector('small')?.textContent).toBe('1')
+      expect(themesJump.querySelector('small')?.textContent).toBe('1')
+      expect(themesJump.getAttribute('aria-pressed')).toBe('false')
       fireEvent.click(themesJump)
       await settle()
-      expect(
-        view.container
-          .querySelector('[data-installed-tab="themes"]')
-          ?.getAttribute('aria-selected'),
-      ).toBe('true')
+      expect(chip(view.container, appearanceLabel).getAttribute('aria-pressed')).toBe('true')
+      expect(view.container.textContent).toContain('Sunset Theme')
     })
   },
 )

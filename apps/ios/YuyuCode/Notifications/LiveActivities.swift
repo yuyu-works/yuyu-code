@@ -64,6 +64,8 @@ final class LiveActivities {
   private var onActivityUpdate: () -> Void = {}
   /// Most recent local state applied to the global activity to deduplicate and throttle updates.
   private var lastApplied: AppliedState?
+  /// Only the feedback written for this notice may be settled or dismissed by its reply.
+  private var feedbackTarget: (id: String, sealed: String, notice: PushNotice)?
   /// Gates key Live Activity state-transition sounds so running progress stays strictly silent.
   private var soundGate = LiveActivitySoundGate()
   /// True once the app has written its final background handover state and yielded writes to APNs.
@@ -141,8 +143,15 @@ final class LiveActivities {
 
   /// Immediately ends all Live Activities and records an optional terminal `dismissKey` in the
   /// App Group snapshot so subsequent sync cycles do not re-open the dismissed card.
-  func dismissCurrent(dismissKey: String?) async {
+  func dismissCurrent(dismissKey: String?, ifAnswering notice: PushNotice? = nil) async {
     let task = Task { @MainActor in
+      if let notice {
+        let active = Waiting.activities
+        guard active.count == 1, let target = active.first, self.feedbackTarget?.notice == notice,
+          self.feedbackTarget?.id == target.id, self.feedbackTarget?.sealed == target.content.state.sealed
+        else { return }
+      }
+      self.feedbackTarget = nil
       self.lastApplied = nil
       self.authoritativeHostId = nil
       self.soundGate.resetAll()
@@ -167,16 +176,18 @@ final class LiveActivities {
     await task.value
   }
 
-  /// Immediately updates the active Live Activity to a brief optimistic confirmation state (`.feedback`)
+  /// Immediately updates the active Live Activity to a brief status or confirmation state (`.feedback`)
   /// so interactive taps give instant visual acknowledgement even on cold background launch.
   /// Returns the previous waiting count if available.
   func showOptimisticFeedback(
-    signingHostId: String,
-    hostName: String,
+    notice: PushNotice,
     agentId: String?,
+    requestText: String? = nil,
+    knownPreviousCount: Int? = nil,
     tone: String,
     heading: String,
-    pill: String
+    pill: String? = nil,
+    showsRemainingSubnote: Bool = true
   ) async -> Int {
     guard let folder = AppGroup.container else { return 0 }
     let active = Waiting.activities
@@ -186,16 +197,26 @@ final class LiveActivities {
     var snapshot = file.read() ?? LocalActivitySnapshot()
     let opener = PushOpener.sharedForLiveActivity()
 
-    // Inspect current displayed request so the feedback card shows the exact command/question and
-    // remaining queue note ("1 more waiting..." vs "Dismissing...").
+    // Inspect current displayed request to carry forward the waiting count across sending and
+    // settled states, while taking the body only from the answered request itself.
     let previousShown = Self.inspectShown(activity: target, snapshot: snapshot, opener: opener)
-    let previousCount = previousShown.count ?? 1
-    let remaining = max(0, previousCount - 1)
-    let bodyText = previousShown.text ?? previousShown.title ?? hostName
-    let subnote =
-      remaining > 0
-      ? String(localized: "\(remaining) more waiting…")
-      : String(localized: "Dismissing…")
+    let signingHostId = notice.host
+    let hostName = notice.hostName
+    if previousShown.kind == .feedback {
+      guard knownPreviousCount != nil, feedbackTarget?.notice == notice, feedbackTarget?.id == target.id,
+        feedbackTarget?.sealed == target.content.state.sealed
+      else { return 0 }
+    } else {
+      guard previousShown.kind == .requests, previousShown.host == signingHostId,
+        let session = notice.sessionId, previousShown.sessionId == session,
+        let request = notice.requestId, previousShown.facts.requestId == request,
+        previousShown.answer?.requestText == notice.requestText
+      else { return 0 }
+    }
+    let feedback = LiveActivityFeedback(
+      requestText: requestText,
+      knownPreviousCount: knownPreviousCount,
+      previousShown: previousShown)
     let hostKey: String =
       if let localHost = LocalActivitySnapshot.parseAttributesHostId(target.attributes.sealed) {
         localHost
@@ -218,12 +239,23 @@ final class LiveActivities {
       "kind": "feedback",
       "tone": .string(tone),
       "title": .string(heading),
-      "body": .string(bodyText),
-      "feedbackPill": .string(pill),
-      "feedbackSubnote": .string(subnote),
+      "feedbackRemaining": .int(feedback.remaining),
     ]
-    if let resolvedAgent = agentId ?? previousShown.facts.agentId {
-      payload["agentId"] = .string(resolvedAgent)
+    if let pill, !pill.isEmpty {
+      payload["feedbackPill"] = .string(pill)
+    }
+    if showsRemainingSubnote {
+      let subnote =
+        feedback.remaining > 0
+        ? String(localized: "\(feedback.remaining) more waiting…")
+        : String(localized: "Dismissing…")
+      payload["feedbackSubnote"] = .string(subnote)
+    }
+    if let bodyText = feedback.bodyText {
+      payload["body"] = .string(bodyText)
+    }
+    if let agentId {
+      payload["agentId"] = .string(agentId)
     }
 
     let token = String(UUID().uuidString.prefix(8)).lowercased()
@@ -237,9 +269,10 @@ final class LiveActivities {
       sealed: LocalActivitySnapshot.stateMarker(hostId: hostKey, token: token))
     let content = ActivityContent(
       state: state, staleDate: Date.now.addingTimeInterval(30), relevanceScore: 100)
+    feedbackTarget = (target.id, state.sealed, notice)
     await Self.update(id: target.id, content: content)
     lastApplied = nil
-    return previousCount
+    return feedback.previousCount
   }
 
   /// Immediately sweeps any active Live Activities that are unowned, expired, or carry empty /

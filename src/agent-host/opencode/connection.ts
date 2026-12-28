@@ -44,6 +44,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { HostedContext } from '../driver'
+import { embeddedTextRef } from '../embedded-text'
 import { guideBlock } from '../guide/guide'
 import { t } from '../i18n'
 import type { OpenCodeSessions } from '../model-requests/opencode'
@@ -147,6 +148,8 @@ interface Turn {
   own: boolean
   /** How the turn's last request ended, where that names why the turn stopped. */
   finish: string | null
+  /** Whether the last completed step finished with `stop` rather than a tool call. */
+  answered?: boolean
   since: number
 }
 
@@ -306,7 +309,7 @@ export async function promptInput(
               ? Buffer.from(block.resource.text, 'utf8').toString('base64')
               : block.resource.blob,
           ),
-          name: fileName(block.resource.uri),
+          name: embeddedTextRef(block.resource, 'file').name ?? fileName(block.resource.uri),
           source: { type: 'inline' },
         })
         break
@@ -2512,9 +2515,16 @@ export class OpenCodeConnection implements AgentConnection {
           session.takenUp.add(inboxID)
         }
         if (session.reports.delete(inboxID)) {
+          if (session.turn) session.turn.answered = false
           this.deliver(session.id, {
             patches: [],
             effects: [{ kind: 'roundResumed', background: true }],
+          })
+        } else if (session.turn?.answered) {
+          session.turn.answered = false
+          this.deliver(session.id, {
+            patches: [],
+            effects: [{ kind: 'roundResumed', background: false }],
           })
         }
         return
@@ -2537,6 +2547,7 @@ export class OpenCodeConnection implements AgentConnection {
         break
       case 'session.step.started': {
         this.stepStarted(session)
+        if (session.turn) session.turn.answered = false
         const model = data<'session.step.started'>().model
         session.stepModel = model ? modelValue(model) : null
         // The context is the running model's, also for a subagent and after a switch.
@@ -2552,7 +2563,10 @@ export class OpenCodeConnection implements AgentConnection {
       case 'session.step.ended': {
         const step = data<'session.step.ended'>()
         this.count(session, step.assistantMessageID, null, step.tokens)
-        if (session.turn && step.finish) session.turn.finish = step.finish
+        if (session.turn && step.finish) {
+          session.turn.finish = step.finish
+          session.turn.answered = step.finish === 'stop'
+        }
         break
       }
       case 'session.step.failed': {

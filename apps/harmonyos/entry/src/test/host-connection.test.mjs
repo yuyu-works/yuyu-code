@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as pairingCopy from '../main/ets/yuyu/YuyuPairingText.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { parseDeviceActivityList } from '../main/ets/state/HostAdminProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { SLOW_LOOK_MS, SLOW_PING_MS } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
@@ -288,7 +289,7 @@ function storeFixture() {
   const f = { account, regions, saved, pairings, links, notices, reviewId: 0, cleared: [], LiveHost: null, appVersion: '0.1.7',
     key: async () => ({ publicKey: new Uint8Array(32), privateKey: new Uint8Array(32) }) };
   class Pairing {
-    constructor(host, key, hello, connect, onStep, group) {
+    constructor(host, key, hello, connect, onStep, group, compression) {
       this.group = group;
       this.target = host;
       this.matches = 0;
@@ -296,6 +297,7 @@ function storeFixture() {
       this.key = key;
       this.hello = hello;
       this.connect = connect;
+      this.compression = compression;
       pairings.push(this);
     }
     async run() { this.running = true; }
@@ -325,10 +327,11 @@ function storeFixture() {
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
   f.LiveHost = LiveHost;
+  class CompressionStub {}
   const deps = { ...kit, ...languageSync, ...drafts,
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     currentHostStorageScope: () => f.currentHostStorageScope?.() ?? 'official',
-    HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
+    parseDeviceActivityList, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
     AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     accountTransport: { request: (...args) => f.lookup(...args) },
     APPEARANCE_KEY_LANGUAGE: 'appearance.language',
@@ -337,6 +340,7 @@ function storeFixture() {
     securityLock: { get isLocked() { return f.appLocked === true; } },
     daemonRequests: { run: (...args) => f.daemonRun(...args) },
     HarmonyTransportDialer: class {},
+    HarmonyChannelCompression: CompressionStub,
     i18n: { System: { getSystemLanguage: () => 'en', setAppPreferredLanguage: () => {} } },
     themeStore: { refreshLanguage: () => {} },
     refreshAccount: async () => {},
@@ -803,16 +807,22 @@ test('pairing review belongs to the current account, server and foreground', asy
   }
 });
 
+function openPairingSheet(f, overrides) {
+  const parts = { ...kit, ...pairingCopy, ...load('theme/SystemTabletStrings.ets'), ...load('theme/Typography.ets') };
+  const { PairingSheet } = load('pages/PairingSheet.ets', {
+    ...parts, ...load('components/YuyuControls.ets', parts),
+    accountSession: f.account, securityLock: { get isLocked() { return f.appLocked === true; } }, ...overrides,
+  });
+  return open(PairingSheet, {
+    store: f.store, palette: {}, strings: load('theme/Strings.ets').stringsFor('en'),
+    getUIContext: () => ({ getHostContext: () => ({}) }),
+  });
+}
+
 test('pairing sheet reviews the exact addresses and fingerprint and ignores taps carried over from input', async () => {
   const f = daemonFixture();
   let now = 1000;
-  const parts = { ...kit, ...pairingCopy, ...load('theme/SystemTabletStrings.ets'), ...load('theme/Typography.ets') };
-  const { PairingSheet } = load('pages/PairingSheet.ets', {
-    ...parts, ...load('components/YuyuControls.ets', parts), Date: { now: () => now },
-  });
-  const sheet = open(PairingSheet, {
-    store: f.store, palette: {}, strings: load('theme/Strings.ets').stringsFor('en'),
-  });
+  const sheet = openPairingSheet(f, { Date: { now: () => now } });
   const link = kit.pairingLink({
     ...kit.parsePairingLink(f.raw),
     hostKey: Uint8Array.from({ length: 32 }, (_, i) => i),
@@ -847,6 +857,202 @@ test('pairing sheet reviews the exact addresses and fingerprint and ignores taps
   f.link.pairingDaemon = null;
   button('Pair')();
   assert.equal(await second, true);
+});
+
+function pairingScanner(startScanForResult) {
+  return load('state/PairingScanner.ets', {
+    ...kit, canIUse: () => true, scanCore: { ScanType: { QR_CODE: 1 } }, scanBarcode: { startScanForResult },
+  });
+}
+
+function scanButton(sheet) {
+  return controls(sheet).find(c => c.label.endsWith(sheet.strings.pairScanQr)).press;
+}
+
+for (const source of ['link', 'scan']) {
+  test(`scan again after an expired short code from a ${source} and review the new target`, async () => {
+    const f = daemonFixture();
+    f.lookup = async () => ({ status: 404 });
+    const uri = 'yuyu://pairing#K7M9-P4X2';
+    let scans = 0;
+    const scanner = pairingScanner(async () => {
+      scans++;
+      return { originalValue: source === 'scan' && scans === 1 ? uri : f.raw };
+    });
+    f.store.openPairingSheet();
+    const sheet = openPairingSheet(f, scanner);
+    if (source === 'link') void f.store.submitPairingLink(kit.parseExternalDeepLink(uri).rawUri);
+    else scanButton(sheet)();
+    await new Promise(resolve => setImmediate(resolve));
+    const code = await pairingPreview(f.store);
+    assert.equal(code.code, 'K7M9-P4X2');
+    f.store.answerPairingReview(code.id, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.store.pairing.errorMessage, 'code_not_found');
+
+    scanButton(sheet)();
+    assert.equal(scans, source === 'scan' ? 2 : 1);
+    await new Promise(resolve => setImmediate(resolve));
+    const target = await pairingPreview(f.store);
+    assert.deepEqual(target.addresses, ['127.0.0.1:4831']);
+    assert.deepEqual(f.events(), []);
+    f.store.answerPairingReview(target.id, false);
+  });
+}
+
+async function failedCodeSheet(source, status = 404) {
+  const f = daemonFixture();
+  const input = source === 'scan' ? 'yuyu://pairing#K7M9-P4X2' : 'k7m9 p4x2';
+  const rescan = gate();
+  const clipboard = gate();
+  let reads = 0;
+  let firstScan = source === 'scan';
+  let lookups = 0;
+  f.lookup = async () => { lookups++; return { status }; };
+  f.store.openPairingSheet();
+  const scanner = pairingScanner(async () => {
+    if (!firstScan) return rescan.promise;
+    firstScan = false;
+    return { originalValue: input };
+  });
+  const sheet = openPairingSheet(f, {
+    ...scanner, PasteButtonOnClickResult: { SUCCESS: 1 },
+    pasteboard: { getSystemPasteboard: () => ({ getData() { reads++; return clipboard.promise; } }) },
+  });
+  const edit = value => all(sheet, 'TextInput')[0].onChange[0](value);
+  if (source === 'scan') {
+    scanButton(sheet)();
+    await new Promise(resolve => setImmediate(resolve));
+  } else {
+    edit(input);
+    controls(sheet).find(c => c.label === sheet.strings.pairConnect).press();
+  }
+  const code = await pairingPreview(f.store);
+  assert.equal(code.code, 'K7M9-P4X2');
+  f.store.answerPairingReview(code.id, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.pairing.errorMessage, status === 404 ? 'code_not_found' : 'rate_limited');
+  assert.equal(lookups, 1);
+  assert.equal(sheet.linkInput, input);
+  const paste = () => {
+    all(sheet, 'PasteButton')[0].onClick[0]({}, 1);
+    assert.equal(reads, 1);
+  };
+  const finishPaste = async (value = input) => {
+    clipboard.resolve({ getPrimaryText: () => value });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const finishScan = async value => {
+    const failure = f.store.pairing;
+    const sent = lookups;
+    assert.equal(sheet.scanning, true);
+    if (value === undefined) rescan.reject(Object.assign(new Error('Cancelled'), { code: 1000500002 }));
+    else rescan.resolve({ originalValue: value });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.store.pairing, failure);
+    assert.equal(sheet.scanning, false);
+    assert.equal(lookups, sent);
+    assert.deepEqual(f.events(), []);
+  };
+  return { sheet, input, edit, paste, finishPaste, rescan, finishScan, store: f.store, raw: f.raw };
+}
+
+for (const source of ['scan', 'input']) {
+  test(`cancelling a rescan clears only the expired short code from ${source}`, async () => {
+    const { sheet, finishScan } = await failedCodeSheet(source);
+    scanButton(sheet)();
+    await finishScan();
+    assert.equal(sheet.linkInput, '');
+    assert.ok(!controls(sheet).some(c => c.label === 'Try again'));
+  });
+}
+
+for (const when of ['before', 'after']) {
+  test(`an earlier paste finishing ${when} a rescan cannot replace the new target`, async () => {
+    const { sheet, paste, finishPaste, rescan, store, raw } = await failedCodeSheet('input');
+    paste();
+    scanButton(sheet)();
+    if (when === 'before') await finishPaste();
+    rescan.resolve({ originalValue: raw });
+    await new Promise(resolve => setImmediate(resolve));
+    const target = await pairingPreview(store);
+    if (when === 'after') await finishPaste();
+    assert.deepEqual(target.addresses, ['127.0.0.1:4831']);
+    assert.equal(store.pairing.preview, target);
+    assert.equal(sheet.linkInput, raw);
+    store.answerPairingReview(target.id, false);
+  });
+
+  test(`an earlier paste finishing ${when} rescan cancellation cannot restore an expired code`, async () => {
+    const { sheet, paste, finishPaste, finishScan } = await failedCodeSheet('input');
+    paste();
+    scanButton(sheet)();
+    if (when === 'before') await finishPaste();
+    await finishScan();
+    if (when === 'after') await finishPaste();
+    assert.equal(sheet.linkInput, '');
+    assert.ok(!controls(sheet).some(c => c.label === 'Try again'));
+  });
+}
+
+test('a paste started after a rescan takes precedence even while the clipboard is pending', async () => {
+  const { sheet, paste, finishPaste, finishScan, raw } = await failedCodeSheet('input');
+  scanButton(sheet)();
+  paste();
+  await finishScan(raw);
+  await finishPaste('M7K9-P4X2');
+  assert.equal(sheet.linkInput, 'M7K9-P4X2');
+});
+
+test('cancelling a rescan preserves edits before and during scanning and a rate-limited code', async () => {
+  for (const when of ['before', 'during', 'retyped', 'rate-limited']) {
+    const { sheet, input, edit, finishScan } = await failedCodeSheet('input', when === 'rate-limited' ? 429 : 404);
+    if (when === 'before' || when === 'retyped') edit('R7M9-P4X2');
+    if (when === 'retyped') edit(input);
+    scanButton(sheet)();
+    if (when === 'during') edit('R7M9-P4X2');
+    await finishScan();
+    assert.equal(sheet.linkInput, when === 'before' || when === 'during' ? 'R7M9-P4X2' : input, when);
+  }
+});
+
+test('cancelling a rescan after a separate lookup leaves the previous input alone', async () => {
+  const { sheet, store, input, finishScan } = await failedCodeSheet('input');
+  const next = store.submitPairingLink('M7K9-P4X2');
+  store.answerPairingReview((await pairingPreview(store)).id, true);
+  await next;
+  assert.equal(store.pairing.errorMessage, 'code_not_found');
+  scanButton(sheet)();
+  await finishScan('');
+  assert.equal(sheet.linkInput, input);
+});
+
+test('a late rescan cannot replace retyped input or start another review', async () => {
+  const { sheet, input, edit, finishScan } = await failedCodeSheet('scan');
+  scanButton(sheet)();
+  edit('');
+  edit(input);
+  await finishScan('M7K9-P4X2');
+  assert.equal(sheet.linkInput, input);
+});
+
+test('scan respects camera denial and a stale button cannot replace a separate failure screen', async () => {
+  const f = daemonFixture();
+  let scans = 0;
+  const sheet = openPairingSheet(f, pairingScanner(async () => {
+    scans++;
+    throw Object.assign(new Error('Permission denied'), { code: 1000500001 });
+  }));
+  f.store.openPairingSheet();
+  const scan = scanButton(sheet);
+  scan();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sheet.scanError, load('theme/SystemTabletStrings.ets').systemTabletStrings('en').pairScanCameraDenied);
+  for (const [kind, failure] of [['link', 'unconfirmed'], ['account', '']]) {
+    f.store.pairing = { ...f.store.pairing, kind, step: 'error', failure };
+    scan();
+    assert.equal(scans, 1);
+  }
 });
 
 test('a link with no routes and failed short code lookups never offer a connection', async () => {
@@ -1146,6 +1352,7 @@ test('closing or replacing the pairing sheet during key loading prevents a late 
 test('account comparison publishes matched and a late save preserves a newer sheet', async () => {
   const f = storeFixture();
   await f.store.pairWithComputer(computer);
+  assert.ok(f.pairings[0].compression !== undefined, 'AccountPairing must receive channel compression');
   f.pairings[0].onStep({ kind: 'compare', code: '123456', matched: false });
   f.store.confirmPairing();
   await Promise.resolve();
@@ -1708,8 +1915,6 @@ test('Phase 2 connection & remote-access ArkUI pages uphold D2-D4, TurnDots, and
   const remotePage = read('pages/RemoteAccessPage.ets');
   assert.doesNotMatch(remotePage, /LoadingProgress/, 'RemoteAccessPage must use TurnDots, never LoadingProgress');
   assert.match(remotePage, /TurnDots\(/);
-  assert.match(remotePage, /evaluateRelayDisableWarning\(/, 'RemoteAccessPage must run D3 offline-device disable checks');
-  assert.match(remotePage, /RelayDisableWarningDialog\(/);
   assert.match(remotePage, /RevokeConfirmDialog\(/);
   assert.match(remotePage, /measureHostRemoteRelays\(/);
 
@@ -1806,6 +2011,50 @@ test('AppStore loads remote access status/settings, receives remote.changed push
   // Revoking another device returns removedSelf=false; revoking current device returns removedSelf=true.
   assert.equal(await f.store.removeHostPairedDevice(hostId, 'dev-ipad'), false);
   assert.equal(await f.store.removeHostPairedDevice(hostId, 'dev-harmony'), true);
+});
+
+function remoteFixture(answer) {
+  const f = storeFixture();
+  const calls = [];
+  f.store.savedHosts.set('host-a', {});
+  f.store.requestHost = async (hostId, method, params) => {
+    calls.push({ method, params });
+    return answer(method, params);
+  };
+  f.store.remoteAccessStatusByHost = { 'host-a': { devices: [{ id: 'dev-one', name: 'Phone' }, { id: 'dev-two', name: 'Tablet' }] } };
+  return { store: f.store, calls };
+}
+
+test('activity is asked for each paired device and listed newest first', async () => {
+  const { store, calls } = remoteFixture((method, params) => params.id === 'dev-one'
+    ? [{ at: 30, kind: 'connected' }, { at: 10, kind: 'session-created', sessionId: 's1', title: null }]
+    : [{ at: 20, kind: 'terminal-opened', projectPath: '/work/site' }]);
+  const list = await store.fetchHostDeviceActivity('host-a');
+  assert.deepEqual(calls, [
+    { method: 'remote.activity', params: { id: 'dev-one' } },
+    { method: 'remote.activity', params: { id: 'dev-two' } },
+  ]);
+  assert.deepEqual(list.map(e => [e.at, e.kind, e.deviceName, e.title, e.projectPath]), [
+    [30, 'connected', 'Phone', undefined, undefined],
+    [20, 'terminal-opened', 'Tablet', undefined, '/work/site'],
+    [10, 'session-created', 'Phone', undefined, undefined],
+  ]);
+});
+
+test('activity that cannot be read is not shown as none', async () => {
+  const part = remoteFixture((method, params) => {
+    if (params.id === 'dev-one') throw new Error('gone');
+    return [{ at: 1, kind: 'connected' }];
+  });
+  assert.equal((await part.store.fetchHostDeviceActivity('host-a')).length, 1);
+  const none = remoteFixture(() => { throw new Error('gone'); });
+  await assert.rejects(none.store.fetchHostDeviceActivity('host-a'));
+});
+
+test('a device the computer did not rename or remove is not taken as done', async () => {
+  const { store } = remoteFixture(method => method === 'remote.renameDevice' ? 'not_renamed' : 'not_removed');
+  await assert.rejects(store.renameHostPairedDevice('host-a', 'dev-one', 'Desk phone'));
+  await assert.rejects(store.removeHostPairedDevice('host-a', 'dev-one'));
 });
 
 test('AppStore sets authoritative relayIsOwn, preserves load metrics in refreshHostRelayLabels, hot-updates relay.own, and isolates own drain', async () => {
@@ -2928,6 +3177,13 @@ test('rest retry skips the initial bearer sync when the app starts', () => {
   f.store.networkChanged(false);
   f.store.networkChanged(false);
   assert.deepEqual(changes, [[null, false], [false, false], [false, true]]);
+});
+
+test('the name of a relay gives way to the badge beside it, which stays inside the card', () => {
+  const page = readFileSync(new URL('../main/ets/pages/RemoteAccessPage.ets', import.meta.url), 'utf8');
+  const row = page.slice(page.indexOf('Text(this.entryDisplayTitle(entry))'), page.indexOf('Text(this.entrySubtitle(entry))'));
+  assert.match(row, /\.flexShrink\(1\)/);
+  assert.match(row, /\}\s*\.width\('100%'\)\s*\.alignItems\(VerticalAlign\.Center\);\s*$/);
 });
 
 test('a removal queued behind a replacement leaves the new record and local data intact', async () => {

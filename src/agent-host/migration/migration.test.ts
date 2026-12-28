@@ -221,6 +221,8 @@ describe('pinned migration helper (#8700)', () => {
       fromCache: false,
     })
     expect((await restored.runner.getCacheStatus()).verified).toBe(true)
+    await writeFile(path.join(restored.cacheDir, 'manifest.json'), manifestFor(replaced), 'utf8')
+    expect((await restored.runner.getCacheStatus()).verified).toBe(false)
     await expect(stat(sentinel)).rejects.toThrow()
   })
 
@@ -1305,6 +1307,45 @@ describe('migrated session accounts (#8739)', () => {
     expect(receipt.errors[0]).toContain(folder('.claude-lost'))
   })
 
+  it('keeps the history of a session whose folder is gone', async () => {
+    const dir = await realpath(await makeTempDir())
+    const gone = path.join(dir, 'gone')
+    const imported: SessionImportParams[] = []
+    const { service } = testService(dir, {
+      listAgents: () => [
+        { id: 'claude-code', harnessId: 'claude-code', disabled: false, configDir: null },
+        { id: 'codex', harnessId: 'codex', disabled: false, configDir: null },
+      ],
+      importSession: async (params) => {
+        imported.push(params)
+        return {} as SessionSummary
+      },
+      readSessionTurns: async ({ nativeSessionId }) =>
+        nativeSessionId === 'native-0' ? [{ role: 'user', text: 'From disk' }] : [],
+    })
+    const transcript = [{ role: 'user' as const, text: 'From the plan' }]
+    const plan = sessionPlan(dir, [
+      { cwd: gone, projectRoot: dir },
+      { cwd: gone, projectRoot: gone, tier: 'C', nativeSessionId: null, transcript },
+      { cwd: gone, projectRoot: dir, harnessId: 'codex' },
+      { cwd: gone, projectRoot: gone },
+    ])
+    expect(await service.buildSummary(plan)).toMatchObject({
+      sessionsNativeCount: 1,
+      sessionsReplicaCount: 3,
+    })
+    const receipt = await service.apply({ plan, options: SESSIONS_ONLY })
+    expect(imported.map((p) => [p.projectPath, p.tier, p.replica?.turns[0]?.text])).toEqual([
+      // Claude Code finds a session only in its own folder, so a copy goes into the repository.
+      [dir, 'replica', 'From disk'],
+      // Without any folder left, it goes into No project.
+      [null, 'replica', 'From the plan'],
+      [dir, 'native', undefined],
+    ])
+    expect(receipt).toMatchObject({ sessionsImported: 3, sessionsFailed: 1 })
+    expect(receipt.errors).toEqual([expect.stringContaining('could be read')])
+  })
+
   it('looks up earlier imports by the folder and the agent that owns it', async () => {
     const dir = await realpath(await makeTempDir())
     const folder = (name: string) => path.join(dir, name)
@@ -1594,7 +1635,7 @@ describe('what a migration could not import (#8873)', () => {
     expect(receipt.warnings.map((w) => [w.label, w.message])).toEqual([
       ['gone', expect.stringContaining(gone)],
       ['refused', 'not allowed'],
-      ['Lost', expect.stringContaining(gone)],
+      ['Lost', 'None of its messages could be read.'],
       ['Broken', 'no history'],
     ])
   })
@@ -1852,5 +1893,171 @@ describe('projects one migration names twice (#9362)', () => {
       projectsFailed: 1,
     })
     expect(added).toEqual([at('new')])
+  })
+})
+
+describe('workspace file count limit reporting', () => {
+  it('reports real count and skipped overflow files for both folder and .zip imports', async () => {
+    const dir = await makeTempDir()
+    const totalFiles = 205
+    const folder = path.join(dir, 'many-files-bot')
+    await mkdir(path.join(folder, 'space'), { recursive: true })
+    await writeFile(path.join(folder, 'ROLE.md'), '# Many Files\n')
+
+    const zip = new JSZip()
+    zip.file('ROLE.md', '# Many Files\n')
+    for (let i = 1; i <= totalFiles; i++) {
+      const name = `file-${String(i).padStart(3, '0')}.md`
+      await writeFile(path.join(folder, 'space', name), `content ${i}\n`)
+      zip.file(`space/${name}`, `content ${i}\n`)
+    }
+    const zipPath = path.join(dir, 'many-files-bot.zip')
+    await writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer' }))
+
+    for (const target of [folder, zipPath]) {
+      const inspected = await inspectOfflineMigrationTarget(target)
+      const bot = inspected.plan.bots[0]!
+      expect(bot.workspaceFileCount).toBe(totalFiles)
+      expect(bot.workspaceMarkdownCount).toBe(totalFiles)
+      const previewOverflow = inspected.plan.skipped.filter((s) => s.category === 'unsupported')
+      expect(previewOverflow).toHaveLength(5)
+      expect(previewOverflow.map((s) => s.path)).toEqual([
+        'file-201.md',
+        'file-202.md',
+        'file-203.md',
+        'file-204.md',
+        'file-205.md',
+      ])
+
+      const extracted = await extractBotWorkspaceFilesFromTarget(target, 'Many Files')
+      expect(extracted.files).toHaveLength(200)
+      const extractOverflow = extracted.skipped.filter((s) => s.category === 'unsupported')
+      expect(extractOverflow).toHaveLength(5)
+      expect(extractOverflow.map((s) => s.path)).toEqual([
+        'file-201.md',
+        'file-202.md',
+        'file-203.md',
+        'file-204.md',
+        'file-205.md',
+      ])
+
+      const { service, written } = testService(dir)
+      const preview = await service.inspectOffline({ scanId: 's-many', targetPath: target })
+      const receipt = await service.apply({
+        plan: preview.plan,
+        offlineHandle: preview.offlineHandle,
+        options: BOTS_ONLY,
+      })
+      expect(written).toHaveLength(200)
+      const receiptOverflow = receipt.skippedItems.filter((s) => s.category === 'unsupported')
+      expect(receiptOverflow).toHaveLength(5)
+    }
+  })
+})
+
+describe('offline Bot preview contract limits (#11969)', () => {
+  it('rejects a Bot folder with more than 500 memories in preview with item and limit', async () => {
+    const dir = await makeTempDir()
+    const folder = path.join(dir, 'many-memories-bot')
+    await mkdir(path.join(folder, 'memory'), { recursive: true })
+    await writeFile(path.join(folder, 'ROLE.md'), '# Many Memories\n')
+    for (let i = 1; i <= 501; i++) {
+      await writeFile(
+        path.join(folder, 'memory', `m-${String(i).padStart(3, '0')}.md`),
+        `note ${i}\n`,
+      )
+    }
+
+    await expect(inspectOfflineMigrationTarget(folder)).rejects.toThrow(/memor.*500|500.*记忆/i)
+  })
+
+  it('rejects Bot packages with more than 200 routines or skills in preview', async () => {
+    const dir = await makeTempDir()
+    const routinesFolder = path.join(dir, 'many-routines-bot')
+    await mkdir(routinesFolder, { recursive: true })
+    const manyRoutines = Array.from({ length: 201 }, (_, i) => ({
+      name: `Routine ${i + 1}`,
+      schedule: '0 9 * * *',
+    }))
+    await writeFile(
+      path.join(routinesFolder, 'bot.json'),
+      JSON.stringify({ name: 'Routines Bot', routines: manyRoutines }),
+    )
+    const routinesZip = path.join(dir, 'many-routines-bot.zip')
+    const rZip = new JSZip()
+    rZip.file('bot.json', JSON.stringify({ name: 'Routines Bot', routines: manyRoutines }))
+    await writeFile(routinesZip, await rZip.generateAsync({ type: 'nodebuffer' }))
+
+    for (const target of [routinesFolder, routinesZip]) {
+      await expect(inspectOfflineMigrationTarget(target)).rejects.toThrow(/routine.*200|200.*定时/i)
+    }
+
+    const skillsFolder = path.join(dir, 'many-skills-bot')
+    await mkdir(skillsFolder, { recursive: true })
+    const manySkills = Array.from({ length: 201 }, (_, i) => `skill-${i + 1}`)
+    await writeFile(
+      path.join(skillsFolder, 'bot.json'),
+      JSON.stringify({ name: 'Skills Bot', skillRefs: manySkills }),
+    )
+    const skillsZip = path.join(dir, 'many-skills-bot.zip')
+    const sZip = new JSZip()
+    sZip.file('bot.json', JSON.stringify({ name: 'Skills Bot', skillRefs: manySkills }))
+    await writeFile(skillsZip, await sZip.generateAsync({ type: 'nodebuffer' }))
+
+    for (const target of [skillsFolder, skillsZip]) {
+      await expect(inspectOfflineMigrationTarget(target)).rejects.toThrow(/skill.*200|200.*技能/i)
+    }
+
+    const diskSkillsFolder = path.join(dir, 'many-disk-skills-bot')
+    await mkdir(path.join(diskSkillsFolder, '.agents', 'skills'), { recursive: true })
+    await writeFile(path.join(diskSkillsFolder, 'ROLE.md'), '# Many Disk Skills\n')
+    for (let i = 1; i <= 201; i++) {
+      await mkdir(
+        path.join(diskSkillsFolder, '.agents', 'skills', `s-${String(i).padStart(3, '0')}`),
+      )
+    }
+    await expect(inspectOfflineMigrationTarget(diskSkillsFolder)).rejects.toThrow(
+      /skill.*200|200.*技能/i,
+    )
+  })
+
+  it('keeps over-long Bot handles consistent between preview and apply', async () => {
+    const dir = await makeTempDir()
+    const longHandle = 'a'.repeat(300)
+    const folder = path.join(dir, 'long-handle-bot')
+    await mkdir(path.join(folder, 'space'), { recursive: true })
+    await writeFile(path.join(folder, 'ROLE.md'), '# Long Handle\n')
+    await writeFile(path.join(folder, 'space', 'note.md'), 'workspace file\n')
+    await writeFile(
+      path.join(folder, 'bot.json'),
+      JSON.stringify({ name: 'Long Handle Bot', handle: longHandle }),
+    )
+
+    const zipPath = path.join(dir, 'long-handle-bot.zip')
+    const zip = new JSZip()
+    zip.file('ROLE.md', '# Long Handle\n')
+    zip.file('space/note.md', 'workspace file\n')
+    zip.file('bot.json', JSON.stringify({ name: 'Long Handle Bot', handle: longHandle }))
+    await writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer' }))
+
+    for (const target of [folder, zipPath]) {
+      const { service, written } = testService(dir)
+      const preview = await service.inspectOffline({ scanId: 's-long', targetPath: target })
+      const bot = preview.plan.bots[0]!
+      expect(bot.id.length).toBeLessThanOrEqual(256)
+      expect(bot.handle.length).toBeLessThanOrEqual(128)
+      expect(preview.offlineHandle).toBeTruthy()
+
+      const receipt = await service.apply({
+        plan: preview.plan,
+        offlineHandle: preview.offlineHandle,
+        options: {
+          ...BOTS_ONLY,
+          botOverrides: [{ botId: bot.id, name: 'Imported Long Bot' }],
+        },
+      })
+      expect(receipt.botsCreated).toBe(1)
+      expect(written).toHaveLength(1)
+    }
   })
 })

@@ -27,7 +27,6 @@ import { loggedPortError, t } from '@shared/hosts-text'
 import type { PortChannel } from '@shared/port-channel'
 import { isPortError, type PortError } from '@shared/port-rpc'
 import type { ActivityActor, NewActivity } from '@shared/remote/activity'
-import { forbiddenToDevices } from '@shared/remote/allow-list'
 import { Channel, MAX_MESSAGE, type ChannelMessage } from '@shared/remote/channel'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import {
@@ -85,10 +84,9 @@ import {
   BACKGROUND_RESUME_MS,
   BOT_MOVE_KEEPS_CHATS_FEATURE,
   BOT_ROUTINE_FULL_ACCESS_FEATURE,
-  BROWSER_FEATURE,
-  COMMAND_REFS_FEATURE,
+  BROWSER_SELECT_TAB_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
-  IMAGE_REFS_FEATURE,
+  PATCH_IMAGE_REFS_FEATURE,
   isClientId,
   isPersonalAgentV1Rpc,
   LOAD_FEATURE,
@@ -98,6 +96,7 @@ import {
   PERSONAL_AGENT_V1_DISABLED_MESSAGE,
   PERSONAL_AGENT_V1_FEATURE,
   QUEUE_REORDER_FEATURE,
+  portDeviceFromHello,
   RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
@@ -105,15 +104,11 @@ import {
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_EXISTING_WORKTREE_FEATURE,
   MANUAL_UNREAD_FEATURE,
-  PLUGIN_AGENTS_FEATURE,
-  PLUGIN_FRAMES_FEATURE,
-  PLUGIN_PAGES_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
   SESSION_TOP_LEVEL_FEATURE,
   STANDBY_FEATURE,
   STRUCTURED_DIFF_FEATURE,
-  TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   type Addresses,
   type RelayMoved,
@@ -202,6 +197,7 @@ import {
 } from './device-remote-desktop'
 import { RdRelayPreparations, type RdOffer } from './rd-relay-preparations'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
+import { forbiddenDeviceRequest } from './device-requests'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
 import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
@@ -220,7 +216,12 @@ import {
   type ArchiveTargetSource,
 } from './zip-stream'
 import { HostForwards } from './forwards'
-import { ArtifactFrames, FRAME_PATH } from './frames'
+import {
+  ArtifactFrames,
+  FRAME_PATH,
+  resolveFrameEmbeddedDiagrams,
+  type FrameEmbeddedDiagramsResult,
+} from './frames'
 import { mediaRange, openMedia } from './media-read'
 import type { DeviceNotifications } from './notifications'
 import { PERSONAL_AGENT_V1, YUYU_WEBHOOK_NAMES_FEATURE } from '@shared/yuyu/features'
@@ -267,13 +268,6 @@ type NotedKind = (typeof NOTED)[keyof typeof NOTED]
 type Summary = { id?: unknown; title?: unknown }
 
 const MAX_HOST_NAME = 256
-
-/** Methods only the remote host calls on a device's port, whose answers the device never sees. */
-const REMOTE_HOST_ONLY: ReadonlySet<string> = new Set<HostMethod>([
-  'media.authorize',
-  'artifacts.content',
-  'artifacts.runtime',
-])
 
 /** The longest name a device may give a frame's stream. */
 const STREAM_CHARS = 128
@@ -1092,6 +1086,16 @@ export class RemoteServer {
     return content?.type ? { type: content.type, version: content.version } : null
   }
 
+  frameEmbeddedDiagrams(
+    token: string,
+    version: number | null,
+  ): Promise<FrameEmbeddedDiagramsResult> {
+    const frame = this.frames.find(token)
+    return frame
+      ? frame.session.artifactEmbeddedDiagrams(frame.artifactId, version)
+      : Promise.resolve(null)
+  }
+
   sessionEnded(session: DeviceSession): void {
     this.sessions.delete(session)
     this.frames.closeAll(session)
@@ -1145,8 +1149,6 @@ class DeviceConnection {
   responseStream = false
   /** Whether the device's hello advertised explicit device list watch polling. */
   deviceListWatch = false
-  /** Whether the device reads prepared slash commands by their content hash. */
-  commandRefs = false
   /** The removed device whose key the handshake named, told why at its hello. */
   private removed: RemovedDevice | null = null
   private state: ConnectionState = 'handshake'
@@ -1521,7 +1523,6 @@ class DeviceConnection {
     }
     this.responseStream = hello.features?.includes(RESPONSE_STREAM_FEATURE) === true
     this.deviceListWatch = hello.features?.includes(DEVICE_LIST_WATCH_FEATURE) === true
-    this.commandRefs = hello.features?.includes(COMMAND_REFS_FEATURE) === true
     const version = negotiate(hello.protocol)
     if (typeof version !== 'number') return this.failPairing(version)
     const joining = this.pairing !== null || this.discovery !== null || this.returnApproval !== null
@@ -1680,22 +1681,7 @@ class DeviceConnection {
     const livePortId = this.supportsComputerLive ? randomUUID() : undefined
     const port = await this.server.options.openAgentPort({
       ...(livePortId ? { livePortId } : {}),
-      id: device.id,
-      name: device.name,
-      ...(device.twoWayHostId ? { hostId: device.twoWayHostId } : {}),
-      ...(hello.features?.includes(BROWSER_FEATURE) ? { browser: true as const } : {}),
-      ...(hello.features?.includes(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
-      ...(hello.features?.includes(COMMAND_REFS_FEATURE) ? { commandRefs: true as const } : {}),
-      ...(hello.features?.includes(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
-      ...(hello.features?.includes(TOOL_OUTPUT_APPEND_FEATURE)
-        ? { toolOutputAppend: true as const }
-        : {}),
-      ...(hello.features?.includes(STRUCTURED_DIFF_FEATURE)
-        ? { structuredDiff: true as const }
-        : {}),
-      ...(hello.features?.includes(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
-      ...(hello.features?.includes(PLUGIN_FRAMES_FEATURE) ? { pluginFrames: true as const } : {}),
-      ...(hello.features?.includes(PLUGIN_AGENTS_FEATURE) ? { pluginAgents: true as const } : {}),
+      ...portDeviceFromHello(device, hello.features),
     })
     if (this.state !== 'opening') return port?.close()
     if (!port || !this.server.options.devices.isCurrent(device)) {
@@ -2726,11 +2712,13 @@ class DeviceSession {
         ...(this.pairingOwner ? [PAIRING_ROLLBACK] : []),
         BYTES_FEATURE,
         LOAD_FEATURE,
+        PATCH_IMAGE_REFS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
         ARCHIVED_SESSIONS_LAZY_FEATURE,
         DEVICE_LIST_WATCH_FEATURE,
+        ...(isMobileApprovalDevice(this.device) ? [BROWSER_SELECT_TAB_FEATURE] : []),
         SESSION_SCOPE_FEATURE,
         SESSION_AUTHORIZED_ROOT_FEATURE,
         SESSION_EXISTING_WORKTREE_FEATURE,
@@ -2964,10 +2952,7 @@ class DeviceSession {
       }
       return
     }
-    const refused =
-      typeof method === 'string' &&
-      (forbiddenToDevices(method, params) || REMOTE_HOST_ONLY.has(method))
-    if (refused) {
+    if (typeof method === 'string' && forbiddenDeviceRequest(this.device, method, params)) {
       this.server.options.log(
         'warn',
         `Device ${this.device.id} asked for ${method}, which devices may not call`,
@@ -3626,6 +3611,16 @@ class DeviceSession {
       if (isPortError(error) && error.code === 'not_found') return null
       throw error
     }
+  }
+
+  async artifactEmbeddedDiagrams(
+    id: string,
+    version: number | null,
+  ): Promise<FrameEmbeddedDiagramsResult> {
+    if (!this.live) return null
+    return resolveFrameEmbeddedDiagrams(await this.artifactContent(id, version), (v) =>
+      this.ask('artifacts.embeddedDiagrams', { id, version: v }),
+    )
   }
 
   /** Asks the agent host on the device's port, under an id no request of the device's has. */

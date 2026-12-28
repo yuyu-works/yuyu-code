@@ -1,6 +1,5 @@
 // On-demand 36px system alert strip for Overview: stays completely unmounted (0px) when healthy,
-// surfacing only actionable alerts (expired sign-in, offline host with waiting work, plan limit
-// >= 85%, or downloaded Kettu update ready to install).
+// surfacing only actionable alerts.
 
 import { useMemo, useState } from 'react'
 import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
@@ -11,11 +10,13 @@ import { selectOverviewSignInAgents } from '@shared/home-inbox'
 import { isLimitExhausted } from '@shared/plan-limits'
 import { isActiveRun } from '@shared/routines'
 import { userWaitingCount } from '@shared/session-groups'
+import type { SubscriptionReminder } from '@shared/subscription-reminders'
 import { isUpdateSkipped } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { openComputerSettings } from '@renderer/features/settings/host-sections'
+import { openSubscriptionAccount } from '@renderer/features/sidebar/open-subscription-account'
 import { planResetShort } from '@renderer/features/sidebar/plan-usage'
 import { errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -31,8 +32,9 @@ import { agentsOn, listedAgents, useAgentsStore, usePlanReadings } from '@render
 import { useConnectionStore } from '@renderer/stores/connection'
 import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSignInNotice } from '@renderer/stores/sign-in-notice'
+import { dismissSubscriptions, useSubscriptionNotices } from '@renderer/stores/subscription-notices'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openUpdateDialog, useUpdatesStore } from '@renderer/stores/updates'
 import { openAgentSettings, openSettings, openUsage, THIS_COMPUTER } from '@renderer/stores/view'
@@ -46,6 +48,7 @@ interface SystemAlertItem {
   text: string
   actionLabel?: string
   onAction?: () => void
+  subscription?: SubscriptionReminder
 }
 
 export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }) {
@@ -58,13 +61,14 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
   // 1. Local agent host connection health.
   const agentHostState = useConnectionStore((s) => s.agentHost)
 
-  // 2. Agents needing sign-in across hosts matching `hostFilter` (respecting local sidebar dismissals).
+  // 2. Subscription stops and sign-in prompts on the computers in view.
   const remotes = useHostsStore(otherHosts)
   const hostIds = useMemo<(string | null)[]>(() => {
     if (hostFilter === THIS_COMPUTER) return [null]
     if (hostFilter !== null) return [hostFilter]
     return [null, ...remotes.map((h) => h.id)]
   }, [hostFilter, remotes])
+  const subscriptions = useSubscriptionNotices(hostIds)
   const hostAgentLists = useAgentsStore(useShallow((s) => hostIds.map((id) => agentsOn(s, id))))
   const dismissedSignIn = useSignInNotice((s) => s.dismissed)
   const localProviders = useAgentProvidersStore((s) => hostProviderStateOf(s.byHost, null))
@@ -89,13 +93,19 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
 
   const offlineHostsWithWork = useMemo(() => {
     const awayRemotes = remotes.filter(
-      (h) => isAway(h.connection) && matchesOverviewHostFilter(h.id, hostFilter),
+      (h) =>
+        isAway(h.connection) &&
+        !(
+          h.connection.state === 'offline' &&
+          (h.connection.disconnected || h.connection.wslPaused || h.connection.sshPaused)
+        ) &&
+        matchesOverviewHostFilter(h.id, hostFilter),
     )
     if (awayRemotes.length === 0) return []
     const busyHostIds = new Set<string>()
     for (const session of Object.values(sessionsById)) {
       if (session.archivedAt !== null) continue
-      const hid = hostOfPath(session.projectPath)
+      const hid = hostOfSession(session)
       if (!hid) continue
       if (
         userWaitingCount(session) > 0 ||
@@ -174,6 +184,27 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
       })
     }
 
+    const beforeStops = list.length
+    const stops = subscriptions.filter((item) => item.kind === 'stopped')
+    const names = stops.map((item) => item.name ?? t('workbench.alerts.subscriptionAgent'))
+    for (const [index, item] of stops.entries()) {
+      const name = names[index]!
+      const duplicate = names.indexOf(name) !== names.lastIndexOf(name)
+      const number = index + 1
+      list.push({
+        id: `subscription:${item.targetKey}`,
+        tone: 'danger',
+        text: t('workbench.alerts.subscriptionStopped', {
+          name: duplicate ? t('workbench.alerts.subscriptionNumbered', { name, number }) : name,
+        }),
+        actionLabel: duplicate
+          ? t('workbench.alerts.subscriptionActionNumbered', { number })
+          : t('workbench.alerts.subscriptionAction'),
+        onAction: () => void openSubscriptionAccount(item),
+        subscription: item,
+      })
+    }
+
     if (signInAgents.length > 0) {
       const ids = signInAgents.map((a) => `${a.hostId ?? 'local'}:${a.agent.id}`).join(',')
       list.push({
@@ -205,7 +236,8 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
 
     if (offlineHostsWithWork.length > 0) {
       const ids = offlineHostsWithWork.map((h) => h.id).join(',')
-      list.push({
+      // Keep the usual sign-in order when no subscription stop is competing for a slot.
+      list.splice(stops.length ? beforeStops : list.length, 0, {
         id: `host-offline:${ids}`,
         tone: 'warning',
         text:
@@ -264,6 +296,7 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
     return list.filter((item) => !dismissedAlerts.includes(item.id))
   }, [
     agentHostState,
+    subscriptions,
     signInAgents,
     offlineHostsWithWork,
     highQuota,
@@ -276,8 +309,15 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
 
   if (alerts.length === 0) return null
 
-  const primary = alerts[0]!
-  const secondary = alerts[1] ?? null
+  const visible = alerts.slice(0, 2)
+  const primary = visible[0]!
+  const secondary = visible[1]
+  const dismiss = () => {
+    dismissSubscriptions(visible.flatMap((item) => item.subscription ?? []))
+    for (const item of visible) {
+      if (!item.subscription) dismissAlert(item.id)
+    }
+  }
 
   return (
     <div className="k-ov-alert" data-tone={primary.tone} role="status" aria-live="polite">
@@ -285,7 +325,13 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
         <span className="k-ov-alert__icon" aria-hidden="true">
           <Icon icon={Alert02Icon} size={15} />
         </span>
-        <span className="k-ov-alert__text">
+        <span
+          className={
+            primary.subscription || secondary?.subscription
+              ? 'k-ov-alert__text whitespace-normal! wrap-anywhere'
+              : 'k-ov-alert__text'
+          }
+        >
           <strong>{primary.text}</strong>
           {secondary && (
             <>
@@ -296,25 +342,26 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
         </span>
       </div>
       <div className="k-ov-alert__actions">
-        {primary.actionLabel && primary.onAction && (
-          <Button variant="outline" size="xs" disabled={reconnecting} onClick={primary.onAction}>
-            {primary.actionLabel}
-          </Button>
-        )}
-        {secondary?.actionLabel && secondary.onAction && (
-          <Button variant="outline" size="xs" disabled={reconnecting} onClick={secondary.onAction}>
-            {secondary.actionLabel}
-          </Button>
+        {visible.map((item) =>
+          item.actionLabel && item.onAction ? (
+            <Button
+              key={item.id}
+              variant="outline"
+              size="xs"
+              disabled={reconnecting}
+              aria-description={item.subscription ? item.text : undefined}
+              onClick={item.onAction}
+            >
+              {item.actionLabel}
+            </Button>
+          ) : null,
         )}
         <Button
           variant="ghost"
           size="icon-xs"
           aria-label={t('workbench.alerts.dismiss')}
           title={t('workbench.alerts.dismiss')}
-          onClick={() => {
-            dismissAlert(primary.id)
-            if (secondary) dismissAlert(secondary.id)
-          }}
+          onClick={dismiss}
         >
           <Icon icon={Cancel01Icon} size={13} />
         </Button>

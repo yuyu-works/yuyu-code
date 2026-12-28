@@ -17,6 +17,7 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { REMOTE_DESKTOP_PRIVACY_CAPABILITY } from '@shared/remote-desktop-privacy'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { DataLaneRouteKind } from './data-lane'
@@ -204,6 +205,7 @@ class Host {
   ]
   samples: number[] = []
   rate = false
+  privacy = false
   /** Newer hosts give a viewer the control of the one it names, by the owner's leave. */
   handsOver = false
   /** What it answers every viewer with. */
@@ -248,6 +250,9 @@ class Host {
 
   /** Said at the start, and again whenever the picture is made another way. */
   ready(viewer: Viewer, codec: RemoteDesktopCodec = 'h264'): void {
+    const capabilities: string[] = []
+    if (this.rate) capabilities.push('video.rate')
+    if (this.privacy) capabilities.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
     this.say(viewer, {
       type: 'session.ready',
       viewerId: viewer.id,
@@ -259,7 +264,7 @@ class Host {
       width: 64,
       height: 48,
       activeController: this.holder(),
-      ...(this.rate ? { capabilities: ['video.rate'] } : {}),
+      ...(capabilities.length ? { capabilities } : {}),
     })
   }
 
@@ -827,6 +832,68 @@ describe('moving a picture from a relay to a better way', () => {
     ])
   })
 
+  async function privacyRelay(but?: 'dark') {
+    const t = open({ direct: { failsAt: 50 }, p2p: { at: 3_500, but }, node: { at: 500 } })
+    t.host.privacy = true
+    await until(() => t.lives().length === 1)
+    return t
+  }
+
+  it('moves privacy reports to the new picture without replaying a request', async () => {
+    const t = await privacyRelay()
+    const node = t.viewers()[0]!
+    const request = { type: 'session.setPrivacy', on: true } as const
+    const old = { type: 'privacy.changed', state: 'failed', removable: false } as const
+    const current = { type: 'privacy.changed', state: 'on', removable: true } as const
+    const reports = () =>
+      t
+        .of('control')
+        .flatMap(({ message: { message } }) =>
+          message.type === 'privacy.changed' ? [message] : [],
+        )
+    t.session.control(request)
+    t.host.say(node, old)
+    await passed(200)
+    expect(reports()).toEqual([old])
+    await passed(5_000)
+    const punched = t.viewers()[1]!
+    expect(t.host.controller).toBe(punched.id)
+    t.host.say(punched, current)
+    await passed(100)
+    expect(reports()).toEqual([old, current])
+    expect(node.read.filter((m) => m.type === 'session.setPrivacy')).toEqual([request])
+    expect(punched.read.some((m) => m.type === 'session.setPrivacy')).toBe(false)
+  })
+
+  it('holds a privacy report sent after ready until the new route has a picture', async () => {
+    const t = await privacyRelay('dark')
+    const request = { type: 'session.setPrivacy', on: true } as const
+    t.session.control(request)
+    await until(() => !!t.viewers()[1]?.video)
+    const [node, punched] = t.viewers()
+    const current = { type: 'privacy.changed', state: 'on', removable: false } as const
+    const ready = { type: 'session.ready', capabilities: ['privacy.screen'] }
+    const reports = () =>
+      t
+        .of('control')
+        .map(({ message }) => message.message)
+        .filter((m) => m.type === 'session.ready' || m.type === 'privacy.changed')
+
+    t.host.say(punched!, current)
+    await passed(RTT)
+    expect(punched!.sent).toBe(0)
+    expect(reports()).toMatchObject([ready])
+
+    t.host.frame(punched!.id, 'config')
+    t.host.frame(punched!.id, 'key')
+    await until(() => t.lives().length === 2)
+    await passed(RTT)
+    expect(t.host.controller).toBe(punched!.id)
+    expect(reports()).toMatchObject([ready, ready, current])
+    expect(node!.read.filter((m) => m.type === 'session.setPrivacy')).toEqual([request])
+    expect(punched!.read.some((m) => m.type === 'session.setPrivacy')).toBe(false)
+  })
+
   it('keeps every key in order and in one viewer, whichever holds the control', async () => {
     const t = await relayed(3_500)
     t.line('node')!.delay = 4 * RTT
@@ -1041,6 +1108,45 @@ describe('moving a picture from a relay to a better way', () => {
     await passed(100)
     expect(t.tried.length).toBeGreaterThan(before)
   })
+
+  it.each(['shown', 'closed'])(
+    'waits to try P2P when hidden again during a direct retry (then %s)',
+    async (when) => {
+      const plan: Plan = { node: { at: 0 } }
+      const t = open(plan)
+      await until(() => t.lives().length === 1)
+      const before = t.tried.length
+      t.session.control({ type: 'video.pause', paused: true })
+      plan.direct = null
+      plan.p2p = { at: 0 }
+      await passed(30_000)
+      expect(t.tried).toHaveLength(before)
+
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(RTT)
+      expect(t.ways().slice(before)).toEqual(['direct'])
+      const direct = t.tried.at(-1)!
+      expect(direct.signal.aborted).toBe(false)
+      t.session.control({ type: 'video.pause', paused: true })
+      await passed(3_000)
+      expect(direct.signal.aborted).toBe(true)
+      expect(t.ways().slice(before)).toEqual(['direct'])
+
+      if (when === 'closed') t.session.close()
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(5_000)
+      if (when === 'shown') {
+        expect(t.ways().slice(before)).toEqual(['direct', 'p2p'])
+        expect(t.lives()[1]).toMatch(/^p2p at /)
+        t.session.close()
+      } else {
+        expect(t.ways().slice(before)).toEqual(['direct'])
+      }
+      expect(t.ended()).toBe(1)
+      expect(t.tried.every(({ signal }) => signal.aborted)).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
 
   describe('when nobody sees the picture', () => {
     /** The viewers the host sends a picture to: those that opened one and were not paused. */
@@ -1429,6 +1535,66 @@ describe('choosing a separate media connection', () => {
     await passed(301_000)
     expect(t.starts).toHaveLength(9)
   })
+
+  async function hiddenWithRetries(mediaRunsFor: number, direct: Plan['direct']) {
+    const plan: Plan = { node: { at: 0 } }
+    const t = watch(plan)
+    await until(() => t.starts.length === 1)
+    // A stable media run retries in 3 s, ahead of the route. An immediate failure retries after it.
+    if (mediaRunsFor) {
+      t.switchNow('node')
+      await passed(mediaRunsFor)
+    }
+    t.back()
+    t.session.control({ type: 'video.pause', paused: true })
+    const before = t.tried.length
+    plan.direct = direct
+    await passed(60_000)
+    expect(t.tried).toHaveLength(before)
+    expect(t.starts).toHaveLength(1)
+    return t
+  }
+
+  it.each([0, 10_000])(
+    'resumes both direct and media retries after hiding (media ran for %i ms)',
+    async (duration) => {
+      const t = await hiddenWithRetries(duration, { at: 0 })
+      const before = t.tried.length
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(RTT)
+      expect(t.ways().slice(before)).toEqual(['direct'])
+      expect(t.starts).toHaveLength(2)
+      expect(t.starts[1]!.viewer).toBe(t.starts[0]!.viewer)
+      await passed(5_000)
+      expect(t.lives()[1]).toMatch(/^lan-direct at /)
+      expect(t.viewers()[0]!.closed).toBe(true)
+      t.session.close()
+    },
+  )
+
+  it.each(['hidden', 'retrying'])(
+    'cancels both direct and media retries when closed while %s',
+    async (when) => {
+      const t = await hiddenWithRetries(10_000, null)
+      if (when === 'retrying') {
+        t.session.control({ type: 'video.pause', paused: false })
+        await passed(RTT)
+        expect(t.ways().at(-1)).toBe('direct')
+      }
+      const before = t.tried.length
+      const starts = t.starts.length
+      t.session.close()
+      t.back()
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(0)
+      expect(t.ended()).toBe(1)
+      expect(t.tried).toHaveLength(before)
+      expect(t.starts).toHaveLength(starts)
+      expect(t.tried.every(({ signal }) => signal.aborted)).toBe(true)
+      expect(t.starts[0]!.viewer.signal.aborted).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
 
   it('closes the old viewer and tests the new route after handing over control', async () => {
     const t = watch({ direct: { failsAt: 50 }, p2p: { at: 6000 }, node: { at: 500 } })

@@ -4,19 +4,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { sampleOf } from './host-contract.mjs';
 import { hostModule } from './host-source.mjs';
-import { all, controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
+import { all, controls, load, mountedComponent, open, sheetsIn, textNodes, textOn } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
 import { newSessionCommands } from '../../../entry/src/main/ets/state/ComposerInput.ts';
+import { formatAppActionFailure } from '../../../entry/src/main/ets/state/ActionFeedback.ts';
 import * as format from '../../../entry/src/main/ets/state/UsageLimitsFormat.ts';
 import * as model from '../../../entry/src/main/ets/state/UsageLimitsModel.ts';
+import { usageText } from '../../../entry/src/main/ets/components/UsageFormat.ts';
 import * as agentPlan from '../../../entry/src/main/ets/state/AgentSubscription.ts';
 import * as subscriptions from '../../../entry/src/main/ets/state/UsageSubscriptions.ts';
 import * as subscriptionText from '../../../entry/src/main/ets/state/UsageSubscriptionText.ts';
+import { friendlyToastErrorWords } from '../../../entry/src/main/ets/state/ErrorWords.ts';
 import * as settingsModel from '../../../entry/src/main/ets/state/AgentSettingsModel.ts';
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
-import { parseRichAgentStatus } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
+import { harnessesToAddTo, parseRichAgentStatus, takesStartMode } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { yuyuAgentText } from '../../../entry/src/main/ets/yuyu/YuyuAgentText.ts';
@@ -26,15 +30,17 @@ import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy
 const { installPlans } = await hostModule('agent-host/binary-install.ts');
 const { buildCatalog } = await hostModule('agent-host/catalog.ts');
 const { createValidators } = await hostModule('agent-host/validate.ts');
+const { updateOffer } = await hostModule('shared/agent-update-offer.ts');
+const { validateSettingsPatch } = await hostModule('main/settings-schema.ts');
 
 const validators = createValidators('darwin');
 
 const told = [];
-// The task log and the agent menu, as a page last drew them.
-let log;
+// The agent menu as the page last drew it.
 let menu;
 const parts = {
-  ...kit, ...agentPlan, ...subscriptions, ...model, ...format, ...subscriptionText, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
+  formatAppActionFailure,
+  takesStartMode, friendlyToastErrorWords, ...kit, ...agentPlan, ...subscriptions, ...model, ...format, ...subscriptionText, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
   scaledFont: (size) => size, ATTACHMENT_COUNT: 0, LengthMetrics: { vp: (size) => size },
   AppStorage: { get() {}, setOrCreate: (_, toast) => told.push(toast.message) },
   setTimeout() {}, clearTimeout() {},
@@ -46,8 +52,7 @@ for (const path of [
   'theme/ProvidersThemesStrings.ets', 'components/ToastOverlay.ets', 'components/AgentKeySheet.ets',
 ]) Object.assign(parts, load(path, parts));
 const { HarnessLogSheet } = parts;
-parts.HarnessLogSheet = (props) => { log = Object.assign(log ?? open(HarnessLogSheet, props), props); };
-const { HostAgentsPage } = load('pages/HostAgentsPage.ets', parts);
+const { HostAgentsPage } = load('pages/HostAgentsPage.ets', { ...parts, harnessesToAddTo });
 const { HostHarnessesPage } = load('pages/HostHarnessesPage.ets', parts);
 const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', parts);
 const { NewSessionAgentBlock, NewSessionAgentSheet, NewSessionProjectSheet, buildAgentDisplayRows } =
@@ -83,17 +88,42 @@ const shared = readdirSync(sharedFolder).filter((file) => file.endsWith('.ts') &
 const sample = sampleOf('AgentStatus', shared);
 /** Claude Code installed, as the host's own type has it. Each text is the path of the field it is in. */
 const installed = { ...sample, state: 'ready', hidden: false, task: null, updateSkipped: false };
+const cliOnly = { ...installed, update: null };
+const packageOnly = {
+  ...installed, cli: { ...installed.cli, update: null },
+  update: { ...installed.update, cliVersion: null },
+};
+
+// Both buttons call the same store method. Run its real selection against the latest host report.
+const storeSource = readFileSync(new URL('../../../entry/src/main/ets/state/AppStore.ets', import.meta.url), 'utf8');
+const methods = storeSource.match(/^  async (?:installHostAgentMethod|updateHostAgent)\([\s\S]*?^  \}$/gm);
+const storeClass = stripTypeScriptTypes(`class Store { ${methods.join('\n')} }`);
+const { installHostAgentMethod, updateHostAgent } =
+  new Function(...Object.keys(settingsModel), `return ${storeClass}`)(...Object.values(settingsModel)).prototype;
+
+function updateStore(agent, error) {
+  return Object.assign(paired(agent, error), {
+    installHostAgentMethod, updateHostAgent, refreshes: [],
+    async refreshHostAgents(host) { this.refreshes.push(host); },
+  });
+}
 
 /** The store of a phone paired with a Mac that has one agent. Given an error, every request ends in it. */
 function paired(agent, error) {
   const wire = new LiveSessions();
   const asked = [];
   const ask = async ({ method, params }) => {
-    asked.push([method, validators[method](params)]);
+    // Taking back a harness goes through host administration, outside the agent port.
+    const checked = method === 'settings.update'
+      ? { patch: validateSettingsPatch(params.patch) } : validators[method](params);
+    if (params != null) assert.deepEqual(checked, params, method);
+    asked.push([method, checked]);
     if (error) throw error;
+    if (method === 'agents.check' && params?.agentId) {
+      return { allAgents: [{ id: params.agentId, state: 'ready', registered: agent.registered !== false }] };
+    }
   };
   told.length = 0;
-  log = undefined;
   return {
     asked,
     report(status) {
@@ -107,6 +137,12 @@ function paired(agent, error) {
     installHostAgent: (_, id) => ask(wire.installAgent(id)),
     installHostAgentMethod: (_, id, method) => ask(wire.installAgentMethod(id, method)),
     updateHostAgent: (_, id) => ask(wire.updateAgent(id)),
+    requireHostClient(host) {
+      assert.equal(host, 'mac');
+      return { wire, call: ask };
+    },
+    hostRichAgents(host) { return this.hostRichAgentsByHost[host]; },
+    showToast: message => told.push(message),
     updateHostAgentCli: (_, id) => ask(wire.updateAgentCli(id)),
     skipHostAgentUpdate: (_, id) => ask(wire.skipAgentUpdate(id)),
     reinstallHostAgent: (_, id) => ask(wire.reinstallAgent(id)),
@@ -118,14 +154,16 @@ function paired(agent, error) {
     reloadHostEnvironment: () => ask(wire.reloadEnvironment()),
     checkHostAgents: () => ask(wire.checkAgents()),
     async refreshHostAgents() {}, async refreshHostEnvironment() {},
+    async refreshAgentOptions() { return true; }, async refreshHostSettings() { return true; },
     async fetchHostClaudeSettings() {}, async fetchHostAutoCompact() {},
     hostById() {}, hostSignal: () => 'connected', offersCodexDeviceSignInFor: () => false,
     hostEnvironmentByHost: {}, textSizeIndex: 2,
     // What the New session page reads besides.
+    chosenModelWords: () => null,
     hostSettingsByHost: {}, noProjectByHost: {},
     sessions: [], artifacts: [], newTiles: [], threads: {}, commandsByHost: {}, draftImageUnsupported: {}, allAgentsByHost: {}, agentProvidersByHost: {},
     agentOptionsByHost: {}, newSessionText: () => '', newSessionDraftHost() {}, shouldShowStarPrompt: () => false,
-    canUpload: () => false, startableWorkflows: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
+    canUpload: () => false, startableWorkflows: () => [], defaultStartAgentForHost() {}, configuredStartAgentId: () => '', providersForHost: () => [],
   }.report(agent);
 }
 
@@ -133,7 +171,9 @@ const show = (page, store) =>
   open(page, { store, hostId: 'mac', agentId: 'claude-code', palette: {}, strings: { language: 'en' } });
 
 async function press(page, label) {
-  controls(page).find((control) => control.label === label).press();
+  const matches = controls(page).filter((control) => control.label === label);
+  assert.equal(matches.length, 1, label);
+  matches[0].press();
   await new Promise(setImmediate);
 }
 
@@ -142,6 +182,40 @@ const offered = (page, { installMethods }) => {
   const labels = controls(page).map((control) => control.label);
   return installMethods.filter(({ label }) => labels.some((shown) => shown.endsWith(label))).map(({ id }) => id);
 };
+
+test('missing and legacy Profer show setup guidance in the phone language without an install action', () => {
+  const missing = {
+    id: 'profer', name: 'Profer', state: 'not-installed', installMethods: [],
+    detail: 'Add the configured standalone Profer CLI to PATH or choose its executable.',
+    detailTemplate: { key: 'detect.hint.profer' },
+  };
+  const legacy = {
+    ...missing, cli: { installed: { path: '/old/profer', problem: { kind: 'failed' } } },
+    detail: 'Could not verify ACP support', detailTemplate: { key: 'detect.proferNoAcp' },
+  };
+  const store = paired(missing);
+  const list = show(HostHarnessesPage, store);
+  const detail = show(HostAgentDetailPage, store);
+  detail.agentId = missing.id;
+  for (const page of [list, detail]) {
+    assert.ok(textOn(page).includes(missing.detail));
+    assert.ok(!controls(page).some(({ label }) => /^(Install|Reinstall)$/.test(label)));
+    page.strings = { language: 'zh-CN' };
+  }
+  for (const [status, words] of [[missing, '加入 PATH'], [legacy, '请选择独立版 Profer CLI']]) {
+    store.report(status);
+    for (const page of [list, detail]) {
+      const shown = textOn(page);
+      assert.ok(shown.includes(words), shown);
+      assert.ok(!shown.includes(status.detail));
+      assert.ok(!controls(page).some(({ label }) => /^(安装|重新安装)$/.test(label)));
+    }
+    const rows = buildAgentDisplayRows([], store.hostRichAgentsByHost.mac, [], '', 'zh-CN');
+    assert.equal(rows[0].canInstall, false);
+  }
+  store.list({ ...legacy, detailTemplate: undefined, detail: 'Custom diagnostic' });
+  assert.match(textOn(list), /Custom diagnostic/);
+});
 
 test('a way to install whose program is missing is marked and cannot be pressed', async () => {
   const agent = await claudeCode(CURL);
@@ -181,22 +255,31 @@ test('a computer that does not say which ways it has lets each be tried', async 
 
 test('an install, update or reinstall that is refused or fails says why', async () => {
   const missing = await claudeCode(CURL);
-  for (const [page, agent, label, method] of [
-    [HostHarnessesPage, missing, missing.installMethods[0].label, 'agents.install'],
+  const agentId = 'claude-code';
+  for (const [page, agent, label, method, params = { agentId }] of [
+    [HostHarnessesPage, missing, missing.installMethods[0].label, 'agents.install', { agentId, method: 'script' }],
     [HostHarnessesPage, missing, 'Install', 'agents.install'],
-    [HostHarnessesPage, installed, 'Update package', 'agents.update'],
+    [HostHarnessesPage, packageOnly, 'Update package', 'agents.update'],
+    [HostHarnessesPage, cliOnly, 'Update CLI', 'agents.updateCli'],
     [HostHarnessesPage, installed, 'Update CLI', 'agents.updateCli'],
     [HostHarnessesPage, installed, 'Reinstall', 'agents.reinstall'],
     [HostAgentDetailPage, missing, 'Install', 'agents.install'],
-    [HostAgentDetailPage, installed, 'Update package update.adapterVersion', 'agents.update'],
+    [HostAgentDetailPage, packageOnly, 'Update package update.adapterVersion', 'agents.update'],
+    [HostAgentDetailPage, cliOnly, 'Update CLI cli.update.version', 'agents.updateCli'],
     [HostAgentDetailPage, installed, 'Update CLI cli.update.version', 'agents.updateCli'],
   ]) {
-    const store = paired(agent, refusal);
-    await press(show(page, store), label);
-    assert.deepEqual([store.asked[0]?.[0], told], [method, [REASON]], label);
+    const store = updateStore(agent, refusal);
+    const shown = show(page, store);
+    const before = store.refreshes.length;
+    await press(shown, label);
+    assert.deepEqual(store.asked, [[method, params]], label);
+    assert.deepEqual(told, [REASON], label);
+    assert.deepEqual(store.refreshes.slice(before), method.startsWith('agents.update') ? ['mac'] : [], label);
   }
 
-  await press(show(HostHarnessesPage, paired(missing, new Error('offline'))), 'Install');
+  const offline = updateStore(missing, new Error('offline'));
+  await press(show(HostHarnessesPage, offline), 'Install');
+  assert.deepEqual(offline.asked, [['agents.install', { agentId }]]);
   assert.deepEqual(told, ['Computer is offline. Try again once it reconnects.']);
 
   const store = paired(missing, refusal);
@@ -206,7 +289,8 @@ test('an install, update or reinstall that is refused or fails says why', async 
   menu.onInstallAgent('claude-code');
   menu.onUpdateAgent('claude-code');
   await new Promise(setImmediate);
-  assert.deepEqual([store.asked.map(([method]) => method), told], [['agents.install', 'agents.updateCli'], [REASON, REASON]]);
+  assert.deepEqual(store.asked, [['agents.install', { agentId }], ['agents.updateCli', { agentId }]]);
+  assert.deepEqual(told, [REASON, REASON]);
   page.onOpenManageAgents = (...opened) => told.push(opened);
   menu.onOpenAgent('claude-code');
   assert.deepEqual(told.at(-1), ['mac', 'claude-code']);
@@ -222,21 +306,44 @@ const tooOld = stopped({ kind: 'too-old', minimum: '2.1.0' });
 const failed = stopped({ kind: 'failed', reason: 'It broke.' });
 const notAdded = { ...installed, registered: false };
 
-test('what the computer has is updated, added as an agent or not, and only what it lacks is installed', () => {
-  const both = ['Update package', 'Update CLI'];
-  for (const [status, buttons] of [
-    [installed, both], [notAdded, both], [tooOld, ['Update CLI']],
-    [failed, ['Install']], [{ ...notAdded, uninstalled: true }, ['Install']],
+test('what the computer has is updated, added as an agent or not, and only what it lacks is installed', async () => {
+  const cli = ['Update CLI', 'cli.update.version', 'agents.updateCli'];
+  const pkg = ['Update package', 'update.adapterVersion', 'agents.update'];
+  const install = ['Install', undefined, 'agents.install'];
+  for (const [status, [label, version, method]] of [
+    [installed, cli], [notAdded, cli], [cliOnly, cli], [{ ...cliOnly, registered: false }, cli],
+    [packageOnly, pkg], [{ ...packageOnly, registered: false }, pkg], [tooOld, cli],
+    [failed, install], [{ ...notAdded, harnessId: 'claude-code', uninstalled: true }, install],
     // The user's program is there, and Kettu runs a package of its own, which is not.
-    [{ ...installed, state: 'available', update: null, package: { ...sample.package, installed: false } }, ['Install']],
+    [{ ...installed, state: 'available', update: null, package: { ...sample.package, installed: false } }, install],
   ]) {
-    const store = paired(status);
-    const shown = (page) => controls(show(page, store)).map(({ label }) => /^(Install|Update \S+)/.exec(label)?.[0]).filter(Boolean);
-    assert.deepEqual([shown(HostHarnessesPage), shown(HostAgentDetailPage)], [buttons, buttons]);
+    const store = updateStore(status);
+    const list = show(HostHarnessesPage, store);
+    const detail = show(HostAgentDetailPage, store);
+    const shown = page => controls(page).map(c => c.label).filter(s => /^(Install|Update)\b/.test(s));
+    const action = version ? `${label} ${version}` : label;
+    assert.deepEqual([shown(list), shown(detail)], [[label], [action]]);
     // Until Kettu's own package is installed, its version is the one an install would bring.
-    assert.equal(textOn(show(HostHarnessesPage, store)).includes('Pkg'), status.package.installed);
+    assert.equal(textOn(list).includes('Pkg'), status.package.installed);
     const agents = textOn(show(HostAgentsPage, store));
-    assert.ok(agents.includes(buttons === both || status === tooOld ? 'name Update account.email' : 'name Not installed'), agents);
+    assert.ok(agents.includes(version ? `name Update ${version} account.email` : 'name Not installed'), agents);
+    const id = { agentId: 'claude-code' };
+    // Taking a harness back finds an installed but unregistered agent. No reinstall is needed.
+    const calls = status.uninstalled
+      ? [
+        ['settings.update', { patch: { agents: { 'claude-code': { uninstalled: false } } } }],
+        ['agents.check', id],
+        ['settings.update', { patch: { agents: { 'claude-code': { enabled: true } } } }],
+      ]
+      : version ? [[method, id]] : [[method, id], ['agents.check', id]];
+    const before = store.refreshes.length;
+    await press(list, label);
+    assert.deepEqual(store.asked, calls);
+    assert.deepEqual(store.refreshes.slice(before), ['mac']);
+    await press(detail, action);
+    assert.deepEqual(store.asked, [...calls, ...calls]);
+    assert.deepEqual(store.refreshes.slice(before), ['mac', 'mac']);
+    assert.deepEqual(told, []);
   }
 });
 
@@ -437,14 +544,18 @@ test('a provider offers Set API key only when its methods include key or are abs
   assert.equal(controls(enPage).filter((c) => c.label === 'Set API key').length, 1);
 });
 
-test('a harness installed from a release archive or uvx shows its current version beside an update', () => {
-  const base = { ...installed, cli: null, package: null, update: { adapterVersion: '1.3.0' } };
+test('a harness installed from a release archive or uvx shows its current version beside an update', async () => {
+  const base = { ...installed, cli: null, package: null, update: { adapterVersion: '1.3.0', cliVersion: null } };
   const withRelease = { ...base, release: { version: '1.2.3', registry: true } };
   assert.equal(parseRichAgentStatus(withRelease).releaseVersion, '1.2.3');
 
-  const store = paired(withRelease);
+  const store = updateStore(withRelease);
   const list = show(HostHarnessesPage, store);
+  const detail = show(HostAgentDetailPage, store);
   assert.ok(textOn(list).includes('name Pkg 1.2.3 → 1.3.0'), textOn(list));
+  await press(detail, 'Update package 1.3.0');
+  const call = ['agents.update', { agentId: 'claude-code' }];
+  assert.deepEqual(store.asked, [call]);
 
   store.report({ ...withRelease, update: null });
   assert.ok(textOn(list).includes('name Pkg 1.2.3 Reinstall'), textOn(list));
@@ -469,39 +580,82 @@ test('a harness installed from a release archive or uvx shows its current versio
   delete older.release;
   assert.equal(parseRichAgentStatus(older).releaseVersion, undefined);
   assert.equal(parseRichAgentStatus({ ...base, release: null }).releaseVersion, undefined);
-  store.report(older);
-  assert.ok(textOn(list).includes('name → 1.3.0'), textOn(list));
-  assert.ok(!textOn(list).includes('undefined'), textOn(list));
+  for (const status of [older, { ...base, release: null }]) {
+    // An adapter version alone identifies neither an installed package nor a release.
+    assert.equal(updateOffer(status), null);
+    const parsed = parseRichAgentStatus(status);
+    assert.deepEqual([parsed.latestVersion, parsed.updateRoute, parsed.updateAvailable], [undefined, undefined, false]);
+    store.report(status);
+    assert.ok(textOn(list).includes('name Installed Reinstall'), textOn(list));
+    assert.doesNotMatch(textOn(list), /undefined|→|1\.3\.0/);
+    for (const page of [list, detail]) assert.deepEqual(updateButtons(page), []);
+  }
+  // The same older host can still offer its package without a release field.
+  const legacy = { ...older, package: { name: '@acme/agent', version: '1.2.3', installed: true } };
+  assert.equal(updateOffer(legacy).to, '1.3.0');
+  store.report(legacy);
+  assert.ok(textOn(list).includes('name Pkg 1.2.3 → 1.3.0'), textOn(list));
+  assert.deepEqual(updateButtons(detail), ['Update package 1.3.0', 'Skip version']);
+  await press(list, 'Update package');
+  assert.deepEqual(store.asked, [call, call]);
+  assert.deepEqual(told, []);
 });
 
 // Where a log opens from.
 const LOGS = [[HostHarnessesPage, 'View install log'], [HostAgentDetailPage, 'View install log chevron-right']];
 
+const updateButtons = page => controls(page).map(({ label }) => label).filter(label => /^(Update|Skip)/.test(label));
+
 test('an update on offer is shown with its version until there is none', async () => {
-  const store = paired(installed);
+  const store = updateStore(installed);
   const [agents, list, detail] = [HostAgentsPage, HostHarnessesPage, HostAgentDetailPage].map((page) => show(page, store));
-  const updates = (page) => controls(page).map(({ label }) => label).filter((label) => /^(Update|Skip)/.test(label));
-  const marked = () => textOn(agents).includes('name Update account.email');
-  const versions = () => /CLI .* Pkg \S+(?: → \S+)?/.exec(textOn(list))?.[0];
-
-  assert.equal(versions(), 'CLI cli.installed.version → cli.update.version · Pkg package.version → update.adapterVersion');
-  assert.deepEqual(updates(list), ['Update package', 'Update CLI']);
-  assert.deepEqual(updates(detail),
-    ['Update package update.adapterVersion', 'Skip version', 'Update CLI cli.update.version']);
-  assert.ok(marked());
-  store.report({ ...installed, update: { ...installed.update, adapterVersion: 'newer' } });
-  assert.equal(versions(), 'CLI cli.installed.version → cli.update.version · Pkg package.version → newer');
-  assert.equal(updates(detail)[0], 'Update package newer');
-
+  const check = (versions, badge, buttons, actions) => {
+    const captions = textNodes(list).map(node => node.text).filter(text => text.startsWith('CLI '));
+    assert.deepEqual(captions, [versions]);
+    assert.deepEqual(updateButtons(list), buttons);
+    assert.deepEqual(updateButtons(detail), actions);
+    const row = textOn(agents);
+    assert.ok(row.includes(badge ? `name Update ${badge} account.email` : 'name account.email'), row);
+  };
+  const id = { agentId: 'claude-code' };
+  const cli = ['agents.updateCli', id];
+  const pkg = ['agents.update', id];
+  const versions = 'CLI cli.installed.version · Pkg package.version';
+  assert.equal(updateOffer(installed).to, 'cli.update.version');
+  check('CLI cli.installed.version → cli.update.version · Pkg package.version', 'cli.update.version',
+    ['Update CLI'], ['Update CLI cli.update.version', 'Skip version']);
+  await press(detail, 'Update CLI cli.update.version');
+  assert.deepEqual(store.asked, [cli]);
+  store.report({ ...cliOnly, cli: { ...cliOnly.cli, update: { ...cliOnly.cli.update, version: '2.1.0' } } });
+  check('CLI cli.installed.version → 2.1.0 · Pkg package.version', '2.1.0',
+    ['Update CLI'], ['Update CLI 2.1.0', 'Skip version']);
+  store.report(packageOnly);
+  check(`${versions} → update.adapterVersion`, 'update.adapterVersion',
+    ['Update package'], ['Update package update.adapterVersion', 'Skip version']);
+  const newer = { ...packageOnly, update: { ...packageOnly.update, adapterVersion: 'newer' } };
+  store.report(newer);
+  check(`${versions} → newer`, 'newer', ['Update package'], ['Update package newer', 'Skip version']);
+  await press(list, 'Update package');
+  assert.deepEqual(store.asked, [cli, pkg]);
   await press(detail, 'Skip version');
-  assert.deepEqual(store.asked, [['agents.skipUpdate', { agentId: 'claude-code' }]]);
-  store.report({ ...installed, updateSkipped: true });
-  assert.deepEqual(updates(detail), ['Update package update.adapterVersion', 'Update CLI cli.update.version']);
-  assert.ok(!marked());
-
-  store.report({ ...installed, update: null, cli: { ...installed.cli, update: null } });
-  assert.equal(versions(), 'CLI cli.installed.version · Pkg package.version');
-  assert.deepEqual([updates(list), updates(detail), marked()], [[], [], false]);
+  const skip = ['agents.skipUpdate', id];
+  assert.deepEqual(store.asked, [cli, pkg, skip]);
+  store.report({ ...newer, updateSkipped: true });
+  check(`${versions} → newer`, null, [], []);
+  // With automatic checks off, only a manual offer on the detail page remains actionable.
+  store.report({ ...newer, updateSkipped: true, updateChecksOff: true });
+  check(`${versions} → newer`, null, [], ['Update package newer']);
+  await press(detail, 'Update package newer');
+  store.report({ ...cliOnly, updateSkipped: true });
+  const cliVersions = 'CLI cli.installed.version → cli.update.version · Pkg package.version';
+  check(cliVersions, null, [], []);
+  store.report({ ...cliOnly, updateSkipped: true, updateChecksOff: true });
+  check(cliVersions, null, [], ['Update CLI cli.update.version']);
+  await press(detail, 'Update CLI cli.update.version');
+  store.report({ ...packageOnly, update: null });
+  check(versions, null, [], []);
+  assert.deepEqual(store.asked, [cli, pkg, skip, pkg, cli]);
+  assert.deepEqual(told, []);
 });
 
 test('the log keeps up with the computer, which sends its latest lines, and stays when the install ends', async () => {
@@ -510,9 +664,11 @@ test('the log keeps up with the computer, which sends its latest lines, and stay
     const store = paired({ ...installed, task });
     const shown = show(page, store);
     await press(shown, button);
+    const log = mountedComponent(shown, HarnessLogSheet);
+    assert.ok(log, button);
     const logged = (status) => {
       store.report({ ...installed, ...status });
-      textOn(shown);
+      assert.equal(mountedComponent(shown, HarnessLogSheet), log, `${button} must keep the open log`);
       return /Close (.*)$/.exec(textOn(log))[1];
     };
     assert.equal(logged({ task }), 'one Copy log Cancel task');
@@ -520,7 +676,12 @@ test('the log keeps up with the computer, which sends its latest lines, and stay
     const progress = ['two', 'three', 'three', 'four', 'five'];
     assert.equal(logged({ task: { ...task, progress } }), 'two three three four five Copy log Cancel task');
     // Done or cancelled, the task is gone. What it printed can still be read.
+    assert.deepEqual(controls(log).map(c => c.label), ['Close', 'Copy log', 'Cancel task']);
     assert.equal(logged({ task: null }), 'two three three four five Copy log');
+    assert.equal(log.task, undefined);
+    assert.deepEqual(controls(log).map(c => c.label), ['Close', 'Copy log']);
+    assert.equal(controls(shown).some(c => c.label === button), false);
+    assert.deepEqual(store.asked, []);
     assert.equal(logged({ task: { ...task, progress, state: 'failed', error: 'No network.' } }),
       'No network. two three three four five Copy log Retry');
     // Kettu installs its own package as the agent's state, without a task, and drops the lines when it ends.
@@ -533,6 +694,9 @@ test('the log keeps up with the computer, which sends its latest lines, and stay
     assert.equal(textOn(log).endsWith('No network. fetching Copy log Retry'), true);
     assert.equal(logged({ ...own, progress: [] }), 'Cancel task');
     assert.equal(logged(failure), 'No network. Retry');
+    await press(log, 'Close');
+    assert.equal(mountedComponent(shown, HarnessLogSheet), undefined);
+    assert.deepEqual(store.asked, []);
   }
 });
 
@@ -548,7 +712,7 @@ test('a failed install or update is run again the way it ran', async () => {
       const store = paired({ ...status, task: { ...sample.task, kind, method, state: 'failed' } });
       const shown = show(page, store);
       await press(shown, button);
-      textOn(shown);
+      const log = mountedComponent(shown, HarnessLogSheet);
       await press(log, 'Retry');
       assert.deepEqual(store.asked, [request]);
     }
@@ -561,7 +725,7 @@ test('a refused retry says why on the log it was pressed on', async () => {
     const store = paired(failed, refusal);
     const shown = show(page, store);
     await press(shown, button);
-    textOn(shown);
+    const log = mountedComponent(shown, HarnessLogSheet);
     await press(log, 'Retry');
     assert.deepEqual([store.asked.length, told], [1, [REASON]]);
     assert.ok(textOn(log).includes(`No network. ${REASON}`), textOn(log));
@@ -578,7 +742,7 @@ test('a request on the agent page that is refused says why and leaves the page a
     ['agents.uninstall', 'Uninstall', 'Uninstall'],
   ]) {
     for (const error of [refusal, undefined]) {
-      const store = paired(status, error);
+      const store = paired(method === 'agents.uninstall' ? { ...status, registered: false } : status, error);
       const page = show(HostAgentDetailPage, store);
       const before = textOn(page);
       for (const label of labels) await press(page, label);
@@ -595,7 +759,7 @@ test('a refused cancel says why on the log it was pressed on', async () => {
       const store = paired(running, error);
       const shown = show(page, store);
       await press(shown, button);
-      textOn(shown);
+      const log = mountedComponent(shown, HarnessLogSheet);
       await press(log, 'Cancel task');
       assert.deepEqual([store.asked.map(([asked]) => asked), told], [['agents.cancelTask'], error ? [REASON] : []]);
       assert.equal(/Close (.*)$/.exec(textOn(log))[1], `one ${error ? `${REASON} ` : ''}Copy log Cancel task`);
@@ -604,27 +768,80 @@ test('a refused cancel says why on the log it was pressed on', async () => {
 });
 
 test('reloading the shell PATH says why when it is refused', async () => {
-  for (const [error, words] of [[refusal, REASON], [undefined, 'Done']]) {
-    await press(show(HostHarnessesPage, paired(installed, error)), 'Reload shell PATH');
-    assert.deepEqual(told, [words]);
+  const unavailable = new HostCallError('unavailable', 'unavailable');
+  for (const [language, label, lead, reason, done] of [
+    ['en', 'Reload shell PATH', 'Could not reload environment. ', 'This computer is temporarily unavailable. Try again in a moment.', 'Done'],
+    ['zh-CN', '重载 Shell PATH', '未能重新加载环境。', '这台电脑暂时无法处理这个请求，请稍后再试。', '完成'],
+  ]) {
+    for (const [error, words] of [[refusal, lead + REASON], [unavailable, lead + reason], [undefined, done]]) {
+      const store = paired(installed, error);
+      const page = open(HostHarnessesPage, { store, hostId: 'mac', palette: {}, strings: { language } });
+      await press(page, label);
+      assert.deepEqual(told, [words]);
+      const reload = ['agents.reloadEnvironment', undefined];
+      assert.deepEqual(store.asked, error ? [reload] : [reload, ['agents.check', {}]]);
+      assert.equal(page.reloadingEnv, false);
+    }
   }
 });
 
 // The system draws its own close button over the top right corner of a sheet unless it is told not to.
 test('only a sheet that leaves room for it has the close button of the system', () => {
+  const sheets = sheetsIn();
   const roomy = [
-    'components/ContextSheet.ets McpConnectSheetBuilder',
     'pages/GlobalSearchPage.ets Detail',
-    // Its card is at the bottom of the sheet, with a close button of its own there.
-    'pages/HostViewPage.ets IconPickerModal',
     'pages/HostsView.ets HostDetailSheet',
-    'pages/McpServerPage.ets ConnectSheetBuilder',
-    'pages/McpServerPage.ets KeysSheetBuilder',
-    'pages/UsageTabView.ets Reset',
-    'pages/UsageTabView.ets Reset',
   ];
-  assert.deepEqual(sheetsIn().filter(({ options }) => !/showClose: false\b/.test(options))
+  assert.deepEqual(sheets.filter(({ options }) => !/showClose: false\b/.test(options))
     .map(({ file, content }) => `${file} ${content}`).sort(), roomy);
+
+  // Draw each replacement through its owner's builder. Press the sheet's actual control and
+  // check the very flag bound to that sheet, without starting the enclosing page's services.
+  const scope = { ...parts, usageText, util: { generateRandomUUID: () => 'test' } };
+  for (const file of [
+    'theme/McpStrings.ets', 'theme/ProjectStrings.ets', 'components/McpImportSheet.ets',
+    'components/ProjectIconPickerSheet.ets', 'components/YuyuControls.ets', 'components/UsageLimitsResetSheet.ets',
+  ]) Object.assign(scope, load(file, scope));
+  const card = { key: 'plan', name: 'Plan', limits: [], places: [],
+    resets: { connected: true, each: [{ id: 'credit', until: null }] } };
+  const store = {
+    activeSummary: { hostId: 'mac' }, textSizeIndex: 2, hostById() {}, isHostConnected: () => true,
+    onHostEvent: () => () => {}, usageLimits: { cards: [card] },
+  };
+  const server = { id: 'test', title: 'Example', spec: { type: 'http', url: 'https://example.invalid',
+    oauthFlow: 'browser', headers: [{ name: 'Example', input: true }], env: [] } };
+  const dismiss = (file, builder, flag, label, props, condition = `$$this.${flag}`) => {
+    const bindings = sheets.filter(sheet => sheet.file === file && sheet.content === builder &&
+      sheet.options.startsWith(`.bindSheet(${condition},`));
+    assert.equal(bindings.length, 1, `${file} ${condition}`);
+    assert.match(bindings[0].options, /showClose: false\b/);
+    const name = file.split('/').at(-1).split('.')[0];
+    const proto = load(file, scope)[name].struct.prototype;
+    const owner = Object.assign(Object.create(proto), {
+      build: proto[builder], store, strings: { language: 'en' }, palette: {},
+      [flag]: true, ...props,
+    });
+    const buttons = controls(owner).filter(control => control.label === label);
+    assert.equal(buttons.length, 1, `${file} ${builder} ${label}`);
+    assert.equal(owner[flag], true);
+    buttons[0].press();
+    assert.equal(owner[flag], false, `${file} ${builder}`);
+  };
+  dismiss('components/ContextSheet.ets', 'McpConnectSheetBuilder', 'connectSheetOpen', 'Cancel',
+    { connectServerId: 'test', connectServerName: 'Example', connectFlow: 'browser' });
+  dismiss('pages/HostViewPage.ets', 'IconPickerModal', 'showIconPicker', 'close',
+    { hostId: 'mac', iconPickerProject: { path: '/test', name: 'Test', icon: { kind: 'emoji', value: '🌱' } } });
+  dismiss('pages/McpServerPage.ets', 'ConnectSheetBuilder', 'connectSheetOpen', 'Cancel',
+    { hostId: 'mac', server, serverId: 'test' });
+  dismiss('pages/McpServerPage.ets', 'KeysSheetBuilder', 'keysSheetOpen', 'Cancel',
+    { hostId: 'mac', server, configuredKeys: [], heldKeys: [] });
+  for (const accountOpen of [true, false]) {
+    const condition = `this.resetOpen && ${accountOpen ? '' : '!'}this.accountOpen`;
+    for (const [resetKey, label] of [['plan', 'Cancel'], ['gone', 'Close']]) {
+      dismiss('pages/UsageTabView.ets', 'Reset', 'resetOpen', label,
+        { accountOpen, resetKey, originHost: '', originAgent: '' }, condition);
+    }
+  }
 });
 
 test('does not mark a wrongProgram CLI override as cliInstalled in LiveSessions', () => {
@@ -747,7 +964,7 @@ test('New session orders accounts within install groups as each computer reports
 });
 
 test('an agent status received during an agents.list read wins on the detail page', () => {
-  const client = new LiveSessions('mac', 'Studio Mac', true);
+  const client = new LiveSessions('mac', 'Studio Mac');
   const before = { id: 'codex', name: 'Desk', state: 'ready', subscription: { renews: false } };
   const request = client.listAgents();
   const stopped = { ...before, subscription: { renews: true, stopped: { at: 1234 } } };
@@ -779,7 +996,17 @@ test('agent dates precede settings, follow live stops and recovery, and never re
   const status = { id: 'claude-code', name: 'Studio', state: 'ready', supportsLogout: false, isDefault: false,
     subscription: { renews: false } };
   const { store, page, calls } = subscriptionPage(status);
-  assert.match(textOn(page), /Enabled.*Account.*No expiry date yet.*Display name.*[Cc]olor.*[Pp]ath/);
+  assert.match(textOn(page), /Enabled.*Account.*No expiry date yet.*Display name.*Badge color.*Program Save/);
+  const { page: localized } = subscriptionPage(status, { strings: { language: 'zh-CN' } });
+  assert.match(textOn(localized), /启用.*账号.*还没有到期日.*显示名称.*标识颜色.*程序 保存/);
+  const path = all(page, 'TextInput').at(-1);
+  assert.equal(path.enabled[0], true);
+  path.onChange[0]('/example/agent');
+  assert.equal(page.binaryDraft, '/example/agent');
+  assert.equal(page.binaryTouched, true);
+  const { page: noProgram } = subscriptionPage({ ...status, program: null });
+  assert.doesNotMatch(textOn(noProgram), /Program Save/);
+  assert.equal(all(noProgram, 'TextInput').length, all(page, 'TextInput').length - 1);
   const stopped = { ...status, subscription: { renews: true, stopped: { at: 1234 }, routines: 2 } };
   store.report(stopped);
   assert.match(textOn(page), /Plan stopped.*payment failed.*Already stopped.*Scheduled tasks: 2.*Open website/);
@@ -835,4 +1062,73 @@ test('the limits link passes only the original computer and agent', async () => 
     { onOpenLimits: (...ids) => calls.push(ids) });
   await press(page, 'View limits for this account');
   assert.deepEqual(calls, [['mac', 'claude-code~team']]);
+});
+
+test('account actions stay separate from viewing and uninstall in both layouts', async () => {
+  for (const dates of [false, true]) {
+    const row = { id: 'codex', name: 'Work', state: 'ready', isDefault: true, supportsUninstall: true,
+      account: { id: 'opaque', label: 'Work', email: 'long-account-only-for-testing@example.invalid' } };
+    const store = paired(row);
+    let alert;
+    const changes = [];
+    Object.assign(store, {
+      hostById: () => ({ name: 'Studio' }),
+      hostSettingsByHost: { mac: parseHostSettings({ general: { defaultAgent: null }, disabledAgents: [] }) },
+      configuredStartAgentId: () => '', canSetHostDefaultAgent: () => true,
+      hostAccountGuard: (_, __, open) => open,
+      setHostDefaultAgent: (host, id) => changes.push([host, id]),
+      removeHostAgent: (host, id) => changes.push(['remove', host, id]),
+    });
+    const Page = load('pages/HostAgentDetailPage.ets', { ...parts, SUBSCRIPTION_DATES: dates }).HostAgentDetailPage;
+    const page = open(Page, { store, hostId: 'mac', agentId: 'codex', palette: {}, strings: { language: 'en' },
+      getUIContext: () => ({ showAlertDialog: options => { alert = options; } }) });
+    const action = label => controls(page).find(button => button.label === label);
+    assert.equal(action('Uninstall'), undefined);
+    assert.deepEqual(changes, []);
+    action('Set as default for new sessions').press();
+    await new Promise(setImmediate);
+    assert.deepEqual(changes, [['mac', 'codex']]);
+    const remove = () => action('Remove from this computer').press();
+    remove();
+    assert.match(alert.title + alert.message, /Studio/);
+    assert.match(alert.title + alert.message, /codex/);
+    assert.match(alert.message, /running sessions/i);
+    alert.primaryButton.action();
+    remove();
+    page.hostId = 'pc';
+    alert.secondaryButton.action();
+    assert.equal(changes.length, 1);
+    page.hostId = 'mac';
+    remove();
+    alert.secondaryButton.action();
+    alert.secondaryButton.action();
+    assert.deepEqual(changes.at(-1), ['remove', 'mac', 'codex']);
+    assert.equal(changes.length, 2);
+  }
+});
+
+test('turning off even an idle account requires a current confirmation', async () => {
+  const { AgentSwitch } = load('components/AgentSettingsControls.ets', parts);
+  let alert;
+  const changes = [];
+  const store = paired({ id: 'codex', name: 'Work', state: 'ready' });
+  Object.assign(store, {
+    hostById: () => ({ name: 'Studio' }), hostAccountGuard: (_, __, open) => open,
+    hostSettingsByHost: { mac: parseHostSettings({ general: {}, disabledAgents: [] }) },
+    setHostAgentEnabled: (host, id, enabled) => changes.push([host, id, enabled]),
+  });
+  const toggle = open(AgentSwitch, { store, hostId: 'mac', agentId: 'codex', on: true, agentName: 'Work',
+    language: 'zh-CN', palette: {}, getUIContext: () => ({ showAlertDialog: options => { alert = options; } }) });
+  toggle.choose(false);
+  assert.deepEqual(changes, []);
+  assert.match(alert.title + alert.message, /Studio/);
+  alert.primaryButton.action();
+  toggle.choose(false);
+  toggle.agentId = 'different';
+  alert.secondaryButton.action();
+  assert.deepEqual(changes, []);
+  toggle.agentId = 'codex';
+  toggle.choose(false);
+  alert.secondaryButton.action();
+  assert.deepEqual(changes, [['mac', 'codex', false]]);
 });

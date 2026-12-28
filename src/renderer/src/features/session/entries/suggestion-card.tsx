@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
-  ArrowRight01Icon,
   BookOpen01Icon,
+  BubbleChatIcon,
   CancelCircleIcon,
   CheckmarkCircle02Icon,
   Clock01Icon,
@@ -85,9 +85,8 @@ import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '../turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
-import { chartShown, chartToTask, holdChart } from '@renderer/features/tasks/chart-morph'
-import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
-import { count, runningFor } from '@renderer/lib/format'
+import { chartShown } from '@renderer/features/tasks/chart-morph'
+import { runningFor } from '@renderer/lib/format'
 import { errorMessage, hostAt, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -105,7 +104,7 @@ import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { needsRepositorySummaries, sameRepoPath } from '@renderer/stores/project-repos'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
-import { openTaskOn } from '@renderer/stores/task-absence'
+import { WorkflowReturnCard } from './workflow-return-card'
 import { useSuggestion, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import {
@@ -150,7 +149,10 @@ import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { useSessionView } from '../use-thread'
 import { observeOverviewAnswer, useOverviewAnswerObserver } from './answer-observer'
 import { revealWaiting } from './helpers'
+import { SuggestionMore } from './suggestion-more'
+import { SuggestionSteps } from './suggestion-steps'
 import { canEditSuggestion, cardIdOf, suggestionFallbackName } from './workflow-tools'
+import './suggestion-card.css'
 
 /**
  * The host's card for a suggestion or a workflow to keep, in the session's host's scope, so the
@@ -248,24 +250,17 @@ interface SuggestionCardProps {
 
 function Card({ card, agent, confirmKey }: SuggestionCardProps) {
   const answer = card.answer
-  const pressed = useSuggestionsStore((s) => s.pressed[card.id] === true)
-  const taskId = answer.kind === 'started' ? answer.taskId : null
   const { hostId } = useHostScope()
-  // The window that pressed Start opens the task once it started.
-  useEffect(() => {
-    if (!taskId || !pressed) return
-    useSuggestionsStore.setState((s) => {
-      const rest = { ...s.pressed }
-      delete rest[card.id]
-      return { pressed: rest }
-    })
-    chartToTask(card.id, taskId)
-    openTaskOn(taskId, hostId)
-  }, [taskId, pressed, card.id, hostId])
-
   switch (answer.kind) {
     case 'started':
-      return <StartedLine card={card} taskId={answer.taskId} agent={agent} />
+      return (
+        <WorkflowReturnCard
+          sessionId={card.sessionId}
+          taskId={answer.taskId}
+          hostId={hostId}
+          suggestionId={card.id}
+        />
+      )
     case 'declined':
       return <DeclinedLine card={card} />
     case 'superseded':
@@ -469,7 +464,7 @@ function initialStepModelSelection(
 // The card while it waits, starts or stopped on a failure.
 
 function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
-  const { t, i18n } = useTranslation('session')
+  const { t, i18n } = useTranslation(['session', 'tasks'])
   const root = useRef<HTMLDivElement>(null)
   const overviewAnswer = useOverviewAnswerObserver()
   const scope = useHostScope()
@@ -487,6 +482,7 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
   const editing = useSuggestionsStore((s) => s.editing[card.sessionId]?.cardId === card.id)
   const [error, setError] = useState<string | null>(null)
   const [file, setFile] = useState(false)
+  const [more, setMore] = useState(false)
   const [revoking, setRevoking] = useState(false)
   const [blocked, setBlocked] = useState<string[]>([])
   const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | 'inherit'>(
@@ -598,6 +594,7 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
     worktree: summary?.worktree,
   })
   const name = nameOf(card.workflow, i18n.language)
+  const chartRef = useCallback((el: HTMLDivElement | null) => chartShown(card.id, el), [card.id])
 
   const edit = () => {
     useSuggestionsStore.getState().startEditing(card.sessionId, card.id)
@@ -646,10 +643,6 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
               .map((o) => [o.id, o.value]),
           )
         : undefined
-    if (kind === 'start') {
-      holdChart(card.id)
-      useSuggestionsStore.setState((s) => ({ pressed: { ...s.pressed, [card.id]: true } }))
-    }
     if (kind === 'revoke') setRevoking(true)
     try {
       const language = kind === 'start' ? i18n.language || undefined : undefined
@@ -697,11 +690,12 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
     }
   }
 
-  const label = save
-    ? t('workflow.card.labelSave', { agent })
-    : starting
-      ? t('workflow.card.label', { agent })
-      : t('workflow.card.labelWaiting', { agent })
+  const label = save ? t('workflow.card.labelSave', { agent }) : t('workflow.card.label', { agent })
+  const changed = [
+    stepModelState.touched || stepModelState.poolOverride !== undefined,
+    permissionMode !== 'inherit',
+    breakerState.touched,
+  ].filter(Boolean).length
   const addsIt = card.source.kind === 'marketplace' && card.approves
   const note = starting
     ? t('workflow.card.starting')
@@ -713,11 +707,7 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
           ? t('workflow.card.connectFirst', { names: listOf(blocked) })
           : save
             ? t('workflow.card.saveNote')
-            : card.approves
-              ? card.source.kind === 'draft'
-                ? t('workflow.card.approvesWritten')
-                : t('workflow.card.approvesVersion')
-              : null
+            : null
   const warningNote = !starting && (noWorktreeRepos || (!failed && blocked.length > 0))
 
   return (
@@ -729,18 +719,54 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
           description={<Summary card={card} />}
           icon={<Icon icon={WORKFLOW_ICON} size={15} />}
           badge={
-            !save && (waiting || failed) && !away && !kept ? (
-              <button
-                type="button"
-                disabled={revoking}
-                title={t('workflow.card.revokeHint')}
-                onClick={() => void answerWith('revoke').catch(() => undefined)}
-                className="ks-suggest__revoke"
-              >
-                <Glyph icon={CancelCircleIcon} size={12} />
-                <span>{t('workflow.card.revoke')}</span>
-              </button>
-            ) : undefined
+            starting ? undefined : (
+              <SuggestionMore
+                card={card}
+                agent={agent}
+                open={more}
+                onOpenChange={setMore}
+                settings={
+                  save ? undefined : (
+                    <>
+                      <StepModelPicker
+                        workflow={card.workflow}
+                        sourceAgentId={sourceAgentId}
+                        sourceConfig={config}
+                        sourceProvider={summary?.provider ?? null}
+                        value={stepModelState}
+                        lockedPick={lockedPick}
+                        onChange={setStepModelState}
+                        disabled={away}
+                      />
+                      <PermissionPicker
+                        sourceAgentId={sourceAgentId}
+                        sourceConfig={config}
+                        value={permissionMode}
+                        onChange={setPermissionMode}
+                        disabled={away}
+                      />
+                      <CircuitBreakerPicker
+                        value={breakerState}
+                        onChange={setBreakerState}
+                        disabled={away}
+                      />
+                    </>
+                  )
+                }
+                usesWorktree={canUseWorktree && workspaceWhere === 'worktree'}
+                onFile={() => setFile(true)}
+                onAnother={
+                  save || !waiting
+                    ? undefined
+                    : () => void answerWith('another').catch(() => undefined)
+                }
+                onRevoke={
+                  save || away || kept || revoking
+                    ? undefined
+                    : () => void answerWith('revoke').catch(() => undefined)
+                }
+              />
+            )
           }
           label={label}
           approveLabel={
@@ -771,98 +797,66 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
           onApprove={() => answerWith(save ? 'save' : 'start')}
           onDeny={() => void answerWith(save ? 'not_save' : 'decline').catch(() => undefined)}
           preview={
-            <div className="flex min-w-0 flex-col gap-3">
-              <Chart card={card} agent={agent} />
+            <div className="k-sgb">
+              <SuggestionSteps
+                workflow={card.workflow}
+                agentId={card.agentId}
+                agentName={agent}
+                lockedAgentId={
+                  stepModelState.mode === 'locked' ? (lockedPick?.agentId ?? null) : null
+                }
+                hostId={scope.hostId}
+                tools={card.tools}
+                chartRef={chartRef}
+              />
               {save ? (
                 <SaveFacts card={card} />
               ) : (
-                !failed &&
                 !starting && (
-                  <Facts
-                    card={card}
-                    sourceAgentId={sourceAgentId}
-                    sourceConfig={config}
-                    sourceProvider={summary?.provider ?? null}
-                    stepModel={stepModelState}
-                    lockedPick={lockedPick}
-                    onStepModelChange={setStepModelState}
-                    canUseWorktree={canUseWorktree}
-                    workspaceWhere={workspaceWhere}
-                    onWorkspaceWhereChange={setManualWorkspace}
-                    multiRepo={multiRepo}
-                    plainRoot={plainRoot}
-                    repoCandidates={repoCandidates}
-                    selectedRepos={selectedRepos}
-                    onToggleRepo={toggleRepo}
-                    onSelectAllRepos={() => setPickedRepos(repoCandidates.map((item) => item.path))}
-                    onClearRepos={() => setPickedRepos([])}
-                    permissionMode={permissionMode}
-                    onPermissionModeChange={setPermissionMode}
-                    breaker={breakerState}
-                    onBreakerChange={setBreakerState}
-                    disabled={away}
-                  />
+                  <div className="k-sgf">
+                    {waiting && card.facts.pastMs !== null && (
+                      <Fact icon={Clock01Icon}>
+                        {t('workflow.card.about', { time: rough(card.facts.pastMs) })}
+                      </Fact>
+                    )}
+                    {canUseWorktree ? (
+                      <WorkspacePicker
+                        where={workspaceWhere}
+                        onChangeWhere={setManualWorkspace}
+                        multiRepo={multiRepo}
+                        plainRoot={plainRoot}
+                        candidates={repoCandidates}
+                        selectedRepos={selectedRepos}
+                        onToggleRepo={toggleRepo}
+                        onSelectAllRepos={() =>
+                          setPickedRepos(repoCandidates.map((item) => item.path))
+                        }
+                        onClearRepos={() => setPickedRepos([])}
+                        disabled={away}
+                      />
+                    ) : (
+                      card.facts.worktree !== null && (
+                        <Fact icon={Folder01Icon}>{t('workflow.card.projectFolder')}</Fact>
+                      )
+                    )}
+                    <Fact icon={BubbleChatIcon}>{t('tasks:return.retained')}</Fact>
+                    {changed > 0 && (
+                      <button
+                        type="button"
+                        className="k-sgf__item k-sgf__pick"
+                        onClick={() => setMore(true)}
+                      >
+                        <Glyph icon={SlidersHorizontalIcon} size={14} />
+                        <span>{t('workflow.card.settingsChanged', { count: changed })}</span>
+                      </button>
+                    )}
+                  </div>
                 )
-              )}
-              {failed && !save && (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-meta text-secondary">
-                  <StepModelPicker
-                    workflow={card.workflow}
-                    sourceAgentId={sourceAgentId}
-                    sourceConfig={config}
-                    sourceProvider={summary?.provider ?? null}
-                    value={stepModelState}
-                    lockedPick={lockedPick}
-                    onChange={setStepModelState}
-                    disabled={away}
-                  />
-                  {canUseWorktree ? (
-                    <WorkspacePicker
-                      where={workspaceWhere}
-                      onChangeWhere={setManualWorkspace}
-                      multiRepo={multiRepo}
-                      plainRoot={plainRoot}
-                      candidates={repoCandidates}
-                      selectedRepos={selectedRepos}
-                      onToggleRepo={toggleRepo}
-                      onSelectAllRepos={() =>
-                        setPickedRepos(repoCandidates.map((item) => item.path))
-                      }
-                      onClearRepos={() => setPickedRepos([])}
-                      disabled={away}
-                    />
-                  ) : (
-                    <Fact icon={Folder01Icon}>{t('workflow.card.projectFolder')}</Fact>
-                  )}
-                  <PermissionPicker
-                    sourceAgentId={sourceAgentId}
-                    sourceConfig={config}
-                    value={permissionMode}
-                    onChange={setPermissionMode}
-                    disabled={away}
-                  />
-                  <CircuitBreakerPicker
-                    value={breakerState}
-                    onChange={setBreakerState}
-                    disabled={away}
-                  />
-                </div>
               )}
               {waiting && card.tools.length > 0 && !save && (
                 <Tools tools={card.tools} onBlocked={setBlocked} />
               )}
               {(starting || failed) && <Progress items={answer.items} />}
-              {waiting && (
-                <Details
-                  card={card}
-                  agent={agent}
-                  usesWorktree={canUseWorktree && workspaceWhere === 'worktree'}
-                  onFile={() => setFile(true)}
-                  onAnother={
-                    save ? undefined : () => void answerWith('another').catch(() => undefined)
-                  }
-                />
-              )}
               {waiting && editing && (
                 <div role="status" aria-live="polite" className="ks-suggest__editing">
                   <Glyph icon={WORKFLOW_ICON} size={13} className="shrink-0 text-link" />
@@ -915,29 +909,13 @@ function Summary({ card }: { card: WorkflowSuggestion }) {
   return <>{parts.filter(Boolean).join(t('workflow.card.comma'))}</>
 }
 
-// The flowchart.
-
-function Chart({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
-  const scope = useHostScope()
-  return (
-    <WorkflowChart
-      workflow={card.workflow}
-      agentId={card.agentId}
-      agentName={agent}
-      hostId={scope.hostId}
-      tools={card.tools}
-      chartRef={(el) => chartShown(card.id, el)}
-    />
-  )
-}
-
 // What it costs and where it works.
 
 function Fact({ icon, children }: { icon: typeof Clock01Icon; children: ReactNode }) {
   return (
-    <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
-      <Glyph icon={icon} size={13} className="shrink-0 text-tertiary" />
-      <span className="min-w-0 truncate">{children}</span>
+    <span className="k-sgf__item">
+      <Glyph icon={icon} size={14} />
+      <span>{children}</span>
     </span>
   )
 }
@@ -947,144 +925,6 @@ function rough(ms: number): string {
   const minutes = ms / 60_000
   const step = minutes < 60 ? 5 : 15
   return runningFor(Math.max(step, Math.round(minutes / step) * step) * 60_000)
-}
-
-function Facts({
-  card,
-  sourceAgentId,
-  sourceConfig,
-  sourceProvider,
-  stepModel,
-  lockedPick,
-  onStepModelChange,
-  canUseWorktree,
-  workspaceWhere,
-  onWorkspaceWhereChange,
-  multiRepo,
-  plainRoot,
-  repoCandidates,
-  selectedRepos,
-  onToggleRepo,
-  onSelectAllRepos,
-  onClearRepos,
-  permissionMode,
-  onPermissionModeChange,
-  breaker,
-  onBreakerChange,
-  disabled,
-}: {
-  card: WorkflowSuggestion
-  sourceAgentId: AgentId
-  sourceConfig: readonly ConfigOption[] | undefined
-  sourceProvider: { providerId: string; model: string } | null
-  stepModel: StepModelSelection
-  lockedPick: StepPick | null
-  onStepModelChange: (next: StepModelSelection) => void
-  canUseWorktree: boolean
-  workspaceWhere: WorkspaceWhere
-  onWorkspaceWhereChange: (next: WorkspaceWhere) => void
-  multiRepo: boolean
-  plainRoot: boolean
-  repoCandidates: readonly WorktreeRepoCandidate[]
-  selectedRepos: readonly string[]
-  onToggleRepo: (repoPath: string, checked: boolean) => void
-  onSelectAllRepos: () => void
-  onClearRepos: () => void
-  permissionMode: WorkflowPermissionMode | 'inherit'
-  onPermissionModeChange: (next: WorkflowPermissionMode | 'inherit') => void
-  breaker: { maxRounds: number | null; maxDurationMinutes: number | null; touched: boolean }
-  onBreakerChange: (next: {
-    maxRounds: number | null
-    maxDurationMinutes: number | null
-    touched: boolean
-  }) => void
-  disabled: boolean
-}) {
-  const { t } = useTranslation('session')
-  const { pastMs } = card.facts
-  const customCount =
-    (stepModel.touched || stepModel.poolOverride !== undefined ? 1 : 0) +
-    (permissionMode !== 'inherit' ? 1 : 0) +
-    (breaker.touched ? 1 : 0)
-  return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-meta text-secondary">
-      {pastMs !== null && (
-        <Fact icon={Clock01Icon}>{t('workflow.card.about', { time: rough(pastMs) })}</Fact>
-      )}
-      {canUseWorktree ? (
-        <WorkspacePicker
-          where={workspaceWhere}
-          onChangeWhere={onWorkspaceWhereChange}
-          multiRepo={multiRepo}
-          plainRoot={plainRoot}
-          candidates={repoCandidates}
-          selectedRepos={selectedRepos}
-          onToggleRepo={onToggleRepo}
-          onSelectAllRepos={onSelectAllRepos}
-          onClearRepos={onClearRepos}
-          disabled={disabled}
-        />
-      ) : (
-        card.facts.worktree !== null && (
-          <Fact icon={Folder01Icon}>{t('workflow.card.projectFolder')}</Fact>
-        )
-      )}
-      <Popover>
-        <PopoverTrigger
-          render={
-            <button
-              type="button"
-              disabled={disabled}
-              className={cn(
-                'inline-flex h-6 items-center gap-1 rounded-[7px] px-2 text-small font-medium transition-colors disabled:opacity-50',
-                customCount > 0
-                  ? 'bg-(--control-on-tint) text-(--control-on) hover:opacity-90'
-                  : 'bg-subtle text-tertiary hover:bg-hover hover:text-primary',
-              )}
-            />
-          }
-        >
-          <Glyph icon={SlidersHorizontalIcon} size={11} className="shrink-0" />
-          <span>{t('newSession.workflow.executionSettings')}</span>
-          {customCount > 0 && (
-            <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[calc(10px*var(--ui-scale))] tabular-nums">
-              {customCount}
-            </span>
-          )}
-        </PopoverTrigger>
-        <PopoverContent
-          side="top"
-          align="start"
-          sideOffset={6}
-          className="flex w-80 max-w-[92vw] flex-col gap-2.5 p-3"
-        >
-          <div className="text-meta font-semibold text-primary">
-            {t('newSession.workflow.executionSettingsTitle')}
-          </div>
-          <div className="flex flex-col gap-2 text-meta text-secondary">
-            <StepModelPicker
-              workflow={card.workflow}
-              sourceAgentId={sourceAgentId}
-              sourceConfig={sourceConfig}
-              sourceProvider={sourceProvider}
-              value={stepModel}
-              lockedPick={lockedPick}
-              onChange={onStepModelChange}
-              disabled={disabled}
-            />
-            <PermissionPicker
-              sourceAgentId={sourceAgentId}
-              sourceConfig={sourceConfig}
-              value={permissionMode}
-              onChange={onPermissionModeChange}
-              disabled={disabled}
-            />
-            <CircuitBreakerPicker value={breaker} onChange={onBreakerChange} disabled={disabled} />
-          </div>
-        </PopoverContent>
-      </Popover>
-    </div>
-  )
 }
 
 /** Workspace selector on workflow suggestion cards: switch between project folder and a new worktree (with multi-repo selection). */
@@ -1129,23 +969,15 @@ function WorkspacePicker({
           <button
             type="button"
             disabled={disabled}
-            aria-label={t('workflow.card.workspacePicker.label')}
-            className={cn(
-              'inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md border bg-card px-2 py-0.5 text-meta transition-colors hover:text-primary disabled:opacity-50',
-              needsRepos
-                ? 'border-(--workflow-bad-edge) text-warning hover:text-warning'
-                : 'border-(--thread-line) text-secondary',
-            )}
+            title={t('workflow.card.workspacePicker.label')}
+            className="k-sgf__item k-sgf__pick"
+            data-warn={needsRepos || undefined}
           />
         }
       >
-        <Glyph
-          icon={isWorktree ? WORKTREE_ICON : Folder01Icon}
-          size={13}
-          className={cn('shrink-0', needsRepos ? 'text-warning' : 'text-tertiary')}
-        />
-        <span className="min-w-0 truncate">{triggerLabel}</span>
-        <Glyph icon={ArrowDown01Icon} size={11} className="shrink-0 text-tertiary" />
+        <Glyph icon={isWorktree ? WORKTREE_ICON : Folder01Icon} size={14} />
+        <span>{triggerLabel}</span>
+        <Glyph icon={ArrowDown01Icon} size={10} className="k-sgf__caret" />
       </PopoverTrigger>
       <PopoverContent
         side="top"
@@ -1392,6 +1224,7 @@ function StepModelPicker({
       lockedPick.effort
     return [
       agentName(lockedPick.agentId, hostId),
+      names.origin,
       modelLabel,
       lockedPick.effort && levelName(lockedPick.effort, effortLabel),
     ]
@@ -1738,7 +1571,7 @@ function SaveFacts({ card }: { card: WorkflowSuggestion }) {
   const waits = steps.filter((s) => s.by === 'you' || s.youReview).length
   const agents = steps.filter((s) => s.by === 'agent').length
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-secondary">
+    <div className="k-sgf">
       <Fact icon={SparklesIcon}>{t('workflow.card.agentSteps', { count: agents })}</Fact>
       {waits > 0 && <Fact icon={UserIcon}>{t('workflow.card.waits', { count: waits })}</Fact>}
       {card.tools.length > 0 && (
@@ -1764,7 +1597,7 @@ function Tools({
   const key = names.join('\n')
   useEffect(() => onBlocked(key ? key.split('\n') : []), [key, onBlocked])
   return (
-    <div className="flex flex-col gap-1.5 border-t border-(--thread-line) pt-3 empty:hidden">
+    <div className="k-sgb__tools">
       {tools.map((tool) => (
         <ToolRow
           key={`${tool.kind}:${tool.ref}`}
@@ -1880,118 +1713,6 @@ function Progress({ items }: { items: StartProgress[] }) {
   )
 }
 
-// The folded details.
-
-function Details({
-  card,
-  agent,
-  usesWorktree,
-  onFile,
-  onAnother,
-}: {
-  card: WorkflowSuggestion
-  agent: string
-  usesWorktree: boolean
-  onFile: () => void
-  onAnother: (() => void) | undefined
-}) {
-  const { t, i18n } = useTranslation('session')
-  const [open, setOpen] = useState(false)
-  const name = nameOf(card.workflow, i18n.language)
-  const source = card.source
-  const summary =
-    card.purpose === 'save'
-      ? t('workflow.card.source.save', { name })
-      : source.kind === 'library'
-        ? t('workflow.card.source.library', { name })
-        : source.kind === 'marketplace'
-          ? card.approves
-            ? t('workflow.card.source.marketplaceAdd', { name, handle: source.handle })
-            : t('workflow.card.source.marketplace', { name, handle: source.handle })
-          : t('workflow.card.source.draft', { agent })
-  const tools = card.tools.map((tool) => tool.title)
-  const where = usesWorktree ? t('workflow.card.may.worktree') : t('workflow.card.may.folder')
-  return (
-    <div className="flex min-w-0 flex-col gap-2 border-t border-(--thread-line) pt-3 text-meta">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-fit max-w-full min-w-0 items-center gap-1.5 text-tertiary hover:text-secondary"
-      >
-        <Glyph
-          icon={ArrowRight01Icon}
-          size={12}
-          className={cn(
-            'shrink-0 transition-transform duration-(--duration-fast)',
-            open && 'rotate-90',
-          )}
-        />
-        <span className="shrink-0">{t('workflow.card.details')}</span>
-        <span aria-hidden className="shrink-0">
-          ·
-        </span>
-        <span className="min-w-0 truncate font-medium text-primary">{summary}</span>
-      </button>
-      {open && (
-        <div className="flex flex-col gap-2 pl-4.5">
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
-            {source.kind === 'marketplace' && (
-              <>
-                <dt className="text-tertiary">{t('workflow.card.publisher')}</dt>
-                <dd className="min-w-0 text-primary">
-                  @{source.handle}
-                  <span className="text-tertiary">
-                    {[
-                      source.official ? t('workflow.card.official') : null,
-                      source.installs !== null
-                        ? t('workflow.card.installs', {
-                            count: source.installs,
-                            value: count(source.installs),
-                          })
-                        : null,
-                      t('workflow.card.version', { version: source.version }),
-                    ]
-                      .filter(Boolean)
-                      .map((part) => ` · ${part}`)
-                      .join('')}
-                  </span>
-                </dd>
-              </>
-            )}
-            <dt className="text-tertiary">{t('workflow.card.mayLabel')}</dt>
-            <dd className="min-w-0 text-primary">
-              {tools.length > 0
-                ? t('workflow.card.may.withTools', { where, tools: listOf(tools) })
-                : where}
-            </dd>
-          </dl>
-          <div className="flex flex-wrap items-center gap-4">
-            <button
-              type="button"
-              onClick={onFile}
-              className="inline-flex items-center gap-1 text-link hover:underline"
-            >
-              <Glyph icon={File01Icon} size={12} />
-              {t('workflow.card.viewFile')}
-            </button>
-            {onAnother && (
-              <button
-                type="button"
-                onClick={onAnother}
-                className="inline-flex items-center gap-1 text-link hover:underline"
-              >
-                <Glyph icon={WORKFLOW_ICON} size={12} />
-                {t('workflow.card.another')}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
 /** The workflow's file as the card drew it, read from the host when opened. */
 function FileDialog({
   card,
@@ -2065,47 +1786,6 @@ function AnsweredLine({
           {action.label}
         </button>
       )}
-    </div>
-  )
-}
-
-/** The card once its task started: folded into one row that opens the task. */
-function StartedLine({
-  card,
-  taskId,
-  agent,
-}: {
-  card: WorkflowSuggestion
-  taskId: string
-  agent: string
-}) {
-  const { hostId } = useHostScope()
-  const { t, i18n } = useTranslation('session')
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className="px-0.5 text-hint text-(--thread-faint)">
-        {t('workflow.card.label', { agent })}
-      </span>
-      <div className="flex min-w-0 items-center gap-2 rounded-xl border border-(--thread-line) px-3 py-2 text-small">
-        <Glyph icon={CheckmarkCircle02Icon} size={15} className="shrink-0 text-success" />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium text-(--thread-ink)">{t('workflow.card.title')}</span>
-          <span className="text-(--thread-muted)">
-            {' · '}
-            {card.source.kind === 'draft'
-              ? t('workflow.card.startedWritten', { agent })
-              : t('workflow.card.startedAs', { workflow: nameOf(card.workflow, i18n.language) })}
-          </span>
-        </span>
-        <button
-          type="button"
-          onClick={() => openTaskOn(taskId, hostId)}
-          className="inline-flex shrink-0 items-center gap-0.5 text-link hover:underline"
-        >
-          {t('workflow.delivery.openTask')}
-          <Glyph icon={ArrowRight01Icon} size={13} />
-        </button>
-      </div>
     </div>
   )
 }

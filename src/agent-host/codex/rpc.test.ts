@@ -16,6 +16,56 @@ function noopHandlers(overrides: Partial<RpcHandlers> = {}): RpcHandlers {
 }
 
 describe('RpcPeer and messageStream', () => {
+  it('tracks live approval IDs by type and connection, including reuse after withdrawal', async () => {
+    const requests: AbortSignal[] = []
+    const replies: unknown[] = []
+    const connect = () => {
+      let receive!: (message: unknown) => void
+      const closed = Promise.withResolvers<void>()
+      const peer = new RpcPeer(
+        {
+          read: (onMessage) => {
+            receive = onMessage
+            return closed.promise
+          },
+          write: async (message) => {
+            replies.push(message)
+          },
+          close: () => closed.resolve(),
+        },
+        noopHandlers({
+          request: async (_method, _params, _id, signal) => {
+            requests.push(signal)
+            await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()))
+            return { decision: 'cancel' }
+          },
+        }),
+      )
+      const ask = (id: string | number) =>
+        receive({ id, method: 'item/fileChange/requestApproval', params: { threadId: 'child' } })
+      return { peer, ask }
+    }
+    const first = connect()
+    first.ask(1)
+    first.ask(1)
+    first.ask('1')
+    expect(requests).toHaveLength(2)
+    first.peer.withdraw(1)
+    expect(requests.map((s) => s.aborted)).toEqual([true, false])
+    first.ask(1)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(first.peer.withdraw(1)).toBe(true)
+    expect(requests.map((s) => s.aborted)).toEqual([true, false, true])
+    first.peer.close()
+    expect(requests[1]!.aborted).toBe(true)
+    const next = connect()
+    next.ask(1)
+    expect(requests[3]?.aborted).toBe(false)
+    next.peer.close()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(replies).toEqual([])
+  })
+
   it('round-trips JSON-RPC over direct stdio streams, handles split UTF-8 chunks, CRLF, and ignores garbage lines', async () => {
     const stdin = new PassThrough()
     const stdout = new PassThrough()

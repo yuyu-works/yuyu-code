@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A waiting request open to answer, the same wherever it shows: what it asks for on a card with
 /// its risk, then what stops it on the left, what lets it happen on the right, and the wider
@@ -26,7 +26,7 @@ struct RequestCard: View {
   @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var answered = 0
-  @State private var askWhole = true
+  @State private var wholeRequestKey: String?
   @State private var shownSubject: OpenedSubject?
   @State private var foldGate = RequestFoldGate()
 
@@ -39,7 +39,15 @@ struct RequestCard: View {
       }
     }
     .animation(.easeOut(duration: 0.2), value: failure)
-    .disabled(!connected)
+    .holdsNewAnswers()
+    .id(app?.lock.locked == true)
+    .disabled(!connected || app?.lock.locked == true)
+    .onChange(of: app?.lock.locked) { _, locked in
+      if locked == true {
+        shownSubject = nil
+        wholeRequestKey = nil
+      }
+    }
     .environment(\.requestFoldGate, foldGate)
     .onChange(of: request.drawerKey) { _, currentKey in
       foldGate.reset(keeping: currentKey)
@@ -99,7 +107,9 @@ struct RequestCard: View {
       VStack(spacing: 14) {
         RequestAsk(
           request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts,
-          onWholeChange: { askWhole = $0 })
+          onWholeChange: { wholeRequestKey = $0 ? request.scrollKey : nil }
+        )
+        .id(request.scrollKey)
         RequestAnswers(
           answers: request.answers(answerer, drafts: drafts), askedEveryTime: request.asksEveryTime,
           given: { answered += 1 }, open: request.isMissing ? open : nil, showsFirst: showsFirst)
@@ -123,12 +133,12 @@ struct RequestCard: View {
     case .permission(let tool):
       subject = AskedSubject(tool, folder: folder)
       diffs = tool.fileDiffs(folder: folder)
-    case .sshExec(let entry):
+    case .sshExec(let entry), .sshRollout(let entry):
       subject = AskedSubject(command: entry.command)
     default:
       return false
     }
-    guard subject.text != nil || !diffs.isEmpty, !askWhole else { return false }
+    guard subject.reviewText != nil || !diffs.isEmpty, wholeRequestKey != request.scrollKey else { return false }
     shownSubject = OpenedSubject(
       requestKey: request.scrollKey, subject: subject, answered: true, fileDiffs: diffs)
     return true
@@ -194,6 +204,9 @@ struct RequestAsk: View {
   @State private var diffShownSample = DiffHeightSample()
   @State private var diffWholeSample = DiffHeightSample()
   @State private var viewedDiff: ViewedDiffReceipt?
+  /// The room for a changed file's path, and what it takes uncut.
+  @State private var pathRoom: CGFloat = 0
+  @State private var pathWidth: CGFloat = .infinity
 
   private struct WholeDiff: Identifiable {
     let id: String
@@ -264,7 +277,8 @@ struct RequestAsk: View {
     case .botWorkUnshownEdit: .fileEdit
     case .botTargetAccess(let e) where e.unregisterProjectOnly: .trash
     case .botTargetAccess(let e):
-      e.handoff != nil ? .bot : e.registerProjectOnly ? .folderAdd : drafts.botTargetLevel(for: e) == .read ? .eye : .edit
+      e.handoff != nil
+        ? .bot : e.registerProjectOnly ? .folderAdd : drafts.botTargetLevel(for: e) == .read ? .eye : .edit
     default: request.icon
     }
   }
@@ -273,7 +287,7 @@ struct RequestAsk: View {
     switch request {
     case .permission(let tool): return PermissionWords.of(tool, folder: folder).title
     case .botWorkUnshownEdit: return Text("Edit a file")
-    case .botTargetAccess(let e) where !e.registerProjectOnly:
+    case .botTargetAccess(let e) where !e.registerProjectOnly && e.handoff == nil:
       return Text(verbatim: BotTargetAccessCopy.askTitle(for: e, level: drafts.botTargetLevel(for: e)))
     case .sshExec(let e):
       return e.targets.count == 1
@@ -412,7 +426,9 @@ struct RequestAsk: View {
       if e.hasProduction { AskFact(icon: .alert, text: Text("A production server")) }
       reason(e.reason)
     case .sshExec(let e):
-      AskCode(text: e.command, spotId: AskedSpot.sshExecId(e.id), onWholeChange: onWholeChange)
+      AskCode(
+        text: e.command, spotId: AskedSpot.sshExecId(e.id), foldId: "ssh-command:\(e.id):exec",
+        onWholeChange: onWholeChange)
       if !e.targets.isEmpty {
         SshTargetListView(targets: e.targets, foldId: "ssh-targets:\(e.id):exec")
           .padding(.leading, 26)
@@ -461,13 +477,15 @@ struct RequestAsk: View {
       let path = VisibleText.marked(subject.line)
       let counts = tool.diffCounts
       let diffViewed = viewedDiff?.matches(requestKey: requestKey, files: files) == true
-      let diffWhole =
-        (details == nil || diffViewed)
+      let pathWhole = subject.text.map(VisibleText.marked) == path && pathWidth <= pathRoom + 0.5
+      let diffReviewed =
+        ((details == nil && pathWhole) || diffViewed)
         && AskedSubject.isDiffWhole(
           fileCount: files.count,
           shownHeight: diffShownSample.height(for: requestKey, files: files),
           wholeHeight: diffWholeSample.height(for: requestKey, files: files),
           isExpanded: diffViewed)
+      let diffWhole = diffReviewed && pathWhole
       Button {
         wholeDiff = WholeDiff(
           id: "\(requestKey):\(tool.id)",
@@ -477,8 +495,17 @@ struct RequestAsk: View {
       } label: {
         VStack(alignment: .leading, spacing: 8) {
           HStack(spacing: 7) {
-            Text(verbatim: path).font(Typography.mono(13, relativeTo: .footnote, protected: true)).foregroundStyle(Palette.ink2)
-              .lineLimit(1).truncationMode(.head)
+            Text(verbatim: path).font(Typography.mono(13, relativeTo: .footnote, protected: true)).foregroundStyle(
+              Palette.ink2
+            )
+            .lineLimit(1).truncationMode(.head)
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { pathRoom = $0 }
+            .background(alignment: .leading) {
+              Text(verbatim: path).font(Typography.mono(13, relativeTo: .footnote, protected: true)).fixedSize()
+                .onGeometryChange(for: CGFloat.self, of: \.size.width) { pathWidth = $0 }
+                .hidden()
+                .accessibilityHidden(true)
+            }
             LineCounts(added: counts.added, removed: counts.removed, size: 13)
             Spacer(minLength: 0)
             Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)
@@ -515,7 +542,7 @@ struct RequestAsk: View {
       .accessibilityLabel(Text(verbatim: details.map { VisibleText.marked($0) } ?? path))
       .accessibilityHint(Text("Show full diff"))
       .background(AskedSpot(requestId: tool.permission?.requestId, whole: diffWhole))
-      .onChange(of: diffWhole, initial: true) { _, next in onWholeChange?(next) }
+      .onChange(of: diffReviewed, initial: true) { _, next in onWholeChange?(next) }
       if subject.isCut {
         AskFact(icon: .alertCircle, text: Text(verbatim: subject.cutWarning))
       }
@@ -559,32 +586,36 @@ struct RequestAsk: View {
       }
       reason(e.reason)
       if !e.registerProjectOnly, levels.count > 1 {
-      PopButton {
-        levels.map { level in
-          .row(BotV2Labels.grantLevelTitle(level), on: level == drafts.botTargetLevel(for: e)) {
-            drafts.botTargetLevels[e.id] = level
+        PopButton {
+          levels.map { level in
+            .row(BotV2Labels.grantLevelTitle(level), on: level == drafts.botTargetLevel(for: e)) {
+              drafts.botTargetLevels[e.id] = level
+            }
           }
+        } label: {
+          HStack(spacing: 5) {
+            Text("Allow up to")
+            Text(verbatim: BotV2Labels.grantLevelTitle(drafts.botTargetLevel(for: e))).fontWeight(.medium)
+              .foregroundStyle(Palette.ink)
+            Image(icon: .chevronDown).font(Typography.icon(11)).foregroundStyle(Palette.faint)
+          }
+          .yuyuFont(.facts)
+          .foregroundStyle(Palette.ink3)
+          .padding(.leading, 26)
+          .frame(minHeight: 36)
+          .contentShape(Rectangle())
         }
-      } label: {
-        HStack(spacing: 5) {
-          Text("Allow up to")
-          Text(verbatim: BotV2Labels.grantLevelTitle(drafts.botTargetLevel(for: e))).fontWeight(.medium)
-            .foregroundStyle(Palette.ink)
-          Image(icon: .chevronDown).font(Typography.icon(11)).foregroundStyle(Palette.faint)
-        }
-        .yuyuFont(.facts)
-        .foregroundStyle(Palette.ink3)
-        .padding(.leading, 26)
-        .frame(minHeight: 36)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .padding(.bottom, -8)
+        .buttonStyle(.plain)
+        .padding(.bottom, -8)
       }
     }
   }
 
   @ViewBuilder private func rollout(_ e: SshExecEntry) -> some View {
+    AskCode(text: e.command, foldId: "ssh-command:\(e.id):rollout", onWholeChange: onWholeChange)
+    if let cwd = e.cwd, !cwd.isEmpty {
+      AskFact(icon: .folder, text: Text(verbatim: VisibleText.marked(cwd)), quiet: true)
+    }
     let canary = e.canaryResult
     let code = canary?.exitCode.map(String.init) ?? "?"
     let time = String(Int((canary?.durationMs ?? 0).rounded()))

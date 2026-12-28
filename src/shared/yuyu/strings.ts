@@ -52,11 +52,11 @@ export const YUYU_STRINGS: Strings = {
     session: {
       'computerSetup.accessibility.title': 'Allow {{macControl}}',
       'computerSetup.accessibility.body':
-        'Yuyu Code reads windows and clicks and types through it. System Settings opens {{macControl}}: turn on the switch next to Yuyu Code, then come back here.',
+        'Yuyu Code reads windows and clicks and types through it. System Settings opens {{macControl}}.',
       'computerSetup.accessibility.pane': '{{macControl}}',
       'computerSetup.screen-recording.title': 'Allow {{macScreen}}',
       'computerSetup.screen-recording.body':
-        'Yuyu Code sees what is in a window through its screenshots. System Settings opens {{macScreen}}: turn on the switch next to Yuyu Code, then come back here.',
+        'Yuyu Code sees what is in a window through its screenshots. System Settings opens {{macScreen}}.',
       'computerSetup.screen-recording.pane': '{{macScreen}}',
       ...(!CLOUD_SYNC && {
         'marketPublish.description.delete':
@@ -125,32 +125,19 @@ export const YUYU_STRINGS: Strings = {
         'There is not enough space for this listing ({{used}} of {{limit}} used).',
     },
     marketplace: {
-      'redesign.smartAdd.devHint': 'Reload it from Installed after each change',
       'published.dialogs.details.hint.private':
         'Only available on computers signed in to your account.',
       'published.dialogs.details.hint.privateToPublic':
         'Public listings are reviewed first, and appear once approved.',
       'published.me.storage': 'Marketplace storage: {{used}} / {{limit}}',
-      'published.me.storageTitle': 'Space the files of everything you published take up',
-      'published.review.heldFindingsTitle': 'The review of {{version}} will look at these:',
       'published.review.privateFindingsNote':
         'Live for your own computers. If you make it public, the review will look at these:',
-      'redesign.publish.themeCheck.channelDirect':
-        'Style only, reviewed like any other listing before it appears',
       ...(!CLOUD_SYNC && {
         'builtin.marketTools.marketplace_delete':
           'Permanently deletes one of your private listings.',
         'redesign.signedOut.card2Body':
           'Only you can see your private listings on computers signed in to your account.',
       }),
-      'redesign.listing.visUnlistedDesc':
-        'Hidden from the directory and search. Only you and people who already installed it can open, use and update it.',
-      'redesign.you.anyoneWithLink': 'Only you and people who already installed it',
-      // The Marketplace takes no avatar packs, so these leave them out.
-      'publishPage.list.subtitle':
-        'Put the skills, plugins, workflows and themes you made on the Marketplace.',
-      'yourListings.signedOutSubtitle':
-        'Share a Skill, plugin, workflow or theme under your own name.',
     },
     artifacts: CLOUD_SHARING
       ? {
@@ -260,8 +247,6 @@ export const YUYU_STRINGS: Strings = {
           'sync.backend.description':
             'Use the free encrypted cloud vault (1 GB), a self-hosted relay or a storage plugin.',
           'sync.backend.storageDesc': 'Free accounts include 1 GB of encrypted cloud storage.',
-          'sync.free.proDesc':
-            'Sign in for free encrypted cloud sync (1 GB), or use a self-hosted relay or storage plugin.',
           'sync.free.signedOutDesc':
             'Free accounts include end-to-end encrypted sync (1 GB). In local mode, use a self-hosted relay or storage plugin.',
         }),
@@ -371,11 +356,11 @@ export const YUYU_STRINGS: Strings = {
     session: {
       'computerSetup.accessibility.title': '允许{{macControl}}',
       'computerSetup.accessibility.body':
-        '鱼鱼 Code 靠它读取窗口、点击和输入。系统设置会打开“{{macControl}}”，在列表里打开鱼鱼 Code 旁边的开关，再回到这里。',
+        '鱼鱼 Code 靠它读取窗口、点击和输入。系统设置会打开“{{macControl}}”。',
       'computerSetup.accessibility.pane': '{{macControl}}',
       'computerSetup.screen-recording.title': '允许{{macScreen}}',
       'computerSetup.screen-recording.body':
-        '鱼鱼 Code 靠截图看清窗口里的内容。系统设置会打开“{{macScreen}}”，在列表里打开鱼鱼 Code 旁边的开关，再回到这里。',
+        '鱼鱼 Code 靠截图看清窗口里的内容。系统设置会打开“{{macScreen}}”。',
       'computerSetup.screen-recording.pane': '{{macScreen}}',
       ...(!CLOUD_SYNC && {
         'marketPublish.description.delete': '这个私有条目及其上传的文件会被永久删除。',
@@ -415,20 +400,11 @@ export const YUYU_STRINGS: Strings = {
       'published.dialogs.details.hint.private': '仅登录你账号的电脑可用。',
       'published.dialogs.details.hint.privateToPublic': '转为公开后先审核，通过才会上架。',
       'published.me.storage': '市场空间：{{used}} / {{limit}}',
-      'published.me.storageTitle': '你发布的所有条目的文件一共占用的空间',
-      'published.review.heldFindingsTitle': '审核 {{version}} 时会看这几处：',
       'published.review.privateFindingsNote': '你自己已经可以用。转为公开后，审核会看这几处：',
-      'redesign.publish.themeCheck.channelDirect': '只有样式，和其他条目一样审核通过后上架',
       ...(!CLOUD_SYNC && {
         'builtin.marketTools.marketplace_delete': '永久删除你的一项私有作品。',
         'redesign.signedOut.card2Body': '私有作品仅你自己可见，登录账号后即可在其他电脑上使用。',
       }),
-      'redesign.smartAdd.devHint': '修改代码后可在已安装页一键重载',
-      'redesign.listing.visUnlistedDesc':
-        '不在市场目录和搜索中展示。只有你和装过的人能打开、使用和更新。',
-      'redesign.you.anyoneWithLink': '仅你和装过的人可见',
-      'publishPage.list.subtitle': '把你做的技能、插件、工作流和主题发到市场。',
-      'yourListings.signedOutSubtitle': '以你自己的名义分享技能、插件、工作流和主题。',
     },
     onboarding: HOSTED_WEB_APP
       ? {}
@@ -565,7 +541,6 @@ export const YUYU_STRINGS: Strings = {
         !PAID_PLANS && {
           'sync.backend.description': '可使用免费的加密云库（1 GB）、自建中继或存储插件。',
           'sync.backend.storageDesc': '免费账号包含 1 GB 加密云存储空间。',
-          'sync.free.proDesc': '登录即可免费启用加密云同步（1 GB），也可使用自建中继或存储插件。',
           'sync.free.signedOutDesc':
             '免费账号可使用端到端加密云同步（1 GB）。本地模式下可使用自建中继或存储插件。',
         }),

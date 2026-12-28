@@ -98,6 +98,7 @@ export function runningReport(status: DaemonStatus, account: string): string {
   return `Kettu daemon ${status.version} ${state} (pid ${status.pid})
 ${rows([
   ['Data folder', status.dataPath],
+  ...(status.settingsWarning ? ([['Settings', status.settingsWarning]] as [string, string][]) : []),
   ['Private key', key],
   ['Agent host', host(status.hosts.agent)],
   ['Terminal host', host(status.hosts.terminal)],
@@ -105,6 +106,7 @@ ${rows([
   ['Connected devices', devices],
   ...(pairedHosts !== null ? ([['Paired hosts', pairedHosts]] as [string, string][]) : []),
   ['Direct connections', directLine(status.direct)],
+  ...(status.proxyWarning ? ([['Proxy', status.proxyWarning]] as [string, string][]) : []),
   ...relayRows(status.relay),
   ...(status.webRemoteAdmin !== undefined
     ? ([
@@ -141,6 +143,7 @@ export function stoppedReport(
   dataPath: string,
   account: string,
   activeService?: ActiveSystemdServiceHint | null,
+  settingsWarning?: string | null,
 ): string {
   const stateDetail = activeService
     ? activeService.subState
@@ -151,6 +154,7 @@ export function stoppedReport(
   const entries: [string, string][] = [
     ['Version', version],
     ['Data folder', dataPath],
+    ...(settingsWarning ? ([['Settings', settingsWarning]] as [string, string][]) : []),
     ...(stateDetail
       ? ([['Systemd service', `kettu.service is ${stateDetail}${pidDetail}`]] as [string, string][])
       : []),

@@ -230,6 +230,8 @@ export function modeOptionId(agentId: AgentId): string | null {
       return CODEX_MODE_ID
     case 'deepseek':
       return DSH_CONFIG.mode
+    case 'codebuddy':
+      return 'mode'
     case 'antigravity':
       return AGY_MODE_OPTION
     case 'grok':
@@ -328,6 +330,7 @@ export function resetFirstStart(
   delete live.rememberedModeKeys
   delete live.inheritedModeKeys
   delete live.skipRememberKeys
+  delete live.startRoleSuggestions
   delete live.externalConfigChanged
   delete live.explicitStartCategories
   live.sessionAlwaysAllow = false

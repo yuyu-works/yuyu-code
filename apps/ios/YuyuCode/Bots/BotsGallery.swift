@@ -1,5 +1,6 @@
 #if DEBUG
   import Foundation
+  import SwiftUI
   import YuyuKit
   import Synchronization
 
@@ -8,10 +9,21 @@
   /// `-KettuBotsAsk YES` has Dev ask for a project instead of working on, and `-KettuBotsAsk work`
   /// pass on what a work session of its asks, after a question answered before.
   /// `-KettuBotsLong YES` gives Dev's main chat earlier turns, so it scrolls.
+  /// `-KettuBotsMany YES` gives Dev sixteen more chats, most with long names; with `asks`, an old
+  /// one waits for the user.
   /// `-KettuBotsMacs YES` makes every computer a Mac, whose marks are told apart by dots.
+  /// Add -KettuBotsMany YES for 18 open and six archived chats. -KettuBotsShow
+  /// all|pick|archived|sent|menu also opens the named part of the gallery.
   enum BotsGallery {
+    nonisolated static var many: Bool {
+      UserDefaults.standard.bool(forKey: "KettuBotsMany")
+        || UserDefaults.standard.string(forKey: "KettuBotsShow") != nil
+    }
+    static var show: String? { isOn ? UserDefaults.standard.string(forKey: "KettuBotsShow") : nil }
+
     static var page: String? {
       let name = UserDefaults.standard.string(forKey: "KettuGallery")
+      if name == nil && many { return "bots" }
       return ["bots", "bots-empty"].contains(name) ? name : nil
     }
 
@@ -25,11 +37,60 @@
         HostInfo(id: "gallery-studio", name: "Studio PC", kind: .desktop, system: "Windows", version: "0.2.3"),
       ]
       let macs = UserDefaults.standard.bool(forKey: "KettuBotsMacs")
-      return zip(infos, BotsFixture.Computer.allCases).map { info, computer in
+      return zip(infos.prefix(many ? 1 : infos.count), BotsFixture.Computer.allCases).map { info, computer in
         var info = info
         if macs { info.system = "macOS" }
         return HostModel(
           info: info, channel: BotsGalleryChannel(computer: computer, empty: empty, base: ComputersGallery.answers()))
+      }
+    }
+  }
+
+  /// Present after both the Bot and its session summaries are available, once per launch.
+  struct BotsGalleryStage: ViewModifier {
+    @Environment(AppModel.self) private var app
+    @Binding var showing: HostBot?
+    @State private var started = false
+
+    func body(content: Content) -> some View {
+      if BotsGallery.isOn && BotsGallery.many, let host = app.hosts.first {
+        content
+          .onAppear { host.start() }
+          .onChange(of: host.bot("b-many") != nil && host.summary("s-many-2") != nil, initial: true) { _, ready in
+            guard ready, !started, let bot = host.bot("b-many") else { return }
+            started = true
+            app.folds.set(key: bot.chatsFoldKey(on: host.id), open: true)
+            switch BotsGallery.show {
+            case "all", "archived", "pick", "sent": showing = HostBot(host: host, bot: bot)
+            case "menu":
+              app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: "c-many-1")))
+            default: break
+            }
+          }
+      } else {
+        content
+      }
+    }
+  }
+
+  /// Activate the real toolbar button after navigation has put it at its final position.
+  struct BotsGalleryMenu: ViewModifier {
+    func body(content: Content) -> some View {
+      if BotsGallery.show == "menu" {
+        content.buttonStyle(OpenMenu())
+      } else {
+        content
+      }
+    }
+
+    private struct OpenMenu: PrimitiveButtonStyle {
+      func makeBody(configuration: Configuration) -> some View {
+        Button(action: { configuration.trigger() }) { configuration.label }
+          .buttonStyle(.plain)
+          .task {
+            do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+            configuration.trigger()
+          }
       }
     }
   }
@@ -69,7 +130,13 @@
     func messages() -> AsyncStream<ChannelMessage> { stream }
 
     func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
-      if let answer = try state.withLock({ try $0.answer(method, params) }) { return answer }
+      if let answer = try state.withLock({ try $0.answer(method, params) }) {
+        if method == "sessions.markUnread" {
+          events.yield(.event(["type": "session.summary", "summary": answer]))
+          return .null
+        }
+        return answer
+      }
       if let answer = base[method] { return answer }
       throw HostRequestError(code: "unknown_method", message: method)
     }
@@ -103,7 +170,8 @@
       channels = Self.channels(now)
       guard !empty else { return }
       switch computer {
-      case .mac: mac()
+      case .mac:
+        if BotsGallery.many { manyChats() } else { mac() }
       case .box: box()
       case .studio: studio()
       }
@@ -174,7 +242,10 @@
         switch method {
         case "bots.archiveChat": bots[index].chats?[at].archived = true
         case "bots.restoreChat": bots[index].chats?[at].archived = false
-        case "bots.renameChat": bots[index].chats?[at].title = params["title"]?.stringValue ?? ""
+        case "bots.renameChat":
+          let nextTitle = (params["title"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          bots[index].chats?[at].title = nextTitle
+          bots[index].chats?[at].titleManuallySet = nextTitle.isEmpty ? nil : true
         case "bots.setDefaultChat": bots[index].defaultChatId = id
         default: bots[index].chats?.remove(at: at)
         }
@@ -228,6 +299,13 @@
           createdAt: now, updatedAt: now, startedAt: now)
         requests.append(request)
         return try JSONValue(encoding: request)
+      case "sessions.markUnread":
+        guard let i = sessions.firstIndex(where: { $0["id"]?.stringValue == sessionId }),
+          case .object(var row) = sessions[i]
+        else { return nil }
+        row["attention"] = params["unread"]?.boolValue == true ? "unread" : "none"
+        sessions[i] = .object(row)
+        return sessions[i]
       case "sessions.list": return .array(sessions)
       case "sessions.open":
         guard let thread = threads[sessionId] else { return nil }
@@ -261,6 +339,49 @@
 
     // MARK: Computers
 
+    private mutating func manyChats() {
+      let names = [
+        "合并今天的修复", "修复导出乱码", "登录页改版方案", "每周进展汇总", "支付回调偶尔丢单",
+        "图片压缩后发灰", "整理客服常见问题", "安卓推送收不到", "首页加载慢的原因", "发票抬头校验规则",
+        "夜间模式配色", "老用户迁移脚本", "活动页倒计时", "日志太大怎么清", "搜索结果排序",
+        "更新说明措辞", "备份恢复演练", "接口限流方案", "周一例会", "图标导出", "文案校对", "检查链接", "旧版兼容", "测试记录",
+      ]
+      let hours: [Double] = [
+        0, 0, 1, 2, 3, 5, 9, 24, 26, 30, 48, 50, 72, 75, 96, 120, 144, 149, 168, 180, 192, 216, 240, 264,
+      ]
+      let chats = names.enumerated().map { i, name in
+        BotChat(
+          id: i == 0 ? "main" : "c-many-\(i)", kind: i == 0 ? .main : .user, sessionId: "s-many-\(i)",
+          title: name, archived: i >= 18, createdAt: now - 20 * Self.day, updatedAt: now - hours[i] * Self.hour)
+      }
+      let bot = BotView(
+        id: "b-many", name: "发版协调", handle: "release", description: names[0], agentId: "codex",
+        mainSessionId: "s-many-0", defaultChatId: "main", chats: chats, createdAt: now - 20 * Self.day,
+        updatedAt: now, status: .running, activeCount: 2, lastActivityAt: now)
+      bots = [bot]
+      let agents = ["codex", "claude-code", "gemini"]
+      for (i, chat) in chats.enumerated() {
+        var writer = bot
+        writer.agentId = agents[i % agents.count]
+        let entries =
+          i == 1
+          ? [said("帮我查一下导出乱码的问题"), wrote("找到了：导出没有写入编码标记，中文就乱了。已经改成带标记的格式，正在复查。")]
+          : [said(chat.title)]
+        add(
+          "s-many-\(i)", chat.title, bot: writer, working: i < 2, unread: i == 2, at: chat.updatedAt, entries: entries)
+      }
+      let projects = ["habit-tracker", "notes-api", "habits-ios"]
+      for (i, title) in names.enumerated() {
+        var job = summary("sent-\(i)", title, bot: bot, role: "work", working: i < 3)
+        job["projectPath"] = .string("/Users/me/Dev/\(projects[i % projects.count])")
+        job["agentId"] = .string(agents[(i + 1) % agents.count])
+        job["createdAt"] = .double(now - 20 * Self.day)
+        job["updatedAt"] = .double(now - (i < 6 ? Double(i) * Self.minute : hours[i] * Self.hour))
+        if i == 3 { job["attention"] = "unread" }
+        sessions.append(.object(job))
+      }
+    }
+
     private mutating func mac() {
       let asks = Self.passesOn || UserDefaults.standard.bool(forKey: "KettuBotsAsk")
       let projects: [BotGrant] = [
@@ -288,6 +409,11 @@
           id: "c-a2", kind: .user, sessionId: "s-a2", title: "0.3 checklist", archived: true,
           updatedAt: now - 15 * Self.day),
       ]
+      let many = Self.many.enumerated().map { index, title in
+        BotChat(
+          id: "c-m\(index)", kind: .user, sessionId: "s-m\(index)", title: title,
+          updatedAt: now - Double(index + 2) * 5 * Self.hour)
+      }
       bots = [
         BotView(
           id: "b-dev", name: "Dev", handle: "dev", description: "Ships code",
@@ -305,7 +431,7 @@
               id: "w-crash", name: "Crash report", instruction: "Group it with what we know and tell me if it is new.",
               maxLevel: .read, enabled: false, authMode: .token, createdAt: now - 6 * Self.day),
           ],
-          defaultChatId: "main", chats: chats, chatLevel: .commands, notify: BotNotify(),
+          defaultChatId: "main", chats: chats + many, chatLevel: .commands, notify: BotNotify(),
           collab: BotCollab(acceptHandoffs: true), roleChangedAt: now - 2 * Self.day, createdAt: now - 60 * Self.day,
           updatedAt: now,
           roleMarkdown: """
@@ -357,6 +483,11 @@
             "Three layouts are ready to look at:\n\n1. One habit, with its streak.\n2. Today’s habits, ticked off in place.\n3. The week as a grid.\n\nI’d start with the second: it saves opening the app. Which one do you want to try?"
           ),
         ])
+      for (index, title) in Self.many.enumerated() {
+        add(
+          "s-m\(index)", title, bot: bots[0], unread: index == 8, asks: index == 11 && Self.manyAsks,
+          entries: [said(title), wrote("That is done, and the notes are in the workspace.")])
+      }
       add(
         "s-streak", "Streak bug triage", bot: bots[0],
         entries: [
@@ -441,6 +572,24 @@
         createdAt: now - 30 * Self.day, updatedAt: now - Self.hour,
         roleMarkdown: "Split work into jobs, hand each to a session, and report back here.", lastActivityAt: now)
     }
+
+    /// The names of the chats `-KettuBotsMany` adds.
+    private static var many: [String] {
+      guard manyAsks || UserDefaults.standard.bool(forKey: "KettuBotsMany") else { return [] }
+      return [
+        "Week view 2.1.1 | keep the grid aligned when a habit starts in the middle of the week",
+        "CSV export, second try: one row for each day, with notes and time zones", "Sticker ideas",
+        "Reminder sounds that fade in, and a quiet mode for the night (v1.4.2)",
+        "Sync two phones over the local network without an account", "Year in review",
+        "Compare the old and the new onboarding", "Move the settings page to the new form parts, one card at a time",
+        "Crash on launch after a restore from a backup made on an older system", "DNS notes",
+        "习惯小组件 v2.0.71 | 修复跨时区后连续天数与提醒时间不一致的问题", "Release notes for 0.3, short and long version",
+        "Battery use of the widget while the screen is always on", "Icon colors", "把导出的表格改成每天一行，并带上备注",
+        "Translate the store page and check every screenshot again",
+      ]
+    }
+
+    private static var manyAsks: Bool { UserDefaults.standard.string(forKey: "KettuBotsMany") == "asks" }
 
     // MARK: Threads
 
@@ -568,9 +717,14 @@
 
     private mutating func add(
       _ id: String, _ title: String, bot: BotView, working: Bool = false, unread: Bool = false, asks: Bool = false,
-      entries: [JSONValue]
+      at: Double? = nil, entries: [JSONValue]
     ) {
       var row = summary(id, title, bot: bot, role: "main", working: working)
+      if let at {
+        row["updatedAt"] = .double(at)
+        row["createdAt"] = .double(now - 20 * Self.day)
+        if working { row["status"] = "running" }
+      }
       if unread { row["attention"] = "unread" }
       if asks {
         row["attention"] = "permission"

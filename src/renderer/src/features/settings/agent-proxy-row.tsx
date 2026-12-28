@@ -78,9 +78,11 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
   const urlErrorKey =
     notice.kind === 'custom-socks-credentials'
       ? 'agents.proxy.socksCredentials'
-      : notice.kind === 'custom-invalid'
-        ? 'agents.proxy.invalid'
-        : null
+      : notice.kind === 'custom-path-query-fragment'
+        ? 'agents.proxy.pathQueryFragment'
+        : notice.kind === 'custom-invalid'
+          ? 'agents.proxy.invalid'
+          : null
   const customNoteKey =
     agentProxy.mode !== 'custom' ? 'agents.proxy.draftNote' : 'agents.proxy.customActiveNote'
 

@@ -105,6 +105,32 @@ function ReportForm({ dialog }: { dialog: Opened }) {
     (extra) => extra !== 'screenshot' || (dialog.hostId === null && !isWeb),
   )
 
+  const [assistant, setAssistant] = useState<{
+    owner: string
+    offer: string
+    selected: boolean
+  } | null>(null)
+  const [ownerGuard] = useState(() => {
+    const readOwner = () => {
+      const { status } = useAccountStore.getState()
+      return dialog.hostId === null && !isWeb && status?.state === 'signed-in'
+        ? status.account.id
+        : null
+    }
+    let initial = readOwner()
+    return () => {
+      const current = readOwner()
+      initial ??= current
+      return current === initial
+    }
+  })
+  useEffect(() => {
+    const check = () => {
+      if (!ownerGuard()) closeReport(dialog.key)
+    }
+    check()
+    return useAccountStore.subscribe(check)
+  }, [dialog.key, ownerGuard])
   const [controller] = useState(() =>
     createReportFormController({
       dialogKey: dialog.key,
@@ -114,6 +140,8 @@ function ReportForm({ dialog }: { dialog: Opened }) {
       offeredExtras: offered,
       context: dialog.context,
       isDialogActive: isReportDialogActive,
+      isOwnerCurrent: ownerGuard,
+      onDraftReplaced: () => setAssistant((choice) => choice && { ...choice, selected: false }),
       closeDialog: closeReport,
       prepare: async (request) => {
         const { result, ref } = await prepare(dialog.hostId, request)
@@ -187,11 +215,30 @@ function ReportForm({ dialog }: { dialog: Opened }) {
 
   // This computer's sign-in is known here; another host answers for its own.
   const local = dialog.hostId === null && !isWeb
-  const signedIn = useAccountStore((s) => s.status?.state === 'signed-in')
+  const accountId = useAccountStore((s) =>
+    s.status?.state === 'signed-in' ? s.status.account.id : null,
+  )
+  const signedIn = accountId !== null
   const signingIn = useAccountStore((s) => s.status?.state === 'signing-in')
   const webHostAccount = useWebHostStore((s) => s.host?.account)
   // When the target host turned Kettu cloud off, reports are only saved: nothing goes to Kettu.
   const cloudOff = useHostCloudOff(dialog.hostId)
+  const owner = local && !cloudOff ? accountId : null
+  if (assistant && assistant.owner !== owner) setAssistant(null)
+  useEffect(() => {
+    if (!owner) return
+    let active = true
+    void window.kettu.report
+      .assistantOffer(owner)
+      .then((offer) => {
+        if (active && offer) setAssistant({ owner, offer, selected: false })
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [owner])
+  const choice = assistant?.owner === owner ? assistant : null
   const mustSignIn = local && !signedIn && !cloudOff
   const webSaveOnly =
     isWeb &&
@@ -203,6 +250,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
       webHostAccount,
     })
 
+  if (!ownerGuard()) return null
   if (state.submitted) {
     return <Submitted report={state.submitted} onClose={() => closeReport(dialog.key)} />
   }
@@ -236,7 +284,8 @@ function ReportForm({ dialog }: { dialog: Opened }) {
       className="contents"
       onSubmit={(event) => {
         event.preventDefault()
-        if (canSubmit && !mustSignIn) void controller.run('submit')
+        if (canSubmit && !mustSignIn)
+          void controller.run('submit', choice?.selected ? choice.offer : undefined)
         else if (!canSubmit) void controller.run('save')
       }}
     >
@@ -245,7 +294,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
           {other ? t('titleOnHost', { name: other.name }) : t('title')}
         </DialogTitle>
       </DialogHeader>
-      <div className="flex min-h-0 flex-col gap-3.5">
+      <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto">
         <Field label={t('what')} htmlFor="report-what">
           <Textarea
             id="report-what"
@@ -319,6 +368,16 @@ function ReportForm({ dialog }: { dialog: Opened }) {
             <p className="text-hint text-tertiary">{t('always')}</p>
           )}
         </Field>
+        {choice && !state.checkFeedback && (
+          <DialogOption
+            label={t('assistant')}
+            hint={t('assistantHint')}
+            checked={choice.selected}
+            disabled={locked}
+            onCheckedChange={(selected) => setAssistant({ ...choice, selected })}
+          />
+        )}
+        {state.checkFeedback && <DialogNote tone="danger">{t('checkFeedback')}</DialogNote>}
         {errorText !== null && <DialogNote tone="danger">{errorText}</DialogNote>}
         {mustSignIn && (
           <p className="flex items-center gap-1.5 text-hint text-tertiary">
@@ -364,10 +423,25 @@ function ReportForm({ dialog }: { dialog: Opened }) {
               {state.busy === 'save' && <Spinner data-icon="inline-start" />}
               {t('save')}
             </Button>
-            <Button type="submit" size="md" disabled={!ready || locked || mustSignIn}>
-              {state.busy === 'submit' && <Spinner data-icon="inline-start" />}
-              {t('submit')}
-            </Button>
+            {state.checkFeedback ? (
+              <Button
+                type="button"
+                size="md"
+                disabled={locked || mustSignIn}
+                onClick={(event) => {
+                  event.preventDefault()
+                  if (choice) setAssistant({ ...choice, selected: false })
+                  controller.confirmReportMissing()
+                }}
+              >
+                {t('reportMissing')}
+              </Button>
+            ) : (
+              <Button type="submit" size="md" disabled={!ready || locked || mustSignIn}>
+                {state.busy === 'submit' && <Spinner data-icon="inline-start" />}
+                {t('submit')}
+              </Button>
+            )}
           </>
         ) : (
           <Button type="submit" size="md" className="sm:ml-auto" disabled={!ready || locked}>

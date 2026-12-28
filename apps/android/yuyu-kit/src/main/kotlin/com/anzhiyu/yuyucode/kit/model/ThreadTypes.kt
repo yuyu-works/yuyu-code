@@ -837,6 +837,8 @@ data class ToolEntry(
     val elicitation: AskedElicitation? = null,
     /** What [title] says when Kettu wrote it; null again once the agent gave the call one of its own. */
     val titleTemplate: HostMessage? = null,
+    /** Original call when the shell text omits arguments such as the working directory. */
+    val commandInput: String? = null,
 ) {
     @Serializable(with = ToolKindSerializer::class)
     enum class Kind(val rawValue: String) {
@@ -1023,7 +1025,13 @@ data class PendingPermission(
     @Serializable(with = NullablePermissionRiskSerializer::class)
     val risk: PermissionRisk? = null,
     val reason: String? = null,
+    val mcpTool: McpTool? = null,
+    val displayMcpTool: McpTool? = null,
+    val commandPreview: String? = null,
 ) {
+    @Serializable
+    data class McpTool(val server: String, val tool: String)
+
     @Serializable
     data class Option(
         val id: String,
@@ -1193,6 +1201,8 @@ data class NoticeEntry(
     val routeTemplate: HostMessage? = null,
     val link: String? = null,
     val detail: String? = null,
+    val retryTurnId: String? = null,
+    val dismissed: Boolean = false,
 ) {
     @Serializable(with = NoticeSeveritySerializer::class)
     enum class Severity(val rawValue: String) {

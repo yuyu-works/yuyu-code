@@ -43,29 +43,6 @@ struct TaskKeptWorktrees: View {
   }
 }
 
-/// On the Flowchart of an ended task: how many worktrees it left, which opens them.
-struct TaskKeptPill: View {
-  let count: Int
-  let open: () -> Void
-
-  var body: some View {
-    Button(action: open) {
-      HStack(spacing: 7) {
-        Image(icon: .folder).font(Typography.icon(15)).foregroundStyle(Palette.ink2)
-        TaskWords.kept(count).font(.system(size: 15)).tracking(-0.2).foregroundStyle(Palette.ink).lineLimit(1)
-          .minimumScaleFactor(0.8)
-        Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
-      }
-      .padding(.leading, 13)
-      .padding(.trailing, 10)
-      .frame(height: 38)
-      .contentShape(Capsule())
-    }
-    .buttonStyle(.plain)
-    .yuyuGlass(in: Capsule(), interactive: true)
-  }
-}
-
 extension TaskWords {
   /// "2 worktrees were kept".
   static func kept(_ count: Int) -> Text { Text("\(count) worktrees were kept") }

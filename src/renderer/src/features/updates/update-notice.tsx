@@ -34,6 +34,15 @@ interface NoticeCardProps {
   cancelLabel?: string
 }
 
+function focusAdjacentNotice(button: HTMLElement): void {
+  if (button !== button.ownerDocument.activeElement) return
+  const card = button.closest('[data-notice]')
+  const target =
+    card?.nextElementSibling?.querySelector<HTMLElement>('[data-notice-hit]:not(:disabled)') ??
+    card?.previousElementSibling?.querySelector<HTMLElement>('[data-notice-hit]:not(:disabled)')
+  target?.focus({ preventScroll: true })
+}
+
 /** A notice in the sidebar footer other than an update: a raised card over the account row. */
 export function NoticeCard({
   ref,
@@ -117,8 +126,11 @@ export function NoticeCard({
               <Button
                 variant="outline"
                 size="icon-xs"
-                aria-label={closeLabel}
-                onClick={close}
+                aria-label={onCancel ? closeLabel : t('closeNotice', { label })}
+                onClick={(event) => {
+                  if (!onCancel) focusAdjacentNotice(event.currentTarget)
+                  close()
+                }}
                 className={cn(
                   'absolute -top-1.5 -right-1.5 size-4.5 rounded-full text-(--shell-faint) hover:text-(--shell-ink) [&_svg:not([class*=size-])]:size-3',
                   !onCancel &&

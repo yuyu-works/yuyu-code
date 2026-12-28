@@ -16,6 +16,10 @@ data class NewSessionDraftFile(
     val path: String,
 )
 
+/** An artifact of the host that goes with a session that has not started. */
+@Serializable
+data class NewSessionDraftDocument(val id: String, val title: String)
+
 /** Where a new session will start. */
 @Serializable
 data class NewSessionPlace(
@@ -23,6 +27,9 @@ data class NewSessionPlace(
     /** Null when it starts without a project, or when none is chosen yet. */
     val projectPath: String? = null,
     val noProject: Boolean = false,
+    val agentId: String? = null,
+    /** Opaque workspace hash supplied by the host, never the account profile. */
+    val accountId: String? = null,
 )
 
 /** What New session holds and has not sent. */
@@ -34,9 +41,10 @@ data class NewSessionDraft(
     val text: String = "",
     val files: List<NewSessionDraftFile> = emptyList(),
     val pluginMentions: List<PluginMentionRef> = emptyList(),
+    val documents: List<NewSessionDraftDocument> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = text.isEmpty() && files.isEmpty()
+        get() = text.isEmpty() && files.isEmpty() && documents.isEmpty()
 }
 
 /**
@@ -114,7 +122,10 @@ class NewSessionDraftStore(
     /** Keeps what was written for a computer removed from this device, for whichever is picked next. */
     fun removeHost(hostId: String) {
         synchronized(lock) {
-            drafts.replaceAll { if (it.place?.hostId == hostId) it.copy(place = null, pluginMentions = emptyList()) else it }
+            drafts.replaceAll {
+                if (it.place?.hostId == hostId) it.copy(place = null, pluginMentions = emptyList(), documents = emptyList())
+                else it
+            }
             schedule()
         }
     }

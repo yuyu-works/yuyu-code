@@ -19,7 +19,8 @@ struct BotSettingsPage: View {
       case .workspace: BotWorkspacePage(host: host, bot: bot)
       case .channels: BotChannelsPage(host: host, bot: bot)
       case .webhooks: BotWebhooksPage(host: host, bot: bot)
-      case .routines: BotRoutinesPage(host: host, bot: bot)
+      case .routines:
+        if RoutineCards.isOn { RoutineCardBotList(host: host, bot: bot) } else { BotRoutinesPage(host: host, bot: bot) }
       case .others: BotOthersPage(host: host, bot: bot)
       case .guardrails: BotGuardrailsPage(host: host, bot: bot)
       case .notifications: BotNotificationsPage(host: host, bot: bot)
@@ -366,7 +367,7 @@ struct BotRoleEditor: View {
         .padding(.bottom, 8)
     }
     .background(Palette.desk.ignoresSafeArea())
-    .yuyuNavigationTitle(Text(verbatim: "ROLE.md"), subtitle: name)
+    .yuyuNavigationTitle(Text(verbatim: "ROLE.md"), subtitle: name, ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden()
     .toolbar {
@@ -413,7 +414,7 @@ struct BotAgentPage: View {
         if !choices.isEmpty {
           BotChoiceRow(
             title: Text("Model"), icon: .cpu,
-            value: host.formatModelChoiceLabel(agentId: bot.agentId, model: bot.model)
+            value: bot.model.map { host.modelTitle($0, agentId: bot.agentId).words }
               ?? String(localized: "Agent default")
           ) {
             [
@@ -423,7 +424,10 @@ struct BotAgentPage: View {
               }
             ]
               + choices.map { choice in
-                .row(choice.name, on: bot.model == choice.value, disabled: !online) {
+                .row(
+                  host.modelTitle(choice.value, agentId: bot.agentId).words, on: bot.model == choice.value,
+                  disabled: !online
+                ) {
                   guard bot.model != choice.value else { return }
                   let currentEffort = bot.effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                   let nextEffort = host.selectableEffortOption(agentId: bot.agentId, model: choice.value)
@@ -434,6 +438,7 @@ struct BotAgentPage: View {
                 }
               }
           }
+          .truncationMode(.head)
         }
         // The row above the levels already stands for the agent's own Default.
         if let stops = effort?.effortStops.filter({ !$0.isDefault }), !stops.isEmpty {
@@ -635,10 +640,12 @@ struct BotOthersPage: View {
     .padding(.leading, -2)
   }
 
-  private func change(_ edit: (inout BotCollab) -> Void) {
-    var next = collab
-    edit(&next)
-    host.saveBot(bot.id, BotChanges(collab: next))
+  private func change(_ edit: @escaping (inout BotCollab) -> Void) {
+    host.editBot(bot.id) {
+      var next = $0.collab ?? .standard
+      edit(&next)
+      return BotChanges(collab: next)
+    }
   }
 
   private func allow(_ id: String, _ on: Bool) {
@@ -734,9 +741,11 @@ struct BotNotificationsPage: View {
       isOn: Binding(
         get: { notify[keyPath: part] },
         set: { on in
-          var next = notify
-          next[keyPath: part] = on
-          host.saveBot(bot.id, BotChanges(notify: next))
+          host.editBot(bot.id) {
+            var next = $0.notify ?? .standard
+            next[keyPath: part] = on
+            return BotChanges(notify: next)
+          }
         })
     ) { BotRowText(Text(title), note: Text(note)) }
   }
@@ -791,9 +800,11 @@ struct BotLimitsPage: View {
   }
 
   private func set(_ part: WritableKeyPath<BotLimits, Int?>, _ value: Int?) {
-    var next = bot.limits
-    next[keyPath: part] = value
-    host.saveBot(bot.id, BotChanges(limits: next))
+    host.editBot(bot.id) {
+      var next = $0.limits
+      next[keyPath: part] = value
+      return BotChanges(limits: next)
+    }
   }
 }
 
@@ -986,7 +997,7 @@ extension AppModel {
     for (section, path) in paths {
       let index = path.firstIndex { route in
         switch route {
-        case .bot(let ref), .botAbout(let ref): ref.botId == botId
+        case .bot(let ref), .botAbout(let ref, _): ref.botId == botId
         case .botChat(let route): route.botId == botId
         case .botPanel(let route): route.botId == botId
         case .botSettings(let route): route.botId == botId

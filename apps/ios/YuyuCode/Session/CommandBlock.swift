@@ -33,6 +33,16 @@ enum ShellBlock {
     return (String(text[id]), String(text[command]))
   }
 
+  /// The command's first line in a run's message, which the outline lists: the computer cuts a long
+  /// message off before its closing fence, so `runNotice(_:)` would not read it.
+  static func runNoticeFirstLine(_ text: String) -> String? {
+    guard text.hasPrefix("I ran this from your reply in terminal `"),
+      let intro = text.range(of: "`, beside our conversation:\n\n```"),
+      let match = text[intro.upperBound...].firstMatch(of: /^`*sh\n([^\n]+)/)
+    else { return nil }
+    return String(match.1)
+  }
+
   /// The reply's last fence is still open, as while the agent writes it.
   static func fenceOpen(_ markdown: String) -> Bool {
     let fences = markdown.split(separator: "\n").count { line in
@@ -187,6 +197,8 @@ private struct CommandBlockView: View {
   let incomplete: Bool
   let runs: ReplyRuns
   @State private var copied = false
+  @AppStorage(TextSizeChoice.codeKey) private var codeTextSize = TextSizeChoice.followsInterface
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
     let block = BlockCommand(code, language: language)
@@ -194,6 +206,7 @@ private struct CommandBlockView: View {
     let lines = BlockCommand.lines(code, language: language)
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
     let run = runs.runs[command]
+    let _ = dynamicTypeSize
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .top, spacing: 10) {
         VStack(alignment: .leading, spacing: 3) {
@@ -206,7 +219,7 @@ private struct CommandBlockView: View {
             }
           }
         }
-        .font(Typography.mono(13.5, relativeTo: .footnote))
+        .font(Typography.codeMono(13.5, relativeTo: .footnote, traits: TextSizeChoice.effectiveTraits(codeTextSize)))
         .foregroundStyle(Palette.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 7)

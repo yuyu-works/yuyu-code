@@ -183,8 +183,7 @@ enum OpenRequest: Identifiable, Hashable {
   var answeredInline: Bool {
     switch self {
     case .questions(let tool): tool.permission?.answeredInlineInSession == true
-    case .genui: true
-    case .decision: true
+    case .genui, .decision, .suggestion: true
     default: false
     }
   }
@@ -209,4 +208,20 @@ extension EnvironmentValues {
   @Entry var dockedAsks: [String: OpenRequest] = [:]
   /// Optional override answerer used by `bot_work` sessions for direct approval with legacy `restricted` fallback.
   @Entry var requestAnswerer: RequestAnswerer? = nil
+}
+
+extension OpenRequest {
+  func canApproveSSH(at hostTime: Double) -> Bool {
+    if let expiresAt, expiresAt <= hostTime { return false }
+    switch self {
+    case .sshAccess(let entry):
+      return entry.outcome == nil && !entry.targets.isEmpty
+    case .sshExec(let entry):
+      return entry.phase == .pendingExec && !entry.targets.isEmpty && !entry.command.isEmpty
+    case .sshRollout(let entry):
+      return entry.phase == .pendingRollout && !entry.targets.isEmpty && !entry.command.isEmpty
+    default:
+      return false
+    }
+  }
 }

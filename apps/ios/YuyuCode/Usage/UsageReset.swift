@@ -1,10 +1,11 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The confirmation before a reset is spent: which one goes, the first to run out chosen. A spend
 /// that failed says why and is tried again with the same request, so a computer never spends two.
 struct UsageResetDrawer: View {
   let card: QuotaCard
+  @AppStorage("usageHideAccountNames") private var hidden = false
   /// Says what the spend did once it worked.
   let done: (String) -> Void
   @Environment(AppModel.self) private var app
@@ -118,7 +119,7 @@ struct UsageResetDrawer: View {
     do {
       switch try await host.client.spendReset(resets.agentId, creditId: chosen, requestId: requestId) {
       case .reset:
-        _ = try? await host.client.refreshLimits(resets.agentId)
+        _ = try? await host.client.refreshLimits(resets.agentId, force: true)
         done(String(localized: "Reset used: \(card.name)’s windows started again."))
         putAway()
       case .nothingToReset: failure = String(localized: "\(card.name) had nothing to reset.")
@@ -127,7 +128,10 @@ struct UsageResetDrawer: View {
       case .other: failure = String(localized: "The reset was not used.")
       }
     } catch {
-      failure = String(localized: "Couldn't use the reset: \(error.localizedDescription)")
+      failure =
+        hidden
+        ? String(localized: "The reset was not used.")
+        : String(localized: "Couldn't use the reset: \(error.localizedDescription)")
     }
   }
 }

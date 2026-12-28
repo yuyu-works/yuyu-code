@@ -1152,6 +1152,27 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
     },
   )
 
+  /** Let the first dispatch's activity write finish while the next call awaits a retry. */
+  function holdActivityWrite(h: Host, botId: string) {
+    const release = Promise.withResolvers<void>()
+    const storage = h.bots['storage']
+    const save = storage.saveBotConfig.bind(storage)
+    const spy = vi.spyOn(storage, 'saveBotConfig').mockImplementationOnce(async (...args) => {
+      await save(...args)
+      await release.promise
+    })
+    cleanups.push(async () => {
+      release.resolve()
+      spy.mockRestore()
+    })
+    return async () => {
+      const writing = h.bots['botWrites'].get(botId)
+      expect(writing).toBeDefined()
+      release.resolve()
+      await writing
+    }
+  }
+
   const remoteCases = [
     'received',
     'timeout',
@@ -1160,6 +1181,7 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
     'taken over',
     'unsent',
     'unsent takeover',
+    'unsent reconnect',
     'moved',
     'restart',
   ]
@@ -1168,10 +1190,12 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
     async (scenario) => {
       const h = await startHost()
       const { botId, webhookId } = await botWithHook(h, onFar, { grants: [grant('full', 'far')] })
+      const finishWrite = holdActivityWrite(h, botId)
       await h.call(webhookId, { step: 'one' }, KEY)
       await endFar(h, botId)
       const original = (await h.work(botId))[0]!.id
       const sends = new Sends(null)
+      const sendCalls = () => h.remoteCalls.filter((call) => call.kind === 'send_session')
       const received: string[] = []
       const attempts: string[] = []
       const checks: unknown[] = []
@@ -1211,7 +1235,7 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
             throw new PortRequestError({ code, message: 'Lost reply' })
           },
         })
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
       try {
         expect(await h.call(webhookId, { step: 'two' }, KEY)).toEqual({ status: 'accepted' })
         await h.bots.webhookSessionsSettled()
@@ -1220,21 +1244,37 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
         expect(received).toEqual(disconnected || missing ? [] : [delivery.id])
         expect(checks).toEqual([])
         expect(delivery.outcome).toBeUndefined()
+
+        await vi.advanceTimersByTimeAsync(15_000 - 1)
+        await finishWrite()
+        await h.bots.webhookSessionsSettled()
+        expect(sendCalls()).toHaveLength(1)
+        expect(checks).toEqual([])
+        expect((await h.calls(botId))[0]!.outcome).toBeUndefined()
+
         disconnected = false
         if (scenario === 'taken over' || scenario === 'unsent takeover') h.far.outsideOnly = false
         if (scenario === 'moved') recordsOf(h).get(original)!.sessionId = 'far-2'
+        if (scenario === 'unsent reconnect') {
+          await h.bots.onRemoteEvent({ kind: 'host_online', hostId: 'far', hostName: 'Far' })
+          await h.bots.webhookSessionsSettled()
+          expect(received).toEqual([delivery.id])
+        }
         let active = h
         if (scenario === 'restart') {
           await h.stop()
           active = await startHost('codex', false, h.far.transport)
         }
-        await vi.advanceTimersByTimeAsync(15_000)
+        await vi.advanceTimersByTimeAsync(1)
         await active.bots.webhookSessionsSettled()
         const latest = (await active.calls(botId))[0]!
         if (scenario === 'unsent takeover') {
+          expect(sendCalls()).toHaveLength(1)
+          expect(checks).toEqual([])
+          expect(attempts).toEqual([])
           expect(received).toEqual([])
           expect(h.far.dispatched).toBe(2)
-          expect(latest.outcome).toBe('opened')
+          expect(latest).toMatchObject({ id: delivery.id, outcome: 'opened' })
           return
         }
         expect(received).toEqual(scenario === 'moved' ? [] : [delivery.id])
@@ -1243,7 +1283,7 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
         const first = attempts[0]
         expect(attempts).toEqual(scenario === 'missing' ? [first, first] : [first])
         const originalSend = { hostId: 'far', scope: 'far-1', requestId: first }
-        const cannotCheck = scenario === 'unsent' || scenario === 'older'
+        const cannotCheck = scenario.startsWith('unsent') || scenario === 'older'
         expect(checks).toEqual(cannotCheck ? [] : [originalSend])
         if (scenario === 'older' || scenario === 'moved') {
           expect(latest.status).toBe('accepted')

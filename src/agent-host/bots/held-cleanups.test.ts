@@ -31,6 +31,7 @@ function setup() {
   ) => Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   const remove = vi.fn<Remove>(async () => 'kept')
   const goesOn = vi.fn(() => state.goesOn)
+  const disposed = vi.fn(() => false)
   const requests = new Map([[request.id, request]])
   const actions = new DeliveryActions({
     deps: { log: () => {}, sessions: { isSessionRunning: () => false } },
@@ -38,7 +39,7 @@ function setup() {
     deliveryCleaning,
     cleanedUndeliveredWorktrees: new Set(),
     now: () => Date.now(),
-    disposed: () => false,
+    disposed,
     workUnread: () => false,
     requestHasWorktree: () => state.worktree,
     goesOn,
@@ -47,7 +48,7 @@ function setup() {
   } as unknown as ConstructorParameters<typeof DeliveryActions>[0])
   const { heldCleanups } = actions
   heldCleanups.restore([request.id])
-  return { request, state, deliveryCleaning, remove, goesOn, heldCleanups }
+  return { request, state, deliveryCleaning, remove, goesOn, disposed, heldCleanups }
 }
 
 describe('a held cleanup', () => {
@@ -58,7 +59,10 @@ describe('a held cleanup', () => {
     await vi.advanceTimersByTimeAsync(MINUTE)
     expect(h.heldCleanups.snapshot()).toEqual([])
     expect(h.remove).not.toHaveBeenCalled()
-    expect(vi.getTimerCount()).toBe(0)
+    const checks = h.disposed.mock.calls.length
+    await vi.advanceTimersByTimeAsync(DAY)
+    expect(h.disposed).toHaveBeenCalledTimes(checks)
+    expect(h.remove).not.toHaveBeenCalled()
   })
 
   it('is looked at ever less often while something goes on in it, and then goes', async () => {

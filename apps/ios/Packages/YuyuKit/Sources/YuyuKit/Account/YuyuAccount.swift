@@ -283,7 +283,7 @@ public actor YuyuAccount {
 
   private let service: AccountService
   private let store: AccountStore
-  private let client: AccountClientInfo
+  private var client: AccountClientInfo
   /// Read each time it counts, since a policy can expire or change while the app runs.
   private let policy: @Sendable () -> InstancePolicy
   private let language: @Sendable () -> String
@@ -297,7 +297,7 @@ public actor YuyuAccount {
   private let session: CompanySession?
   /// The company sign-in this follows, while there is one that is renewed.
   private var renewing: UUID?
-  /// The Keychain did not say at launch whether there is a company sign-in, which is not the same as none.
+  /// The Keychain did not say at launch whether there is a sign-in, which is not the same as none.
   private var isUnread = false
   private let holding: @Sendable () async -> (@Sendable () async -> Void)
   private let pause: @Sendable (Duration) async throws -> Void
@@ -361,7 +361,7 @@ public actor YuyuAccount {
     } catch {
       Logger.account.error("Could not read the sign-in: \(error.localizedDescription)")
       stored = nil
-      isUnread = session != nil
+      isUnread = true
     }
     status = stored.map { .signedIn($0.account) } ?? .signedOut
     launchStatus = status
@@ -406,7 +406,7 @@ public actor YuyuAccount {
   /// end; it goes on until the new one is there, and `status` stays as it is if that never comes. What the page
   /// hands back counts only when the server that the sign-in began at is the one that answered.
   public func signIn(with web: WebSignIn) async -> AccountStatus {
-    if readAgain() { return status }
+    if readStored() { return status }
     let replaces = renewing != nil
     if !replaces { guard case .signedOut = status else { return status } }
     func ended(_ outcome: AccountStatus) -> AccountStatus { replaces ? outcome : set(outcome) }
@@ -918,10 +918,28 @@ public actor YuyuAccount {
     return try await authorized { try await service.relayToken($0, remoteDesktop: remoteDesktop) }
   }
 
+  private var reportSupport: PairingAccount?
+
+  public func supportsReportAssistant(owner: PairingAccount) async -> Bool {
+    guard owner === pairingAccount, owner.isCurrent, service.canAskReportAssistant,
+      policy().allowsProblemReportUpload
+    else { return false }
+    let service = service
+    let readPolicy = policy
+    let supported = try? await authorized { token in
+      guard owner.isCurrent, readPolicy().allowsProblemReportUpload, !Task.isCancelled else { return false }
+      return await service.supportsReportAssistant(token)
+    }
+    guard owner === pairingAccount, owner.isCurrent else { return false }
+    reportSupport = supported == true && readPolicy().allowsProblemReportUpload ? owner : nil
+    return reportSupport === owner
+  }
+
   /// Sends a problem report of this device with the account; its id. Throws `AccountNotSignedIn`
   /// while signed out, and what the service answered otherwise.
   public func submitReport(
-    bundle: Data, description: String, version: String, platform: String, owner: PairingAccount? = nil
+    bundle: Data, description: String, version: String, platform: String, owner: PairingAccount? = nil,
+    assistantConsent: Bool = false, submissionID: UUID? = nil
   ) async throws -> String {
     let owner = owner ?? pairingAccount
     guard owner === pairingAccount, owner.isCurrent else { throw AccountNotSignedIn() }
@@ -933,14 +951,19 @@ public actor YuyuAccount {
         url: service.base.appending(path: "api/v1/reports"))
     }
     let service = service
-    return try await authorized(retryUnauthorized: true) {
+    let id = reportSupport === owner ? submissionID ?? UUID() : nil
+    guard !assistantConsent || id != nil else { throw AccountNotSignedIn() }
+    let receipt = try await authorized(retryUnauthorized: true) {
       // Refreshing a token or retrying a refusal can outlive the reviewed account or policy.
       guard owner.isCurrent, readPolicy().allowsProblemReportUpload, !Task.isCancelled else {
         throw CancellationError()
       }
       return try await service.submitReport(
-        $0, bundle: bundle, description: description, version: version, platform: platform)
+        $0, bundle: bundle, description: description, version: version, platform: platform,
+        assistantConsent: assistantConsent, submissionID: id)
     }
+    guard owner === pairingAccount, owner.isCurrent else { throw AccountNotSignedIn() }
+    return receipt
   }
 
   /// Runs a request with the access token, once more with a new one when the service refused it.
@@ -1037,13 +1060,12 @@ public actor YuyuAccount {
       kept.accessExpiresAt = nil
     }
     if let session { renewing = try session.adopt(kept, renewable) } else { try store.write(kept) }
-    generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     stored = kept
     access = renewable == nil ? (tokens.accessToken, tokens.accessExpiresAt) : nil
     isUnread = false
-    set(.signedIn(account))
+    set(.signedIn(account), newGeneration: true)
     guard renewing == nil else { return follow() }
     // Nothing of what was said of the sign-in before holds for this one.
     say(SignInRenewal())
@@ -1072,7 +1094,6 @@ public actor YuyuAccount {
   private func forget(_ reason: SignedOutReason?) {
     guard stored != nil else { return }
     pairingAccount.invalidate()
-    generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     stored = nil
@@ -1085,7 +1106,7 @@ public actor YuyuAccount {
     } catch {
       Logger.account.error("Could not forget the sign-in: \(error.localizedDescription)")
     }
-    set(.signedOut(reason: reason, failure: nil))
+    set(.signedOut(reason: reason, failure: nil), newGeneration: true)
     say(SignInRenewal())
     plan()
   }
@@ -1112,19 +1133,31 @@ public actor YuyuAccount {
   public func wake() async {
     guard let session else { return }
     session.catchUp()
-    readAgain()
+    readStored()
     Task { await giveBack() }
     guard renewing != nil else { return }
     await session.renewIfDue(urgently: true, using: renewer)
     follow()
   }
 
-  /// Takes over the company sign-in the Keychain did not give at launch, if it does now.
+  /// Replaces the device description once its installation ID can be read.
+  public func describe(_ client: AccountClientInfo) { self.client = client }
+
+  /// Takes over the sign-in the Keychain did not give at launch, if it does now.
   /// - Returns: whether there is one.
   @discardableResult
-  private func readAgain() -> Bool {
-    guard isUnread, let session, case .signedOut = status else { return false }
+  public func readStored() -> Bool {
+    guard isUnread, case .signedOut = status else { return false }
     do {
+      guard let session else {
+        let kept = try store.read(now: now())
+        isUnread = false
+        guard let kept else { return false }
+        stored = kept
+        generation += 1
+        set(.signedIn(kept.account))
+        return true
+      }
       let kept = try session.resume(now: now())
       isUnread = false
       guard let kept else { return false }
@@ -1133,8 +1166,7 @@ public actor YuyuAccount {
       if let token = kept.record.accessToken, let expiresAt = kept.record.accessExpiresAt {
         access = (token, expiresAt)
       }
-      generation += 1
-      set(.signedIn(kept.record.account))
+      set(.signedIn(kept.record.account), newGeneration: true)
       follow()
       return true
     } catch {
@@ -1171,9 +1203,8 @@ public actor YuyuAccount {
     guard view.signIn == renewing else {
       guard let next = view.signIn, let account = view.account else { return forget(view.ended) }
       self.renewing = next
-      generation += 1
       stored?.account = account
-      set(.signedIn(account))
+      set(.signedIn(account), newGeneration: true)
       return follow()
     }
     say(view.renewal)
@@ -1208,9 +1239,12 @@ public actor YuyuAccount {
   }
 
   @discardableResult
-  private func set(_ next: AccountStatus) -> AccountStatus {
-    if next != status {
-      if next.account?.profile.id != status.account?.profile.id {
+  private func set(_ next: AccountStatus, newGeneration: Bool = false) -> AccountStatus {
+    // A company sign-in can replace a live one with the same profile. End its work and notify
+    // followers even when the visible status is identical. An ordinary refresh keeps its owner.
+    if newGeneration { generation += 1 }
+    if newGeneration || next != status {
+      if newGeneration || next.account?.profile.id != status.account?.profile.id {
         pairing.withLock { current in
           current.invalidate()
           current = PairingAccount(next.account?.profile.id)

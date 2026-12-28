@@ -9,22 +9,30 @@ import type {
   HostModelProvider,
   HostSummary,
   ModelChoiceOptionEntry,
+  SessionBoardWork,
   SessionConfig,
+  ModelWords,
+  PinMenuModel,
+  PinMenuOption,
+  PinScope,
   SessionPullRequest,
   SessionSummary,
   SessionThread,
   SessionViewer,
 } from '@yuyu/kit';
 import {
+  buildPinMenuModel,
+  canPinSessionSummary,
   canRemoveWorktree,
   canRetrySession,
   formatModelChoiceLabel,
   goneWorktreeHidesComposer,
   isBooleanOption,
+  effectiveSessionPinScope,
   isSessionRunning,
   isWorktreeLive,
   menuPullRequestsOf,
-  panelBoardRunningCount,
+  modelNameOnly,
   panelChangesDisplay,
   panelSubSessionsDisplay,
   pullRequestColor,
@@ -37,6 +45,7 @@ import {
 import type { PanelChangesBadge, PanelSubSessionsBadge } from '@yuyu/kit';
 import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
+import { pinPlaceLabel, pinStrings, pinUpdateFirstLabel } from '../theme/PinStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
@@ -44,6 +53,7 @@ import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { UsageFormat } from './UsageFormat';
 import { BackStep } from './BackStep';
+import { ModelNameLine } from './ComposerParts';
 
 export type SessionBarMenuKind = 'none' | 'session' | 'panel' | 'viewers';
 export type SessionSheetPanelKind = 'files' | 'changes' | 'artifacts' | 'surfaces' | 'board' | 'requests';
@@ -145,8 +155,11 @@ export struct SessionBarMenuLayer {
   @Prop thread: SessionThread | undefined = undefined;
   @Prop host: HostSummary | undefined = undefined;
   @Prop hostSessions: SessionSummary[] = [];
+  @Prop board: SessionBoardWork | undefined = undefined;
   @Prop parentSession: SessionSummary | undefined = undefined;
   @Prop agentDisplayName: string = '';
+  /** The words for the model the session runs on; null while unknown. */
+  @Prop modelWords: ModelWords | null = null;
   @Prop hostAgents: LiveAgent[] = [];
   @Prop agentOptions: ModelChoiceOptionEntry[] = [];
   @Prop providers: HostModelProvider[] = [];
@@ -162,12 +175,15 @@ export struct SessionBarMenuLayer {
   @Prop hasBot: boolean = false;
   @Prop outlineCount: number = 0;
   @Prop supportsBranches: boolean = false;
+  @Prop supportsSidebarPins: boolean = false;
+  @Prop showComputerPinPlace: boolean = false;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
   @State private showingPullRequests: boolean = false;
   @State private showingSwitchAgents: boolean = false;
+  @State private showingPinPlaces: boolean = false;
   @State private overlayWidth: number = 390;
   @State private overlayHeight: number = 800;
 
@@ -177,7 +193,7 @@ export struct SessionBarMenuLayer {
   onOpenSideChat: () => void = () => {};
   onOpenInfo: () => void = () => {};
   onStartRename: () => void = () => {};
-  onTogglePin: () => void = () => {};
+  onPickPinScope: (scope: PinScope | null) => void = () => {};
   onFork: () => void = () => {};
   onNewSubSession: () => void = () => {};
   onToggleUnread: () => void = () => {};
@@ -202,6 +218,22 @@ export struct SessionBarMenuLayer {
   resetSubLevel(): void {
     this.showingPullRequests = false;
     this.showingSwitchAgents = false;
+    this.showingPinPlaces = false;
+  }
+
+  private pinMenuModel(): PinMenuModel {
+    const s = this.summary;
+    const pinnable = canPinSessionSummary(s) && !this.isStep() && !this.hasParent() && !this.isBotWork() && !this.isSubAgent();
+    const isScratch = s !== undefined && (s.scratch === true || s.projectPath.length === 0);
+    return buildPinMenuModel({
+      kind: 'session',
+      currentScope: s !== undefined ? effectiveSessionPinScope(s.pinnedAt, s.pinScope) : null,
+      showComputerPlace: this.showComputerPinPlace,
+      supportsSidebarPins: this.supportsSidebarPins,
+      hostName: this.host?.name ?? s?.hostName ?? '',
+      isScratch,
+      pinnable,
+    });
   }
 
   private switchableAgents(): LiveAgent[] {
@@ -272,17 +304,15 @@ export struct SessionBarMenuLayer {
     ) ?? rawValue;
   }
 
-  private headerSubtitle(): string {
-    const copy = sessionStrings(this.strings.language);
-    const parts: string[] = [];
-    const model = this.headerModelName();
-    if (model.length > 0) parts.push(model);
+  private headerModelWords(): ModelWords {
+    return this.modelWords ?? modelNameOnly(this.headerModelName());
+  }
+
+  private headerTokens(): string {
     const usage = this.thread?.usage;
-    if (usage !== undefined) {
-      const countText = UsageFormat.count(usage.used, this.strings.language);
-      parts.push(copy.tokensSuffix.replace('{count}', countText));
-    }
-    return parts.join(' · ');
+    if (usage === undefined) return '';
+    return sessionStrings(this.strings.language).tokensSuffix
+      .replace('{count}', UsageFormat.count(usage.used, this.strings.language));
   }
 
   private pullRequests(): SessionPullRequest[] {
@@ -325,7 +355,10 @@ export struct SessionBarMenuLayer {
   }
 
   private boardBadge(): string {
-    const count = panelBoardRunningCount(this.hostSessions, this.sessionId, this.thread);
+    const work = this.board;
+    if (work === undefined) return '';
+    if (work.live && work.unnamed) return this.strings.language === 'zh-CN' ? '运行中' : 'Running';
+    const count = work.runningCount;
     if (count <= 0) return '';
     return sessionStrings(this.strings.language).runningCount.replace('{count}', `${count}`);
   }
@@ -597,6 +630,8 @@ export struct SessionBarMenuLayer {
         this.PullRequestsSubMenu();
       } else if (this.showingSwitchAgents) {
         this.SwitchAgentsSubMenu();
+      } else if (this.showingPinPlaces) {
+        this.PinPlacesSubMenu();
       } else {
         Scroll() {
           Column() {
@@ -629,12 +664,20 @@ export struct SessionBarMenuLayer {
                     .fontColor(this.palette.ink)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  if (this.headerSubtitle().length > 0) {
-                    Text(this.headerSubtitle())
+                  if (this.headerModelWords().name.length > 0) {
+                    ModelNameLine({
+                      words: this.headerModelWords(),
+                      textSize: scaledFont(11.5, this.textSizeIndex),
+                      nameColor: this.palette.ink3,
+                      originColor: this.palette.ink3,
+                      dotted: true,
+                    });
+                  }
+                  if (this.headerTokens().length > 0) {
+                    Text(this.headerTokens())
                       .fontSize(scaledFont(11.5, this.textSizeIndex))
                       .fontColor(this.palette.ink3)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis });
+                      .maxLines(1);
                   }
                 }
                 .alignItems(HorizontalAlign.Start)
@@ -746,16 +789,15 @@ export struct SessionBarMenuLayer {
               textSizeIndex: this.textSizeIndex,
               onPress: (): void => { this.onClose(); this.onStartRename(); },
             });
-            if (!this.isStep() && !this.hasParent()) {
+            if (this.pinMenuModel().canPin) {
               GlassMenuRow({
-                icon: this.summary?.pinned ? 'unpin' : 'pin',
-                label: this.summary?.pinned
-                  ? sessionStrings(this.strings.language).unpinAction
-                  : sessionStrings(this.strings.language).pinAction,
+                icon: 'pin',
+                label: pinStrings(this.strings.language).pinAction,
+                showChevron: true,
                 isDark: this.isDark,
                 palette: this.palette,
                 textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.onClose(); this.onTogglePin(); },
+                onPress: (): void => { this.showingPinPlaces = true; },
               });
             }
             if (this.canFork) {
@@ -956,6 +998,95 @@ export struct SessionBarMenuLayer {
     .shadow(this.cardShadow())
     .clip(true)
     .onClick((): void => {});
+  }
+
+  @Builder
+  private PinPlacesSubMenu() {
+    Column() {
+      Row({ space: 8 }) {
+        YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink2 });
+        Text(pinStrings(this.strings.language).pinAction)
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .layoutWeight(1);
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 38 })
+      .padding({ left: 10, right: 12, top: 6, bottom: 6 })
+      .borderRadius(10)
+      .onClick((): void => { this.showingPinPlaces = false; });
+
+      GlassMenuRule({ palette: this.palette, isDark: this.isDark });
+
+      ForEach(this.pinMenuModel().options, (opt: PinMenuOption) => {
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text(pinPlaceLabel(opt.scope, this.strings.language))
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontWeight(opt.checked ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(opt.disabled ? this.palette.faint : this.palette.ink)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+
+            if (opt.disabled && opt.needsHostUpdateName !== undefined && opt.needsHostUpdateName.length > 0) {
+              Text(pinUpdateFirstLabel(opt.needsHostUpdateName, this.strings.language))
+                .fontSize(scaledFont(12, this.textSizeIndex))
+                .fontColor(this.palette.faint)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start);
+
+          if (opt.checked) {
+            YuyuIcon({
+              icon: 'check',
+              iconSize: 15,
+              tint: opt.disabled ? this.palette.faint : this.palette.control,
+            });
+          }
+        }
+        .width('100%')
+        .constraintSize({ minHeight: 38 })
+        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+        .borderRadius(11)
+        .alignItems(VerticalAlign.Center)
+        .enabled(!opt.disabled)
+        .onClick((): void => {
+          if (!opt.disabled && this.pinMenuModel().options.some((current: PinMenuOption): boolean =>
+            current.scope === opt.scope && !current.disabled)) {
+            this.onClose();
+            this.onPickPinScope(opt.scope);
+          }
+        });
+      }, (opt: PinMenuOption): string =>
+        `${this.sessionId}:${opt.scope}:${opt.checked ? 1 : 0}:${opt.disabled ? 1 : 0}:${opt.needsHostUpdateName ?? ''}`);
+
+      if (this.pinMenuModel().showUnpin) {
+        GlassMenuRule({ palette: this.palette, isDark: this.isDark });
+
+        Row() {
+          Text(pinStrings(this.strings.language).unpinAction)
+            .fontSize(scaledFont(14.5, this.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .maxLines(1)
+            .layoutWeight(1);
+        }
+        .width('100%')
+        .constraintSize({ minHeight: 38 })
+        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+        .borderRadius(11)
+        .alignItems(VerticalAlign.Center)
+        .onClick((): void => {
+          this.onClose();
+          this.onPickPinScope(null);
+        });
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
   }
 
   @Builder

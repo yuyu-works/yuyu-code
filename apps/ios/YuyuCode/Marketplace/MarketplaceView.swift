@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The sheets the Marketplace's rows and pages open.
 enum MarketSheet: Identifiable {
@@ -96,11 +96,13 @@ enum MarketSheet: Identifiable {
 struct MarketplaceView: View {
   let hostId: String?
   let tab: MarketTab
+  let link: MarketplaceLink?
   @Environment(AppModel.self) private var app
   /// The computer whose catalog is shown, kept while it is online.
   @State private var leadId: String?
 
-  init(hostId: String? = nil, tab: MarketTab = .all) {
+  init(hostId: String? = nil, tab: MarketTab = .all, link: MarketplaceLink? = nil) {
+    self.link = link
     self.hostId = hostId
     self.tab = tab
   }
@@ -109,7 +111,14 @@ struct MarketplaceView: View {
     let hosts = hostId.map { id in app.hosts.filter { $0.id == id } } ?? app.hosts
     let online = hosts.filter(\.state.isConnected)
     let lead = online.first { $0.id == leadId } ?? online.first ?? hosts.first
-    if let lead {
+    if link != nil, !app.instancePolicy.allowsPublicMarketplace {
+      Text("The Marketplace is unavailable on this server.", tableName: "Yuyu")
+        .navigationTitle(Text("Marketplace"))
+    } else if let link, let lead, lead.state.isConnected {
+      LinkedListingPage(model: .of(lead), link: link)
+        .id("\(lead.id)/\(link.address)")
+        .onAppear { leadId = lead.id }
+    } else if let lead {
       MarketplacePage(hosts: hosts, model: .of(lead), tab: tab)
         .onAppear { leadId = lead.id }
         .onChange(of: lead.id) { _, now in leadId = now }
@@ -118,8 +127,54 @@ struct MarketplaceView: View {
         "No computer yet", image: .computer, description: Text("Add a computer to install things on it.")
       )
       .deskGround()
-      .navigationTitle(Text("Marketplace"))
+      .yuyuNavigationTitle(Text("Marketplace"), ground: Palette.desk)
       .navigationBarTitleDisplayMode(.inline)
+    }
+  }
+}
+
+private struct LinkedListingPage: View {
+  let model: MarketplaceModel
+  let link: MarketplaceLink
+  @State private var result: MarketplaceLinkResult?
+  @State private var failed = false
+  @State private var attempt = 0
+
+  var body: some View {
+    Group {
+      if case .found(let id) = result {
+        CommunityItemPage(model: model, listingId: id, name: link.slug)
+          .task {
+            model.host.admin.start()
+            await model.open()
+          }
+      } else {
+        VStack(spacing: 12) {
+          switch result {
+          case .gone: Text("Marketplace listing not found.", tableName: "Yuyu")
+          case .takenDown: Text("Taken down")
+          case .newer: Text("Update on your computer.", tableName: "Yuyu")
+          default:
+            if failed {
+              Text("Couldn't read this listing")
+              Button("Try again") { attempt += 1 }
+            } else {
+              FormLoadingRow()
+            }
+          }
+        }
+        .navigationTitle(Text("Marketplace"))
+      }
+    }
+    .task(id: attempt) {
+      guard result == nil else { return }
+      failed = false
+      do {
+        let answer = try await model.host.client.resolveMarketplaceLink(link)
+        if !Task.isCancelled { result = answer }
+      } catch {
+        if !Task.isCancelled { failed = true }
+      }
     }
   }
 }
@@ -187,7 +242,7 @@ private struct MarketplacePage: View {
     }
     .deskForm()
     .contentMargins(.top, -4, for: .scrollContent)
-    .safeAreaInset(edge: .top, spacing: 0) {
+    .yuyuSafeAreaBar(edge: .top) {
       if allowsDiscover {
         MarketSpaceBar(space: $model.space, waiting: fleet.needs.count)
       }
@@ -195,12 +250,13 @@ private struct MarketplacePage: View {
     .scrollDismissesKeyboard(.immediately)
     .yuyuNavigationTitle(
       Text("Marketplace"),
-      subtitle: hosts.count > 1 ? Text("All computers") : app.hosts.count > 1 ? Text(verbatim: host.displayName) : nil
+      subtitle: hosts.count > 1 ? Text("All computers") : app.hosts.count > 1 ? Text(verbatim: host.displayName) : nil,
+      ground: Palette.desk
     )
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
-        PopButton(items: addItems) { Image(icon: .plus) }
+        PopButton(items: addItems) { PlusLabel.toolbar }
           .disabled(online.isEmpty)
           .accessibilityLabel("Add")
       }
@@ -251,7 +307,10 @@ private struct MarketplacePage: View {
       guard allowsDiscover else { return }
       await model.find()
     }
-    .task(id: "\(model.communityScope())/\(model.space)/\(host.state.isConnected)/\(model.accountRevision)/\(allowsDiscover)") {
+    .task(
+      id:
+        "\(model.communityScope())/\(model.space)/\(host.state.isConnected)/\(model.accountRevision)/\(allowsDiscover)"
+    ) {
       guard allowsDiscover, host.state.isConnected, model.space == .discover else { return }
       let scope = model.communityScope()
       if scope.query != nil { try? await Task.sleep(for: .milliseconds(350)) }
@@ -366,21 +425,22 @@ private struct MarketFinishingBanners: View {
   }
 }
 
-/// Discover and Installed, held under the navigation bar.
+/// Discover and Installed, floating under the navigation bar.
 private struct MarketSpaceBar: View {
   @Binding var space: MarketSpace
   /// How many installed things wait for the user.
   let waiting: Int
 
   var body: some View {
-    Segmented(selection: $space, options: MarketSpace.allCases, badge: { $0 == .installed ? waiting : 0 }) {
+    Segmented(
+      selection: $space, options: MarketSpace.allCases, glass: true, badge: { $0 == .installed ? waiting : 0 }
+    ) {
       Text(verbatim: $0.name)
     }
     .accessibilityLabel(String(localized: "Marketplace"))
     .padding(.horizontal, 16)
     .padding(.top, 6)
     .padding(.bottom, 10)
-    .background(Palette.desk)
   }
 }
 

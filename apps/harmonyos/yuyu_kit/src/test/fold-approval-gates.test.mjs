@@ -1,3 +1,7 @@
+import { formatCount } from '../../../entry/src/main/ets/state/CountWords.ts';
+import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
+import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import * as requestFeedback from '../../../entry/src/main/ets/state/RequestAnswerFeedback.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -11,17 +15,9 @@ import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/Yu
 import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import { botWorkAskedInChats } from '../../../entry/src/main/ets/state/RequestStore.ts';
-import { waiting } from './asking-store.mjs';
-import { controls, load, open, textOn } from './ets-page.mjs';
-
-const noopTracker = class {
-  isGroupPending() { return false; }
-  isShowingSpinner() { return false; }
-  pendingKeyForGroup() { return ''; }
-  reset() {}
-  dispose() {}
-  async run(_k, fn, opts) { try { await fn(); } catch (err) { opts?.onError?.(err, false); } }
-};
+import { answerPageClock, waiting } from './asking-store.mjs';
+import { controls, load, textOn } from './ets-page.mjs';
+import { PendingActionTracker } from '../../../entry/src/main/ets/yuyu/YuyuPendingActions.ts';
 
 const palette = {
   card: '#ffffff', subtle: '#f5f5f5', codeBlock: '#f0f0f0', ink: '#111111', ink2: '#444444', ink3: '#777777',
@@ -35,7 +31,10 @@ const palette = {
   planPaper: '#fafafa', tray: '#ffffff', switchOn: '#2563eb', threadMuted: '#555555', threadFaint: '#888888',
 };
 
+const { open, settled } = answerPageClock();
+
 const parts = {
+  ownAnswers, formatCount, ...botFeedback, ...requestFeedback, ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
   ...kit,
   ...overviewNote,
   ...serverCopy,
@@ -51,7 +50,7 @@ const parts = {
   scaledFont: (size) => size,
   resolveProtectedPalette: () => palette,
   stringsFor: (lang) => ({ language: lang }),
-  PendingActionTracker: noopTracker,
+  PendingActionTracker,
   showAppToast: () => {},
   openGuardedExternalLink: () => {},
   formatReportSubmitError: () => 'Report failed',
@@ -127,6 +126,7 @@ const {
 } = parts;
 
 async function press(page, label) {
+  settled(page);
   const ctrl = controls(page).find((c) => c.label.includes(label));
   assert.ok(ctrl, `expected control containing "${label}", got: ${controls(page).map((c) => c.label).join(' | ')}`);
   ctrl.press();
@@ -233,7 +233,7 @@ test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, O
   const dockStore = {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
     allowed: [],
-    async resolvePermission(_s, rid, oid) { this.allowed.push([rid, oid]); },
+    async resolvePermission(_s, rid, oid) { this.allowed.push([rid, oid]); return {}; },
   };
   const dockReq = {
     id: 'e-acc', entryId: 'e-acc', kind: 'permission', calm: false, answeredInline: false, closesOnExpire: false,
@@ -279,7 +279,12 @@ test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, O
   const botStore = {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
     allowed: [],
-    async resolvePermission(_s, rid, oid) { this.allowed.push([rid, oid]); },
+    async resolvePermissionOutcome(_s, rid, oid, note, check) {
+      return kit.sendAnswer(rid, check, async () => {
+        this.allowed.push([rid, oid]);
+        return { status: 'answered' };
+      });
+    },
   };
   const bwCard = open(BotWorkRequestCard, {
     store: botStore, hostId: 'mac', sessionId: 'mac/s1', palette, lang: 'en',
@@ -315,7 +320,7 @@ test('4.2: multi-file diff blocks direct allow in ApprovalCard, RequestDock, and
   const dockStore = {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
     allowed: [],
-    async resolvePermission(_s, rid, oid) { this.allowed.push([rid, oid]); },
+    async resolvePermission(_s, rid, oid) { this.allowed.push([rid, oid]); return {}; },
   };
   const dockReq = {
     id: 'e-diff', entryId: 'e-diff', kind: 'permission', calm: false, answeredInline: false, closesOnExpire: false,
@@ -360,7 +365,7 @@ test('4.3: browser upload with 4 files shows total count and requires expanding 
   const store = {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
     answers: [],
-    async answerSurfaceAccess(_s, eid, decision) { this.answers.push([eid, decision]); },
+    async answerSurfaceAccess(_s, eid, decision) { this.answers.push([eid, decision]); return {}; },
   };
   const req = {
     id: 'e-up', entryId: 'e-up', kind: 'surface', calm: false, answeredInline: false, closesOnExpire: false,
@@ -416,7 +421,7 @@ test('4.4: 7 SSH target servers block direct allow/run in SshAccessCard, SshAcce
   const accessSent = [];
   const accessStore = {
     textSizeIndex: 2, reduceMotion: true, sshLeasesByHost: {}, ensureSshLeasesLoaded: () => {},
-    async answerSshAccess(_s, id, dec) { accessSent.push([id, dec]); },
+    async answerSshAccess(_s, id, dec) { accessSent.push([id, dec]); return {}; },
   };
   const accessEntry = {
     id: 'sa-1', targets, requestedLevel: 'exec', defaultDurationMinutes: 30,
@@ -455,7 +460,7 @@ test('4.4: 7 SSH target servers block direct allow/run in SshAccessCard, SshAcce
   const execSent = [];
   const execStore = {
     textSizeIndex: 2, reduceMotion: true,
-    async answerSshExec(_s, id, dec) { execSent.push([id, dec]); },
+    async answerSshExec(_s, id, dec) { execSent.push([id, dec]); return {}; },
   };
   const execEntry = {
     id: 'se-1', command: 'uptime', targets, phase: 'pending_exec',
@@ -496,7 +501,7 @@ test('4.5: 5 MCP switch items in RequestDock/McpChangeDock cannot be confirmed u
   const store = {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
     answers: [],
-    async answerMcpChange(_s, eid, decision) { this.answers.push([eid, decision]); },
+    async answerMcpChange(_s, eid, decision) { this.answers.push([eid, decision]); return {}; },
   };
   const items = Array.from({ length: 5 }, (_, i) => ({
     serverId: `srv-${i + 1}`,
@@ -538,7 +543,12 @@ test('BotWorkRequestCard edit without rawInput or diff offers only Deny + Open w
   const botStore = {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
     allowed: [],
-    async resolvePermission(_s, rid, oid) { this.allowed.push([rid, oid]); },
+    async resolvePermissionOutcome(_s, rid, oid, note, check) {
+      return kit.sendAnswer(rid, check, async () => {
+        this.allowed.push([rid, oid]);
+        return { status: 'answered' };
+      });
+    },
   };
   const opened = [];
   const bareEditPerm = {
@@ -602,7 +612,7 @@ test('BotWorkRequestCard edit without rawInput or diff offers only Deny + Open w
   assert.deepEqual(sent, [['r-short-diff', 'once']]);
 });
 
-test('SwarmLanesView folds 10-line command matching title, keeps scrollbar on, and does not duplicate command after expanding', async () => {
+test('SwarmLanesView folds 10-line command matching title, keeps scrollbar on, and does not duplicate command after expanding', async (t) => {
   const swarmParts = {
     ...parts,
     ...swarmProtocol,
@@ -642,14 +652,18 @@ test('SwarmLanesView folds 10-line command matching title, keeps scrollbar on, a
     const before = textOn(view);
     assert.doesNotMatch(before, /echo step-10/, '10th line must be folded initially');
     assert.ok(!controls(view).some((c) => c.label === 'Approve'), 'Approve must not be offered before expanding');
-    await press(view, 'Open to read all of it');
+    await press(view, 'Show all');
     assert.deepEqual(approved, [], 'first tap expands instead of approving');
     const after = textOn(view);
     assert.match(after, /echo step-10/, '10th line visible after expanding');
     assert.equal(after.split('echo step-10').length - 1, 1, 'expanded command must not be printed twice');
     assert.ok(!controls(view).some((c) => c.label === 'Approve'), 'Approve must be disabled during post-expand cooldown');
-    await press(view, 'Reject');
-    assert.deepEqual(rejected, ['r-long'], 'Reject must pass immediately during cooldown');
+    assert.ok(!controls(view).some((c) => c.label === 'Reject'), 'Reject must also wait after expanding');
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS - 1);
+    assert.ok(!controls(view).some((c) => c.label === 'Reject'), 'Reject waits through the full reveal pause');
+    t.mock.timers.tick(1);
+    controls(view).find((c) => c.label === 'Reject').press();
+    assert.deepEqual(rejected, ['r-long'], 'Reject must work after the reveal pause');
     clockSw += kit.SECOND_TAP_MS + 10;
     await press(view, 'Approve');
     assert.deepEqual(approved, ['r-long']);
@@ -696,7 +710,7 @@ test('RequestDock outside sheet requires expanding a short <=8-line diff when it
   const dockStore = {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
     allowed: [],
-    async resolvePermission(_s, rid, oid) { this.allowed.push([rid, oid]); },
+    async resolvePermission(_s, rid, oid) { this.allowed.push([rid, oid]); return {}; },
   };
   const req = {
     id: 'e-short-diff', entryId: 'e-short-diff', kind: 'permission', calm: false, answeredInline: false, closesOnExpire: false,
@@ -774,7 +788,7 @@ test('Item 10 & 18 (memory): Bot memory views open original request instead of o
   const dockAnswers = [];
   const dockStore = {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
-    async answerMemory(_s, eid, remember) { dockAnswers.push([eid, remember]); },
+    async answerMemory(_s, eid, remember) { dockAnswers.push([eid, remember]); return {}; },
   };
   const memReq = {
     id: 'm-long', entryId: 'm-long', kind: 'memory', calm: false, answeredInline: false, closesOnExpire: false,
@@ -871,7 +885,7 @@ test('4.7: global sheet lifts 1-line headline cap and gates long site, device, a
     const siteStore = {
       textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
       answers: [],
-      async answerBrowserOrigin(_s, eid, dec) { this.answers.push([eid, dec]); },
+      async answerBrowserOrigin(_s, eid, dec) { this.answers.push([eid, dec]); return {}; },
     };
     const siteReq = {
       id: 'e-site-long', entryId: 'e-site-long', kind: 'host_request', calm: false, answeredInline: false, closesOnExpire: false,
@@ -897,7 +911,7 @@ test('4.7: global sheet lifts 1-line headline cap and gates long site, device, a
     const termStore = {
       textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
       answers: [],
-      async answerSurfaceAccess(_s, eid, dec) { this.answers.push([eid, dec]); },
+      async answerSurfaceAccess(_s, eid, dec) { this.answers.push([eid, dec]); return {}; },
     };
     const termReq = {
       id: 'e-term-long', entryId: 'e-term-long', kind: 'surface', calm: false, answeredInline: false, closesOnExpire: false,
@@ -921,7 +935,7 @@ test('4.7: global sheet lifts 1-line headline cap and gates long site, device, a
     const devStore = {
       textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
       answers: [],
-      async answerDeviceAccess(_s, eid, dec) { this.answers.push([eid, dec]); },
+      async answerDeviceAccess(_s, eid, dec) { this.answers.push([eid, dec]); return {}; },
     };
     const devReq = {
       id: 'e-dev-long', entryId: 'e-dev-long', kind: 'device', calm: false, answeredInline: false, closesOnExpire: false,
@@ -945,7 +959,7 @@ test('4.7: global sheet lifts 1-line headline cap and gates long site, device, a
 });
 
 
-test('4.8: session dock requires thread card in sight for settings, bot_change, memory, mcp_ask, and plan', async () => {
+test('4.8: session dock requires thread card in sight for settings, bot_change, memory, mcp_ask, and plan', async (t) => {
   const cases = [
     {
       name: 'settings',
@@ -1050,6 +1064,7 @@ test('4.8: session dock requires thread card in sight for settings, bot_change, 
         onOpenRequest: (id) => opened.push(id),
       });
       clock48 += kit.SECOND_TAP_MS + 10;
+      t.mock.timers.tick(kit.OPEN_PAUSE_MS);
       const labelsHidden = controls(dock).map((ctrl) => ctrl.label);
       assert.ok(!labelsHidden.some((l) => l.includes(c.allowLabel)), `${c.name}: must not offer ${c.allowLabel} while card is out of sight (${labelsHidden.join(' | ')})`);
       assert.ok(labelsHidden.some((l) => l.includes('Open')), `${c.name}: must offer Open while card is out of sight`);
@@ -1199,7 +1214,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
       const resolved = [];
       const store = {
         ...waiting(),
-        resolvePermission: async (_sid, reqId, optId) => { resolved.push([reqId, optId]); },
+        resolvePermission: async (_sid, reqId, optId) => { resolved.push([reqId, optId]); return {}; },
       };
       const dock = open(RequestDock, {
         store,
@@ -1276,6 +1291,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
     // 5. Real SessionDetailPage wiring: renders RequestDock with inBotWorkSession=true (and not isBotWork=true)
     //    for a bot_work session, and inBotWorkSession=false for a regular session.
     let capturedDock = null;
+    let capturedWork = null;
     const stubComp = () => {};
     const noopFn = () => '';
     const detailParts = new Proxy({
@@ -1284,6 +1300,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
       ...swarmProtocol,
       ...load('theme/WorkbenchSwarmStrings.ets', parts),
       RequestDock: (props) => { capturedDock = props; },
+      BoardWorkButton: ({ work }) => { capturedWork = work; },
       ThreadPlace: class {
         reset() {}
         restore() {}
@@ -1339,7 +1356,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
       noticeRetryWithBackupText: noopFn,
       noticeSwitchAgentText: noopFn,
       connectionDroppedUnansweredText: noopFn,
-      ArchivedBar: stubComp, EmptyReplyNotice: stubComp, BotWorkReadOnlyBar: stubComp,
+      ReadOnlyBar: stubComp, EmptyReplyNotice: stubComp, BotWorkReadOnlyBar: stubComp,
       CodexDeviceSignInSheet: stubComp, ComposerBar: stubComp, ContextSheet: stubComp,
       EditFromHereSheet: stubComp, NoticeCard: stubComp, SwitchAgentRetrySheet: stubComp,
       WorktreeGoneBar: stubComp, WorktreeGoneNote: stubComp, OutlineScrubber: stubComp,
@@ -1361,7 +1378,6 @@ test('Bot work session RequestDock states when edit content is missing while sti
     });
     const { SessionDetailPage } = load('pages/SessionDetailPage.ets', detailParts);
     for (const [origin, expectedFlag] of [['bot_work', true], ['user', false]]) {
-      capturedDock = null;
       const detailStore = {
         ...waiting(),
         textSizeIndex: 2,
@@ -1412,6 +1428,8 @@ test('Bot work session RequestDock states when edit content is missing while sti
         hostById: () => ({ id: 'mac', name: 'Mac', signal: 'online' }),
         activeNoticeCards: [],
         activeContext: null,
+        chosenModelWords: () => null,
+        agentAccount: () => undefined,
         activeConfig: { options: [], commands: [] },
         activeGitStatus: { hasRepo: false, files: [] },
         activeSessionCost: null,
@@ -1431,17 +1449,23 @@ test('Bot work session RequestDock states when edit content is missing while sti
         effectiveSessionProvider: () => undefined,
         isOfficialDisabled: () => false,
         allHostSessions: () => [],
+        boardWork(id) {
+          return kit.sessionBoardWork(this.allHostSessions(this.activeHost.id), id, this.activeThread, this.isLive(id));
+        },
         browserTabsForSession: () => [],
         surfaceNamesForSession: () => [],
         viewersForSession: () => [],
         waitingElsewhereCount: () => 0,
         slowNoticeForHost: () => '',
         hostSignal: () => 'online',
+        isHostCutOff: () => false,
         isSessionMuted: () => false,
         canMuteHost: () => false,
         canForkSession: () => false,
         canUpload: () => false,
         hasDevicesForSession: () => false,
+        hostSupportsSidebarPins: () => false,
+        showsComputerPinPlace: () => false,
         hostSupportsPersonalAgent: () => false,
         offersCodexDeviceSignInFor: () => false,
         isHostQueueReorderSupported: () => false,
@@ -1515,10 +1539,22 @@ test('Bot work session RequestDock states when edit content is missing while sti
         palette: { ...palette, app: '#ffffff', desk: '#fafafa', attTint: '#fff7ed' },
         strings: { language: 'zh-CN' },
       });
-      textOn(page);
-      assert.ok(capturedDock, `${origin}: SessionDetailPage must render RequestDock`);
-      assert.equal(capturedDock.inBotWorkSession, expectedFlag, `${origin}: inBotWorkSession`);
-      assert.notEqual(capturedDock.isBotWork, true, `${origin}: SessionDetailPage must not block dock via isBotWork`);
+      const checkDock = (count) => {
+        capturedDock = null;
+        capturedWork = null;
+        textOn(page);
+        assert.ok(capturedDock, `${origin}: SessionDetailPage must render RequestDock`);
+        assert.equal(capturedDock.inBotWorkSession, expectedFlag, `${origin}: inBotWorkSession`);
+        assert.notEqual(capturedDock.isBotWork, true, `${origin}: SessionDetailPage must not block dock via isBotWork`);
+        assert.ok(capturedWork, `${origin}: SessionDetailPage must pass work to BoardWorkButton`);
+        assert.equal(capturedWork.runningCount, count, `${origin}: live work beside the approval`);
+      };
+      checkDock(0);
+      const task = { id: 'task', kind: 'shell', status: 'running' };
+      detailStore.activeThread = { ...detailStore.activeThread, background: [task] };
+      checkDock(1);
+      detailStore.activeThread = { ...detailStore.activeThread, background: [] };
+      checkDock(0);
       page.aboutToDisappear?.();
     }
   } finally {

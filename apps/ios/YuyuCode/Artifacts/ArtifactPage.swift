@@ -17,29 +17,55 @@ extension WKWebView {
   }
 }
 
+/// The page's web view as a controller's whole view, since only a controller can add the viewer's bars
+/// to the safe area the page is laid out in.
+final class ArtifactPageController: UIViewController {
+  let page: WKWebView
+
+  init(page: WKWebView) {
+    self.page = page
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func loadView() { view = page }
+}
+
 /// A single page filling the screen, live and interactive.
-struct ArtifactPage: UIViewRepresentable {
+struct ArtifactPage: UIViewControllerRepresentable {
   let configuration: WKWebViewConfiguration
   let origin: String
   let url: URL
   let onBlocked: (URL) -> Void
   let onMount: (WKWebView) -> Void
   let onStopped: (WKWebView) -> Void
+  let onMainPage: (WKWebView, URL?) -> Void
   /// How far the page moved down since the last call; up is negative.
+  var onColor: ((UIColor) -> Void)?
   var onScroll: ((CGFloat) -> Void)?
   /// The open comments' pins, while the comments show.
   var pins: [CommentPinPlace] = []
   /// The mark the page's elements were served with.
   var mark: () -> String? = { nil }
+  /// What the viewer's own bars take at the screen's edges. The page rests clear of it and scrolls
+  /// under it.
+  var bars = UIEdgeInsets.zero
 
   func makeCoordinator() -> ArtifactWebGuard { ArtifactWebGuard(origin: origin) }
 
-  func makeUIView(context: Context) -> WKWebView {
+  func makeUIViewController(context: Context) -> ArtifactPageController {
     let view = ArtifactWeb.webView(configuration, guard: context.coordinator)
     // The app's ground until the page draws, so a dark viewer does not flash white while it loads.
     view.isOpaque = false
     view.backgroundColor = UIColor(Palette.app)
     let guardian = context.coordinator
+    if #available(iOS 26.0, *) { view.scrollView.topEdgeEffect.style = .soft }
+    guardian.coloring = view.observe(\.underPageBackgroundColor) { [weak guardian] view, _ in
+      MainActor.assumeIsolated {
+        if let color = view.underPageBackgroundColor { guardian?.onColor?(color) }
+      }
+    }
     var last: CGFloat = 0
     guardian.scrolling = view.scrollView.observe(\.contentOffset, options: [.new]) { [weak guardian] scrollView, _ in
       let y = scrollView.contentOffset.y
@@ -51,18 +77,22 @@ struct ArtifactPage: UIViewRepresentable {
     }
     onMount(view)
     load(view, guardian)
-    return view
+    return ArtifactPageController(page: view)
   }
 
-  static func dismantleUIView(_ view: WKWebView, coordinator: ArtifactWebGuard) {
-    coordinator.retire(view)
+  static func dismantleUIViewController(_ controller: ArtifactPageController, coordinator: ArtifactWebGuard) {
+    coordinator.retire(controller.page)
   }
 
-  func updateUIView(_ view: WKWebView, context: Context) {
+  func updateUIViewController(_ controller: ArtifactPageController, context: Context) {
     guard !context.coordinator.requests.invalidated else { return }
     context.coordinator.onBlocked = onBlocked
+    context.coordinator.onColor = onColor
+    context.coordinator.onMainPage = onMainPage
     context.coordinator.onScroll = onScroll
     context.coordinator.pinMark = mark
+    if controller.additionalSafeAreaInsets != bars { controller.additionalSafeAreaInsets = bars }
+    let view = controller.page
     if context.coordinator.home != url { load(view, context.coordinator) }
     let style: UIUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
     if context.coordinator.pins != pins || context.coordinator.pinStyle != style {
@@ -75,6 +105,7 @@ struct ArtifactPage: UIViewRepresentable {
   private func load(_ view: WKWebView, _ guardian: ArtifactWebGuard) {
     guardian.home = url
     guardian.onBlocked = onBlocked
+    guardian.onMainPage = onMainPage
     guardian.onStopped = { [weak view, onStopped] in
       if let view { onStopped(view) }
     }

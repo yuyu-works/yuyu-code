@@ -146,7 +146,7 @@ internal fun BotListChatRow(
                 channel = channel?.displayShortLabel ?: channelKey?.substringAfterLast(':'),
                 channelIcon = channel?.pluginIcon,
                 unread = unread && !chat.archived,
-                running = node.running && !chat.archived,
+                running = !chat.archived && node.cardRunning(asks.isNotEmpty()),
                 waiting = if (chat.archived) 0 else asks.size,
                 modifier = if (chosen != null) selectionBorder(chosen) else Modifier,
                 onOpen = { if (!close()) onClick() },

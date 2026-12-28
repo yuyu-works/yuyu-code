@@ -185,6 +185,8 @@ struct CommentsSheet: View {
   @State private var showResolved = false
   @State private var target: String?
   @State private var sending = false
+  @State private var posting: CommentSubmission?
+  @State private var replySending: CommentSubmission?
   @State private var pulledUp = false
   @FocusState private var field: Field?
 
@@ -276,6 +278,7 @@ struct CommentsSheet: View {
                 Image(icon: .reply)
               }
             }
+            .disabled(replySending != nil)
           }
           Button {
             resolve(thread, !thread.isResolved)
@@ -298,8 +301,10 @@ struct CommentsSheet: View {
         .buttonStyle(.quiet(.small))
         .padding(.top, 8)
         if replyingTo == thread.id {
-          input(text: $replyDraft, prompt: Text("Reply…"), focus: .reply) { reply(to: thread) }
-            .padding(.top, 8)
+          input(text: $replyDraft, prompt: Text("Reply…"), focus: .reply, busy: replySending != nil) {
+            reply(to: thread)
+          }
+          .padding(.top, 8)
         }
       }
       Spacer(minLength: 0)
@@ -355,7 +360,9 @@ struct CommentsSheet: View {
   }
 
   /// A field with its send arrow, for a reply or a new comment.
-  private func input(text: Binding<String>, prompt: Text, focus: Field, send: @escaping () -> Void) -> some View {
+  private func input(text: Binding<String>, prompt: Text, focus: Field, busy: Bool, send: @escaping () -> Void)
+    -> some View
+  {
     HStack(alignment: .bottom, spacing: 6) {
       TextField("Comment", text: text, prompt: prompt.foregroundStyle(Palette.faint), axis: .vertical)
         .font(Typography.scaled(15, relativeTo: .subheadline))
@@ -363,13 +370,18 @@ struct CommentsSheet: View {
         .lineLimit(1...4)
         .focused($field, equals: focus)
         .padding(.vertical, 9)
-      let ready = !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let ready = !busy && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       Button(action: send) {
-        Image(icon: .arrowUp)
-          .font(Typography.icon(15, .semibold))
-          .foregroundStyle(ready ? Palette.primaryInk : Palette.faint)
-          .frame(width: 30, height: 30)
-          .background(ready ? Palette.primaryBg : .clear, in: Circle())
+        Group {
+          if busy {
+            ProgressView().controlSize(.small)
+          } else {
+            Image(icon: .arrowUp).font(Typography.icon(15, .semibold))
+          }
+        }
+        .foregroundStyle(ready ? Palette.primaryInk : Palette.faint)
+        .frame(width: 30, height: 30)
+        .background(ready ? Palette.primaryBg : .clear, in: Circle())
       }
       .buttonStyle(.plain)
       .disabled(!ready)
@@ -383,7 +395,7 @@ struct CommentsSheet: View {
 
   /// A new comment on the page shown, at the list's end.
   private var newComment: some View {
-    input(text: $draft, prompt: Text("Add a comment on this page…"), focus: .new, send: post)
+    input(text: $draft, prompt: Text("Add a comment on this page…"), focus: .new, busy: posting != nil, send: post)
       .padding(.horizontal, 16)
       .padding(.top, 10)
   }
@@ -470,29 +482,38 @@ struct CommentsSheet: View {
   // MARK: Actions
 
   private func post() {
-    let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !body.isEmpty, let version = model.head else { return }
-    draft = ""
+    guard posting == nil, let version = model.head, let submission = CommentSubmission(draft: draft) else { return }
+    posting = submission
     Task {
-      await model.comments {
-        _ = try await host.client.comment(model.id, anchor: .page(version: version, page: page, path: path), body: body)
+      defer { posting = nil }
+      let ok = await model.comments {
+        _ = try await host.client.comment(
+          model.id, anchor: .page(version: version, page: page, path: path), body: submission.body)
       }
+      if submission.shouldClear(current: draft, succeeded: ok) { draft = "" }
     }
   }
 
   private func reply(to thread: CommentThread) {
-    let body = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !body.isEmpty else { return }
-    replyDraft = ""
-    replyingTo = nil
-    Task { await model.comments { _ = try await host.client.reply(model.id, threadId: thread.id, body: body) } }
+    guard replySending == nil, let submission = CommentSubmission(draft: replyDraft, target: thread.id) else { return }
+    replySending = submission
+    Task {
+      defer { replySending = nil }
+      let ok = await model.comments {
+        _ = try await host.client.reply(model.id, threadId: thread.id, body: submission.body)
+      }
+      if submission.shouldClear(current: replyDraft, target: replyingTo, succeeded: ok) {
+        replyDraft = ""
+        replyingTo = nil
+      }
+    }
   }
 
   /// The open comments go to the session as one message, then count as sent.
   private func send() {
     guard let session = targetSession, let artifact = model.summary else { return }
     let threads = pending
-    let text = Comments.prompt(
+    let message = Comments.message(
       artifactId: artifact.id, title: artifact.title, version: model.head ?? artifact.version, threads: threads)
     let client = host.client
     let markSent = {
@@ -503,10 +524,10 @@ struct CommentsSheet: View {
       defer { sending = false }
       await model.comments {
         try await SendOnce.shared(
-          from: "comments:\(artifact.id)", on: host.id, to: session.id, sent: text, client: client,
+          from: "comments:\(artifact.id)", on: host.id, to: session.id, sent: message.sent, client: client,
           arrived: { Task { await model.comments { try await markSent() } } },
           send: {
-            _ = try await client.queue(session.id, content: [.text(text)], requestId: $0)
+            _ = try await client.queue(session.id, content: [.text(message.text)], requestId: $0)
             try await markSent()
           })
       }

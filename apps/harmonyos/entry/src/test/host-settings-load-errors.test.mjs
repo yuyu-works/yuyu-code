@@ -1,3 +1,5 @@
+import { runSheetSubmit } from '../main/ets/state/ActionFeedback.ts';
+import { friendlyServiceErrorWords, friendlyToastErrorWords } from '../main/ets/state/ErrorWords.ts';
 // Computer settings pages distinguish a load failure, an older computer that does not know the
 // method (by protocol error code), and a genuinely empty list, keep previously loaded data on
 // refresh failure, and offer Retry to recover.
@@ -35,6 +37,7 @@ afterEach(async () => {
 });
 
 const parts = {
+  runSheetSubmit, friendlyServiceErrorWords, friendlyToastErrorWords,
   tabComputers,
   SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
   HostRequestNotStarted, isUnsentHostRequest,
@@ -732,13 +735,13 @@ for (const kind of ['server', 'password', 'key', 'agent']) {
       if (kind === 'agent') page.credSecret = '';
     }
     const fields = () => server
-      ? [page.srvAlias, page.srvHost, page.srvPort, page.srvUsername, page.srvGroup, page.srvNote,
-        page.srvTier, page.srvCredentialId]
+      ? [page.srvAlias, page.srvName, page.srvHost, page.srvPort, page.srvUsername, page.srvGroup, page.srvNote,
+        page.srvTier, page.srvCredentialId, page.srvBySshConfig]
       : [page.credLabel, page.credAuthType, page.credAgentProvider, page.credSecret, page.credPassphrase];
     const original = fields();
     const inputs = () => [...all(page, 'TextInput'), ...all(page, 'TextArea')];
     const choices = server ? ['Production', 'Build', 'Delete'] : ['Password', 'Private key', 'SSH agent'];
-    if (kind === 'agent') choices.push(...page.agentProviders());
+    if (kind === 'agent') choices.push(...page.agentProviders().map(provider => page.agentLabel(provider)));
     const buttons = controls(page).filter(c => choices.includes(c.label));
     assert.equal(buttons.length, choices.length);
     const saving = server ? page.saveServer() : page.saveCredential();
@@ -1935,6 +1938,7 @@ test('post-pairing setup dismisses silently only when notification settings are 
   for (const code of ['unknown_method', 'method_not_found', 'permission_denied']) {
     notices.length = 0;
     const mac = paired({ 'notifications.set': rpcError(code, 'unknown_method') });
+    mac.store.showToast = message => notices.push(message);
     const page = await openPage(HostAddedSetupSheet, mac);
     let dismissed = false;
     page.onDismiss = () => { dismissed = true; };
@@ -1949,13 +1953,14 @@ test('post-pairing setup dismisses silently only when notification settings are 
 test('post-pairing notification failures restore the choices and allow retry', async () => {
   const notices = [];
   const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
-    ...parts, showAppToast: message => notices.push(message),
+    ...parts, runSheetSubmit,
   });
   const choices = { permission: true, turnEnded: false, errors: true };
   let dismissed = false;
   const store = {
     hostById: () => ({ name: 'Studio' }),
     hostNotificationsByHost: { h1: { choices } },
+    showToast: message => notices.push(message),
     updateHostNotifications: async () => { throw new Error('offline'); },
   };
   const page = open(HostAddedSetupSheet, {

@@ -15,6 +15,7 @@ import { ComponentContent } from '@kit.ArkUI';
 import type { HdsNavigationMenuContentOptions } from '@kit.UIDesignKit';
 import {
   REVIEW_FILTER_MIN_ITEMS,
+  activeReviewFilter,
   formatWaitingDuration,
   resolveDefaultOverviewTab,
 } from '@yuyu/kit';
@@ -59,27 +60,16 @@ import {
   runningPanoramaLiveJobs,
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
+import { ChoiceMenu } from '../components/ChoiceMenu';
+import type { ChoiceMenuItem, ChoiceMenuOptions } from '../components/ChoiceMenu';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { TeamWaitingCard } from '../components/TeamOverviewParts';
 import { TurnDots } from '../components/TurnDots';
+import { WorkflowStopDialog } from '../components/WorkflowStopDialog';
 import { OverviewDetailPage } from './OverviewDetailPage';
 
 /** The devices that wait to be let into a team are a group of their own, which is on no computer. */
 type ReviewGroup = OverviewDecisionGroup | 'team';
-
-interface OverviewMenuOptions {
-  items: MenuElement[];
-}
-
-@Builder
-function OverviewActionMenu(options: OverviewMenuOptions) {
-  Menu() {
-    ForEach(options.items, (item: MenuElement) => {
-      MenuItem({ content: item.value })
-        .onClick(() => item.action());
-    });
-  }
-}
 
 // Backdrop blur for floating chrome (docs/architecture.md#liquid-glass-material).
 function glassBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleOptions {
@@ -102,12 +92,17 @@ export struct OverviewPage {
   @Prop @Watch('selectFirstWhenWide') isWide: boolean = false;
   onBack: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
+  /** Back to the conversation a workflow came from. */
+  onReturn: (sessionId: string) => void = () => {};
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenBot?: (hostId: string, botId: string) => void;
   onOpenArtifact?: (art: ArtifactSummary) => void;
   onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
   onOpenDocument?: (hostId: string, artifactId: string, title: string, version?: number) => void;
-  onOpenDetail?: (rowId: string, hostId: string) => void;
+  /** `filter` is the one in effect, which the item's page keeps to. */
+  onOpenDetail?: (rowId: string, hostId: string, filter: OverviewReviewFilter) => void;
+  /** The page is built anew when the user comes back to it, so the filter picked is kept outside it. */
+  onPickFilter?: (filter: OverviewReviewFilter) => void;
   onOpenTeam?: (teamId: string) => void;
   /** For a device that waits to be let into a team. */
   onOpenWaiting?: (teamId: string, requestId: string) => void;
@@ -129,13 +124,16 @@ export struct OverviewPage {
   @State selecting: boolean = false;
   @State selectedBatchKeys: string[] = [];
   @State batchBusy: boolean = false;
+  /** The workflow the user is asked about before it stops. */
+  @State private stopHostId: string = '';
+  @State private stopTaskId: string = '';
   private batchVisit: number = 0;
   private refreshTimer: number = -1;
   /** The computer whose items are listed, or null for all. */
   private shownScope: string | null = null;
 
   aboutToAppear(): void {
-    this.store.refreshPendingAsks();
+    this.store.requestsCameUp();
     this.store.ensureOverviewUsageLimits();
     void this.store.refreshAgentInbox(this.store.selectedHostId);
 
@@ -215,6 +213,7 @@ export struct OverviewPage {
 
   private pickFilter(kind: OverviewReviewFilter): void {
     this.reviewFilter = kind;
+    if (this.onPickFilter !== undefined) this.onPickFilter(kind);
     if (kind !== 'team' && !this.visibleReview().some((item: UnifiedReviewItem): boolean => item.key === this.selectedKey)) {
       this.selectedKey = '';
       this.selectFirstWhenWide();
@@ -373,7 +372,9 @@ export struct OverviewPage {
       return;
     }
     if (this.onOpenDetail !== undefined) {
-      this.onOpenDetail(item.key, item.hostId);
+      // Keep an empty selected chip on the list, but never strand the detail behind it.
+      const filter = activeReviewFilter(this.reviewFilter, this.waitingCount(), this.countUnder(this.reviewFilter));
+      this.onOpenDetail(item.key, item.hostId, filter);
     }
   }
 
@@ -383,11 +384,12 @@ export struct OverviewPage {
     const safeCount = this.safeBatchKeys(this.visibleReview()).length;
     const unreadCount = this.store.unreadAgentInboxCount(scope);
     const reportsCount = this.store.archivableAgentInboxReportsCount(scope);
-    const items: MenuElement[] = [];
+    const items: ChoiceMenuItem[] = [];
 
     if (this.activeTab === 'review' && safeCount > 0) {
       items.push({
-        value: s.menuBatchSelect,
+        key: 'batch-select',
+        label: s.menuBatchSelect,
         action: (): void => {
           this.selecting = true;
           this.selectedBatchKeys = this.safeBatchKeys(this.visibleReview());
@@ -396,7 +398,8 @@ export struct OverviewPage {
     }
     if (unreadCount > 0) {
       items.push({
-        value: s.menuMarkAllRead,
+        key: 'mark-all-read',
+        label: s.menuMarkAllRead,
         action: (): void => {
           void this.store.markAllAgentInboxRead(scope).then((): void => {
             this.store.showToast(s.toastMarkedAllRead);
@@ -406,7 +409,8 @@ export struct OverviewPage {
     }
     if (reportsCount > 0) {
       items.push({
-        value: fmtOverviewCount(s.menuArchiveReportsCount, reportsCount),
+        key: 'archive-reports',
+        label: fmtOverviewCount(s.menuArchiveReportsCount, reportsCount),
         action: (): void => {
           void this.store.archiveAgentInboxReports(scope).then((count: number): void => {
             if (count > 0) {
@@ -418,9 +422,10 @@ export struct OverviewPage {
     }
 
     items.push({
-      value: s.menuRefresh,
+      key: 'refresh',
+      label: s.menuRefresh,
       action: (): void => {
-        this.store.refreshPendingAsks();
+        this.store.requestsCameUp();
         void this.store.refreshAgentInbox(scope);
         this.store.ensureOverviewUsageLimits();
         void teamDesk()?.refresh();
@@ -431,7 +436,9 @@ export struct OverviewPage {
     // Multi-host scope picker
     if (this.store.hosts.length > 1) {
       items.push({
-        value: (scope === null ? '✓ ' : '   ') + s.menuAllComputers,
+        key: 'scope-all',
+        label: s.menuAllComputers,
+        selected: scope === null,
         action: (): void => {
           this.store.selectedHostId = null;
           this.exitSelection();
@@ -440,7 +447,9 @@ export struct OverviewPage {
       for (let i = 0; i < this.store.hosts.length; i++) {
         const host: HostSummary = this.store.hosts[i];
         items.push({
-          value: (scope === host.id ? '✓ ' : '   ') + host.name,
+          key: `scope-${host.id}`,
+          label: host.name,
+          selected: scope === host.id,
           action: (): void => {
             this.store.selectedHostId = host.id;
             this.exitSelection();
@@ -450,7 +459,7 @@ export struct OverviewPage {
     }
 
     const context = this.getUIContext();
-    const menu = new ComponentContent(context, wrapBuilder(OverviewActionMenu), { items } as OverviewMenuOptions);
+    const menu = new ComponentContent(context, wrapBuilder(ChoiceMenu), { items, lang: this.lang() } as ChoiceMenuOptions);
     context.getPromptAction().openMenu(menu, { id: 'ovMoreMenu' }, {
       onDisappear: () => menu.dispose(),
     }).catch((error: Error) => {
@@ -492,6 +501,26 @@ export struct OverviewPage {
   }
 
   build() {
+    Stack() {
+      this.Page();
+      if (this.stopTaskId.length > 0) {
+        WorkflowStopDialog({
+          store: this.store,
+          hostId: this.stopHostId,
+          taskId: this.stopTaskId,
+          palette: this.palette,
+          lang: this.lang(),
+          onClose: (): void => { this.stopTaskId = ''; },
+          onReturn: (sourceId: string): void => this.onReturn(sourceId),
+        });
+      }
+    }
+    .width('100%')
+    .height('100%');
+  }
+
+  @Builder
+  private Page() {
     Column({ space: 0 }) {
       // 1. HdsNavigation Title Bar (`PageTitleBar`)
       Stack({ alignContent: Alignment.End }) {
@@ -574,6 +603,10 @@ export struct OverviewPage {
           onOpenTask: (hid: string, tid: string): void => {
             if (this.onOpenTask !== undefined) this.onOpenTask(hid, tid);
           },
+          onAskStop: (hid: string, tid: string): void => {
+            this.stopHostId = hid;
+            this.stopTaskId = tid;
+          },
           onOpenBot: (hid: string, bid: string): void => {
             if (this.onOpenBot !== undefined) this.onOpenBot(hid, bid);
           },
@@ -651,6 +684,8 @@ export struct OverviewPage {
     Row({ space: 5 }) {
       Text(label)
         .fontSize(scaledFont(13.5, this.textStep()))
+        .minFontSize(9)
+        .maxFontSize(scaledFont(13.5, this.textStep()))
         .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Regular)
         .fontColor(this.activeTab === tab ? this.palette.ink : this.palette.ink3)
         .maxLines(1)

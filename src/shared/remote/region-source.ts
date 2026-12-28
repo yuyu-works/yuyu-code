@@ -212,6 +212,12 @@ interface RdLogin {
 
 class TemporaryRegionFailure extends Error {}
 
+/** Outcome of verifying a peer-forwarded region list against signing keys and serial floor. */
+export type RegionListVerifyResult =
+  | { ok: true; list: RegionList }
+  | { ok: false; reason: 'invalid' }
+  | { ok: false; reason: 'stale'; serial: number; current: number }
+
 /** The main relay's list for this client, kept current. */
 export class RegionSource {
   list: RegionList | null = null
@@ -355,14 +361,29 @@ export class RegionSource {
 
   /**
    * A list a host or a device forwarded, for the regions it names: verified, and refused below
+   * the newest serial, distinguishing signature/format failures from stale serials. A newer serial
+   * than this client's own list means the main relay has a newer one for here too, which is read
+   * now.
+   */
+  async verifyDetailed(value: unknown): Promise<RegionListVerifyResult> {
+    const list = await verifyRegionList(value, this.main, this.options.keys)
+    if (!list) return { ok: false, reason: 'invalid' }
+    const current = this.serial.current
+    if (!this.serial.take(list.serial)) {
+      return { ok: false, reason: 'stale', serial: list.serial, current }
+    }
+    if (this.list && list.serial > this.list.serial) this.failed()
+    return { ok: true, list: this.recordVerified(list) }
+  }
+
+  /**
+   * A list a host or a device forwarded, for the regions it names: verified, and refused below
    * the newest serial. A newer serial than this client's own list means the main relay has a
    * newer one for here too, which is read now.
    */
   async verify(value: unknown): Promise<RegionList | null> {
-    const list = await verifyRegionList(value, this.main, this.options.keys)
-    if (!list || !this.serial.take(list.serial)) return null
-    if (this.list && list.serial > this.list.serial) this.failed()
-    return this.recordVerified(list)
+    const result = await this.verifyDetailed(value)
+    return result.ok ? result.list : null
   }
 
   /** Remember all verified tiers to reject stale endpoints, and return only usable regions. */
@@ -786,7 +807,9 @@ export class DeviceRegions {
   }
 
   recordJoin(url: string): void {
-    this.record({ kind: 'joined', url })
+    const retry = this.retrying.has(url)
+    this.record({ kind: 'joined', url, retry })
+    if (retry) this.options.restChanged?.()
   }
 
   /** A comparison can briefly join the same node as a session. Time each socket separately. */
@@ -863,7 +886,7 @@ export class DeviceRegions {
     }
     // A network change, sign-out or a newer outcome supersedes this request.
     if (this.retrying.get(url) !== attempt) return
-    this.record({ kind: reached ? 'reachable' : 'unreachable', url })
+    this.record(reached ? { kind: 'reachable', url } : { kind: 'unreachable', url, retry: true })
     this.options.restChanged?.()
   }
 

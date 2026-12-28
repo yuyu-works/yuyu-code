@@ -383,11 +383,13 @@ describe('a paired device', () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
         'archived-sessions-lazy',
         'device-list-watch',
+        'browser-select-tab',
         'session-scope',
         'session-authorized-root',
         'session-existing-worktree',
@@ -437,6 +439,40 @@ describe('a paired device', () => {
     expect(t.forwarded).toContainEqual(
       expect.objectContaining({ type: 'request', method: 'sessions.create' }),
     )
+  })
+
+  it('forwards a phone tab selection for the session host to validate', async () => {
+    const t = await setup()
+    const device = await t.connect()
+    await device.first
+    const params = { sessionId: 'missing', tabId: 't2' }
+    await expect(device.port.request('browser.selectTab', params)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    expect(t.forwarded).toContainEqual(
+      expect.objectContaining({ method: 'browser.selectTab', params }),
+    )
+  })
+
+  it.each(['desktop', 'web'])('refuses tab selection from a paired %s', async (kind) => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    await t.devices.add({
+      publicKey: base64(key.publicKey),
+      name: 'Other client',
+      kind,
+      platform: 'macOS',
+      model: '',
+    })
+    const device = await t.connect(key)
+    expect(await device.first).toMatchObject({
+      type: 'welcome',
+      features: expect.not.arrayContaining(['browser-select-tab']),
+    })
+    await expect(
+      device.port.request('browser.selectTab', { sessionId: 's', tabId: 't2' }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(t.forwarded).toEqual([])
   })
 
   it('is refused what needs main before the request reaches the agent host', async () => {
@@ -707,11 +743,13 @@ describe("a device's notifications", () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
         'archived-sessions-lazy',
         'device-list-watch',
+        'browser-select-tab',
         'session-scope',
         'session-authorized-root',
         'session-existing-worktree',
@@ -763,11 +801,13 @@ describe("a device's notifications", () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
         'archived-sessions-lazy',
         'device-list-watch',
+        'browser-select-tab',
         'session-scope',
         'session-authorized-root',
         'session-existing-worktree',
@@ -796,11 +836,13 @@ describe("a device's notifications", () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
         'archived-sessions-lazy',
         'device-list-watch',
+        'browser-select-tab',
         'session-scope',
         'session-authorized-root',
         'session-existing-worktree',
@@ -4129,6 +4171,29 @@ describe('structured-diff hello negotiation', () => {
     await modern.first
     expect(t.agentPorts[1]!.device.structuredDiff).toBe(true)
     await modern.close()
+  })
+})
+
+describe('patch-image-refs hello negotiation', () => {
+  it('forwards patchImageRefs to openAgentPort only when hello advertises patch-image-refs', async () => {
+    const t = await setup()
+    const legacy = await t.connect(undefined, { features: ['image-refs'] })
+    const legacyWelcome = (await legacy.first) as { features?: string[] }
+    expect(legacyWelcome.features).toContain('patch-image-refs')
+    expect(t.agentPorts[0]!.device.patchImageRefs).toBeUndefined()
+    await legacy.close()
+
+    const modern = await t.connect(undefined, { features: ['image-refs', 'patch-image-refs'] })
+    await modern.first
+    expect(t.agentPorts[1]!.device.patchImageRefs).toBe(true)
+    expect(t.agentPorts[1]!.device.commandRefs).toBeUndefined()
+    await modern.close()
+
+    const commands = await t.connect(undefined, { features: ['command-refs'] })
+    await commands.first
+    expect(t.agentPorts[2]!.device.commandRefs).toBe(true)
+    expect(t.agentPorts[2]!.device.patchImageRefs).toBeUndefined()
+    await commands.close()
   })
 })
 

@@ -531,6 +531,7 @@ export class RemoteDesktopBinarySession {
     await this.send({ type: 'session.setMode', mode });
   }
 
+  setPrivacy(on: boolean): Promise<void> { return this.send({ type: 'session.setPrivacy', on }); }
   takeOver(): Promise<void> { return this.send({ type: 'session.takeOver' }); }
   setQuality(quality: RemoteDesktopQuality): Promise<void> { return this.send({ type: 'session.setQuality', quality }); }
   setLocalCursor(localCursor: boolean): Promise<void> { return this.send({ type: 'session.setLocalCursor', localCursor }); }

@@ -6,7 +6,12 @@ import { harnessOf } from '@shared/agents'
 import { grantLevelOfScope, grantLevelRank, maxGrantLevel, minGrantLevel } from '@shared/bot-grants'
 import { isHeldToRead, readHoldOf } from '@shared/bot-read-agents'
 import { levelOfTurnAccess, type BotGrantLevel } from '@shared/bots'
-import { botModeAllowedByCeiling, isRankedHarness, type ModeRank } from '@shared/permission-modes'
+import {
+  botModeAllowedByCeiling,
+  effectiveModeOf,
+  isRankedHarness,
+  type ModeRank,
+} from '@shared/permission-modes'
 import type { PermissionScope } from '@shared/routines'
 import type { AgentId, ConfigOption, FromSession, QueuedPrompt } from '@shared/thread'
 import { HostError } from '../errors'
@@ -155,6 +160,15 @@ function modeOptionOf(live: Live): ConfigOption | undefined {
 function levelOfMode(agentId: AgentId, mode: string): BotGrantLevel {
   const levels = ['read', 'write', 'commands'] as const
   return levels.find((level) => botModeAllowedByCeiling(agentId, mode, level)) ?? 'full'
+}
+
+/** Codex Plan mode caps a Bot at reading without changing the native sandbox. */
+export function aboveCodexPlan(live: Live, mode?: string): boolean {
+  const { agentId } = live.record
+  if (harnessOf(agentId) !== 'codex') return false
+  const current = effectiveModeOf(agentId, live.thread.session.config)
+  if (!current?.planning) return false
+  return !botModeAllowedByCeiling(agentId, mode ?? current.value, 'read')
 }
 
 /** Whether an agent in `mode` goes further than it does in `own`. */
@@ -549,7 +563,8 @@ export class OutsideTurns {
   /** A choice made after the Bot turn opened belongs to the owner's next prompt. */
   private async holdBot(live: Live): Promise<HostError | null> {
     const plan = live.botTurnMode
-    if (!plan) return this.refusal()
+    // A tighter ceiling while saving the prompt sends it back to the queue for a new plan.
+    if (!plan || aboveCodexPlan(live, plan.mode)) return this.refusal()
     const within = () => {
       const option = modeOptionOf(live)
       return (

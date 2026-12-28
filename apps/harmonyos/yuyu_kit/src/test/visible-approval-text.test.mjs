@@ -1,3 +1,6 @@
+import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
+import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import * as requestFeedback from '../../../entry/src/main/ets/state/RequestAnswerFeedback.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../main/ets/index.ts';
@@ -22,8 +25,9 @@ const palette = {
 };
 
 const parts = {
-  ...kit,
-  ...serverCopy,
+  ...kit, ownAnswers, ...requestFeedback,
+  ...serverCopy, ...botFeedback,
+  ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
   ...swarmProtocol,
   yuyuUiCopy,
   formatFileCount,
@@ -240,7 +244,9 @@ test('Swarm folds and binds a tool approval by its original text even when the d
   assert.match(text, /Run in terminal/);
   assert.doesNotMatch(text, /kettu: terminal_run/);
   assert.equal(page.askShownWhole(task), false);
-  assert.equal(page.askKey(task), `t1\nkettu: terminal_run\n${'x'.repeat(263)}`);
+  assert.deepEqual(JSON.parse(page.askKey(task)), [
+    't1', ['t1', 'h/s', 'e', 'r1'].join('\u0001'), `kettu: terminal_run\n${'x'.repeat(263)}`,
+  ]);
   page.setAskOpen(task, true);
   assert.equal(page.askShownWhole(task), true);
   assert.ok(textOn(page).includes('x'.repeat(263)));

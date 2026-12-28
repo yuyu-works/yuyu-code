@@ -1,5 +1,6 @@
 // Settings, Notifications as data.
 
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { Notification01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -14,6 +15,7 @@ import type { RowDef, SectionDef } from './model'
 import {
   NotificationPreview,
   NotificationSwitch,
+  NotificationToastDuration,
   WebNotificationsNote,
 } from './notification-controls'
 import { PromptCacheDropNotice, PromptCacheExpiryNotice } from './conversation-controls'
@@ -77,6 +79,14 @@ export function useNotificationsSection(): SectionDef {
       render: () => <NotificationSwitch field="error" label={t('notifications.error.name')} />,
     },
     {
+      id: 'sub-sessions',
+      setting: 'notifications.sub-sessions',
+      group: when,
+      render: () => (
+        <NotificationSwitch field="subSessions" label={t('notifications.subSessions.name')} />
+      ),
+    },
+    {
       id: 'bot-work',
       setting: 'notifications.bot-work',
       group: when,
@@ -102,6 +112,21 @@ export function useNotificationsSection(): SectionDef {
               <NotificationSwitch field="planLimits" label={t('notifications.planLimits.name')} />
             ),
           },
+          ...(SUBSCRIPTION_NOTICES
+            ? [
+                {
+                  id: 'subscription-expiry',
+                  setting: 'notifications.subscription-expiry' as const,
+                  group: when,
+                  render: () => (
+                    <NotificationSwitch
+                      field="subscriptionExpiry"
+                      label={t('notifications.subscriptionExpiry.name')}
+                    />
+                  ),
+                },
+              ]
+            : []),
           {
             id: 'plugins',
             setting: 'notifications.plugins' as const,
@@ -125,6 +150,12 @@ export function useNotificationsSection(): SectionDef {
       render: () => (
         <PromptCacheExpiryNotice label={t('conversation.promptCacheExpiryNotice.name')} />
       ),
+    },
+    {
+      id: 'toast-duration',
+      setting: 'notifications.toast-duration',
+      group: how,
+      render: () => <NotificationToastDuration label={t('notifications.toastDuration.name')} />,
     },
     {
       id: 'sound',

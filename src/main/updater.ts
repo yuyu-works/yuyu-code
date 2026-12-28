@@ -8,7 +8,11 @@ import { buildUpdateDisabled as disabledEn } from '@shared/locales/en/updates.js
 import { buildUpdateDisabled as disabledZh } from '@shared/locales/zh-CN/updates.json'
 import type { Platform } from '@shared/platform'
 import { localDay } from '@shared/remote/relay-report'
-import type { SettingsFile } from '@shared/settings'
+import {
+  effectiveDesktopCloudEnabled,
+  isOnboardingModeSelected,
+  type SettingsFile,
+} from '@shared/settings'
 import {
   GITHUB_RELEASES_LIST_API_URL,
   LOCAL_UPDATE_INITIATOR,
@@ -74,9 +78,11 @@ import {
   ChannelChecks,
   removeOwnPackage,
   settles,
+  SquirrelTracker,
   type ChannelCheck,
   type OwnPackage,
 } from './update-channel'
+import { UpdateCheckScheduler } from './update-check-scheduler'
 import {
   clearUpdateHandoff,
   isSafeWindowsExecutableName,
@@ -109,6 +115,10 @@ import {
 import {
   compareVersions,
   dismissTarget,
+  waitBusyOf,
+  sameConfirmationChoices,
+  sameBusySummary,
+  hasBusySummaryWork,
   errorMessage,
   installOnQuit,
   offSystemVolume,
@@ -117,7 +127,6 @@ import {
   offReason,
   readOnlyVolume,
   releaseHighlights,
-  type StartedBy,
   type UpdateMode,
   type UpdaterEvent,
   updatedFrom,
@@ -140,40 +149,6 @@ const log = createLogger('updater')
 
 // electron-updater's code for an installer whose publisher is not the running app's.
 const INVALID_PUBLISHER = 'ERR_UPDATER_INVALID_SIGNATURE'
-
-function waitBusyOf(busy: UpdateBusySummary): { sessions: number; terminals?: number } {
-  return busy.terminals > 0
-    ? { sessions: busy.waitableSessions, terminals: busy.terminals }
-    : { sessions: busy.waitableSessions }
-}
-
-function hasBusySummaryWork(busy: UpdateBusySummary): boolean {
-  return (
-    busy.sessions > 0 ||
-    busy.terminals > 0 ||
-    busy.unsavedFiles > 0 ||
-    busy.probeIncomplete === true
-  )
-}
-
-function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {
-  return (
-    a.sessions === b.sessions &&
-    a.waitableSessions === b.waitableSessions &&
-    a.terminals === b.terminals &&
-    (a.backgroundTerminals ?? 0) === (b.backgroundTerminals ?? 0) &&
-    (a.probeIncomplete === true) === (b.probeIncomplete === true) &&
-    a.unsavedFiles === b.unsavedFiles &&
-    JSON.stringify(a.terminalDetails ?? []) === JSON.stringify(b.terminalDetails ?? [])
-  )
-}
-
-function sameConfirmationChoices(
-  a: readonly UpdateConfirmationAction[],
-  b: readonly UpdateConfirmationAction[],
-): boolean {
-  return a.length === b.length && a.every((item, index) => item === b[index])
-}
 
 /** Observed busy count (`null` means the host query timed out or failed, i.e. unknown). */
 export type BusyCountObservation = number | null
@@ -398,6 +373,8 @@ export class DownloadProgressTracker {
   }
 }
 
+type DownloadIntent = 'auto' | 'downloadOnly' | 'install'
+
 type DownloadAttemptResult =
   { ok: true } | { ok: false; error: unknown; stalled: boolean; downloaded: boolean }
 
@@ -521,7 +498,7 @@ export class Updater {
   private checking: Promise<void> | null = null
   private started = false
   private errorEvents = 0
-  private startedBy: StartedBy = 'auto'
+  private downloadIntent: DownloadIntent = 'auto'
   /** Set once electron-updater has loaded. */
   private Token: typeof CancellationToken | null = null
   /** CancellationError constructor matching electron-updater's builder-util-runtime instance. */
@@ -568,13 +545,8 @@ export class Updater {
   /** Deduplicates concurrent `refreshConfirmation()` calls while preserving a follow-up pass. */
   private confirmationRefreshInFlight: Promise<UpdateStatus> | null = null
   private confirmationRefreshQueued = false
-  /**
-   * macOS: Squirrel.Mac preparing the update just downloaded. Until it has, a restart would install
-   * the update it prepared before, as electron-updater only knows that one was prepared.
-   */
-  private squirrelPreparing: Promise<void> | null = null
-  /** macOS: the version Squirrel.Mac was handed, which it installs on any quit from then on. */
-  private squirrelVersion: string | null = null
+  /** macOS: tracks the package handed to Squirrel.Mac, which it installs on any quit once prepared. */
+  private readonly squirrel = new SquirrelTracker(squirrel, log, SQUIRREL_PREPARE_MS)
   /** Active or most recently settled request id for remote/local update tracking. */
   private activeRequestId: string | null = null
   /** Initiator of the current or most recent update operation. */
@@ -613,7 +585,7 @@ export class Updater {
   /** Monotonic generation incremented on every release channel switch to drop stale events. */
   private channelGeneration = 0
   /** The check `runCheck` works on, which may still wait for the one before it. */
-  private activeCheck: (ChannelCheck & { resumeVersion?: string }) | null = null
+  private activeCheck: (ChannelCheck & { resumeVersion?: string; stale?: boolean }) | null = null
   private readonly channelChecks = new ChannelChecks(log)
   /** What electron-updater kept of the check whose update is offered. */
   private foundRelease: unknown = null
@@ -625,6 +597,8 @@ export class Updater {
   private activeDownloadGeneration: number | null = null
   private activeDownloadId = 0
   private activeDownloadPromise: Promise<void> | null = null
+  private modeSelected: boolean
+  private readonly checkScheduler: UpdateCheckScheduler
 
   constructor(private readonly deps: UpdaterDeps) {
     const current = app.getVersion()
@@ -636,6 +610,18 @@ export class Updater {
     this.arch = deps.arch ?? process.arch
     this.now = deps.now ?? (() => Date.now())
     this.lastChannel = this.updateChannel()
+    this.modeSelected = this.isModeSelected()
+    this.checkScheduler = new UpdateCheckScheduler({
+      firstCheckMs: FIRST_CHECK_MS,
+      intervalMs: CHECK_INTERVAL_MS,
+      stableTryEvery: STABLE_TRY_EVERY,
+      isAllowed: () =>
+        !this.shuttingDown && this.status.state.kind !== 'off' && this.isModeSelected(),
+      isBeta: () => this.updateChannel() === 'beta',
+      isStableUpToDateToday: () => this.stableUpToDateToday() !== null,
+      shouldCheckStableTick: () => !this.stableCheckToday() || this.downloadFailed(),
+      runCheck: () => void this.automaticCheck(),
+    })
     const releaseNotesCachePath =
       deps.releaseNotesCachePath ?? join(app.getPath('userData'), RELEASE_NOTES_CACHE_FILE)
     this.releaseNotesCache = new ReleaseNotesCache(releaseNotesCachePath, {
@@ -727,17 +713,7 @@ export class Updater {
       }
       void this.automaticCheck(resume)
     }
-    setTimeout(() => {
-      if (!resume && !this.stableUpToDateToday()) void this.automaticCheck()
-      let looks = 0
-      setInterval(() => {
-        looks++
-        const due =
-          this.updateChannel() === 'beta' ||
-          (looks % STABLE_TRY_EVERY === 0 && (!this.stableCheckToday() || this.downloadFailed()))
-        if (due) void this.automaticCheck()
-      }, CHECK_INTERVAL_MS).unref()
-    }, FIRST_CHECK_MS).unref()
+    this.checkScheduler.schedule(false, !!resume)
   }
 
   /**
@@ -746,6 +722,7 @@ export class Updater {
    */
   async check(): Promise<UpdateStatus> {
     if (this.deps.publicUpdatesAllowed?.() === false) return this.status
+    if (!this.isModeSelected()) return this.status
     const { kind } = this.status.state
     if (kind === 'off' || kind === 'moving') return this.status
     if (kind === 'downloading' && this.downloadActive) return this.status
@@ -760,33 +737,25 @@ export class Updater {
     if (run) await run
   }
 
-  /**
-   * Remote Update entry point: synchronously validates, records the accepted request and starts
-   * downloading or moving without racing on async status waiters, returning the updated status.
-   */
+  /** Stage a local update without requesting a restart or installing on a normal quit. */
+  async downloadOnly(): Promise<void> {
+    const { run } = this.beginDownload(LOCAL_UPDATE_INITIATOR, 'downloadOnly')
+    if (run) await run
+  }
+
+  // Return the accepted status immediately. Progress and completion arrive via updates.changed.
+  startRemoteDownloadOnly(initiator: UpdateInitiator): UpdateStatus {
+    this.beginDownload(initiator, 'downloadOnly').run?.catch(() => undefined)
+    return this.status
+  }
+
   startRemoteDownload(initiator: UpdateInitiator): UpdateStatus {
     if (this.deps.publicUpdatesAllowed?.() === false) return this.status
-    if (this.confirmation) {
-      this.checkConfirmationExpiry()
-    }
-    if (this.status.state.kind === 'downloading' && this.downloadActive) {
-      // Adopt an already-running automatic background download so completion opens confirmation
-      // for this remote initiator instead of leaving it unowned / falling back to `local`.
-      if (this.startedBy === 'auto') {
-        this.startedBy = 'user'
-        this.manual = true
-        this.activeRequestId = randomUUID()
-        this.activeInitiator = initiator
-        this.outcome = null
-        this.publish()
-      }
-      return this.status
-    }
+    if (this.confirmation) this.checkConfirmationExpiry()
     if (this.acceptedPhase || this.confirmation || this.hostConfirmation || this.restartingPhase) {
       return this.status
     }
-    const { run } = this.beginDownload(initiator)
-    run?.catch(() => undefined)
+    this.beginDownload(initiator).run?.catch(() => undefined)
     return this.status
   }
 
@@ -978,7 +947,10 @@ export class Updater {
     this.confirmationRefreshQueued = false
   }
 
-  private beginDownload(initiator: UpdateInitiator): { run: Promise<void> | null } {
+  private beginDownload(
+    initiator: UpdateInitiator,
+    intent: 'downloadOnly' | 'install' = 'install',
+  ): { run: Promise<void> | null } {
     if (this.deps.publicUpdatesAllowed?.() === false) {
       throw new Error('Updates are disabled by instance policy')
     }
@@ -990,6 +962,34 @@ export class Updater {
       )
     }
     const { state } = this.status
+    const stage = intent === 'downloadOnly'
+    if (stage && (this.readOnly || this.mode !== 'install')) {
+      throw new Error(t('updater.nothingToDownload'))
+    }
+    const cached = stage && state.kind === 'ready' && this.status.phase === 'ready'
+    if (cached && state.version === this.squirrel.version) {
+      throw new Error(t('updater.alreadyHandedToSystem'))
+    }
+    const running =
+      state.kind === 'downloading' && this.downloadActive && (stage || initiator.kind === 'remote')
+    if (cached || running) {
+      // Reuse the package or transfer without taking over another operator's download.
+      if (cached || (this.downloadIntent === 'auto' && !this.cancellation?.cancelled)) {
+        if (this.activeCheck) this.activeCheck.stale = true
+        this.downloadIntent = intent
+        this.manual = true
+        this.activeRequestId = randomUUID()
+        this.activeInitiator = initiator
+        this.outcome = null
+        if (stage) {
+          this.stopWaiting(false)
+          if (this.loadedUpdater) this.loadedUpdater.autoInstallOnAppQuit = false
+        }
+        const next = state.kind === 'downloading' ? { ...state, manual: true } : state
+        this.publish({ ...this.status, state: next })
+      }
+      return { run: this.activeDownloadPromise }
+    }
     const version =
       state.kind === 'available'
         ? state.version
@@ -997,6 +997,7 @@ export class Updater {
           ? this.lastAvailable
           : null
     if (!version) throw new Error(t('updater.nothingToDownload'))
+    if (stage) this.stopWaiting(false)
     this.endSkip(version)
     const requestId = randomUUID()
     this.activeRequestId = requestId
@@ -1023,7 +1024,7 @@ export class Updater {
       return { run: null }
     }
     this.manual = true
-    return { run: this.startDownload(version, 'user') }
+    return { run: this.startDownload(version, intent) }
   }
 
   /**
@@ -1612,7 +1613,7 @@ export class Updater {
     const pollState: 'unknown' | 'busy' | 'idle' =
       sessions === null || terminals === null
         ? 'unknown'
-        : sessions === 0 && terminals === 0 && kind === 'ready' && !this.squirrelPreparing
+        : sessions === 0 && terminals === 0 && kind === 'ready' && !this.squirrel.preparing
           ? 'idle'
           : 'busy'
 
@@ -2506,9 +2507,9 @@ export class Updater {
       app.quit()
       return
     }
-    if (this.squirrelPreparing) {
+    if (this.squirrel.preparing) {
       log.info('Waiting for Squirrel.Mac to prepare the update before restarting')
-      await this.squirrelPreparing
+      await this.squirrel.preparing
     }
     await this.flush()
     const targetVersion = this.targetVersion()
@@ -2593,6 +2594,16 @@ export class Updater {
   }
 
   /**
+   * Suppresses electron-updater's quit-time auto-install for a plain app restart so Restart Kettu
+   * neither silently installs a staged update nor collides with `app.relaunch()` on Windows/Linux.
+   */
+  skipInstallOnQuit(): void {
+    if (this.loadedUpdater) {
+      this.loadedUpdater.autoInstallOnAppQuit = false
+    }
+  }
+
+  /**
    * Records a Windows NSIS update handoff marker right before a normal clean quit when
    * `electron-updater` is configured to launch the downloaded installer on `app.quit()`.
    */
@@ -2630,35 +2641,13 @@ export class Updater {
 
   /** Follows Squirrel.Mac preparing the update just downloaded, which electron-updater asked for. */
   private followSquirrel(version: string): void {
-    const preparing = new Promise<void>((done) => {
-      const finish = (message: string): void => {
-        clearTimeout(timer)
-        squirrel.off('update-downloaded', prepared)
-        squirrel.off('error', failed)
-        log.info(message)
-        if (this.squirrelPreparing === preparing) this.squirrelPreparing = null
-        done()
-      }
-      const prepared = (): void => finish(`Squirrel.Mac prepared ${version}`)
-      // electron-updater reports the error itself.
-      const failed = (): void => {
-        if (this.squirrelVersion === version) this.squirrelVersion = null
-        finish(`Squirrel.Mac could not prepare ${version}`)
-      }
-      const timer = setTimeout(
-        () => finish(`Squirrel.Mac did not prepare ${version} in ${SQUIRREL_PREPARE_MS / 1000} s`),
-        SQUIRREL_PREPARE_MS,
-      )
-      squirrel.on('update-downloaded', prepared)
-      squirrel.on('error', failed)
-    })
-    this.squirrelPreparing = preparing
-    this.squirrelVersion = version
+    this.squirrel.follow(version, () => this.publish())
   }
 
   /** The system is shutting down, which could kill an installer halfway. */
   systemShutdown(): void {
     this.shuttingDown = true
+    this.checkScheduler.clear()
     this.clearConfirmationWatch()
     if (this.loadedUpdater) {
       this.loadedUpdater.autoInstallOnAppQuit = false
@@ -2673,6 +2662,10 @@ export class Updater {
   }
 
   settingsChanged(settings: SettingsFile, changed: Set<SettingsSection>): void {
+    const wasModeSelected = this.modeSelected
+    const nowModeSelected = isOnboardingModeSelected(settings.onboarding)
+    this.modeSelected = nowModeSelected
+
     let discarded = false
     if (changed.has('updates')) {
       const next: UpdateChannel = settings.updates.channel === 'beta' ? 'beta' : 'stable'
@@ -2682,10 +2675,18 @@ export class Updater {
         discarded = this.switchChannel(previous, next)
       }
     }
+    if (wasModeSelected && !nowModeSelected) {
+      this.checkScheduler.clear()
+      if (this.downloadIntent === 'auto' && this.downloadActive) this.cancel()
+    } else if (!wasModeSelected && nowModeSelected && this.started) {
+      this.checkScheduler.schedule(true)
+    }
     if (!this.updater) return
     void this.updater.then((updater) => {
       if (changed.has('proxy')) void this.applyProxy(updater, settings)
-      if (changed.has('updates') || changed.has('cloud')) this.sourceChanged()
+      if (changed.has('updates') || changed.has('cloud') || changed.has('onboarding')) {
+        this.sourceChanged()
+      }
       if (changed.has('updates') && !discarded) this.applyUpdateChoice(settings)
     })
   }
@@ -2748,13 +2749,13 @@ export class Updater {
     this.restartingPhase = false
     this.outcome = null
     this.manual = false
-    this.startedBy = 'auto'
+    this.downloadIntent = 'auto'
     this.lastAvailable = null
     this.lastFiles = []
     this.run = null
     this.foundRelease = null
     this.stagedChannel = null
-    this.squirrelPreparing = null
+    this.squirrel.discardPending()
     this.alreadyLaunchedInstaller = false
     if (this.loadedUpdater) {
       this.loadedUpdater.autoInstallOnAppQuit = false
@@ -2843,10 +2844,14 @@ export class Updater {
     return generated
   }
 
+  private isModeSelected(): boolean {
+    return isOnboardingModeSelected(this.deps.settings().onboarding)
+  }
+
   /** GitHub only, as chosen or because Kettu's services are off on this computer. */
   private sourceChoice(): SourceChoice {
-    const { cloud, updates } = this.deps.settings()
-    return cloud.enabled ? updates.source : 'github'
+    const settings = this.deps.settings()
+    return effectiveDesktopCloudEnabled(settings) ? settings.updates.source : 'github'
   }
 
   /**
@@ -2867,6 +2872,7 @@ export class Updater {
 
   /** Whether a version found downloads by itself, which a skipped one never does. */
   private autoDownload(settings: SettingsFile, version: string | null): boolean {
+    if (!isOnboardingModeSelected(settings.onboarding)) return false
     if (version && this.isSkipped(version)) return false
     const { automatic } = settings.updates
     // Where it is not installed, Squirrel.Mac must not even prepare it, as it installs what it
@@ -2882,9 +2888,8 @@ export class Updater {
   }
 
   /**
-   * electron-updater adds its quit handler when a download finishes, and only while
-   * autoInstallOnAppQuit is on, so it stays on during downloads and follows the choice once ready;
-   * outside downloading/ready states it stays off so a discarded package can never install on quit.
+   * electron-updater checks this flag synchronously at completion, before the ready-state
+   * microtask runs. Download-only must prevent both the quit handler and the Mac handoff.
    */
   private applyInstallOnQuit(updater: AppUpdater, settings: SettingsFile): void {
     const { state } = this.status
@@ -2893,10 +2898,14 @@ export class Updater {
       this.mode === 'install' &&
       !this.readOnly &&
       !this.shuttingDown &&
+      this.downloadIntent !== 'downloadOnly' &&
       (kind === 'downloading' ||
         (kind === 'ready' &&
           !this.isSkipped(state.version) &&
-          installOnQuit({ choice: settings.updates.automatic, startedBy: this.startedBy })))
+          installOnQuit({
+            choice: settings.updates.automatic,
+            startedBy: this.downloadIntent === 'auto' ? 'auto' : 'user',
+          })))
   }
 
   /**
@@ -3026,7 +3035,7 @@ export class Updater {
           this.dispatch({ type: 'checking', manual: this.manual })
         })
         autoUpdater.on('update-available', (info) => {
-          if (this.staleCheck()) return
+          if (this.downloadActive || this.staleCheck()) return
           this.foundRelease = (autoUpdater as unknown as AppUpdaterInternals).updateInfoAndProvider
           this.recordCheck(info.version)
           this.cacheUpdaterReleaseNotes(info.version, info.releaseNotes, info.releaseDate)
@@ -3038,7 +3047,7 @@ export class Updater {
           this.lastAvailable = info.version
           this.lastFiles = info.files
           // An automatic download, which the check starts as it ends, is the updater's own.
-          this.startedBy = 'auto'
+          this.downloadIntent = 'auto'
           this.dispatch({ type: 'available', version: info.version })
           this.applyInstallOnQuit(autoUpdater, this.deps.settings())
         })
@@ -3090,6 +3099,8 @@ export class Updater {
           }
           if (this.downloadActive) {
             if (
+              this.status.state.kind !== 'downloading' ||
+              this.status.state.version !== info.version ||
               this.cancellation?.cancelled ||
               this.activeAttemptCancelled ||
               this.activeAttemptId === null
@@ -3126,7 +3137,7 @@ export class Updater {
           // electron-updater adds its quit handler right after this event, so the choice applies
           // once it has.
           queueMicrotask(() => this.applyInstallOnQuit(autoUpdater, this.deps.settings()))
-          if (this.startedBy === 'user') {
+          if (this.downloadActive && this.downloadIntent === 'install') {
             const initiator = this.activeInitiator
             const requestId = this.activeRequestId ?? undefined
             this.acceptedPhase = true
@@ -3151,6 +3162,10 @@ export class Updater {
         })
         autoUpdater.on('error', (error) => {
           if (this.downloadActive) return
+          if (this.squirrel.isDiscardedError(error)) {
+            log.debug(`Ignored Squirrel.Mac error from discarded update: ${errorMessage(error)}`)
+            return
+          }
           if (this.staleCheck()) return
           if (isCancellationError(error, this.CancellationError)) {
             log.debug(`Ignored updater cancellation error: ${errorMessage(error)}`)
@@ -3159,7 +3174,9 @@ export class Updater {
           if (this.checking === null) {
             const allowReadyError =
               this.status.state.kind === 'ready' &&
-              (this.squirrelPreparing !== null || this.restartingPhase)
+              (this.squirrel.preparing !== null ||
+                this.squirrel.isActiveError(error) ||
+                this.restartingPhase)
             if (!allowReadyError) {
               log.debug(`Ignored late updater error outside active step: ${errorMessage(error)}`)
               return
@@ -3201,7 +3218,7 @@ export class Updater {
   }
 
   private async automaticCheck(resumeVersion?: string): Promise<void> {
-    if (this.deps.publicUpdatesAllowed?.() === false) return
+    if (!this.isModeSelected() || this.deps.publicUpdatesAllowed?.() === false) return
     if (!resumeVersion && this.deps.settings().updates.automatic === 'off') return
     const { kind } = this.status.state
     // A ready update is checked past too, so a newer release replaces it before the restart.
@@ -3215,21 +3232,22 @@ export class Updater {
     await this.runCheck(false, resumeVersion)
   }
 
-  /** Whether the current check, or the one an event comes from, is of a channel switched away from. */
-  private staleCheck(): boolean {
-    const check = this.channelChecks.running ?? this.activeCheck
-    return check !== null && check.generation !== this.channelGeneration
+  /** A channel change or a new download owner supersedes earlier checks. */
+  private staleCheck(check = this.channelChecks.running ?? this.activeCheck): boolean {
+    if (!check) return false
+    if (check !== this.activeCheck || check.generation !== this.channelGeneration) return true
+    return this.activeCheck?.stale === true
   }
 
   private runCheck(manual: boolean, resumeVersion?: string): Promise<void> {
-    if (this.checking && this.activeCheck?.generation === this.channelGeneration) {
+    if (this.checking && !this.staleCheck(this.activeCheck)) {
       // A manual check during an automatic one takes over its error reporting.
       if (manual) this.manual = true
       return this.checking
     }
     this.manual = manual
-    const checkGen = this.channelGeneration
-    const check = { channel: this.updateChannel(), generation: checkGen, resumeVersion }
+    const generation = this.channelGeneration
+    const check = { channel: this.updateChannel(), generation, resumeVersion }
     this.activeCheck = check
     const errorsBefore = this.errorEvents
     let loaded = false
@@ -3237,17 +3255,17 @@ export class Updater {
       .then(async (updater) => {
         loaded = true
         await this.discarding
-        if (checkGen !== this.channelGeneration) return null
+        if (this.staleCheck(check)) return null
         if (this.channelChecks.busy) {
           this.dispatch({ type: 'checking', manual: this.manual })
           await this.channelChecks.previousEnded(updater)
         }
-        if (checkGen !== this.channelGeneration) return null
+        if (this.staleCheck(check)) return null
         return this.channelChecks.run(updater, check)
       })
       .then(
         (result) => {
-          if (checkGen !== this.channelGeneration) return
+          if (this.staleCheck(check)) return
           if (
             !result?.isUpdateAvailable ||
             !this.autoDownload(this.deps.settings(), result.updateInfo.version)
@@ -3270,7 +3288,7 @@ export class Updater {
           void this.startDownload(result.updateInfo.version, 'auto').catch(() => undefined)
         },
         (error: unknown) => {
-          if (checkGen !== this.channelGeneration) return
+          if (this.staleCheck(check)) return
           const message = errorMessage(error)
           if (!loaded) {
             this.dispatch({ type: 'load-failed', message, manual: this.manual })
@@ -3300,8 +3318,9 @@ export class Updater {
     return checkPromise
   }
 
-  private async startDownload(version: string, startedBy: StartedBy): Promise<void> {
+  private async startDownload(version: string, intent: DownloadIntent): Promise<void> {
     if (this.downloadActive) return
+    if (this.activeCheck) this.activeCheck.stale = true
     this.downloadActive = true
     this.ignoreLateDownloadEvents = false
     this.activeAttemptCancelled = false
@@ -3323,15 +3342,15 @@ export class Updater {
     // Always allocate a cancellation token when available so both manual and automatic downloads
     // can be cancelled cleanly without leaving an uncancelable downloading state behind.
     let token = this.Token ? new this.Token() : null
-    this.startedBy = startedBy
-    if (startedBy === 'auto') {
+    this.downloadIntent = intent
+    if (intent === 'auto') {
       this.activeRequestId = null
       this.activeInitiator = null
     }
     this.cancellation = token
     if (replaces)
       log.info(`Downloading ${version} to replace ${replaces}, which waits for a restart`)
-    this.dispatch({ type: 'download-started', version, manual: startedBy === 'user', replaces })
+    this.dispatch({ type: 'download-started', version, manual: intent !== 'auto', replaces })
     let completedSuccessfully = false
     let run: Promise<void> | null = null
     run = (async (): Promise<void> => {
@@ -3366,7 +3385,7 @@ export class Updater {
           this.activeDownloadGeneration = null
           this.activeAttemptId = null
           this.activeAttemptCancelled = false
-          if (!completedSuccessfully && this.abandonedDownloads.size > 0) {
+          if (!completedSuccessfully && (token?.cancelled || this.abandonedDownloads.size > 0)) {
             this.ignoreLateDownloadEvents = true
           }
         }
@@ -3585,6 +3604,8 @@ export class Updater {
     }
 
     const onDownloaded = (): void => {
+      // Only a receipt accepted by the status listener can disarm this attempt's watchdog.
+      if (this.status.state.kind !== 'ready') return
       if (settled || this.activeAttemptId !== attemptId || this.activeAttemptCancelled) return
       downloaded = true
       clearTimers()
@@ -3718,6 +3739,9 @@ export class Updater {
         ...signals,
         run,
         attempt: async (current, options) => {
+          if (!this.isModeSelected() || this.deps.publicUpdatesAllowed?.() === false) {
+            throw new Error('Update download is not allowed')
+          }
           const { current: source, stallMs } = current
           // The provider resolves the files on this run's source.
           this.run = current
@@ -3735,6 +3759,9 @@ export class Updater {
           return { ...result, final }
         },
         ask: async (source, signal) => {
+          if (!this.isModeSelected() || this.deps.publicUpdatesAllowed?.() === false) {
+            throw new Error('Update download is not allowed')
+          }
           const file = files.find(({ url }) => url.includes(this.arch)) ?? files[0]
           if (!file || !version) throw new Error('the check named no file')
           await this.askForFile(updater, releaseFileUrl(source, version, file.url), signal)
@@ -3874,6 +3901,7 @@ export class Updater {
     else if (state.kind === 'error') phase = 'failed'
     else phase = state.kind
 
+    const discardedInstallsOnQuit = this.squirrel.discardedVersion(state)
     return {
       state: base.state,
       mode: base.mode,
@@ -3885,10 +3913,11 @@ export class Updater {
       dismissed: base.dismissed,
       skipped: this.skippedVersion(),
       ...(state.kind === 'ready' &&
-      state.version === this.squirrelVersion &&
+      state.version === this.squirrel.version &&
       this.isSkipped(state.version)
         ? { skippedInstallsOnQuit: true }
         : {}),
+      ...(discardedInstallsOnQuit ? { discardedInstallsOnQuit } : {}),
       restartWhenIdle: base.restartWhenIdle,
       phase,
       requestId: this.confirmation?.requestId ?? this.activeRequestId,

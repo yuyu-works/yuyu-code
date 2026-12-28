@@ -317,12 +317,14 @@ describe('Notifier Live Activity 全状态调度', () => {
     try {
       const device = makeDevice()
       const jobs: PushJob[] = []
-      const notifier = new Notifier({
-        devices: () => [device],
+      const options = {
+        account: () => 'one',
+        devices: () => [{ ...device, account: 'one' }],
         showing: () => false,
-        send: (job) => jobs.push(job),
+        send: (job: PushJob) => jobs.push(job),
         mergeMs: 10,
-      })
+      }
+      const notifier = new Notifier(options)
 
       const now = Date.now()
       // Idle limit (no pausedSessions) must never surface on the Live Activity.
@@ -352,6 +354,7 @@ describe('Notifier Live Activity 全状态调度', () => {
           },
         ],
         limit: {
+          limitAccount: 'one',
           agentId: 'codex',
           label: '5-hour',
           pausedSessions: 1,
@@ -865,9 +868,10 @@ describe('Notifier Live Activity 全状态调度', () => {
     vi.useFakeTimers()
     try {
       const device = makeDevice()
+      const devices = vi.fn(() => [device])
       const jobs: PushJob[] = []
       const notifier = new Notifier({
-        devices: () => [device],
+        devices,
         showing: () => false,
         foreground: () => false,
         send: (job) => jobs.push(job),
@@ -979,8 +983,11 @@ describe('Notifier Live Activity 全状态调度', () => {
       expect(jobs).toHaveLength(5)
       expect(jobs[4]).toMatchObject({ type: 'activity', action: 'end' })
 
+      const reads = devices.mock.calls.length
+      vi.advanceTimersByTime(3 * 60 * 60_000)
+      expect(jobs).toHaveLength(5)
+      expect(devices).toHaveBeenCalledTimes(reads)
       notifier.stop()
-      expect(vi.getTimerCount()).toBe(0)
     } finally {
       vi.useRealTimers()
     }
@@ -1204,19 +1211,22 @@ describe('Notifier Live Activity 全状态调度', () => {
         },
         choices: { ...DEFAULT_CHOICES, onlyAway: false, ...choices },
       })
+      const devices = vi.fn(() => [{ ...device, account: 'one' }])
       const jobs: PushJob[] = []
-      const notifier = new Notifier({
-        devices: () => [device],
+      const options = {
+        account: () => 'one',
+        devices,
         showing: () => false,
-        send: (job) => jobs.push(job),
+        send: (job: PushJob) => jobs.push(job),
         mergeMs: 10,
-      })
+      }
+      const notifier = new Notifier(options)
       const show = (activity: HostActivitySnapshot): PushJob | undefined => {
         notifier.setActivity(activity)
         vi.advanceTimersByTime(20)
         return jobs.at(-1)
       }
-      return { jobs, notifier, show }
+      return { devices, jobs, notifier, show }
     }
 
     const withFakeTimers = (run: () => void) => () => {
@@ -1231,7 +1241,7 @@ describe('Notifier Live Activity 全状态调度', () => {
     it(
       'keeps the card while the tasks run, then says done, or running once woken',
       withFakeTimers(() => {
-        const { jobs, notifier, show } = follow(LIVE_ACTIVITY_V3)
+        const { devices, jobs, notifier, show } = follow(LIVE_ACTIVITY_V3)
         const replied = { ...empty, background: [{ ...reply, endedAt: 0, backgroundTasks: 2 }] }
         const waits = { kind: 'turn-ended', waitsOnBackground: true, backgroundTasks: 2 }
         expect(show(replied)).toMatchObject({ action: 'update', payload: waits })
@@ -1249,8 +1259,12 @@ describe('Notifier Live Activity 全状态调度', () => {
         vi.advanceTimersByTime(2 * 60_000 + 20)
         expect(jobs.at(-1)).toMatchObject({ action: 'end' })
         expect(jobs.some((job) => job.type === 'alert')).toBe(false)
+        const count = jobs.length
+        const reads = devices.mock.calls.length
+        vi.advanceTimersByTime(3 * 60 * 60_000)
+        expect(jobs).toHaveLength(count)
+        expect(devices).toHaveBeenCalledTimes(reads)
         notifier.stop()
-        expect(vi.getTimerCount()).toBe(0)
       }),
     )
 
@@ -1301,7 +1315,13 @@ describe('Notifier Live Activity 全状态调度', () => {
         show({
           ...empty,
           background: [{ ...reply, endedAt: now, backgroundTasks: 2 }],
-          limit: { agentId: 'codex', label: '5-hour', pausedSessions: 1, pausedAt: now },
+          limit: {
+            limitAccount: 'one',
+            agentId: 'codex',
+            label: '5-hour',
+            pausedSessions: 1,
+            pausedAt: now,
+          },
         })
         expect(jobs.at(-1)).toMatchObject({ payload: { waitsOnBackground: true } })
         vi.advanceTimersByTime(2 * 60_000 + 20)

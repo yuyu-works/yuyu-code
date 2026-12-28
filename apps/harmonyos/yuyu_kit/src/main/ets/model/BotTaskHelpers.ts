@@ -6,8 +6,9 @@ import {
   botRequestGroupTaskId,
   botRequestQueueOrderKey,
   isBotRequestTerminal,
+  isBotRequestWorking,
 } from './BotModels';
-import type { BotRequest } from './BotModels';
+import type { BotContactSubtitle, BotRequest, BotView } from './BotModels';
 import { botDeliveryAwaitsAction } from './BotModelsV2';
 
 /** Coarse failure reason bucket used to summarize not-done jobs in the bottom dock bar. */
@@ -79,6 +80,101 @@ const API_RE: RegExp =
 const TIMEOUT_RE: RegExp = /timed?\s*out|timeout|deadline exceeded/i;
 
 const SEVEN_DAYS_MS: number = 7 * 24 * 60 * 60 * 1000;
+
+export interface BotContactSubtitleLabels {
+  needsApproval: string;
+  working: string;
+  waitingHost: string;
+  failed: string;
+  paused: string;
+  ready: string;
+}
+
+/** Whether `request` failed, still counts as the result of its task, and was not seen yet. */
+export function isUnseenBotFailure(request: BotRequest): boolean {
+  return request.status === 'failed'
+    && request.failureSeen === false
+    && (request.supersededBy === undefined || request.supersededBy.length === 0);
+}
+
+/** Whether two millisecond timestamps fall on the same local calendar day. */
+export function isSameLocalDay(aMs: number, bMs: number): boolean {
+  const da = new Date(aMs);
+  const db = new Date(bMs);
+  return da.getFullYear() === db.getFullYear()
+    && da.getMonth() === db.getMonth()
+    && da.getDate() === db.getDate();
+}
+
+/**
+ * Resolves a Bot row's second-line status subtitle.
+ * Shows the red `[Failed]` line only while a failure is unseen (`failureSeen === false`),
+ * happened today in the device's local timezone, and has no newer finished (`delivered`) work.
+ * Older hosts that omit `failureSeen` are treated as seen.
+ */
+export function resolveBotContactSubtitle(
+  bot: BotView,
+  requests: BotRequest[],
+  labels: BotContactSubtitleLabels,
+  nowMs: number = Date.now(),
+): BotContactSubtitle {
+  const rows = groupBotRequestAttempts(requests).rows;
+  const activeRows = rows
+    .filter((r: BotRequest): boolean =>
+      r.archivedAt === undefined && (r.supersededBy === undefined || r.supersededBy.length === 0))
+    .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
+
+  const waiting = activeRows.find((r: BotRequest): boolean => r.status === 'waiting_user');
+  if (waiting !== undefined) {
+    const detail = waiting.projectName.length === 0 ? waiting.title : `${waiting.projectName} · ${waiting.title}`;
+    return { prefix: labels.needsApproval, text: detail, attention: true };
+  }
+  const running = activeRows.find((r: BotRequest): boolean => isBotRequestWorking(r.status));
+  if (running !== undefined) {
+    const detail = running.projectName.length === 0 ? running.title : `${running.projectName} · ${running.title}`;
+    return { prefix: labels.working, text: detail, attention: false };
+  }
+  const pending = activeRows.find((r: BotRequest): boolean => r.status === 'waiting_host');
+  if (pending !== undefined) {
+    const detail = pending.targetHostName.length === 0 ? pending.title : `${pending.targetHostName} · ${pending.title}`;
+    return { prefix: labels.waitingHost, text: detail, attention: false };
+  }
+
+  let latestDeliveredAt = -Infinity;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.status === 'delivered' && (r.supersededBy === undefined || r.supersededBy.length === 0)) {
+      const at = botRequestEndTimestampMs(r);
+      if (at > latestDeliveredAt) latestDeliveredAt = at;
+    }
+  }
+
+  const failed = activeRows.find((r: BotRequest): boolean => {
+    if (!isUnseenBotFailure(r)) return false;
+    const at = botRequestEndTimestampMs(r);
+    return isSameLocalDay(at, nowMs) && at >= latestDeliveredAt;
+  });
+  if (failed !== undefined) {
+    const text = failed.error !== undefined && failed.error.length > 0 ? failed.error : failed.title;
+    if (text.length > 0) {
+      return { prefix: labels.failed, text, attention: true };
+    }
+  }
+
+  const latest = activeRows[0];
+  if (latest !== undefined) {
+    if (latest.summary !== undefined && latest.summary.length > 0) {
+      return { prefix: null, text: latest.summary, attention: false };
+    }
+    if (latest.title.length > 0) {
+      return { prefix: null, text: latest.title, attention: false };
+    }
+  }
+  if (bot.paused) return { prefix: null, text: labels.paused, attention: false };
+  if (bot.description.length > 0) return { prefix: null, text: bot.description, attention: false };
+  if (bot.handle.length > 0) return { prefix: null, text: `@${bot.handle}`, attention: false };
+  return { prefix: null, text: labels.ready, attention: false };
+}
 
 export function localStartOfDayMs(timestampMs: number): number {
   const d = new Date(timestampMs);

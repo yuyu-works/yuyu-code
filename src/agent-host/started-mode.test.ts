@@ -489,6 +489,7 @@ describe('modeWords', () => {
         'deepseek',
         'antigravity',
         'grok',
+        'codebuddy',
         'pi',
         'omp',
       ] as const) {

@@ -2,6 +2,8 @@
 // agent's own history never says: Kettu keeps it apart from the thread, so a thread rebuilt from
 // that history gets it back.
 
+import { isDeepStrictEqual } from 'node:util'
+import { parseCommentBatchMessage } from '@shared/artifact-comments'
 import {
   parseFromChannel,
   parseFromSession,
@@ -19,7 +21,7 @@ type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
  */
 export type MessageOrigin = Pick<
   UserEntry,
-  'from' | 'device' | 'approval' | 'kettu' | 'channel' | 'rewritten'
+  'from' | 'device' | 'approval' | 'kettu' | 'channel' | 'rewritten' | 'commentBatch'
 >
 
 /** A message Kettu marked, as its store keeps it: the text it was sent with and its origin. */
@@ -33,6 +35,7 @@ export function originOf(entry: ThreadEntry | undefined): MessageOrigin | null {
   if (entry?.kind !== 'user') return null
   const from = entry.from ? parseFromSession(entry.from) : undefined
   const channel = entry.channel ? parseFromChannel(entry.channel) : undefined
+  const commentBatch = entry.commentBatch ? parseCommentBatchMessage(entry.commentBatch) : undefined
   const origin: MessageOrigin = {
     ...(from ? { from } : {}),
     ...(entry.device ? { device: entry.device } : {}),
@@ -40,6 +43,7 @@ export function originOf(entry: ThreadEntry | undefined): MessageOrigin | null {
     ...(entry.kettu ? { kettu: entry.kettu } : {}),
     ...(channel ? { channel } : {}),
     ...(isPluginRewritten(entry.rewritten) ? { rewritten: entry.rewritten } : {}),
+    ...(commentBatch ? { commentBatch } : {}),
   }
   return Object.keys(origin).length > 0 ? origin : null
 }
@@ -60,15 +64,59 @@ const cleaned = (text: string): string => text.replace(/\r\n/g, '\n').trim()
 export function restoredOrigins(
   entries: readonly ThreadEntry[],
   kept: readonly StoredOrigin[],
+  saved?: ReadonlySet<string>,
 ): Map<string, MessageOrigin> {
   const wanted = kept.map((item) => cleaned(stripLegacyBotContext(item.text)))
   const out = new Map<string, MessageOrigin>()
+  // Reserve origins already present, including on a later identical message. An earlier
+  // insertion must not impersonate the sender of that message.
+  const taken = new Set<number>()
+  const unknown = new Map<string, string[]>()
+  for (const entry of entries) {
+    if (entry.kind !== 'user') continue
+    const origin = originOf(entry)
+    const text = originText(entry.content)
+    if (origin) {
+      const index = wanted.findIndex(
+        (want, i) => !taken.has(i) && want === text && isDeepStrictEqual(kept[i]!.origin, origin),
+      )
+      if (index >= 0) taken.add(index)
+    } else if (saved && text && !saved.has(entry.id)) {
+      const group = unknown.get(text) ?? []
+      group.push(entry.id)
+      unknown.set(text, group)
+    }
+  }
+  if (saved) {
+    // Insertions can be a sparse subset of the transcript. Never guess which of
+    // several identical messages carried a particular origin.
+    const remaining = new Map<string, MessageOrigin[]>()
+    for (const [i, item] of kept.entries()) {
+      if (taken.has(i)) continue
+      const text = wanted[i]!
+      const group = remaining.get(text) ?? []
+      group.push(item.origin)
+      remaining.set(text, group)
+    }
+    for (const [text, ids] of unknown) {
+      const origins = remaining.get(text)
+      if (
+        !origins ||
+        origins.length !== ids.length ||
+        !origins.every((origin) => isDeepStrictEqual(origin, origins[0]))
+      )
+        continue
+      for (const id of ids) out.set(id, origins[0]!)
+    }
+    return out
+  }
   let next = 0
   for (const entry of entries) {
     if (entry.kind !== 'user' || originOf(entry)) continue
     const text = originText(entry.content)
     if (!text) continue
     for (let i = next; i < kept.length; i++) {
+      if (taken.has(i)) continue
       const want = wanted[i]!
       if (want && (text === want || text.endsWith(`\n\n${want}`))) {
         out.set(entry.id, kept[i]!.origin)

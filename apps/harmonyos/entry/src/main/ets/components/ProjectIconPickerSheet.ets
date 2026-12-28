@@ -18,6 +18,7 @@ import type {
   ProjectIconName,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import {
   localizedProjectIconColorName,
@@ -146,8 +147,7 @@ export struct ProjectIconPickerSheet {
       this.onSaved(nextIcon ?? undefined);
       this.onDismiss();
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      this.saveError = msg.length > 0 ? msg : ps.couldNotUpdateIcon;
+      this.saveError = friendlyErrorWords(error, this.lang, ps.couldNotUpdateIcon);
     } finally {
       this.saving = false;
     }

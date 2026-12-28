@@ -18,7 +18,10 @@ import {
   type AdminStorage,
   type AdminUpdates,
 } from './host-admin'
+import { PRIVACY_SCREEN } from '@shared/yuyu/features'
+import { answerSettingsCall } from './settings-call'
 import { SettingsStore } from './settings'
+import { Sharing, type SharingDeps } from './sharing'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import enMain from '@shared/locales/en/main.json'
 import zhMain from '@shared/locales/zh-CN/main.json'
@@ -29,6 +32,7 @@ import { setLocale } from './i18n'
 import { createLogger } from './log'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
+import { forgetUnread } from './unread-files'
 
 /** The key store of a host whose test changes other settings. */
 const marketKeys = { editedBy: <T>(_from: string, edit: () => T): T => edit() }
@@ -114,6 +118,22 @@ describe('host-admin-cloud', () => {
       ...attention,
       front: { any: true, local: true, devices: ['dev-1'] },
     })
+    expect(events).toEqual([{ event: { type: 'attention', attention }, deviceId: null }])
+  })
+
+  it('forwards the observation time of a delayed plan limit notice', async () => {
+    const { admin, events } = createAdmin(await SettingsStore.load(dir))
+    const attention = {
+      kind: 'plan-limit',
+      agentId: 'codex',
+      key: 'codex:a:5h',
+      level: 'reached',
+      usedPercent: 100,
+      observedAt: 19_000,
+      title: '',
+      body: '',
+    } as const
+    admin.attention({ type: 'host:attention', ...attention })
     expect(events).toEqual([{ event: { type: 'attention', attention }, deviceId: null }])
   })
 
@@ -323,6 +343,7 @@ describe('host-admin-computer', () => {
       expect('result' in initial && (initial.result as HostSettingsPart).computerUse).toEqual({
         enabled: false,
         allowedApps: [],
+        blockedApps: [],
         pauseOnUse: true,
         stopShortcut: '',
         allowRemoteAgentAutomation: false,
@@ -332,6 +353,7 @@ describe('host-admin-computer', () => {
         computerUse: {
           enabled: true,
           allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+          blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
           pauseOnUse: false,
           stopShortcut: 'Control+Alt+Command+K',
           allowRemoteAgentAutomation: true,
@@ -342,6 +364,7 @@ describe('host-admin-computer', () => {
       expect('result' in updated && (updated.result as HostSettingsPart).computerUse).toEqual({
         enabled: true,
         allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+        blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
         pauseOnUse: false,
         stopShortcut: 'Control+Alt+Command+K',
         allowRemoteAgentAutomation: true,
@@ -354,6 +377,7 @@ describe('host-admin-computer', () => {
         expect(events[0].event.settings.computerUse).toEqual({
           enabled: true,
           allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+          blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
           pauseOnUse: false,
           stopShortcut: 'Control+Alt+Command+K',
           allowRemoteAgentAutomation: true,
@@ -656,6 +680,387 @@ describe('host-admin-remote', () => {
       { event: { type: 'attention', attention: { ...ended, ...told } }, deviceId: null },
       { event: { type: 'attention', attention: ended }, deviceId: null },
     ])
+  })
+
+  describe('remote sharing', () => {
+    const id = `art_${'A'.repeat(26)}`
+    const other = `art_${'B'.repeat(26)}`
+    const page = { id: 'abcdefghijklmnopqrst', url: 'https://a.pages.example/', bytes: 1 }
+    const second = { id: 'bcdefghijklmnopqrstu', url: 'https://b.pages.example/', bytes: 1 }
+    const request = { id, version: 1, target: 'kettu', access: 'public' }
+    const list = (pages: unknown[]) => Response.json({ pages, usage: { bytes: 2, limit: 10 } })
+
+    async function setup(fetch: SharingDeps['fetch']) {
+      const file = join(dir, 'index.html')
+      await writeFile(file, '<p>Test</p>')
+      const sharing = await Sharing.load({
+        userDataPath: dir,
+        contentDir: dir,
+        host: {
+          content: async (_, version) => ({
+            kind: 'found',
+            version: version ?? 1,
+            title: 'Test',
+            key: 'k',
+            strict: false,
+            files: [{ path: 'index.html', file, size: 11 }],
+          }),
+          artifacts: async () => null,
+        },
+        kettu: {
+          base: 'https://account.example',
+          account: () => ({ id: '6f9619ff-8b86-d011-b42d-00c04fc964ff', email: 'a@example.com' }),
+          withToken: (call) => call('test'),
+        },
+        cipher: { encrypt: async (text) => text, decrypt: async (text) => text },
+        encryptionAvailable: async () => true,
+        plainText: () => false,
+        fetch,
+        changed: (status) => admin.sharingChanged(status),
+      })
+      const { admin, events } = createAdmin(await SettingsStore.load(dir), {}, { sharing })
+      const call = (method: string, params?: unknown, device = CALLER_ID) =>
+        admin.answer(device, method, params)
+      return { sharing, call, events }
+    }
+
+    it('checks remote publish intent in queue order', async () => {
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const writes: string[] = []
+      const published = { ...page, access: 'public' }
+      const { sharing, call } = await setup(async (_, { method }) => {
+        if (method === 'GET') return list([published])
+        writes.push(method ?? '')
+        if (method === 'POST') {
+          started.resolve()
+          await release.promise
+        }
+        return Response.json(published)
+      })
+      const first = call('sharing.publish', request)
+      await started.promise
+      const retry = call('sharing.publish', request)
+      const conflicts = [
+        call('sharing.publish', { ...request, version: 2 }, OTHER_ID),
+        call('sharing.publish', { ...request, version: 2, access: 'private' }),
+        call('sharing.publish', { ...request, version: 2, target: 'cloudflare' }),
+        call('sharing.publish', { ...request, access: 'code' }),
+      ]
+      release.resolve()
+      const results = await Promise.all(conflicts)
+      await sharing.flush()
+      const current = { result: { status: { published: [{ id, version: 1, access: 'public' }] } } }
+      expect(await first).toMatchObject(current)
+      expect(await retry).toMatchObject(current)
+      expect(writes).toEqual(['POST'])
+      for (const result of results) {
+        expect(result).toMatchObject({ result: { failed: 'failed', unchanged: true } })
+      }
+      expect(await call('sharing.update', { id, version: 2 })).toMatchObject({
+        result: { status: { published: [{ id, version: 2, access: 'public' }] } },
+      })
+      expect(await call('sharing.publish', request, ANDROID_ID)).toMatchObject({
+        result: { failed: 'failed', unchanged: true },
+      })
+      expect(writes).toEqual(['POST', 'PUT'])
+      await sharing.flush()
+    })
+
+    it('ignores a list taken during a code change after both answers are lost', async () => {
+      const changing = Promise.withResolvers<void>()
+      const listed = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const current = { ...page, access: 'code', code: 'test1234' }
+      let reads = 0
+      const { sharing, call, events } = await setup(async (_, { method }) => {
+        if (method === 'POST') return Response.json(current)
+        if (method === 'PATCH') {
+          changing.resolve()
+          await listed.promise
+          current.code = 'next1234'
+          throw new Error('net::ERR_CONNECTION_RESET')
+        }
+        const snapshot = list([current])
+        // The first list follows creation. The third tries to settle the lost write.
+        if (++reads === 2) {
+          listed.resolve()
+          await release.promise
+        } else if (reads === 3) throw new Error('net::ERR_TIMED_OUT')
+        return snapshot
+      })
+      await call('sharing.publish', { ...request, access: 'code' })
+      const change = call('sharing.newCode', { id })
+      await changing.promise
+      const stale = call('sharing.refresh', undefined, OTHER_ID)
+      expect(await change).toMatchObject({ result: { failed: 'network' } })
+      events.length = 0
+      release.resolve()
+      const late = await stale
+      const pushed = events.splice(0)
+      const fresh = await call('sharing.refresh')
+      await sharing.flush()
+      const pending = { published: [{ id, code: null, unconfirmed: 'code' }] }
+      expect(late).toMatchObject({ result: pending })
+      for (const { event } of pushed) expect(event).toMatchObject({ status: pending })
+      expect(fresh).toEqual({ result: sharing.status() })
+      expect(fresh).toMatchObject({ result: { published: [{ id, code: 'next1234' }] } })
+      expect(events.at(-1)?.event).toEqual({ type: 'sharing.changed', status: sharing.status() })
+    })
+
+    it('requires confirmed access for a remote publish retry', async () => {
+      const published = { ...page, access: 'private' }
+      const writes: string[] = []
+      let online = true
+      const { sharing, call } = await setup(async (_, { method }) => {
+        if (method !== 'GET') writes.push(method ?? '')
+        if (!online) throw new Error('net::ERR_CONNECTION_RESET')
+        if (method === 'GET') return list([published])
+        if (method === 'PATCH') published.access = 'public'
+        return Response.json(published)
+      })
+      const initial = { ...request, access: 'private' }
+      await call('sharing.publish', initial)
+      online = false
+      const change = { id, access: 'public' }
+      expect(await call('sharing.setAccess', change)).toMatchObject({
+        result: { failed: 'network' },
+      })
+      expect(await call('sharing.publish', { ...initial, version: 2 })).toMatchObject({
+        result: { failed: 'failed' },
+      })
+      online = true
+      expect(await call('sharing.refresh')).toMatchObject({
+        result: { published: [{ id, access: 'private', version: 1 }] },
+      })
+      expect(await call('sharing.publish', request)).toMatchObject({ result: { failed: 'failed' } })
+      expect(await call('sharing.setAccess', change)).toMatchObject({
+        result: { status: { published: [{ id, access: 'public' }] } },
+      })
+      expect(writes).toEqual(['POST', 'PATCH', 'PATCH'])
+      await sharing.flush()
+    })
+
+    it('hides the new code while another device makes the page private', async () => {
+      const changing = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const hiding = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<void>()
+      const initial = { ...page, access: 'code', code: 'test1234' }
+      const { sharing, call, events } = await setup(async (_, { method, body }) => {
+        if (method === 'GET') return list([initial])
+        if (method === 'POST') return Response.json(initial)
+        const change = JSON.parse(body as string) as { newCode?: boolean }
+        if (change.newCode) {
+          changing.resolve()
+          await release.promise
+          return Response.json({ access: 'code', code: 'next1234' })
+        }
+        hiding.resolve()
+        await finish.promise
+        return Response.json({ access: 'private' })
+      })
+      await call('sharing.publish', { ...request, access: 'code' })
+      events.length = 0
+      const change = call('sharing.newCode', { id }, OTHER_ID)
+      await changing.promise
+      const first = events.at(-1)?.event
+      const hide = call('sharing.setAccess', { id, access: 'private' }, DESKTOP_ID)
+      release.resolve()
+      await hiding.promise
+      const answer = await change
+      const during = events.splice(0)
+      finish.resolve()
+      const result = await hide
+      await sharing.flush()
+      const pending = { published: [{ id, unconfirmed: 'code', code: null }] }
+      expect(first).toMatchObject({ type: 'sharing.changed', status: pending })
+      expect(answer).toMatchObject({ result: { status: pending } })
+      for (const { event } of during) expect(event).toMatchObject({ status: pending })
+      expect(result).toEqual({ result: { status: sharing.status() } })
+      expect(sharing.status().published[0]).toMatchObject({ access: 'private', code: null })
+      expect(sharing.status().published[0]).not.toHaveProperty('unconfirmed')
+      expect(events.at(-1)?.event).toEqual({ type: 'sharing.changed', status: sharing.status() })
+    })
+
+    it('rechecks local publish access after the previous change without masking retries', async () => {
+      const initial = { ...page, access: 'code', code: 'test1234' }
+      let patches = 0
+      const { sharing, call, events } = await setup(async (_, { method }) => {
+        if (method === 'GET') return list([initial])
+        if (method === 'POST') return Response.json(initial)
+        return Response.json(
+          ++patches === 1 ? { access: 'private' } : { access: 'code', code: 'next1234' },
+        )
+      })
+      await call('sharing.publish', { ...request, access: 'code' })
+      events.length = 0
+      const publish = () => sharing.publish(id, 1, 'kettu', 'code')
+      await publish()
+      expect(events).toEqual([])
+      const hide = call('sharing.setAccess', { id, access: 'private' })
+      const local = publish()
+      await Promise.all([hide, local])
+      await sharing.flush()
+      expect(patches).toBe(2)
+      expect(
+        events.map(({ event }) => event.type === 'sharing.changed' && event.status.published[0]),
+      ).toEqual([
+        expect.objectContaining({ access: 'code', code: null, unconfirmed: 'code' }),
+        expect.objectContaining({ access: 'private', code: null, unconfirmed: 'code' }),
+        expect.objectContaining({ access: 'code', code: 'next1234' }),
+      ])
+      expect(events.at(-1)?.event).toEqual({ type: 'sharing.changed', status: sharing.status() })
+    })
+
+    it.each(['succeeds', 'fails'])(
+      'hides the code until a local publish with new access %s',
+      async (outcome) => {
+        const updating = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        const current = { ...page, access: 'code', code: 'test1234' }
+        const writes: string[] = []
+        const { sharing, call, events } = await setup(async (_, { method }) => {
+          if (method === 'GET') return list([current])
+          writes.push(method ?? '')
+          if (method === 'PUT' && writes.length === 2) {
+            updating.resolve()
+            await release.promise
+          } else if (method === 'PUT' && outcome === 'fails') {
+            throw new Error('net::ERR_INTERNET_DISCONNECTED')
+          } else if (method === 'PATCH') {
+            current.access = 'public'
+          }
+          return Response.json(current)
+        })
+        await call('sharing.publish', { ...request, access: 'code' })
+        events.length = 0
+        const update = sharing.publish(id, 2, 'kettu', 'code')
+        await updating.promise
+        const ordinary = events.splice(0)
+        const local = sharing.publish(id, 3, 'kettu', 'public')
+        const queued = events.at(-1)?.event
+        release.resolve()
+        await update
+        const result = await local
+        await sharing.flush()
+        const pending = { published: [{ id, unconfirmed: 'public', code: null }] }
+        expect(ordinary).toEqual([])
+        expect(queued).toMatchObject({ type: 'sharing.changed', status: pending })
+        for (const { event } of events.slice(0, -1)) {
+          expect(event).toMatchObject({ status: pending })
+        }
+        expect(events.at(-1)?.event).toEqual({ type: 'sharing.changed', status: sharing.status() })
+        const after = sharing.status().published[0]
+        expect(after).not.toHaveProperty('unconfirmed')
+        if (outcome === 'succeeds') {
+          expect(result).toHaveProperty('status')
+          expect(after).toMatchObject({ access: 'public', version: 3, code: null })
+          expect(writes).toEqual(['POST', 'PUT', 'PUT', 'PATCH'])
+        } else {
+          expect(result).toHaveProperty('failed')
+          expect(after).toMatchObject({ access: 'code', version: 2, code: 'test1234' })
+          expect(writes).toEqual(['POST', 'PUT', 'PUT'])
+        }
+      },
+    )
+
+    it.each(['setAccess', 'newCode', 'unpublish'] as const)(
+      'keeps a queued %s unconfirmed during remote refresh',
+      async (action) => {
+        const updating = Promise.withResolvers<void>()
+        const updated = Promise.withResolvers<void>()
+        const changing = Promise.withResolvers<void>()
+        const changed = Promise.withResolvers<void>()
+        const protectedPage = { ...page, access: 'code', code: 'test1234' }
+        const normal = { ...second, access: 'private' }
+        let current: typeof protectedPage | null = protectedPage
+        let posts = 0
+        const { sharing, call, events } = await setup(async (_, { method }) => {
+          if (method === 'POST') return Response.json(++posts === 1 ? protectedPage : normal)
+          if (method === 'GET') return list(current ? [current, normal] : [normal])
+          if (method === 'PUT') {
+            updating.resolve()
+            await updated.promise
+            return new Response(null, { status: 204 })
+          }
+          changing.resolve()
+          await changed.promise
+          if (action === 'setAccess') {
+            return Response.json({ error: 'rate_limited' }, { status: 429 })
+          }
+          if (action === 'unpublish') {
+            current = null
+            return new Response(null, { status: 204 })
+          }
+          current = { ...protectedPage, code: 'next1234' }
+          return Response.json(current)
+        })
+        await call('sharing.publish', { ...request, access: 'code' })
+        await call('sharing.publish', { ...request, id: other, access: 'private' })
+        const update = call('sharing.update', { id, version: 2 })
+        await updating.promise
+        events.length = 0
+        const params = action === 'setAccess' ? { id, access: 'public' } : { id }
+        const change = call(`sharing.${action}`, params)
+        const notified = events.at(-1)
+        normal.access = 'public'
+        events.length = 0
+        const queued = await call('sharing.refresh')
+        const event = events[0]?.event
+        const local = sharing.status().published.find((entry) => entry.id === id)
+        updated.resolve()
+        await changing.promise
+        const active = await call('sharing.refresh')
+        changed.resolve()
+        const result = await change
+        const restored = events.at(-1)?.event
+        const completed = await call('sharing.status')
+        const settled = await call('sharing.refresh')
+        await sharing.flush()
+
+        const unconfirmed = action === 'setAccess' ? 'public' : 'code'
+        expect(notified).toMatchObject({
+          deviceId: null,
+          event: {
+            type: 'sharing.changed',
+            status: {
+              published: expect.arrayContaining([
+                expect.objectContaining({ id, unconfirmed, code: null }),
+                expect.objectContaining({ id: other, access: 'private' }),
+              ]),
+            },
+          },
+        })
+        expect(restored).toEqual({ type: 'sharing.changed', status: sharing.status() })
+        const pending = {
+          published: expect.arrayContaining([
+            expect.objectContaining({ id, unconfirmed, code: null }),
+            expect.objectContaining({ id: other, access: 'public' }),
+          ]),
+        }
+        expect(queued).toMatchObject({ result: pending })
+        expect(local?.code).toBe(protectedPage.code)
+        expect(local).not.toHaveProperty('unconfirmed')
+        expect(event).toMatchObject({ type: 'sharing.changed', status: pending })
+        expect(active).toMatchObject({ result: pending })
+        expect(await update).toMatchObject({ result: { status: pending } })
+        if (action === 'setAccess') {
+          expect(result).toMatchObject({ result: { failed: 'rate_limited', unchanged: true } })
+        } else {
+          expect(result).toHaveProperty('result.status')
+        }
+        expect(completed).toEqual(settled)
+        expect(settled).toEqual({ result: sharing.status() })
+        const after = sharing.status().published.find((entry) => entry.id === id)
+        if (current) {
+          expect(after?.code).toBe(current.code)
+          expect(after).not.toHaveProperty('unconfirmed')
+        } else {
+          expect(after).toBeUndefined()
+        }
+      },
+    )
   })
 
   describe('HostAdmin remote trust boundary', () => {
@@ -1399,6 +1804,135 @@ describe('host-admin-remote', () => {
       })
       expect(badRootChange).toMatchObject({ error: { code: 'invalid_params' } })
       expect(settings.get().general.scratchRoot).toBe(dedicatedDir)
+    })
+
+    it.each(['en', 'zh-CN'] as const)(
+      'rechecks paired settings after preflight in %s',
+      async (language) => {
+        setLocale(language)
+        const settings = await SettingsStore.load(dir)
+        settings.update({ remoteDesktop: { shareClipboard: true, autoLockOnDisconnect: false } })
+        const changed = vi.fn()
+        const owner = {
+          settings,
+          desktop: true,
+          facts: () => ({}),
+          changed,
+          beforeChange: async () => {
+            settings.update({ remoteDesktop: { shareClipboard: false } })
+          },
+        }
+        const call = {
+          kind: 'change',
+          remote: true,
+          patch: {
+            remoteDesktop: { shareClipboard: true, autoLockOnDisconnect: true },
+          },
+        }
+        const words = language === 'en' ? enMain : zhMain
+        expect(await answerSettingsCall(call, owner)).toEqual({
+          error: words.hostAdmin.settingLocalOnly,
+        })
+        expect(changed).not.toHaveBeenCalled()
+        expect(settings.get().remoteDesktop).toMatchObject({
+          shareClipboard: false,
+          autoLockOnDisconnect: false,
+        })
+        if (!PRIVACY_SCREEN) {
+          const patch = { remoteDesktop: { privacyScreen: true } }
+          expect(await answerSettingsCall({ ...call, patch }, owner)).toEqual({
+            error: words.hostAdmin.privacyUnavailable,
+          })
+        }
+        await settings.flush()
+      },
+    )
+
+    it('rejects an entire paired privacy card after preflight but allows local changes', async () => {
+      const settings = await SettingsStore.load(dir)
+      if (!PRIVACY_SCREEN) settings.update({ remoteDesktop: { privacyScreen: true } })
+      const patch = { remoteDesktop: { privacyScreen: false, defaultQuality: 'crisp' } }
+      const owner = {
+        settings,
+        desktop: true,
+        facts: () => ({}),
+        beforeChange: async () => {
+          settings.update({ remoteDesktop: { privacyScreen: true } })
+        },
+      }
+      const previous = settings.get().remoteDesktop.defaultQuality
+      const card = { kind: 'change', patch }
+      expect(await answerSettingsCall({ ...card, remote: true }, owner)).toHaveProperty('error')
+      expect(settings.get().remoteDesktop).toMatchObject({
+        privacyScreen: true,
+        defaultQuality: previous,
+      })
+      expect(await answerSettingsCall(card, owner)).toHaveProperty('result')
+      expect(settings.get().remoteDesktop).toMatchObject(patch.remoteDesktop)
+    })
+
+    it.runIf(PRIVACY_SCREEN)(
+      'prevents a stale remote privacy write after directory validation',
+      async () => {
+        const settings = await SettingsStore.load(dir)
+        const { admin } = createAdmin(settings)
+        const scratchRoot = join(dir, 'remote-scratch')
+        await mkdir(scratchRoot)
+        const pending = admin.answer(CALLER_ID, 'settings.update', {
+          patch: {
+            general: { scratchRoot },
+            remoteDesktop: { privacyScreen: false, defaultQuality: 'crisp' },
+          },
+        })
+        const newer = await admin.answer(CALLER_ID, 'settings.update', {
+          patch: { remoteDesktop: { privacyScreen: true } },
+        })
+        expect(newer).toHaveProperty('result')
+        expect(await pending).toMatchObject({ error: { code: 'forbidden' } })
+        expect(settings.get().remoteDesktop.privacyScreen).toBe(true)
+        await admin.answer(CALLER_ID, 'settings.update', {
+          patch: { remoteDesktop: { defaultQuality: 'smooth' } },
+        })
+        expect(settings.get().remoteDesktop).toMatchObject({
+          privacyScreen: true,
+          defaultQuality: 'smooth',
+        })
+      },
+    )
+
+    it.runIf(!PRIVACY_SCREEN)(
+      'hides privacy from remote reads and events while preserving the stored values',
+      async () => {
+        const settings = await SettingsStore.load(dir)
+        // Initialize the direct port before comparing settings broadcasts.
+        settings.update({ remoteDesktop: { defaultQuality: 'smooth' } })
+        const { admin, events } = createAdmin(settings)
+        const stored = { privacyScreen: true, privacyLook: 'picture' }
+        settings.update({ remoteDesktop: stored })
+        const got = await admin.answer(CALLER_ID, 'settings.get', undefined)
+        expect(JSON.stringify(got)).not.toMatch(/privacy(Screen|Look)/)
+        admin.settingsChanged(settings.get())
+        expect(events).toHaveLength(0)
+        settings.update({ remoteDesktop: { defaultQuality: 'crisp' } })
+        admin.settingsChanged(settings.get())
+        expect(events).toHaveLength(1)
+        expect(JSON.stringify(events)).not.toMatch(/privacy(Screen|Look)/)
+        expect(settings.get().remoteDesktop).toMatchObject(stored)
+      },
+    )
+
+    it.runIf(!PRIVACY_SCREEN)('rejects both hidden privacy fields from paired writes', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings)
+      for (const remoteDesktop of [{ privacyScreen: true }, { privacyLook: 'black' }]) {
+        expect(
+          await admin.answer(CALLER_ID, 'settings.update', { patch: { remoteDesktop } }),
+        ).toHaveProperty('error')
+      }
+      expect(settings.get().remoteDesktop).toMatchObject({
+        privacyScreen: false,
+        privacyLook: 'clock',
+      })
     })
 
     it('forbids remote devices from enabling remoteDesktop while allowing quality updates and disabling', async () => {
@@ -2259,7 +2793,8 @@ describe('host-admin-remote', () => {
       const publish = vi.fn(async () => ({ status: {} as never }))
       const setAccess = vi.fn(async () => ({ status: {} as never }))
       const setCode = vi.fn(async () => ({ status: {} as never }))
-      const { admin } = createAdmin(settings, {}, { sharing: { publish, setAccess, setCode } })
+      const sharing = { publish, setAccess, setCode, remoteStatus: () => ({}) as never }
+      const { admin } = createAdmin(settings, {}, { sharing })
 
       await admin.answer(CALLER_ID, 'sharing.publish', {
         id: 'art_1',
@@ -2268,7 +2803,7 @@ describe('host-admin-remote', () => {
         access: 'code',
         code: 'demo2026',
       })
-      expect(publish).toHaveBeenCalledWith('art_1', 2, 'kettu', 'code', 'demo2026')
+      expect(publish).toHaveBeenCalledWith('art_1', 2, 'kettu', 'code', 'demo2026', 'remote')
 
       await admin.answer(CALLER_ID, 'sharing.setAccess', {
         id: 'art_1',
@@ -2377,5 +2912,122 @@ describe('host-admin-remote', () => {
         },
       })
     })
+  })
+})
+
+describe('host-admin settings persistence guard (#11701)', () => {
+  const CALLER_ID = 'fedcba9876543210fedcba9876543210'
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kettu-host-admin-settings-guard-'))
+  })
+
+  afterEach(async () => {
+    forgetUnread(join(dir, 'unread', 'settings.json'))
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('rejects settings and relay-config writes when settings.json is unreadable or from a newer version', async () => {
+    const unreadDir = join(dir, 'unread')
+    await mkdir(join(unreadDir, 'settings.json'), { recursive: true })
+    const unreadSettings = await SettingsStore.load(unreadDir)
+    const reorderRelays = vi.fn(async () => {})
+    const setRelayMode = vi.fn(async () => {})
+    const useOwnRelay = vi.fn(async () => ({
+      ok: true as const,
+      url: 'https://relay.example.com',
+      pin: null,
+      version: null,
+    }))
+    const makeAdmin = (settings: SettingsStore) =>
+      new HostAdmin({
+        settings,
+        agentFolders: {} as never,
+        platform: 'linux',
+        remote: {
+          pendingDiscovery: () => null,
+          closePairing: vi.fn(),
+          measureRelays: vi.fn(async () => {}),
+          useOwnRelay,
+          reorderRelays,
+          setRelayMode,
+        } as never,
+        remoteStatus: () => ({
+          state: 'on',
+          hostName: 'Host',
+          systemName: 'Host',
+          devices: [
+            {
+              id: CALLER_ID,
+              publicKey: 'pk',
+              name: 'Laptop',
+              kind: 'desktop',
+              platform: 'darwin',
+              model: 'MacBook',
+              addedAt: 1,
+              lastConnectedAt: 1,
+              account: null,
+            },
+          ],
+          online: [CALLER_ID],
+          plainTextKey: false,
+          direct: { state: 'off' },
+          relay: { state: 'off' },
+        }),
+        info: async () => ({}) as never,
+        restart: vi.fn(),
+        sharing: null,
+        updates: null,
+        themes: {} as never,
+        marketKeys: {} as never,
+        thumbnail: null,
+        png: null,
+        remoteAlwaysOn: true,
+        allowWebRemoteAdmin: true,
+        cloudAlwaysOn: true,
+        send: vi.fn(),
+      })
+
+    const unreadAdmin = makeAdmin(unreadSettings)
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'settings.update', {
+        patch: { remote: { name: 'Should Not Save' } },
+      }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.reorderRelays', { order: ['official'] }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.setRelayMode', { mode: 'auto' }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.useOwnRelay', {
+        url: 'https://relay.example.com',
+        key: 'k',
+        pin: null,
+      }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+
+    const newerDir = join(dir, 'newer')
+    await mkdir(newerDir, { recursive: true })
+    await writeFile(join(newerDir, 'settings.json'), JSON.stringify({ version: 999 }), 'utf8')
+    const newerSettings = await SettingsStore.load(newerDir)
+    const newerAdmin = makeAdmin(newerSettings)
+    await expect(
+      newerAdmin.answer(CALLER_ID, 'settings.update', {
+        patch: { remote: { name: 'Should Not Save' } },
+      }),
+    ).resolves.toMatchObject({
+      error: { code: 'unavailable', message: expect.stringMatching(/newer version/i) },
+    })
+    await expect(
+      newerAdmin.answer(CALLER_ID, 'remote.setRelayMode', { mode: 'auto' }),
+    ).resolves.toMatchObject({
+      error: { code: 'unavailable', message: expect.stringMatching(/newer version/i) },
+    })
+    expect(reorderRelays).not.toHaveBeenCalled()
+    expect(setRelayMode).not.toHaveBeenCalled()
+    expect(useOwnRelay).not.toHaveBeenCalled()
   })
 })

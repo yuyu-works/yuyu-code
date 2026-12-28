@@ -28,14 +28,15 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { listOf, localStepName } from '@renderer/features/session/new-session/workflow-picks'
 import { cn } from '@renderer/lib/utils'
 import {
+  flowLaneEdges,
   headOf,
   intoJoin,
-  laneMiddle,
   layoutFlow,
   pathOf,
   type FlowEdge,
   type FlowMetrics,
 } from './flow-layout'
+import { useEdgeLabelSizes } from './use-edge-label-sizes'
 import { outcomeTitle, whoPicksText } from './model'
 import { Phrase } from './phrase'
 
@@ -65,6 +66,8 @@ const COMPACT_PARALLEL_METRICS: FlowMetrics = {
 }
 
 const MIN_FIT = 0.72
+const CHART_LABEL_CLASS =
+  'max-w-60 truncate rounded px-1 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none whitespace-nowrap'
 
 export interface WorkflowChartProps {
   workflow: Workflow
@@ -119,19 +122,38 @@ export const WorkflowChart = memo(function WorkflowChart({
     [workflow],
   )
 
+  const laneEdges = useMemo(() => flowLaneEdges(drawn), [drawn])
+  const labelEntries = useMemo(
+    () =>
+      laneEdges.flatMap((edge) => {
+        if ((!edge.back && edge.to !== 'end:dropped') || edge.outcomes.length === 0) return []
+        const text = edge.outcomes
+          .map((o) => outcomeTitle(workflow, edge.from, o))
+          .join(t('tasks:or'))
+        return text ? [{ id: edge.id, text }] : []
+      }),
+    [laneEdges, workflow, t],
+  )
+  const { labelSizeOf, probe: labelProbe } = useEdgeLabelSizes(labelEntries, CHART_LABEL_CLASS, {
+    fontSize: 10,
+    padX: 8,
+    height: 14,
+    maxWidth: 240,
+  })
+
   const { layout, metrics } = useMemo(() => {
-    const probe = layoutFlow(drawn, STANDARD_METRICS)
+    const probe = layoutFlow(drawn, STANDARD_METRICS, { labelSizeOf })
     const rowCounts = new Map<number, number>()
     for (const node of probe.nodes) rowCounts.set(node.row, (rowCounts.get(node.row) ?? 0) + 1)
     const maxParallel = Math.max(1, ...rowCounts.values())
     if (maxParallel >= 2 && room > 0 && probe.width > room - 16) {
       return {
-        layout: layoutFlow(drawn, COMPACT_PARALLEL_METRICS),
+        layout: layoutFlow(drawn, COMPACT_PARALLEL_METRICS, { labelSizeOf }),
         metrics: COMPACT_PARALLEL_METRICS,
       }
     }
     return { layout: probe, metrics: STANDARD_METRICS }
-  }, [drawn, room])
+  }, [drawn, labelSizeOf, room])
 
   const fit = room > 0 ? Math.min(1, Math.max(MIN_FIT, (room - 16) / layout.width)) : 1
 
@@ -151,10 +173,11 @@ export const WorkflowChart = memo(function WorkflowChart({
     <div
       ref={box}
       className={cn(
-        'flex max-h-[380px] min-w-0 justify-center overflow-auto scrollbar-gutter-stable rounded-xl bg-(--bg-code-block) bg-[radial-gradient(var(--thread-line-strong)_0.8px,transparent_1px)] bg-size-[14px_14px] px-2 py-2',
+        'relative flex max-h-[380px] min-w-0 justify-center overflow-auto scrollbar-gutter-stable rounded-xl bg-(--bg-code-block) bg-[radial-gradient(var(--thread-line-strong)_0.8px,transparent_1px)] bg-size-[14px_14px] px-2 py-2',
         className,
       )}
     >
+      {labelProbe}
       {room > 0 && (
         <div
           ref={chartRef}
@@ -210,12 +233,13 @@ export const WorkflowChart = memo(function WorkflowChart({
             {layout.edges.map((edge) => {
               const text = labelOf(edge)
               if (!text) return null
-              const [lx, ly] = laneMiddle(edge.points)
+              const [lx, ly] = edge.label
               return (
                 <span
                   key={`lbl:${edge.id}`}
                   className={cn(
-                    'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-(--bg-code-block) px-1 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none whitespace-nowrap',
+                    'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 bg-(--bg-code-block)',
+                    CHART_LABEL_CLASS,
                     edge.back ? 'text-warning' : 'text-(--thread-muted)',
                   )}
                   style={{ left: lx, top: ly }}
@@ -343,14 +367,7 @@ function StepTile({
   const name = localStepName(workflow, step.id)
   const mode = stepModeOf(step)
   const line = stepLine(tools, step, t)
-  const titles = toolTitles(tools, step)
   const stepNum = String(index + 1).padStart(2, '0')
-  const who =
-    mode === 'input'
-      ? t('workflow.card.tip.yours')
-      : index === 0 && agentId
-        ? t('workflow.card.tip.first', { agent: agentName })
-        : t('workflow.card.tip.picks', { who: whoPicksText({ workflow, pins: {} }, step.id) })
 
   return (
     <HoverCard>
@@ -392,42 +409,85 @@ function StepTile({
           {t(`newSession.workflow.mode.${mode}`)}
         </span>
       </HoverCardTrigger>
-      <HoverCardContent side="right" align="start" sideOffset={8} className="w-72 p-3">
-        <div className="flex flex-col gap-1.5 text-meta leading-relaxed">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-ui font-medium text-primary">
-              {stepNum} {name}
-            </span>
-            <span
-              className={cn(
-                'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-                modeBadgeTone(mode),
-              )}
-            >
-              {t(`newSession.workflow.mode.${mode}`)}
-            </span>
-          </div>
-          {step.prompt && (
-            <span className="line-clamp-5 whitespace-pre-line text-secondary">{step.prompt}</span>
-          )}
-          {mode === 'review' && (
-            <span className="text-secondary">{t('workflow.card.tip.see')}</span>
-          )}
-          {step.host && !isLocalHostAlias(step.host) && (
-            <span className="text-secondary">
-              {t('tasks:flow.onHost', { host: step.host })}
-              {step.project ? ` · ${step.project}` : ''}
-            </span>
-          )}
-          {titles.length > 0 && (
-            <span className="text-secondary">
-              {t('workflow.card.node.uses', { tools: listOf(titles) })}
-            </span>
-          )}
-          <span className="text-tertiary">{who}</span>
-        </div>
-      </HoverCardContent>
+      <StepTip
+        workflow={workflow}
+        tools={tools}
+        step={step}
+        index={index}
+        agentId={agentId}
+        agentName={agentName}
+      />
     </HoverCard>
+  )
+}
+
+/** What a step is told and who does it, beside its tile. */
+export function StepTip({
+  workflow,
+  tools,
+  step,
+  index,
+  agentId,
+  agentName,
+  doer,
+  side = 'right',
+}: {
+  workflow: Workflow
+  tools: readonly SuggestedTool[]
+  step: WorkflowStep
+  index: number
+  agentId: AgentId | null
+  agentName: string
+  /** Who does it, when that is settled before it starts. */
+  doer?: string
+  side?: 'right' | 'top'
+}) {
+  const { t } = useTranslation(['session', 'tasks'])
+  const name = localStepName(workflow, step.id)
+  const mode = stepModeOf(step)
+  const titles = toolTitles(tools, step)
+  const stepNum = String(index + 1).padStart(2, '0')
+  const who =
+    mode === 'input'
+      ? t('workflow.card.tip.yours')
+      : (doer ??
+        (index === 0 && agentId
+          ? t('workflow.card.tip.first', { agent: agentName })
+          : t('workflow.card.tip.picks', { who: whoPicksText({ workflow, pins: {} }, step.id) })))
+  return (
+    <HoverCardContent side={side} align="start" sideOffset={8} className="w-72 p-3">
+      <div className="flex flex-col gap-1.5 text-meta leading-relaxed">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-ui font-medium text-primary">
+            {stepNum} {name}
+          </span>
+          <span
+            className={cn(
+              'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
+              modeBadgeTone(mode),
+            )}
+          >
+            {t(`newSession.workflow.mode.${mode}`)}
+          </span>
+        </div>
+        {step.prompt && (
+          <span className="line-clamp-5 whitespace-pre-line text-secondary">{step.prompt}</span>
+        )}
+        {mode === 'review' && <span className="text-secondary">{t('workflow.card.tip.see')}</span>}
+        {step.host && !isLocalHostAlias(step.host) && (
+          <span className="text-secondary">
+            {t('tasks:flow.onHost', { host: step.host })}
+            {step.project ? ` · ${step.project}` : ''}
+          </span>
+        )}
+        {titles.length > 0 && (
+          <span className="text-secondary">
+            {t('workflow.card.node.uses', { tools: listOf(titles) })}
+          </span>
+        )}
+        <span className="text-tertiary">{who}</span>
+      </div>
+    </HoverCardContent>
   )
 }
 

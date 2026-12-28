@@ -333,7 +333,7 @@ private struct SetupOutputSheet: View {
       .defaultScrollAnchor(.top, for: .alignment)
       .defaultScrollAnchor(.bottom, for: .initialOffset)
       .defaultScrollAnchor(.bottom, for: .sizeChanges)
-      .navigationTitle("Worktree setup output")
+      .yuyuNavigationTitle(Text("Worktree setup output"), ground: Color(.systemBackground))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
@@ -363,7 +363,7 @@ struct WorktreeGoneBar: View {
 
   var body: some View {
     NoComposerBar(icon: .branch) {
-      if case .notice = model.botWorkFailure {
+      if model.botWorkRetry?.recreatesWorktree == true {
         Text(
           "This session's worktree and its branch were removed. Retry runs the request again in a new worktree.",
           tableName: "Yuyu")
@@ -414,6 +414,8 @@ struct SignInNeededCard: View {
       }
       if model.botWorkFailure == .startup {
         BotWorkRetryActions(model: model, failure: .startup)
+      } else if let retry = model.botWorkRetry {
+        BotWorkSwitchButton(model: model, retry: retry)
       }
     }
     .font(.system(size: 15))
@@ -506,21 +508,12 @@ struct HeldOutsideBar: View {
 /// In the composer's place while the computer is away, with an optional Continue on another computer button.
 struct AwayBar: View {
   let host: HostModel
-  let since: Date?
   var continueOnAnother: (() -> Void)? = nil
 
   var body: some View {
     VStack(spacing: 8) {
-      NoComposerBar(icon: .wifiOff) {
-        if let since {
-          Text(
-            "\(Text(verbatim: host.displayName).fontWeight(.medium).foregroundStyle(Palette.ink)) is not connected: offline since \(OfflineCapsule.time(since)). You can send messages again once it is back."
-          )
-        } else {
-          Text(
-            "\(Text(verbatim: host.displayName).fontWeight(.medium).foregroundStyle(Palette.ink)) is not connected. You can send messages again once it is back."
-          )
-        }
+      ReadOnlyBar(message: Text("Offline. You can keep chatting once it is back.", tableName: "Yuyu")) {
+        ReconnectButton(host: host)
       }
       if let continueOnAnother {
         Button(action: continueOnAnother) {

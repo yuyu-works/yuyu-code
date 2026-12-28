@@ -8,6 +8,8 @@ import { protocolOf, type AgentDefinition, type AgentProtocol } from './catalog'
 import { CODEX_DRIVER } from './codex/driver'
 import { DSH_DRIVER } from './dsh/driver'
 import type { AgentDriver } from './driver'
+import { HostError } from './errors'
+import { t } from './i18n'
 import { heldBack, inNpmRange, letThrough, type HarnessRule } from './harness-manifest'
 import { OPENCODE_SERVER_DRIVER } from './opencode/driver'
 import { PI_DRIVER } from './pi/driver'
@@ -21,6 +23,13 @@ export const DRIVERS: Readonly<Record<AgentProtocol, AgentDriver>> = {
   'cline-sdk': CLINE_SDK_DRIVER,
   'codex-app-server': CODEX_DRIVER,
   'dsh-sdk': DSH_DRIVER,
+  // yuyu: ours. A restored definition must not start a hosted Bot behind the RPC gate.
+  external: {
+    kind: 'hosted',
+    connect: ({ def }) => {
+      throw new HostError('unavailable', t('agent.notAvailable', { agent: def.name }))
+    },
+  },
   'opencode-server': OPENCODE_SERVER_DRIVER,
   'pi-rpc': PI_DRIVER,
   'zcode-cli': ZCODE_DRIVER,

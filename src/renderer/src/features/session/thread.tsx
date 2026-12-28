@@ -65,6 +65,8 @@ import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
 import { entryFrom, findRenderedItem, firstEntryOf, useKeptPageScroll } from './kept-page-scroll'
 import { LimitReachedNotice } from './limit-reached-part'
+import { useSideChat } from '@renderer/features/side-window/side-context'
+import { SideMarks } from '@renderer/features/side-window/side-marks'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
 import { hoverReply } from './reply-hover'
@@ -312,7 +314,7 @@ const ThreadItem = memo(function ThreadItem({
         // content-visibility's paint containment clips at the item's edge, but a card's shadow
         // reaches past it: the farthest is `--artifact-card-shadow-hover`, 16 px down with a
         // 36 px blur. Fold lines, tool rows and their focus rings need 10 px.
-        '[overflow-clip-margin:52px]',
+        '[overflow-clip-margin:52px] empty:pt-0',
         // An open Popover, sticky expanded block, or elevated approval card marks its enclosing
         // item so paint containment lifts without per-item `:has(...)` subtree invalidation.
         'data-[popover-open]:[content-visibility:visible]',
@@ -834,6 +836,7 @@ export const Thread = memo(function Thread({
   locked?: boolean
 }) {
   const { t } = useTranslation(['session', 'common'])
+  const inSide = useSideChat() !== null
   const autoCollapseAfterTurn = useSettingsStore(
     (s) => s.settings.thread.autoCollapseAfterTurn ?? DEFAULT_SETTINGS.thread.autoCollapseAfterTurn,
   )
@@ -2432,6 +2435,7 @@ export const Thread = memo(function Thread({
                 content={content}
                 jumps={jumps}
               />
+              {!inSide && <SideMarks sessionId={sessionId} />}
             </MessageScrollerContent>
           </div>
         </MessageScrollerViewport>
@@ -2445,13 +2449,15 @@ export const Thread = memo(function Thread({
         />
         <JumpToLatest sessionId={sessionId} working={working} onJump={jumpToEnd} />
         <OlderLoading sessionId={sessionId} />
-        <MessageOutline
-          sessionId={sessionId}
-          working={working}
-          viewport={viewport}
-          content={content}
-          jumps={jumps}
-        />
+        {!inSide && (
+          <MessageOutline
+            sessionId={sessionId}
+            working={working}
+            viewport={viewport}
+            content={content}
+            jumps={jumps}
+          />
+        )}
         <RevealTarget sessionId={sessionId} viewport={viewport} content={content} jumps={jumps} />
         <FindInSession
           key={`find-${sessionId}`}

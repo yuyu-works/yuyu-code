@@ -5,9 +5,10 @@ import {
   extractAuthorInitials,
   pickAuthorPalette,
   useCommitAuthorAvatar,
+  type UseCommitAuthorAvatarOptions,
 } from './commit-author-avatar'
 
-export interface CommitAuthorAvatarProps {
+export interface CommitAuthorAvatarProps extends UseCommitAuthorAvatarOptions {
   name: string
   email: string
   size?: 18 | 20
@@ -18,9 +19,20 @@ export const CommitAuthorAvatar = memo(function CommitAuthorAvatar({
   name,
   email,
   size = 18,
+  projectPath,
+  commitOid,
+  onRemote,
+  isGitHubRepo,
+  active = true,
   className,
 }: CommitAuthorAvatarProps) {
-  const picture = useCommitAuthorAvatar(email)
+  const picture = useCommitAuthorAvatar(email, {
+    projectPath,
+    commitOid,
+    onRemote,
+    isGitHubRepo,
+    active,
+  })
   const initials = useMemo(() => extractAuthorInitials(name, email), [name, email])
   const palette = useMemo(() => pickAuthorPalette(name, email), [name, email])
   const state = picture ? 'image' : picture === null ? 'initials' : 'loading'

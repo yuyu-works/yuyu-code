@@ -12,6 +12,7 @@
 // - Streamlined composer with enabled `@` mentions (project files + plugins), `/` slash commands,
 //   and camera/photo/file attachments.
 
+import { yuyuAgentText } from '../yuyu/YuyuAgentText';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
@@ -20,6 +21,7 @@ import type {
   ArtifactSummary,
   BoundModelProvider,
   HostSummary,
+  ModelWords,
   SessionCommand,
   SessionConfig,
   SessionProviderView,
@@ -35,9 +37,9 @@ import type {
 import {
   insertMentionSign,
   orderPinnedProjects,
+  optionTakes,
   picksFullAccess,
   isBooleanOption,
-  resolveSessionProviderModelLabel,
   resolveDraftSessionConfig,
   sanitizeDraftPicks,
   smartSwitchComputerSelection,
@@ -58,13 +60,16 @@ import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { DraftOptions } from '../state/ComposerDrafts';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import {
-  chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole, SessionRoleDraft, withManualOption,
+  CarriedDocument, CarriedWork, chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole,
+  SessionRoleDraft, withManualOption,
 } from '../state/SessionRoles';
 import { roleText } from '../yuyu/YuyuRoleText';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import type {
   AgentStartOptions,
   HostWireEvent,
   LiveAgent,
+  LiveAgentStatus,
   LiveProject,
   PluginRefSource,
 } from '../state/LiveSessions';
@@ -152,6 +157,17 @@ export struct NewSessionPage {
       this.prompt = recoveredText;
       const owner = this.shareId ? undefined : this.store.newSessionDraftHost();
       if (owner && owner !== this.hostId) void this.chooseHost(owner, false);
+      else if (owner && this.restoreDraftAccount(owner) && this.optionsReady) {
+        // Do not save the placeholder selection while replacing it, or reuse its preparation.
+        this.optionsReady = false;
+        this.needsAccountChoice = false;
+        this.selectedRole = null;
+        this.draftProviderSet = false;
+        this.draftProvider = null;
+        this.restoreOptions();
+        this.optionsReady = true;
+        void this.prepare();
+      }
     }
     if (!this.shareId) return;
     this.sharedTiles = this.shareBox?.items ?? [];
@@ -206,6 +222,9 @@ export struct NewSessionPage {
   @State gitChangeCount: number = 0;
   @State @Watch('keepOptions') picks: Map<string, string | boolean> = new Map();
   @State preparedId: string = '';
+  @State @Watch('keepOptions') private draftEffortId: string = '';
+  private opening?: Promise<void>;
+  private pendingOptions: Map<string, Promise<boolean>> = new Map();
   @State @Watch('keepOptions') draftProviderSet: boolean = false;
   @State @Watch('keepOptions') draftProvider: SessionProviderView | null = null;
   @State loading: boolean = false;
@@ -225,10 +244,20 @@ export struct NewSessionPage {
   private mentionGen: number = 0;
 
   private visible: boolean = false;
+  @State private explicitAgent: boolean = false;
+  @State private accountId: string = '';
+  private pickedAccount?: () => boolean;
+  private pickedConnection: number = -1;
+  @State private needsAccountChoice: boolean = false;
+  private preparedCurrent?: () => boolean;
   // A pane can be recreated under the lock screen. Ignore input until its own draft is back.
   @State private draftPending: boolean = false;
-  // False while a computer's agents and projects load: what the page shows then was not chosen.
-  private optionsReady: boolean = false;
+  /** What a workflow made, to go along with the first message. */
+  @State private documents: CarriedDocument[] = [];
+  @State private room: number = 0;
+  // The account prompt first renders before the list arrives. Observe readiness so it can
+  // start tracking the chosen account once loading finishes.
+  @State private optionsReady: boolean = false;
   private initialWorkflowApplied: boolean = false;
   private workflowOwner: string = '';
   private hostOnline: boolean = false;
@@ -273,6 +302,20 @@ export struct NewSessionPage {
     this.restoreDraft();
   }
 
+  // A retry can finish with the editor open or when the same route is rebuilt.
+  private restoreDraftAccount(hostId: string): boolean {
+    const saved = this.store.draftOptions(this.draftId());
+    if (!saved?.agentId || saved.hostId !== hostId) return false;
+    const route = this.currentRoleDraft();
+    if (route) {
+      if (JSON.stringify(route.options) === JSON.stringify(saved)) return false;
+      route.options = saved;
+      route.selected = undefined;
+      route.needsProject = false;
+    }
+    return true;
+  }
+
   private restoreDraft(): void {
     this.draftPending = !this.routeCurrent() || (!!this.shareId && !this.store.hasSharedDraft(this.shareId));
     if (this.draftPending) return;
@@ -286,13 +329,26 @@ export struct NewSessionPage {
       return;
     }
     const route = this.currentRoleDraft();
-    const saved = route?.options;
+    let saved = route?.options;
     if (route?.trial) {
       this.prompt = route.trial.text;
+      this.documents = route.trial.carried?.documents ?? [];
     } else {
       this.ownerDraftId = this.store.newSessionDraftId;
       this.ownerRevision = this.store.newDraftRevision;
       this.prompt = this.store.newSessionText(this.tilesChanged);
+      if (saved?.hostId && this.restoreDraftAccount(saved.hostId)) saved = route?.options;
+      // Resolve a fresh route before applying another computer's project or workflow.
+      const target = saved?.hostId ?? route?.selected?.hostId ?? (this.initialHostId || this.store.selectedHostId);
+      const upload = target && this.ownerDraftId ? this.store.blockingNewDraftUpload(target) : undefined;
+      if (upload) {
+        saved = upload;
+        if (route) {
+          route.options = upload;
+          route.selected = undefined;
+          route.needsProject = false;
+        }
+      }
     }
     if (saved) {
       this.noProject = saved.noProject === true;
@@ -312,6 +368,7 @@ export struct NewSessionPage {
     // A route can still name the default computer chosen before its files could be read.
     const draftHost = route?.trial ? undefined : this.store.newSessionDraftHost(!!saved);
     const owner = this.hosts.some((h: HostSummary): boolean => h.id === draftHost) ? draftHost : undefined;
+    // chooseHost selects this computer's draft before restoring its account and files.
     const selected = (saved ? draftHost ?? saved.hostId : undefined) ?? route?.selected?.hostId
       ?? (this.initialHostId.length > 0 ? this.initialHostId : undefined)
       ?? owner ?? this.store.selectedHostId ?? this.onlineHosts()[0]?.id ?? this.hosts[0]?.id;
@@ -331,7 +388,8 @@ export struct NewSessionPage {
     this.roleRequest++;
     this.roleEvents?.();
     this.roleEvents = null;
-    this.keepOptions();
+    if (this.optionsReady) this.keepOptions();
+    else this.keepUploadProject();
     this.optionsReady = false;
     const trial = this.roleDraft?.trial;
     if (trial) {
@@ -354,14 +412,39 @@ export struct NewSessionPage {
     return this.roleDraft !== undefined && this.roleDraft.owner === this.store.workflowOwner() ? this.roleDraft : undefined;
   }
 
+  // An upload can outlive the page before agents load. Only the route's explicit project
+  // is known then. Keep the agent's choices, but not another project's worktree or workflow.
+  private keepUploadProject(): void {
+    const id = this.ownerDraftId;
+    if (!id || !this.shareCurrent() || this.currentRoleDraft()?.options || this.hostId !== this.initialHostId ||
+      (!this.initialProjectPath && !this.initialNoProject) || this.tiles().length === 0) return;
+    const options: DraftOptions = {
+      hostId: this.hostId, projectPath: this.projectPath ?? undefined, noProject: this.noProject,
+    };
+    const saved = this.store.draftOptions(id);
+    if (saved && saved.hostId === this.hostId) {
+      if (saved.projectPath === options.projectPath && !!saved.noProject === this.noProject) return;
+      options.agentId = saved.agentId;
+      options.accountId = saved.accountId;
+      options.automaticAgent = saved.automaticAgent;
+      options.picks = saved.picks;
+      options.provider = saved.provider;
+    }
+    this.store.setDraftOptions(id, options);
+  }
+
   keepOptions(): void {
-    if (!this.optionsReady || !this.shareCurrent()) return;
+    if (!this.optionsReady || this.needsAccountChoice || !this.shareCurrent()) return;
     const picks: Record<string, string | boolean> = {};
     this.picks.forEach((value: string | boolean, key: string): void => { picks[key] = value; });
     const draft = this.currentRoleDraft();
+    const agent = this.explicitAgent || this.accountId || this.selectedRole !== null ? this.agentId : undefined;
     const options: DraftOptions = {
       hostId: this.hostId,
-      agentId: this.agentId,
+      agentId: agent,
+      automaticAgent: agent && !this.explicitAgent && this.selectedRole === null ? true : undefined,
+      accountId: this.explicitAgent ? this.accountId || undefined :
+        this.accountId || (agent ? this.store.sessionLoginId(this.hostId, agent) : undefined),
       projectPath: this.projectPath ?? undefined,
       noProject: this.noProject,
       picks,
@@ -377,6 +460,7 @@ export struct NewSessionPage {
     if (draft) {
       draft.selected = this.selectedRole ?? undefined;
       draft.options = options;
+      draft.draftEffortId = this.draftEffortId || undefined;
       draft.needsProject = this.projectMissingOnSwitch;
     }
     if (!draft?.trial) this.store.setDraftOptions(this.draftId(), options);
@@ -411,10 +495,15 @@ export struct NewSessionPage {
       this.worktreeChoice = { mode: saved.worktree.mode, base: saved.worktree.base, branch: saved.worktree.branch };
     }
     // A new choice on the share sheet supersedes the previous agent and its provider and options.
-    if (shareAgentId && saved.agentId !== shareAgentId) return;
-    if (saved.agentId === undefined || !this.agents.some((a: LiveAgent): boolean => a.id === saved.agentId)) return;
+    if (this.shareId && !(saved.automaticAgent && !shareAgentId) &&
+      (saved.agentId !== shareAgentId || (saved.accountId ?? '') !== this.accountId)) return;
+    if (!saved.agentId || (saved.automaticAgent && saved.agentId !== this.defaultAgentIdFor(this.hostId))) return;
+    this.explicitAgent = !saved.automaticAgent;
+    this.pickedAccount = undefined;
+    this.accountId = saved.accountId ?? '';
     this.agentId = saved.agentId;
     this.picks = new Map<string, string | boolean>(Object.entries(saved.picks ?? {}));
+    this.draftEffortId = route?.draftEffortId ?? '';
     const provider = saved.provider;
     if (provider === null || (provider !== undefined &&
       this.store.providerForHost(this.hostId, provider.providerId) !== undefined)) {
@@ -465,17 +554,59 @@ export struct NewSessionPage {
   }
 
   private syncAgentsFromStore(): void {
-    const byHost = this.store.hostAgentsByHost;
-    const latest = byHost !== undefined ? byHost[this.hostId] : undefined;
+    if (!this.optionsReady || this.starting) return;
+    const latest = this.store.hostAgentsByHost[this.hostId];
     if (latest === undefined) return;
     this.agents = latest;
-    if ((this.agentId.length === 0 || !latest.some((a: LiveAgent): boolean => a.id === this.agentId)) && latest.length > 0) {
-      const defaultAgentId = this.defaultAgentIdFor(this.hostId);
-      this.agentId = defaultAgentId.length > 0 && latest.some((a: LiveAgent): boolean => a.id === defaultAgentId)
-        ? defaultAgentId
-        : latest[0].id;
-      void this.prepare();
+    if (this.accountUnavailable() || (this.preparedCurrent && !this.preparedCurrent())) {
+      this.discardCurrentPrepared(this.hostId);
     }
+    if (this.needsAccountChoice || this.explicitAgent || this.selectedRole !== null) return;
+    const preferred = this.defaultAgentIdFor(this.hostId);
+    if (preferred === this.agentId) return;
+    this.discardCurrentPrepared(this.hostId);
+    this.accountId = '';
+    this.pickedAccount = undefined;
+    this.agentId = preferred;
+    if (this.shareId && preferred) this.selectAccount(preferred, false);
+    this.resetPicksKeepingReadOnly();
+    this.draftProviderSet = false;
+    this.draftProvider = null;
+    void this.prepare();
+  }
+
+  private removalRevision(): number {
+    return this.store.removalRevision?.[this.hostId] ?? 0;
+  }
+
+  private selectAccount(agentId: string, explicit: boolean = true): void {
+    this.pickedAccount = this.store.hostAccountGuard(this.hostId, agentId, (): boolean => true);
+    this.pickedConnection = this.store.hostConnectionGeneration(this.hostId);
+    this.accountId = this.store.sessionLoginId(this.hostId, agentId) ?? '';
+    this.explicitAgent = explicit;
+  }
+
+  private accountUnavailable(): boolean {
+    if (this.needsAccountChoice) return true;
+    if (!this.agentId) return false;
+    if (!this.explicitAgent && this.store.needsSessionAccountPick(this.hostId)) return true;
+    if (this.explicitAgent || this.accountId) {
+      if (this.pickedAccount && this.pickedConnection === this.store.hostConnectionGeneration(this.hostId)) {
+        if (!this.pickedAccount()) return true;
+      } else if (!this.accountId || this.store.sessionLoginId(this.hostId, this.agentId) !== this.accountId) {
+        return true;
+      }
+    }
+    const live = this.store.hostAgentsByHost[this.hostId];
+    return (live !== undefined && !live.some((a: LiveAgent): boolean => a.id === this.agentId)) ||
+      (this.explicitAgent && !this.agents.some((a: LiveAgent): boolean => a.id === this.agentId)) ||
+      this.store.sessionAgentUnavailable(this.hostId, this.agentId);
+  }
+
+  private selectionCurrent(hostId: string, agentId: string): boolean {
+    return this.visible && this.hostId === hostId && this.agentId === agentId &&
+      this.shareCurrent() && !this.accountUnavailable() && this.store.sessionAgentCurrent(hostId, agentId,
+        this.explicitAgent || this.selectedRole !== null);
   }
 
   private pickerProjects(): LiveProject[] {
@@ -505,7 +636,7 @@ export struct NewSessionPage {
       this.agents,
       this.store.hostRichAgentsByHost[this.hostId] ?? [],
       this.store.allAgentsByHost[this.hostId] ?? [],
-      this.defaultAgentIdFor(this.hostId),
+      this.store.configuredStartAgentId(this.hostId),
       this.lang(),
       this.store.providersForHost(this.hostId),
       this.store.agentProvidersByHost[this.hostId] ?? {},
@@ -559,20 +690,21 @@ export struct NewSessionPage {
     return this.isOfficialDisabled() && this.effectiveProvider() === null && this.boundProviders().length === 0;
   }
 
-  private activeProviderName(): string {
-    const prov = this.effectiveProvider();
-    if (prov === null) return '';
-    return this.store.providerForHost(this.hostId, prov.providerId)?.name ?? prov.providerId;
-  }
-
-  private activeProviderModelName(): string {
-    const prov = this.effectiveProvider();
-    if (prov === null) return '';
-    return resolveSessionProviderModelLabel(prov, this.store.providersForHost(this.hostId));
+  private chosenModelWords(): ModelWords | null {
+    return this.store.chosenModelWords(this.hostId, this.agentId, this.effectiveProvider(), this.effectiveConfig());
   }
 
   private handlePickProvider(provider: SessionProviderView | null, officialModelId?: string): void {
+    if (this.starting) return;
     if (provider === null && this.store.isOfficialDisabled(this.hostId, this.agentId)) return;
+    if (this.accountUnavailable()) return;
+    if (!this.explicitAgent) this.selectAccount(this.agentId);
+    if (provider !== null && this.draftEffortId) {
+      const picks = new Map(this.picks);
+      picks.delete(this.draftEffortId);
+      this.picks = picks;
+      this.draftEffortId = '';
+    }
     if (this.selectedRole !== null) this.selectedRole = withManualOption(this.selectedRole, 'model');
     if (provider === null) {
       const switchingSource = this.effectiveProvider() !== null;
@@ -686,12 +818,24 @@ export struct NewSessionPage {
       return;
     }
     const previousHost = this.hostId;
+    // Snapshot the editor before switching drafts or reloading this computer. Recovery may
+    // already have replaced the draft with another computer's files and options.
+    if (this.ownerDraftId && previousHost && (userInitiated || previousHost === id)) this.keepOptions();
     const restored = !!this.ownerDraftId && this.store.selectNewDraftHost(id, userInitiated, !previousHost);
+    if (restored === undefined) return;
     if (restored) this.prompt = this.store.draftText(this.draftId());
-    const isRealSwitch = !restored && userInitiated && previousHost.length > 0 && previousHost !== id;
+    const returning = this.needsAccountChoice && this.savedOptions()?.hostId === id;
+    const isRealSwitch = !restored && !returning && userInitiated && previousHost.length > 0 && previousHost !== id;
     const prevProjectPath = this.noProject ? null : (this.project()?.path ?? this.projectPath);
     const prevProjectName = this.project()?.name ?? '';
     const prevAgentId = this.agentId;
+    const wasExplicit = this.explicitAgent;
+    // Do not carry an unavailable draft to the other computer's default account.
+    this.needsAccountChoice = !restored && !returning && (this.needsAccountChoice ||
+      (isRealSwitch && (wasExplicit ? this.accountUnavailable() : !this.optionsReady && !!this.savedOptions()?.agentId)));
+    this.explicitAgent = false;
+    this.accountId = '';
+    this.pickedAccount = undefined;
     const prevAgentName = this.agents.find((a: LiveAgent): boolean => a.id === prevAgentId)?.name ?? prevAgentId;
 
     this.generation++;
@@ -716,7 +860,10 @@ export struct NewSessionPage {
     }
     const route = this.currentRoleDraft();
     if (route && this.ownerDraftId && (restored || (!userInitiated && route.options && route.options.hostId !== id))) {
-      route.options = this.store.draftOptions(this.ownerDraftId) ?? { hostId: id };
+      // A fresh route still owns its explicit project selection.
+      if (previousHost || route.options) {
+        route.options = this.store.draftOptions(this.ownerDraftId) ?? { hostId: id };
+      }
       route.selected = undefined;
       route.needsProject = false;
     } else if (isRealSwitch && route) {
@@ -729,7 +876,7 @@ export struct NewSessionPage {
       if (trial.box?.hostId !== id) trial.box = this.store.makeAttachmentDraft(id, [], (): void => trial.changed?.());
       trial.changed = this.trialChanged;
       this.trialChanged();
-    } else if (!isRealSwitch && !this.shareId) {
+    } else if (!this.shareId) {
       this.store.restoreAttachments(this.draftId(), id);
     }
     this.agents = [];
@@ -745,6 +892,7 @@ export struct NewSessionPage {
     this.cachedProjectFilePaths = [];
     this.cachedProjectFileKey = '';
     this.discardCurrentPrepared(previousHost);
+    this.draftEffortId = '';
     this.picks = new Map();
     this.worktreeChoice = { mode: 'local', base: '', branch: '' };
     // A connection change can arrive just after the send failed.
@@ -759,11 +907,13 @@ export struct NewSessionPage {
     }
     void this.loadRoles();
     void this.store.refreshWorkflows(id);
-    void this.store.refreshAgentOptions(id);
     void this.store.refreshPluginRefs(id);
     const providersLoad = this.store.refreshHostModelProviders(id);
     try {
+      const settings = this.store.hostSettingsByHost[id] === undefined
+        ? this.store.refreshHostSettings(id) : undefined;
       const agents = await this.store.availableAgents(id);
+      void this.store.refreshAgentOptions(id);
       let projects: LiveProject[] = [];
       try {
         projects = await this.store.listProjects(id);
@@ -771,6 +921,7 @@ export struct NewSessionPage {
         projects = [];
       }
       await providersLoad;
+      await settings;
       if (!this.visible || generation !== this.generation || this.hostId !== id || !this.shareCurrent()) return;
       const activeProjects = projects.filter((p: LiveProject): boolean => !p.missing && p.archivedAt === undefined);
       this.agents = agents;
@@ -782,16 +933,19 @@ export struct NewSessionPage {
           this.onResumeShare(this.shareId, id, this.initialProjectPath);
           return;
         }
-        const picked = this.store.shareTarget(this.shareId, id, this.initialProjectPath)?.agentId;
-        const preferred = picked || this.defaultAgentIdFor(id);
-        this.agentId = agents.find((a: LiveAgent): boolean => a.id === preferred)?.id ?? agents[0]?.id ?? '';
-        if (picked && picked !== this.agentId) {
-          const hs = homeNewSessionStrings(this.lang());
-          this.agentSwitchNote = (this.agentId ? hs.agentNotOnHostSwitched : hs.agentNotOnHostNone)
-            .replace('{prev}', picked).replace('{host}', this.host()?.name ?? id)
-            .replace('{next}', agents[0]?.name ?? this.agentId);
+        const share = this.store.shareTarget(this.shareId, id, this.initialProjectPath);
+        const picked = share?.agentId;
+        this.explicitAgent = !!picked;
+        this.accountId = picked ? share?.agentAccountId ?? '' : '';
+        const preferred = this.defaultAgentIdFor(id);
+        this.agentId = picked || agents.find((a: LiveAgent): boolean => a.id === preferred)?.id || agents[0]?.id || '';
+        if (picked && !agents.some((a: LiveAgent): boolean => a.id === picked)) {
+          this.agentSwitchNote = homeNewSessionStrings(this.lang()).agentNotOnHostNone
+            .replace('{prev}', picked).replace('{host}', this.host()?.name ?? id);
         }
         this.restoreOptions(picked);
+        // Keep the login for a retry without turning a computer default into a manual pick.
+        if (!picked && this.agentId && !this.accountId) this.selectAccount(this.agentId, false);
         this.finishHostLoad();
         return;
       }
@@ -817,8 +971,14 @@ export struct NewSessionPage {
             .replace('{name}', prevProjectName)
             .replace('{host}', targetHostName);
         }
-        this.agentId = preserved.agentId;
-        if (preserved.agentMissing && prevAgentName.length > 0) {
+        if (wasExplicit && preserved.agentId === prevAgentId && !this.needsAccountChoice) {
+          this.selectAccount(preserved.agentId);
+        }
+        this.agentId = this.explicitAgent ? preserved.agentId : (this.store.configuredStartAgentId(id) || preserved.agentId);
+        if (this.needsAccountChoice) {
+          this.agentId = '';
+          this.explicitAgent = false;
+        } else if (preserved.agentMissing && prevAgentName.length > 0) {
           const nextName = agents.find((a: LiveAgent): boolean => a.id === preserved.agentId)?.name ?? preserved.agentId;
           this.agentSwitchNote = nextName.length > 0
             ? hs.agentNotOnHostSwitched
@@ -827,7 +987,7 @@ export struct NewSessionPage {
               .replace('{next}', nextName)
             : hs.agentNotOnHostNone.replace('{prev}', prevAgentName).replace('{host}', targetHostName);
         }
-      } else {
+      } else if (!this.needsAccountChoice) {
         const preferredAgent = defaultAgentId.length > 0 && agents.some((a: LiveAgent): boolean => a.id === defaultAgentId)
           ? defaultAgentId
           : (agents[0]?.id ?? '');
@@ -895,6 +1055,9 @@ export struct NewSessionPage {
   }
 
   private discardCurrentPrepared(hostId: string): void {
+    this.preparedCurrent = undefined;
+    this.opening = undefined;
+    this.pendingOptions.clear();
     if (this.preparedId.length > 0) {
       void this.store.discardSession(hostId, this.preparedId);
       this.preparedId = '';
@@ -902,12 +1065,18 @@ export struct NewSessionPage {
   }
 
   private currentPreparedConfig(): SessionConfig[] | undefined {
+    if (this.preparedCurrent && !this.preparedCurrent()) return undefined;
     return this.preparedId.length > 0 ? this.store.preparedConfigsByKey[this.hostId + '/' + this.preparedId] : undefined;
   }
 
-  private knownAgentOptions(): AgentStartOptions | undefined {
+  private liveAgentOptions(): AgentStartOptions | undefined {
     const list = this.store.agentOptionsByHost[this.hostId] ?? [];
     return list.find((o: AgentStartOptions): boolean => o.agentId === this.agentId);
+  }
+
+  private knownAgentOptions(): AgentStartOptions | undefined {
+    return this.picks.get('mode') === 'read-only'
+      ? this.store.listedAgentOptions(this.hostId, this.agentId) : this.liveAgentOptions();
   }
 
   private async loadRoles(): Promise<void> {
@@ -937,6 +1106,16 @@ export struct NewSessionPage {
     return this.roles.length > 0 ? roleText(this.lang()).choose : '';
   }
 
+  private suggestedAgent(role: YuyuRole): string | undefined {
+    const wanted = role.suggests.agent;
+    if (!wanted) return undefined;
+    const statuses = this.store.allAgentsByHost?.[this.hostId] ?? [];
+    const ids = this.agents.filter((a: LiveAgent): boolean =>
+      !statuses.some((s: LiveAgentStatus): boolean => s.id === a.id && s.cliTooOld === true))
+      .map((a: LiveAgent): string => a.id).sort();
+    return roleAgent(wanted, this.pickerAgents(ids, (id: string): string => id));
+  }
+
   private chooseRole(role: YuyuRole | null): void {
     if (this.starting || this.loading) return;
     this.showAgentSheet = false;
@@ -944,41 +1123,130 @@ export struct NewSessionPage {
       this.selectedRole = null;
       return;
     }
-    const ordered = this.pickerAgents(this.agents, (a: LiveAgent): string => a.id);
-    const agent = roleAgent(role.suggests.agent, ordered.map((a: LiveAgent): string => a.id));
+    if (this.accountUnavailable()) return;
+    const agent = this.suggestedAgent(role);
     if (agent !== undefined && !this.chooseAgent(agent)) return;
     this.selectedRole = chooseSessionRole(this.hostId, role);
   }
 
-  private effectiveConfig(): SessionConfig[] {
+  private effectiveConfig(withRole: boolean = true, cachedLevels?: Set<string>): SessionConfig[] {
     const known = this.knownAgentOptions();
     const resolve = (picks: Map<string, string | boolean>): SessionConfig[] =>
       resolveDraftSessionConfig(this.currentPreparedConfig() ?? [], known?.config ?? [],
         picks, known?.levels, known?.noLevels, known?.remembered, known?.startMode);
-    if (this.selectedRole === null || this.modeTab !== 'session') return resolve(this.picks);
-    return roleConfig(this.selectedRole, this.picks, resolve, !this.isOfficialDisabled() && this.effectiveProvider() === null);
+    if (!withRole || this.selectedRole === null || this.modeTab !== 'session') return resolve(this.picks);
+    const role = this.selectedRole.role;
+    if (role.suggests.agent && this.suggestedAgent(role) !== this.agentId) return resolve(this.picks);
+    return roleConfig(this.selectedRole, this.picks, resolve,
+      !this.isOfficialDisabled() && this.effectiveProvider() === null, cachedLevels);
+  }
+
+  private preparedPicks(): Record<string, string | boolean> {
+    const config = this.effectiveConfig(false);
+    if (this.draftEffortId) {
+      return sanitizeDraftPicks(config.filter((o: SessionConfig): boolean => o.id !== this.draftEffortId), this.picks);
+    }
+    if (!this.selectedRole?.hints.model) return sanitizeDraftPicks(config, this.picks);
+    // A level selected for the role's model belongs to creation, including while prepare is opening.
+    const model = config.find((o: SessionConfig): boolean => o.category === 'model');
+    const shown = this.effectiveConfig().find((o: SessionConfig): boolean => o.category === 'model');
+    const localModel = shown?.value !== model?.value;
+    const offered = localModel ? config.filter((o: SessionConfig): boolean => o.category !== 'thought_level') : config;
+    return sanitizeDraftPicks(offered, this.picks);
+  }
+
+  private setPrepared(id: string, value: string | boolean): void {
+    const request = this.store.setPreparedConfig(this.hostId, this.preparedId, id, value);
+    this.pendingOptions.set(id, request);
+    request.then((accepted: boolean): void => {
+      if (this.pendingOptions.get(id) !== request) return;
+      this.pendingOptions.delete(id);
+      if (!accepted && this.picks.get(id) === value) this.retractPick(id);
+    });
+  }
+
+  private retractPick(id: string): void {
+    // A refusal must not replace a draft's read-only restriction with the host's broader mode.
+    if (id === 'mode' && this.picks.get(id) === 'read-only') return;
+    const next = new Map(this.picks);
+    next.delete(id);
+    this.picks = next;
+    if (this.draftEffortId === id) this.draftEffortId = '';
+  }
+
+  // Keep the restriction even when a new account or model has not listed its options yet.
+  private resetPicksKeepingReadOnly(options: Record<string, string | boolean> = {}): void {
+    const next = new Map<string, string | boolean>(Object.entries(options));
+    if (this.picks.get('mode') === 'read-only') next.set('mode', 'read-only');
+    this.picks = next;
+  }
+
+  private readOnlyMode(config: SessionConfig[]): SessionConfig | undefined {
+    const modes = config.filter((item: SessionConfig): boolean =>
+      item.category === 'mode' || item.id === 'mode');
+    return modes.length === 1 && modes[0].category === 'mode' && modes[0].id === 'mode' &&
+      optionTakes(modes[0], 'read-only') ? modes[0] : undefined;
+  }
+
+  // A missing mode would let the computer start this draft with its own, possibly broader, default.
+  private draftModeReady(config?: SessionConfig[]): boolean {
+    if (this.picks.get('mode') !== 'read-only') return true;
+    // A live update can withdraw a choice. Neither it nor a preparation can grant one missing from the list.
+    return this.readOnlyMode(this.knownAgentOptions()?.config ?? []) !== undefined &&
+      this.readOnlyMode(this.liveAgentOptions()?.config ?? []) !== undefined &&
+      this.readOnlyMode(config ?? this.effectiveConfig()) !== undefined;
+  }
+
+  // An explicit preparation keeps its live mode. The menu overlays picks, even before they take effect.
+  private preparedReadOnly(id: string): boolean {
+    if (this.preparedId !== id) return false;
+    if (!id) return true;
+    const mode = this.readOnlyMode(this.currentPreparedConfig() ?? []);
+    return mode?.value === 'read-only' && (mode.pending === undefined || mode.pending.value === 'read-only');
+  }
+
+  private draftWriteCurrent(options: Record<string, string | boolean>): boolean {
+    return this.picks.get('mode') !== 'read-only' || (options['mode'] === 'read-only' && this.draftModeReady());
   }
 
   private async prepare(): Promise<void> {
+    const opening = this.openPrepared();
+    this.opening = opening;
+    await opening;
+    if (this.opening === opening) this.opening = undefined;
+  }
+
+  private async openPrepared(): Promise<void> {
     const generation = ++this.generation;
     const host = this.host();
     const agent = this.agentId;
-    const sent = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
+    const config = this.effectiveConfig();
+    const sent = this.preparedPicks();
     this.discardCurrentPrepared(this.hostId);
-    if (host === undefined || agent.length === 0 || this.hasNoModelSources()) return;
+    if (host === undefined || agent.length === 0 || this.hasNoModelSources() || !this.draftModeReady(config)) return;
+    const revision = this.removalRevision();
+    if (!this.selectionCurrent(host.id, agent)) return;
     const path = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
     try {
-      const prepared = await this.store.prepareSession(host.id, agent, path, sent, this.providerArgForStart());
+      const current = this.store.hostAccountGuard(host.id, agent, (): boolean =>
+        this.generation === generation && revision === this.removalRevision() && this.selectionCurrent(host.id, agent));
+      const prepared = await this.store.prepareSession(host.id, agent, path, sent, this.providerArgForStart(),
+        (): boolean => current() && this.draftWriteCurrent(sent));
       if (prepared === null) return;
-      if (!this.visible || generation !== this.generation) {
+      if (!current()) {
         void this.store.discardSession(host.id, prepared.id);
         return;
       }
+      this.preparedCurrent = current;
       this.preparedId = prepared.id;
+      for (const option of prepared.config) {
+        if (option.category === 'mode' && sent[option.id] !== undefined && sent[option.id] !== option.value &&
+          this.picks.get(option.id) === sent[option.id]) this.retractPick(option.id);
+      }
       // Apply choices made while the host was opening the session.
-      const latest = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
+      const latest = this.preparedPicks();
       for (const key of Object.keys(latest)) {
-        if (latest[key] !== sent[key]) void this.store.setPreparedConfig(host.id, prepared.id, key, latest[key]);
+        if (latest[key] !== sent[key]) this.setPrepared(key, latest[key]);
       }
     } catch {
       // Preparation is optional. The host's agents.options still drives the menu and first send.
@@ -986,7 +1254,10 @@ export struct NewSessionPage {
   }
 
   private async pick(id: string, value: string | boolean, switchingSource: boolean = false): Promise<void> {
-    const option = this.effectiveConfig().find((item: SessionConfig): boolean => item.id === id);
+    if (this.starting) return;
+    const config = this.effectiveConfig();
+    if (id === 'mode' && !this.draftModeReady(config)) return;
+    const option = config.find((item: SessionConfig): boolean => item.id === id);
     if (picksFullAccess(option, value)) {
       const generation = this.generation;
       const picks = this.picks;
@@ -997,20 +1268,34 @@ export struct NewSessionPage {
       this.selectedRole = withManualOption(this.selectedRole, option.category);
     }
     this.picks = new Map(this.picks).set(id, value);
+    if (!this.explicitAgent && (option?.category === 'model' || option?.category === 'mode')) {
+      this.selectAccount(this.agentId);
+    }
+    if (option?.category === 'thought_level') {
+      this.draftEffortId = '';
+      if (this.selectedRole?.hints.model && this.preparedPicks()[id] !== value) this.draftEffortId = id;
+    }
     if (option?.category === 'model') {
-      const clean = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
-      this.picks = new Map<string, string | boolean>(Object.entries(clean));
+      this.resetPicksKeepingReadOnly(sanitizeDraftPicks(this.effectiveConfig(), this.picks));
     }
     if (switchingSource) {
       void this.prepare();
-    } else if (this.currentPreparedConfig() !== undefined) {
-      void this.store.setPreparedConfig(this.hostId, this.preparedId, id, value);
+    } else if (this.currentPreparedConfig() !== undefined &&
+      (option?.category !== 'thought_level' || !this.selectedRole || this.preparedPicks()[id] === value)) {
+      this.setPrepared(id, value);
     }
   }
 
   private chooseAgent(agentId: string): boolean {
-    if (agentId === this.agentId) return true;
     if (this.starting) return false;
+    if (!agentId) return false;
+    const sameAgent = agentId === this.agentId;
+    if (sameAgent && !this.accountUnavailable() && !this.shareId) {
+      this.selectAccount(agentId);
+      this.keepOptions();
+      if (!this.draftModeReady()) void this.store.refreshAgentOptions(this.hostId);
+      return true;
+    }
     if (this.shareId) {
       if (!this.visible || !this.shareCurrent() ||
         !this.agents.some((a: LiveAgent): boolean => a.id === agentId)) return false;
@@ -1021,13 +1306,22 @@ export struct NewSessionPage {
       }
       this.clearStartFailure();
     }
+    this.needsAccountChoice = false;
+    this.selectAccount(agentId);
     this.selectedRole = null;
     this.discardCurrentPrepared(this.hostId);
     this.agentId = agentId;
     this.agentSwitchNote = '';
-    this.picks = new Map();
+    if (!sameAgent) {
+      this.draftEffortId = '';
+      this.resetPicksKeepingReadOnly();
+    }
     this.draftProviderSet = false;
     this.draftProvider = null;
+    this.keepOptions();
+    if (this.picks.get('mode') === 'read-only' && !this.knownAgentOptions()) {
+      void this.store.refreshAgentOptions(this.hostId);
+    }
     void this.prepare();
     return true;
   }
@@ -1082,6 +1376,7 @@ export struct NewSessionPage {
       return;
     }
     if (!this.optionsReady || this.shareId || !this.shareCurrent()) return;
+    if (this.visible) this.syncAgentsFromStore();
     if (this.syncWorkflowOwner()) {
       this.restoreWorkflow();
       this.keepOptions();
@@ -1223,17 +1518,36 @@ export struct NewSessionPage {
     setTimeout((): void => this.editor.caretPosition(1), 0);
   }
 
+  /** Set while this goes on with what a workflow made. */
+  private carried(): CarriedWork | undefined {
+    return this.roleDraft?.trial?.carried;
+  }
+
+  /** Another computer does not have what the workflow made. */
+  private carriedDocuments(): CarriedDocument[] {
+    return this.carried()?.hostId === this.hostId ? this.documents : [];
+  }
+
+  private dropDocument(link: string): void {
+    const carried = this.carried();
+    if (carried === undefined || this.starting) return;
+    carried.documents = carried.documents.filter((document: CarriedDocument): boolean => document.link !== link);
+    this.documents = carried.documents;
+  }
+
   // MARK: - Start Session / Workflow Task
 
   private canStartSession(): boolean {
     return !this.projectMissingOnSwitch && (this.selectedRole === null || !this.rolePending) &&
-      !this.hasNoModelSources();
+      !this.hasNoModelSources() && this.draftModeReady() &&
+      (this.picks.get('mode') !== 'read-only' || this.preparedReadOnly(this.preparedId));
   }
 
   private canStartWorkflow(): boolean {
     const project = this.project();
     return project !== undefined && project.path.trim().length > 0 && project.path === this.projectPath &&
-      this.tiles().length === 0 && this.prompt.trim().length > 0 && this.selectedWorkflow() !== undefined;
+      this.tiles().length === 0 && this.prompt.trim().length > 0 && this.selectedWorkflow() !== undefined &&
+      this.draftModeReady();
   }
 
   private clearStartFailure(): void {
@@ -1258,23 +1572,55 @@ export struct NewSessionPage {
     if (this.ownerDraftId && !this.store.prepareDraftSend(this.ownerDraftId)) return;
     if (this.shareId && (!this.visible || !this.optionsReady || !this.project() ||
       this.modeTab !== 'session' || this.hostId !== this.initialHostId || this.projectPath !== this.initialProjectPath)) return;
-    if (!attachmentsReady(this.tiles()) ||
+    if (!this.optionsReady || !attachmentsReady(this.tiles()) ||
       (!this.prompt.trim() && this.tiles().length === 0)) return;
+    if (this.shareId) {
+      // A disconnect also invalidates the account guard. Explain this attempt without clearing an earlier warning.
+      try {
+        this.store.requireHostClient(this.hostId);
+      } catch (error) {
+        this.failed = true;
+        this.shareFailure = this.shareFailureText(error as Error);
+        return;
+      }
+    }
+    this.syncAgentsFromStore();
     const host = this.host();
-    if (host === undefined || this.agentId.length === 0) return;
+    const agent = this.agentId;
+    if (host === undefined || agent.length === 0 || this.accountUnavailable()) return;
     if (this.modeTab === 'workflow' ? !this.canStartWorkflow() : !this.canStartSession()) return;
     const trial = this.roleDraft?.trial;
     if (trial) trial.starting = true;
     this.starting = true;
     this.clearStartFailure();
     const text = this.prompt.trim();
-    const options = startValues(this.effectiveConfig(), this.picks);
-    const preparedId = this.currentPreparedConfig() !== undefined ? this.preparedId : '';
+    const generation = this.generation;
     const projectPath = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
     const worktree = this.canPickWorktree() ? resolveNewWorktree(this.worktreeChoice) : undefined;
     const wf = this.modeTab === 'workflow' ? this.selectedWorkflow() : undefined;
+    const readOnlySession = wf === undefined && this.picks.get('mode') === 'read-only';
+    const revision = this.removalRevision();
+    // Automatic choices follow the default between attempts, but each queued write owns one login.
+    const accountCurrent = this.store.hostAccountGuard(host.id, agent, (): boolean =>
+      revision === this.removalRevision() && this.selectionCurrent(host.id, agent));
     try {
+      if (wf === undefined && this.picks.size > 0) {
+        if (this.opening) await this.opening;
+        if (this.pendingOptions.size > 0) await Promise.all(Array.from(this.pendingOptions.values()));
+        if (generation !== this.generation || host.id !== this.hostId || !this.shareCurrent()) return;
+      }
+      const cached = new Set<string>();
+      const config = this.effectiveConfig(true, cached);
+      const options = startValues(config.filter((o: SessionConfig): boolean => !cached.has(o.id)), this.picks);
+      const preparedId = this.currentPreparedConfig() !== undefined ? this.preparedId : '';
+      const current = (): boolean => accountCurrent() && this.draftWriteCurrent(options) &&
+        (!readOnlySession || this.preparedReadOnly(preparedId));
       if (wf !== undefined && text.length > 0) {
+        // Keep the first attempt's login for retries and draft saves, even for an automatic choice.
+        if (!this.explicitAgent) {
+          this.selectAccount(agent, false);
+          this.keepOptions();
+        }
         const mergedPins: Record<string, StepPick> = {};
         const wfKeys = Object.keys(wf.pins);
         for (let i = 0; i < wfKeys.length; i++) mergedPins[wfKeys[i]] = wf.pins[wfKeys[i]];
@@ -1285,12 +1631,12 @@ export struct NewSessionPage {
           workflowId: wf.id,
           text,
           pace: this.taskPace,
-          agentId: this.agentId,
+          agentId: agent,
           options,
           pins: Object.keys(mergedPins).length > 0 ? mergedPins : undefined,
           worktree,
         };
-        const started = await this.store.startTask(host.id, input, trial ? undefined : this.draftId());
+        const started = await this.store.startTask(host.id, input, trial ? undefined : this.draftId(), current);
         if (trial && trial.text.trim() === text) trial.text = '';
         if (this.visible) {
           if (this.onCreatedTask !== undefined) {
@@ -1302,13 +1648,26 @@ export struct NewSessionPage {
         return;
       }
       const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? this.selectedRole.role.ref : undefined;
-      const id = await this.store.createSession(host.id, this.agentId, projectPath, options,
+      // When the role goes away the host adopts the prepared session as-is, ignoring create options.
+      const effort = this.draftEffortId;
+      const picked = this.picks.get(effort);
+      if (!role && preparedId && effort && picked !== undefined && options[effort] === picked) {
+        const live = this.currentPreparedConfig() ?? [];
+        if (!current() || preparedId !== this.preparedId || host.id !== this.hostId ||
+          sanitizeDraftPicks(live, this.picks)[effort] !== picked) throw new Error('Effort unavailable');
+        if (!await this.store.setPreparedConfig(host.id, preparedId, effort, picked)) throw new Error('Effort change failed');
+        if (preparedId !== this.preparedId || host.id !== this.hostId) return;
+      }
+      const id = await this.store.createSession(host.id, agent, projectPath, options,
         text.length > 0 ? text : undefined, preparedId.length > 0 ? preparedId : undefined, worktree,
-        this.providerArgForStart(), role, this.shareId, trial);
+        this.providerArgForStart(), role, this.shareId, trial, current);
       if (trial && trial.text.trim() === text) trial.text = '';
       // The host borrows options from a preparation but cannot adopt it when a role adds tools.
       if (role !== undefined && preparedId.length > 0) void this.store.discardSession(host.id, preparedId);
-      if (this.hostId === host.id && this.preparedId === preparedId) this.preparedId = '';
+      if (this.hostId === host.id && this.preparedId === preparedId) {
+        this.preparedCurrent = undefined;
+        this.preparedId = '';
+      }
       if (this.visible) {
         this.onCreated(id);
       }
@@ -1438,7 +1797,7 @@ export struct NewSessionPage {
       .accessibilityText(this.strings.back)
       .onClick((): void => this.onBack());
 
-      if (!this.shareId && this.host() !== undefined) {
+      if (!this.shareId && this.carried() === undefined && this.host() !== undefined) {
         Column() {
           YuyuSegmented({
             options: ['session', 'workflow'],
@@ -1500,12 +1859,24 @@ export struct NewSessionPage {
                   .onClick((): void => this.onResumeShare(item.payload.id));
               }, (item: PendingSystemShare): string => JSON.stringify([item.payload.id, item.note]));
             }
-            NewSessionCompactHero({
-              greeting: this.greeting(),
-              palette: this.palette,
-            });
+            if (this.carried() === undefined) {
+              NewSessionCompactHero({
+                greeting: this.greeting(),
+                palette: this.palette,
+              });
+            }
 
-            if (this.host() === undefined) {
+            if (this.carried() !== undefined && this.host() !== undefined && (this.loading || this.agents.length > 0)) {
+              Text(returnCopy(this.lang()).carryTitle)
+                .fontSize(scaledFont(24, this.store.textSizeIndex))
+                .lineHeight(scaledFont(32, this.store.textSizeIndex))
+                .fontWeight(600)
+                .fontColor(this.palette.ink)
+                .textAlign(TextAlign.Center)
+                .lineBreakStrategy(LineBreakStrategy.BALANCED)
+                .width('100%')
+                .margin({ top: Math.max(24, this.room * 0.39) });
+            } else if (this.host() === undefined) {
               // No computer connected state
               Column({ space: 8 }) {
                 YuyuIcon({ icon: 'wifi-off', iconSize: 22, tint: this.palette.warning });
@@ -1681,7 +2052,7 @@ export struct NewSessionPage {
               } else {
                 NewSessionAgentBlock({
                   rows: this.agentDisplayRows(),
-                  selectedAgentId: this.agentId,
+                  selectedAgentId: this.accountUnavailable() ? '' : this.agentId,
                   switchNote: this.agentSwitchNote,
                   roleLabel: this.roleLabel(),
                   palette: this.palette,
@@ -1725,7 +2096,10 @@ export struct NewSessionPage {
         .layoutWeight(1)
         .width('100%')
         .align(Alignment.Top)
-        .scrollBar(BarState.Off);
+        .scrollBar(BarState.Off)
+        .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+          if (typeof next.height === 'number') this.room = next.height;
+        });
 
         // Quiet GitHub star line when prompt empty
         if (this.store.shouldShowStarPrompt() && this.prompt.trim().length === 0) {
@@ -1753,6 +2127,12 @@ export struct NewSessionPage {
           .padding({ left: 16, right: 12, top: 4, bottom: 4 });
         }
 
+        if (this.optionsReady && this.accountUnavailable()) {
+          Button(yuyuAgentText(this.strings.language).reselect)
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+            .onClick((): void => { this.showAgentSheet = true; });
+        }
+
         // Streamlined v21 Composer with enabled `@` mentions & `/` slash commands
         NewSessionComposer({
           currentHost: (): string => this.hostId,
@@ -1760,11 +2140,15 @@ export struct NewSessionPage {
           editor: this.editor,
           text: this.prompt,
           enabledState: this.shareCurrent() && this.optionsReady && (!this.shareId || !!this.project()) &&
-            this.host() !== undefined && this.agentId.length > 0 &&
+            this.host() !== undefined && this.agentId.length > 0 && !this.accountUnavailable() &&
             (this.modeTab === 'workflow' ? this.canStartWorkflow()
               : this.canStartSession()) &&
             (this.prompt.trim().length > 0 || this.tiles().length > 0),
           items: this.tiles(),
+          documents: this.carriedDocuments(),
+          note: this.carried() !== undefined && this.prompt === this.carried()!.offered
+            ? returnCopy(this.lang()).written : '',
+          onRemoveDocument: (link: string): void => this.dropDocument(link),
           draftHost: this.hostId, draftOwner: this.draftId(),
           readUnsupported: this.store.draftImageUnsupported[this.hostId] === true,
           readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> =>
@@ -1787,13 +2171,12 @@ export struct NewSessionPage {
           agentId: this.agentId,
           config: this.effectiveConfig(),
           activeProvider: this.effectiveProvider(),
-          activeProviderName: this.activeProviderName(),
-          activeProviderModelName: this.activeProviderModelName(),
+          modelWords: this.chosenModelWords(),
           officialDisabled: this.isOfficialDisabled(),
           hasUsableProvider: this.boundProviders().length > 0,
           starting: this.starting,
           openCard: this.card,
-          hideLocationRow: true,
+          hideLocationRow: this.carried() === undefined,
           commands: this.availableSlashCommands(),
           mentionFiles: this.mentionFiles,
           mentionPluginGroups: this.mentionPluginGroups,
@@ -1938,7 +2321,7 @@ export struct NewSessionPage {
           store: this.store,
           hostId: this.hostId,
           rows: this.agentDisplayRows(),
-          selectedAgentId: this.agentId,
+          selectedAgentId: this.accountUnavailable() ? '' : this.agentId,
           palette: this.palette,
           lang: this.lang(),
           textSizeIndex: this.store.textSizeIndex,
