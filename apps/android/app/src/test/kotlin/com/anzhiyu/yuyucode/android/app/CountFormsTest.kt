@@ -23,6 +23,7 @@ class CountFormsTest {
     @Test
     fun `texts say one and several`() {
         listOf(
+            Triple("%lld Bot working", "1 Bot working", "2 Bots working"),
             Triple("%lld files", "1 file", "2 files"),
             Triple("%lld branches", "1 branch", "2 branches"),
             Triple("%lld uncommitted files", "1 uncommitted file", "2 uncommitted files"),
@@ -39,12 +40,16 @@ class CountFormsTest {
             Triple("%d need you (swarm)", "1 needs you", "2 need you"),
             Triple("%lld session", "1 session", "2 sessions"),
             Triple("^[%lld running](inflect: true)", "1 running", "2 running"),
+            Triple("^[%lld sub-agent](inflect: true) running", "1 sub-agent running", "2 sub-agents running"),
         ).forEach { (key, one, several) ->
             assertEquals(one, YuyuStrings.tf(key, 1), key)
             assertEquals(several, YuyuStrings.tf(key, 2), key)
             assertEquals(one, YuyuStrings.tf(key, 1L), key)
         }
         assertEquals("0 files", YuyuStrings.tf("%lld files", 0))
+        assertEquals("2 s · 1 request", YuyuStrings.tf("%@ s · %lld requests", "2", 1))
+        assertEquals("1 unattended round", YuyuStrings.tf("%lld unattended rounds", 1))
+        assertEquals("Notes and 1 more deliverable · Tap to view", YuyuStrings.tf("%@ and %lld more deliverables · Tap to view", "Notes", 1))
     }
 
     @Test
@@ -73,7 +78,7 @@ class CountFormsTest {
     @Test
     fun `every form reads as its own text for several`() {
         // These keys are singular, or bend the word themselves.
-        val singular = setOf("%lld Bot", "%lld session", "%lld routine", "%lld workflow", "^[%lld running](inflect: true)")
+        val singular = setOf("%lld Bot", "%lld Bot working", "%lld session", "%lld routine", "%lld workflow", "^[%lld running](inflect: true)")
         val words = Regex("""\{([^{}|]*)\|([^{}|]*)\}""")
         COUNT_FORMS.filterKeys { it !in singular }.forEach { (key, form) ->
             assertEquals(YuyuStrings.t(key), words.replace(form) { it.groupValues[2] })

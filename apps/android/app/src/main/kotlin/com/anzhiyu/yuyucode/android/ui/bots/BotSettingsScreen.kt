@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.bots
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
+
+import com.anzhiyu.yuyucode.android.ui.common.ModelMenuText
+import com.anzhiyu.yuyucode.android.ui.common.ModelWithOrigin
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -68,7 +70,10 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
+import com.anzhiyu.yuyucode.android.app.ModelLabel
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.modelLabel
+import com.anzhiyu.yuyucode.android.app.selectableModels
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -91,6 +96,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.client.routines
@@ -1406,7 +1412,7 @@ private fun BotModelSettingsCard(
         hostState.agentOptions.firstOrNull { it.agentId == bot.agentId }
     }
     val modelChoices = remember(hostState.agentOptions, hostState.providers, hostState.agentProviders, bot.agentId) {
-        hostState.selectableModelChoices(bot.agentId)
+        hostState.selectableModels(bot.agentId)
     }
     val effectiveModelId = bot.model?.takeIf { it.isNotBlank() }
         ?: (agentEntry?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }?.value as? com.anzhiyu.yuyucode.kit.model.ConfigValue.Text)?.value
@@ -1461,8 +1467,8 @@ private fun BotModelSettingsCard(
 
         // Model
         Box {
-            val modelLabel = hostState.formatModelChoiceLabel(bot.agentId, bot.model)
-                ?: YuyuStrings.t("Agent default")
+            val modelLabel = hostState.modelLabel(bot.agentId, bot.model)
+                ?: ModelLabel(null, YuyuStrings.t("Agent default"))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1473,12 +1479,12 @@ private fun BotModelSettingsCard(
             ) {
                 Text(text = YuyuStrings.t("Model"), style = YuyuType.facts, color = colors.ink3)
                 Spacer(Modifier.weight(1f))
-                Text(
-                    text = modelLabel,
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                ModelWithOrigin(
+                    origin = modelLabel.origin,
+                    name = modelLabel.name,
+                    nameStyle = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                    quietStyle = YuyuType.facts,
+                    quietColor = colors.ink3,
                 )
                 if (modelChoices.isNotEmpty()) {
                     YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
@@ -1501,7 +1507,7 @@ private fun BotModelSettingsCard(
                 )
                 modelChoices.forEach { ch ->
                     DropdownMenuItem(
-                        text = { Text(ch.name, style = YuyuType.facts, color = colors.ink) },
+                        text = { ModelMenuText(ch) },
                         trailingIcon = if (ch.value == bot.model) {
                             { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                         } else null,
@@ -2290,6 +2296,11 @@ private fun BotWhoCanCallSettingsBlock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = collab.isPrivate,
+                        enabled = isOnline,
+                        onCheckedChange = { priv -> onUpdateCollab(collab.copy(isPrivate = priv)) },
+                    )
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2302,6 +2313,7 @@ private fun BotWhoCanCallSettingsBlock(
                     checked = collab.isPrivate,
                     enabled = isOnline,
                     onCheckedChange = { priv -> onUpdateCollab(collab.copy(isPrivate = priv)) },
+                    decorative = true,
                 )
             }
 
@@ -2310,6 +2322,11 @@ private fun BotWhoCanCallSettingsBlock(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .kettuSwitchRow(
+                            checked = collab.acceptHandoffs,
+                            enabled = isOnline,
+                            onCheckedChange = { onUpdateCollab(collab.copy(acceptHandoffs = it)) },
+                        )
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2322,6 +2339,7 @@ private fun BotWhoCanCallSettingsBlock(
                         checked = collab.acceptHandoffs,
                         enabled = isOnline,
                         onCheckedChange = { onUpdateCollab(collab.copy(acceptHandoffs = it)) },
+                        decorative = true,
                     )
                 }
             }
@@ -2431,6 +2449,11 @@ private fun BotSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .kettuSwitchRow(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange,
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2441,7 +2464,7 @@ private fun BotSwitchRow(
             color = colors.ink,
             modifier = Modifier.weight(1f),
         )
-        YuyuSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        YuyuSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange, decorative = true)
     }
 }
 

@@ -680,4 +680,188 @@ class AccountTransitionPreservationTest {
             serverJobRef.get()?.cancel()
         }
     }
+
+    @Test
+    fun `a local LAN welcome preserves unsigned access only for a previously local pairing`(): Unit = runBlocking {
+        for (owner in listOf(null, "acct_desktop")) {
+            val hostKey = NoiseKeyPair.generate()
+            val deviceKey = NoiseKeyPair.generate()
+            val initial = KnownHost(
+                name = "Desktop",
+                publicKey = hostKey.publicKey,
+                addresses = listOf(DirectAddress("192.168.1.99", 42420)),
+                accountId = owner,
+            )
+            val activeAccount = AtomicReference(owner)
+            val (phone, desktop) = MemoryTransport.pair()
+            val server = launch {
+                val wire = acceptHostHandshake(desktop, hostKey)
+                val hello = wire.open(desktop.receive()) as NoiseChannel.Message.Json
+                assertEquals(owner, hello.value.str("account"))
+                // In the account-bound case, sign out while the welcome is still in flight.
+                activeAccount.set(null)
+                sendJson(desktop, wire, buildWelcomeJson(hostName = "Desktop", account = "acct_desktop"))
+            }
+            val channel = RemoteChannel(
+                host = initial,
+                clientProvider = { ClientInfo(version = "0.0.45", account = activeAccount.get()) },
+                deviceKey = { deviceKey },
+                connect = { phone },
+            )
+            try {
+                channel.start()
+                withTimeout(10_000L) { channel.connectionState.first { it is ConnectionState.Online } }
+                assertEquals("acct_desktop", channel.host.accountId)
+                assertEquals(owner != null, channel.host.belongsToOtherAccount(null))
+                assertTrue(channel.host.belongsToOtherAccount("another_account"))
+                channel.accountChanged()
+                assertEquals(owner != null, phone.isClosed)
+            } finally {
+                channel.stop()
+                server.cancel()
+                desktop.close()
+            }
+        }
+    }
+
+    @Test
+    fun `unsigned phone keeps self-hosted relay host visible and connected after desktop signs in`(): Unit = runBlocking {
+        val dir = Files.createTempDirectory("yuyu-unsigned-own-relay").toFile()
+        val storeFile = File(dir, "known-hosts.json")
+        val hostStore = KnownHostStore(storeFile)
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val relayId = Relay.hostId(hostKey.publicKey)
+        val ownOrigin = "https://relay.example.com"
+        val ownRelay = HostRelay(
+            id = relayId,
+            urls = listOf(ownOrigin),
+            own = OwnRelayEndpoint(url = ownOrigin),
+        )
+        val desktopDualRelay = HostRelay(
+            id = relayId,
+            urls = listOf(Relay.MAIN),
+            own = OwnRelayEndpoint(url = ownOrigin),
+            owns = listOf(OwnRelayEndpoint(url = ownOrigin)),
+            groups = listOf(RelayGroup.COMMUNITY),
+        )
+        val initialHost = KnownHost(
+            name = "Dev Desktop",
+            publicKey = hostKey.publicKey,
+            platform = "darwin",
+            relay = ownRelay,
+            accountId = null,
+        )
+        hostStore.save(initialHost)
+
+        val sockets = Collections.synchronizedList(mutableListOf<MemoryRelaySocket>())
+        val dialedUrls = CopyOnWriteArrayList<String>()
+        val serverJobs = Collections.synchronizedList(mutableListOf<kotlinx.coroutines.Job>())
+        val observedHelloAccounts = CopyOnWriteArrayList<String?>()
+        val activeAccount = AtomicReference<String?>(null)
+        val connCounter = AtomicInteger(0)
+        val secondOnline = CompletableDeferred<Unit>()
+        val channel = RemoteChannel(
+            host = initialHost,
+            clientProvider = { ClientInfo(version = "0.0.45", account = activeAccount.get()) },
+            deviceKey = { deviceKey },
+            store = hostStore,
+            relay = RemoteChannel.RelayAccess(
+                main = Relay.MAIN,
+                token = { null },
+                allowed = { true },
+                isSignedIn = { activeAccount.get() != null },
+                open = { url, _ ->
+                    dialedUrls.add(url)
+                    val (cMem, sMem) = MemoryTransport.pair()
+                    val sock = MemoryRelaySocket(cMem)
+                    sockets.add(sock)
+                    val idx = connCounter.incrementAndGet()
+                    serverJobs.add(
+                        launch(Dispatchers.Default) {
+                            try {
+                                val ch = acceptHostHandshake(sMem, hostKey)
+                                val helloMsg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
+                                observedHelloAccounts.add(helloMsg.value.str("account"))
+                                sendJson(
+                                    sMem,
+                                    ch,
+                                    buildWelcomeJson(
+                                        hostName = "Dev Desktop",
+                                        platform = "darwin",
+                                        account = "acct_desktop",
+                                        relay = desktopDualRelay,
+                                        resumeToken = "tok_own_$idx",
+                                    ),
+                                )
+                                if (idx == 2) secondOnline.complete(Unit)
+                                while (true) {
+                                    val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
+                                    if (msg.value.str("type") == "ping") sendJson(sMem, ch, pongMessage())
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        },
+                    )
+                    sock
+                },
+            ),
+            timing = RemoteChannel.Timing(attemptMs = 3_000L, backoffMs = 50L, maxBackoffMs = 200L),
+            connect = { throw IOException("no LAN") },
+        )
+
+        try {
+            channel.start()
+            withTimeout(10_000L) {
+                channel.connectionState.first { it is ConnectionState.Online }
+            }
+            assertEquals(listOf<String?>(null), observedHelloAccounts)
+            assertEquals("acct_desktop", channel.host.accountId)
+            assertTrue(
+                dialedUrls.isNotEmpty() && dialedUrls.all { it.startsWith("wss://relay.example.com") },
+                "Unsigned phone must dial only the self-hosted relay, got: $dialedUrls",
+            )
+
+            // Even after welcome stamps the desktop's accountId, unsigned phone keeps it visible.
+            val groups = hostStore.accountGroups(null)
+            assertEquals(listOf(initialHost.id), groups.current.map { it.id })
+            assertTrue(groups.otherAccounts.isEmpty())
+            assertEquals(listOf(initialHost.id), KnownHostStore(storeFile).hostsForAccount(null).map { it.id })
+            assertTrue(hostStore.accountGroups("another_account").current.isEmpty())
+
+            // Re-evaluating account state while signed out must keep the self-hosted relay open.
+            channel.accountChanged()
+            assertFalse(sockets[0].closed.get(), "Self-hosted relay session must stay open while phone is signed out")
+
+            // Dropping the socket after desktopDualRelay (cloud + own) is stored must still reconnect
+            // cleanly via the self-hosted relay while the phone stays signed out.
+            sockets[0].close()
+            withTimeout(10_000L) { secondOnline.await() }
+            withTimeout(10_000L) {
+                channel.connectionState.first { it is ConnectionState.Online }
+            }
+            assertTrue(
+                dialedUrls.all { it.startsWith("wss://relay.example.com") },
+                "Reconnect with dual-relay metadata while signed out must still dial only self-hosted relay: $dialedUrls",
+            )
+            assertEquals(listOf<String?>(null, null), observedHelloAccounts)
+            assertTrue(channel.host.unsignedLocalPairing)
+
+            // Once the phone also signs in, this pairing must follow the account on sign-out.
+            activeAccount.set("acct_desktop")
+            channel.accountChanged()
+            assertFalse(sockets[1].closed.get())
+            assertFalse(channel.host.unsignedLocalPairing)
+            assertTrue(KnownHostStore(storeFile).hostsForAccount(null).isEmpty())
+            activeAccount.set(null)
+            channel.accountChanged()
+            assertTrue(sockets[1].closed.get())
+            assertTrue(hostStore.accountGroups(null).current.isEmpty())
+            assertEquals(listOf(initialHost.id), hostStore.hostsForAccount("acct_desktop").map { it.id })
+        } finally {
+            channel.stop()
+            serverJobs.forEach { it.cancel() }
+            dir.deleteRecursively()
+        }
+    }
 }

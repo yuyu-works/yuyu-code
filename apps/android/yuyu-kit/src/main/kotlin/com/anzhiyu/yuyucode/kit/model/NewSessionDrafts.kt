@@ -57,7 +57,7 @@ class NewSessionDraftStore(
     private val lock = Any()
 
     /** The draft changed last comes last. An emptied one stays while the app runs, so its page can tell. */
-    private val drafts: MutableList<NewSessionDraft> by lazy { readFromDisk() }
+    private val drafts: MutableList<NewSessionDraft> by lazy { readFromDisk()?.toMutableList() ?: mutableListOf() }
     private var changed = false
     private var scheduled = false
     private var isStopped = false
@@ -69,10 +69,9 @@ class NewSessionDraftStore(
     /** Reads the drafts ahead of the first page, and removes copies no draft has. */
     fun warmUpAsync(now: Long = System.currentTimeMillis()) {
         executor.execute {
-            val used = synchronized(lock) {
-                if (isStopped) return@execute
-                drafts.flatMap { it.files }
-            }.mapNotNullTo(HashSet()) { File(it.path).parentFile }
+            synchronized(lock) { if (isStopped) return@execute }
+            val paths = referencedFilePaths() ?: return@execute
+            val used = paths.mapNotNullTo(HashSet()) { File(it).parentFile }
             // One just copied may not be in its draft yet.
             filesFolder.listFiles().orEmpty()
                 .filter { it !in used && now - it.lastModified() > UNUSED_FILE_MILLIS }
@@ -81,6 +80,18 @@ class NewSessionDraftStore(
     }
 
     fun read(id: String): NewSessionDraft? = synchronized(lock) { drafts.firstOrNull { it.id == id } }
+
+    /** Protect both saved and pending copies. An unreadable index cannot authorize cleanup. */
+    fun referencedFilePaths(): Set<String>? {
+        val savedDrafts = readFromDisk() ?: return null
+        val current = synchronized(lock) { drafts.toList() }
+        return (savedDrafts.asSequence() + current.asSequence())
+            .filterNot { it.isEmpty }
+            .flatMap { it.files.asSequence() }
+            .map { it.path }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
 
     /**
      * The draft changed last that belongs where a page opens: on any computer when [hostId] is null,
@@ -147,9 +158,10 @@ class NewSessionDraftStore(
         executor.schedule({ write() }, delayMillis, TimeUnit.MILLISECONDS)
     }
 
-    private fun readFromDisk(): MutableList<NewSessionDraft> {
+    private fun readFromDisk(): List<NewSessionDraft>? {
+        if (Files.notExists(saved.toPath())) return emptyList()
         val envelope = runCatching { ModelJson.decodeFromString<Envelope>(saved.readText()) }.getOrNull()
-        return envelope?.takeIf { it.version == VERSION }?.drafts.orEmpty().toMutableList()
+        return envelope?.takeIf { it.version == VERSION }?.drafts
     }
 
     private fun write() {

@@ -14,7 +14,7 @@ import java.util.Calendar
 
 internal fun newSessionProjects(projects: List<Project>, pinnedOrder: List<String>): List<Project> {
     val active = projects.filterNot { it.missing || it.archivedAt != null }
-    return HomeProject.orderPinnedProjects(active, pinnedOrder) +
+    return HomeProject.orderPinnedProjects(active, pinnedOrder).sortedByDescending { it.isPinnedGlobally } +
         active.filter { it.pinnedAt == null }.sortedByDescending { it.lastOpenedAt }
 }
 

@@ -406,6 +406,9 @@ class AccountSignInStatePreservationTest {
             val groupsSignedOut = hostStore.accountGroups(null)
             assertEquals(listOf("Own Relay Linux"), groupsSignedOut.current.map { it.effectiveName })
             assertEquals(setOf("acct_A", "acct_B"), groupsSignedOut.otherAccounts.keys)
+            assertEquals(listOf(ownHost), hostStore.hostsForAccount(null))
+            assertEquals(listOf(hostA), groupsSignedOut.otherAccounts["acct_A"])
+            assertEquals(listOf(hostB), groupsSignedOut.otherAccounts["acct_B"])
 
             // Sign in as Account B: Account A remains strictly isolated in otherAccounts.
             val accountBStatus = AccountStatus.SignedIn(

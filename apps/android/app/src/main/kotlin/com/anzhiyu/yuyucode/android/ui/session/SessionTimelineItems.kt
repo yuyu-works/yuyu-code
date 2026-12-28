@@ -54,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.android.ui.common.addCaseInsensitiveMatchStyle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -120,6 +121,7 @@ import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
 import com.anzhiyu.yuyucode.android.ui.common.artifactTitlesFor
 import com.anzhiyu.yuyucode.android.ui.common.parsePlainTextLinks
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
+import com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindPalette
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
@@ -141,9 +143,11 @@ import com.anzhiyu.yuyucode.android.ui.requests.serverLabel
 import com.anzhiyu.yuyucode.android.ui.requests.previewRows
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.toolKindIcon
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.anzhiyu.yuyucode.android.ui.subagents.SubagentRow
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.issue
 import com.anzhiyu.yuyucode.kit.client.pluginLinkCard
@@ -193,6 +197,7 @@ import com.anzhiyu.yuyucode.kit.model.ProjectHooksEntry
 import com.anzhiyu.yuyucode.kit.model.ProjectMcpEntry
 import com.anzhiyu.yuyucode.kit.model.PullRequest
 import com.anzhiyu.yuyucode.kit.model.QuestionEnd
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWorktree
@@ -2106,7 +2111,7 @@ internal fun UserMessageBubble(
                                 color = colors.ink3,
                             )
                         }
-                        handoff.result?.takeIf { it.isNotBlank() }?.let { sum ->
+                        handoff.result?.let { ReplyCard.plain(it) }?.takeIf { it.isNotBlank() }?.let { sum ->
                             Text(
                                 text = sum,
                                 style = YuyuType.facts,
@@ -2304,10 +2309,12 @@ internal fun AgentReplyBlock(
         }
     }
 
-    val githubRefs = remember(entry.markdown) { extractGitHubReferences(entry.markdown) }
-    val pluginLinkMatches = remember(entry.markdown, hostState.pluginRefSources, githubRefs) {
+    // Link previews contact the host. Keep hidden app source out even before its fence closes.
+    val visibleMarkdown = remember(entry.markdown) { ReplyCard.plain(entry.markdown) }
+    val githubRefs = remember(visibleMarkdown) { extractGitHubReferences(visibleMarkdown) }
+    val pluginLinkMatches = remember(visibleMarkdown, hostState.pluginRefSources, githubRefs) {
         extractPluginLinkMatches(
-            markdown = entry.markdown,
+            markdown = visibleMarkdown,
             sources = hostState.pluginRefSources,
             excludedUrls = githubRefs.mapTo(HashSet()) { it.url },
         )
@@ -2414,6 +2421,7 @@ internal fun TurnFooterRow(
 ) {
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
+    val copyText = remember(item.reply.markdown) { ReplyCard.plain(item.reply.markdown) }
     var copied by remember(item.id) { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -2445,23 +2453,25 @@ internal fun TurnFooterRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(width = 30.dp, height = 28.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable {
-                    clipboard.setText(AnnotatedString(item.reply.markdown))
-                    copied = true
-                    onCopied()
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            YuyuIconView(
-                icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
-                size = 15.dp,
-                tint = if (copied) colors.ok else colors.threadMuted,
-                contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
-            )
+        if (copyText.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .size(width = 30.dp, height = 28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        clipboard.setText(AnnotatedString(copyText))
+                        copied = true
+                        onCopied()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                YuyuIconView(
+                    icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
+                    size = 15.dp,
+                    tint = if (copied) colors.ok else colors.threadMuted,
+                    contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
+                )
+            }
         }
         if (onFork != null) {
             Box(
@@ -2919,6 +2929,22 @@ internal fun SubagentCard(
     val running = child?.status?.isRunning == true
     val waiting = (child?.permissionCount ?: 0) > 0
 
+    if (child != null && child.origin == SessionOrigin.SUBAGENT) {
+        val hostState by host.state.collectAsState()
+        YuyuCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, entry.sessionId))) },
+            borderColor = if (waiting) colors.attDot.copy(alpha = 0.45f) else colors.line,
+            cornerRadius = 14.dp,
+            padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            SubagentRow(host = host, hostState = hostState, session = child, chevron = true)
+        }
+        return
+    }
+
     YuyuCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -2934,18 +2960,11 @@ internal fun SubagentCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val isSubagentEntry = !entry.startedSession || child?.origin == SessionOrigin.SUBAGENT
-            if (isSubagentEntry) {
-                YuyuIconView(
-                    icon = YuyuIcon.Subagent,
-                    size = 18.dp,
-                    tint = colors.iconInk,
-                )
-            } else if (child != null) {
+            if (child != null) {
                 AgentMark(agentId = child.agentId, size = 20.dp)
             } else {
                 YuyuIconView(
-                    icon = YuyuIcon.Subsession,
+                    icon = if (entry.startedSession) YuyuIcon.Subsession else YuyuIcon.Cells,
                     size = 18.dp,
                     tint = colors.iconInk,
                 )
@@ -3683,12 +3702,15 @@ internal fun ArtifactRow(
     val deletedAt = artifact?.deletedAt
     val isDeleted = deletedAt != null || gonePermanently
     val kind = artifact?.kind ?: ArtifactKind.WEB
+    val diagramPal = if (kind == ArtifactKind.DIAGRAM) artifactKindPalette(ArtifactKind.DIAGRAM) else null
     val (kindIcon, kindTint, kindBg, kindLabel) = when (kind) {
         ArtifactKind.DOCUMENT -> arrayOf(YuyuIcon.Doc, colors.info, colors.infoTint, YuyuStrings.t("Document"))
         ArtifactKind.SLIDES -> arrayOf(YuyuIcon.Slides, colors.violet, colors.violetTint, YuyuStrings.t("Slides"))
         ArtifactKind.SHEET -> arrayOf(YuyuIcon.Table, colors.ok, colors.successTint, YuyuStrings.t("Sheet"))
+        ArtifactKind.DIAGRAM -> arrayOf(YuyuIcon.Flowchart, diagramPal!!.color, diagramPal.tint, YuyuStrings.t("Diagram"))
         ArtifactKind.CANVAS -> arrayOf(YuyuIcon.Board, colors.ok, colors.successTint, YuyuStrings.t("Canvas"))
         ArtifactKind.WEB -> arrayOf(YuyuIcon.Artifacts, colors.control, colors.primaryBg, YuyuStrings.t("Page"))
+        ArtifactKind.UNKNOWN -> arrayOf(YuyuIcon.Artifacts, colors.ink2, colors.subtle, YuyuStrings.t("Artifact"))
     }
     val typedIcon = kindIcon as YuyuIcon
     val typedTint = kindTint as Color
@@ -3704,7 +3726,7 @@ internal fun ArtifactRow(
         if (deletedAt == null) null
         else {
             val retentionMs = 30.0 * 86_400_000.0
-            val remain = ((deletedAt + retentionMs) - System.currentTimeMillis()).coerceAtLeast(0.0)
+            val remain = ((deletedAt + retentionMs) - host.state.value.hostNow()).coerceAtLeast(0.0)
             (remain / 86_400_000.0).toInt().coerceAtLeast(1)
         }
     }
@@ -4331,7 +4353,8 @@ private fun RequestEntryCard(
                     val label = when (res.optionId) {
                         KETTU_ALLOW_BOT_MCP_OPTION_ID -> YuyuStrings.t("Always allowed for this Bot")
                         KETTU_ALLOW_SESSION_OPTION_ID -> YuyuStrings.t("Allowed in this session")
-                        else -> res.details?.shownName ?: if (allowed) YuyuStrings.t("Allowed") else YuyuStrings.t("Denied")
+                        else -> res.details?.shownName?.let(::visibleRequestText)
+                            ?: if (allowed) YuyuStrings.t("Allowed") else YuyuStrings.t("Denied")
                     }
                     val extra = buildList {
                         res.details?.note?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -5987,13 +6010,11 @@ internal fun AnnotatedString.Builder.appendPlainTextLinks(
 /** Marks every place [query] stands at in the text so far. */
 internal fun AnnotatedString.Builder.markMatches(query: String, markColor: Color) {
     if (query.isBlank()) return
-    val plain = toString().lowercase(Locale.ROOT)
-    val lowerQuery = query.lowercase(Locale.ROOT)
-    var idx = plain.indexOf(lowerQuery)
-    while (idx >= 0) {
-        addStyle(SpanStyle(background = markColor), idx, idx + lowerQuery.length)
-        idx = plain.indexOf(lowerQuery, idx + lowerQuery.length)
-    }
+    addCaseInsensitiveMatchStyle(
+        needles = listOf(query),
+        style = SpanStyle(background = markColor),
+        locale = Locale.ROOT,
+    )
 }
 
 private val KNOWN_TURN_FAILED_TITLES = setOf(

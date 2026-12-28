@@ -52,11 +52,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,6 +99,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -116,9 +119,11 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopSettingsSection
@@ -203,7 +208,7 @@ import com.anzhiyu.yuyucode.kit.client.signInToCodex
 import com.anzhiyu.yuyucode.kit.client.skipAgentUpdate
 import com.anzhiyu.yuyucode.kit.client.submitReport
 import com.anzhiyu.yuyucode.kit.client.syncUsage
-import com.anzhiyu.yuyucode.kit.client.uninstallHarness
+import com.anzhiyu.yuyucode.kit.client.uninstallHarnessAndUpdateSettings
 import com.anzhiyu.yuyucode.kit.client.unpublish
 import com.anzhiyu.yuyucode.kit.client.unskipAgentUpdate
 import com.anzhiyu.yuyucode.kit.client.updateAgent
@@ -761,15 +766,16 @@ private fun HostHarnessesManagePage(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
-    var agents by remember { mutableStateOf<List<AgentStatus>>(emptyList()) }
+    var allAgents by remember(host) { mutableStateOf<List<AgentStatus>>(emptyList()) }
+    val agents = remember(allAgents) { allAgents.filter { it.isDefault != false } }
     var env by remember { mutableStateOf<EnvironmentInfo?>(null) }
     var settings by remember { mutableStateOf<HostSettings?>(null) }
     var loading by remember { mutableStateOf(true) }
     var busyIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var error by remember { mutableStateOf<String?>(null) }
     var installMethodTarget by remember { mutableStateOf<AgentStatus?>(null) }
-    var uninstallTarget by remember { mutableStateOf<AgentStatus?>(null) }
-    var uninstallRemoveProgram by remember { mutableStateOf(false) }
+    var uninstallTarget by remember(host) { mutableStateOf<AgentStatus?>(null) }
+    var uninstallRemoveProgram by remember(host) { mutableStateOf(false) }
     var activeHarnessDetailId by remember { mutableStateOf<String?>(null) }
     var activeHarnessLogId by remember { mutableStateOf<String?>(null) }
 
@@ -801,8 +807,7 @@ private fun HostHarnessesManagePage(
 
     suspend fun reload(checkUpdates: Boolean = false) {
         runCatching {
-            val list = if (checkUpdates) host.client.checkAgentUpdates() else host.client.agents()
-            agents = list.filter { it.isDefault != false }
+            allAgents = if (checkUpdates) host.client.checkAgentUpdates() else host.client.agents()
             env = runCatching { host.client.agentEnvironment() }.getOrNull()
             settings = runCatching { host.client.hostSettings() }.getOrNull()
         }.onFailure { error = it.message ?: YuyuStrings.t("Could not load harnesses") }
@@ -819,7 +824,7 @@ private fun HostHarnessesManagePage(
         while (isActive) {
             delay(1500L)
             runCatching {
-                agents = host.client.agents().filter { it.isDefault != false }
+                allAgents = host.client.agents()
             }
         }
     }
@@ -843,14 +848,24 @@ private fun HostHarnessesManagePage(
         }
     }
 
+    fun reinstall(agent: AgentStatus) {
+        if (agent.isBroken) {
+            runHarnessAction(agent.id, refreshHost = false) {
+                host.installAndRegisterAgent(agent, agent.installMethod)
+            }
+        } else {
+            runHarnessAction(agent.id) { host.client.reinstallHarness(agent.id) }
+        }
+    }
+
     val updatable = remember(agents) {
-        agents.filter { (it.update != null || it.cli?.update != null) && it.listedInstalled }
+        agents.filter { (it.update != null || it.cli?.update != null) && it.isInstalledHarness }
     }
     val installed = remember(agents) {
-        agents.filter { it.listedInstalled && it.update == null && it.cli?.update == null }
+        agents.filter { it.isInstalledHarness && it.update == null && it.cli?.update == null }
     }
     val available = remember(agents) {
-        agents.filter { !it.listedInstalled }
+        agents.filter { !it.isInstalledHarness }
     }
 
     Column(
@@ -916,7 +931,7 @@ private fun HostHarnessesManagePage(
                                     loading = true
                                     scope.launch {
                                         runCatching {
-                                            agents = host.client.reloadEnvironment().filter { it.isDefault != false }
+                                            allAgents = host.client.reloadEnvironment()
                                             env = runCatching { host.client.agentEnvironment() }.getOrNull()
                                             app.showToast(YuyuStrings.t("Environment reloaded"))
                                         }.onFailure { error = it.message }
@@ -952,7 +967,7 @@ private fun HostHarnessesManagePage(
                             onInstall = { installMethodTarget = agent },
                             onUpdate = { runHarnessAction(agent.id) { host.client.updateAgent(agent.id) } },
                             onUpdateCli = { runHarnessAction(agent.id) { host.client.updateProgram(agent.id) } },
-                            onReinstall = { runHarnessAction(agent.id) { host.client.reinstallHarness(agent.id) } },
+                            onReinstall = { reinstall(agent) },
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
                             onRetry = { runHarnessAction(agent.id, refreshHost = false) { host.retryFailedAgent(agent) } },
                             onToggleSkip = {
@@ -987,7 +1002,7 @@ private fun HostHarnessesManagePage(
                             onInstall = { installMethodTarget = agent },
                             onUpdate = { runHarnessAction(agent.id) { host.client.updateAgent(agent.id) } },
                             onUpdateCli = { runHarnessAction(agent.id) { host.client.updateProgram(agent.id) } },
-                            onReinstall = { runHarnessAction(agent.id) { host.client.reinstallHarness(agent.id) } },
+                            onReinstall = { reinstall(agent) },
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
                             onRetry = { runHarnessAction(agent.id, refreshHost = false) { host.retryFailedAgent(agent) } },
                             onToggleSkip = {},
@@ -1142,7 +1157,12 @@ private fun HostHarnessesManagePage(
                     )
                     if (!target.uninstallCommand.isNullOrBlank()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = uninstallRemoveProgram,
+                                    onCheckedChange = { uninstallRemoveProgram = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -1155,6 +1175,7 @@ private fun HostHarnessesManagePage(
                             YuyuSwitch(
                                 checked = uninstallRemoveProgram,
                                 onCheckedChange = { uninstallRemoveProgram = it },
+                                decorative = true,
                             )
                         }
                     }
@@ -1165,9 +1186,15 @@ private fun HostHarnessesManagePage(
                     onClick = {
                         val removeCli = uninstallRemoveProgram
                         val targetId = target.id
+                        val targetHarnessKey = target.harnessKey
+                        val snapshot = allAgents.ifEmpty { hostUi.agents }.ifEmpty { listOf(target) }
                         uninstallTarget = null
                         runHarnessAction(targetId) {
-                            val res = host.client.uninstallHarness(targetId, removeProgram = removeCli)
+                            val res = host.client.uninstallHarnessAndUpdateSettings(
+                                harnessId = targetHarnessKey,
+                                agents = snapshot,
+                                removeProgram = removeCli,
+                            )
                             if (!res.error.isNullOrBlank()) {
                                 error = res.error
                             } else {
@@ -1247,17 +1274,17 @@ private fun HarnessItemCard(
             }
             if (isRunning) {
                 DotMatrix(size = 16.dp, color = colors.control)
-            } else if (agent.listedInstalled) {
-                YuyuTag(
-                    text = YuyuStrings.t("Installed"),
-                    color = colors.success,
-                    background = colors.successTint,
-                )
             } else if (agent.isBroken) {
                 YuyuTag(
                     text = YuyuStrings.t("Can't run"),
                     color = colors.dangerStrong,
                     background = colors.dangerTint,
+                )
+            } else if (agent.isInstalledHarness) {
+                YuyuTag(
+                    text = YuyuStrings.t("Installed"),
+                    color = colors.success,
+                    background = colors.successTint,
                 )
             } else {
                 YuyuTag(
@@ -1307,10 +1334,16 @@ private fun HarnessItemCard(
         }
 
         // 自动更新开关（已安装时显示）
-        if (agent.listedInstalled && agent.pkg != null) {
+        if (agent.isInstalledHarness && agent.pkg != null) {
             Spacer(Modifier.height(10.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = autoUpdate,
+                        enabled = !busy && !isRunning,
+                        onCheckedChange = onToggleAutoUpdate,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1323,6 +1356,7 @@ private fun HarnessItemCard(
                     checked = autoUpdate,
                     enabled = !busy && !isRunning,
                     onCheckedChange = onToggleAutoUpdate,
+                    decorative = true,
                 )
             }
         }
@@ -1372,7 +1406,7 @@ private fun HarnessItemCard(
                         onClick = onCancel,
                     )
                 }
-                !agent.listedInstalled -> {
+                !agent.isInstalledHarness -> {
                     YuyuButton(
                         text = when {
                             busy -> YuyuStrings.t("Starting…")
@@ -1491,11 +1525,11 @@ fun HarnessDetailScreen(
 
     val harness = remember(allAgents, harnessId) {
         allAgents.firstOrNull { it.id == harnessId }
-            ?: allAgents.firstOrNull { (it.harnessId ?: it.id) == harnessId && it.isDefault != false }
+            ?: allAgents.firstOrNull { it.harnessKey == harnessId && it.isDefault != false }
     }
-    val harnessKey = harness?.harnessId ?: harness?.id ?: harnessId
+    val harnessKey = harness?.harnessKey ?: harnessId
     val harnessAgents = remember(allAgents, harnessKey) {
-        allAgents.filter { (it.harnessId ?: it.id) == harnessKey && it.registered != false }
+        allAgents.filter { it.harnessKey == harnessKey && it.registered != false }
     }
     val hasTask = harness?.task != null || harness?.state == "installing"
     val isRunning = harness?.task?.state == "running" || harness?.state == "installing"
@@ -1597,8 +1631,8 @@ fun HarnessDetailScreen(
                                 val meta = buildList {
                                     harness.version?.let { add("v$it") }
                                     harness.cli?.installed?.version?.let { add("CLI $it") }
-                                    if (harness.listedInstalled) add(YuyuStrings.t("Installed"))
-                                    else if (harness.isBroken) add(YuyuStrings.t("Can't run"))
+                                    if (harness.isBroken) add(YuyuStrings.t("Can't run"))
+                                    else if (harness.isInstalledHarness) add(YuyuStrings.t("Installed"))
                                     else add(YuyuStrings.t("Not installed"))
                                 }.joinToString(" · ")
                                 Text(text = meta, style = YuyuType.facts, color = colors.ink3)
@@ -1655,7 +1689,7 @@ fun HarnessDetailScreen(
                                 Text(text = path, style = YuyuType.code, color = colors.ink)
                             }
                         }
-                        if (harness.listedInstalled && harness.pkg != null) {
+                        if (harness.isInstalledHarness && harness.pkg != null) {
                             if (!path.isNullOrBlank()) {
                                 Spacer(Modifier.height(10.dp))
                                 HostCardDivider(startIndent = 0.dp)
@@ -1675,7 +1709,7 @@ fun HarnessDetailScreen(
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!harness.listedInstalled) {
+                            if (!harness.isInstalledHarness || harness.isBroken) {
                                 YuyuButton(
                                     text = when {
                                         busy && !isRunning -> YuyuStrings.t("Starting…")
@@ -1755,7 +1789,7 @@ fun HarnessDetailScreen(
                 }
 
                 // Danger zone
-                if (harness.listedInstalled) {
+                if (harness.isInstalledHarness) {
                     item {
                         YuyuSectionHeader(title = YuyuStrings.t("Danger zone"))
                         Spacer(Modifier.height(4.dp))
@@ -1805,7 +1839,11 @@ fun HarnessDetailScreen(
                         val removeCli = uninstallRemoveCli
                         confirmUninstall = false
                         runAction {
-                            val res = host.client.uninstallHarness(harness.id, removeProgram = removeCli)
+                            val res = host.client.uninstallHarnessAndUpdateSettings(
+                                harnessId = harnessKey,
+                                agents = allAgents.ifEmpty { hostUi.agents }.ifEmpty { listOf(harness) },
+                                removeProgram = removeCli,
+                            )
                             if (!res.error.isNullOrBlank()) {
                                 error = res.error
                             } else {
@@ -6272,9 +6310,15 @@ private fun MemoryImportSheet(
 
                     sources.forEach { src ->
                         val picked = src.id in selectedSources
+                        val onToggleSource: (Boolean) -> Unit = { on ->
+                            if (on && src.id !in selectedSources) selectedSources.add(src.id)
+                            else if (!on) selectedSources.remove(src.id)
+                        }
                         YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .kettuSwitchRow(checked = picked, onCheckedChange = onToggleSource),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -6292,10 +6336,8 @@ private fun MemoryImportSheet(
                                 }
                                 YuyuSwitch(
                                     checked = picked,
-                                    onCheckedChange = { on ->
-                                        if (on && src.id !in selectedSources) selectedSources.add(src.id)
-                                        else if (!on) selectedSources.remove(src.id)
-                                    },
+                                    onCheckedChange = onToggleSource,
+                                    decorative = true,
                                 )
                             }
                         }
@@ -6316,8 +6358,18 @@ private fun MemoryImportSheet(
                                     Spacer(Modifier.height(6.dp))
                                 }
                                 val toGlobal = globalWritable && entry.key in globalKeys
+                                val onToggleGlobal: (Boolean) -> Unit = { on ->
+                                    if (on && entry.key !in globalKeys) globalKeys.add(entry.key)
+                                    else if (!on) globalKeys.remove(entry.key)
+                                }
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .kettuSwitchRow(
+                                            checked = toGlobal,
+                                            enabled = !importing && globalWritable,
+                                            onCheckedChange = onToggleGlobal,
+                                        ),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -6342,10 +6394,8 @@ private fun MemoryImportSheet(
                                     YuyuSwitch(
                                         checked = toGlobal,
                                         enabled = !importing && globalWritable,
-                                        onCheckedChange = { on ->
-                                            if (on && entry.key !in globalKeys) globalKeys.add(entry.key)
-                                            else if (!on) globalKeys.remove(entry.key)
-                                        },
+                                        onCheckedChange = onToggleGlobal,
+                                        decorative = true,
                                     )
                                 }
                             }
@@ -7639,6 +7689,8 @@ fun AgentDetailScreen(
     var emailCopied by remember(agentId) { mutableStateOf(false) }
     var emailCopyJob by remember(agentId) { mutableStateOf<Job?>(null) }
 
+    // The home list excludes hidden and disabled agents. Keep the full list for harness removal.
+    var allAgents by remember(host, agentId) { mutableStateOf<List<AgentStatus>>(emptyList()) }
     var agent by remember(host.id, agentId) { mutableStateOf<AgentStatus?>(hostUi.agents.firstOrNull { it.id == agentId }) }
     var settings by remember(host.id, agentId) { mutableStateOf<HostSettings?>(null) }
     var compact by remember(host.id, agentId) { mutableStateOf<AutoCompactSettings?>(null) }
@@ -7678,6 +7730,7 @@ fun AgentDetailScreen(
         error = null
         runCatching {
             val list = host.client.agents()
+            allAgents = list
             val found = list.firstOrNull { it.id == agentId }
             agent = found
             val cfg = runCatching { host.client.hostSettings() }.getOrNull()
@@ -7783,9 +7836,29 @@ fun AgentDetailScreen(
 
                 // 顶部概览与启用开关
                 item {
+                    val onToggleAgentEnabled: (Boolean) -> Unit = { enable ->
+                        val curDisabled = settings?.disabledAgents.orEmpty().toMutableList()
+                        if (enable) curDisabled.remove(a.id)
+                        else if (a.id !in curDisabled) curDisabled.add(a.id)
+                        busy = true
+                        scope.launch {
+                            runCatching {
+                                settings = host.client.updateHostSettings(HostSettingsPatch().disabledAgents(curDisabled))
+                                host.refreshAll()
+                                reload()
+                            }.onFailure { error = it.message }
+                            busy = false
+                        }
+                    }
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = isEnabled,
+                                    enabled = host.isOnline && !busy,
+                                    onCheckedChange = onToggleAgentEnabled,
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -7812,20 +7885,8 @@ fun AgentDetailScreen(
                             YuyuSwitch(
                                 checked = isEnabled,
                                 enabled = host.isOnline && !busy,
-                                onCheckedChange = { enable ->
-                                    val curDisabled = settings?.disabledAgents.orEmpty().toMutableList()
-                                    if (enable) curDisabled.remove(a.id)
-                                    else if (a.id !in curDisabled) curDisabled.add(a.id)
-                                    busy = true
-                                    scope.launch {
-                                        runCatching {
-                                            settings = host.client.updateHostSettings(HostSettingsPatch().disabledAgents(curDisabled))
-                                            host.refreshAll()
-                                            reload()
-                                        }.onFailure { error = it.message }
-                                        busy = false
-                                    }
-                                },
+                                onCheckedChange = onToggleAgentEnabled,
+                                decorative = true,
                             )
                         }
 
@@ -8592,22 +8653,24 @@ fun AgentDetailScreen(
                 }
 
                 // 卸载或删除额外添加的 Agent
-                item {
-                    YuyuSectionHeader(title = YuyuStrings.t("Danger zone"))
-                    Spacer(Modifier.height(4.dp))
-                    YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
-                        val isAdded = a.isDefault == false
-                        YuyuButton(
-                            text = if (isAdded) YuyuStrings.t("Remove added agent") else YuyuStrings.t("Uninstall harness"),
-                            icon = YuyuIcon.Trash,
-                            style = YuyuButtonStyle.Danger,
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy,
-                            onClick = {
-                                removeTrashDir = false
-                                confirmRemove = true
-                            },
-                        )
+                val isAdded = a.isDefault == false
+                if (isAdded || a.isInstalledHarness) {
+                    item {
+                        YuyuSectionHeader(title = YuyuStrings.t("Danger zone"))
+                        Spacer(Modifier.height(4.dp))
+                        YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
+                            YuyuButton(
+                                text = if (isAdded) YuyuStrings.t("Remove added agent") else YuyuStrings.t("Uninstall harness"),
+                                icon = YuyuIcon.Trash,
+                                style = YuyuButtonStyle.Danger,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy,
+                                onClick = {
+                                    removeTrashDir = false
+                                    confirmRemove = true
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -8761,13 +8824,22 @@ fun AgentDetailScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = YuyuStrings.t("Existing session history stays intact, but this agent will no longer be available."),
+                        text = if (isAdded) {
+                            YuyuStrings.t("Existing session history stays intact, but this agent will no longer be available.")
+                        } else {
+                            YuyuStrings.t("Existing sessions stay on disk, but new sessions with this harness will be unavailable until reinstalled.")
+                        },
                         style = YuyuType.facts,
                         color = colors.ink2,
                     )
                     if ((isAdded && a.configDir?.created == true) || (!isAdded && !a.uninstallCommand.isNullOrBlank())) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = removeTrashDir,
+                                    onCheckedChange = { removeTrashDir = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -8777,7 +8849,7 @@ fun AgentDetailScreen(
                                 color = colors.ink,
                                 modifier = Modifier.weight(1f),
                             )
-                            YuyuSwitch(checked = removeTrashDir, onCheckedChange = { removeTrashDir = it })
+                            YuyuSwitch(checked = removeTrashDir, onCheckedChange = { removeTrashDir = it }, decorative = true)
                         }
                     }
                 }
@@ -8790,12 +8862,26 @@ fun AgentDetailScreen(
                         busy = true
                         scope.launch {
                             runCatching {
-                                if (isAdded) host.client.removeAgent(a.id, trash = flag)
-                                else host.client.uninstallHarness(a.id, removeProgram = flag)
-                                host.refreshAll()
-                                app.showToast(YuyuStrings.t("Removed"))
-                                onBack()
-                            }.onFailure { error = it.message }
+                                if (isAdded) {
+                                    host.client.removeAgent(a.id, trash = flag)
+                                    host.refreshAll()
+                                    app.showToast(YuyuStrings.t("Removed"))
+                                    onBack()
+                                } else {
+                                    val res = host.client.uninstallHarnessAndUpdateSettings(
+                                        harnessId = a.harnessKey,
+                                        agents = allAgents.ifEmpty { hostUi.agents }.ifEmpty { listOf(a) },
+                                        removeProgram = flag,
+                                    )
+                                    host.refreshAll()
+                                    if (!res.error.isNullOrBlank()) {
+                                        error = res.error
+                                    } else {
+                                        app.showToast(YuyuStrings.t("Uninstalled"))
+                                        onBack()
+                                    }
+                                }
+                            }.onFailure { error = it.message ?: YuyuStrings.t("Action failed") }
                             busy = false
                         }
                     },
@@ -8819,8 +8905,247 @@ fun HostSettingsScreen(
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
+    HostSettingsScreen(
+        app = app,
+        initialHostId = host.id,
+        onBack = onBack,
+        onNavigate = onNavigate,
+    )
+}
+
+@Composable
+fun HostSettingsScreen(
+    app: AppModel,
+    initialHostId: String,
+    onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
     val _lang = LocalLanguageVersion.current
+    val appState by app.state.collectAsState()
+    val hostPairs = collectKeyedHostStates(appState.hosts)
+
+    var activeHostId by rememberSaveable(initialHostId) { mutableStateOf(initialHostId) }
+    var showHostPicker by remember { mutableStateOf(false) }
+    val requestGuard = remember(initialHostId) { HostSettingsRequestGuard(activeHostId) }
+
+    val activeHostPair = hostPairs.firstOrNull { (candidate, _) -> candidate.id == activeHostId }
+    var lastKnownHostName by rememberSaveable(initialHostId) { mutableStateOf<String?>(null) }
+    var lastKnownPlatform by rememberSaveable(initialHostId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeHostPair?.first?.id, activeHostPair?.second?.name, activeHostPair?.second?.platform) {
+        if (activeHostPair != null) {
+            lastKnownHostName = activeHostPair.second.name
+            lastKnownPlatform = activeHostPair.second.platform
+        }
+    }
+
+    val resolution = remember(activeHostId, hostPairs) {
+        resolveHostSettingsTarget(
+            activeHostId = activeHostId,
+            hosts = hostPairs.map { (candidate, state) ->
+                HostSettingsCandidate(
+                    hostId = candidate.id,
+                    name = state.name,
+                    platform = state.platform,
+                    linkVisual = state.effectiveLinkVisual(),
+                )
+            },
+        )
+    }
+
+    fun selectHost(nextHostId: String) {
+        showHostPicker = false
+        if (nextHostId == activeHostId) return
+        requestGuard.switchTo(nextHostId)
+        activeHostId = nextHostId
+    }
+
+    if (activeHostPair == null) {
+        HostSettingsRemovedState(
+            subtitle = lastKnownHostName,
+            subtitlePlatform = lastKnownPlatform,
+            canSwitchHost = resolution.canSwitchHost,
+            onOpenHostPicker = { showHostPicker = true },
+            onBack = onBack,
+        )
+    } else {
+        key(activeHostPair.first.id) {
+            HostSettingsHostContent(
+                app = app,
+                host = activeHostPair.first,
+                requestGuard = requestGuard,
+                canSwitchHost = resolution.canSwitchHost,
+                hasOtherOnlineHost = resolution.hasOtherOnlineHost,
+                onOpenHostPicker = { showHostPicker = true },
+                onBack = onBack,
+                onNavigate = onNavigate,
+            )
+        }
+    }
+
+    if (showHostPicker && resolution.choices.isNotEmpty()) {
+        HostSettingsSwitchSheet(
+            choices = resolution.choices,
+            onSelect = ::selectHost,
+            onDismiss = { showHostPicker = false },
+        )
+    }
+}
+
+@Composable
+private fun HostSettingsRemovedState(
+    subtitle: String?,
+    subtitlePlatform: String?,
+    canSwitchHost: Boolean,
+    onOpenHostPicker: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val colors = Palette.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.desk)
+            .navigationBarsPadding(),
+    ) {
+        HostPageTopBar(
+            title = YuyuStrings.t("Host settings"),
+            subtitle = subtitle,
+            subtitlePlatform = subtitlePlatform,
+            subtitleOnClick = if (canSwitchHost) onOpenHostPicker else null,
+            onBack = onBack,
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            YuyuIconView(icon = YuyuIcon.Laptop, size = 34.dp, tint = colors.ink3)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = YuyuStrings.t("This computer is no longer paired."),
+                style = YuyuType.rowTitle,
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (canSwitchHost) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Switch computer"),
+                        onClick = onOpenHostPicker,
+                    )
+                }
+                YuyuButton(
+                    text = YuyuStrings.t("Back"),
+                    style = YuyuButtonStyle.Subtle,
+                    onClick = onBack,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HostSettingsSwitchSheet(
+    choices: List<HostSettingsChoice>,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Palette.colors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.desk,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = YuyuStrings.t("Switch computer"),
+                style = YuyuType.navTitle,
+                color = colors.ink,
+            )
+            Text(
+                text = YuyuStrings.t("Choose which computer's settings to view or edit."),
+                style = YuyuType.facts,
+                color = colors.ink3,
+            )
+            Spacer(Modifier.height(2.dp))
+            YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    choices.forEachIndexed { idx, choice ->
+                        if (idx > 0) HostCardDivider()
+                        val reasonKey = choice.disabledReasonKey
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (choice.selectable) 1f else 0.55f)
+                                .clickable(enabled = choice.selectable) {
+                                    onSelect(choice.hostId)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            HostSystemIcon(
+                                system = choice.platform,
+                                size = 18.dp,
+                                tint = if (choice.selectable) colors.ink2 else colors.ink3,
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = choice.name,
+                                    style = YuyuType.rowTitle,
+                                    color = if (choice.selectable) colors.ink else colors.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = if (reasonKey != null) {
+                                            YuyuStrings.t(reasonKey)
+                                        } else {
+                                            YuyuStrings.t("Online")
+                                        },
+                                        style = YuyuType.tag,
+                                        color = if (choice.online) colors.success else colors.ink3,
+                                    )
+                                }
+                            }
+                            if (choice.selected) {
+                                YuyuIconView(icon = YuyuIcon.Check, size = 16.dp, tint = colors.control)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun HostSettingsHostContent(
+    app: AppModel,
+    host: HostModel,
+    requestGuard: HostSettingsRequestGuard,
+    canSwitchHost: Boolean,
+    hasOtherOnlineHost: Boolean,
+    onOpenHostPicker: () -> Unit,
+    onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
     val hostUi by host.state.collectAsState()
+    val isOnline = hostUi.effectiveLinkVisual() == HostLinkVisual.Online
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
@@ -8835,7 +9160,7 @@ fun HostSettingsScreen(
     var gitTools by remember(host.id) { mutableStateOf<GitTools?>(null) }
     var memoryOvState by remember(host.id) { mutableStateOf(OptimisticOverlayState<MemoryOverview?>(null)) }
     val memoryOv = memoryOvState.effective
-    var loading by remember(host.id) { mutableStateOf(true) }
+    var loading by remember(host.id) { mutableStateOf(isOnline) }
     var savingPinnedModel by remember(host.id) { mutableStateOf(false) }
     var savingShell by remember(host.id) { mutableStateOf(false) }
     var savingProxy by remember(host.id) { mutableStateOf(false) }
@@ -8846,7 +9171,7 @@ fun HostSettingsScreen(
     val workflowMutex = remember(host.id) { Mutex() }
     var error by remember(host.id) { mutableStateOf<String?>(null) }
 
-    // 可编辑文本草稿
+    // Editable text drafts scoped strictly to this computer.
     var shellDraft by remember(host.id) { mutableStateOf("") }
     var worktreeRootDraft by remember(host.id) { mutableStateOf("") }
     var proxyUrlDraft by remember(host.id) { mutableStateOf("") }
@@ -8855,18 +9180,27 @@ fun HostSettingsScreen(
     var pinnedModel by remember(host.id) { mutableStateOf("") }
     var pinnedModelDraft by remember(host.id) { mutableStateOf("") }
 
-    // 危险确认弹窗
-    var confirmClearUsage by remember { mutableStateOf(false) }
-    var confirmRemoveAllSessions by remember { mutableStateOf(false) }
-    var showDefaultAgentDialog by remember { mutableStateOf(false) }
+    // Confirmation and picker dialogs scoped strictly to this computer.
+    var confirmClearUsage by remember(host.id) { mutableStateOf(false) }
+    var confirmRemoveAllSessions by remember(host.id) { mutableStateOf(false) }
+    var showDefaultAgentDialog by remember(host.id) { mutableStateOf(false) }
 
     suspend fun reload() {
+        val targetHost = host
+        val ticket = requestGuard.beginLoad()
+        if (!targetHost.isOnline) {
+            if (requestGuard.isCurrentLoad(ticket)) {
+                loading = false
+            }
+            return
+        }
         loading = true
         error = null
-        runCatching {
-            val cfg = host.client.hostSettings()
+        runCatchingActive {
+            val cfg = targetHost.client.hostSettings()
+            if (!requestGuard.isCurrentLoad(ticket)) return@runCatchingActive
             settingsState = settingsState.reset(cfg)
-            host.applyHostSettings(cfg)
+            targetHost.applyHostSettings(cfg)
             shellDraft = cfg.terminal.shellPath.orEmpty()
             worktreeRootDraft = cfg.git.worktreeRoot.orEmpty()
             (cfg.proxy as? HostSettings.Proxy.Custom)?.let {
@@ -8882,36 +9216,66 @@ fun HostSettingsScreen(
                     it.model
                 }
             }
-            val fetchedDetails = runCatching { host.client.hostDetails() }.getOrNull()
+            val fetchedDetails = runCatchingActive { targetHost.client.hostDetails() }.getOrNull()
+            if (!requestGuard.isCurrentLoad(ticket)) return@runCatchingActive
             if (fetchedDetails != null) details = fetchedDetails
             if (fetchedDetails?.diagnostics != false) {
-                runCatching { host.client.diagnosticsStatus() }.getOrNull()?.let { st ->
+                val st = runCatchingActive { targetHost.client.diagnosticsStatus() }.getOrNull()
+                if (!requestGuard.isCurrentLoad(ticket)) return@runCatchingActive
+                if (st != null) {
                     diagnostics = st
-                    host.applyDiagnosticsStatus(st)
+                    targetHost.applyDiagnosticsStatus(st)
                 }
             }
-            lightAgents = runCatching { host.client.lightAgents() }.getOrDefault(emptyList())
-            workflowCfgState = workflowCfgState.reset(runCatching { host.client.workflowSettings() }.getOrNull())
-            usageCfg = runCatching { host.client.usageStatus() }.getOrNull()
-            gitTools = runCatching { host.client.gitTools() }.getOrNull()
-            memoryOvState = memoryOvState.reset(runCatching { host.client.memoryOverview() }.getOrNull())
-        }.onFailure { error = it.message ?: YuyuStrings.t("Could not load host settings") }
-        loading = false
+            val fetchedLight = runCatchingActive { targetHost.client.lightAgents() }.getOrDefault(emptyList())
+            if (!requestGuard.isCurrentLoad(ticket)) return@runCatchingActive
+            lightAgents = fetchedLight
+            val fetchedWf = runCatchingActive { targetHost.client.workflowSettings() }.getOrNull()
+            if (!requestGuard.isCurrentLoad(ticket)) return@runCatchingActive
+            workflowCfgState = workflowCfgState.reset(fetchedWf)
+            val fetchedUsage = runCatchingActive { targetHost.client.usageStatus() }.getOrNull()
+            if (!requestGuard.isCurrentLoad(ticket)) return@runCatchingActive
+            usageCfg = fetchedUsage
+            val fetchedGit = runCatchingActive { targetHost.client.gitTools() }.getOrNull()
+            if (!requestGuard.isCurrentLoad(ticket)) return@runCatchingActive
+            gitTools = fetchedGit
+            val fetchedMem = runCatchingActive { targetHost.client.memoryOverview() }.getOrNull()
+            if (!requestGuard.isCurrentLoad(ticket)) return@runCatchingActive
+            memoryOvState = memoryOvState.reset(fetchedMem)
+        }.onFailure { err ->
+            if (requestGuard.isCurrentLoad(ticket) && targetHost.isOnline) {
+                error = err.message ?: YuyuStrings.t("Could not load host settings")
+            }
+        }
+        if (requestGuard.isCurrentLoad(ticket)) {
+            loading = false
+        }
     }
 
-    LaunchedEffect(host.id) { reload() }
+    LaunchedEffect(host.id, isOnline) {
+        if (isOnline) {
+            reload()
+        } else {
+            loading = false
+            showDefaultAgentDialog = false
+            confirmClearUsage = false
+            confirmRemoveAllSessions = false
+        }
+    }
 
     LaunchedEffect(host.id) {
-        host.channel.events.collect { raw ->
+        val targetHost = host
+        targetHost.channel.events.collect { raw ->
+            if (!requestGuard.isCurrentHost(targetHost.id)) return@collect
             val obj = raw.payload as? JsonObject ?: return@collect
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.SettingsChanged -> {
                     settingsState = settingsState.onServerSnapshot(ev.settings)
-                    host.applyHostSettings(ev.settings)
+                    targetHost.applyHostSettings(ev.settings)
                 }
                 is HostAdminEvent.DiagnosticsChanged -> {
                     diagnostics = ev.status
-                    host.applyDiagnosticsStatus(ev.status)
+                    targetHost.applyDiagnosticsStatus(ev.status)
                 }
                 else -> Unit
             }
@@ -8925,6 +9289,9 @@ fun HostSettingsScreen(
         toast: String? = null,
         onPendingChange: ((Boolean) -> Unit)? = null,
     ) {
+        if (!isOnline) return
+        val targetHost = host
+        val ticket = requestGuard.beginSave()
         error = null
         val token = if (optimistic != null) {
             val (nextState, nextToken) = settingsState.begin(key) { current -> current?.let(optimistic) }
@@ -8937,16 +9304,19 @@ fun HostSettingsScreen(
         scope.launch {
             try {
                 settingsMutex.withLock {
-                    runCatching {
-                        val updated = host.client.updateHostSettings(patch)
+                    if (!requestGuard.isCurrentHost(ticket)) return@withLock
+                    runCatchingActive {
+                        val updated = targetHost.client.updateHostSettings(patch)
+                        if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
                         settingsState = if (token != null) {
                             settingsState.commit(key, token, updated)
                         } else {
                             settingsState.onServerSnapshot(updated)
                         }
-                        host.applyHostSettings(updated)
+                        targetHost.applyHostSettings(updated)
                         if (toast != null) app.showToast(toast)
                     }.onFailure { err ->
+                        if (!requestGuard.isCurrentHost(ticket)) return@onFailure
                         if (token != null) {
                             settingsState = settingsState.rollback(key, token)
                         }
@@ -8954,9 +9324,17 @@ fun HostSettingsScreen(
                     }
                 }
             } finally {
-                onPendingChange?.invoke(false)
+                if (requestGuard.isCurrentHost(ticket)) {
+                    onPendingChange?.invoke(false)
+                }
             }
         }
+    }
+
+    val offlineMessage = if (hasOtherOnlineHost) {
+        YuyuStrings.tf("%@ is offline. Connect it to load or save settings, or switch to another online computer.", hostUi.name)
+    } else {
+        YuyuStrings.tf("%@ is offline. Connect it to load or save settings.", hostUi.name)
     }
 
     Column(
@@ -8969,11 +9347,12 @@ fun HostSettingsScreen(
             title = YuyuStrings.t("Host settings"),
             subtitle = hostUi.name,
             subtitlePlatform = hostUi.platform,
+            subtitleOnClick = if (canSwitchHost) onOpenHostPicker else null,
             onBack = onBack,
             trailing = {
                 HostTopBarIconButton(
                     icon = YuyuIcon.Refresh,
-                    enabled = !loading,
+                    enabled = !loading && isOnline,
                     onClick = { scope.launch { reload() } },
                 )
             },
@@ -8984,11 +9363,56 @@ fun HostSettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (!isOnline && settings != null) {
+                item {
+                    HostBanner(
+                        title = YuyuStrings.t("Computer is offline"),
+                        text = offlineMessage,
+                        tone = "warn",
+                        actionLabel = if (hasOtherOnlineHost) YuyuStrings.t("Switch computer") else null,
+                        onAction = if (hasOtherOnlineHost) onOpenHostPicker else null,
+                    )
+                }
+            }
+
             if (!error.isNullOrBlank()) {
                 item { HostBanner(text = error!!, tone = "danger") }
             }
 
-            if (loading && settings == null) {
+            if (!isOnline && settings == null) {
+                item {
+                    YuyuCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            YuyuIconView(icon = YuyuIcon.Laptop, size = 30.dp, tint = colors.ink3)
+                            Text(
+                                text = YuyuStrings.t("Computer is offline"),
+                                style = YuyuType.rowTitle,
+                                color = colors.ink,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = offlineMessage,
+                                style = YuyuType.facts,
+                                color = colors.ink3,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (hasOtherOnlineHost) {
+                                Spacer(Modifier.height(2.dp))
+                                YuyuButton(
+                                    text = YuyuStrings.t("Switch computer"),
+                                    onClick = onOpenHostPicker,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (loading && settings == null) {
                 item { HostLoadingCard(YuyuStrings.t("Loading host settings…")) }
             } else if (settings != null) {
                 val cfg = settings!!
@@ -9006,7 +9430,8 @@ fun HostSettingsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { showDefaultAgentDialog = true },
+                                    .alpha(if (isOnline) 1f else 0.5f)
+                                    .clickable(enabled = isOnline) { showDefaultAgentDialog = true },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -9040,6 +9465,7 @@ fun HostSettingsScreen(
                             title = YuyuStrings.t("Auto-generate session titles"),
                             subtitle = YuyuStrings.t("Use a fast background model to name new sessions"),
                             checked = cfg.general.sessionTitles,
+                            enabled = isOnline,
                             onCheckedChange = { on ->
                                 savePatch(
                                     key = "sessionTitles",
@@ -9059,6 +9485,7 @@ fun HostSettingsScreen(
                                     "After a turn, the empty box shows what you might say next. Tap the end button or swipe right to use it; press Tab on a hardware keyboard.",
                                 ),
                                 checked = suggestOn,
+                                enabled = isOnline,
                                 onCheckedChange = { on ->
                                     savePatch(
                                         key = "promptSuggestions",
@@ -9089,6 +9516,7 @@ fun HostSettingsScreen(
                                 ),
                                 selected = lmMode,
                                 onSelect = { picked ->
+                                    if (!isOnline) return@YuyuSegmentedControl
                                     when (picked) {
                                         "small" -> savePatch(
                                             key = "lightModel",
@@ -9119,7 +9547,7 @@ fun HostSettingsScreen(
                                         }
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().alpha(if (isOnline) 1f else 0.5f),
                             )
                             if (lmMode == "pinned") {
                                 Spacer(Modifier.height(8.dp))
@@ -9134,7 +9562,7 @@ fun HostSettingsScreen(
                                             MemoryScopeChip(
                                                 label = la.name,
                                                 selected = pinnedAgentId == la.agentId,
-                                                onClick = { pinnedAgentId = la.agentId },
+                                                onClick = { if (isOnline) pinnedAgentId = la.agentId },
                                             )
                                         }
                                     }
@@ -9162,12 +9590,13 @@ fun HostSettingsScreen(
                                         onValueChange = { pinnedModelDraft = it },
                                         placeholder = YuyuStrings.t("Model ID (e.g. claude-haiku-4-5)"),
                                         mono = true,
+                                        enabled = isOnline,
                                         modifier = Modifier.weight(1f),
                                     )
                                     YuyuButton(
                                         text = YuyuStrings.t("Save"),
                                         compact = true,
-                                        enabled = !savingPinnedModel && pinnedAgentId.isNotBlank() && effectiveModelToSave.isNotEmpty(),
+                                        enabled = isOnline && !savingPinnedModel && pinnedAgentId.isNotBlank() && effectiveModelToSave.isNotEmpty(),
                                         onClick = {
                                             pinnedModel = effectiveModelToSave
                                             val pinned = HostSettings.LightModel.Pinned(pinnedAgentId, effectiveModelToSave)
@@ -9199,6 +9628,7 @@ fun HostSettingsScreen(
                                 ),
                                 selected = idle.release,
                                 onSelect = { mode ->
+                                    if (!isOnline) return@YuyuSegmentedControl
                                     val nextIdle = idle.copy(release = mode)
                                     savePatch(
                                         key = "idleSessions",
@@ -9206,7 +9636,7 @@ fun HostSettingsScreen(
                                         optimistic = { cur -> cur.copy(idleSessions = nextIdle) },
                                     )
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().alpha(if (isOnline) 1f else 0.5f),
                             )
                             if (idle.release == "custom") {
                                 Spacer(Modifier.height(8.dp))
@@ -9225,6 +9655,7 @@ fun HostSettingsScreen(
                                             label = YuyuStrings.tf("%lldm", m),
                                             selected = idle.outOfView == m,
                                             onClick = {
+                                                if (!isOnline) return@MemoryScopeChip
                                                 val nextIdle = idle.copy(outOfView = m)
                                                 savePatch(
                                                     key = "idleSessions",
@@ -9281,14 +9712,18 @@ fun HostSettingsScreen(
                             onValueChange = { shellDraft = it },
                             placeholder = YuyuStrings.t("System default shell (e.g. /bin/zsh)"),
                             mono = true,
+                            enabled = isOnline,
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             YuyuButton(
                                 text = YuyuStrings.t("Save shell"),
                                 compact = true,
-                                enabled = !savingShell && shellDraft.trim().isNotEmpty(),
+                                enabled = isOnline && !savingShell && shellDraft.trim().isNotEmpty(),
                                 onClick = {
+                                    if (!isOnline) return@YuyuButton
+                                    val targetHost = host
+                                    val ticket = requestGuard.beginSave()
                                     val nextShell = shellDraft.trim()
                                     val (nextState, token) = settingsState.begin("shell") { cur ->
                                         cur?.copy(terminal = cur.terminal.copy(shellPath = nextShell))
@@ -9299,18 +9734,23 @@ fun HostSettingsScreen(
                                     scope.launch {
                                         try {
                                             settingsMutex.withLock {
-                                                runCatching {
-                                                    val updated = host.client.setShellPath(nextShell)
+                                                if (!requestGuard.isCurrentHost(ticket)) return@withLock
+                                                runCatchingActive {
+                                                    val updated = targetHost.client.setShellPath(nextShell)
+                                                    if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
                                                     settingsState = settingsState.commit("shell", token, updated)
-                                                    host.applyHostSettings(updated)
+                                                    targetHost.applyHostSettings(updated)
                                                     app.showToast(YuyuStrings.t("Shell path updated"))
                                                 }.onFailure { err ->
+                                                    if (!requestGuard.isCurrentHost(ticket)) return@onFailure
                                                     settingsState = settingsState.rollback("shell", token)
                                                     error = err.message
                                                 }
                                             }
                                         } finally {
-                                            savingShell = false
+                                            if (requestGuard.isCurrentHost(ticket)) {
+                                                savingShell = false
+                                            }
                                         }
                                     }
                                 },
@@ -9320,7 +9760,7 @@ fun HostSettingsScreen(
                                     text = YuyuStrings.t("Use default"),
                                     style = YuyuButtonStyle.Subtle,
                                     compact = true,
-                                    enabled = !savingShell,
+                                    enabled = isOnline && !savingShell,
                                     onClick = {
                                         shellDraft = ""
                                         savePatch(
@@ -9349,6 +9789,7 @@ fun HostSettingsScreen(
                             options = listOf(false to YuyuStrings.t("Environment"), true to YuyuStrings.t("Custom")),
                             selected = isCustomProxy,
                             onSelect = { custom ->
+                                if (!isOnline) return@YuyuSegmentedControl
                                 if (!custom) {
                                     savePatch(
                                         key = "proxy",
@@ -9361,7 +9802,7 @@ fun HostSettingsScreen(
                                     }.first
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().alpha(if (isOnline) 1f else 0.5f),
                         )
                         if (isCustomProxy) {
                             Spacer(Modifier.height(8.dp))
@@ -9370,6 +9811,7 @@ fun HostSettingsScreen(
                                 onValueChange = { proxyUrlDraft = it },
                                 placeholder = "http://127.0.0.1:7890",
                                 mono = true,
+                                enabled = isOnline,
                             )
                             Spacer(Modifier.height(6.dp))
                             HostTextField(
@@ -9377,12 +9819,13 @@ fun HostSettingsScreen(
                                 onValueChange = { noProxyDraft = it },
                                 placeholder = YuyuStrings.t("NO_PROXY hosts (comma-separated)"),
                                 mono = true,
+                                enabled = isOnline,
                             )
                             Spacer(Modifier.height(8.dp))
                             YuyuButton(
                                 text = YuyuStrings.t("Save proxy"),
                                 compact = true,
-                                enabled = !savingProxy && proxyUrlDraft.trim().isNotEmpty(),
+                                enabled = isOnline && !savingProxy && proxyUrlDraft.trim().isNotEmpty(),
                                 onClick = {
                                     val customProxy = HostSettings.Proxy.Custom(proxyUrlDraft.trim(), noProxyDraft.trim())
                                     savePatch(
@@ -9401,6 +9844,7 @@ fun HostSettingsScreen(
                         HostNavRow(
                             title = if (YuyuStrings.isChinese()) "远程与中继" else "Remote & Relay",
                             icon = YuyuIcon.Relay,
+                            enabled = isOnline,
                             onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.RemoteAccess)) },
                         )
                         if (YuyuBrand.CLOUD_SYNC) {
@@ -9408,6 +9852,7 @@ fun HostSettingsScreen(
                             HostNavRow(
                                 title = if (YuyuStrings.isChinese()) "云与同步" else "Cloud & Sync",
                                 icon = YuyuIcon.Cloud,
+                                enabled = isOnline,
                                 onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.CloudSync)) },
                             )
                         }
@@ -9415,6 +9860,7 @@ fun HostSettingsScreen(
                         HostNavRow(
                             title = YuyuStrings.t("Sharing"),
                             icon = YuyuIcon.Share,
+                            enabled = isOnline,
                             onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Sharing)) },
                         )
                         HostCardDivider()
@@ -9422,6 +9868,7 @@ fun HostSettingsScreen(
                             title = YuyuStrings.t("Computer use"),
                             icon = YuyuIcon.Cursor,
                             value = if (cfg.effectiveComputerUse.enabled) YuyuStrings.t("On") else YuyuStrings.t("Off"),
+                            enabled = isOnline,
                             onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.ComputerUse)) },
                         )
                     }
@@ -9437,7 +9884,11 @@ fun HostSettingsScreen(
                                 HostSwitchRow(
                                     title = YuyuStrings.t("Enable host memory"),
                                     checked = ov.enabled,
+                                    enabled = isOnline,
                                     onCheckedChange = { on ->
+                                        if (!isOnline) return@HostSwitchRow
+                                        val targetHost = host
+                                        val ticket = requestGuard.beginSave()
                                         val (nextState, token) = memoryOvState.begin("memoryEnabled") { cur ->
                                             cur?.copy(enabled = on)
                                         }
@@ -9445,11 +9896,14 @@ fun HostSettingsScreen(
                                         error = null
                                         scope.launch {
                                             memoryMutex.withLock {
-                                                runCatching {
-                                                    host.client.setMemoryEnabled(on)
-                                                    val updated = host.client.memoryOverview()
+                                                if (!requestGuard.isCurrentHost(ticket)) return@withLock
+                                                runCatchingActive {
+                                                    targetHost.client.setMemoryEnabled(on)
+                                                    val updated = targetHost.client.memoryOverview()
+                                                    if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
                                                     memoryOvState = memoryOvState.commit("memoryEnabled", token, updated)
                                                 }.onFailure { err ->
+                                                    if (!requestGuard.isCurrentHost(ticket)) return@onFailure
                                                     memoryOvState = memoryOvState.rollback("memoryEnabled", token)
                                                     error = err.message
                                                 }
@@ -9468,6 +9922,7 @@ fun HostSettingsScreen(
                                 value = if (allBuiltinCountsKnown) {
                                     "${ov.global.size + ov.projects.sumOf { it.count }}"
                                 } else null,
+                                enabled = isOnline,
                                 onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Memory)) },
                             )
                         }
@@ -9483,6 +9938,7 @@ fun HostSettingsScreen(
                             title = YuyuStrings.t("Read agent logs from computer"),
                             subtitle = YuyuStrings.t("Include terminal & external sessions in Usage stats"),
                             checked = cfg.usage.fromComputer,
+                            enabled = isOnline,
                             onCheckedChange = { on ->
                                 savePatch(
                                     key = "usageFromComputer",
@@ -9503,13 +9959,23 @@ fun HostSettingsScreen(
                                     icon = YuyuIcon.Refresh,
                                     style = YuyuButtonStyle.Subtle,
                                     compact = true,
+                                    enabled = isOnline,
                                     onClick = {
+                                        if (!isOnline) return@YuyuButton
+                                        val targetHost = host
+                                        val ticket = requestGuard.beginSave()
                                         scope.launch {
-                                            runCatching {
-                                                host.client.syncUsage()
+                                            runCatchingActive {
+                                                targetHost.client.syncUsage()
+                                                if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
                                                 app.showToast(YuyuStrings.t("Usage sync started"))
-                                                usageCfg = runCatching { host.client.usageStatus() }.getOrNull()
-                                            }.onFailure { error = it.message }
+                                                val refreshed = runCatchingActive { targetHost.client.usageStatus() }.getOrNull()
+                                                if (requestGuard.isCurrentHost(ticket)) {
+                                                    usageCfg = refreshed
+                                                }
+                                            }.onFailure { err ->
+                                                if (requestGuard.isCurrentHost(ticket)) error = err.message
+                                            }
                                         }
                                     },
                                 )
@@ -9517,6 +9983,7 @@ fun HostSettingsScreen(
                                     text = YuyuStrings.t("Clear usage"),
                                     style = YuyuButtonStyle.Danger,
                                     compact = true,
+                                    enabled = isOnline,
                                     onClick = { confirmClearUsage = true },
                                 )
                             }
@@ -9544,12 +10011,20 @@ fun HostSettingsScreen(
                                             text = YuyuStrings.t("Reimport"),
                                             style = YuyuButtonStyle.Ghost,
                                             compact = true,
+                                            enabled = isOnline,
                                             onClick = {
+                                                if (!isOnline) return@YuyuButton
+                                                val targetHost = host
+                                                val ticket = requestGuard.beginSave()
                                                 scope.launch {
-                                                    runCatching {
-                                                        host.client.reimportUsage(log.agentId)
-                                                        app.showToast(YuyuStrings.t("Reimporting logs…"))
-                                                    }.onFailure { error = it.message }
+                                                    runCatchingActive {
+                                                        targetHost.client.reimportUsage(log.agentId)
+                                                        if (requestGuard.isCurrentHost(ticket)) {
+                                                            app.showToast(YuyuStrings.t("Reimporting logs…"))
+                                                        }
+                                                    }.onFailure { err ->
+                                                        if (requestGuard.isCurrentHost(ticket)) error = err.message
+                                                    }
                                                 }
                                             },
                                         )
@@ -9570,7 +10045,11 @@ fun HostSettingsScreen(
                                 title = YuyuStrings.t("Suggest workflows automatically"),
                                 subtitle = YuyuStrings.t("Allow agents to propose multi-step workflows for large tasks"),
                                 checked = wf.suggest,
+                                enabled = isOnline,
                                 onCheckedChange = { on ->
+                                    if (!isOnline) return@HostSwitchRow
+                                    val targetHost = host
+                                    val ticket = requestGuard.beginSave()
                                     val (nextState, token) = workflowCfgState.begin("workflowSuggest") { cur ->
                                         cur?.copy(suggest = on)
                                     }
@@ -9578,10 +10057,13 @@ fun HostSettingsScreen(
                                     error = null
                                     scope.launch {
                                         workflowMutex.withLock {
-                                            runCatching {
-                                                val updated = host.client.setWorkflowSettings(suggest = on)
+                                            if (!requestGuard.isCurrentHost(ticket)) return@withLock
+                                            runCatchingActive {
+                                                val updated = targetHost.client.setWorkflowSettings(suggest = on)
+                                                if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
                                                 workflowCfgState = workflowCfgState.commit("workflowSuggest", token, updated)
                                             }.onFailure { err ->
+                                                if (!requestGuard.isCurrentHost(ticket)) return@onFailure
                                                 workflowCfgState = workflowCfgState.rollback("workflowSuggest", token)
                                                 error = err.message
                                             }
@@ -9596,9 +10078,46 @@ fun HostSettingsScreen(
                                 Text(text = YuyuStrings.t("Auto-pick eligible agents"), style = YuyuType.facts, color = colors.ink3)
                                 Spacer(Modifier.height(6.dp))
                                 wf.agents.forEach { ag ->
+                                    val onToggleAutoPick: (Boolean) -> Unit = { on ->
+                                        if (isOnline) {
+                                            val targetHost = host
+                                            val ticket = requestGuard.beginSave()
+                                            val key = "workflowAutoPick:${ag.agentId}"
+                                            val (nextState, token) = workflowCfgState.begin(key) { cur ->
+                                                cur?.copy(
+                                                    agents = cur.agents.map { item ->
+                                                        if (item.agentId == ag.agentId) item.copy(allowed = on) else item
+                                                    },
+                                                )
+                                            }
+                                            workflowCfgState = nextState
+                                            error = null
+                                            scope.launch {
+                                                workflowMutex.withLock {
+                                                    if (!requestGuard.isCurrentHost(ticket)) return@withLock
+                                                    runCatchingActive {
+                                                        val updated = targetHost.client.setWorkflowSettings(
+                                                            autoPick = mapOf(ag.agentId to on),
+                                                        )
+                                                        if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
+                                                        workflowCfgState = workflowCfgState.commit(key, token, updated)
+                                                    }.onFailure { err ->
+                                                        if (!requestGuard.isCurrentHost(ticket)) return@onFailure
+                                                        workflowCfgState = workflowCfgState.rollback(key, token)
+                                                        error = err.message
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .kettuSwitchRow(
+                                                checked = ag.allowed,
+                                                enabled = isOnline,
+                                                onCheckedChange = onToggleAutoPick,
+                                            )
                                             .padding(vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -9606,31 +10125,9 @@ fun HostSettingsScreen(
                                         Text(text = ag.agentId, style = YuyuType.facts, color = colors.ink)
                                         YuyuSwitch(
                                             checked = ag.allowed,
-                                            onCheckedChange = { on ->
-                                                val key = "workflowAutoPick:${ag.agentId}"
-                                                val (nextState, token) = workflowCfgState.begin(key) { cur ->
-                                                    cur?.copy(
-                                                        agents = cur.agents.map { item ->
-                                                            if (item.agentId == ag.agentId) item.copy(allowed = on) else item
-                                                        },
-                                                    )
-                                                }
-                                                workflowCfgState = nextState
-                                                error = null
-                                                scope.launch {
-                                                    workflowMutex.withLock {
-                                                        runCatching {
-                                                            val updated = host.client.setWorkflowSettings(
-                                                                autoPick = mapOf(ag.agentId to on),
-                                                            )
-                                                            workflowCfgState = workflowCfgState.commit(key, token, updated)
-                                                        }.onFailure { err ->
-                                                            workflowCfgState = workflowCfgState.rollback(key, token)
-                                                            error = err.message
-                                                        }
-                                                    }
-                                                }
-                                            },
+                                            enabled = isOnline,
+                                            onCheckedChange = onToggleAutoPick,
+                                            decorative = true,
                                         )
                                     }
                                 }
@@ -9655,6 +10152,7 @@ fun HostSettingsScreen(
                                         label = n.toString(),
                                         selected = wfLimit.maxWorkingSteps == n,
                                         onClick = {
+                                            if (!isOnline) return@MemoryScopeChip
                                             savePatch(
                                                 key = "maxWorkingSteps",
                                                 patch = HostSettingsPatch().maxWorkingSteps(n),
@@ -9679,6 +10177,7 @@ fun HostSettingsScreen(
                             title = YuyuStrings.t("Background git fetch"),
                             subtitle = YuyuStrings.t("Keep ahead/behind branch status up to date"),
                             checked = cfg.git.backgroundFetch,
+                            enabled = isOnline,
                             onCheckedChange = { on ->
                                 savePatch(
                                     key = "backgroundFetch",
@@ -9693,13 +10192,14 @@ fun HostSettingsScreen(
                             onValueChange = { worktreeRootDraft = it },
                             placeholder = YuyuStrings.t("Worktree root folder (blank = beside each project)"),
                             mono = true,
+                            enabled = isOnline,
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             YuyuButton(
                                 text = YuyuStrings.t("Save worktree root"),
                                 compact = true,
-                                enabled = !savingWorktreeRoot,
+                                enabled = isOnline && !savingWorktreeRoot,
                                 onClick = {
                                     val nextRoot = worktreeRootDraft.trim().ifBlank { null }
                                     savePatch(
@@ -9727,19 +10227,32 @@ fun HostSettingsScreen(
 
                 // 7.5. Advanced Diagnostics & Debug Mode (1:1 parity with iOS HostDiagnosticsSections)
                 item {
+                    val targetHost = host
                     HostDiagnosticsSection(
                         app = app,
-                        host = host,
+                        host = targetHost,
                         details = details ?: hostUi.hostDetails,
                         settings = cfg,
                         diagnostics = diagnostics ?: hostUi.diagnosticsStatus,
                         onSettingsUpdated = { updated ->
-                            settingsState = settingsState.onServerSnapshot(updated)
-                            host.applyHostSettings(updated)
+                            if (requestGuard.isCurrentHost(targetHost.id)) {
+                                settingsState = settingsState.onServerSnapshot(updated)
+                                targetHost.applyHostSettings(updated)
+                            }
                         },
-                        onDiagnosticsUpdated = { updated -> diagnostics = updated },
-                        onError = { msg -> error = msg },
+                        onDiagnosticsUpdated = { updated ->
+                            if (requestGuard.isCurrentHost(targetHost.id)) {
+                                diagnostics = updated
+                            }
+                        },
+                        onError = { msg ->
+                            if (requestGuard.isCurrentHost(targetHost.id)) {
+                                error = msg
+                            }
+                        },
                         onNavigate = onNavigate,
+                        isOnline = isOnline,
+                        isCurrentHost = { requestGuard.isCurrentHost(targetHost.id) },
                     )
                 }
 
@@ -9761,7 +10274,7 @@ fun HostSettingsScreen(
                             icon = YuyuIcon.Trash,
                             style = YuyuButtonStyle.Danger,
                             modifier = Modifier.fillMaxWidth(),
-                            enabled = !deletingAllSessions,
+                            enabled = isOnline && !deletingAllSessions,
                             onClick = { confirmRemoveAllSessions = true },
                         )
                     }
@@ -9837,12 +10350,21 @@ fun HostSettingsScreen(
                 TextButton(
                     onClick = {
                         confirmClearUsage = false
+                        if (!isOnline) return@TextButton
+                        val targetHost = host
+                        val ticket = requestGuard.beginSave()
                         scope.launch {
-                            runCatching {
-                                host.client.clearUsageRecord()
+                            runCatchingActive {
+                                targetHost.client.clearUsageRecord()
+                                if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
                                 app.showToast(YuyuStrings.t("Usage cleared"))
-                                usageCfg = runCatching { host.client.usageStatus() }.getOrNull()
-                            }.onFailure { error = it.message }
+                                val refreshed = runCatchingActive { targetHost.client.usageStatus() }.getOrNull()
+                                if (requestGuard.isCurrentHost(ticket)) {
+                                    usageCfg = refreshed
+                                }
+                            }.onFailure { err ->
+                                if (requestGuard.isCurrentHost(ticket)) error = err.message
+                            }
                         }
                     },
                 ) { Text(YuyuStrings.t("Clear"), color = colors.dangerStrong) }
@@ -9863,16 +10385,25 @@ fun HostSettingsScreen(
                 TextButton(
                     onClick = {
                         confirmRemoveAllSessions = false
+                        if (!isOnline) return@TextButton
+                        val targetHost = host
+                        val ticket = requestGuard.beginSave()
                         deletingAllSessions = true
                         scope.launch {
                             try {
-                                runCatching {
-                                    host.client.removeAllSessions()
-                                    host.refreshAll()
-                                    app.showToast(YuyuStrings.t("All sessions deleted"))
-                                }.onFailure { error = it.message }
+                                runCatchingActive {
+                                    targetHost.client.removeAllSessions()
+                                    targetHost.refreshAll()
+                                    if (requestGuard.isCurrentHost(ticket)) {
+                                        app.showToast(YuyuStrings.t("All sessions deleted"))
+                                    }
+                                }.onFailure { err ->
+                                    if (requestGuard.isCurrentHost(ticket)) error = err.message
+                                }
                             } finally {
-                                deletingAllSessions = false
+                                if (requestGuard.isCurrentHost(ticket)) {
+                                    deletingAllSessions = false
+                                }
                             }
                         }
                     },
@@ -10347,7 +10878,13 @@ internal fun HostSwitchRow(
 ) {
     val colors = Palette.colors
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .kettuSwitchRow(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange,
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -10358,7 +10895,7 @@ internal fun HostSwitchRow(
                 Text(text = subtitle, style = YuyuType.facts, color = colors.ink3)
             }
         }
-        YuyuSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        YuyuSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, decorative = true)
     }
 }
 

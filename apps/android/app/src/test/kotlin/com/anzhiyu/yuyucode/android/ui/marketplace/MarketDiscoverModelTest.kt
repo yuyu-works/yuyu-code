@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -7,14 +9,18 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.kit.model.CatalogSection
+import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.ListingVisibility
+import com.anzhiyu.yuyucode.kit.model.MarketCatalog
 import com.anzhiyu.yuyucode.kit.model.MarketLocales
 import com.anzhiyu.yuyucode.kit.model.MarketLocalizedText
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.MineListing
 import com.anzhiyu.yuyucode.kit.model.MineVersion
 import com.anzhiyu.yuyucode.kit.model.VersionStatus
+import com.anzhiyu.yuyucode.kit.model.McpSpec
 
 class MarketDiscoverModelTest {
 
@@ -311,5 +317,53 @@ class MarketDiscoverModelTest {
         assertNotNull(cached)
         assertEquals("Private Cache Flow", cached!!.name)
         assertEquals(ListingVisibility.ONLY_ME, cached.visibility)
+    }
+
+    private fun server(id: String) =
+        CatalogServer(id = id, title = id, publisher = "Acme", spec = McpSpec(buildJsonObject { put("command", id) }))
+
+    private fun home(vararg groups: CatalogSection) = buildDiscoverHomeSections(
+        locale = "en",
+        catalog = MarketCatalog(sections = groups.toList()),
+        skillsCatalog = null,
+        communityItems = listOf(communityItem(id = "c1", kind = "skill", name = "Notes")),
+        communityInstalled = null,
+        settings = MarketSettings(),
+        installedPlugins = emptyList(),
+        workflows = emptyList(),
+        communityYours = listOf(communityItem(id = "y1", kind = "skill", name = "Mine")),
+    )
+
+    @Test
+    fun buildDiscoverHomeSections_putsGroupsItDoesNotKnowIntoMoreAtTheEnd() {
+        val sections = home(
+            CatalogSection("development", listOf(server("git"), server("both"))),
+            CatalogSection("cloud", listOf(server("vercel"), server("cloudflare"), server("both"))),
+            CatalogSection("search", listOf(server("web"), server("vercel"))),
+            CatalogSection("later", listOf(server("new"))),
+        )
+        assertEquals(
+            listOf(
+                DiscoverSectionId.Development,
+                DiscoverSectionId.FromTheCommunity,
+                DiscoverSectionId.Yours,
+                DiscoverSectionId.More,
+            ),
+            sections.map { it.id },
+        )
+        val more = sections.last()
+        assertEquals(listOf("vercel", "cloudflare", "web", "new"), more.allItems.map { it.itemId })
+        assertEquals(4, more.totalCount)
+        assertEquals(3, more.previewItems.size)
+        assertTrue(more.showSeeAll)
+    }
+
+    @Test
+    fun buildDiscoverHomeSections_hasNoMoreWhenEveryGroupIsKnown() {
+        val sections = home(
+            CatalogSection("featured", listOf(server("star"))),
+            CatalogSection("design", listOf(server("figma"))),
+        )
+        assertFalse(sections.any { it.id == DiscoverSectionId.More })
     }
 }

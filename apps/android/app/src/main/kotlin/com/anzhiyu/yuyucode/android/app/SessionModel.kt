@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -122,6 +123,12 @@ import com.anzhiyu.yuyucode.kit.model.served
 import com.anzhiyu.yuyucode.kit.model.showing
 import com.anzhiyu.yuyucode.kit.terminal.TerminalEmulator
 
+/** One shared file upload with a cleanup hook invoked once uploaded, dropped, or cancelled before starting. */
+data class SharedAttachmentUpload(
+    val load: suspend () -> Triple<ByteArray, String, String>,
+    val discard: () -> Unit = {},
+)
+
 /** Selection emitted when the user picks a custom provider model or official model in the picker. */
 data class ModelPickerProviderSelection(
     val provider: HostModelProvider?,
@@ -133,7 +140,8 @@ data class ModelPickerProviderSelection(
 /** Composer notice banner state for a pending next-turn or staged handoff provider switch. */
 data class SessionProviderNotice(
     val target: SessionProviderTarget,
-    val targetProviderName: String,
+    /** `source · upstream` of the model it switches to. */
+    val targetOrigin: String,
     val targetModelName: String,
     val mode: Mode,
     val previousProvider: SessionProviderView?,
@@ -1624,6 +1632,13 @@ class SessionModel(
         maybeAttachEarly(text)
     }
 
+    /** Puts [text] into a composer that holds nothing. False when it holds something, which stays as it is. */
+    fun fillEmptyDraft(text: String): Boolean {
+        if (_state.value.hasDraftPayload || _state.value.uploading > 0) return false
+        updateDraft(text)
+        return true
+    }
+
     /** Adds text after what the composer already holds, as a share does. */
     fun appendToDraft(text: String) {
         if (text.isBlank()) return
@@ -1877,14 +1892,22 @@ class SessionModel(
     }
 
     /** Adds what another app shared, one file at a time so only one is held in memory. */
-    fun attachShared(loads: List<suspend () -> Triple<ByteArray, String, String>>) {
-        if (loads.isEmpty()) return
+    fun attachShared(uploads: List<SharedAttachmentUpload>) {
+        if (uploads.isEmpty()) return
         val cur = _state.value
         val plan = planAttachmentBatch(
-            picked = loads,
+            picked = uploads,
             existingCount = cur.attachments.size,
             uploadingCount = cur.uploading,
         )
+        val dropped = uploads.drop(plan.accepted.size)
+        if (dropped.isNotEmpty()) {
+            scope.launch {
+                runOffMain(Dispatchers.IO) {
+                    dropped.forEach { runCatching { it.discard() } }
+                }
+            }
+        }
         val initialErrors = listOfNotNull(plan.limitMessage)
         if (plan.accepted.isEmpty()) {
             if (initialErrors.isNotEmpty()) {
@@ -1893,7 +1916,7 @@ class SessionModel(
             }
             return
         }
-        val requests = plan.accepted.map { load -> ComposerAttachmentUploadRequest(load = load) }
+        val requests = plan.accepted.map { upload -> ComposerAttachmentUploadRequest(load = upload.load) }
         val batchLocalIds = requests.mapTo(HashSet()) { it.localId }
         _state.update {
             it.copy(
@@ -1902,12 +1925,23 @@ class SessionModel(
             )
         }
         scope.launch {
-            var left = requests.size
+            var left = plan.accepted.size
+            var started = 0
             val errors = initialErrors.toMutableList()
             try {
-                for (request in requests) {
+                for ((index, upload) in plan.accepted.withIndex()) {
+                    val request = requests[index]
+                    started += 1
                     val failure = uploadReturningError(request)
-                    if (failure != null) errors += failure
+                    if (failure == null) {
+                        if (host.dispatcher == Dispatchers.Unconfined) {
+                            runCatching { upload.discard() }
+                        } else {
+                            withContext(NonCancellable + Dispatchers.IO) { runCatching { upload.discard() } }
+                        }
+                    } else {
+                        errors += failure
+                    }
                     left -= 1
                     _state.update { state ->
                         state.copy(
@@ -1917,6 +1951,10 @@ class SessionModel(
                     }
                 }
             } finally {
+                val unstarted = plan.accepted.drop(started)
+                if (unstarted.isNotEmpty()) {
+                    unstarted.forEach { runCatching { it.discard() } }
+                }
                 if (left > 0) {
                     _state.update { state ->
                         state.copy(
@@ -3317,7 +3355,7 @@ class SessionModel(
                 )
                 val notice = SessionProviderNotice(
                     target = nextTarget,
-                    targetProviderName = selection.provider?.name ?: YuyuStrings.t("Official"),
+                    targetOrigin = host.state.value.switchOrigin(currentAgentId, nextView, selection.modelId),
                     targetModelName = selection.modelName,
                     mode = SessionProviderNotice.Mode.HANDOFF,
                     previousProvider = currentBase,
@@ -3346,7 +3384,7 @@ class SessionModel(
                 val notice = if (decision == ProviderSelectionDecision.ApplySameProtocol && cur.hasTurns) {
                     SessionProviderNotice(
                         target = nextTarget,
-                        targetProviderName = selection.provider?.name ?: YuyuStrings.t("Official"),
+                        targetOrigin = host.state.value.switchOrigin(currentAgentId, nextView, selection.modelId),
                         targetModelName = selection.modelName,
                         mode = SessionProviderNotice.Mode.SAME_PROTOCOL,
                         previousProvider = currentBase,

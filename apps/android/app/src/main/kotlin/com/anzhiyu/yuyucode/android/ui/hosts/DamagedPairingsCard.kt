@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -22,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -38,12 +40,27 @@ import com.anzhiyu.yuyucode.kit.remote.PairingsReadout
 /** How long a file that is out of reach is left alone. */
 private const val REREAD_MS = 5_000L
 
-/** Shown where the paired computers are listed as long as something of their file is damaged. */
+/** Shown where the paired computers are listed while their file needs attention. */
 @Composable
 fun DamagedPairingsCard(store: KnownHostStore, modifier: Modifier = Modifier) {
     @Suppress("UNUSED_VARIABLE")
     val langVersion = LocalLanguageVersion.current
     val readout by store.readout.collectAsState()
+    if (readout.bindingPending) {
+        val scope = rememberCoroutineScope()
+        LaunchedEffect(store) {
+            do {
+                delay(REREAD_MS)
+            } while (!withContext(Dispatchers.IO) { store.retryPendingBindings() })
+        }
+        PairingsCard(
+            title = pairingNotStoredWords(),
+            lines = emptyList(),
+            action = YuyuStrings.t("Try again"),
+            onAction = { scope.launch(Dispatchers.IO) { store.retryPendingBindings() } },
+            modifier = modifier,
+        )
+    }
     when {
         !readout.opened -> ClosedListCard(readout, store, modifier)
         readout.damaged > 0 -> DamagedEntriesCard(readout.damaged, discard = store::discardDamaged, modifier = modifier)

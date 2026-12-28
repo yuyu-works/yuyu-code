@@ -667,7 +667,7 @@ internal fun AboutSettingsSubScreen(
                                 (if (zh) "点击立即更新" else "Tap to update")
                         } else {
                             (if (zh) "检查更新" else "Check for updates") to
-                                (if (zh) "从官方下载服务检查 Android 新版本" else "Check ${YuyuBrand.DOWNLOADS_HOST} for newer releases")
+                                (if (zh) "从官方下载服务检查 Android 新版本" else "Check ${YuyuBrand.DOWNLOADS_HOST} for newer releases") // not a count: the download host
                         }
                 }
                 SettingsGroupSection(

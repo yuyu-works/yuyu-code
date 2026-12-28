@@ -61,7 +61,9 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.kit.model.BotChanges
 import com.anzhiyu.yuyucode.kit.model.BotTargetRef
@@ -326,7 +328,8 @@ internal fun BotProjectsSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false),
+                    .weight(1f, fill = false)
+                    .sheetProtectedBody(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -338,7 +341,12 @@ internal fun BotProjectsSheet(
                         padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = anyProject,
+                                    onCheckedChange = { anyProject = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -360,6 +368,7 @@ internal fun BotProjectsSheet(
                             YuyuSwitch(
                                 checked = anyProject,
                                 onCheckedChange = { anyProject = it },
+                                decorative = true,
                             )
                         }
                     }

@@ -1,7 +1,9 @@
 package com.anzhiyu.yuyucode.android.ui.common
 
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.parseThreadRefLink
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlin.math.abs
 
 /**
@@ -58,8 +60,17 @@ data class MdListItem(
 internal data class CodeFenceInfo(
     val language: String,
     val title: String? = null,
+    /** The card a `ui` fence holds, as `ui chart` does; null for every other fence. */
+    val card: String? = null,
 ) {
     val header: String get() = title?.takeIf { it.isNotBlank() } ?: language
+}
+
+/** Convert before truncating a preview. Keep the original line endings for replies without cards. */
+internal fun String.visibleReplyMarkdown(): String {
+    val normalized = if ('\r' in this) replace("\r\n", "\n") else this
+    val visible = ReplyCard.plain(normalized)
+    return if (visible == normalized) this else visible
 }
 
 /** 裸 `<svg>...</svg>` 块匹配结果，包含完整 SVG 源码、结束行号以及闭合标签后的同行剩余正文。 */
@@ -181,7 +192,11 @@ internal fun parseCodeFenceInfo(rawInfo: String): CodeFenceInfo {
     }
 
     val metaTitle = parseCodeFenceMetaTitle(meta)
-    return CodeFenceInfo(language = language, title = metaTitle ?: colonTitle)
+    return CodeFenceInfo(
+        language = language,
+        title = metaTitle ?: colonTitle,
+        card = if (firstWord.equals(ReplyCard.LANGUAGE, ignoreCase = true)) ReplyCard.nameOf(tail) else null,
+    )
 }
 
 private fun isFenceAttrName(text: String): Boolean {
@@ -778,6 +793,16 @@ private fun parseInlineMarkdownDepth(text: String, depth: Int): List<InlineMdNod
             continue
         }
 
+        // Inline HTML line break `<br>`, `<br/>`, `<br />` (after code/math so those stay literal).
+        if (ch == '<') {
+            val brEnd = matchInlineHtmlBreakEnd(text, i)
+            if (brEnd > i) {
+                plain.append('\n')
+                i = brEnd
+                continue
+            }
+        }
+
         // 粗斜体 `***...***`（须优先于 `**` 和 `*` 匹配）。
         if (depth < 3 && ch == '*' && i + 2 < len && text[i + 1] == '*' && text[i + 2] == '*') {
             if (i + 3 < len && !text[i + 3].isWhitespace()) {
@@ -904,6 +929,25 @@ private fun parseInlineMarkdownDepth(text: String, depth: Int): List<InlineMdNod
 
     flushPlain()
     return out
+}
+
+/**
+ * Matches an inline HTML `<br>`, `<br/>`, or `<br />` tag (case-insensitive, optional ASCII
+ * whitespace before `/` and `>`) at [startIndex], returning the exclusive end index or -1.
+ */
+internal fun matchInlineHtmlBreakEnd(text: String, startIndex: Int): Int {
+    val len = text.length
+    if (startIndex + 4 > len || text[startIndex] != '<') return -1
+    val b = text[startIndex + 1]
+    val r = text[startIndex + 2]
+    if ((b != 'b' && b != 'B') || (r != 'r' && r != 'R')) return -1
+    var cursor = startIndex + 3
+    while (cursor < len && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++
+    if (cursor < len && text[cursor] == '/') {
+        cursor++
+        while (cursor < len && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++
+    }
+    return if (cursor < len && text[cursor] == '>') cursor + 1 else -1
 }
 
 /**
@@ -1226,6 +1270,8 @@ private fun findLabelEnd(text: String, openBracket: Int): Int {
 /** The link at [openBracket]. One without words counts only when it names a session or request. */
 private fun matchMarkdownLink(text: String, openBracket: Int): LinkMatch? =
     matchLinkWithOptionalLabel(text, openBracket)
+        // A label must not turn a system-only pairing or login URI into a content link.
+        ?.takeIf { !it.url.startsWith("${YuyuBrand.URL_SCHEME}://", ignoreCase = true) || YuyuLink.isYuyuUri(it.url) }
         ?.takeIf { it.label.isNotEmpty() || parseThreadRefLink(it.url) != null }
 
 private fun matchLinkWithOptionalLabel(text: String, openBracket: Int): LinkMatch? {

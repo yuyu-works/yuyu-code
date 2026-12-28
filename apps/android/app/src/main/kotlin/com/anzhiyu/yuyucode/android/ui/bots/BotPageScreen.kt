@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
+import com.anzhiyu.yuyucode.android.ui.common.ModelWithOrigin
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -68,7 +69,9 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.ModelLabel
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.modelLabel
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -93,6 +96,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
+import com.anzhiyu.yuyucode.android.ui.common.swipeRevealSemantics
 import com.anzhiyu.yuyucode.android.ui.common.DustKey
 import com.anzhiyu.yuyucode.android.ui.common.DustPart
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
@@ -346,16 +350,9 @@ fun BotPageScreen(
         }
     }
 
-    val defaultModelLabel = remember(
-        bot.agentId,
-        bot.model,
-        hostState.agents,
-        hostState.agentOptions,
-        hostState.providers,
-    ) {
-        hostState.formatModelChoiceLabel(bot.agentId, bot.model)
-            ?: hostState.agents.firstOrNull { it.id == bot.agentId }?.name
-            ?: bot.agentId
+    val defaultModel = remember(bot.agentId, bot.model, hostState) {
+        hostState.modelLabel(bot.agentId, bot.model)
+            ?: ModelLabel(null, hostState.agents.firstOrNull { it.id == bot.agentId }?.name ?: bot.agentId)
     }
 
     val hazeState = rememberYuyuHazeState()
@@ -798,13 +795,13 @@ fun BotPageScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 AgentMark(agentId = bot.agentId, size = 15.dp)
-                                Text(
-                                    text = defaultModelLabel,
-                                    style = YuyuType.buttonSmall,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 120.dp),
+                                ModelWithOrigin(
+                                    origin = defaultModel.origin,
+                                    name = defaultModel.name,
+                                    nameStyle = YuyuType.buttonSmall,
+                                    quietStyle = YuyuType.buttonSmall.copy(fontWeight = FontWeight.Normal),
+                                    quietColor = colors.ink3,
+                                    modifier = Modifier.widthIn(max = 200.dp),
                                 )
                             }
                         }
@@ -886,7 +883,7 @@ fun BotPageScreen(
                                 onError = { app.showToast(it) },
                             )
                         } else {
-                            scope.launch {
+                            app.launchPersistentAction {
                                 host.deleteBotChat(bot.id, cid)
                                     .onFailure { app.showToast(it.message ?: YuyuStrings.t("Delete failed")) }
                             }
@@ -1257,6 +1254,7 @@ private fun BotChatRowItem(
                     border = BorderStroke(0.5.dp, colors.line),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .swipeRevealSemantics()
                         .combinedClickable(
                             onClick = {
                                 if (isRevealed) close() else onClick()

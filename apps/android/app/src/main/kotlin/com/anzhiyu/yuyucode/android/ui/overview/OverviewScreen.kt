@@ -444,14 +444,15 @@ fun OverviewScreen(
         // Another filter is the user's own move, so it starts afresh.
         val stagePause = remember(reviewFilter, effectiveHostFilter) { AnswerPause() }
         val stageShown = tab == OverviewTab.REVIEW && (isWide || phoneStageOpen)
+        val reviewAnswerables = orderedVisibleReview.map { it.answerable(requestSnapshot) }
         stagePause.show(
-            item = selectedItem?.takeIf { stageShown }?.answerable(),
-            waiting = orderedVisibleReview.map { it.key },
+            item = selectedItem?.takeIf { stageShown }?.answerable(requestSnapshot),
+            waiting = reviewAnswerables.map { it.id },
         )
         val pauseView = stagePause.view()
-        // While rows are being picked, one that goes moves the rest under the finger.
+        // While rows are being picked, one that comes on top or goes moves the rest under the finger.
         val rowsPause = remember(reviewFilter, effectiveHostFilter) { AnswerPause() }
-        rowsPause.watch(orderedVisibleReview.map { it.answerable() })
+        rowsPause.watch(reviewAnswerables)
 
         // Full-screen pushed Decision Stage on phones when an item is tapped
         if (!isWide && tab == OverviewTab.REVIEW && phoneStageOpen && selectedItem != null) {
@@ -820,8 +821,8 @@ fun OverviewScreen(
 }
 
 /** The item as a page that can answer it sees it. */
-private fun OverviewReviewItem.answerable(): AnswerableItem = when (this) {
-    is OverviewReviewItem.Blocking -> entry.answerable(id = key)
+private fun OverviewReviewItem.answerable(snapshot: com.anzhiyu.yuyucode.android.app.RequestStore.Snapshot): AnswerableItem = when (this) {
+    is OverviewReviewItem.Blocking -> entry.answerable(id = key, snapshot = snapshot)
     is OverviewReviewItem.BotWorktreeDelivery -> AnswerableItem(key) { host.answers.wasGivenHere(request.id) }
     is OverviewReviewItem.InboxMessage -> AnswerableItem(key) { host.answers.wasGivenHere(key) }
 }

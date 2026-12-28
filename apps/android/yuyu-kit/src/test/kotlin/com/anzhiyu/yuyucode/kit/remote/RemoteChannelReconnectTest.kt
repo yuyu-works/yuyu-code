@@ -14,6 +14,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -1764,13 +1765,17 @@ class RemoteChannelReconnectTest {
                 cMem
             },
         )
+        val subscribed = CompletableDeferred<Unit>()
         val stateCollector = launch(Dispatchers.Default) {
-            channel.messages.collect { msg ->
-                if (msg is ChannelMessage.State) statesSeen.add(msg.state)
-            }
+            channel.messages
+                .onStart { subscribed.complete(Unit) }
+                .collect { msg ->
+                    if (msg is ChannelMessage.State) statesSeen.add(msg.state)
+                }
         }
 
         try {
+            withTimeout(5_000L) { subscribed.await() }
             channel.start()
             withTimeout(10_000L) { channel.connectionState.first { it is ConnectionState.Online } }
             assertEquals(1, connectionCount.get())

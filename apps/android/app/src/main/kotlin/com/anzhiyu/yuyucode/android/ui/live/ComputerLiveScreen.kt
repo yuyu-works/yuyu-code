@@ -300,6 +300,7 @@ fun ComputerLiveScreen(
                             YuyuSwitch(
                                 checked = computerUseEnabled == true,
                                 enabled = !togglingSetting,
+                                label = YuyuStrings.tf("Computer use on %@", hostUi.name),
                                 onCheckedChange = { next ->
                                     togglingSetting = true
                                     scope.launch {

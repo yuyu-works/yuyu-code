@@ -2,6 +2,9 @@ package com.anzhiyu.yuyucode.android.ui.newsession
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -12,8 +15,12 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.AppSection
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.app.OpenShareCopies
 import com.anzhiyu.yuyucode.android.app.SharedFile
+import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import java.io.File
@@ -157,5 +164,56 @@ class NewSessionDraftsTest {
 
         drafts.sent(opened.draft.id)
         assertTrue(drafts.open(opened.draft.id, share).draft.isEmpty)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a queued import outlives its route and releases the source after staging`() = runTest {
+        val shares = OpenShareCopies()
+        val file = File(folder, "source").apply { writeText("shared bytes") }
+        val target = NewSessionTarget(sharedFiles = listOf(SharedFile(file.path, file.name)))
+        val reader = object : NewSessionAttachmentStorage by storage {
+            override val sharedCopies = shares
+            override fun readShared(file: SharedFile) = File(file.path).readBytes() to "text/plain"
+        }
+        val drafts = NewSessionDrafts(
+            NewSessionDraftStore(File(folder, "new")), reader,
+            CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)),
+            StandardTestDispatcher(testScheduler),
+        )
+        val ordinary = DraftStore(File(folder, "ordinary"))
+        fun isProtected() = requireNotNull(
+            shares.protectedPaths(drafts.store, ordinary, MutableStateFlow(emptyList()), MutableStateFlow(null)),
+        ).contains(file.path)
+        val peer = target.copy(draft = "Another draft")
+        val stack = mapOf(AppSection.Sessions to listOf(AppRoute.NewSession(target)))
+        val both = stack + (AppSection.Artifacts to listOf(AppRoute.NewSession(peer)))
+        shares.updateRoutes(both)
+        assertTrue(isProtected())
+        val id = drafts.open(null, target).draft.id
+        val controller = drafts.attachments(id)
+        controller.importSharedFiles(target.sharedFiles)
+        controller.importSharedFiles(target.sharedFiles)
+        shares.updateRoutes(both)
+        assertEquals(1, controller.state.value.processing)
+        shares.updateRoutes(stack)
+        assertTrue(isProtected())
+        shares.updateRoutes(emptyMap())
+        assertTrue(isProtected())
+        testScheduler.runCurrent()
+        assertEquals("shared bytes", storage.copies.values.single().decodeToString())
+        assertEquals(1, drafts.store.read(id)?.files?.size)
+        assertFalse(isProtected())
+        shares.updateRoutes(both)
+        assertTrue(isProtected())
+        assertTrue(drafts.open(id, target).restored)
+        assertTrue(isProtected())
+        shares.updateRoutes(stack)
+        assertFalse(isProtected())
+        shares.updateRoutes(emptyMap())
+        shares.updateRoutes(stack)
+        assertTrue(isProtected())
+        shares.updateRoutes(emptyMap())
+        assertFalse(isProtected())
     }
 }

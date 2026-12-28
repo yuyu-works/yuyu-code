@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -722,12 +723,23 @@ class RelayStabilityAndKeepaliveTest {
                         timing = fastTiming,
                     )
                     val seenStates = CopyOnWriteArrayList<ConnectionState>()
+                    val subscribed = CompletableDeferred<Unit>()
+                    val sawMainReach = CompletableDeferred<Unit>()
                     val stateJob = launch(Dispatchers.Default) {
-                        channel2.messages.collect { msg ->
-                            if (msg is ChannelMessage.State) seenStates.add(msg.state)
-                        }
+                        channel2.messages
+                            .onStart { subscribed.complete(Unit) }
+                            .collect { msg ->
+                                when (msg) {
+                                    is ChannelMessage.State -> seenStates.add(msg.state)
+                                    is ChannelMessage.Reach -> if ((msg.reach as? HostReach.Relay)?.origin == main) {
+                                        sawMainReach.complete(Unit)
+                                    }
+                                    else -> Unit
+                                }
+                            }
                     }
                     try {
+                        withTimeout(5_000L) { subscribed.await() }
                         channel2.start()
                         withTimeout(5_000L) { channel2.connectionState.first { it is ConnectionState.Online } }
                         assertEquals(hkOrigin, (channel2.reachState.value as HostReach.Relay).origin)
@@ -740,6 +752,7 @@ class RelayStabilityAndKeepaliveTest {
                         withTimeout(5_000L) {
                             channel2.reachState.first { (it as? HostReach.Relay)?.origin == main }
                         }
+                        withTimeout(5_000L) { sawMainReach.await() }
                         assertEquals(ConnectionState.Online, channel2.connectionState.value)
                         assertFalse(seenStates.any { it is ConnectionState.Reconnecting || it is ConnectionState.Failed })
                     } finally {
@@ -954,12 +967,23 @@ class RelayStabilityAndKeepaliveTest {
                 ),
             )
             val seenStates = CopyOnWriteArrayList<ConnectionState>()
+            val subscribed = CompletableDeferred<Unit>()
+            val sawMainReach = CompletableDeferred<Unit>()
             val stateJob = launch(Dispatchers.Default) {
-                channel.messages.collect { msg ->
-                    if (msg is ChannelMessage.State) seenStates.add(msg.state)
-                }
+                channel.messages
+                    .onStart { subscribed.complete(Unit) }
+                    .collect { msg ->
+                        when (msg) {
+                            is ChannelMessage.State -> seenStates.add(msg.state)
+                            is ChannelMessage.Reach -> if ((msg.reach as? HostReach.Relay)?.origin == main) {
+                                sawMainReach.complete(Unit)
+                            }
+                            else -> Unit
+                        }
+                    }
             }
             try {
+                withTimeout(5_000L) { subscribed.await() }
                 channel.start()
                 withTimeout(5_000L) { channel.connectionState.first { it is ConnectionState.Online } }
                 assertEquals(regionOrigin, (channel.reachState.value as HostReach.Relay).origin)
@@ -975,6 +999,7 @@ class RelayStabilityAndKeepaliveTest {
                 withTimeout(5_000L) {
                     channel.reachState.first { (it as? HostReach.Relay)?.origin == main }
                 }
+                withTimeout(5_000L) { sawMainReach.await() }
                 assertFalse(seenStates.any { it is ConnectionState.Reconnecting || it is ConnectionState.Failed })
             } finally {
                 stateJob.cancel()

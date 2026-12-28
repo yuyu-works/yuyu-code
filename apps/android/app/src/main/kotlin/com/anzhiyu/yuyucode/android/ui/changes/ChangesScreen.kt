@@ -67,6 +67,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
@@ -86,6 +87,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -2547,6 +2549,10 @@ private fun CreatePullRequestModalSheet(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.subtle)
+                .kettuSwitchRow(
+                    checked = draft,
+                    onCheckedChange = { draft = it },
+                )
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2556,7 +2562,7 @@ private fun CreatePullRequestModalSheet(
                 color = colors.ink,
                 modifier = Modifier.weight(1f),
             )
-            YuyuSwitch(checked = draft, onCheckedChange = { draft = it })
+            YuyuSwitch(checked = draft, onCheckedChange = { draft = it }, decorative = true)
         }
         if (unpushed > 0) {
             Text(
@@ -2945,7 +2951,8 @@ internal fun fileDiffPartialPatchNotice(): String =
     if (YuyuStrings.isChinese()) "文件超过 1 MB，仅展示变更片段。" else "File exceeds 1 MB — showing changed hunks only."
 
 internal fun fileDiffShowMoreLinesLabel(remaining: Int): String =
-    if (YuyuStrings.isChinese()) "显示更多（剩余 $remaining 行）" else "Show more ($remaining lines left)"
+    if (YuyuStrings.isChinese()) "显示更多（剩余 $remaining 行）"
+    else CountForms.english("Show more (%d {line|lines} left)", remaining)
 
 // ============================================================================
 // Git Copy & Formatting Helpers (aligned with iOS GitWords.swift)

@@ -140,6 +140,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuToastBar
 import com.anzhiyu.yuyucode.android.ui.common.LocalArtifactHosts
+import com.anzhiyu.yuyucode.android.ui.common.resolveToastTimeoutMillis
 import com.anzhiyu.yuyucode.android.ui.common.LocalDustCoordinator
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarOverlayPadding
@@ -300,6 +301,7 @@ fun YuyuAppRoot(
             val stack = backStacks[sec].orEmpty()
             if (stack.lastOrNull() != route) {
                 backStacks[sec] = stack + route
+                app.updateActiveNavigationSnapshot(backStacks.toMap())
             }
         }
     }
@@ -312,6 +314,7 @@ fun YuyuAppRoot(
                 false
             } else {
                 backStacks[sec] = stack.dropLast(1)
+                app.updateActiveNavigationSnapshot(backStacks.toMap())
                 true
             }
         }
@@ -329,6 +332,7 @@ fun YuyuAppRoot(
             if (app.state.value.section == targetSection) {
                 // 再次点击当前 Tab 返回该 Tab 根目录
                 backStacks[targetSection] = emptyList()
+                app.updateActiveNavigationSnapshot(backStacks.toMap())
             } else {
                 app.setSection(targetSection)
             }
@@ -339,6 +343,7 @@ fun YuyuAppRoot(
         {
             val sec = app.state.value.section
             backStacks[sec] = emptyList()
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
         }
     }
 
@@ -349,6 +354,7 @@ fun YuyuAppRoot(
                 app.setSection(targetSection)
             }
             backStacks[targetSection] = stack
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
         }
     }
 
@@ -367,6 +373,7 @@ fun YuyuAppRoot(
         }
         app.setSection(cmd.section)
         backStacks[cmd.section] = cmd.stack
+        app.updateActiveNavigationSnapshot(backStacks.toMap())
         app.consumePendingExternalNav()
     }
 
@@ -390,11 +397,11 @@ fun YuyuAppRoot(
         app.consumePendingRoute()
     }
 
-    // 顶部悬浮 Toast 自动消失（带操作按钮停留 4.5 秒，普通提示停留 2.6 秒）
+    // Auto-dismiss top toast using AccessibilityManager recommended timeout and screen-reader floor.
     LaunchedEffect(ui.toast?.id) {
         val t = ui.toast ?: return@LaunchedEffect
         if (t.staysUp) return@LaunchedEffect
-        val durationMs = if (t.actionLabel != null && t.onAction != null) 4500L else 2600L
+        val durationMs = resolveToastTimeoutMillis(activity, t)
         delay(durationMs)
         if (app.state.value.toast?.id == t.id) {
             app.dismissToast()
@@ -548,11 +555,13 @@ fun YuyuAppRoot(
                 exit = slideOutVertically { -it } + fadeOut(),
             ) {
                 ui.toast?.let { toast ->
-                    YuyuToastBar(
-                        toast = toast,
-                        onDismiss = { app.dismissToast() },
-                        modifier = Modifier.widthIn(max = 520.dp),
-                    )
+                    key(toast.id) {
+                        YuyuToastBar(
+                            toast = toast,
+                            onDismiss = { app.dismissToast() },
+                            modifier = Modifier.widthIn(max = 520.dp),
+                        )
+                    }
                 }
             }
         }

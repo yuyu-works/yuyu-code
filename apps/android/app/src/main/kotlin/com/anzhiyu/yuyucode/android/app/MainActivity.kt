@@ -15,9 +15,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.platform.LocalFocusManager
@@ -32,12 +36,15 @@ import com.anzhiyu.yuyucode.android.system.AppIconSwitcher
 import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.android.system.AppShortcutsController
 import com.anzhiyu.yuyucode.android.system.AppUpdateDownloadService
+import com.anzhiyu.yuyucode.android.system.BiometricHelper
+import com.anzhiyu.yuyucode.android.system.InternalIntentAuth
 import com.anzhiyu.yuyucode.android.system.YuyuLockCoverScreen
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
 import com.anzhiyu.yuyucode.android.system.LiveUpdatesController
 import com.anzhiyu.yuyucode.android.system.RecentsPrivacyBlurOverlay
 import com.anzhiyu.yuyucode.android.system.SplashThemeSync
 import com.anzhiyu.yuyucode.android.system.Traces
+import com.anzhiyu.yuyucode.android.system.openDeviceSecuritySettings
 import com.anzhiyu.yuyucode.android.theme.YuyuTheme
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.SystemBarsFollowTheme
@@ -191,6 +198,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleIntent(intent: Intent?) {
         appModel.externalPairing.clear()
         if (intent == null) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         // What is opened last wins over a link that still waits for its computer. The launcher opens nothing.
         if (intent.action != Intent.ACTION_MAIN) appModel.cancelIncomingLink()
         if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent.getBooleanExtra("kettu_bench_stream", false)) {
@@ -204,6 +212,8 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
+        // Only honor extra-driven actions when signed by Kettu's own notifications or widgets.
+        if (!InternalIntentAuth.verify(this, intent)) return
         val shortcutId = intent.getStringExtra(AppShortcutsController.EXTRA_SHORTCUT_ID)
         if (!shortcutId.isNullOrBlank() && appModel.handleShortcutUri(shortcutId)) {
             return
@@ -283,7 +293,7 @@ class MainActivity : AppCompatActivity() {
         val deliverableArtifactId = intent.getStringExtra(YuyuNotificationManager.EXTRA_DELIVERABLE_ARTIFACT_ID)
         val deliverableHostId = intent.getStringExtra(YuyuNotificationManager.EXTRA_DELIVERABLE_HOST_ID)
         val openArtifactDirectly = intent.getBooleanExtra(YuyuNotificationManager.EXTRA_OPEN_DELIVERABLE_ARTIFACT, false)
-        if (!hostId.isNullOrBlank() &&
+        if (!hostId.isNullOrBlank() && !intent.hasExtra(YuyuNotificationManager.EXTRA_TYPED_ANSWER) &&
             (!botId.isNullOrBlank() || !requestId.isNullOrBlank() || openArtifactDirectly)
         ) {
             appModel.openExternalBotDelivery(
@@ -298,6 +308,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
+            val typed = intent.getStringExtra(YuyuNotificationManager.EXTRA_TYPED_ANSWER)
+            if (typed != null && requestId != null) {
+                appModel.openTypedAnswer(hostId, sessionId, requestId, typed)
+                return
+            }
             appModel.openExternalSession(hostId, sessionId)
         }
     }
@@ -316,7 +331,26 @@ internal fun AppLockGate(
 ) {
     val locked by lock.locked.collectAsState()
     val obscured by lock.obscured.collectAsState()
+    val lockFailure by lock.lockFailure.collectAsState()
     val focusManager = LocalFocusManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // When returning from Android security settings after setting up a screen lock, clear the
+    // unavailability notice and immediately prompt to unlock.
+    DisposableEffect(lifecycleOwner, activity, lock) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                lock.locked.value &&
+                lock.lockFailure.value?.needsDeviceSetup == true &&
+                BiometricHelper.isAvailable(activity)
+            ) {
+                lock.clearLockFailure()
+                lock.unlock(activity, YuyuStrings.t("Unlock Kettu"))
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Box(
@@ -344,6 +378,8 @@ internal fun AppLockGate(
         ) {
             YuyuLockCoverScreen(
                 onUnlock = { lock.unlock(activity, YuyuStrings.t("Unlock Kettu")) },
+                failure = lockFailure,
+                onOpenSecuritySettings = { openDeviceSecuritySettings(activity) },
             )
         }
 

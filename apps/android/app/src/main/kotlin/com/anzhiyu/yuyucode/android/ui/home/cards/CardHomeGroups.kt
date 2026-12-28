@@ -20,8 +20,10 @@ import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import kotlinx.coroutines.launch
 
 private fun CardHomeSection.bucket(): String = when {
+    pinnedBot -> "pinned-bots"
     bot != null -> if (bot.hostState.isPersonalBot(bot.bot.id)) "personal" else "bots"
     project?.project == null -> "scratch"
+    project.isPinnedGlobally -> "global-pins"
     project.isPinned -> "pinned"
     else -> "projects"
 }
@@ -81,8 +83,9 @@ private fun SectionHeading(
     }
     val showMenu = { if (bot != null) actions.peek(bot) else menu = true }
     val drag = keys.size > 1 && when {
-        bot != null -> !bot.hostState.isPersonalBot(bot.bot.id)
+        bot != null -> !section.pinnedBot && !bot.hostState.isPersonalBot(bot.bot.id)
         project?.project != null -> state.sort == HomeProjectSort.CUSTOM &&
+            (!project.isPinned || (actions.showComputerPlace && project.isPinnedOnComputer)) &&
             (!state.grouped || (online && project.project.canMove))
         else -> false
     }

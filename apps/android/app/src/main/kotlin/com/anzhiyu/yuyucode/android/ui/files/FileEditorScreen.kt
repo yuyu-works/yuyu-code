@@ -31,13 +31,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -54,8 +56,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -170,12 +180,30 @@ internal fun adjustFileEditorIndent(
     return TextFieldValue(updated, nextSelection)
 }
 
+private data class DraftPersistSnapshot(
+    val text: String,
+    val baseVersion: String?,
+    val selectionStart: Int,
+    val selectionEnd: Int,
+)
+
+private class DraftPersistenceGuard(initialSaved: DraftPersistSnapshot? = null) {
+    @Volatile
+    var closed: Boolean = false
+
+    @Volatile
+    var lastSaved: DraftPersistSnapshot? = initialSaved
+
+    var debounceJob: Job? = null
+}
+
 /**
  * Full-screen monospace text editor for project files (D3 / `g6-workbench`).
  *
  * Features synchronized line numbers, active-line tint, Git diff gutter indicators,
  * undo/redo/indent/outdent keyboard accessory bar, floating Find & Replace bar,
- * unsaved-changes discard confirmation, and SHA-256 save conflict resolution (`Reload` / `Keep mine`).
+ * unsaved-changes discard confirmation, private disk-backed draft recovery across
+ * Activity recreation / process death, and SHA-256 save conflict resolution (`Reload` / `Keep mine`).
  */
 @Composable
 fun FileEditorScreen(
@@ -186,21 +214,68 @@ fun FileEditorScreen(
     initialText: String,
     initialVersion: String?,
     codeChanges: CodeChanges = CodeChanges(),
+    draftId: String? = null,
+    hostLoaded: Boolean = true,
     onSaved: (text: String, version: String, closeEditor: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
 
-    var baseText by remember(filePath) { mutableStateOf(initialText) }
-    var fileVersion by remember(filePath) { mutableStateOf(initialVersion) }
-    var editorValue by remember(filePath) {
-        mutableStateOf(TextFieldValue(text = initialText, selection = TextRange(0)))
+    val draftStore = app.fileEditorDrafts
+    val ownDraftId = rememberSaveable(host.id, projectPath, filePath) { FileEditorDraftStore.newDraftId() }
+    val activeDraftId = draftId ?: ownDraftId
+    val draftSession = remember(draftStore, activeDraftId, host.id) {
+        draftStore.beginSession(activeDraftId, host.id)
     }
 
-    val undoStack = remember(filePath) { mutableStateListOf<TextFieldValue>() }
-    val redoStack = remember(filePath) { mutableStateListOf<TextFieldValue>() }
+    val restoredDraft = remember(activeDraftId, host.id, projectPath, filePath) {
+        draftStore.readMatching(
+            draftId = activeDraftId,
+            hostId = host.id,
+            projectPath = projectPath,
+            filePath = filePath,
+        )
+    }
+    val initialEditorState = remember(activeDraftId, host.id, projectPath, filePath) {
+        resolveFileEditorInitialState(
+            initialText = initialText,
+            initialVersion = initialVersion,
+            restoredDraft = restoredDraft,
+            hostLoaded = hostLoaded,
+        )
+    }
+
+    var baseText by remember(activeDraftId, filePath) { mutableStateOf(initialEditorState.baseText) }
+    var fileVersion by remember(activeDraftId, filePath) { mutableStateOf(initialEditorState.fileVersion) }
+    var restoredNeedsResolution by remember(activeDraftId, filePath) {
+        mutableStateOf(initialEditorState.restoredNeedsResolution)
+    }
+    var editorValue by remember(activeDraftId, filePath) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialEditorState.editorText,
+                selection = TextRange(initialEditorState.selectionStart, initialEditorState.selectionEnd),
+            ),
+        )
+    }
+
+    val draftGuard = remember(activeDraftId) {
+        val initialSaved = restoredDraft?.let {
+            DraftPersistSnapshot(
+                text = it.text,
+                baseVersion = it.baseVersion,
+                selectionStart = initialEditorState.selectionStart,
+                selectionEnd = initialEditorState.selectionEnd,
+            )
+        }
+        DraftPersistenceGuard(initialSaved)
+    }
+
+    val history = remember(activeDraftId, filePath) { FileEditorHistory() }
 
     var saving by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
@@ -214,10 +289,101 @@ fun FileEditorScreen(
     var findOptions by remember { mutableStateOf(EditorFindOptions()) }
     var activeMatchIdx by remember { mutableIntStateOf(0) }
 
-    val dirty = editorValue.text != baseText
+    val dirty = editorValue.text != baseText || restoredNeedsResolution
     val byteLimit = remember(filePath) { FileWriteLimits.limitForPath(filePath) }
-    val currentBytes = remember(editorValue.text) { editorValue.text.toByteArray(Charsets.UTF_8).size }
+    val currentBytes = remember(editorValue.text) { utf8ByteLength(editorValue.text) }
     val overLimit = currentBytes > byteLimit
+
+    fun currentDraftSnapshot(): DraftPersistSnapshot = DraftPersistSnapshot(
+        text = editorValue.text,
+        baseVersion = fileVersion,
+        selectionStart = editorValue.selection.start,
+        selectionEnd = editorValue.selection.end,
+    )
+
+    fun persistDraftSnapshot(snap: DraftPersistSnapshot) {
+        if (draftGuard.closed || snap == draftGuard.lastSaved) return
+        val saved = draftStore.save(
+            draftSession,
+            FileEditorDraft(
+                hostId = host.id,
+                projectPath = projectPath,
+                filePath = filePath,
+                text = snap.text,
+                baseVersion = snap.baseVersion,
+                selectionStart = snap.selectionStart,
+                selectionEnd = snap.selectionEnd,
+                updatedAtMs = System.currentTimeMillis(),
+            ),
+        )
+        if (saved) {
+            draftGuard.lastSaved = snap
+        }
+    }
+
+    fun flushDraftNow() {
+        draftGuard.debounceJob?.cancel()
+        draftGuard.debounceJob = null
+        if (draftGuard.closed) return
+        val isDirtyNow = editorValue.text != baseText || restoredNeedsResolution
+        if (!isDirtyNow) {
+            if (draftGuard.lastSaved != null) {
+                draftStore.delete(activeDraftId)
+                draftGuard.lastSaved = null
+            }
+            return
+        }
+        persistDraftSnapshot(currentDraftSnapshot())
+    }
+
+    fun deleteDraftAndClose() {
+        draftGuard.closed = true
+        draftGuard.debounceJob?.cancel()
+        draftGuard.debounceJob = null
+        draftGuard.lastSaved = null
+        draftStore.closeAndDelete(activeDraftId)
+    }
+
+    LaunchedEffect(draftStore) {
+        withContext(Dispatchers.IO) {
+            draftStore.pruneExpired()
+        }
+    }
+
+    LaunchedEffect(activeDraftId, editorValue.text, editorValue.selection, fileVersion, dirty) {
+        if (draftGuard.closed) return@LaunchedEffect
+        draftGuard.debounceJob?.cancel()
+        if (!dirty) {
+            if (draftGuard.lastSaved != null) {
+                draftGuard.lastSaved = null
+                withContext(Dispatchers.IO) {
+                    draftStore.delete(activeDraftId)
+                }
+            }
+            return@LaunchedEffect
+        }
+        val snap = currentDraftSnapshot()
+        if (snap == draftGuard.lastSaved) return@LaunchedEffect
+        draftGuard.debounceJob = scope.launch {
+            delay(250L)
+            withContext(Dispatchers.IO) {
+                persistDraftSnapshot(snap)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, activeDraftId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                flushDraftNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            flushDraftNow()
+        }
+    }
 
     val findResult = remember(editorValue.text, findQuery, findOptions, showFindBar) {
         if (!showFindBar || findQuery.isEmpty()) {
@@ -238,11 +404,7 @@ fun FileEditorScreen(
     }
 
     fun pushUndoSnapshot(prev: TextFieldValue) {
-        if (undoStack.lastOrNull()?.text != prev.text) {
-            undoStack.add(prev)
-            if (undoStack.size > 100) undoStack.removeAt(0)
-        }
-        redoStack.clear()
+        history.push(prev)
     }
 
     fun updateText(next: TextFieldValue, recordUndo: Boolean = true) {
@@ -253,14 +415,12 @@ fun FileEditorScreen(
     }
 
     fun performUndo() {
-        val prev = undoStack.removeLastOrNull() ?: return
-        redoStack.add(editorValue)
+        val prev = history.undo(editorValue) ?: return
         editorValue = prev
     }
 
     fun performRedo() {
-        val next = redoStack.removeLastOrNull() ?: return
-        undoStack.add(editorValue)
+        val next = history.redo(editorValue) ?: return
         editorValue = next
     }
 
@@ -297,8 +457,22 @@ fun FileEditorScreen(
                 )
                 baseText = outcome.baseText
                 fileVersion = outcome.fileVersion
+                restoredNeedsResolution = false
                 if (outcome.shouldClose) {
+                    draftGuard.closed = true
+                    draftGuard.debounceJob?.cancel()
+                    draftGuard.debounceJob = null
+                    draftGuard.lastSaved = null
+                    draftStore.markClosed(activeDraftId)
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        draftStore.closeAndDelete(activeDraftId)
+                    }
                     app.showToast(YuyuStrings.t("Saved"))
+                } else {
+                    val snap = currentDraftSnapshot()
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        persistDraftSnapshot(snap)
+                    }
                 }
                 onSaved(outcome.baseText, outcome.fileVersion, outcome.shouldClose)
             } catch (e: CancellationException) {
@@ -325,9 +499,15 @@ fun FileEditorScreen(
                     is FileContent.Text -> {
                         baseText = content.text
                         fileVersion = content.version
-                        undoStack.clear()
-                        redoStack.clear()
+                        restoredNeedsResolution = false
+                        history.clear()
                         editorValue = TextFieldValue(content.text, TextRange(0))
+                        draftGuard.debounceJob?.cancel()
+                        draftGuard.debounceJob = null
+                        draftGuard.lastSaved = null
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            draftStore.delete(activeDraftId)
+                        }
                         app.showToast(YuyuStrings.t("Reloaded from computer"))
                     }
                     else -> {
@@ -346,6 +526,7 @@ fun FileEditorScreen(
         if (dirty) {
             showDiscardConfirm = true
         } else {
+            deleteDraftAndClose()
             keyboard?.hide()
             onDismiss()
         }
@@ -731,13 +912,13 @@ fun FileEditorScreen(
         ) {
             EditorAccessoryButton(
                 icon = YuyuIcon.Undo,
-                enabled = undoStack.isNotEmpty(),
+                enabled = history.canUndo,
                 contentDescription = YuyuStrings.t("Undo"),
                 onClick = { performUndo() },
             )
             EditorAccessoryButton(
                 icon = YuyuIcon.Redo,
-                enabled = redoStack.isNotEmpty(),
+                enabled = history.canRedo,
                 contentDescription = YuyuStrings.t("Redo"),
                 onClick = { performRedo() },
             )
@@ -791,6 +972,7 @@ fun FileEditorScreen(
                 TextButton(
                     onClick = {
                         showDiscardConfirm = false
+                        deleteDraftAndClose()
                         keyboard?.hide()
                         onDismiss()
                     },

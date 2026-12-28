@@ -146,6 +146,59 @@ internal fun resolveTranscriptFollowAction(
     }
 }
 
+/** Outcome of evaluating side-chat scroll follow state after a scroll or content-height change. */
+internal data class SideChatScrollAction(
+    val nextFollowBottom: Boolean,
+    val scrollToBottom: Boolean,
+)
+
+/**
+ * Pure follow-bottom policy for `SideChatSheet`'s vertical `ScrollState`:
+ * - Starts pinned to the latest turn (`followBottom = true`) so opening side chat lands at the
+ *   bottom once content is measured (`maxValuePx != Int.MAX_VALUE`).
+ * - Detaches when the reader scrolls up past [bottomTolerancePx] so incoming replies or new turns
+ *   do not pull the reader away from earlier messages.
+ * - Re-attaches when the reader scrolls back down within [followSlopPx] of the bottom, or resets
+ *   to `true` once the side chat is cleared (`hasEntries = false`).
+ */
+internal fun resolveSideChatScrollAction(
+    followBottom: Boolean,
+    hasEntries: Boolean,
+    userScroll: UserScrollDirection,
+    isScrollInProgress: Boolean,
+    scrollValuePx: Int,
+    maxValuePx: Int,
+    followSlopPx: Float,
+    bottomTolerancePx: Int = ThreadScrollSettlePlan.BOTTOM_TOLERANCE_PX,
+): SideChatScrollAction {
+    if (!hasEntries) {
+        return SideChatScrollAction(
+            nextFollowBottom = true,
+            scrollToBottom = false,
+        )
+    }
+    if (maxValuePx == Int.MAX_VALUE || maxValuePx < 0) {
+        return SideChatScrollAction(
+            nextFollowBottom = followBottom,
+            scrollToBottom = false,
+        )
+    }
+    val distanceToEndPx = (maxValuePx - scrollValuePx).coerceAtLeast(0)
+    val update = resolveTranscriptFollowAction(
+        followBottom = followBottom,
+        userScroll = userScroll,
+        isScrollInProgress = isScrollInProgress,
+        isLoadingOlderAnchorPending = false,
+        distanceToEndPx = distanceToEndPx,
+        followSlopPx = followSlopPx,
+        bottomTolerancePx = bottomTolerancePx,
+    )
+    return SideChatScrollAction(
+        nextFollowBottom = update.nextFollowBottom,
+        scrollToBottom = update.scrollToEndNow,
+    )
+}
+
 /**
  * Decides whether approaching the top of a transcript should automatically load an older page.
  *

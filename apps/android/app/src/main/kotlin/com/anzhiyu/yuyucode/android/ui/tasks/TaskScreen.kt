@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.tasks
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
+import com.anzhiyu.yuyucode.android.ui.common.ModelMenuText
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.graphics.Paint
@@ -53,6 +54,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,15 +91,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
+import com.anzhiyu.yuyucode.android.app.ownListedModels
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuColors
@@ -107,7 +113,12 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
+import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
+import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.common.deliverableFileDisplayName
 import com.anzhiyu.yuyucode.android.ui.common.openDeliverableFile
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
@@ -123,19 +134,27 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.PinActionRunner
+import com.anzhiyu.yuyucode.android.ui.common.PinMenuDropdownEntry
+import com.anzhiyu.yuyucode.android.ui.common.PinPlacesDropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.SegmentStepState
 import com.anzhiyu.yuyucode.android.ui.common.WorkflowSegmentedRing
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeWithImePadding
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
 import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
 import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
+import com.anzhiyu.yuyucode.android.ui.common.showsComputerPinPlace
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerBottomBackdrop
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerSendFace
 import com.anzhiyu.yuyucode.android.ui.composer.YuyuGlassComposerTray
 import com.anzhiyu.yuyucode.android.ui.composer.SendFace
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
+import com.anzhiyu.yuyucode.android.ui.session.WorkflowContinueResult
+import com.anzhiyu.yuyucode.android.ui.session.WorkflowInterruptedCard
+import com.anzhiyu.yuyucode.android.ui.session.executeWorkflowContinue
 import com.anzhiyu.yuyucode.android.ui.session.scrollToEnd
 import com.anzhiyu.yuyucode.kit.client.addTaskNote
 import com.anzhiyu.yuyucode.kit.client.answerStep
@@ -143,6 +162,8 @@ import com.anzhiyu.yuyucode.kit.client.artifactComments
 import com.anzhiyu.yuyucode.kit.client.artifactFile
 import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.deleteTask
+import com.anzhiyu.yuyucode.kit.client.extendCircuitBreaker
+import com.anzhiyu.yuyucode.kit.client.isMethodUnavailable
 import com.anzhiyu.yuyucode.kit.client.pinStep
 import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.retryStep
@@ -151,13 +172,16 @@ import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.client.taskSessions
 import com.anzhiyu.yuyucode.kit.client.updateTask
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
-import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.ArtifactTypeName
 import com.anzhiyu.yuyucode.kit.model.BlockedReason
+import com.anzhiyu.yuyucode.kit.model.CircuitBreakerKind
 import com.anzhiyu.yuyucode.kit.model.CommentThread
-import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.HostEventMessage
+import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.PinPlace
+import com.anzhiyu.yuyucode.kit.model.PinTargetKind
+import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.LocalFileLink
 import com.anzhiyu.yuyucode.kit.model.Pace
@@ -175,8 +199,11 @@ import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.Workflow
+import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowStep
+import com.anzhiyu.yuyucode.kit.model.WorkflowTaskInterruption
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.model.resolveWorkflowTaskInterruption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -242,7 +269,9 @@ fun TaskScreen(
     var dockExpandedOnChart by remember(taskRef) { mutableStateOf(false) }
     // The step and round the dock shows, shared by Timeline and Flowchart (see taskNeedKey).
     var dockNeedKey by rememberSaveable(taskRef.hostId, taskRef.taskId) { mutableStateOf<String?>(null) }
+    val showComputerPlace by app.state.collectSliceAsState { it.showsComputerPinPlace() }
     var menuExpanded by remember { mutableStateOf(false) }
+    var pinPlacesExpanded by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf("") }
     var showCancelConfirm by remember { mutableStateOf(false) }
@@ -315,17 +344,28 @@ fun TaskScreen(
         }
     }
 
+    fun openStepSession(targetHostId: String?, sessionId: String) {
+        val target = targetHostId?.takeIf { it.isNotBlank() } ?: host.id
+        if (app.hostById(target) == null) {
+            app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+            return
+        }
+        onNavigate(AppRoute.Session(SessionRef(target, sessionId)))
+    }
+
     suspend fun applyTaskAction(
         successToast: String? = null,
         afterSuccess: (() -> Unit)? = null,
+        verify: Boolean = false,
         block: suspend () -> TaskView?,
     ) {
         try {
-            runCatching {
+            if (verify && !host.answers.verifyAllow(allows = true)) return
+            runCatchingActive {
                 val updated = block()
                 if (updated != null) taskView = updated
                 host.refreshAll()
-                val refreshedSessions = runCatching { host.client.taskSessions(taskRef.taskId) }.getOrNull()
+                val refreshedSessions = runCatchingActive { host.client.taskSessions(taskRef.taskId) }.getOrNull()
                 if (refreshedSessions != null) sessions = refreshedSessions
                 val snapshotView = taskView
                 if (snapshotView != null && !removed && !taskDeleted) {
@@ -344,12 +384,13 @@ fun TaskScreen(
     fun runTaskAction(
         successToast: String? = null,
         afterSuccess: (() -> Unit)? = null,
+        verify: Boolean = false,
         block: suspend () -> TaskView?,
     ) {
         if (busy) return
         busy = true
         scope.launch {
-            applyTaskAction(successToast = successToast, afterSuccess = afterSuccess, block = block)
+            applyTaskAction(successToast = successToast, afterSuccess = afterSuccess, verify = verify, block = block)
         }
     }
 
@@ -398,7 +439,121 @@ fun TaskScreen(
     }
 
     val currentView = taskView
+    val liveSummary = hostUi.tasks.firstOrNull { it.id == taskRef.taskId } ?: currentView?.summary
+    val hasRunningRound = remember(currentView?.rounds) {
+        currentView?.rounds?.any { it.startedAt != null && it.startedAt!! > 0.0 && it.endedAt == null } == true
+    }
+    var phoneNowMs by remember(taskRef) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(hasRunningRound) {
+        if (hasRunningRound) {
+            phoneNowMs = System.currentTimeMillis()
+            while (true) {
+                delay(1_000L)
+                phoneNowMs = System.currentTimeMillis()
+            }
+        }
+    }
+    val canExtendCircuitBreaker = remember(hostUi.effectiveVersion, hostUi.unsupportedTaskMethods) {
+        WorkflowHostCapabilities.supportsExtendCircuitBreaker(
+            hostVersion = hostUi.effectiveVersion,
+            unsupportedMethods = hostUi.unsupportedTaskMethods,
+        )
+    }
+    val onExtendCircuitBreakerAction: (Int?, Int?, Boolean, String) -> Unit = { addRounds, addDurationMinutes, unlimited, note ->
+        val view = currentView
+        if (view != null && canExtendCircuitBreaker) {
+            runTaskAction(successToast = YuyuStrings.t("Continuing workflow"), verify = true) {
+                val expected = activeTaskNeeds(view).filterIsInstance<TaskNeed.CircuitBreaker>().singleOrNull()
+                val fresh = host.client.task(view.id)
+                if (expected == null || fresh.id != view.id || fresh.summary.updatedAt != view.summary.updatedAt ||
+                    activeTaskNeeds(fresh).none { it is TaskNeed.CircuitBreaker && it.copy(elapsedMs = expected.elapsedMs) == expected }
+                ) {
+                    reload(silent = true)
+                    error(YuyuStrings.t("Already continued"))
+                }
+                try {
+                    host.client.extendCircuitBreaker(
+                        taskId = view.id,
+                        addRounds = addRounds,
+                        addDurationMinutes = addDurationMinutes,
+                        unlimited = if (unlimited) true else null,
+                        note = note.trim().ifEmpty { null },
+                    )
+                } catch (e: HostRpcException) {
+                    if (e.isMethodUnavailable) {
+                        host.markTaskMethodUnsupported(WorkflowHostCapabilities.METHOD_EXTEND_CIRCUIT_BREAKER)
+                        throw IllegalStateException(YuyuStrings.t("Kettu on that computer is too old for this."))
+                    }
+                    throw e
+                }
+            }
+        }
+    }
     val localeKey = remember(langVersion) { if (YuyuStrings.isChinese()) "zh-CN" else "en" }
+    var interruptedContinueError by remember(taskRef) { mutableStateOf<String?>(null) }
+    val onContinueInterruptedAction: (WorkflowTaskInterruption) -> Unit = { interruption ->
+        if (!busy) {
+            busy = true
+            interruptedContinueError = null
+            scope.launch {
+                when (
+                    val res = executeWorkflowContinue(
+                        host = host,
+                        interruption = interruption,
+                        hostVersion = hostUi.effectiveVersion,
+                        localeKey = localeKey,
+                        unsupportedMethods = hostUi.unsupportedTaskMethods,
+                    )
+                ) {
+                    WorkflowContinueResult.Cancelled -> Unit
+                    is WorkflowContinueResult.Updated -> {
+                        taskView = res.view
+                        app.stoppedWorkflowBanners.onTaskChanged(host.id, res.view.summary)
+                        val refreshedSessions = runCatching { host.client.taskSessions(taskRef.taskId) }.getOrNull()
+                        if (refreshedSessions != null) sessions = refreshedSessions
+                        if (!removed && !taskDeleted) {
+                            app.taskScreenState.saveSnapshot(taskRef, res.view, sessions)
+                        }
+                        app.showToast(YuyuStrings.t("Continuing workflow"))
+                    }
+                    is WorkflowContinueResult.AlreadyContinued -> {
+                        val fresh = res.view
+                        if (fresh != null) {
+                            taskView = fresh
+                            app.stoppedWorkflowBanners.onTaskChanged(host.id, fresh.summary)
+                            val refreshedSessions = runCatching { host.client.taskSessions(taskRef.taskId) }.getOrNull()
+                            if (refreshedSessions != null) sessions = refreshedSessions
+                            if (!removed && !taskDeleted) {
+                                app.taskScreenState.saveSnapshot(taskRef, fresh, sessions)
+                            }
+                        }
+                        interruptedContinueError = null
+                        app.showToast(YuyuStrings.t("Already continued"))
+                    }
+                    is WorkflowContinueResult.Failed -> {
+                        interruptedContinueError = res.message
+                    }
+                }
+                busy = false
+            }
+        }
+    }
+    val taskPinSpec = remember(
+        liveSummary?.pinnedAt,
+        liveSummary?.pinScope,
+        showComputerPlace,
+        hostUi.supportsSidebarPins,
+    ) {
+        liveSummary?.let { s ->
+            buildPinMenuSpec(
+                kind = PinTargetKind.TASK,
+                isPinned = s.isPinned,
+                rawScope = s.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = hostUi.supportsSidebarPins,
+            )
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -408,18 +563,35 @@ fun TaskScreen(
         // Top bar: segmented progress ring + title + subtitle + clean task menu
         TaskTopBar(
             view = currentView,
+            hostName = hostUi.name,
+            pinSpec = taskPinSpec,
             localeKey = localeKey,
             menuExpanded = menuExpanded,
             onMenuToggle = { menuExpanded = it },
+            pinPlacesExpanded = pinPlacesExpanded,
+            onPinPlacesToggle = { pinPlacesExpanded = it },
             onBack = onBack,
-            onTogglePin = {
+            onPickPinPlace = { place ->
                 val v = currentView ?: return@TaskTopBar
-                val nextPin = v.summary.pinnedAt == null
-                runTaskAction(
-                    successToast = if (nextPin) YuyuStrings.t("Pinned") else YuyuStrings.t("Unpinned"),
-                ) {
-                    host.client.updateTask(v.id, pinned = nextPin)
-                }
+                PinActionRunner.pinTask(
+                    app = app,
+                    host = host,
+                    taskId = v.id,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+            onUnpin = {
+                val v = currentView ?: return@TaskTopBar
+                PinActionRunner.pinTask(
+                    app = app,
+                    host = host,
+                    taskId = v.id,
+                    place = null,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
             },
             onToggleUnread = {
                 val v = currentView ?: return@TaskTopBar
@@ -437,10 +609,19 @@ fun TaskScreen(
             onToggleArchive = {
                 val v = currentView ?: return@TaskTopBar
                 val nextArchive = v.summary.archivedAt == null
-                runTaskAction(
-                    successToast = if (nextArchive) YuyuStrings.t("Archived") else YuyuStrings.t("Restored"),
-                ) {
-                    host.client.updateTask(v.id, archived = nextArchive)
+                if (nextArchive) {
+                    host.archiveTask(v.id, archived = true, showUndoToast = true)
+                    taskView = v.copy(
+                        summary = v.summary.copy(
+                            archivedAt = System.currentTimeMillis().toDouble(),
+                            pinnedAt = null,
+                            pinScope = null,
+                        ),
+                    )
+                } else {
+                    host.unarchiveTask(v.id)
+                    app.showToast(YuyuStrings.t("Restored"))
+                    taskView = v.copy(summary = v.summary.copy(archivedAt = null))
                 }
             },
             onRename = {
@@ -501,12 +682,32 @@ fun TaskScreen(
                 }
 
                 if (viewMode == TaskViewMode.Timeline) {
+                    val cancelledInterruption = remember(
+                        currentView,
+                        hostUi.effectiveVersion,
+                        localeKey,
+                        hostUi.unsupportedTaskMethods,
+                    ) {
+                        if (currentView.status == TaskStatus.CANCELLED) {
+                            resolveWorkflowTaskInterruption(
+                                summary = currentView.summary,
+                                view = currentView,
+                                hostVersion = hostUi.effectiveVersion,
+                                localeKey = localeKey,
+                                unsupportedMethods = hostUi.unsupportedTaskMethods,
+                            )
+                        } else {
+                            null
+                        }
+                    }
                     TaskTimelineContent(
                         view = currentView,
                         sessions = sessions,
                         agents = hostUi.agents,
                         host = host,
                         taskRef = taskRef,
+                        clockOffsetMs = hostUi.clockOffsetMs,
+                        nowMs = phoneNowMs.toDouble(),
                         listState = timelineListState,
                         initialScrollApplied = initialTimelineScrollApplied,
                         onInitialScrollApplied = { index, offset ->
@@ -563,6 +764,17 @@ fun TaskScreen(
                                 host.client.retryStep(currentView.id, stepId, note.trim().ifEmpty { null })
                             }
                         },
+                        canExtendCircuitBreaker = canExtendCircuitBreaker,
+                        onExtendCircuitBreaker = onExtendCircuitBreakerAction,
+                        cancelledInterruption = cancelledInterruption,
+                        cancelledContinueError = interruptedContinueError,
+                        canOpenStepSession = { targetHostId ->
+                            targetHostId.isNullOrBlank() || app.hostById(targetHostId) != null
+                        },
+                        onContinueInterrupted = onContinueInterruptedAction,
+                        onOpenRemoteSession = { targetHostId, sid ->
+                            openStepSession(targetHostId, sid)
+                        },
                         onReviewRound = { roundId, approve, note ->
                             submitReviewRound(currentView.id, roundId, approve, note)
                         },
@@ -618,6 +830,9 @@ fun TaskScreen(
                         onOpenSession = { sid ->
                             onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
                         },
+                        onOpenRemoteSession = { targetHostId, sid ->
+                            openStepSession(targetHostId, sid)
+                        },
                         onPickStep = { pickingStepId = it },
                         onReviewRound = { roundId, approve, note ->
                             submitReviewRound(currentView.id, roundId, approve, note)
@@ -630,6 +845,8 @@ fun TaskScreen(
                                 host.client.retryStep(currentView.id, stepId, note.trim().ifEmpty { null })
                             }
                         },
+                        canExtendCircuitBreaker = canExtendCircuitBreaker,
+                        onExtendCircuitBreaker = onExtendCircuitBreakerAction,
                         onShowKept = {
                             savedViewModeRaw = TaskViewMode.Timeline.rawValue
                             app.taskScreenState.setViewMode(taskRef, TaskViewMode.Timeline)
@@ -655,6 +872,8 @@ fun TaskScreen(
                 view = currentView,
                 step = flowStep,
                 agents = hostUi.agents,
+                clockOffsetMs = hostUi.clockOffsetMs,
+                nowMs = phoneNowMs.toDouble(),
                 localeKey = localeKey,
                 busy = busy,
                 noteValue = stepNotes[flowStep.id].orEmpty(),
@@ -666,6 +885,10 @@ fun TaskScreen(
                 onOpenSession = { sid ->
                     selectedFlowStepId = null
                     onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
+                },
+                onOpenRemoteSession = { targetHostId, sid ->
+                    selectedFlowStepId = null
+                    openStepSession(targetHostId, sid)
                 },
                 onOpenDocument = { roundId ->
                     selectedFlowStepId = null
@@ -704,9 +927,7 @@ fun TaskScreen(
             StepPickSheet(
                 stepName = currentView.workflow.stepName(pickStep.id, localeKey),
                 currentPin = currentView.pins[pickStep.id],
-                agents = hostUi.agents.menuAgents(),
-                agentOptions = hostUi.agentOptions,
-                formatModelLabel = { agentId, model -> hostUi.formatModelChoiceLabel(agentId, model, includeProvider = false) },
+                hostUi = hostUi,
                 onSelect = { pick ->
                     pickingStepId = null
                     runTaskAction(
@@ -1169,6 +1390,12 @@ fun TaskDocumentScreen(
 
                 // Bottom review bar (`TaskReviewBar` in iOS `TaskDocumentScreen.swift`)
                 if (isReviewing) {
+                    val reviewPause = remember(taskRef, roundId) { AnswerPause() }
+                    reviewPause.show(
+                        item = AnswerableItem(id = roundId, group = taskRef.taskId, mayFollowAnswer = false),
+                        waiting = listOf(roundId),
+                    )
+                    val reviewPauseView = reviewPause.view()
                     val agentName = taskAgentName(currentRound, hostUi.agents)
                     val nextStepName = taskNextStepAfter(currentView, currentRound, localeKey)
                     val approveLabel = if (nextStepName != null) {
@@ -1250,8 +1477,11 @@ fun TaskDocumentScreen(
                             }
                         }
 
+                        AnswerPauseScope(reviewPauseView) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .dropsPausedTaps(reviewPause),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             YuyuButton(
@@ -1310,6 +1540,7 @@ fun TaskDocumentScreen(
                                 },
                                 modifier = Modifier.weight(1f),
                             )
+                        }
                         }
                     }
                 }
@@ -1386,11 +1617,16 @@ fun TaskDocumentScreen(
 @Composable
 private fun TaskTopBar(
     view: TaskView?,
+    hostName: String,
+    pinSpec: PinMenuSpec?,
     localeKey: String,
     menuExpanded: Boolean,
     onMenuToggle: (Boolean) -> Unit,
+    pinPlacesExpanded: Boolean,
+    onPinPlacesToggle: (Boolean) -> Unit,
     onBack: () -> Unit,
-    onTogglePin: () -> Unit,
+    onPickPinPlace: (PinPlace) -> Unit,
+    onUnpin: () -> Unit,
     onToggleUnread: () -> Unit,
     onToggleArchive: () -> Unit,
     onRename: () -> Unit,
@@ -1477,26 +1713,16 @@ private fun TaskTopBar(
                     modifier = Modifier.background(colors.card),
                 ) {
                     if (summary != null) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (summary.pinnedAt == null) YuyuStrings.t("Pin") else YuyuStrings.t("Unpin"),
-                                    style = YuyuType.body,
-                                    color = colors.ink,
-                                )
-                            },
-                            leadingIcon = {
-                                YuyuIconView(
-                                    icon = if (summary.pinnedAt == null) YuyuIcon.Pin else YuyuIcon.Unpin,
-                                    size = 18.dp,
-                                    tint = colors.ink,
-                                )
-                            },
-                            onClick = {
-                                onMenuToggle(false)
-                                onTogglePin()
-                            },
-                        )
+                        if (pinSpec != null) {
+                            PinMenuDropdownEntry(
+                                spec = pinSpec,
+                                enabled = true,
+                                onDismissParent = { onMenuToggle(false) },
+                                onOpenPlaces = { onPinPlacesToggle(true) },
+                                onPickPlace = onPickPinPlace,
+                                onUnpin = onUnpin,
+                            )
+                        }
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -1569,6 +1795,16 @@ private fun TaskTopBar(
                         }
                     }
                 }
+                if (pinPlacesExpanded && pinSpec is PinMenuSpec.Places) {
+                    PinPlacesDropdownMenu(
+                        expanded = pinPlacesExpanded,
+                        spec = pinSpec,
+                        hostName = hostName,
+                        onDismiss = { onPinPlacesToggle(false) },
+                        onPickPlace = onPickPinPlace,
+                        onUnpin = onUnpin,
+                    )
+                }
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -1586,6 +1822,8 @@ private fun TaskTimelineContent(
     agents: List<AgentStatus>,
     host: HostModel,
     taskRef: TaskRef,
+    clockOffsetMs: Long,
+    nowMs: Double,
     listState: LazyListState,
     initialScrollApplied: Boolean,
     onInitialScrollApplied: (index: Int, offset: Int) -> Unit,
@@ -1605,6 +1843,13 @@ private fun TaskTimelineContent(
     onOpenArtifact: (String) -> Unit,
     onOpenFile: (String) -> Unit,
     onRetryStep: (stepId: String, note: String) -> Unit,
+    canExtendCircuitBreaker: Boolean,
+    onExtendCircuitBreaker: (addRounds: Int?, addDurationMinutes: Int?, unlimited: Boolean, note: String) -> Unit,
+    cancelledInterruption: WorkflowTaskInterruption?,
+    cancelledContinueError: String?,
+    canOpenStepSession: (hostId: String?) -> Boolean,
+    onContinueInterrupted: (WorkflowTaskInterruption) -> Unit,
+    onOpenRemoteSession: (hostId: String?, sessionId: String) -> Unit,
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
     onRemoveWorktree: (TaskKeptWorktree) -> Unit,
@@ -1875,6 +2120,8 @@ private fun TaskTimelineContent(
                         state = state,
                         pin = stepPin,
                         rounds = stepRounds,
+                        clockOffsetMs = clockOffsetMs,
+                        nowMs = nowMs,
                         needs = if (activeTaskNeeds(view).isNotEmpty()) emptyList() else stepNeeds,
                         sessionsById = sessionsById,
                         agents = agents,
@@ -1883,6 +2130,7 @@ private fun TaskTimelineContent(
                         onNoteChange = { stepNotes[step.id] = it },
                         onPickWho = { onPickStep(step.id) },
                         onOpenSession = onOpenSession,
+                        onOpenRemoteSession = onOpenRemoteSession,
                         onOpenDocument = onOpenDocument,
                         onRetry = { onRetryStep(step.id, stepNotes[step.id].orEmpty()) },
                         onReview = { roundId, approve ->
@@ -1925,6 +2173,10 @@ private fun TaskTimelineContent(
         // Bottom dock overlay: iOS-style TaskReviewDock when needs await, note composer while running,
         // or TaskEndedBar once the task has finished.
         val timelineNeeds = remember(view.status, view.needs) { activeTaskNeeds(view) }
+        val timelineDockPause = remember(view.id) { AnswerPause() }
+        if (timelineNeeds.isEmpty()) {
+            timelineDockPause.composer(draft = noteDraft)
+        }
         ComposerBottomBackdrop(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1945,13 +2197,17 @@ private fun TaskTimelineContent(
                         busy = busy,
                         shownKey = dockNeedKey,
                         onShownKeyChange = onDockNeedKeyChange,
+                        pause = timelineDockPause,
                         onFold = null,
                         onOpenDocument = onOpenDocument,
                         onOpenSession = onOpenSession,
+                        onOpenRemoteSession = onOpenRemoteSession,
                         onPickStep = onPickStep,
                         onReviewRound = onReviewRound,
                         onAnswerStep = onAnswerStep,
                         onRetryStep = onRetryStep,
+                        canExtendCircuitBreaker = canExtendCircuitBreaker,
+                        onExtendCircuitBreaker = onExtendCircuitBreaker,
                     )
                 }
                 view.status == TaskStatus.RUNNING -> {
@@ -2017,6 +2273,23 @@ private fun TaskTimelineContent(
                         }
                     }
                 }
+                cancelledInterruption != null -> {
+                    WorkflowInterruptedCard(
+                        interruption = cancelledInterruption,
+                        currentSessionId = null,
+                        isOnline = host.isOnline,
+                        busy = busy,
+                        error = cancelledContinueError,
+                        canOpenStepSession = !cancelledInterruption.stepSessionId.isNullOrBlank() &&
+                            canOpenStepSession(cancelledInterruption.stepHostId),
+                        showTaskLink = false,
+                        onContinue = { onContinueInterrupted(cancelledInterruption) },
+                        onOpenStepSession = {
+                            val sid = cancelledInterruption.stepSessionId ?: return@WorkflowInterruptedCard
+                            onOpenRemoteSession(cancelledInterruption.stepHostId, sid)
+                        },
+                    )
+                }
                 else -> {
                     TaskEndedBar(view = view)
                 }
@@ -2035,6 +2308,8 @@ private fun TaskStepCard(
     state: StepState,
     pin: StepPick?,
     rounds: List<RoundView>,
+    clockOffsetMs: Long,
+    nowMs: Double,
     needs: List<TaskNeed>,
     sessionsById: Map<String, SessionSummary>,
     agents: List<AgentStatus>,
@@ -2043,6 +2318,7 @@ private fun TaskStepCard(
     onNoteChange: (String) -> Unit,
     onPickWho: () -> Unit,
     onOpenSession: (String) -> Unit,
+    onOpenRemoteSession: (hostId: String?, sessionId: String) -> Unit,
     onOpenDocument: (String) -> Unit,
     onRetry: () -> Unit,
     onReview: (roundId: String, approve: Boolean) -> Unit,
@@ -2160,7 +2436,7 @@ private fun TaskStepCard(
                                 )
                             }
                             Spacer(Modifier.weight(1f))
-                            val dur = formatRoundDuration(round.startedAt, round.endedAt)
+                            val dur = formatRoundDuration(round.startedAt, round.endedAt, clockOffsetMs, nowMs)
                             if (dur.isNotEmpty()) {
                                 Text(text = dur, style = YuyuType.tag, color = colors.ink3)
                             }
@@ -2251,6 +2527,7 @@ private fun TaskStepCard(
                 TaskNeedActionBox(
                     need = need,
                     step = step,
+                    stepName = stepName,
                     rounds = rounds,
                     workflow = view.workflow,
                     localeKey = localeKey,
@@ -2258,7 +2535,8 @@ private fun TaskStepCard(
                     noteValue = noteValue,
                     onNoteChange = onNoteChange,
                     onOpenDocument = onOpenDocument,
-                    onOpenSession = onOpenSession,
+                    onOpenSession = { sid -> onOpenRemoteSession(null, sid) },
+                    onOpenRemoteSession = onOpenRemoteSession,
                     onReview = onReview,
                     onAnswer = onAnswer,
                     onRetry = onRetry,
@@ -2335,6 +2613,7 @@ private fun TaskStepCard(
 private fun TaskNeedActionBox(
     need: TaskNeed,
     step: WorkflowStep,
+    stepName: String,
     rounds: List<RoundView>,
     workflow: Workflow,
     localeKey: String,
@@ -2343,6 +2622,7 @@ private fun TaskNeedActionBox(
     onNoteChange: (String) -> Unit,
     onOpenDocument: (String) -> Unit,
     onOpenSession: (String) -> Unit,
+    onOpenRemoteSession: (hostId: String?, sessionId: String) -> Unit = { _, sid -> onOpenSession(sid) },
     onReview: (roundId: String, approve: Boolean) -> Unit,
     onAnswer: (roundId: String, outcome: String) -> Unit,
     onRetry: () -> Unit,
@@ -2479,18 +2759,39 @@ private fun TaskNeedActionBox(
                 }
             }
             is TaskNeed.Asking -> {
-                Text(
-                    text = YuyuStrings.t("This step's session is waiting for your answer."),
-                    style = YuyuType.facts,
-                    color = colors.att,
-                )
-                YuyuButton(
-                    text = YuyuStrings.t("Open session"),
-                    icon = YuyuIcon.External,
-                    style = YuyuButtonStyle.Primary,
-                    compact = true,
-                    onClick = { onOpenSession(need.sessionId) },
-                )
+                val question = need.question?.takeIf { it.isNotBlank() }
+                if (question != null) {
+                    Text(
+                        text = YuyuStrings.tf("Waiting for you · %@ (step)", stepName),
+                        style = YuyuType.buttonSmall,
+                        color = colors.att,
+                    )
+                    YuyuMarkdown(
+                        markdown = question,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    YuyuButton(
+                        text = YuyuStrings.t("Open session to reply"),
+                        icon = YuyuIcon.Chat,
+                        style = YuyuButtonStyle.Primary,
+                        compact = true,
+                        maxLines = Int.MAX_VALUE,
+                        onClick = { onOpenRemoteSession(need.hostId, need.sessionId) },
+                    )
+                } else {
+                    Text(
+                        text = YuyuStrings.t("This step's session is waiting for your answer."),
+                        style = YuyuType.facts,
+                        color = colors.att,
+                    )
+                    YuyuButton(
+                        text = YuyuStrings.t("Open session"),
+                        icon = YuyuIcon.External,
+                        style = YuyuButtonStyle.Primary,
+                        compact = true,
+                        onClick = { onOpenRemoteSession(need.hostId, need.sessionId) },
+                    )
+                }
             }
             is TaskNeed.Stuck -> {
                 SelectionContainer {
@@ -2567,6 +2868,14 @@ private fun TaskNeedActionBox(
                 SelectionContainer {
                     Text(text = msg, style = YuyuType.facts, color = colors.dangerStrong)
                 }
+            }
+            is TaskNeed.CircuitBreaker -> {
+                val msg = when (need.reason) {
+                    CircuitBreakerKind.MAX_ROUNDS -> YuyuStrings.t("Paused by global round limit")
+                    CircuitBreakerKind.MAX_DURATION -> YuyuStrings.t("Paused by global duration limit")
+                    CircuitBreakerKind.UNKNOWN -> YuyuStrings.t("Task paused by circuit breaker")
+                }
+                Text(text = msg, style = YuyuType.facts, color = colors.warning)
             }
             TaskNeed.Unknown -> Unit
         }
@@ -3125,10 +3434,13 @@ private fun TaskFlowchartContent(
     onSelectStep: (String) -> Unit,
     onOpenDocument: (roundId: String) -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
+    onOpenRemoteSession: (hostId: String?, sessionId: String) -> Unit,
     onPickStep: (stepId: String) -> Unit,
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
     onRetryStep: (stepId: String, note: String) -> Unit,
+    canExtendCircuitBreaker: Boolean,
+    onExtendCircuitBreaker: (addRounds: Int?, addDurationMinutes: Int?, unlimited: Boolean, note: String) -> Unit,
     onShowKept: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -3429,7 +3741,7 @@ private fun TaskFlowchartContent(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Bottom-left zoom capsule (Out, In, Fit — matching iOS TaskFlowchart.swift)
@@ -3490,29 +3802,51 @@ private fun TaskFlowchartContent(
                     }
                 }
 
-                Spacer(Modifier.weight(1f))
-
-                // Bottom-right Wait Pill opens the Review Dock over the Flowchart
-                if (firstNeed != null) {
-                    TaskWaitPill(
-                        title = taskNeedTitle(firstNeed, view, agents, localeKey),
-                        onOpen = {
-                            onDockNeedKeyChange(taskNeedKey(firstNeed))
-                            onSetDockExpanded(true)
-                        },
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                } else if (!view.keptWorktrees.isNullOrEmpty()) {
-                    TaskKeptPill(
-                        count = view.keptWorktrees!!.size,
-                        onOpen = onShowKept,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                // Bottom-right Wait Pill opens the Review Dock over the Flowchart; for a stopped
+                // task, show the "Workflow stopped" pill alongside TaskKeptPill so kept worktrees
+                // remain reachable. Use a single weighted Box instead of Spacer + weighted child so
+                // right-aligned pills can use the full remaining width without premature truncation.
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.BottomEnd,
+                ) {
+                    if (firstNeed != null) {
+                        TaskWaitPill(
+                            title = taskNeedTitle(firstNeed, view, agents, localeKey),
+                            onOpen = {
+                                onDockNeedKeyChange(taskNeedKey(firstNeed))
+                                onSetDockExpanded(true)
+                            },
+                        )
+                    } else if (view.status == TaskStatus.CANCELLED || !view.keptWorktrees.isNullOrEmpty()) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!view.keptWorktrees.isNullOrEmpty()) {
+                                TaskKeptPill(
+                                    count = view.keptWorktrees!!.size,
+                                    onOpen = onShowKept,
+                                )
+                            }
+                            if (view.status == TaskStatus.CANCELLED) {
+                                TaskWaitPill(
+                                    title = YuyuStrings.t("Workflow stopped"),
+                                    dotColor = colors.warning,
+                                    onOpen = onShowKept,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
         // Expanded Review Dock overlay on Flowchart (tapping header folds back into Wait Pill)
+        val chartDockPause = remember(view.id) { AnswerPause() }
+        if (!dockExpanded || activeNeeds.isEmpty()) {
+            chartDockPause.show(null, emptyList())
+        }
         if (dockExpanded && activeNeeds.isNotEmpty()) {
             Box(
                 modifier = Modifier
@@ -3530,13 +3864,17 @@ private fun TaskFlowchartContent(
                     busy = busy,
                     shownKey = dockNeedKey,
                     onShownKeyChange = onDockNeedKeyChange,
+                    pause = chartDockPause,
                     onFold = { onSetDockExpanded(false) },
                     onOpenDocument = onOpenDocument,
                     onOpenSession = onOpenSession,
+                    onOpenRemoteSession = onOpenRemoteSession,
                     onPickStep = onPickStep,
                     onReviewRound = onReviewRound,
                     onAnswerStep = onAnswerStep,
                     onRetryStep = onRetryStep,
+                    canExtendCircuitBreaker = canExtendCircuitBreaker,
+                    onExtendCircuitBreaker = onExtendCircuitBreaker,
                 )
             }
         }
@@ -3552,12 +3890,15 @@ private fun FlowNodeDetailSheet(
     view: TaskView,
     step: WorkflowStep,
     agents: List<AgentStatus>,
+    clockOffsetMs: Long,
+    nowMs: Double,
     localeKey: String,
     busy: Boolean,
     noteValue: String,
     onNoteChange: (String) -> Unit,
     onPickAgent: () -> Unit,
     onOpenSession: (String) -> Unit,
+    onOpenRemoteSession: (hostId: String?, sessionId: String) -> Unit,
     onOpenDocument: (String) -> Unit,
     onRetry: (String) -> Unit,
     onReview: (roundId: String, approve: Boolean, note: String) -> Unit,
@@ -3614,23 +3955,41 @@ private fun FlowNodeDetailSheet(
             )
         }
 
-        needs.forEach { need ->
-            TaskNeedActionBox(
-                need = need,
-                step = step,
-                rounds = rounds,
-                workflow = view.workflow,
-                localeKey = localeKey,
-                busy = busy,
-                noteValue = noteValue,
-                onNoteChange = onNoteChange,
-                onOpenDocument = onOpenDocument,
-                onOpenSession = onOpenSession,
-                onReview = { roundId, approve -> onReview(roundId, approve, noteValue) },
-                onAnswer = { roundId, outcome -> onAnswer(roundId, outcome, noteValue) },
-                onRetry = { onRetry(noteValue) },
-                onPickWho = onPickAgent,
-            )
+        val sheetPause = remember(view.id, step.id) { AnswerPause() }
+        val needKeys = needs.map(::taskNeedKey)
+        sheetPause.show(
+            item = needKeys.firstOrNull()?.let { AnswerableItem(id = it, group = view.id, mayFollowAnswer = false) },
+            waiting = needKeys,
+        )
+        val sheetPauseView = sheetPause.view()
+        AnswerPauseScope(sheetPauseView) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .dropsPausedTaps(sheetPause),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                needs.forEach { need ->
+                    TaskNeedActionBox(
+                        need = need,
+                        step = step,
+                        stepName = view.workflow.stepName(step.id, localeKey),
+                        rounds = rounds,
+                        workflow = view.workflow,
+                        localeKey = localeKey,
+                        busy = busy,
+                        noteValue = noteValue,
+                        onNoteChange = onNoteChange,
+                        onOpenDocument = onOpenDocument,
+                        onOpenSession = onOpenSession,
+                        onOpenRemoteSession = onOpenRemoteSession,
+                        onReview = { roundId, approve -> onReview(roundId, approve, noteValue) },
+                        onAnswer = { roundId, outcome -> onAnswer(roundId, outcome, noteValue) },
+                        onRetry = { onRetry(noteValue) },
+                        onPickWho = onPickAgent,
+                    )
+                }
+            }
         }
 
         if (rounds.isNotEmpty()) {
@@ -3653,7 +4012,7 @@ private fun FlowNodeDetailSheet(
                         )
                         val meta = listOfNotNull(
                             r.outcome?.let { view.workflow.outcomeName(r.stepId, it, localeKey) },
-                            formatRoundDuration(r.startedAt, r.endedAt).takeIf { it.isNotEmpty() },
+                            formatRoundDuration(r.startedAt, r.endedAt, clockOffsetMs, nowMs).takeIf { it.isNotEmpty() },
                         ).joinToString(" · ")
                         if (meta.isNotEmpty()) {
                             Text(text = meta, style = YuyuType.facts, color = colors.ink3)
@@ -3699,14 +4058,15 @@ private fun FlowNodeDetailSheet(
 private fun StepPickSheet(
     stepName: String,
     currentPin: StepPick?,
-    agents: List<AgentStatus>,
-    agentOptions: List<AgentOptions>,
-    formatModelLabel: (String, String?) -> String? = { _, raw -> raw },
+    hostUi: HostUiState,
     onSelect: (StepPick?) -> Unit,
 ) {
     val colors = Palette.colors
     var expandedAgentId by remember { mutableStateOf(currentPin?.agentId) }
-    val optionsByAgent = remember(agentOptions) { agentOptions.associateBy { it.agentId } }
+    val agents = remember(hostUi.agents) { hostUi.agents.menuAgents() }
+    val modelsByAgent = remember(hostUi.agents, hostUi.agentOptions) {
+        agents.associate { it.id to hostUi.ownListedModels(it.id) }
+    }
 
     Column(
         modifier = Modifier
@@ -3758,9 +4118,7 @@ private fun StepPickSheet(
         // 各可用 Agent 选项
         agents.forEach { agent ->
             val isPickedAgent = currentPin?.agentId == agent.id
-            val modelChoices = optionsByAgent[agent.id]?.config
-                ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-                ?.choices.orEmpty()
+            val modelChoices = modelsByAgent[agent.id].orEmpty()
 
             Column(
                 modifier = Modifier
@@ -3785,9 +4143,7 @@ private fun StepPickSheet(
                     AgentMark(agentId = agent.id, size = 20.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = agent.name, style = YuyuType.rowTitle, color = colors.ink)
-                        val detail = currentPin?.takeIf { isPickedAgent }?.model?.let {
-                            formatModelLabel(agent.id, it)
-                        }
+                        val detail = currentPin?.takeIf { isPickedAgent }?.let { hostUi.formatModelChoiceLabel(agent.id, it.model) }
                             ?: agent.account?.label
                             ?: agent.version
                         if (!detail.isNullOrBlank()) {
@@ -3833,14 +4189,7 @@ private fun StepPickSheet(
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = choice.name,
-                                style = YuyuType.facts,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                            ModelMenuText(choice, Modifier.weight(1f))
                             if (isPickedAgent && currentPin?.model == choice.value) {
                                 YuyuIconView(icon = YuyuIcon.Check, size = 15.dp, tint = colors.control)
                             }
@@ -3982,6 +4331,7 @@ private fun stuckReasonText(reason: StuckReason, detail: String?): String {
         StuckReason.SESSION_GONE -> YuyuStrings.t("The step's session is gone")
         StuckReason.START_FAILED -> YuyuStrings.t("Could not start the step")
         StuckReason.MERGE_FAILED -> YuyuStrings.t("Could not merge step branches")
+        StuckReason.PATHS_OUTSIDE -> YuyuStrings.t("The step changed files outside its allowed paths.")
         StuckReason.UNKNOWN -> YuyuStrings.t("This step is stuck")
     }
     return if (detail.isNullOrBlank()) head else "$head: $detail"
@@ -3996,9 +4346,14 @@ private fun blockedReasonText(reason: BlockedReason): String = when (reason) {
     BlockedReason.Unknown -> YuyuStrings.t("This step is blocked")
 }
 
-private fun formatRoundDuration(startedAt: Double?, endedAt: Double?): String {
+internal fun formatRoundDuration(
+    startedAt: Double?,
+    endedAt: Double?,
+    clockOffsetMs: Long = 0L,
+    nowMs: Double = System.currentTimeMillis().toDouble(),
+): String {
     if (startedAt == null || startedAt <= 0.0) return ""
-    val end = endedAt ?: System.currentTimeMillis().toDouble()
+    val end = endedAt ?: (nowMs - clockOffsetMs)
     val sec = ((end - startedAt) / 1000.0).toLong().coerceAtLeast(0L)
     val isZh = YuyuStrings.isChinese()
     return when {

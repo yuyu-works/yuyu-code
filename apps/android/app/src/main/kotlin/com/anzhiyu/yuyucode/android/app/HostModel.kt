@@ -48,6 +48,7 @@ import com.anzhiyu.yuyucode.android.ui.marketplace.MarketRouteCache
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
 import com.anzhiyu.yuyucode.android.share.isTransientShareError
+import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketplaceStateHolder
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
@@ -98,6 +99,7 @@ import com.anzhiyu.yuyucode.kit.client.createBotWebhook
 import com.anzhiyu.yuyucode.kit.client.deleteBot
 import com.anzhiyu.yuyucode.kit.client.deleteBotChat
 import com.anzhiyu.yuyucode.kit.client.detachBotSession
+import com.anzhiyu.yuyucode.kit.client.botGroups as rpcBotGroups
 import com.anzhiyu.yuyucode.kit.client.disconnectBotChannel
 import com.anzhiyu.yuyucode.kit.client.dismissIdleBots
 import com.anzhiyu.yuyucode.kit.client.dismissUpdate
@@ -145,6 +147,8 @@ import com.anzhiyu.yuyucode.kit.client.issue
 import com.anzhiyu.yuyucode.kit.client.kettuCommands
 import com.anzhiyu.yuyucode.kit.client.moveProject as rpcMoveProject
 import com.anzhiyu.yuyucode.kit.client.noProject as rpcNoProject
+import com.anzhiyu.yuyucode.kit.client.pinBot as rpcPinBot
+import com.anzhiyu.yuyucode.kit.client.pinProject as rpcPinProject
 import com.anzhiyu.yuyucode.kit.client.pluginRefs
 import com.anzhiyu.yuyucode.kit.client.removeProject as rpcRemoveProject
 import com.anzhiyu.yuyucode.kit.client.updateRoutine as rpcUpdateRoutine
@@ -165,6 +169,7 @@ import com.anzhiyu.yuyucode.kit.client.sessionOutputs
 import com.anzhiyu.yuyucode.kit.client.setBotOrder
 import com.anzhiyu.yuyucode.kit.client.setBotPaused
 import com.anzhiyu.yuyucode.kit.client.startBotChannelPairing
+import com.anzhiyu.yuyucode.kit.client.taskSessions
 import com.anzhiyu.yuyucode.kit.client.tasks
 import com.anzhiyu.yuyucode.kit.client.testBotChannel
 import com.anzhiyu.yuyucode.kit.client.unwatchLoad
@@ -176,14 +181,20 @@ import com.anzhiyu.yuyucode.kit.client.watchLoad
 import com.anzhiyu.yuyucode.kit.core.AskingChannel
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentDefaultProviderChoice
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.AgentProvidersConfig
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.BotGroupsState
+import com.anzhiyu.yuyucode.kit.model.BotPin
+import com.anzhiyu.yuyucode.kit.model.CachedLists
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
+import com.anzhiyu.yuyucode.kit.model.PinScope
+import com.anzhiyu.yuyucode.kit.model.PinSnapshot
 import com.anzhiyu.yuyucode.kit.model.ProviderModel
 import com.anzhiyu.yuyucode.kit.model.ProviderModelSource
 import com.anzhiyu.yuyucode.kit.model.ProviderProtocol
@@ -231,6 +242,7 @@ import com.anzhiyu.yuyucode.kit.model.BotWorkspaceList
 import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.SshAccessLease
+import com.anzhiyu.yuyucode.kit.model.SubagentIndex
 import com.anzhiyu.yuyucode.kit.model.CachedThread
 import com.anzhiyu.yuyucode.kit.model.DeviceCache
 import com.anzhiyu.yuyucode.kit.model.DraftStore
@@ -265,10 +277,14 @@ import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionDraft
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.SessionView
 import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadReadAhead
 import com.anzhiyu.yuyucode.kit.model.ThreadReadAheadSource
@@ -408,9 +424,15 @@ data class HostUiState(
     val liveLoad: LiveLoad? = null,
     val sessions: List<SessionSummary> = emptyList(),
     val tasks: List<TaskSummary> = emptyList(),
+    /** Loaded workflow step session summaries (`tasks.sessions`), kept out of `sessions.list` by the host. */
+    val taskSessionsById: Map<String, SessionSummary> = emptyMap(),
+    /** Host RPC methods known to return `unknown_method` on this computer during the session. */
+    val unsupportedTaskMethods: Set<String> = emptySet(),
     val bots: List<BotView> = emptyList(),
     val botRequests: List<BotRequest> = emptyList(),
     val botChannels: List<BotChannelView> = emptyList(),
+    /** Host-persisted Bot pins from `bots.groups` and `bot.groupsChanged`. */
+    val botPins: Map<String, BotPin> = emptyMap(),
     val botTargets: List<BotHostTarget> = emptyList(),
     val supportsPersonalAgent: Boolean = false,
     /** Whether the computer has sent its Bots on this connection, so that no [bots] means it has none. */
@@ -430,6 +452,8 @@ data class HostUiState(
     val projects: List<Project> = emptyList(),
     /** Desktop sort orders for the No project and Pinned sidebar groups. */
     val noProject: NoProject? = null,
+    // Cached project data can outlive the connection that advertised pin support.
+    val sidebarPinsEpoch: Long? = null,
     val agents: List<AgentStatus> = emptyList(),
     val agentOptions: List<AgentOptions> = emptyList(),
     /** Host model providers (`providers.list`), refreshed on connect and `providers.changed`. */
@@ -474,9 +498,17 @@ data class HostUiState(
         marketRoutes = if (accountChanged) MarketRouteCache() else marketRoutes,
         marketPublishedRevision = marketPublishedRevision + 1,
     )
-    /** One of this computer's times by this phone's clock, for counting how long ago it was. */
+    /** One of this computer's times by this phone's clock, for counting how long ago it was or to it. */
     fun phoneTime(hostTimeMs: Double): Double =
         if (hostTimeMs > 0.0) hostTimeMs + clockOffsetMs else hostTimeMs
+
+    /** Now by this computer's clock, to compare with a time it sent. */
+    fun hostNow(phoneNowMs: Long = System.currentTimeMillis()): Double =
+        (phoneNowMs - clockOffsetMs).toDouble()
+
+    /** True when this computer advertises `NoProject.sidebarPins` (supports global pins and `bots.pin`). */
+    val supportsSidebarPins: Boolean
+        get() = sidebarPinsEpoch == connectionEpoch && onlineEpoch != null && noProject?.sidebarPins == true
 
     /** 当前活跃的托管 SSH 租约 ID 集合，供时间轴已授权条目的「撤销」按钮状态判断。 */
     val activeSshLeaseIds: Set<String>
@@ -686,6 +718,7 @@ data class HostUiState(
         rawValue: String?,
         includeProvider: Boolean = true,
     ): String? {
+        if (includeProvider) return modelLabel(agentId, rawValue)?.text
         val trimmed = rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val listed = agentOptions
             .firstOrNull { it.agentId == agentId }
@@ -807,15 +840,18 @@ data class HostUiState(
             .mapTo(HashSet()) { "${it.targetHostId ?: id}/${it.sessionId}" }
     }
 
-    /** Active non-archived Bot work sessions waiting for the user, but for those a Bot's chat asks for. */
-    val waitingBotWorkSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    /** Keep every work session until the request store has matched individual forwarded permissions. */
+    val allWaitingBotWorkSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         sessions.filter {
             it.isBotWork &&
                 it.prepared == null &&
                 !isSessionArchived(it.id) &&
-                (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION) &&
-                "$id/${it.id}" !in workAskedInChats
+                (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION)
         }
+    }
+
+    val waitingBotWorkSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        allWaitingBotWorkSessions.filter { it.permissionCount > 1 || "$id/${it.id}" !in workAskedInChats }
     }
 
     /** Active non-archived Bot main sessions waiting for user approval or input. */
@@ -931,6 +967,12 @@ data class HostUiState(
         sessions.associateBy { it.id }
     }
 
+    /** The sub-agents of each session, for the count that is the same on every page. */
+    val subagents: SubagentIndex by lazy(LazyThreadSafetyMode.PUBLICATION) { SubagentIndex(sessions) }
+
+    /** The dot of an agent that was added more than once; null for any other. */
+    fun agentColor(agentId: String?): String? = agents.firstOrNull { it.id == agentId }?.color
+
     /** 按 ID 以 O(1) 查找当前快照内的会话摘要。 */
     fun session(sessionId: String): SessionSummary? = sessionsById[sessionId]
 
@@ -957,8 +999,8 @@ data class HostUiState(
     val waitingCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
         var total = 0
         for (s in sessions) {
-            if (s.prepared == null && !isSessionArchived(s.id) && "$id/${s.id}" !in workAskedInChats) {
-                total += s.permissionCount
+            if (s.prepared == null && !isSessionArchived(s.id)) {
+                total += if ("$id/${s.id}" in workAskedInChats) (s.permissionCount - 1).coerceAtLeast(0) else s.permissionCount
             }
         }
         total
@@ -1128,6 +1170,8 @@ class HostModel(
     }
 
     val id: String = knownHost.id
+    /** Test-only override for [AppModel.fileEditorDrafts] when [app] is null. */
+    internal var fileEditorDraftsOverride: FileEditorDraftStore? = null
     /** 按 HostUiState 引用精确命中的单槽首页树与项目派生缓存，供首页、顶栏与弹窗共享复用。 */
     @Volatile
     internal var homeDerivedCache: Any? = null
@@ -1209,6 +1253,13 @@ class HostModel(
     @Volatile
     private var archivedBotChatSessionIds: Set<String> = emptySet()
     private var hasLiveSessions = false
+    /** What the rows of sub-agents and sub-sessions show beyond the session list. */
+    val subagentReads = SubagentReads(
+        client = client,
+        scope = scope,
+        state = { _state.value },
+        openView = { sessionModels[it]?.state?.value?.sessionView },
+    )
     private val shownSessionIds = LinkedHashSet<String>()
     private val shownMutex = Mutex()
     private var shownRetry: Job? = null
@@ -1263,6 +1314,10 @@ class HostModel(
     /** True until a baseline sessions.list/delta sync completes after startup, reconnect, or Resync. */
     @Volatile
     private var sessionsNeedsBaselineSync = true
+    /** True after startup, disconnect, or Resync until Bot-reply reconnect catch-up has run. */
+    @Volatile
+    private var pendingBotReplyCatchUp = true
+    private var resumedCatchUpJob: Job? = null
     private val pendingConflictDomains: EnumSet<ListDomain> = EnumSet.noneOf(ListDomain::class.java)
     private var pendingConflictResetGen = 0L
     private var conflictRetryAttempt = 0
@@ -1299,10 +1354,20 @@ class HostModel(
     private var preparedKey: String? = null
     /** Reference counts of screens currently claiming a prepared session per target key. */
     private val preparedClaims = HashMap<String, Int>()
+    private val taskSessionsInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val taskSessionsLoadedKeys = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** Callback notified whenever a fresh [HostUpdateStatus] arrives, used by fleet updates. */
     @Volatile
     var onUpdateStatusChanged: ((HostUpdateStatus) -> Unit)? = null
+
+    /** Optional hook invoked after a connect/reconnect baseline sync finishes (tests override [app]). */
+    @Volatile
+    internal var onBotRepliesBaselineSynced: ((HostModel) -> Unit)? = null
+
+    /** Optional hook invoked when a live [SessionSummary] update arrives while synced (tests override [app]). */
+    @Volatile
+    internal var onLiveSessionSummary: ((HostModel, SessionSummary) -> Unit)? = null
 
     /** 本设备在当前主机上的稳定设备标识（由设备静态公钥派生，非远程通道时为 null）。 */
     internal val ownDeviceId: String?
@@ -1749,11 +1814,15 @@ class HostModel(
 
     /** 记录会话进入前台屏幕并去重发送 `sessions.show`，防止空闲 Agent 被主机提前释放。 */
     internal fun onSessionShown(sessionId: String) {
+        app?.onSessionSeenForCatchUp(this, sessionId)
         if (shownSessionIds.add(sessionId)) {
             syncShownSessions()
             runCatching { app?.syncWidgetsAndLiveNotifications() }
         }
     }
+
+    /** Returns a snapshot of session IDs currently shown on screen for this host. */
+    internal fun shownSessionIdsSnapshot(): Set<String> = shownSessionIds.toSet()
 
     /** 记录会话离开屏幕，更新 `sessions.show` 并顺带裁剪超限离线线程内存。 */
     internal fun onSessionHidden(sessionId: String) {
@@ -1899,6 +1968,8 @@ class HostModel(
             }
             val updated = cur.copy(
                 linkVisual = visual,
+                sidebarPinsEpoch = if (visual == HostLinkVisual.Online && !shouldRefreshIfOnline) cur.sidebarPinsEpoch else null,
+                appIssue = if (shouldRefreshIfOnline) null else cur.appIssue,
                 marketRoutes = if (cur.linkVisual != visual) MarketRouteCache() else cur.marketRoutes,
                 lastOnlineMs = offlineSince ?: cur.lastOnlineMs,
                 disconnectedAtMs = nextDisconnectedAt,
@@ -1935,6 +2006,9 @@ class HostModel(
                 refreshResetGeneration.incrementAndGet()
                 sessionsSyncEpoch.incrementAndGet()
                 sessionsNeedsBaselineSync = true
+                resumedCatchUpJob?.cancel()
+                resumedCatchUpJob = null
+                pendingBotReplyCatchUp = true
                 clearActiveEventBuffer()
                 cancelConflictRetryJob()
                 scheduleRefresh()
@@ -1951,6 +2025,18 @@ class HostModel(
                 }
                 if (botOrderUnsent) settleBotOrder()
                 resumePendingConflictRetryIfNeeded()
+                if (pendingBotReplyCatchUp) {
+                    resumedCatchUpJob?.cancel()
+                    resumedCatchUpJob = scope.launch {
+                        // Allow replayed live attention events from the resumed stream to arrive first.
+                        delay(1_200L)
+                        if (isActive && isOnline && pendingBotReplyCatchUp && !sessionsNeedsBaselineSync && hasLiveLists) {
+                            pendingBotReplyCatchUp = false
+                            onBotRepliesBaselineSynced?.invoke(this@HostModel)
+                                ?: app?.onHostBotRepliesSynced(this@HostModel)
+                        }
+                    }
+                }
             }
             if (!shouldRefreshIfOnline || shownSessionIds.isNotEmpty()) {
                 syncShownSessions(force = true)
@@ -1969,6 +2055,9 @@ class HostModel(
             app?.onHostConnectedForPendingShares(this)
         } else {
             cancelConflictRetryJob()
+            resumedCatchUpJob?.cancel()
+            resumedCatchUpJob = null
+            pendingBotReplyCatchUp = true
             if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
                 refreshResetGeneration.incrementAndGet()
                 sessionsSyncEpoch.incrementAndGet()
@@ -2133,6 +2222,12 @@ class HostModel(
                 }
                 applyConnectionState(msg.state, shouldRefreshIfOnline = shouldRefresh)
             }
+            is ChannelMessage.Event -> {
+                // A newly paired channel may already have the issue queued behind Online.
+                if (msg.payload.str("type") == "host.app") {
+                    _state.update { it.copy(appIssue = HostAppIssue.fromEvent(msg.payload)) }
+                }
+            }
             is ChannelMessage.Features -> {
                 if (SESSION_LIST_DELTA_FEATURE !in msg.features) {
                     sessionsRevision = null
@@ -2175,6 +2270,10 @@ class HostModel(
                     refreshResetGeneration.incrementAndGet()
                     sessionsSyncEpoch.incrementAndGet()
                     sessionsNeedsBaselineSync = true
+                    resumedCatchUpJob?.cancel()
+                    resumedCatchUpJob = null
+                    pendingBotReplyCatchUp = true
+                    app?.onHostForgottenForCatchUp(id)
                     clearActiveEventBuffer()
                     resetSessionSummaryMutationTracking()
                     cancelConflictRetryJob()
@@ -2215,6 +2314,7 @@ class HostModel(
                     stopSavingDrafts()
                     drafts?.remove(id)
                     app?.onHostForgotten(id)
+                    (fileEditorDraftsOverride ?: app?.fileEditorDrafts)?.removeHost(id)
                     runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
             }
@@ -2224,6 +2324,9 @@ class HostModel(
             is ChannelMessage.Resync -> {
                 stayedOnlineSinceSync = false
                 sessionsNeedsBaselineSync = true
+                resumedCatchUpJob?.cancel()
+                resumedCatchUpJob = null
+                pendingBotReplyCatchUp = true
                 sessionsSyncEpoch.incrementAndGet()
                 sessionOutputsCache.invalidateStamps()
                 _state.update { it.copy(resyncEpoch = it.resyncEpoch + 1L) }
@@ -2267,6 +2370,7 @@ class HostModel(
                     is HostEventMessage.BotOrderChanged,
                     is HostEventMessage.BotRequestUpdated,
                     is HostEventMessage.BotChannelsChanged,
+                    is HostEventMessage.BotGroupsChanged,
                     -> listOf(ListDomain.BOTS)
                     is HostEventMessage.BotMemoryProposals,
                     is HostEventMessage.BotTargetsChanged,
@@ -2440,13 +2544,24 @@ class HostModel(
                 if (parsed is HostEventMessage.TaskChanged) {
                     app?.requests?.onTaskChanged(id, parsed.task)
                     app?.taskScreenState?.syncTaskSummary(TaskRef(id, parsed.task.id), parsed.task)
+                    app?.stoppedWorkflowBanners?.onTaskChanged(id, parsed.task)
                 }
                 if (parsed is HostEventMessage.TaskRemoved) {
                     readAhead?.update()
                     app?.requests?.evictTask(id, parsed.taskId)
                     app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
+                    app?.stoppedWorkflowBanners?.onTaskRemoved(id, parsed.taskId)
+                    taskSessionsLoadedKeys.remove(parsed.taskId)
                 }
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
+                    val updatedSummary = parsed.summary
+                    if (updatedSummary.origin == SessionOrigin.TASK ||
+                        updatedSummary.id in _state.value.taskSessionsById
+                    ) {
+                        _state.update { cur ->
+                            cur.copy(taskSessionsById = cur.taskSessionsById + (updatedSummary.id to updatedSummary))
+                        }
+                    }
                     val eventRev = parsed.rev
                     val currentRev = sessionsRevision
                     // Only advance sessionsRevision from live events once baseline sync is caught up;
@@ -2456,6 +2571,10 @@ class HostModel(
                     }
                     app?.notifications?.sessionChanged(id, parsed.summary)
                     app?.requests?.onSessionSummary(this@HostModel, parsed.summary)
+                    if (!sessionsNeedsBaselineSync && !pendingBotReplyCatchUp) {
+                        onLiveSessionSummary?.invoke(this@HostModel, parsed.summary)
+                            ?: app?.onLiveSessionSummary(this@HostModel, parsed.summary)
+                    }
                 }
                 if (parsed is HostEventMessage.SessionRemoved) {
                     val eventRev = parsed.rev
@@ -2471,6 +2590,7 @@ class HostModel(
                         cur.copy(
                             browserTabsBySession = browserTabsTracker.snapshot(),
                             sessionViewers = cur.sessionViewers - parsed.sessionId,
+                            taskSessionsById = cur.taskSessionsById - parsed.sessionId,
                         )
                     }
                     if (shownSessionIds.remove(parsed.sessionId)) {
@@ -2488,7 +2608,8 @@ class HostModel(
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
                     }
-                    if (parsed.type == "host.app") {
+                    // Remote issues must stay ordered with disconnects on the messages stream.
+                    if (remote == null && parsed.type == "host.app") {
                         _state.update { it.copy(appIssue = HostAppIssue.fromEvent(parsed.json)) }
                     }
                     val hostLoad = HostLoad.fromEvent(parsed.json)
@@ -2798,6 +2919,11 @@ class HostModel(
                 } else {
                     null
                 }
+                val botGroupsDeferred = if (ListDomain.BOTS in domains) {
+                    async { runCatching { client.rpcBotGroups() } }
+                } else {
+                    null
+                }
                 val providersDeferred = if (includeProviders) {
                     async { runCatching { client.listProviders() } }
                 } else {
@@ -2816,6 +2942,7 @@ class HostModel(
                     options = optionsDeferred?.await(),
                     tasks = tasksDeferred?.await(),
                     bots = botsDeferred?.await(),
+                    botGroups = botGroupsDeferred?.await(),
                     providers = providersDeferred?.await(),
                     agentProviders = agentProvidersDeferred?.await(),
                 )
@@ -2875,6 +3002,8 @@ class HostModel(
         var anyDataApplied = false
         var sessionsApplied = false
         var tasksApplied = false
+        val failedRetryDomains = EnumSet.noneOf(ListDomain::class.java)
+        var anyCoreFailed = false
 
         if (ListDomain.SESSIONS in domainsToApply) {
             val sessionsResult = fetched.sessions
@@ -2895,6 +3024,11 @@ class HostModel(
                 sessionsApplied = true
                 anyCoreApplied = true
                 anyDataApplied = true
+            } else if (sessionsResult != null && sessionsResult.isFailure) {
+                anyCoreFailed = true
+                if (!allowFallbackMerge) {
+                    failedRetryDomains.add(ListDomain.SESSIONS)
+                }
             }
         }
         if (ListDomain.PROJECTS in domainsToApply) {
@@ -2911,9 +3045,18 @@ class HostModel(
                 projectsUpdated = true
                 anyCoreApplied = true
                 anyDataApplied = true
+            }?.onFailure {
+                anyCoreFailed = true
+                if (!allowFallbackMerge) {
+                    failedRetryDomains.add(ListDomain.PROJECTS)
+                }
             }
             fetched.noProject?.onSuccess {
                 hostCache.loadNoProject(it)
+                val advertised = it.sidebarPins && remote?.supportsSidebarPins != false
+                _state.update { state ->
+                    state.copy(sidebarPinsEpoch = state.onlineEpoch.takeIf { advertised })
+                }
                 projectsUpdated = true
                 anyDataApplied = true
             }
@@ -2985,9 +3128,20 @@ class HostModel(
         }
         var botSnapshotReconcile: Pair<Map<String, BotView>, Map<String, BotView>>? = null
         if (ListDomain.BOTS in domainsToApply) {
+            var botsUpdated = false
+            val previousBots = hostCache.bots.toMap()
             fetched.bots?.onSuccess {
-                val previousBots = hostCache.bots.toMap()
                 hostCache.loadBots(it, botsAskedAt)
+                botsUpdated = true
+                anyCoreApplied = true
+                anyDataApplied = true
+            }
+            fetched.botGroups?.onSuccess {
+                hostCache.loadBotGroups(it)
+                botsUpdated = true
+                anyDataApplied = true
+            }
+            if (botsUpdated) {
                 if (endRevisions[ListDomain.BOTS.ordinal] != startRevisions[ListDomain.BOTS.ordinal]) {
                     for (event in recordedEvents[ListDomain.BOTS].orEmpty()) {
                         hostCache.apply(event)
@@ -2999,17 +3153,17 @@ class HostModel(
                     }
                 }
                 syncCacheGuardSnapshot()
-                val archivedBotChats = hostCache.bots.values.asSequence()
-                    .flatMap { it.allChats.asSequence() }
-                    .filter { it.archived }
-                    .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
-                    .toSet()
-                forgetArchivedTaskThreads(archivedBotChats)
-                botSnapshotReconcile = previousBots to hostCache.bots.toMap()
-                hasSyncedBotList = true
-                app?.onHostBotsSynced(id, hostCache.bots.keys.toSet())
-                anyCoreApplied = true
-                anyDataApplied = true
+                if (fetched.bots?.isSuccess == true) {
+                    val archivedBotChats = hostCache.bots.values.asSequence()
+                        .flatMap { it.allChats.asSequence() }
+                        .filter { it.archived }
+                        .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
+                        .toSet()
+                    forgetArchivedTaskThreads(archivedBotChats)
+                    botSnapshotReconcile = previousBots to hostCache.bots.toMap()
+                    hasSyncedBotList = true
+                    app?.onHostBotsSynced(id, hostCache.bots.keys.toSet())
+                }
             }
         }
 
@@ -3030,12 +3184,16 @@ class HostModel(
         if (anyCoreApplied) {
             refreshCycleHasSuccess = true
         }
+        val retryDomains = EnumSet.copyOf(conflictedDomains).apply {
+            addAll(failedRetryDomains)
+        }
         pendingConflictDomains.removeAll(domainsToApply)
-        pendingConflictDomains.addAll(conflictedDomains)
+        pendingConflictDomains.addAll(retryDomains)
         pendingConflictResetGen = resetGen
 
-        val cycleSettled = conflictedDomains.isEmpty() && pendingConflictDomains.isEmpty()
+        val cycleSettled = retryDomains.isEmpty() && pendingConflictDomains.isEmpty()
         val canFinalizeLiveSync = cycleSettled &&
+            !anyCoreFailed &&
             (anyCoreApplied || (refreshCycleHasSuccess && isOnline))
 
         if (anyDataApplied || canFinalizeLiveSync) {
@@ -3056,6 +3214,7 @@ class HostModel(
                 val liveTasks = hostCache.tasks
                 app?.requests?.reconcileHostTasks(id, liveTasks)
                 app?.taskScreenState?.reconcileHostTasks(id, liveTasks)
+                app?.stoppedWorkflowBanners?.reconcileHostTasks(id, liveTasks)
             }
             if (tasksApplied || sessionsApplied) {
                 sessionModels.values.toList().forEach { model ->
@@ -3067,16 +3226,20 @@ class HostModel(
             if (canFinalizeLiveSync) {
                 app?.agentInbox?.scheduleLoad(this)
                 artifactTitles.changed()
+                if (isOnline && pendingBotReplyCatchUp && !sessionsNeedsBaselineSync) {
+                    pendingBotReplyCatchUp = false
+                    onBotRepliesBaselineSynced?.invoke(this) ?: app?.onHostBotRepliesSynced(this)
+                }
             }
             runCatching { app?.syncWidgetsAndLiveNotifications() }
             if (canFinalizeLiveSync && hasLiveSessions) readAhead?.synced()
             if (canFinalizeLiveSync) return
         }
 
-        if (conflictedDomains.isNotEmpty()) {
+        if (retryDomains.isNotEmpty()) {
             if (allowImmediateRetry) {
                 refreshDomainsLocked(
-                    domains = conflictedDomains,
+                    domains = retryDomains,
                     includeProviders = false,
                     allowImmediateRetry = false,
                     allowFallbackMerge = false,
@@ -3269,6 +3432,7 @@ class HostModel(
         val options: Result<List<AgentOptions>>? = null,
         val tasks: Result<List<TaskSummary>>? = null,
         val bots: Result<BotList>? = null,
+        val botGroups: Result<BotGroupsState>? = null,
         val providers: Result<List<HostModelProvider>>? = null,
         val agentProviders: Result<Map<String, AgentProvidersConfig>>? = null,
     )
@@ -3369,6 +3533,7 @@ class HostModel(
                 hasSyncedBots = hasSyncedBotList,
                 botRequests = hostCache.botRequests.values.sortedByDescending { req -> req.updatedAt },
                 botChannels = hostCache.botChannels,
+                botPins = hostCache.botPins,
                 botMemoryProposals = hostCache.botMemoryProposals,
                 supportsPersonalAgent = hostCache.supportsPersonalAgent,
                 personalBotId = if (hostCache.supportsPersonalAgent) hostCache.personalBotId else null,
@@ -3396,16 +3561,79 @@ class HostModel(
     }
 
     /**
-     * Reads the computer's clock once a connection when a turn runs, so the lists count it right
-     * before any session is opened. Asks for a session's tail past its end, which holds no entries.
+     * Reads the computer's clock once a connection when a turn runs (including a running workflow
+     * step), so lists and task timelines count elapsed time right before any session is opened.
      */
     private fun readClockIfNeeded() {
         val cur = _state.value
         val asked = clockEpoch.get()
         if (asked == cur.connectionEpoch || !isOnline) return
-        val running = cur.sessions.firstOrNull { it.prepared == null && it.status.isRunning } ?: return
+        val runningSessionId = cur.sessions
+            .firstOrNull { it.prepared == null && it.status.isRunning }
+            ?.id
+            ?: cur.tasks.firstNotNullOfOrNull { task ->
+                if (task.status != TaskStatus.RUNNING || task.archivedAt != null) {
+                    null
+                } else {
+                    task.steps.firstOrNull { step ->
+                        step.state == StepState.RUNNING &&
+                            !step.sessionId.isNullOrBlank() &&
+                            step.hostId.isNullOrBlank()
+                    }?.sessionId
+                }
+            }
+            ?: return
         if (!clockEpoch.compareAndSet(asked, cur.connectionEpoch)) return
-        scope.launch { runCatching { client.snapshot(running.id, from = Int.MAX_VALUE) } }
+        scope.launch { runCatching { client.snapshot(runningSessionId, from = Int.MAX_VALUE) } }
+    }
+
+    /** Loads a workflow task's step session summaries (`tasks.sessions`) on demand when missing. */
+    fun ensureTaskSessionsLoaded(taskId: String, missingKey: String = "") {
+        if (!isOnline || taskId.isBlank()) return
+        val effectiveKey = "${_state.value.connectionEpoch}:$missingKey"
+        if (taskSessionsLoadedKeys[taskId] == effectiveKey) return
+        if (!taskSessionsInFlight.add(taskId)) return
+        scope.launch {
+            try {
+                val loaded = runCatching { client.taskSessions(taskId) }.getOrNull() ?: return@launch
+                taskSessionsLoadedKeys[taskId] = effectiveKey
+                if (loaded.isNotEmpty()) {
+                    _state.update { cur ->
+                        val next = LinkedHashMap(cur.taskSessionsById)
+                        for (s in loaded) next[s.id] = s
+                        cur.copy(taskSessionsById = next)
+                    }
+                }
+            } finally {
+                taskSessionsInFlight.remove(taskId)
+            }
+        }
+    }
+
+    /** Records a task/session recovery RPC method as unsupported by this host after `unknown_method`. */
+    fun markTaskMethodUnsupported(method: String) {
+        if (method.isBlank()) return
+        _state.update { cur ->
+            if (method in cur.unsupportedTaskMethods) cur
+            else cur.copy(unsupportedTaskMethods = cur.unsupportedTaskMethods + method)
+        }
+    }
+
+    /** Populates cached lists for a simulated offline demo computer (debug demo mode only). */
+    internal fun loadOfflineDemoLists(cached: CachedLists, lastOnlineAtMs: Long) {
+        refreshJob?.cancel()
+        refreshPending = false
+        hostCache.loadCached(cached)
+        publishCache()
+        _state.update {
+            it.copy(
+                linkVisual = HostLinkVisual.Offline,
+                reach = null,
+                reachLabel = YuyuStrings.t("Offline"),
+                lastOnlineMs = lastOnlineAtMs,
+                disconnectedAtMs = lastOnlineAtMs,
+            )
+        }
     }
 
     /** Records a freshly prepared session summary immediately, before its push event arrives. */
@@ -3457,7 +3685,8 @@ class HostModel(
         }
     }
 
-    fun sessionSummary(sessionId: String): SessionSummary? = hostCache.summaries[sessionId]
+    fun sessionSummary(sessionId: String): SessionSummary? =
+        hostCache.summaries[sessionId] ?: _state.value.taskSessionsById[sessionId]
 
     /** Latest known workflow tasks keyed by task id (from live sync, live events, or offline cache). */
     internal fun tasksById(): Map<String, TaskSummary> = hostCache.tasks
@@ -3520,23 +3749,49 @@ class HostModel(
     }
 
     /**
-     * Answers a request from its notification. Allow once takes the option the computer offered
-     * with the notification; Deny reads the request's own options first, since agents name them
-     * differently. An answer that does not get through is said in a notification of its own.
+     * Sends an inline notification question reply or concise option choice to this computer. What
+     * was typed goes to [onTypedUnused] when it was not used, as it is nowhere else.
      */
-    /** Sends an inline notification question reply or concise option choice to this computer. */
     fun answerQuestionFromNotification(
         sessionId: String,
         requestId: String,
         answer: QuestionAnswer,
         onAccepted: () -> Unit = {},
         onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+        onTypedUnused: (TypedAnswer) -> Unit = { app?.onTypedAnswerUnused(this, sessionId, requestId, it) },
     ): Boolean {
         if (NotificationReplySupport.blocksExternalQuestionReply(appLockEnabled = app?.lock?.lockApp?.value == true)) {
             onNotSent(YuyuStrings.t("Open Yuyu Code to answer this question."))
             return false
         }
         val computerName = _state.value.name
+        val typed = answer.text
+        if (typed != null) {
+            fun unused(why: TypedAnswer.Unused) = onTypedUnused(TypedAnswer(typed, why, computerName))
+            var why = TypedAnswer.Unused.NOT_RECEIVED
+            val accepted = answers.send(
+                sessionId = sessionId,
+                requestId = requestId,
+                allows = false,
+                call = {
+                    try {
+                        it.respondToQuestions(sessionId, requestId, listOf(answer))
+                    } catch (e: Throwable) {
+                        if (PendingSend.mayHaveArrived(e)) why = TypedAnswer.Unused.MAY_HAVE_ARRIVED
+                        throw e
+                    }
+                },
+                onAccepted = onAccepted,
+                onFailed = { unused(why) },
+                onGone = { unused(TypedAnswer.Unused.GONE) },
+            )
+            if (!accepted) {
+                // Another answer is on its way; this one's notification has said all it has to.
+                onAccepted()
+                unused(why)
+            }
+            return accepted
+        }
         val didNotGet = {
             onNotSent(YuyuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName))
         }
@@ -3554,6 +3809,11 @@ class HostModel(
         return accepted
     }
 
+    /**
+     * Answers a request from its notification. Allow once takes the option the computer offered
+     * with the notification; Deny reads the request's own options first, since agents name them
+     * differently. An answer that does not get through is said in a notification of its own.
+     */
     fun answerFromNotification(
         sessionId: String,
         requestId: String,
@@ -3562,12 +3822,9 @@ class HostModel(
         onAccepted: () -> Unit = {},
         onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
     ) {
-        // A notification posted before App Lock or verification was turned on may still offer Allow.
-        if (allow && NotificationReplySupport.blocksExternalAllow(
-                appLockEnabled = app?.lock?.lockApp?.value == true,
-                requireBiometricForAllow = app?.lock?.confirmApprovals?.value == true,
-            )
-        ) {
+        // A notification or widget snapshot created before app lock or approval verification was
+        // turned on may still offer Allow; enforce the live lock policy before sending.
+        if (allow && app?.lock?.requiresUnlockToAllowExternally == true) {
             onNotSent(YuyuStrings.t("Open Kettu to allow this request."))
             return
         }
@@ -3647,7 +3904,7 @@ class HostModel(
         val entries = sessionModels[sessionId]?.state?.value?.entries ?: return null
         for (i in entries.lastIndex downTo 0) {
             val agent = entries[i] as? ThreadEntry.Agent ?: continue
-            val text = agent.entry.markdown.trim()
+            val text = ReplyCard.plain(agent.entry.markdown).trim()
             if (text.isNotEmpty()) return text
         }
         return null
@@ -3939,7 +4196,18 @@ class HostModel(
         return job
     }
 
-    fun archiveSession(sessionId: String, cascadeChildren: Boolean = true) {
+    fun archiveSession(
+        sessionId: String,
+        cascadeChildren: Boolean = true,
+        showUndoToast: Boolean = true,
+    ) {
+        val currentSummary = _state.value.sessions.firstOrNull { it.id == sessionId }
+        val restoreScope = if (currentSummary?.isPinned == true) {
+            currentSummary.pinScope ?: PinScope.GLOBAL
+        } else {
+            null
+        }
+        val restoreScratch = currentSummary?.scratch == true
         val at = System.currentTimeMillis().toDouble()
         hostCache.archiveNow(sessionId, subSessions = cascadeChildren, at = at)
         syncCacheGuardSnapshot()
@@ -3948,8 +4216,21 @@ class HostModel(
         )
         readAhead?.update()
         publishCache()
+        if (showUndoToast) {
+            app?.showToast(
+                message = YuyuStrings.t("Session archived"),
+                actionLabel = YuyuStrings.t("Undo"),
+                onAction = {
+                    unarchiveSession(
+                        sessionId = sessionId,
+                        restorePinScope = restoreScope,
+                        scratch = restoreScratch,
+                    )
+                },
+            )
+        }
         scope.launch {
-            runCatching {
+            runCatchingActive {
                 client.archive(sessionId, subSessions = cascadeChildren)
                 hostCache.archiveSettled(sessionId, at = at, archived = true)
                 app?.notifications?.cancelForSession(id, sessionId)
@@ -3959,11 +4240,6 @@ class HostModel(
                 publishCache()
                 persistLists()
                 refreshAll()
-                app?.showToast(
-                    message = YuyuStrings.t("Session archived"),
-                    actionLabel = YuyuStrings.t("Undo"),
-                    onAction = { unarchiveSession(sessionId) },
-                )
             }.onFailure {
                 hostCache.archiveSettled(sessionId, at = at, archived = false)
                 syncCacheGuardSnapshot()
@@ -3974,10 +4250,31 @@ class HostModel(
         }
     }
 
-    fun unarchiveSession(sessionId: String) {
+    fun unarchiveSession(
+        sessionId: String,
+        restorePinScope: PinScope? = null,
+        scratch: Boolean = false,
+    ) {
         scope.launch {
-            runCatching {
+            runCatchingActive {
                 client.unarchive(sessionId)
+                if (restorePinScope != null) {
+                    val supportsSidebar = _state.value.supportsSidebarPins
+                    val safeScope = when {
+                        restorePinScope == PinScope.SIDEBAR && !supportsSidebar -> PinScope.GLOBAL
+                        restorePinScope == PinScope.PROJECT && scratch && !supportsSidebar -> PinScope.GLOBAL
+                        else -> restorePinScope
+                    }
+                    runCatchingActive {
+                        client.pin(
+                            sessionId = sessionId,
+                            pinned = true,
+                            scope = safeScope,
+                            sidebarPins = supportsSidebar,
+                            scratch = scratch,
+                        )
+                    }
+                }
                 refreshAll()
             }.onFailure { reportActionError(it.message) }
         }
@@ -4194,15 +4491,71 @@ class HostModel(
     }
 
     fun togglePinTask(taskId: String, pinned: Boolean) {
-        scope.launch {
-            runCatching {
-                client.rpcUpdateTask(taskId = taskId, pinned = pinned)
-                refreshAll()
-            }.onFailure { reportActionError(it.message) }
-        }
+        pinTask(taskId, if (pinned) PinScope.GLOBAL else null)
     }
 
-    fun archiveTask(taskId: String, archived: Boolean = true) {
+    /**
+     * Pins [taskId] at [scope] (or unpins when [scope] is null).
+     * Applies optimistically and rolls back with an error notice if the host refuses.
+     * Without `sidebarPins`, never sends `pinScope` and refuses `"sidebar"` / `"project"`.
+     */
+    fun pinTask(taskId: String, scope: PinScope?): PinSnapshot? {
+        val stateNow = _state.value
+        val task = stateNow.tasks.firstOrNull { it.id == taskId }
+        val supportsSidebar = stateNow.supportsSidebarPins
+        if (scope != null && !supportsSidebar && scope != PinScope.GLOBAL) return null
+
+        val pinned = scope != null
+        val wireScope = if (pinned && supportsSidebar) scope else null
+        val nextAt = if (pinned) stateNow.hostNow() else null
+        val nextStoredScope = if (pinned) (wireScope ?: PinScope.GLOBAL) else null
+        val prev = hostCache.setTaskPin(taskId, pinnedAt = nextAt, pinScope = nextStoredScope)
+        if (prev != null) {
+            publishCache()
+        }
+        this.scope.launch {
+            runCatching {
+                client.rpcUpdateTask(
+                    taskId = taskId,
+                    pinned = pinned,
+                    pinScope = wireScope,
+                    sidebarPins = supportsSidebar,
+                )
+                persistLists()
+                refreshAll()
+            }.onFailure { err ->
+                if (prev != null) {
+                    hostCache.setTaskPin(taskId, pinnedAt = prev.pinnedAt, pinScope = prev.pinScope)
+                    publishCache()
+                }
+                reportActionError(err.message)
+            }
+        }
+        return prev ?: PinSnapshot(task?.pinnedAt, task?.pinScope)
+    }
+
+    fun archiveTask(
+        taskId: String,
+        archived: Boolean = true,
+        showUndoToast: Boolean = archived,
+    ) {
+        val at = if (archived) System.currentTimeMillis().toDouble() else null
+        val prev = hostCache.setTaskArchived(taskId, archivedAt = at, clearPin = archived)
+        val restoreScope = if (archived && prev?.second?.isPinned == true) {
+            prev.second.pinScope ?: PinScope.GLOBAL
+        } else {
+            null
+        }
+        if (prev != null) {
+            publishCache()
+        }
+        if (archived && showUndoToast) {
+            app?.showToast(
+                message = YuyuStrings.t("Archived"),
+                actionLabel = YuyuStrings.t("Undo"),
+                onAction = { unarchiveTask(taskId, restorePinScope = restoreScope) },
+            )
+        }
         scope.launch {
             runCatching {
                 val updated = client.rpcUpdateTask(taskId = taskId, archived = archived)
@@ -4214,7 +4567,35 @@ class HostModel(
                     forgetArchivedTaskThreads(stepSessions)
                     readAhead?.tidy()
                     publishCache()
-                    persistLists()
+                }
+                persistLists()
+                refreshAll()
+            }.onFailure { err ->
+                if (prev != null) {
+                    hostCache.setTaskArchived(taskId, archivedAt = prev.first, clearPin = false)
+                    hostCache.setTaskPin(taskId, pinnedAt = prev.second.pinnedAt, pinScope = prev.second.pinScope)
+                    publishCache()
+                }
+                reportActionError(err.message)
+            }
+        }
+    }
+
+    fun unarchiveTask(taskId: String, restorePinScope: PinScope? = null) {
+        scope.launch {
+            runCatching {
+                client.rpcUpdateTask(taskId = taskId, archived = false)
+                if (restorePinScope != null) {
+                    val supportsSidebar = _state.value.supportsSidebarPins
+                    val wireScope = if (supportsSidebar) restorePinScope else null
+                    runCatching {
+                        client.rpcUpdateTask(
+                            taskId = taskId,
+                            pinned = true,
+                            pinScope = wireScope,
+                            sidebarPins = supportsSidebar,
+                        )
+                    }
                 }
                 refreshAll()
             }.onFailure { reportActionError(it.message) }
@@ -4313,9 +4694,41 @@ class HostModel(
     }
 
     /** Removes a project from Kettu on this host (folder stays on disk) and refreshes lists. */
-    suspend fun removeProject(path: String): Result<Unit> = runCatching {
+    suspend fun removeProject(path: String): Result<Unit> = runCatchingActive {
         client.rpcRemoveProject(path)
         refreshAll()
+    }
+
+    /**
+     * Removes a project on [HostModel]'s persistent scope so dismissing the confirmation dialog
+     * never cancels the in-flight RPC or surfaces a composition cancellation error. Runs
+     * [onRemoved] only while the caller's originating page/sheet and navigation place are still on top.
+     */
+    fun removeProjectAsync(
+        path: String,
+        isOriginStillShowing: () -> Boolean = { true },
+        onRemoved: () -> Unit = {},
+    ) {
+        val hostApp = app
+        val originPlace = hostApp?.currentNavigationPlace()
+        scope.launch {
+            removeProject(path)
+                .onSuccess {
+                    val canApply = if (hostApp != null && originPlace != null) {
+                        shouldApplyDeferredNavigation(
+                            origin = originPlace,
+                            current = hostApp.currentNavigationPlace(),
+                            originStillShowing = isOriginStillShowing(),
+                        )
+                    } else {
+                        isOriginStillShowing()
+                    }
+                    if (canApply) {
+                        onRemoved()
+                    }
+                }
+                .onFailure { reportActionError(it.message) }
+        }
     }
 
     /** Marks every unread session/task in a project (or No project) as read. */
@@ -4343,12 +4756,160 @@ class HostModel(
     }
 
     fun togglePinSession(sessionId: String, pinned: Boolean) {
-        scope.launch {
-            runCatching {
-                client.pin(sessionId, pinned)
-                refreshAll()
-            }.onFailure { reportActionError(it.message) }
+        pinSession(sessionId, if (pinned) PinScope.GLOBAL else null)
+    }
+
+    /**
+     * Pins [sessionId] at [scope] (or unpins when [scope] is null).
+     * Applies optimistically and rolls back with an error notice if the host refuses.
+     * Without `sidebarPins`, never sends `"sidebar"` (or `"project"` for scratch sessions).
+     */
+    fun pinSession(sessionId: String, scope: PinScope?): PinSnapshot? {
+        val stateNow = _state.value
+        val summary = stateNow.sessions.firstOrNull { it.id == sessionId }
+        val supportsSidebar = stateNow.supportsSidebarPins
+        val isScratch = summary?.scratch == true
+        if (scope == PinScope.SIDEBAR && !supportsSidebar) return null
+        if (scope == PinScope.PROJECT && isScratch && !supportsSidebar) return null
+
+        val pinned = scope != null
+        val nextAt = if (pinned) stateNow.hostNow() else null
+        val prev = hostCache.setSessionPin(sessionId, pinnedAt = nextAt, pinScope = scope)
+        if (prev != null) {
+            publishCache()
         }
+        this.scope.launch {
+            runCatching {
+                client.pin(
+                    sessionId = sessionId,
+                    pinned = pinned,
+                    scope = scope,
+                    sidebarPins = supportsSidebar,
+                    scratch = isScratch,
+                )
+                persistLists()
+                refreshAll()
+            }.onFailure { err ->
+                if (prev != null) {
+                    hostCache.setSessionPin(sessionId, pinnedAt = prev.pinnedAt, pinScope = prev.pinScope)
+                    publishCache()
+                }
+                reportActionError(err.message)
+            }
+        }
+        return prev ?: PinSnapshot(summary?.pinnedAt, summary?.pinScope)
+    }
+
+    /**
+     * Pins a project (`path != null`) or No project (`path == null`) at [scope]
+     * (`PinScope.GLOBAL` or `PinScope.SIDEBAR`), or unpins when [scope] is null.
+     * Applies optimistically and rolls back with an error notice if the host refuses.
+     * Without `sidebarPins`, never sends `scope` and refuses `"sidebar"`.
+     */
+    fun pinProject(path: String?, scope: PinScope?): PinSnapshot? {
+        val stateNow = _state.value
+        val supportsSidebar = stateNow.supportsSidebarPins
+        if (scope == PinScope.PROJECT) return null
+        if (scope == PinScope.SIDEBAR && !supportsSidebar) return null
+
+        val pinned = scope != null
+        val wireScope = if (pinned && supportsSidebar) scope else null
+        val nextAt = if (pinned) stateNow.hostNow() else null
+        val nextStoredScope = if (pinned) (wireScope ?: PinScope.GLOBAL) else null
+        val prev = hostCache.setProjectPin(path, pinnedAt = nextAt, pinScope = nextStoredScope)
+        if (prev != null) {
+            publishCache()
+        }
+        this.scope.launch {
+            runCatching {
+                client.rpcPinProject(
+                    path = path,
+                    pinned = pinned,
+                    scope = wireScope,
+                    sidebarPins = supportsSidebar,
+                )
+                persistLists()
+                refreshAll()
+            }.onFailure { err ->
+                if (prev != null) {
+                    hostCache.setProjectPin(path, pinnedAt = prev.pinnedAt, pinScope = prev.pinScope)
+                    publishCache()
+                }
+                reportActionError(err.message)
+            }
+        }
+        return prev
+    }
+
+    /**
+     * Pins [botId] at [scope] (`PinScope.GLOBAL` or `PinScope.SIDEBAR`) or unpins when [scope] is null.
+     * - With `sidebarPins`: sends `bots.pin` optimistically (with rollback on failure) and drops
+     *   any legacy phone-only Bot pin mark.
+     * - Without `sidebarPins`: never calls `bots.pin`; rejects `"sidebar"` and stores computer-level
+     *   Bot pins in phone-local preferences as before.
+     */
+    fun pinBot(botId: String, scope: PinScope?): Pair<BotPin?, Boolean>? {
+        val stateNow = _state.value
+        val supportsSidebar = stateNow.supportsSidebarPins
+        if (scope == PinScope.PROJECT) return null
+        val prevHostPin = stateNow.botPins[botId]
+        val hadLocalPin = app?.isBotLocallyPinned(id, botId) == true
+
+        if (!supportsSidebar) {
+            if (scope == PinScope.SIDEBAR) return null
+            app?.setBotPinned(id, botId, pinned = scope != null)
+            return prevHostPin to hadLocalPin
+        }
+
+        val pinned = scope != null
+        val nextPin = if (pinned) {
+            BotPin(
+                pinnedAt = stateNow.hostNow(),
+                pinScope = if (scope == PinScope.SIDEBAR) PinScope.SIDEBAR else null,
+            )
+        } else {
+            null
+        }
+        hostCache.setBotPin(botId, nextPin)
+        publishCache()
+        if (hadLocalPin) {
+            app?.setBotPinned(id, botId, pinned = false)
+        }
+        this.scope.launch {
+            runCatching {
+                client.rpcPinBot(
+                    botId = botId,
+                    pinned = pinned,
+                    scope = scope,
+                    sidebarPins = true,
+                )
+                persistLists()
+                refreshAll()
+            }.onFailure { err ->
+                hostCache.setBotPin(botId, prevHostPin)
+                publishCache()
+                if (hadLocalPin) {
+                    app?.setBotPinned(id, botId, pinned = true)
+                }
+                reportActionError(err.message)
+            }
+        }
+        return prevHostPin to hadLocalPin
+    }
+
+    /** Restores a Bot's previous pin state after an Undo action. */
+    fun restoreBotPin(botId: String, previousHostPin: BotPin?, hadLocalPin: Boolean) {
+        val supportsSidebar = _state.value.supportsSidebarPins
+        if (!supportsSidebar) {
+            app?.setBotPinned(id, botId, pinned = hadLocalPin)
+            return
+        }
+        val restoreScope = when {
+            previousHostPin != null -> if (previousHostPin.isGlobal) PinScope.SIDEBAR else PinScope.GLOBAL
+            hadLocalPin -> PinScope.GLOBAL
+            else -> null
+        }
+        pinBot(botId, restoreScope)
     }
 
     fun markSessionUnread(sessionId: String, unread: Boolean) {
@@ -4877,7 +5438,7 @@ class HostModel(
 
     /** Deletes a Bot on this host, removes it from cache immediately, and refreshes sessions. */
     suspend fun deleteBot(botId: String, keepSessions: Boolean = true): Result<Unit> =
-        runCatching {
+        runCatchingActive {
             val removedSessions = if (keepSessions) {
                 emptySet()
             } else {
@@ -5152,6 +5713,7 @@ class HostModel(
     /** Registers a foreground Bot screen claim and optimistically clears unread when online. */
     fun botAppear(screen: java.util.UUID, botId: String, chatSessionId: String? = null) {
         botScreens.appear(screen, botId = botId, chatSessionId = chatSessionId)
+        app?.onBotChatSeen(this, botId, chatSessionId)
         if (isOnline && hostCache.clearBotUnread(botId)) {
             publishCache()
             persistLists()
@@ -5348,7 +5910,7 @@ class HostModel(
     }
 
     /** Archives a Bot conversation (`bots.archiveChat`). */
-    suspend fun archiveBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
+    suspend fun archiveBotChat(botId: String, chatId: String): Result<BotView> = runCatchingActive {
         val previousSessionId = hostCache.bots[botId]?.allChats
             ?.firstOrNull { it.id == chatId }
             ?.sessionId
@@ -5379,7 +5941,7 @@ class HostModel(
     }
 
     /** Restores an archived Bot conversation (`bots.restoreChat`). */
-    suspend fun restoreBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
+    suspend fun restoreBotChat(botId: String, chatId: String): Result<BotView> = runCatchingActive {
         val updated = client.restoreBotChat(botId, chatId)
         hostCache.applyBotAnswer(updated)
         publishCache()
@@ -5388,7 +5950,7 @@ class HostModel(
     }
 
     /** Permanently deletes a Bot conversation (`bots.deleteChat`). */
-    suspend fun deleteBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
+    suspend fun deleteBotChat(botId: String, chatId: String): Result<BotView> = runCatchingActive {
         val previousSessionId = hostCache.bots[botId]?.allChats
             ?.firstOrNull { it.id == chatId }
             ?.sessionId
@@ -5412,7 +5974,7 @@ class HostModel(
     }
 
     /** Renames a Bot conversation (`bots.renameChat`). */
-    suspend fun renameBotChat(botId: String, chatId: String, title: String): Result<BotView> = runCatching {
+    suspend fun renameBotChat(botId: String, chatId: String, title: String): Result<BotView> = runCatchingActive {
         val updated = client.renameBotChat(botId, chatId, title)
         hostCache.applyBotAnswer(updated)
         publishCache()
@@ -5421,7 +5983,7 @@ class HostModel(
     }
 
     /** Sets a personal Bot conversation as the Bot's default chat (`bots.setDefaultChat`). */
-    suspend fun setBotDefaultChat(botId: String, chatId: String): Result<BotView> = runCatching {
+    suspend fun setBotDefaultChat(botId: String, chatId: String): Result<BotView> = runCatchingActive {
         val updated = client.setBotDefaultChat(botId, chatId)
         hostCache.applyBotAnswer(updated)
         publishCache()

@@ -32,6 +32,7 @@ import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
+import java.security.MessageDigest
 
 /**
  * 持久化保存本机登录态（仅存 refreshToken 与最近拉取的账号档案，accessToken 只保存在内存中）。
@@ -126,7 +127,7 @@ class AccountStore(
     /** Whether the browser sign-in that [callbackUrl] ends was started with this store and is still open. */
     fun awaitsCallback(callbackUrl: String): Boolean {
         val pending = runCatching { readPending() }.getOrNull() ?: return false
-        return pending.state == YuyuAccount.parseQueryParams(callbackUrl)["state"]
+        return YuyuAccount.matchesExpectedCallback(callbackUrl, pending.state, AccountService.DEFAULT_REDIRECT_URI)
     }
 
     internal val daemonRequests = DaemonRequests(store)
@@ -253,6 +254,7 @@ class YuyuAccount(
     /** The store did not say at the start whether there is a company sign-in, which is not the same as none. */
     @Volatile
     private var isUnread = false
+    @Volatile
     private var attempt: Attempt? = null
 
     /** Hears of what becomes of the company sign-in, only while there is one: an account nobody uses is let go. */
@@ -470,6 +472,19 @@ class YuyuAccount(
         return null
     }
 
+    /** True when [rawUri] matches this account service's canonical OAuth redirect URI. */
+    fun isCallbackAddress(rawUri: String): Boolean =
+        Companion.isCallbackAddress(rawUri, service.redirectUri)
+
+    /**
+     * True when [rawUri] is a canonical OAuth callback whose `state` matches the in-process
+     * browser sign-in currently waiting in [signIn].
+     */
+    fun matchesActiveSignIn(rawUri: String): Boolean {
+        val expectedState = attempt?.state ?: return false
+        return matchesExpectedCallback(rawUri, expectedState, service.redirectUri)
+    }
+
     /**
      * Completes a sign-in whose callback came with no sign-in waiting for it, as after Android
      * ended the app while the browser was open, with the verifier and state kept when it started;
@@ -480,8 +495,7 @@ class YuyuAccount(
         val pending = withContext(dispatcher) { runCatching { store.readPending() }.getOrNull() } ?: return null
         if (pending.instanceKey != null && pending.instanceKey != instanceKey) return null
         // The answer to another sign-in, and this one still waits for its own.
-        if (parseQueryParams(callbackUrl)["state"] != pending.state) return null
-        dropPending()
+        if (!matchesExpectedCallback(callbackUrl, pending.state, service.redirectUri)) return null
         val trying = mutex.withLock {
             val replaces = renewing != null
             if (!replaces && _status.value !is AccountStatus.SignedOut) return null
@@ -494,6 +508,7 @@ class YuyuAccount(
                 key = pending.key?.let(SessionKey::fromStore),
             ).also(::beginLocked)
         }
+        dropPending()
         return finishSignIn(trying, callbackUrl, isWanted)
     }
 
@@ -559,7 +574,7 @@ class YuyuAccount(
         }
         mutex.withLock {
             if (attempt !== trying) return _status.value
-            if (query["state"] != trying.state) return endLocked(trying, SignInFailure.SERVICE)
+            if (!matchesExpectedCallback(callbackUrl, trying.state, service.redirectUri)) return endLocked(trying, SignInFailure.SERVICE)
             if (!isFromItsServer(trying, callbackUrl)) return endLocked(trying, SignInFailure.WRONG_SERVER)
             if (code == null || query["error"] != null) return endLocked(trying, failure)
         }
@@ -1512,6 +1527,40 @@ class YuyuAccount(
     companion object {
         /** How long a sign-out waits before it asks a service that was away once more. */
         internal const val REVOKE_RETRY_DELAY_MS = 1_500L
+
+        /**
+         * Returns true only when [rawUri] has the exact scheme, authority, and path of
+         * [expectedRedirectUri] (defaulting to [AccountService.DEFAULT_REDIRECT_URI]).
+         */
+        fun isCallbackAddress(
+            rawUri: String,
+            expectedRedirectUri: String = AccountService.DEFAULT_REDIRECT_URI,
+        ): Boolean {
+            val trimmed = rawUri.trim()
+            if (trimmed != rawUri || trimmed.isEmpty() || trimmed.any { it.code <= 0x1F || it.code == 0x7F }) return false
+            val incoming = runCatching { URI(trimmed) }.getOrNull() ?: return false
+            val expected = runCatching { URI(expectedRedirectUri.trim()) }.getOrNull() ?: return false
+            val incomingScheme = incoming.scheme ?: return false
+            val expectedScheme = expected.scheme ?: return false
+            if (!incomingScheme.equals(expectedScheme, ignoreCase = true)) return false
+            val incomingAuth = incoming.rawAuthority.orEmpty()
+            val expectedAuth = expected.rawAuthority.orEmpty()
+            if (!incomingAuth.equals(expectedAuth, ignoreCase = true)) return false
+            return incoming.rawPath == expected.rawPath && incoming.rawFragment == null
+        }
+
+        internal fun matchesExpectedCallback(rawUri: String, expectedState: String, redirect: String): Boolean {
+            if (!isCallbackAddress(rawUri, redirect)) return false
+            val items = queryItems(rawUri)
+            val incomingState = items.singleOrNull { it.first == "state" }?.second
+                ?.takeIf { it.isNotEmpty() } ?: return false
+            val result = items.singleOrNull { it.first == "code" || it.first == "error" } ?: return false
+            if (result.second.isBlank()) return false
+            return constantTimeEquals(incomingState, expectedState)
+        }
+
+        private fun constantTimeEquals(a: String, b: String): Boolean =
+            MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
 
         /** The first value of each name. */
         internal fun parseQueryParams(url: String): Map<String, String> {

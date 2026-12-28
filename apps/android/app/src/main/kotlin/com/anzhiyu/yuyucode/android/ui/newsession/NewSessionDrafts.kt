@@ -40,11 +40,16 @@ internal class NewSessionDrafts(
      */
     fun open(savedId: String?, target: NewSessionTarget): OpenedNewSessionDraft {
         val prefilled = target.draft.isNotEmpty() || target.sharedFiles.isNotEmpty()
+        val incoming = if (target.sharedFiles.isEmpty()) null else storage.sharedCopies?.pendingImport(target)
         val had = savedId?.let(store::read)
-        if (had != null && (prefilled || !had.isEmpty)) return OpenedNewSessionDraft(had, restored = true)
+        if (had != null && (prefilled || !had.isEmpty)) {
+            incoming?.release()
+            return OpenedNewSessionDraft(had, restored = true)
+        }
         val latest = if (prefilled) null else store.latest(target.hostId, target.projectPath, target.noProject)
         if (latest != null) return OpenedNewSessionDraft(latest, restored = true)
         val id = savedId ?: UUID.randomUUID().toString()
+        if (incoming != null) attachments(id).pendingImport = incoming
         return OpenedNewSessionDraft(NewSessionDraft(id = id, text = target.draft), restored = false)
     }
 

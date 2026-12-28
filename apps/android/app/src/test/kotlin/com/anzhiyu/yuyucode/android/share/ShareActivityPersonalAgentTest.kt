@@ -108,7 +108,7 @@ class ShareActivityPersonalAgentTest {
     fun `combines optional note with shared text quote and shared link cleanly`() {
         val link = extractSharedLinkPreview("https://example.com/quote", "Quote")
         assertEquals(
-            "Need by 5pm\nhttps://example.com/quote",
+            "Need by 5pm\nQuote\nhttps://example.com/quote",
             buildSharedDraftText(note = "Need by 5pm", sharedLink = link),
         )
         assertEquals(

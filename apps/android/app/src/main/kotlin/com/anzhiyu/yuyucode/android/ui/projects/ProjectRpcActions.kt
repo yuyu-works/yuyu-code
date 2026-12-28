@@ -8,11 +8,14 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.SessionSortGroup
+import com.anzhiyu.yuyucode.kit.client.pinProject as rpcPinProject
 import com.anzhiyu.yuyucode.kit.client.setSessionSort
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.FieldPatch
+import com.anzhiyu.yuyucode.kit.model.PinScope
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
@@ -92,19 +95,23 @@ object ProjectRpcActions {
     }
 
     /** Pins or unpins a project (`path != null`) or the No project group (`path == null`). */
-    suspend fun pinProject(host: HostModel, path: String?, pinned: Boolean): Result<Unit> = runCatching {
-        host.client.channel.request(
-            "projects.pin",
-            buildJsonObject {
-                put("path", path?.let { JsonPrimitive(it) } ?: JsonNull)
-                put("pinned", pinned)
-            },
+    suspend fun pinProject(
+        host: HostModel,
+        path: String?,
+        pinned: Boolean,
+        scope: PinScope? = null,
+    ): Result<Unit> = runCatchingActive {
+        host.client.rpcPinProject(
+            path = path,
+            pinned = pinned,
+            scope = scope,
+            sidebarPins = host.state.value.supportsSidebarPins,
         )
         host.refreshAll()
     }
 
     /** Saves the custom order of pinned project paths on [host]. */
-    suspend fun setPinnedProjectOrder(host: HostModel, order: List<String>): Result<Unit> = runCatching {
+    suspend fun setPinnedProjectOrder(host: HostModel, order: List<String>): Result<Unit> = runCatchingActive {
         host.client.channel.request(
             "projects.setPinnedOrder",
             buildJsonObject {
@@ -115,7 +122,7 @@ object ProjectRpcActions {
     }
 
     /** Archives [path] and its sessions on [host]. */
-    suspend fun archiveProject(host: HostModel, path: String): Result<Project> = runCatching {
+    suspend fun archiveProject(host: HostModel, path: String): Result<Project> = runCatchingActive {
         val raw = host.client.channel.request(
             "projects.archive",
             buildJsonObject { put("path", path) },
@@ -126,7 +133,7 @@ object ProjectRpcActions {
     }
 
     /** Unarchives [path] on [host]. */
-    suspend fun unarchiveProject(host: HostModel, path: String): Result<Project> = runCatching {
+    suspend fun unarchiveProject(host: HostModel, path: String): Result<Project> = runCatchingActive {
         val raw = host.client.channel.request(
             "projects.unarchive",
             buildJsonObject { put("path", path) },
@@ -137,7 +144,7 @@ object ProjectRpcActions {
     }
 
     /** Rescans discovered repositories inside [path] on [host]. */
-    suspend fun rescanProject(host: HostModel, path: String): Result<Project> = runCatching {
+    suspend fun rescanProject(host: HostModel, path: String): Result<Project> = runCatchingActive {
         val raw = host.client.channel.request(
             "projects.rescan",
             buildJsonObject { put("path", path) },
@@ -158,7 +165,7 @@ object ProjectRpcActions {
         folders: List<String>? = null,
         icon: FieldPatch<ProjectIcon?> = FieldPatch.Unchanged,
         ignoreRepositories: List<String>? = null,
-    ): Result<Project> = runCatching {
+    ): Result<Project> = runCatchingActive {
         val params = buildJsonObject {
             put("path", path)
             if (name is FieldPatch.Set) {
@@ -186,14 +193,14 @@ object ProjectRpcActions {
         host: HostModel,
         projectPath: String?,
         sort: SessionSort,
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runCatchingActive {
         val group = if (projectPath != null) SessionSortGroup.Project(projectPath) else SessionSortGroup.NoProject
         host.client.setSessionSort(sort = sort, group = group)
         host.refreshAll()
     }
 
     /** Toggles push notification muting for [sessionId] on [host]. */
-    suspend fun setSessionMuted(host: HostModel, sessionId: String, muted: Boolean): Result<Boolean> = runCatching {
+    suspend fun setSessionMuted(host: HostModel, sessionId: String, muted: Boolean): Result<Boolean> = runCatchingActive {
         val current = host.cachedNotificationChoices
         val nextMuted = if (muted) {
             (current.muted + sessionId).distinct()

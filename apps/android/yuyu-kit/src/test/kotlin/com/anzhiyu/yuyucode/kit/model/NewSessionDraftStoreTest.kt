@@ -101,6 +101,20 @@ class NewSessionDraftStoreTest {
         assertFalse(unused.exists())
     }
 
+    @Test
+    fun `unreadable and newer drafts keep old attachments during cleanup`() {
+        val copy = File(folder, "files/copy").apply { mkdirs() }
+        val file = File(copy, "a.png").apply { writeText("draft") }
+        for (raw in listOf("{", """{"version":2,"drafts":[]}""")) {
+            File(folder, "drafts.json").writeText(raw)
+            val store = store()
+            store.warmUpAsync(now = copy.lastModified() + 2 * DAY)
+            store.flushNow()
+            assertTrue(file.exists())
+            assertNull(store.referencedFilePaths())
+        }
+    }
+
     private companion object {
         const val DAY = 24L * 60 * 60 * 1000
     }
