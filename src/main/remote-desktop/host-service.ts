@@ -674,8 +674,16 @@ export class RemoteDesktopHostService {
     }
   }
 
-  /** Current top-of-screen indicator state, or null when no remote desktop viewer is connected. */
+  /** The top-of-screen indicator can outlive the last viewer during local recovery. */
   getIndicatorState(): RemoteDesktopIndicatorState | null {
+    if (this.privacy.cover.lockFailed)
+      return {
+        mode: 'view',
+        covered: true,
+        lockFailed: true,
+        deviceName: '',
+        viewerCount: this.viewers.size,
+      }
     if (this.viewers.size === 0) return null
     const controller = this.activeControllerInfo()
     const covered = this.privacy.cover.covered
@@ -1418,6 +1426,7 @@ export class RemoteDesktopHostService {
 
   /** Ends every viewer because the owner asked for it here, so none comes back by itself. */
   disconnectByOwner(): Promise<void> {
+    this.privacy.cover.reclaim()
     this.ownerDisconnects++
     for (const viewer of this.viewers.values()) this.recordDecision(viewer, 'disconnected')
     return this.disconnectAll('host_disconnected')

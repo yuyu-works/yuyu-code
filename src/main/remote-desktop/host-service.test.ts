@@ -6189,6 +6189,82 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
     },
   )
 
+  async function failedLocks(readOnly = false) {
+    const h = privacyHost()
+    h.lockScreen.mockResolvedValue(false)
+    const a = h.connect('first', readOnly ? 'view' : 'control')
+    await vi.advanceTimersByTimeAsync(0)
+    if (readOnly) {
+      a.request(true)
+      await vi.advanceTimersByTimeAsync(0)
+      h.move()
+    } else a.close()
+    await vi.advanceTimersByTimeAsync(5000)
+    h.move()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.lockScreen).toHaveBeenCalledTimes(2)
+    expect(h.service.getIndicatorState()).toBeNull()
+    h.move()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.service.getIndicatorState()).toMatchObject({
+      mode: 'view',
+      covered: true,
+      lockFailed: true,
+      viewerCount: readOnly ? 1 : 0,
+    })
+    return h
+  }
+
+  it.each(['success', 'failure', 'timeout', 'read-only'])(
+    'makes one last lock attempt on local privacy cover removal (%s)',
+    async (how) => {
+      const { service, lockScreen, commands } = await failedLocks(how === 'read-only')
+      const last = Promise.withResolvers<boolean>()
+      lockScreen.mockReturnValueOnce(last.promise)
+      await service.disconnectByOwner()
+      expect(service.getStatus().viewerCount).toBe(0)
+      expect(lockScreen).toHaveBeenCalledTimes(4)
+      expect(commands()).toEqual([true])
+      if (how === 'timeout') {
+        await vi.advanceTimersByTimeAsync(2999)
+        expect(commands()).toEqual([true])
+        await vi.advanceTimersByTimeAsync(1)
+      } else last.resolve(how === 'success')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(commands()).toEqual([true, false])
+      expect(service.getIndicatorState()).toBeNull()
+      last.resolve(false)
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(lockScreen).toHaveBeenCalledTimes(4)
+    },
+  )
+
+  it('keeps the privacy cover indefinitely and still retries on input', async () => {
+    const { service, lockScreen, commands, move } = await failedLocks()
+    await vi.advanceTimersByTimeAsync(86400000)
+    expect(commands()).toEqual([true])
+    expect(lockScreen).toHaveBeenCalledTimes(3)
+    expect(service.getIndicatorState()?.lockFailed).toBe(true)
+    lockScreen.mockResolvedValueOnce(true)
+    move()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(commands()).toEqual([true, false])
+    expect(service.getIndicatorState()).toBeNull()
+  })
+
+  it('resets privacy cover lock failures when another controller arrives', async () => {
+    const { service, lockScreen, commands, connect } = await failedLocks()
+    const next = connect('next')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.getIndicatorState()).toMatchObject({ mode: 'control', covered: true })
+    expect(service.getIndicatorState()?.lockFailed).toBeUndefined()
+    next.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lockScreen).toHaveBeenCalledTimes(4)
+    expect(service.getIndicatorState()).toBeNull()
+    expect(commands()).toEqual([true])
+  })
+
   it('cleans up controller, display-sleep blocker, indicator, and capture stream when connectDataLanePort closes during handleOpen', async () => {
     const bridge = new MockPluginBridge()
     const origEnsureStarted = bridge.ensureStarted.bind(bridge)

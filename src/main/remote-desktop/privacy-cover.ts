@@ -89,6 +89,8 @@ export class PrivacyCover<V extends PrivacyViewer> {
   private locked = false
   private lockAttempt = 0
   private locking = false
+  private lockFailures = 0
+  private reclaiming = false
   private lockRetryAt = 0
   private lockTimer?: Timer
   private withdrawn?: ScreenCover
@@ -115,6 +117,19 @@ export class PrivacyCover<V extends PrivacyViewer> {
   get handlesLock() {
     if (this.target === 'release') return this.releaseLocked
     return (this.covered && (this.mayBeCovered || this.state !== 'failed')) || this.locking
+  }
+
+  get lockFailed() {
+    return this.target === 'hold' && this.lockFailures >= 3 && !this.stopping
+  }
+
+  reclaim() {
+    if (!this.lockFailed || this.reclaiming || this.host?.viewers().some(controls)) return
+    // A click may also have triggered a normal input retry. Give the owner a bounded wait.
+    clearTimeout(this.lockTimer)
+    this.locking = false
+    this.reclaiming = true
+    this.lock(true)
   }
 
   get supported() {
@@ -167,6 +182,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
         if (ids.size > 128) ids.delete(ids.values().next().value!)
       } else this.exempt = undefined
     }
+    if (controller && this.target === 'hold') this.clearLock()
     this.automatic = !!controller && settings.privacyScreen && !this.exempt
     if (this.automatic || this.manual) {
       if (this.target === 'idle' || this.target === 'release') {
@@ -350,8 +366,11 @@ export class PrivacyCover<V extends PrivacyViewer> {
 
   private release(locked = false) {
     if (this.stopping || !this.channel || this.target === 'release') return
+    const dismiss = this.lockFailed
+    this.clearLock()
     this.releaseLocked = locked
     this.target = 'release'
+    if (dismiss) this.host?.changed()
     this.cancelUpdates()
     this.wait()
     this.enqueue()
@@ -429,6 +448,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
   }
 
   private reset() {
+    this.clearLock()
     this.cancelUpdates()
     this.detach?.()
     this.detach = undefined
@@ -474,12 +494,19 @@ export class PrivacyCover<V extends PrivacyViewer> {
     if (locked) this.confirmLock()
   }
 
-  private confirmLock() {
+  private clearLock() {
     clearTimeout(this.lockTimer)
+    this.lockAttempt++
     this.locking = false
+    this.lockFailures = 0
+    this.reclaiming = false
     this.lockRetryAt = 0
+  }
+
+  private confirmLock() {
     this.terminateWithdrawn()
     if (this.target === 'hold') this.release(true)
+    else this.clearLock()
   }
 
   private async checkLock() {
@@ -501,10 +528,18 @@ export class PrivacyCover<V extends PrivacyViewer> {
     this.locking = true
     const failed = () => {
       if (!this.locking || attempt !== this.lockAttempt) return
+      clearTimeout(this.lockTimer)
       this.locking = false
+      if (this.reclaiming) {
+        this.warn('Removing privacy screen at owner request without a confirmed lock')
+        this.release()
+        return
+      }
       this.warn('Could not confirm screen lock')
+      if (this.target === 'hold' && ++this.lockFailures === 3) host.changed()
     }
-    if (host.windows)
+    if (this.reclaiming) this.lockTimer = setTimeout(failed, 3000)
+    else if (host.windows)
       this.lockTimer = setTimeout(async () => {
         const locked = await host.ask().catch(() => null)
         if (!this.locking || attempt !== this.lockAttempt) return

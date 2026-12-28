@@ -281,6 +281,7 @@ export interface RemoteDesktopAgentOperator {
 /** State shown in the host's non-dismissible top-of-screen Remote Desktop indicator pill. */
 export interface RemoteDesktopIndicatorState {
   covered?: boolean
+  lockFailed?: boolean
   reveal?: number
   mode: RemoteDesktopMode
   deviceId?: string
