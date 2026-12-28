@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { useRemoteDesktopRows } from '@renderer/features/remote-desktop/settings-rows'
 import { Row } from '@renderer/features/settings/rows'
@@ -48,7 +49,18 @@ async function mount({
     if (method === 'remoteDesktop.privacyInfo') return { supported, thumbnail }
     if (method === 'remoteDesktop.choosePrivacyPicture') return choose()
     if (method === 'remoteDesktop.previewPrivacy') return preview()
-    return { installed: true, permissionsReady: true }
+    return {
+      supported: true,
+      installed: true,
+      enabled: true,
+      permissions: { screenRecording: true, accessibility: true },
+      permissionsReady: true,
+      hardwareEncoder: false,
+      displays: [],
+      activeController: null,
+      viewerCount: 0,
+      agentOperator: null,
+    } satisfies RemoteDesktopHostStatus
   })
   Object.defineProperty(window, 'kettu', {
     configurable: true,
