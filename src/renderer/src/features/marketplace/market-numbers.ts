@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isMac } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useMarketplaceScopeInfo } from './multi-host'
+import { useOtherHost } from '@renderer/stores/hosts'
 
 /** A number short enough for a card: 1,234, then 12.3k in English and 1.2 万 in Chinese. */
 export function shortNumber(value: number, locale = currentLocale()): string {
@@ -22,9 +22,9 @@ export function shortNumber(value: number, locale = currentLocale()): string {
 export function useHereWord(): string {
   const { t } = useTranslation('marketplace')
   const { hostId } = useHostScope()
-  const { allHosts } = useMarketplaceScopeInfo()
+  const host = useOtherHost(hostId)
   if (hostId === null) return t(isMac ? 'market.here.mac' : 'market.here.computer')
-  return allHosts.find((host) => host.id === hostId)?.name ?? t('market.here.computer')
+  return host?.name ?? t('market.here.computer')
 }
 
 /** What stands between two sentences: a space, which Chinese does without. */

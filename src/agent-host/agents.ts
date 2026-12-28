@@ -8462,6 +8462,16 @@ export class AgentManager {
     if (!slot) return
     if (slot.credentialExpired && options?.verified !== true) return
     const staleNone = slot.account?.kind === 'none'
+    // A resumed Antigravity session can still answer after auth/status reported sign-out.
+    // Keep that boundary until sign-in is confirmed, so the next account releases this session.
+    if (
+      slot.def.id === 'antigravity' &&
+      slot.runtime?.init.capabilities.authStatus &&
+      slot.signIn === 'required' &&
+      (slot.account === null || staleNone)
+    ) {
+      return
+    }
     if (
       slot.signIn === 'signed-in' &&
       !slot.accountRefused &&
