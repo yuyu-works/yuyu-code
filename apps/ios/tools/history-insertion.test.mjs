@@ -190,8 +190,8 @@ final class NSKeyValueObservation {
 @MainActor class UIView {
   @MainActor init() {}
   final class Layer {
-    var fading = false
-    func removeAllAnimations() { fading = false }
+    var animating = false
+    func removeAllAnimations() { animating = false }
   }
   let layer = Layer()
   static func performWithoutAnimation(_ action: () -> Void) { action() }
@@ -213,6 +213,7 @@ final class ThreadListScroller {
   var panGestureRecognizer = Pan()
   var update: () -> Void = {}
   var subviews: [UIView] = []
+  let layer = UIView.Layer()
   var window: Int? = 1
   var isTracking = false, isDragging = false, isDecelerating = false
   var hasUncommittedUpdates = false, visible = false
@@ -1024,6 +1025,7 @@ ${transaction}
   }
   func insertedRows() {
     let list = listScroller
+    list.added = 110
     print("opening", insert() == nil)
     list.visible = true
     scrollState.watchEndGrowth(list)
@@ -1032,27 +1034,34 @@ ${transaction}
     // data-source row. Its fade must end before the summary is painted over it.
     let status = UICollectionViewCell(), summary = UICollectionViewCell(), indicator = UIView()
     list.subviews = [status, summary, indicator]
-    for view in list.subviews { view.layer.fading = true }
+    for view in list.subviews { view.layer.animating = true }
     list.update()
-    print("same rows", status.layer.fading)
+    print("same rows", status.layer.animating)
     list.hasUncommittedUpdates = true
     list.added += 1
     list.update()
-    print("batch", status.layer.fading)
+    print("batch", status.layer.animating)
     list.hasUncommittedUpdates = false
     list.update()
-    print("swap", status.layer.fading, summary.layer.fading, indicator.layer.fading)
+    print("swap", status.layer.animating, summary.layer.animating, indicator.layer.animating)
+    // Trimming 90 history rows moves both the cells and the list bounds by
+    // 4,680 pt. Ending just one side briefly leaves the screen empty.
+    list.added -= 90
+    list.layer.animating = true
+    summary.layer.animating = true
+    list.update()
+    print("trim", list.layer.animating, summary.layer.animating, indicator.layer.animating)
     // The next streamed attachment replaces two footer rows with one placeholder.
     list.added -= 1
-    status.layer.fading = true
-    summary.layer.fading = true
+    status.layer.animating = true
+    summary.layer.animating = true
     list.update()
-    print("placeholder", status.layer.fading, summary.layer.fading)
+    print("placeholder", status.layer.animating, summary.layer.animating)
     list.isTracking = true
     list.added += 1
-    status.layer.fading = true
+    status.layer.animating = true
     list.update()
-    print("touch", status.layer.fading)
+    print("touch", status.layer.animating)
     scrollState.dragging = true
     print("dragging", insert() == nil)
     scrollState.dragging = false
@@ -1068,6 +1077,7 @@ Replay().insertedRows()
     'same rows true',
     'batch true',
     'swap false false true',
+    'trim false false true',
     'placeholder false false',
     'touch true',
     'dragging true',

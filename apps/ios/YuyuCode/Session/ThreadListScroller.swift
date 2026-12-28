@@ -254,8 +254,10 @@ final class ThreadListScroller {
       guard count != rows else { return }
       rows = count
       // UIKit still crossfades cells in a zero-duration SwiftUI insertion. The outgoing
-      // status is already absent from visibleCells. Finish only the cell transitions,
-      // leaving the scroll indicators and animations inside each message alone.
+      // status is already absent from visibleCells. Finish the list bounds and cell
+      // transitions together: trimming history can move both by several screens.
+      // Keep the scroll indicators and animations inside each message untouched.
+      list.layer.removeAllAnimations()
       for case let cell as UICollectionViewCell in list.subviews {
         cell.layer.removeAllAnimations()
       }
