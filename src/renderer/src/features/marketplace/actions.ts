@@ -20,6 +20,7 @@ import {
   githubSkillUpdateUrl,
   serverName,
   type CatalogServer,
+  type ConnectStart,
   type ExternalSkillConflictStrategy,
   type ExternalSkillImportResult,
   type MarketConnection,
@@ -50,6 +51,7 @@ import {
   busyKey,
   setBusy,
   setConnectFlow,
+  cancelLoginWait,
   waitForLogin,
   type ConnectFlow,
 } from '@renderer/stores/marketplace'
@@ -843,34 +845,17 @@ export function connectionProblem(connection: MarketConnection): string | null {
   return null
 }
 
-/** Takes a server that a Connect added out of the settings again. */
-async function dropFresh(scope: HostScope, serverId: string, title: string): Promise<void> {
-  try {
-    await editServers(scope, { remove: [serverId] })
-  } catch (e) {
-    const server = keptServers(scope).find((s) => s.id === serverId)
-    const name = server ? serverTitle(scope, server) : title
-    warn(t('toast.changeFailed', { name, error: errorMessage(e) }))
-  }
-}
-
-/** Ends a Connect as failed: the popover shows why, and a server it added goes again. */
-async function failConnect(
-  scope: HostScope,
-  serverId: string,
-  title: string,
-  error: string,
-): Promise<void> {
-  const flow = flowOf(scope, serverId)
-  if (!flow) return
-  if (flow.fresh) await dropFresh(scope, serverId, title)
+function failConnect(scope: HostScope, flow: ConnectFlow, error: string): void {
+  const { serverId } = flow
+  if (flowOf(scope, serverId) !== flow) return
   setConnectFlow(scope.useMarketplaceStore, serverId, {
-    ...flow,
+    serverId,
     fresh: false,
     phase: 'failed',
     start: null,
     error,
   })
+  flow.onSignInIncomplete?.()
 }
 
 /** 当前运行环境是否为独立 Web 客户端（无本地桌面主进程）。 */
@@ -891,8 +876,7 @@ export function opensBrowserOnHost(scope: Pick<HostScope, 'hostId'>, spec?: McpS
  * Connects a server that signs in with OAuth. A catalog server is installed for `agents` first,
  * since connecting is installing; a kept one only signs in again. The browser page opens at once
  * (locally for this desktop, or on the target host when connecting remotely); the device code
- * shows in the popover. A Connect that fails, is cancelled or takes longer than five minutes takes
- * a server it added out again. A caller that signs in on several computers says its own toast.
+ * shows in the popover. Ending sign-in leaves the saved server available for a retry.
  * Answers whether the server ended connected.
  */
 export async function connectServer(
@@ -905,20 +889,16 @@ export async function connectServer(
   const current = flowOf(scope, serverId)
   if (current && current.phase !== 'failed') return false
   const openOnHost = opensBrowserOnHost(scope, server.spec)
-  setConnectFlow(scope.useMarketplaceStore, serverId, {
+  const kept = keptServers(scope)
+  let starting: ConnectFlow = {
     serverId,
-    fresh: false,
+    fresh: !kept.some((s) => s.id === serverId) && 'publisher' in server,
     phase: 'starting',
     start: null,
     error: null,
-  })
-  const kept = keptServers(scope)
-  if (!kept.some((s) => s.id === serverId) && 'publisher' in server) {
-    // Marked before it is saved, so its Connect button stays while the server turns kept.
-    setConnectFlow(scope.useMarketplaceStore, serverId, {
-      ...flowOf(scope, serverId)!,
-      fresh: true,
-    })
+  }
+  setConnectFlow(scope.useMarketplaceStore, serverId, starting)
+  if (starting.fresh && 'publisher' in server) {
     const others = kept.filter((s) => s.id !== serverId)
     try {
       await editServers(scope, {
@@ -936,6 +916,7 @@ export async function connectServer(
         ],
       })
     } catch (e) {
+      if (flowOf(scope, serverId) !== starting) return false
       setConnectFlow(scope.useMarketplaceStore, serverId, {
         serverId,
         fresh: false,
@@ -945,44 +926,58 @@ export async function connectServer(
       })
       return false
     }
-    // Cancelled while it was saved: the cancel found nothing to take out yet.
-    if (!flowOf(scope, serverId)) {
-      await dropFresh(scope, serverId, server.title)
+    const onSignInIncomplete = (name = server.title) => {
+      if (
+        options.silentToast ||
+        scope.useMarketplaceStore.getState().connections?.[serverId]?.state === 'connected'
+      )
+        return
+      toast(t('toast.addedNotSignedIn', { name }), {
+        label: t('connection.remove'),
+        onClick: () =>
+          void uninstallServer(scope, serverId).catch((e: unknown) => warn(errorMessage(e))),
+      })
+    }
+    // The user may have cancelled while settings were being saved.
+    if (flowOf(scope, serverId) !== starting) {
+      if (!flowOf(scope, serverId)) onSignInIncomplete()
       return false
     }
+    starting = { ...starting, onSignInIncomplete }
+    setConnectFlow(scope.useMarketplaceStore, serverId, starting)
   }
 
-  let start
+  let start: ConnectStart
   try {
     start = await scope.request(
       'market.connect',
       openOnHost ? { serverId, openOnHost: true } : { serverId },
     )
   } catch (e) {
-    await failConnect(scope, serverId, server.title, errorMessage(e))
+    failConnect(scope, starting, errorMessage(e))
     return false
   }
   const flow = flowOf(scope, serverId)
-  // Cancelled while the host was asked: the sign-in it began is let go at once.
-  if (!flow || flow.phase !== 'starting') {
+  // A retry can already be starting for this same server when an old reply arrives.
+  if (flow !== starting) {
     cancelLogin(scope, start.loginId)
     return false
   }
   setConnectFlow(scope.useMarketplaceStore, serverId, { ...flow, phase: 'waiting', start })
-  // 仅本机桌面直连由当前窗口打开授权页；远端主机由宿主机直接打开或降级为复制链接。
-  if (start.kind === 'browser' && !openOnHost) openPage(start.url)
-
-  const end = await waitForLogin(start.loginId, LOGIN_TIMEOUT_MS)
+  const end = await waitForLogin(start.loginId, LOGIN_TIMEOUT_MS, () => {
+    if (start.kind === 'browser' && !openOnHost) openPage(start.url)
+  })
   // Cancelled, or another Connect began meanwhile.
-  if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return false
+  const waiting = flowOf(scope, serverId)
+  if (waiting?.start?.loginId !== start.loginId) return false
   if (!end) {
     cancelLogin(scope, start.loginId)
-    await failConnect(scope, serverId, server.title, t('connect.timedOut'))
+    failConnect(scope, waiting, t('connect.timedOut'))
     return false
   }
-  if (end.connection.state !== 'connected') {
+  if (end.error !== undefined || end.connection.state !== 'connected') {
     const why = end.error ?? connectionProblem(end.connection) ?? t('connect.notConnected')
-    await failConnect(scope, serverId, server.title, why)
+    failConnect(scope, waiting, why)
     return false
   }
   const added = !kept.some((s) => s.id === serverId)
@@ -992,9 +987,12 @@ export async function connectServer(
     try {
       await giveToBot(scope, [own])
     } catch (e) {
-      await failConnect(scope, serverId, server.title, errorMessage(e))
+      const latest = flowOf(scope, serverId)
+      if (latest?.start?.loginId !== start.loginId) return false
+      failConnect(scope, latest, errorMessage(e))
       return false
     }
+    if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return false
     readyForBot(scope, { ...own, title: serverTitle(scope, saved) }, async () => {
       if (added) await uninstallServer(scope, serverId, { quiet: true })
     })
@@ -1050,7 +1048,7 @@ function cancelLogin(scope: HostScope, loginId: string): void {
     .catch((e: unknown) => console.warn(`Could not cancel a sign-in: ${errorMessage(e)}`))
 }
 
-/** Stops a Connect under way; a server it added goes again. */
+/** Stops just this sign-in. */
 export async function cancelConnect(
   scope: HostScope,
   serverId: string,
@@ -1059,8 +1057,11 @@ export async function cancelConnect(
   const flow = flowOf(scope, serverId)
   if (!flow) return
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
-  if (flow.start) cancelLogin(scope, flow.start.loginId)
-  if (flow.fresh) await dropFresh(scope, serverId, title)
+  if (flow.start) {
+    cancelLoginWait(flow.start.loginId)
+    cancelLogin(scope, flow.start.loginId)
+  }
+  flow.onSignInIncomplete?.(title)
 }
 
 /** Forgets a Connect that failed, once its popover closes. */
