@@ -732,7 +732,6 @@ describe('parseQoderUsage resource packs, reset timestamps, and fallback semanti
 describe('requestBatchOverStdio bounded framing', () => {
   it('rejects oversized Content-Length immediately and kills the child before timeout', async () => {
     const child = new FakeStdioChild()
-    const started = Date.now()
     const pending = requestBatchOverStdio(
       '/usr/bin/fake-rpc',
       [],
@@ -747,9 +746,8 @@ describe('requestBatchOverStdio bounded framing', () => {
     )
 
     child.stdout.write('Content-Length: 999999999\r\n\r\n')
-    await expect(pending).rejects.toBeInstanceOf(StdioRpcError)
     expect(child.killed).toBe(true)
-    expect(Date.now() - started).toBeLessThan(2_000)
+    await expect(pending).rejects.toBeInstanceOf(StdioRpcError)
   })
 
   it('rejects headers exceeding maxHeaderBytes without a delimiter and kills the child', async () => {

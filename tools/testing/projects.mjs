@@ -140,6 +140,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/settings-file.test.ts',
   'src/agent-host/shell-env.test.ts', // yuyu: simulates a parent started by Volta.
   'src/agent-host/sqlite.test.ts',
+  'src/agent-host/vendor-usage/qoder.test.ts',
   'src/agent-host/watch-until-gone.test.ts',
   'src/daemon/control-socket.test.ts',
   'src/daemon/daemon.test.ts',
