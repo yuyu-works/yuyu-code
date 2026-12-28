@@ -2,20 +2,16 @@
 // acknowledgements of it: at once after a burst, otherwise a moment after the last message, so one
 // covers many. The count is what the device's hello names to resume the session.
 
-import { BYTES_PER_FRAME } from './channel'
 import type { Ack } from './protocol'
 
 /** Messages received before they are acknowledged at once rather than a moment later. */
 export const ACK_EVERY = 32
 
-/**
- * Stream bytes received before they are acknowledged at once. Aligned to 4 full Noise stream frames
- * so 4 frames trigger an immediate ACK instead of waiting for a 5th frame or the ACK timer.
- */
-export const ACK_BYTES = 4 * BYTES_PER_FRAME
+/** Stream bytes received before they are acknowledged at once. */
+export const ACK_BYTES = 256 * 1024
 
 /** How long an acknowledgement waits for more messages to cover. */
-export const ACK_MS = 40
+export const ACK_MS = 150
 
 export class Acknowledger {
   private count = 0

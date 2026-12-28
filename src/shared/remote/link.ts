@@ -77,10 +77,8 @@ import type { Transport } from './transport'
 import { PATH_TRIAL_FEATURE, PathTrial, timePaths, tryPaths } from './trial'
 import { webSocketTransport } from './websocket-transport'
 
-/** What a transport may hold before an upload pauses for it to drain to `LOW_WATER`. */
-const HIGH_WATER = 2 * 1024 * 1024
-/** Buffer level at which a paused upload resumes so the socket send queue never starves. */
-const LOW_WATER = 512 * 1024
+/** What a transport may hold before an upload waits for it to drain, as the host's downloads do. */
+const HIGH_WATER = 256 * 1024
 
 /** How long a known host has from the handshake to its welcome. */
 const WELCOME_TIMEOUT_MS = 15_000
@@ -1670,20 +1668,20 @@ export class HostLink {
     for (let offset = 0; offset < bytes.length; offset += BYTES_PER_FRAME) {
       if (!stillActive()) throw linkError('host_restarted', 'The connection ended')
       await channel.sendBytes(stream, bytes.subarray(offset, offset + BYTES_PER_FRAME))
-      if (transport.buffered() > HIGH_WATER) await this.waitDrained(transport, LOW_WATER)
+      if (transport.buffered() > HIGH_WATER) await this.waitDrained(transport)
       if (!stillActive()) throw linkError('host_restarted', 'The connection ended')
     }
     await channel.send({ type: 'stream.end', stream })
     return stream
   }
 
-  private waitDrained(transport: Transport, lowWater = 0): Promise<void> {
+  private waitDrained(transport: Transport): Promise<void> {
     const signal = this.stopController.signal
     if (signal.aborted) return Promise.resolve()
     return new Promise((resolve, reject) => {
       const onStop = (): void => resolve()
       signal.addEventListener('abort', onStop, { once: true })
-      transport.drained(lowWater).then(
+      transport.drained().then(
         () => {
           signal.removeEventListener('abort', onStop)
           resolve()
