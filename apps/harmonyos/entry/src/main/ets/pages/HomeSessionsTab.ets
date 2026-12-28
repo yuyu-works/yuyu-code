@@ -1278,10 +1278,7 @@ export struct HomeSessionsTab {
     return this.palette.ink3;
   }
 
-  private pinnedNodeSubtitleText(node: HomeNode): string {
-    if (node.session?.needsYouReason !== undefined && node.session.needsYouReason.length > 0) {
-      return needsYouWords(node.session.needsYouReason, this.lang());
-    }
+  private pinnedNodeProject(node: HomeNode): string {
     let rawProject: string = '';
     if (node.session !== undefined && node.session.projectName.length > 0) {
       rawProject = node.session.projectName;
@@ -1292,9 +1289,23 @@ export struct HomeSessionsTab {
       const sep = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'));
       rawProject = sep >= 0 ? normalized.slice(sep + 1) : normalized;
     }
-    const projName: string = node.scratch || rawProject.length === 0
-      ? projectStrings(this.lang()).noProject
-      : rawProject;
+    return node.scratch || rawProject.length === 0 ? projectStrings(this.lang()).noProject : rawProject;
+  }
+
+  /** What the row says of a workflow anywhere, and its project, which is not over it here. */
+  private pinnedNodeLine(node: HomeNode): WorkflowLine | undefined {
+    const line = this.nodeLine(node);
+    if (line === undefined) return undefined;
+    const rest = [line.rest, line.place ?? '', this.pinnedNodeProject(node)]
+      .filter((part: string): boolean => part.length > 0).join(' · ');
+    return { lead: line.lead, tone: line.tone, rest };
+  }
+
+  private pinnedNodeSubtitleText(node: HomeNode): string {
+    if (node.session?.needsYouReason !== undefined && node.session.needsYouReason.length > 0) {
+      return needsYouWords(node.session.needsYouReason, this.lang());
+    }
+    const projName: string = this.pinnedNodeProject(node);
     if (node.session?.branch !== undefined && node.session.branch.length > 0) {
       return `${projName} · ${node.session.branch}`;
     }
@@ -1324,7 +1335,7 @@ export struct HomeSessionsTab {
       ? `${this.store.swarmRevision}:${swarmMembers.map((m: SwarmSidebarMember): string =>
         `${m.name}/${m.working ? 1 : 0}/${m.needsYou ? 1 : 0}`).join(',')}`
       : '0';
-    const line = this.nodeLine(node);
+    const line = this.pinnedNodeLine(node);
     return `pnode:${line === undefined ? '' : workflowLineText(line)}:${homeNodeKey(node)}:${homeNodeTitle(node)}:${scope}:${muted}:${wt}:${subRun}/${subAll}/${this.store.showFinishedSubagents ? 1 : 0}:${this.store.hostSupportsSidebarPins(node.hostId) ? 1 : 0}:${this.store.showsComputerPinPlace() ? 1 : 0}:${this.store.isHostConnected(node.hostId) ? 1 : 0}:${this.isTreeMode() ? 1 : 0}:${showHostSecondLine ? 1 : 0}:${this.store.activeSessionId === node.session?.id ? 1 : 0}:${swarmSig}:${this.tick}`;
   }
 
@@ -2033,16 +2044,16 @@ export struct HomeSessionsTab {
           Stack({ alignContent: Alignment.BottomEnd }) {
             if (node.kind === 'task' && node.task !== undefined) {
               TaskMark({
-                statesKey: node.task.steps.map((s): string => s.state).join(','),
+                statesKey: workflowRingStates(node.task, this.isUnseen(node)),
                 ended: node.task.status === 'dropped' || node.task.status === 'cancelled',
                 bubbleSize: this.isTreeMode() ? 26 : 36,
                 bubbleColor: this.palette.subtle,
                 okColor: this.palette.ok,
                 foxColor: this.palette.fox,
-                amberColor: this.palette.limitWarn,
+                amberColor: this.palette.attDot,
                 dangerColor: this.palette.dangerStrong,
                 trackColor: this.palette.ringTrack,
-                offColor: this.palette.lineSubtle,
+                offColor: this.palette.ringTrack,
                 reduceMotion: this.store.reduceMotion,
               });
             } else if (node.session !== undefined) {
@@ -2059,7 +2070,9 @@ export struct HomeSessionsTab {
                 dotRingColor: this.isTreeMode() ? this.palette.app : this.palette.card,
               });
             }
-            if (node.needsYou) {
+            if (this.isUnseen(node)) {
+              // Its line says so.
+            } else if (node.needsYou) {
               Column()
                 .width(8.5)
                 .height(8.5)
@@ -2123,12 +2136,19 @@ export struct HomeSessionsTab {
             .alignItems(VerticalAlign.Center);
 
             Row({ space: 4 }) {
-              Text(this.pinnedNodeSubtitleText(node))
-                .fontSize(scaledFont(this.isTreeMode() ? 12 : 12.5, this.store.textSizeIndex))
-                .fontColor(this.pinnedNodeSubtitleColor(node))
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .flexShrink(1);
+              if (this.pinnedNodeLine(node) !== undefined) {
+                WorkflowLineText({
+                  line: this.pinnedNodeLine(node)!, textSize: this.isTreeMode() ? 12 : 12.5, palette: this.palette,
+                  textSizeIndex: this.store.textSizeIndex,
+                }).flexShrink(1);
+              } else {
+                Text(this.pinnedNodeSubtitleText(node))
+                  .fontSize(scaledFont(this.isTreeMode() ? 12 : 12.5, this.store.textSizeIndex))
+                  .fontColor(this.pinnedNodeSubtitleColor(node))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .flexShrink(1);
+              }
 
               if (showHostSecondLine) {
                 Text('·')
