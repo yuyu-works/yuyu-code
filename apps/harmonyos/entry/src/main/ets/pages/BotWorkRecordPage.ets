@@ -32,7 +32,7 @@ import { BotTaskDetailSheet } from '../components/BotTasksView';
 import { BotDetailEmptyStage } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
-import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
+import { botWorkMetaText, botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
 import { BackArrow } from '../components/BackStep';
 
 type RecordSourceFilter = 'all' | 'you' | 'channel' | 'webhook' | 'routine' | 'handoff';
@@ -156,7 +156,7 @@ export struct BotWorkRecordPage {
         .width('100%');
 
         Row({ space: 6 }) {
-          Text(`${req.projectName} · ${req.targetHostName} · ${relativeTimeText(requestEndTs(req), this.lang())}`)
+          Text(botWorkMetaText([req.projectName, req.targetHostName, relativeTimeText(requestEndTs(req), this.lang())]))
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .maxLines(1)

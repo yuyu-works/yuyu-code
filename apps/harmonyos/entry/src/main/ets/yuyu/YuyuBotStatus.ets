@@ -15,6 +15,10 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { personalAgentCopy } from './YuyuPersonalAgentText';
 
+export function botWorkMetaText(parts: string[]): string {
+  return parts.filter((part: string): boolean => part.trim().length > 0).join(' · ');
+}
+
 export function botRunAgainText(lang: AppLanguage): string {
   return lang === 'zh-CN' ? '再运行' : 'Run again';
 }
