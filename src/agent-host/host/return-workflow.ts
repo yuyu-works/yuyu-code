@@ -1,5 +1,7 @@
+import { cleanBotLabel } from '@shared/bot-prompts'
 import { plainLine } from '@shared/plain-line'
 import type { FromSession } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import type { TaskView } from '@shared/workflow'
 import type { AgentHost } from '../host'
 import { deliveryOf } from '../workflow/views'
@@ -16,12 +18,25 @@ type DeliveryHost = Pick<
   'agents' | 'bots' | 'diagnostics' | 'dispatcher' | 'sessions' | 'tasks' | 'workflowSuggestions'
 >
 
+const MAX_CONCLUSION_CHARS = 300
+
 /** The first line with something to say, without its Markdown: a card has one line for it. */
 function conclusionOf(outcome: FinalStepOutcome | undefined): string | undefined {
   const text = outcome?.round.note?.trim() || outcome?.latestReply?.trim() || ''
   const lines = text.split('\n').filter((line) => plainLine(line))
   const line = lines.find((item) => !/^\s*#{1,6}\s/.test(item)) ?? lines[0]
-  return line && plainLine(line)
+  return line && cutText(cleanBotLabel(plainLine(line)), MAX_CONCLUSION_CHARS)
+}
+
+/** Whether the task ended again since `view`: that end returns results of its own. */
+function endedAgain(host: DeliveryHost, view: TaskView): boolean {
+  try {
+    const { endedAt } = host.tasks.get(view.id)
+    return endedAt !== null && endedAt !== view.endedAt
+  } catch {
+    // Deleted since. What it came to still belongs to its conversation.
+    return false
+  }
 }
 
 /** Return the card to its source and decide whether a report should start another turn. */
@@ -86,6 +101,7 @@ export async function returnWorkflow(
         }
       }),
     )
+    if (endedAgain(host, view)) return
     const reportText = formatWorkflowCompletionReport(view, finalSteps, undefined, hold)
     if (hold) {
       const conclusion = conclusionOf(finalSteps.at(-1))
