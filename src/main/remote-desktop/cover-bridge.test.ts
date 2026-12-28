@@ -238,3 +238,36 @@ it.each(['stop', 'exit', 'withdrawn'] as const)('identifies cover loss on %s', a
   else send({ type: 'rd.ready' })
   expect(ended).toHaveBeenCalledWith(reason)
 })
+
+it.each([
+  ['partial cover', { ...result, ok: false, displays: [1] }],
+  ['blocked input alone', { ...result, ok: false, displays: [] }],
+  ['pending cover', null],
+  ['timed out cover', null],
+  ['cover following a late release', null],
+] as const)('allows twelve seconds to lock on quit with a %s', async (mode, reply) => {
+  const { bridge, send, written, kill } = await setup(true, 15000)
+  vi.useFakeTimers()
+  try {
+    const previous =
+      mode === 'cover following a late release' ? bridge.cover!.set({ on: false }) : null
+    const on = bridge.cover!.set({ on: true, lockIfHostGone: true }).catch(() => null)
+    if (previous) {
+      send({ ...result, id: written[0]!.id, displays: [], inputBlocked: false })
+      await previous
+    }
+    if (mode === 'timed out cover') await vi.advanceTimersByTimeAsync(10000)
+    if (reply) {
+      send({ ...reply, id: written[0]!.id })
+      await on
+    }
+    const stop = bridge.stop()
+    await vi.advanceTimersByTimeAsync(11999)
+    expect(kill).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(kill).toHaveBeenCalledOnce()
+    await Promise.all([on, stop])
+  } finally {
+    vi.useRealTimers()
+  }
+})

@@ -419,7 +419,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   private startedBinary: string | null = null
   private currentCover?: ScreenCover
   private covered = false
-  private lastCoverReply = 0
+  private lastCoverUpdate = 0
   private readonly picturePaths = new Set<string>()
   private nextRequestId = 1
   private nextLocalStreamId = 1
@@ -1004,9 +1004,8 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         const state = coverState(msg)
         if (!state || typeof msg.imageFailed !== 'boolean') return
         // A preview release can overtake the first reply. Keep the last command's outcome.
-        if (msg.id > this.lastCoverReply) {
-          this.lastCoverReply = msg.id
-          if (pending.coverOn && state.ok) this.covered = true
+        if (msg.id > this.lastCoverUpdate) {
+          this.lastCoverUpdate = msg.id
           if (!pending.coverOn && !state.inputBlocked && !state.displays.length)
             this.covered = false
         }
@@ -1100,6 +1099,11 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       })
       try {
         proc.write(`${JSON.stringify({ type, id, ...payload })}\n`)
+        // The helper can already be blocking input before it replies, even on a timeout.
+        if (type === 'rd.cover' && payload.on && this.proc === proc && id > this.lastCoverUpdate) {
+          this.lastCoverUpdate = id
+          this.covered = true
+        }
       } catch (error) {
         clearTimeout(timer)
         this.pendingStdio.delete(id)
