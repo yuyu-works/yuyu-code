@@ -915,6 +915,26 @@ for (const [state, config] of [
   });
 }
 
+test('a read-only draft keeps its restriction if the host refuses a mode update', async () => {
+  const { store, show, answers, calls, mode, writes, retained } = await attachedReadOnlyDraft();
+  const page = await show();
+  delete page.prepare;
+  answers['sessions.prepare'] = { preparedSessionId: 'held', preparedConfig: [mode] };
+  await page.prepare();
+  store.receiveUpdate('h1', { preparedSessionId: 'held', preparedConfig: [{ ...mode, value: 'workspace-write' }] });
+  const gate = Promise.withResolvers();
+  answers['sessions.setConfigOption'] = gate.promise;
+  await page.pick('mode', 'read-only');
+  assert.equal(calls.at(-1).method, 'sessions.setConfigOption');
+  gate.reject(new Error('denied'));
+  await tick();
+  assert.equal(page.picks.get('mode'), 'read-only');
+  await page.start();
+  assert.equal(page.canStartSession(), false);
+  assert.deepEqual(writes().map(c => c.method), ['sessions.prepare']);
+  retained(page);
+});
+
 for (const change of ['writable', 'empty', 'replaced']) {
   test('a read-only draft rechecks the prepared session at dispatch: ' + change, async () => {
     const { store, show, answers, mode, writes, retained } = await attachedReadOnlyDraft();

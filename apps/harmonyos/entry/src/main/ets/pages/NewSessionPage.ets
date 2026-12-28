@@ -1158,6 +1158,8 @@ export struct NewSessionPage {
   }
 
   private retractPick(id: string): void {
+    // A refusal must not replace a draft's read-only restriction with the host's broader mode.
+    if (id === 'mode' && this.picks.get(id) === 'read-only') return;
     const next = new Map(this.picks);
     next.delete(id);
     this.picks = next;
