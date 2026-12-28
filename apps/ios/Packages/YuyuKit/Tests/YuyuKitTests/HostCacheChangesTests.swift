@@ -401,6 +401,42 @@ private func reply(_ delta: SessionListDelta) -> HostListsReply {
     #expect(cache.tasks["t3"] == nil)
   }
 
+  @Test(arguments: [BotRequestStatus.cancelled, .delivered, .queued])
+  func keepsBotRequestAnswerThroughFiveOldPushes(_ status: BotRequestStatus) {
+    var cache = HostCache()
+    var old = botRequest("req", botId: "bot", status: status == .delivered ? .delivered : .waitingHost)
+    old.updatedAt = 10
+    var answer = old
+    answer.status = status
+    answer.updatedAt = 20
+    if status == .delivered { answer.archivedAt = 20 }
+
+    cache.listAsked(.bots)
+    cache.apply(.botRequest(answer))
+    for _ in 1...5 {
+      old.updatedAt += 1
+      cache.apply(.botRequest(old))
+      #expect(cache.botRequests[old.id] == answer)
+    }
+    cache.load(bots: BotList(bots: [], requests: [old]))
+    #expect(cache.botRequests[old.id] == answer)
+
+    var next = old
+    next.updatedAt = answer.updatedAt
+    cache.apply(.botRequest(next))
+    #expect(cache.botRequests[old.id] == next)
+    next.updatedAt += 1
+    next.status = .running
+    cache.apply(.botRequest(next))
+    #expect(cache.botRequests[old.id] == next)
+
+    // After a clock reset, a fresh list must replace the previous baseline.
+    cache.listAsked(.bots)
+    cache.apply(.botRequest(answer))
+    cache.load(bots: BotList(bots: [], requests: [old]))
+    #expect(cache.botRequests[old.id] == old)
+  }
+
   /// Bot and request events arriving while `bots.list` waits survive the older list.
   @Test func keepsBotAndRequestChangesThatArrivedWhileBotsWereRead() throws {
     var cache = HostCache()
