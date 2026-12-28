@@ -74,7 +74,9 @@ export class PrivacyCover<V extends PrivacyViewer> {
   private target: 'idle' | 'show' | 'hold' | 'release' = 'idle'
   private writing = false
   private dirty = false
-  private sent = false
+  // A missing acknowledgement cannot prove that the helper released input.
+  private mayBeCovered = false
+  private stopping = false
   private version = 0
   private retry?: Timer
   private minute?: Timer
@@ -107,7 +109,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
     return this.target !== 'idle' || !!this.withdrawn
   }
   get handlesLock() {
-    return this.covered || this.locking
+    return (this.covered && (this.mayBeCovered || this.state !== 'failed')) || this.locking
   }
 
   get supported() {
@@ -129,7 +131,8 @@ export class PrivacyCover<V extends PrivacyViewer> {
     const settings = this.settings()
     this.autoSetting = settings.privacyScreen
     this.look = settings.privacyLook
-    if (reason === 'stop') {
+    this.stopping = reason === 'stop'
+    if (this.stopping) {
       this.exempt = undefined
       this.manual = undefined
       this.automatic = false
@@ -156,6 +159,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
           viewers.some((v) => v.caller.deviceId === device && ids.has(v.viewerId)))
       ) {
         ids.add(controller.viewerId)
+        if (ids.size > 128) ids.delete(ids.values().next().value!)
       } else this.exempt = undefined
     }
     this.automatic = !!controller && settings.privacyScreen && !this.exempt
@@ -169,7 +173,8 @@ export class PrivacyCover<V extends PrivacyViewer> {
         if (this.state === 'failed') this.refresh()
       }
     } else if (this.target === 'show' || this.target === 'hold') {
-      if (reason === 'abort' && leaving === this.startedBy) this.release()
+      if (!this.mayBeCovered && this.state === 'failed') this.reset()
+      else if (reason === 'abort' && leaving === this.startedBy) this.release()
       else {
         const newlyHeld = this.target === 'show'
         this.target = 'hold'
@@ -283,14 +288,17 @@ export class PrivacyCover<V extends PrivacyViewer> {
     if (!this.channel) {
       this.channel = channel
       this.handoff = this.previewJob?.take()
-      this.sent = !!this.handoff
+      this.mayBeCovered = !!this.handoff
       const offState = channel.onState((state) => {
         if (!state) return this.lost(channel)
-        if (this.target === 'release') return
+        // During handoff even a successful event can still belong to the preview.
+        if (this.handoff || this.stopping || this.target === 'release') return
+        this.mayBeCovered = !released(state)
         this.version++
         this.outcome(state.ok)
       })
       const offInput = channel.onLocalInput(() => {
+        if (this.stopping) return
         this.host?.reveal()
         if (this.host?.viewers().some(controls) || this.target === 'release') return
         this.manual = undefined
@@ -308,6 +316,8 @@ export class PrivacyCover<V extends PrivacyViewer> {
   }
 
   private outcome(ok: boolean) {
+    if (this.stopping) return
+    if (!ok && !this.mayBeCovered && this.target === 'hold') return this.reset()
     this.host?.applied?.()
     clearTimeout(this.retry)
     if (!ok) clearTimeout(this.minute)
@@ -316,14 +326,14 @@ export class PrivacyCover<V extends PrivacyViewer> {
   }
 
   refresh() {
-    if (this.target !== 'show' && this.target !== 'hold') return
+    if (this.stopping || (this.target !== 'show' && this.target !== 'hold')) return
     clearTimeout(this.retry)
     if (this.state === 'failed') this.wait()
     this.enqueue()
   }
 
   private release() {
-    if (!this.channel || this.target === 'release') return
+    if (this.stopping || !this.channel || this.target === 'release') return
     this.target = 'release'
     this.cancelUpdates()
     this.wait()
@@ -352,10 +362,10 @@ export class PrivacyCover<V extends PrivacyViewer> {
         this.dirty = false
         const channel = this.channel
         if (this.target === 'release') {
-          if (this.sent)
+          if (this.mayBeCovered)
             await this.remove(channel, () => channel !== this.channel || this.target !== 'release')
           if (channel !== this.channel) continue
-          this.sent = false
+          this.mayBeCovered = false
           if (!this.dirty) this.reset()
           continue
         }
@@ -364,7 +374,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
           const { locale, current } = await this.pictures()
           const look = this.settings().privacyLook
           const image = look === 'picture' ? (await current().catch(() => null))?.path : null
-          if (this.dirty || channel !== this.channel) continue
+          if (this.stopping || this.dirty || channel !== this.channel) continue
           const content = privacyContent(
             look,
             image && image !== this.fallback ? image : null,
@@ -374,7 +384,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
           clearTimeout(this.minute)
           if (content.clock)
             this.minute = setTimeout(() => this.refresh(), 60000 - (Date.now() % 60000))
-          this.sent = true
+          this.mayBeCovered = true
           const result = await channel.set({
             on: true,
             lockIfHostGone: true,
@@ -382,6 +392,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
             ...this.access,
           })
           if (channel !== this.channel || this.dirty || version !== this.version) continue
+          this.mayBeCovered = !released(result)
           if (result.imageFailed && content.image) {
             this.fallback = content.image
             this.dirty = true
@@ -402,7 +413,8 @@ export class PrivacyCover<V extends PrivacyViewer> {
     this.detach = undefined
     this.channel = undefined
     this.target = 'idle'
-    this.sent = false
+    this.stopping = false
+    this.mayBeCovered = false
     this.startedBy = undefined
     this.fallback = undefined
     this.settle('off')
@@ -411,7 +423,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
   }
 
   private lost(channel: ScreenCover) {
-    const lock = this.sent && channel.ended !== 'stop'
+    const lock = this.mayBeCovered && channel.ended !== 'stop'
     const withdrawn = lock && channel.ended === 'withdrawn'
     if (withdrawn) {
       this.withdrawn = channel
@@ -475,6 +487,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
       if (attempt) await new Promise((resolve) => setTimeout(resolve, 1000))
       if (cancelled()) return
       const state = await channel.set({ on: false }).catch(() => null)
+      if (cancelled()) return
       if (state && released(state)) {
         if (attempt) this.warn('Privacy screen release needed a retry')
         return
@@ -536,11 +549,10 @@ export class PrivacyCover<V extends PrivacyViewer> {
     const writing = start().catch(() => finish(true))
     this.previewJob = {
       take: () => {
-        if (removing) return finished.promise
         taken = true
         detach()
         finish()
-        return writing
+        return removing ? finished.promise : writing
       },
     }
     try {
@@ -548,8 +560,8 @@ export class PrivacyCover<V extends PrivacyViewer> {
       if (taken) return
       // A press must release local input even before the first reply.
       removing = true
-      await this.remove(channel, () => gone)
-      if (failed) throw new Error('Could not cover the screen')
+      await this.remove(channel, () => gone || taken)
+      if (failed && !taken) throw new Error('Could not cover the screen')
     } finally {
       detach()
       this.previewJob = undefined

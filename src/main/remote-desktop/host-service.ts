@@ -678,7 +678,14 @@ export class RemoteDesktopHostService {
     if (this.viewers.size === 0) return null
     const controller = this.activeControllerInfo()
     const covered = this.privacy.cover.covered
-    if (covered && (this.screenLock.locked || !controller || controller.agentName)) return null
+    if (
+      covered &&
+      (this.screenLock.locked ||
+        !controller ||
+        controller.callerKind === 'agent' ||
+        controller.via === 'local')
+    )
+      return null
     if (controller) {
       return {
         ...(covered ? { covered: true } : {}),

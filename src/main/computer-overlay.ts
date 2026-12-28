@@ -58,8 +58,8 @@ const ICONS_KEPT = 64
 export interface ComputerOverlayDeps {
   control(sessionId: string, action: 'take-over' | 'hand-back' | 'stop'): void
   /** Handles actions from the top-of-screen Remote Desktop indicator pill and emergency shortcut. */
-  privacyPass?(pass: PrivacyPass): void
   remoteDesktopControl?(action: 'rd-read-only' | 'rd-disconnect'): void
+  privacyPass?(pass: PrivacyPass): void
   frame(): Promise<ComputerFrame | null>
   appIcon(path: string): Promise<string | null>
   /** The settings and themes the pages look as the window does with. */
