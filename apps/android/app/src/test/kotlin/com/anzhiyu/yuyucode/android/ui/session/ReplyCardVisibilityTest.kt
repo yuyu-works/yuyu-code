@@ -87,7 +87,7 @@ class ReplyCardVisibilityTest {
 
     @Test
     fun `permission previews store the visible reply without changing the original`() = runTest {
-        val store = RequestStore(this)
+        val store = RequestStore(this, hostById = { null })
         store.recordLastAgentText("host", "s", entry.entry.markdown)
         assertVisible(requireNotNull(store.state.value.lastAgentTextFor("host", "s")))
         assertEquals(reply, entry.entry.markdown)

@@ -1006,6 +1006,12 @@ class RequestStore(
         val out = mutableListOf<NeedItem>()
         val seenIds = HashSet<String>()
 
+        // Reading still needs both sessions. Only suppress the duplicate placeholder
+        // while waiting for the work session's individual requests.
+        val askedInChats = if (passedOn == null) emptySet() else hosts.flatMapTo(HashSet()) {
+            hostStates[it.id]?.workAskedInChats.orEmpty()
+        }
+
         fun addSession(
             host: HostModel,
             hostState: HostUiState,
@@ -1065,6 +1071,8 @@ class RequestStore(
             // Active waiting bot_work sessions, but for those a Bot's chat on any computer asks for
             val waitingWorkCountByBot = HashMap<String, Int>()
             for (botSession in st.allWaitingBotWorkSessions) {
+                val key = "${host.id}/${botSession.id}"
+                if (botSession.permissionCount <= 1 && key in askedInChats && key !in snapshot.asksByKey) continue
                 if (passedOn != null && passedOn.isNotEmpty()) {
                     val asks = snapshot.waitingRequestsFor(host.id, botSession.id, botRequests = st.botRequests)
                     if (asks.isNotEmpty() && unpassedBotWorkRequests(host.id, botSession.id, asks, passedOn).isEmpty()) {

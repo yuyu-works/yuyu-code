@@ -137,7 +137,7 @@ class WorkflowTaskNeedsYouTest {
         assertEquals(1, node.requestsCount)
         assertEquals(1, derived.needsCount)
 
-        val store = RequestStore(scope)
+        val store = RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } })
         val states = mapOf(host.id to state)
         val items = store.collectItems(listOf(host), states, emptyMap(), RequestStore.Snapshot())
         assertEquals(1, items.size)
@@ -165,7 +165,7 @@ class WorkflowTaskNeedsYouTest {
         assertEquals(1, node.requestsCount)
         assertEquals(1, derived.needsCount)
 
-        val store = RequestStore(scope)
+        val store = RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } })
         val states = mapOf(host.id to state)
         val items = store.collectItems(listOf(host), states, emptyMap(), RequestStore.Snapshot())
         assertEquals(1, items.size)
@@ -190,7 +190,7 @@ class WorkflowTaskNeedsYouTest {
         assertEquals(1, node.requestsCount)
         assertEquals(1, derived.needsCount)
 
-        val store = RequestStore(scope)
+        val store = RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } })
         val states = mapOf(host.id to state)
         val items = store.collectItems(listOf(host), states, emptyMap(), RequestStore.Snapshot())
         assertEquals(1, items.size)
@@ -215,7 +215,7 @@ class WorkflowTaskNeedsYouTest {
         assertEquals(0, node.requestsCount)
         assertEquals(0, derived.needsCount)
 
-        val store = RequestStore(scope)
+        val store = RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } })
         val states = mapOf(host.id to state)
         assertTrue(store.collectItems(listOf(host), states, emptyMap(), RequestStore.Snapshot()).isEmpty())
         assertTrue(store.collectTaskTargets(listOf(host), states).isEmpty())
@@ -242,7 +242,7 @@ class WorkflowTaskNeedsYouTest {
         assertEquals(2, node.requestsCount)
         assertEquals(2, derived.needsCount)
 
-        val store = RequestStore(scope)
+        val store = RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } })
         val states = mapOf(host.id to state)
         val items = store.collectItems(listOf(host), states, emptyMap(), RequestStore.Snapshot())
         assertEquals(2, items.size)
@@ -282,14 +282,14 @@ class WorkflowTaskNeedsYouTest {
         val waitingDerived = hostHomeDerivedCache(host, waitingState)
         assertFalse(waitingDerived.tree.single().ownWaits)
         assertEquals(1, waitingDerived.needsCount)
-        assertEquals(1, RequestStore(scope).collectItems(listOf(host), mapOf(host.id to waitingState), emptyMap(), RequestStore.Snapshot()).size)
+        assertEquals(1, RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } }).collectItems(listOf(host), mapOf(host.id to waitingState), emptyMap(), RequestStore.Snapshot()).size)
         assertEquals(1, aggregateHome(host, waitingState).size)
 
         val unloadedState = hostState(host, legacyTask, sessions = emptyList())
         val unloadedDerived = hostHomeDerivedCache(host, unloadedState)
         assertTrue(unloadedDerived.tree.single().ownWaits)
         assertEquals(1, unloadedDerived.needsCount)
-        assertEquals(1, RequestStore(scope).collectItems(listOf(host), mapOf(host.id to unloadedState), emptyMap(), RequestStore.Snapshot()).size)
+        assertEquals(1, RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } }).collectItems(listOf(host), mapOf(host.id to unloadedState), emptyMap(), RequestStore.Snapshot()).size)
         assertEquals(1, aggregateHome(host, unloadedState).size)
     }
 }

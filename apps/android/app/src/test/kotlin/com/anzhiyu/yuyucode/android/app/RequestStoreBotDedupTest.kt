@@ -230,7 +230,7 @@ class RequestStoreBotDedupTest {
             mapOf(homeHost.id to mapOf("s-main" to SessionAnswers(hidden = answeredInMain)))
         }
         return Harness(
-            store = RequestStore(scope),
+            store = RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } }),
             homeHost = homeHost,
             workHost = workHost,
             states = states,
@@ -276,7 +276,7 @@ class RequestStoreBotDedupTest {
                 "${crossWork.id}/s-work" to OpenRequests(entries = listOf(permissionJson("p1"))),
             ),
         )
-        val store = RequestStore(scope)
+        val store = RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } })
         val crossRoute = AppRoute.BotChat(hostId = crossHome.id, botId = "bot-ops", chatId = "chat-1")
         assertEquals(
             listOf<AppRoute>(crossRoute),
@@ -375,7 +375,7 @@ class RequestStoreBotDedupTest {
                 "${h.id}/s-work" to OpenRequests(entries = listOf(permissionJson("p1"))),
             ),
         )
-        val store = RequestStore(scope)
+        val store = RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } })
         val expectedRoute = AppRoute.BotChat(hostId = h.id, botId = "bot-ops", chatId = "chat-1")
         assertEquals(
             listOf<AppRoute>(expectedRoute),
