@@ -237,6 +237,21 @@ describe('Live Activity tool labels', () => {
     expect(snapshot.running.map((row) => row.body)).toEqual([label, label])
   })
 
+  it('masks command details on live activities', () => {
+    const session = makeSession({
+      status: 'running',
+      activity: {
+        entryId: 'tool',
+        toolKind: 'execute',
+        title: 'Run',
+        detail: 'PKG_AUTH=hidden pwd',
+        startedAt: BASE_NOW,
+      },
+    })
+    const snapshot = buildHostActivitySnapshot({ now: BASE_NOW, sessions: [session], tasks: [] })
+    expect(JSON.stringify(snapshot.running)).not.toContain('hidden')
+  })
+
   it.each([
     ['execute', 'Run', 'pnpm test'],
     ['read', 'Read', 'src/main.ts'],

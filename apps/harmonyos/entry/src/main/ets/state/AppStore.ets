@@ -8835,6 +8835,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     verified?: PermissionGuard,
     batchCurrent?: () => boolean,
     batchActive?: () => boolean,
+    commandGuard?: PermissionGuard,
   ): Promise<PermissionResolveResult> {
     const route = this.botWorkApprovalRouteFor(sessionId, requestKind);
     const recipients = botWorkApprovalRecipients(sessionId, route);
@@ -8857,13 +8858,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         return { status: 'failed', verificationFailed: true, error: copy.verificationRequired };
       }
     }
+    // A command can require a current review without having passed an authentication prompt.
+    const current = verified ?? commandGuard;
     this.clearIssue(sessionId);
     try {
       const guard = (resending?: boolean): boolean =>
-        (!batchCurrent || (!resending && batchCurrent())) && (!verified || verified(false, resending));
+        (!batchCurrent || (!resending && batchCurrent())) && (!current || current(false, resending));
       await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
         primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id), undefined,
-          verified || batchCurrent ? guard : undefined, verified || batchCurrent ? 'noReplay' : undefined,
+          current || batchCurrent ? guard : undefined, current || batchCurrent ? 'noReplay' : undefined,
           undefined, verified ? VERIFIED_PERMISSION : undefined));
       // A summary clearing the last permission can arrive before its successful receipt.
       if (!batchActive || batchActive()) this.clearBotWorkDirectRestricted(sessionId);
@@ -8886,7 +8889,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!batchCurrent && shouldFallbackFromBotWorkDirectError(code)) {
         const fallbackFullId = recipients.fallback;
         if (fallbackFullId !== undefined && route?.fallbackHostId !== undefined) {
-          const fallbackCheck = verified;
+          const fallbackCheck = current;
           if (fallbackCheck !== undefined && !fallbackCheck(true)) {
             return { status: 'failed', verificationFailed: true,
               error: yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired };
@@ -8897,7 +8900,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
                 fallbackTarget.client.call(buildRequest(fallbackTarget.client.wire, fallbackTarget.id), undefined,
                   fallbackCheck === undefined ? undefined : (resending?: boolean): boolean => fallbackCheck(true, resending),
-                  fallbackCheck ? 'noReplay' : undefined, undefined, fallbackCheck ? VERIFIED_PERMISSION : undefined));
+                  fallbackCheck ? 'noReplay' : undefined, undefined, verified ? VERIFIED_PERMISSION : undefined));
               return { status: 'answered' };
             } catch (fallbackErr) {
               if (fallbackErr instanceof AnswerNotShown) throw fallbackErr as Error;
@@ -8996,25 +8999,39 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     const sessionAllow = optionId === KETTU_ALLOW_SESSION_OPTION_ID;
     const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
-    if (verifyFull || (!verified && this.requiresApprovalVerification())) {
-      const permission = this.permissionForAnswer(sessionId, requestId);
+    const verify = verifyFull || (!verified && this.requiresApprovalVerification());
+    const permission = this.permissionForAnswer(sessionId, requestId);
+    // A read or search can gain commandInput while its answer is waiting for the first write.
+    const mayRunCommand = permission?.commandInput !== undefined || permission?.toolKind === 'execute' ||
+      permission?.toolKind === 'read' || permission?.toolKind === 'search';
+    let commandGuard: PermissionGuard | undefined = undefined;
+    if (verify || (!verified && mayRunCommand)) {
       const kind = permission?.options.find((option) => option.optionId === optionId)?.kind;
       const refusal = kind === 'reject_once' || kind === 'reject_always' || kind === 'deny' ||
         kind === 'reject' || kind === 'cancelled';
       if (sessionAllow || !refusal) {
         const language = this.effectiveAppLanguage();
         const copy = yuyuSecurityText(language);
-        const prompt = verifyFull ? fullAccessVerifyPrompt(language) : copy.promptAllow;
-        verified = this.permissionGuard(sessionId, requestId, optionId, permission);
-        if (!verified(false) || await securityLock.verifySensitiveAction(prompt) !== 'success') {
+        const current = this.permissionGuard(sessionId, requestId, optionId, permission);
+        if (verify) {
+          const prompt = verifyFull ? fullAccessVerifyPrompt(language) : copy.promptAllow;
+          if (!current(false) || await securityLock.verifySensitiveAction(prompt) !== 'success') {
+            return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
+          }
+          if (batchCurrent) {
+            const error = await this.waitForPendingAsks(sessionId);
+            if (error) return { status: 'failed', error };
+          }
+        }
+        if (!current(false)) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
-        if (batchCurrent) {
-          const error = await this.waitForPendingAsks(sessionId);
-          if (error) return { status: 'failed', error };
-        }
-        if (!verified(false)) {
-          return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
+        if (verify) {
+          verified = current;
+        } else {
+          commandGuard = (fallback: boolean, resending?: boolean): boolean =>
+            !this.requiresApprovalVerification() && (!sessionAllow || !securityLock.snapshot().confirmFullAccess) &&
+            current(fallback, resending);
         }
       }
     }
@@ -9028,6 +9045,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       verified,
       batchCurrent,
       batchActive,
+      commandGuard,
     );
   }
 

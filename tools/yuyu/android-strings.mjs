@@ -818,6 +818,7 @@ function brandTable(source) {
     ['Who can use it', '谁可以用'],
     ['You decide', '由你决定'],
     // Localized messages for structured client-side errors in yuyu-kit and RequestAnswers.
+    ['This request changed. Review it and confirm again.', '请求已变更，请重新核对并确认。'],
     ['%@ took too long to answer. Try again.', '%@ 响应超时，请重试。'],
     ['Request is too large to send.', '请求体过大，无法发送。'],
     ["Device name can't be empty.", '设备名称不能为空。'],

@@ -653,7 +653,7 @@ struct RequestSummary {
 
   init(_ tool: ToolEntry, folder: String?) {
     let subject = AskedSubject(tool, folder: folder)
-    line = subject.line
+    line = subject.externalLine
     switch tool.toolKind {
     case .execute: ask = subject.shownAgentTitle.map { String(localized: "The agent says: \($0)") }
     case .edit: ask = String(localized: "Change a file")
@@ -663,6 +663,7 @@ struct RequestSummary {
     case .fetch: ask = String(localized: "Open a web page")
     default: ask = subject.shownAgentTitle
     }
+    if subject.commandPreview != nil { ask = nil }
     destructive = tool.effectivePermissionRisk == .destructive || tool.toolKind == .delete
     if destructive {
       caution = String(localized: "This can't be undone")

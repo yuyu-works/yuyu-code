@@ -431,14 +431,10 @@ import {
   type ArtifactWrite,
 } from './artifacts/entries'
 import {
-  allowOnceOption,
   changedFiles,
   extractExitCode,
-  liveQuickOptions,
-  permissionDiffCounts,
   replySummary,
-  requestMessage,
-  requestParts,
+  permissionNotice,
   requestText,
   turnEndedNotice,
   turnEndedSoundScenario,
@@ -446,6 +442,13 @@ import {
 } from './attention'
 import { formatAgentInboxAnswerNote, withAgentInboxAnswerNote } from '@shared/agent-inbox'
 import type { InboxSessionMeta } from './inbox/auto-report'
+import {
+  bindCommand,
+  commandChanged,
+  currentCommand,
+  previewForTitle,
+  renewCommand,
+} from './sessions/command-approval'
 import { riskyRequest } from './command-safety'
 import type { MarketAnswer, MarketAsk } from './marketplace/publish-tools'
 import type { SettingsAnswer, SettingsAsk } from './settings/tools'
@@ -848,7 +851,12 @@ import {
   type TurnUsage,
 } from '@shared/turn-usage'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
-import { ownServerRoute, reachesOwnServer, type OwnServerRoute } from '@shared/own-server'
+import {
+  ownServerRoute,
+  reachesOwnServer,
+  rejectsSessionMcp,
+  type OwnServerRoute,
+} from '@shared/own-server'
 import { defaultProviderModel } from '@shared/yuyu/model-order'
 import {
   IDLE_COMPACT_MIN_LEFT_MS,
@@ -4556,8 +4564,17 @@ export class SessionManager {
         }
       }
       const hadMessages = live.record.hasMessages === true
+      if (live.permissions.size) patch = previewForTitle(live, patch)
       const applied = this.applyWithPlanLinks(live, patch)
       if (!applied.applied) continue
+      // A batch can change a command and change it back before the final reconciliation.
+      if (
+        live.permissions.size &&
+        patch.op === 'entry.update' &&
+        ('rawInput' in patch.changes || 'commandInput' in patch.changes)
+      ) {
+        this.reconcileSettledPermissions(live, new Set([patch.id]))
+      }
       if (
         !live.replaying &&
         live.turn &&
@@ -12573,10 +12590,9 @@ export class SessionManager {
     }
     const project = await this.projectGate.projectState(sessionId, record)
     const projectHooks = this.projectGate.projectHooksGate(sessionId)
-    const openclaw = harnessOf(record.agentId) === 'openclaw'
-    // OpenClaw's ACP bridge rejects non-empty per-session mcpServers. Keep the session usable by
-    // omitting Kettu and Marketplace MCP entirely and explain the limitation in its guide text.
-    const ownRaw = openclaw ? [] : this.kettuServers(sessionId, record, runtime, freshPrefix)
+    const noSessionMcp = rejectsSessionMcp(record.agentId)
+    // These agents reject session/new with any server, including one from the Marketplace.
+    const ownRaw = noSessionMcp ? [] : this.kettuServers(sessionId, record, runtime, freshPrefix)
     const own =
       ownRaw.length > 0 && harnessOf(record.agentId) === 'pi' && this.deps.mcp?.directTools
         ? await this.withPiDirectTools(sessionId, record, ownRaw)
@@ -12616,7 +12632,7 @@ export class SessionManager {
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const botContext = frozen ? frozen.botContext : await this.botMainContextFor(sessionId, record)
-    const library = openclaw
+    const library = noSessionMcp
       ? []
       : await this.libraryServers(
           sessionId,
@@ -12634,7 +12650,7 @@ export class SessionManager {
       ? frozen && frozen.systemPromptAppend !== undefined
         ? frozen.systemPromptAppend
         : yuyuAhead(
-            reached || openclaw
+            reached || noSessionMcp
               ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record, sessionId) ??
                   null)
               : null,
@@ -12774,7 +12790,7 @@ export class SessionManager {
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
       ...(botContext ? { botContext } : {}),
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
-      ...(!openclaw && workspace.extraRoots.length > 0
+      ...(!noSessionMcp && workspace.extraRoots.length > 0
         ? { additionalDirectories: workspace.extraRoots }
         : {}),
       ...(append ? { systemPromptAppend: append } : {}),
@@ -29212,7 +29228,7 @@ export class SessionManager {
     const runtime = this.deps.agents.runtime(record.agentId)
     const servers = this.kettuServers(live.id, record, runtime)
     const tools = servers.length > 0
-    const openclaw = harnessOf(record.agentId) === 'openclaw'
+    const noSessionMcp = rejectsSessionMcp(record.agentId)
     // What the session's own instructions would hold, the plan paragraph with the guide.
     // The bridge's entry, unlike one over HTTP, does not carry it.
     const carried = record.instructionsAhead && servers.every((server) => server.type !== 'stdio')
@@ -29230,7 +29246,7 @@ export class SessionManager {
     const workspacePrompt = this.workspacePromptFor(record, runtime)
     const botContext = await this.botMainContextFor(live.id, record)
     return yuyuAhead(
-      (tools || openclaw) && this.deps.mcp && text ? text : null,
+      (tools || noSessionMcp) && this.deps.mcp && text ? text : null,
       memory,
       role,
       workspacePrompt,
@@ -40208,7 +40224,12 @@ export class SessionManager {
     }
     return new Promise<PermissionAnswer>((resolve, reject) => {
       const onAbort = (): void => {
-        this.settlePermission(live, requestId, 'withdrawn', endOfAborted(live, this.stopped))
+        this.settlePermission(
+          live,
+          pending.requestId,
+          'withdrawn',
+          endOfAborted(live, this.stopped),
+        )
         this.touch(live.id)
         reject(signal.reason)
       }
@@ -40249,6 +40270,7 @@ export class SessionManager {
         reject(signal.reason)
         return
       }
+      const preview = bindCommand(pending, gateTool, request.shell)
       signal.addEventListener('abort', onAbort, { once: true })
       live.permissions.set(requestId, pending)
       const before = live.thread.byId[request.toolEntryId]
@@ -40268,6 +40290,7 @@ export class SessionManager {
             permission: {
               requestId,
               options,
+              ...(preview !== undefined ? { commandPreview: preview } : {}),
               ...(request.questions ? { questions: request.questions } : {}),
               ...(request.questionsTogether ? { questionsTogether: true as const } : {}),
               ...(request.mustAsk ? { mustAsk: true as const } : {}),
@@ -40302,68 +40325,48 @@ export class SessionManager {
           ...(live.thread.session.waitingBackground ? { waitingBackground: false } : {}),
         })
       }
-      const entry = live.thread.byId[request.toolEntryId]
-      const tool = entry?.kind === 'tool' ? entry : undefined
-      if (live.record.origin === 'bot_work') {
-        // Track the request before broadcasting the waiting state.
-        this.askInBotChat(live, requestId, tool, botMcpTool)
-      }
-      this.touch(live.id)
-      this.updateBadge()
-      if (live.record.origin === 'routine' && !live.routineTurnEnded) {
-        this.deps.routine?.current?.waiting(
-          live.id,
-          true,
-          request.questions && request.questions.length > 0
-            ? requestText(tool, workDir(live.record), request.questions)
-            : tool
-              ? displayToolTitle(tool.title, currentLocale())
-              : t('attention.permission'),
-        )
-        if (live.record.bot) this.askInBotChat(live, requestId, tool)
-      } else if (live.record.origin === 'task' && this.deps.task?.current) {
-        // A step's request needs the user as its task does, which says so once.
-        this.deps.task.current.waiting(live.id, true)
-      } else if (live.record.origin !== 'bot_work') {
-        const folder = workDir(live.record)
-        const optionId = allowOnceOption(tool, options, folder)
-        const allow = options.find((option) => option.id === optionId)
-        const deny = options.find((option) => option.kind === 'reject_once')
-        const quick = liveQuickOptions(tool, options, request.questions, risky, folder)
-        const diff = permissionDiffCounts(tool)
-        const parts = requestParts(tool, folder, request.questions)
-        const body =
-          request.questions && request.questions.length > 0 && request.questions[0]!.question
-            ? request.questions[0]!.question
-            : requestMessage(tool, folder)
-        const bodyText =
-          typeof body === 'string' ? body : requestText(tool, folder, request.questions)
-        const meta =
-          parts || typeof body !== 'string'
-            ? {
-                ...(parts ? { parts } : {}),
-                ...(typeof body !== 'string' ? { bodyTemplate: body } : {}),
-              }
-            : undefined
-        this.deps.events.attention(
-          live.id,
-          'permission',
-          this.titleOf(live),
-          bodyText,
-          {
-            id: requestId,
-            ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
-            ...(allow && deny ? { deny: { optionId: deny.id, name: deny.name } } : {}),
-            ...(quick.actionKind ? { actionKind: quick.actionKind } : {}),
-            ...(quick.quickOptions ? { quickOptions: quick.quickOptions } : {}),
-            ...(diff.diffAdded !== undefined ? { diffAdded: diff.diffAdded } : {}),
-            ...(diff.diffRemoved !== undefined ? { diffRemoved: diff.diffRemoved } : {}),
-          },
-          requestFacts(tool),
-          meta,
-        )
-      }
+      this.notifyPermission(live, pending, botMcpTool)
     })
+  }
+
+  private notifyPermission(
+    live: Live,
+    pending: PendingRequest,
+    botMcpTool?: { server: string; tool: string } | null,
+  ): void {
+    const { requestId, toolEntryId, questions } = pending
+    const entry = live.thread.byId[toolEntryId]
+    const tool =
+      entry?.kind === 'tool' && entry.permission?.requestId === requestId ? entry : undefined
+    // A new request can precede its row during replay. Never borrow details from a historical row.
+    if (!tool && (!live.replaying || live.permissions.get(requestId) !== pending)) return
+    if (live.record.origin === 'bot_work') {
+      // Track the request before broadcasting the waiting state.
+      this.askInBotChat(live, requestId, tool, botMcpTool)
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    if (live.record.origin === 'routine' && !live.routineTurnEnded) {
+      this.deps.routine?.current?.waiting(
+        live.id,
+        true,
+        questions?.length || pending.command || !tool
+          ? requestText(tool, workDir(live.record), questions)
+          : displayToolTitle(tool.title, currentLocale()),
+      )
+      if (live.record.bot) this.askInBotChat(live, requestId, tool)
+    } else if (live.record.origin === 'task' && this.deps.task?.current) {
+      // A step's request needs the user as its task does, which says so once.
+      this.deps.task.current.waiting(live.id, true)
+    } else if (live.record.origin !== 'bot_work') {
+      const folder = workDir(live.record)
+      this.deps.events.attention(
+        live.id,
+        'permission',
+        this.titleOf(live),
+        ...permissionNotice(tool, tool?.permission ?? pending, folder),
+      )
+    }
   }
 
   /** Hands a new request to the Bot the session belongs to. */
@@ -40390,6 +40393,7 @@ export class SessionManager {
     requestId: string,
     result: NonNullable<ToolEntry['permissionResult']>,
     end: QuestionEnd | null = null,
+    statusUpdate?: Partial<Pick<ToolEntry, 'status'>>,
   ): void {
     const pending = live.permissions.get(requestId)
     if (!pending) return
@@ -40402,6 +40406,7 @@ export class SessionManager {
         permission: null,
         permissionResult: result,
         ...questionEndChange(asked, pending.questions !== undefined, end),
+        ...statusUpdate,
       },
     }
     if (asked) this.emit(live, [settled])
@@ -40681,6 +40686,10 @@ export class SessionManager {
       })
     }
     if (!live || !pending) throw this.decisions.requestGone(sessionId, requestId)
+    if (!currentCommand(live, pending)) {
+      this.reconcileSettledPermissions(live, new Set([pending.toolEntryId]))
+      throw this.decisions.requestGone(sessionId, requestId)
+    }
     let result: Exclude<NonNullable<ToolEntry['permissionResult']>, string>
     let given: PermissionAnswer
     const form = pending.elicitation?.kind === 'form' ? pending.elicitation : null
@@ -40911,6 +40920,25 @@ export class SessionManager {
       const alreadySettled =
         entry.permissionResult !== null ||
         (!pending.nonBlocking && !completedBeforeAsk && (terminalStatus || settledAnswers))
+      if (
+        !alreadySettled &&
+        entry.permission?.requestId === requestId &&
+        commandChanged(pending, entry)
+      ) {
+        const permission = renewCommand(
+          live,
+          pending,
+          entry,
+          this.requestPrefix + ++this.requestCounter,
+        )
+        this.emit(live, [{ op: 'entry.update', id: entry.id, changes: { permission } }])
+        if (this.asksInBotChat(live.id)) {
+          this.deps.botWorkPermissionSettled?.(live.id, requestId, 'withdrawn')
+        }
+        this.notifyPermission(live, pending, permission.mcpTool)
+        changed = true
+        continue
+      }
       if (!alreadySettled) continue
       const emptyQuestionSettlement =
         pending.questions !== undefined && (entry.status === 'completed' || settledAnswers)
@@ -40919,29 +40947,7 @@ export class SessionManager {
         (emptyQuestionSettlement ? questionsResult(pending.questions!, []) : 'withdrawn')
       const statusUpdate =
         entry.status === 'pending' && settledAnswers ? { status: 'completed' as const } : {}
-      live.permissions.delete(requestId)
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: pending.toolEntryId,
-          changes: {
-            permission: null,
-            permissionResult: result,
-            ...statusUpdate,
-          },
-        },
-      ])
-      this.stopWaiting(live)
-      if (live.permissions.size === 0 && live.record.origin === 'routine') {
-        this.deps.routine?.current?.waiting(live.id, false)
-      }
-      if (live.permissions.size === 0 && live.record.origin === 'task') {
-        this.deps.task?.current?.waiting(live.id, false)
-      }
-      if (this.asksInBotChat(live.id)) {
-        this.deps.botWorkPermissionSettled?.(live.id, requestId, result)
-      }
-      this.updateBadge()
+      this.settlePermission(live, requestId, result, null, statusUpdate)
       pending.answer(emptyQuestionSettlement ? { answers: [] } : 'cancelled')
       changed = true
     }
@@ -40960,6 +40966,7 @@ export class SessionManager {
       const summary =
         pending.questions?.[0]?.question?.trim() ||
         tool?.question?.trim() ||
+        tool?.permission?.commandPreview ||
         tool?.title?.trim() ||
         undefined
       out.push({
@@ -42068,7 +42075,8 @@ export class SessionManager {
       pending.elicitation ||
       pending.nonBlocking ||
       pending.outsideTurn ||
-      pending.heuristicRisky
+      pending.heuristicRisky ||
+      pending.command?.reissued
     ) {
       return null
     }

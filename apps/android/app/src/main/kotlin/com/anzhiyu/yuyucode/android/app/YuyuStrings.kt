@@ -1153,7 +1153,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(24212).apply {
+        HashMap<String, String>(24214).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -12064,6 +12064,7 @@ object YuyuStrings {
         m["This removes the server and its pinned host key from this computer."] = "这将从此电脑移除该服务器及其固定的主机公钥。"
         m["This removes the theme from %@. Any device using it switches back to Kettu."] = "这会从 %@ 移除该主题。正在使用它的设备都将切回内置鱼鱼 Code 主题。"
         m["This repository has several remotes and none is set for this branch; push from the terminal, naming the remote."] = "这个仓库有好几个远程仓库，这个分支没有设定其中之一；请在终端里推送，写明远程仓库。"
+        m["This request changed. Review it and confirm again."] = "请求已变更，请重新核对并确认。"
         m["This request is no longer waiting, so your answer wasn't used."] = "这个请求已经不在等待了，你的回答没有生效。"
         m["This routine changed. Review it and confirm again."] = "任务已被修改，请重新确认"
         m["This saved relay no longer exists."] = "该已保存的中继已不存在。"
@@ -12082,10 +12083,10 @@ object YuyuStrings {
         m["This server may have to be signed in through its agent."] = "这个服务器可能需要从它的智能体登录。"
         m["This server was removed."] = "此服务器已被移除。"
         m["This session"] = "本会话"
-        m["This session and agent"] = "这个会话和智能体"
     }
 
     private fun fillChunk43(m: MutableMap<String, String>) {
+        m["This session and agent"] = "这个会话和智能体"
         m["This session cannot see %@’s memory or workspace, only what this job handed back"] = "这个会话看不到 %@ 的记忆和工作区，只看得到这次交回的东西"
         m["This session has a single conversation path so far."] = "此会话目前只有一条对话路径。"
         m["This session is archived"] = "这个会话已归档"
@@ -12335,10 +12336,10 @@ object YuyuStrings {
         m["Turn off official Kettu relay?"] = "关闭官方中继？"
         m["Turn off Official Relay?"] = "关闭官方中继？"
         m["Turn off Private Bot below to accept webhooks again."] = "关闭下方「私密 Bot」开关后即可重新接收 Webhook。"
-        m["Turn off remote access?"] = "关闭远程访问？"
     }
 
     private fun fillChunk44(m: MutableMap<String, String>) {
+        m["Turn off remote access?"] = "关闭远程访问？"
         m["Turn off this relay?"] = "关闭此中继？"
         m["Turn off your own relay?"] = "关闭自建中继？"
         m["Turn on"] = "打开"
@@ -12588,10 +12589,10 @@ object YuyuStrings {
         m["Update link"] = "更新链接"
         m["Update memory"] = "更新记忆"
         m["Update needed"] = "需要更新"
-        m["Update needs approval"] = "更新需批准"
     }
 
     private fun fillChunk45(m: MutableMap<String, String>) {
+        m["Update needs approval"] = "更新需批准"
         m["Update on your computer"] = "请到电脑上更新"
         m["Update plan"] = "更新计划"
         m["Update ready"] = "更新已就绪"
@@ -12841,10 +12842,10 @@ object YuyuStrings {
         m["View only is on. Turn it off in Controls."] = "仅观看已打开，可以在「操作」里关掉。"
         m["View only. Ask the agent to change a file."] = "只能查看。要改文件，请让智能体来改。"
         m["View only. To take over, open System Settings → Privacy & Security on the Mac and allow Yuyu Code under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override)."] = "当前只能查看。要接管，请在 Mac「系统设置 → 隐私与安全性」的辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）中允许鱼鱼 Code。"
-        m["View open debugging ports or restart normally."] = "查看已打开的调试端口或正常重启。"
     }
 
     private fun fillChunk46(m: MutableMap<String, String>) {
+        m["View open debugging ports or restart normally."] = "查看已打开的调试端口或正常重启。"
         m["View open debugging ports."] = "查看已打开的调试端口。"
         m["View options"] = "显示选项"
         m["View panorama & recent deliveries"] = "查看全景与近期交付"
@@ -13094,10 +13095,10 @@ object YuyuStrings {
         m["When a workflow step needs review or completes"] = "当工作流步骤需要审阅或完成时"
         m["When an agent finishes replying"] = "当智能体完成回复时"
         m["When an agent in this session uses an app on %@, that one window shows here live, and you can take over."] = "当这个会话里的智能体使用 %@ 上的应用时，那个窗口会实时显示在这里，你可以接管。"
-        m["When an agent needs a decision, approval, or hands something back, it lands here."] = "需要你决定、批准，或交回给你处理的事，都会出现在这里。"
     }
 
     private fun fillChunk47(m: MutableMap<String, String>) {
+        m["When an agent needs a decision, approval, or hands something back, it lands here."] = "需要你决定、批准，或交回给你处理的事，都会出现在这里。"
         m["When an agent pauses and needs your approval or answer"] = "当智能体暂停并等待你批准或回答时"
         m["When idle"] = "完成后重启"
         m["When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen."] = "直连和 P2P 没接通时，由这个赞助节点转发端到端加密的画面。允许后，每次连接都会同时准备好这条线路。节点能看到连接地址、时间和流量，看不到画面。"
@@ -13347,10 +13348,10 @@ object YuyuStrings {
         m["You sign in to %@ on %@"] = "你将在 %2\$@ 上登录 %1\$@"
         m["You sign in to %@ with a code"] = "你将使用验证码登录 %@"
         m["You skipped it"] = "你跳过了"
-        m["You took over %@"] = "你接管了 %@"
     }
 
     private fun fillChunk48(m: MutableMap<String, String>) {
+        m["You took over %@"] = "你接管了 %@"
         m["You took over this terminal"] = "你接管了这个终端"
         m["You used the browser for %@ and handed it back"] = "你用了浏览器 %@，然后交还"
         m["You used the computer for %@ and handed it back"] = "你用了电脑 %@，然后交还"

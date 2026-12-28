@@ -52,11 +52,11 @@ export const YUYU_STRINGS: Strings = {
     session: {
       'computerSetup.accessibility.title': 'Allow {{macControl}}',
       'computerSetup.accessibility.body':
-        'Yuyu Code reads windows and clicks and types through it. System Settings opens {{macControl}}: turn on the switch next to Yuyu Code, then come back here.',
+        'Yuyu Code reads windows and clicks and types through it. System Settings opens {{macControl}}.',
       'computerSetup.accessibility.pane': '{{macControl}}',
       'computerSetup.screen-recording.title': 'Allow {{macScreen}}',
       'computerSetup.screen-recording.body':
-        'Yuyu Code sees what is in a window through its screenshots. System Settings opens {{macScreen}}: turn on the switch next to Yuyu Code, then come back here.',
+        'Yuyu Code sees what is in a window through its screenshots. System Settings opens {{macScreen}}.',
       'computerSetup.screen-recording.pane': '{{macScreen}}',
       ...(!CLOUD_SYNC && {
         'marketPublish.description.delete':
@@ -371,11 +371,11 @@ export const YUYU_STRINGS: Strings = {
     session: {
       'computerSetup.accessibility.title': '允许{{macControl}}',
       'computerSetup.accessibility.body':
-        '鱼鱼 Code 靠它读取窗口、点击和输入。系统设置会打开“{{macControl}}”，在列表里打开鱼鱼 Code 旁边的开关，再回到这里。',
+        '鱼鱼 Code 靠它读取窗口、点击和输入。系统设置会打开“{{macControl}}”。',
       'computerSetup.accessibility.pane': '{{macControl}}',
       'computerSetup.screen-recording.title': '允许{{macScreen}}',
       'computerSetup.screen-recording.body':
-        '鱼鱼 Code 靠截图看清窗口里的内容。系统设置会打开“{{macScreen}}”，在列表里打开鱼鱼 Code 旁边的开关，再回到这里。',
+        '鱼鱼 Code 靠截图看清窗口里的内容。系统设置会打开“{{macScreen}}”。',
       'computerSetup.screen-recording.pane': '{{macScreen}}',
       ...(!CLOUD_SYNC && {
         'marketPublish.description.delete': '这个私有条目及其上传的文件会被永久删除。',

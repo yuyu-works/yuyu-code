@@ -13,6 +13,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
+import { maskCommand } from '@shared/command-preview'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
@@ -34,7 +35,13 @@ import {
   sessionModel,
   waitsForBackground,
 } from '@shared/session-groups'
-import { askedAccessOf, type AgentId, type PermissionKind, type ToolKind } from '@shared/thread'
+import {
+  askedAccessOf,
+  type AgentId,
+  type PendingPermission,
+  type PermissionKind,
+  type ToolKind,
+} from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
@@ -401,6 +408,14 @@ function toolLine(
   return clip(tool.title)
 }
 
+function protectedCommand(tool: PendingTool, permission: PendingPermission): string | undefined {
+  if (permission.commandPreview !== undefined) return permission.commandPreview
+  if (tool.toolKind !== 'execute') return undefined
+  const raw = tool.rawInput ?? tool.title
+  const masked = maskCommand(raw)
+  return masked !== raw ? masked : undefined
+}
+
 function pendingToolLine(
   tool: PendingTool,
   projectPath: string,
@@ -746,6 +761,10 @@ function buildRequest(
           options.filter((option) => answers.has(option.id)),
         )
       }
+      const preview = protectedCommand(tool, permission)
+      if (preview !== undefined) {
+        return permit(islandT('request.tool.execute'), null, shortLines(preview), true, 'part')
+      }
       /** A request that does not say what it is about: the title is the agent's own words. */
       const unsaid = (title: string): BuiltRequest => {
         const words = clip(titleOf(tool))
@@ -878,6 +897,8 @@ function waitingLine(pending: PendingRequest | undefined, projectPath: string): 
         const { server, kind } = pending.permission.elicitation
         return islandT(kind === 'form' ? 'request.form' : 'request.page', { server })
       }
+      const preview = protectedCommand(pending.tool, pending.permission)
+      if (preview !== undefined) return islandT('line.run', { command: clip(preview) })
       return pendingToolLine(
         pending.tool,
         projectPath,

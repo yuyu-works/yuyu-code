@@ -510,6 +510,7 @@ export interface PermissionRequest {
   command?: string;
   /** Additional execution input, such as a directory or environment, beyond the displayed command. */
   commandInput?: string;
+  commandPreview?: string;
   filePath?: string;
   /** Every path of the call. */
   locationPaths?: string[];

@@ -6,6 +6,7 @@ export type HarnessId =
   | 'codex'
   | 'opencode'
   | 'pi'
+  | 'profer'
   | 'auggie'
   | 'codebuddy'
   | 'deepagents'
@@ -68,6 +69,7 @@ export const HARNESS_IDS: readonly HarnessId[] = [
   'codex',
   'opencode',
   'pi',
+  'profer',
   'auggie',
   'codebuddy',
   'deepagents',
