@@ -54,7 +54,12 @@ import com.anzhiyu.yuyucode.android.ui.main.BootClock
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
 import com.anzhiyu.yuyucode.kit.model.ExternalShortcutDestination
 import com.anzhiyu.yuyucode.kit.push.PushNotice
+import com.anzhiyu.yuyucode.kit.yuyu.BootGate
 import java.util.Locale
+
+internal fun AppModel.keepSessionNoticeSplash(elapsedMs: Long): Boolean =
+    elapsedMs < BootGate.LIMIT_MS && !lock.locked.value &&
+        (waitingForSessionNotice || pendingExternalNav.value != null)
 
 /**
  * Kettu Android 主 Activity。
@@ -107,7 +112,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (!BootClock.done && appModel.waitingForSessionNotice) {
                 splash.setKeepOnScreenCondition {
-                    !appModel.lock.locked.value && (appModel.waitingForSessionNotice || appModel.pendingExternalNav.value != null)
+                    appModel.keepSessionNoticeSplash(BootClock.elapsedMs)
                 }
             }
         }

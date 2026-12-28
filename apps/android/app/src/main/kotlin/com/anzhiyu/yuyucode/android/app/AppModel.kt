@@ -647,6 +647,7 @@ class AppModel(val context: Context) {
     /** Latest tab stacks reported by the active Compose navigation host for warm-launch preservation. */
     @Volatile
     private var activeTabStacks: Map<AppSection, List<AppRoute>> = emptyMap()
+    private var hasNavigationSnapshot = false
 
     /** Monotonic counter incremented whenever the visible tab or route stack changes. */
     @Volatile
@@ -2914,11 +2915,12 @@ class AppModel(val context: Context) {
         val next = stacks.mapValues { it.value.toList() }
         openShareCopies.updateRoutes(next)
         if (next != activeTabStacks) {
-            // The first report of empty tab stacks is startup, not a navigation.
-            if (activeTabStacks.isNotEmpty() || next.values.any { it.isNotEmpty() }) pendingSessionNotice = null
+            // The first snapshot can restore pages saved before the notification was tapped.
+            if (hasNavigationSnapshot) pendingSessionNotice = null
             activeTabStacks = next
             navigationEpoch += 1L
         }
+        hasNavigationSnapshot = true
         closeLeftInvitation()
     }
 

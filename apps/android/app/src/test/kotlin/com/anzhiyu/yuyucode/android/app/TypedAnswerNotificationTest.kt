@@ -9,6 +9,7 @@ import androidx.core.app.NotificationCompat
 import com.anzhiyu.yuyucode.android.system.InternalIntentAuth
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import com.anzhiyu.yuyucode.kit.yuyu.BootGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -121,7 +122,30 @@ class TypedAnswerNotificationTest {
     }
 
     @Test
+    fun restoredPagesKeepTheColdTapUntilComputersLoad() = coldStart { model, load ->
+        model.tap(saveAnswer(model))
+        model.updateActiveNavigationSnapshot(mapOf(AppSection.Sessions to listOf(AppRoute.Overview)))
+        load()
+
+        assertEquals(target, model.pendingExternalNav.value?.stack?.last())
+        assertEquals("Monday", requireNotNull(model.hostById(host.id)).sessionModel("session").state.value.draft)
+        assertTrue(system.activeNotifications.isEmpty())
+    }
+
+    @Test
+    fun splashYieldsAtTheBootLimitWithoutDroppingTheTap() = coldStart { model, load ->
+        model.tap(saveAnswer(model))
+        assertTrue(model.keepSessionNoticeSplash(BootGate.LIMIT_MS - 1))
+        assertFalse(model.keepSessionNoticeSplash(BootGate.LIMIT_MS))
+        load()
+
+        assertEquals(target, model.pendingExternalNav.value?.stack?.last())
+        assertFalse(model.keepSessionNoticeSplash(BootGate.LIMIT_MS + 1))
+    }
+
+    @Test
     fun openingAnotherPageSupersedesTheTap() = coldStart { model, load ->
+        model.updateActiveNavigationSnapshot(emptyMap())
         model.tap(saveAnswer(model))
         model.updateActiveNavigationSnapshot(mapOf(AppSection.Sessions to listOf(AppRoute.Overview)))
         load()
@@ -146,6 +170,7 @@ class TypedAnswerNotificationTest {
             requireNotNull(intent.getStringExtra(YuyuNotificationManager.EXTRA_SESSION_ID)),
         )
         val other = AppRoute.Session(SessionRef(host.id, "other"))
+        model.updateActiveNavigationSnapshot(mapOf(AppSection.Sessions to listOf(AppRoute.Overview)))
         assertEquals(null, model.pendingExternalNav.value)
         load()
         assertEquals(other, model.pendingExternalNav.value?.stack?.last())
