@@ -339,7 +339,7 @@ describe('browserLogin', () => {
     }
   })
 
-  it('propagates HTTP error responses from registration unchanged', async () => {
+  it('reports the registration failure kind and HTTP status', async () => {
     const { fetcher } = authorizationServer({
       registerResponse: () =>
         json(
@@ -349,7 +349,7 @@ describe('browserLogin', () => {
     })
     await expect(
       browserLogin({ url: MCP, probe: { kind: 'oauth' }, fetch: fetcher, now: () => 0 }),
-    ).rejects.toThrow(/unsupported redirect_uri/)
+    ).rejects.toThrow(/invalid_client_metadata.*400/)
   })
 
   it('negotiates token_endpoint_auth_method from authorization server metadata', async () => {
@@ -405,19 +405,19 @@ describe('browserLogin', () => {
     }).catch((reason: unknown) => reason)
     expect(error).toBeInstanceOf(Error)
     const message = (error as Error).message
-    expect(message).toContain('auth.example.com')
+    expect(message).toContain('approved OAuth client')
     expect(message).toContain('403')
     expect(message).not.toContain('Unexpected token')
   })
 
-  it('preserves explicit OAuth error_description on HTTP 403 registration responses', async () => {
+  it('reports the registration failure kind on HTTP 403', async () => {
     const { fetcher } = authorizationServer({
       registerResponse: () =>
         json({ error: 'access_denied', error_description: 'workspace policy blocked client' }, 403),
     })
     await expect(
       browserLogin({ url: MCP, probe: { kind: 'oauth' }, fetch: fetcher, now: () => 0 }),
-    ).rejects.toThrow(/workspace policy blocked client/)
+    ).rejects.toThrow(/approved OAuth client.*403/)
   })
 })
 
@@ -583,7 +583,7 @@ describe('renew', () => {
     expect(calls.some((call) => call.method === 'POST')).toBe(false)
   })
 
-  it('treats HTTP 200 OAuth error payloads as RenewalRefused with the real error details', async () => {
+  it('reports the renewal failure kind on HTTP 200', async () => {
     const githubSign: SignIn = {
       v: 1,
       url: 'https://api.githubcopilot.com/mcp/',
@@ -616,10 +616,7 @@ describe('renew', () => {
 
     const error = await renew(githubSign, fetcher, () => 5_000).catch((reason: unknown) => reason)
     expect(error).toBeInstanceOf(RenewalRefused)
-    expect((error as RenewalRefused).log).toContain('incorrect_client_credentials')
-    expect((error as RenewalRefused).log).toContain(
-      'The client_id and/or client_secret passed are incorrect.',
-    )
+    expect((error as RenewalRefused).log).toBe('incorrect_client_credentials HTTP 200')
 
     const { fetcher: noDesc } = authorizationServer()
     const badRefresh = (async (input: string | URL | Request, init?: RequestInit) =>
@@ -639,10 +636,10 @@ describe('renew', () => {
         : fetcher(input, init)) as typeof fetch
     const error = await renew(sign, nonStandard, () => 0).catch((reason: unknown) => reason)
     expect(error).toBeInstanceOf(RenewalRefused)
-    expect((error as RenewalRefused).log).toContain('bad_refresh_token (Refresh token revoked)')
+    expect((error as RenewalRefused).log).toContain('bad_refresh_token HTTP 400')
   })
 
-  it('keeps transient OAuth errors returned on HTTP 200 retryable while preserving error details', async () => {
+  it('reports the transient failure kind on HTTP 200', async () => {
     const { fetcher } = authorizationServer()
     const transient = (async (input: string | URL | Request, init?: RequestInit) =>
       new URL(String(input)).pathname === '/token'
@@ -651,7 +648,7 @@ describe('renew', () => {
     const error = await renew(sign, transient, () => 0).catch((reason: unknown) => reason)
     expect(error).toBeInstanceOf(Error)
     expect(error).not.toBeInstanceOf(RenewalRefused)
-    expect((error as Error).message).toBe('temporarily_unavailable (Maintenance window)')
+    expect((error as Error).message).toContain('temporarily_unavailable HTTP 200')
   })
 
   it('transitions MarketConnectionsService to needs-reconnect and stops retrying on HTTP 200 refusal', async () => {
@@ -726,7 +723,9 @@ describe('renew', () => {
     })
     expect(logs.some((line) => line.includes('incorrect_client_credentials'))).toBe(true)
     expect(logs.some((line) => line.includes('trying again'))).toBe(false)
-    expect(kept['github-mcp']).toBeTruthy()
+    expect(JSON.parse(kept['github-mcp']!)).toMatchObject({
+      reconnect: 'incorrect_client_credentials HTTP 200',
+    })
 
     // Advancing past the 30s retry window must not trigger further refresh attempts.
     now += 60_000
@@ -865,6 +864,7 @@ describe('deviceLogin', () => {
     sleep?: () => Promise<void>,
     openBrowser?: () => Promise<boolean>,
   ) {
+    const log = vi.fn()
     const changed = vi.fn()
     const keep = vi.fn()
     const server: MarketServer = {
@@ -884,7 +884,7 @@ describe('deviceLogin', () => {
       },
     }
     const service = new MarketConnectionsService({
-      log: () => {},
+      log,
       servers: () => [server],
       headers: () => ({}),
       keep,
@@ -895,8 +895,63 @@ describe('deviceLogin', () => {
     })
     const saved: SignIn = { v: 1, url: GITHUB_MCP, savedAt: 1, kind: 'open', account: null }
     service.load({ [server.id]: JSON.stringify(saved) })
-    return { service, server, changed, keep }
+    return { service, server, changed, keep, log }
   }
+
+  const sample = 'https://auth.example.com/authorize?code=sample-code&state=sample-state'
+
+  it('reports the failure kind and HTTP status for sign-in requests', async () => {
+    const { fetcher } = fakeFetch({
+      [`POST ${GITHUB_MCP}`]: () => {
+        throw Object.assign(new TypeError(sample), { status: 503 })
+      },
+    })
+    const { service, server } = signIns('browser', fetcher)
+    for (const request of [
+      () => service.detect(GITHUB_MCP, {}),
+      () => service.connect(server.id),
+    ]) {
+      const error = await request().catch((reason: Error) => reason)
+      expect(error).toMatchObject({ message: expect.stringMatching(/network.*503/i) })
+      expect(String(error)).not.toContain('sample-code')
+    }
+  })
+
+  it('reports the failure kind and HTTP status for device sign-in', async () => {
+    const { fetcher } = github([{ error: 'invalid_grant', error_description: sample }])
+    const { service, server, changed, keep, log } = signIns('device', fetcher, async () => {})
+    const { loginId } = await service.connect(server.id)
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled())
+    const message = expect.stringMatching(/invalid_grant.*200/)
+    expect(changed).toHaveBeenCalledWith(server.id, { state: 'error', message }, loginId, message)
+    expect(log).toHaveBeenCalledWith('warn', message)
+    expect(JSON.stringify([log.mock.calls, changed.mock.calls])).not.toContain('sample-code')
+    expect(keep).not.toHaveBeenCalled()
+  })
+
+  it('reports the failure kind and HTTP status for browser sign-in', async () => {
+    const { fetcher } = authorizationServer()
+    const { service, server, changed, log } = signIns('browser', fetcher, undefined, async () => {
+      throw Object.assign(new Error(sample), { statusCode: 502 })
+    })
+    if (server.spec.type !== 'http') throw new Error('expected HTTP')
+    server.spec.url = MCP
+    const start = await service.connect(server.id, { openOnHost: true })
+    if (start.kind !== 'browser') throw new Error('expected browser')
+    expect(start.openedOnHost).toBe(false)
+    expect(await service.openConnect(start.loginId)).toEqual({ opened: false })
+    const page = new URL(start.url)
+    const callback = new URL(page.searchParams.get('redirect_uri')!)
+    callback.searchParams.set('state', page.searchParams.get('state')!)
+    callback.searchParams.set('error', 'invalid_scope')
+    callback.searchParams.set('error_description', sample)
+    const html = await (await fetch(callback)).text()
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled())
+    expect(JSON.stringify([log.mock.calls, changed.mock.calls, html])).not.toContain('sample-code')
+    expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('502'))
+    expect(html).toContain('invalid_scope')
+    expect(changed.mock.calls[0]![3]).toContain('invalid_scope')
+  })
 
   it('never saves a cancelled browser result or cancels an already saved result', async () => {
     const { fetcher } = fakeFetch({ [`POST ${GITHUB_MCP}`]: () => json({}) })

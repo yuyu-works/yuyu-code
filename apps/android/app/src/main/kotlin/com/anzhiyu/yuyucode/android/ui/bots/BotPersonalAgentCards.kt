@@ -3153,6 +3153,7 @@ fun PersonalAgentHandoffResultCard(
  * Strip displaying locally queued or failed shares targeting this Bot, and files that wait to join its draft.
  * [namesBot] tells whom each one is for, where the page does not.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PendingBotSharesStrip(
     items: List<PendingBotShare>,
@@ -3163,6 +3164,7 @@ fun PendingBotSharesStrip(
     namesBot: Boolean = false,
 ) {
     if (items.isEmpty()) return
+    val clipboard = LocalClipboardManager.current
     val colors = Palette.colors
 
     Column(
@@ -3233,19 +3235,23 @@ fun PendingBotSharesStrip(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (failed) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                ShareAction(YuyuStrings.t("Retry"), colors.control) { onRetry(item.id) }
+                                val text = item.text.trim()
+                                if (text.isNotEmpty()) {
+                                    ShareAction(YuyuStrings.t("Copy text"), colors.ink2) {
+                                        clipboard.setText(AnnotatedString(text))
+                                    }
+                                }
+                                ShareAction(YuyuStrings.t("Remove"), colors.dangerStrong) { onCancel(item.id) }
+                            }
+                        }
                     }
-                    if (!sending && (failed || (isOnline && !forDraft))) {
-                        Text(
-                            text = if (failed) YuyuStrings.t("Try again") else YuyuStrings.t("Send now"),
-                            style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.control,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .clickable { onRetry(item.id) }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
-                    }
-                    if (!sending) {
+                    if (!sending && !failed) {
+                        if (isOnline && !forDraft) {
+                            ShareAction(YuyuStrings.t("Send now"), colors.control) { onRetry(item.id) }
+                        }
                         val removeDesc = YuyuStrings.t("Cancel")
                         Box(
                             modifier = Modifier
@@ -3265,4 +3271,17 @@ fun PendingBotSharesStrip(
             }
         }
     }
+}
+
+@Composable
+private fun ShareAction(label: String, color: Color, onClick: () -> Unit) {
+    Text(
+        text = label,
+        style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+        color = color,
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+    )
 }

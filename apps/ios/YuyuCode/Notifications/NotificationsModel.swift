@@ -159,6 +159,7 @@ final class NotificationsModel {
   }
 
   @ObservationIgnored private(set) weak var app: AppModel?
+  @ObservationIgnored var subscriptionTap: SubscriptionAlertTap?
   // A standalone account can outlive a cold wake or a switch to another server.
   @ObservationIgnored private nonisolated let answerGeneration = Mutex(0)
 
@@ -307,6 +308,7 @@ final class NotificationsModel {
 
   /// Resets cached per-host notification state when switching server instances.
   func resetForInstanceSwitch() {
+    clearSubscriptionAlerts()
     answerGeneration.withLock { $0 += 1 }
     lastOverview = nil
     for task in followed.values { task.cancel() }
@@ -664,6 +666,23 @@ final class NotificationsModel {
       let summary = host.summaries[sessionId]
     else { return (nil, false) }
     return (summary.origin, summary.parentId != nil)
+  }
+
+  /// Direct pairings can survive sign-out, so a host sweep alone cannot retire these alerts.
+  func clearSubscriptionAlerts(signedBy signer: String? = nil) {
+    if signer == nil { subscriptionTap?.cancel() }
+    let through = Date.now
+    Task {
+      let center = UNUserNotificationCenter.current()
+      let opener = PushOpener.shared()
+      let ids = await center.deliveredNotifications().compactMap { item -> String? in
+        guard item.date <= through, let notice = Self.notice(of: item.request.content, opener: opener),
+          notice.kind == .subscriptionExpiry, signer == nil || signer == notice.host
+        else { return nil }
+        return item.request.identifier
+      }
+      if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+    }
   }
 
   private func tidy() async {

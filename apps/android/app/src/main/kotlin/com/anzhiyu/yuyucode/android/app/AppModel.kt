@@ -647,6 +647,7 @@ class AppModel(val context: Context) {
     /** Latest tab stacks reported by the active Compose navigation host for warm-launch preservation. */
     @Volatile
     private var activeTabStacks: Map<AppSection, List<AppRoute>> = emptyMap()
+    private var hasNavigationSnapshot = false
 
     /** Monotonic counter incremented whenever the visible tab or route stack changes. */
     @Volatile
@@ -689,6 +690,7 @@ class AppModel(val context: Context) {
     /** True once visible host models have been populated from [knownHostStore] or demo fixtures. */
     @Volatile
     private var visibleHostsInitialized: Boolean = false
+    private var visibleHostsAccountId: String? = null
 
     private data class PendingWidgetSync(
         val sessionsSnapshot: WidgetSessionsSnapshot,
@@ -903,6 +905,7 @@ class AppModel(val context: Context) {
         }
         scope.launch {
             lock.locked.drop(1).collect {
+                resumeSessionNotice()
                 updateReadAheadEligibility()
             }
         }
@@ -1213,12 +1216,52 @@ class AppModel(val context: Context) {
         return TypedAnswerOwner(activeScope.instance.key, accountId, HexCodec.encode(host.publicKey), host.signingId)
     }
 
+    private var pendingSessionNotice: (() -> Unit)? = null
+    private var restoredTypedAnswerToken: String? = null
+    internal val waitingForSessionNotice: Boolean get() = pendingSessionNotice != null
+
+    // The session screen remembers its first host lookup, including a missing computer.
+    fun openSessionNotice(hostId: String, sessionId: String) {
+        whenSessionReady { openExternalSession(hostId, sessionId) }
+    }
+
     fun openTypedAnswer(hostId: String, sessionId: String, requestId: String, token: String) {
-        typedAnswers.open(hostId, sessionId, requestId, token) { text ->
-            val host = hostModels[hostId] ?: return@open false
-            openExternalSession(hostId, sessionId)
-            host.sessionModel(sessionId).fillEmptyDraft(text)
+        if (restoredTypedAnswerToken == token) return
+        // Keep just the tap across recreation. Read the text and check its owner at delivery.
+        whenSessionReady {
+            val host = hostModels[hostId]
+            val opened = host != null && typedAnswers.open(hostId, sessionId, requestId, token) { text ->
+                openExternalSession(hostId, sessionId)
+                val filled = host.sessionModel(sessionId).fillEmptyDraft(text)
+                if (filled) restoredTypedAnswerToken = token
+                filled
+            }
+            if (!opened) {
+                // Reconcile by token: another reply may now use the same notification ID.
+                typedAnswers.sync()
+                showToast(YuyuStrings.t("This item is no longer available."))
+            }
         }
+    }
+
+    private fun whenSessionReady(open: () -> Unit) {
+        pendingExpiry = null
+        pendingBackfillSession = null
+        consumePendingRoute()
+        consumePendingExternalNav()
+        pendingSessionNotice = open
+        resumeSessionNotice()
+    }
+
+    private fun resumeSessionNotice() {
+        val open = pendingSessionNotice ?: return
+        val status = account.status.value
+        if (!visibleHostsInitialized || status is AccountStatus.SigningIn ||
+            visibleHostsAccountId != status.accountOrNull?.profile?.id ||
+            lock.locked.value || lock.obscured.value
+        ) return
+        pendingSessionNotice = null
+        open()
     }
 
     /**
@@ -1687,6 +1730,8 @@ class AppModel(val context: Context) {
         botCatchUpJobs.clear()
         subscriptionAlerts?.clear()
         pendingExpiry = null
+        pendingSessionNotice = null
+        visibleHostsInitialized = false
         val previousHostIds = hostModels.keys.toList()
         for (id in previousHostIds) {
             pairingRequests.onHostDropped(id)
@@ -1908,7 +1953,9 @@ class AppModel(val context: Context) {
             )
         }
         visibleHostsInitialized = true
+        visibleHostsAccountId = currentAccountId
         typedAnswers.syncIfNeeded()
+        resumeSessionNotice()
         subscriptionAlerts?.reconcile(subscriptionHosts())
         pendingExpiry?.let { notice ->
             pendingExpiry = null
@@ -2257,6 +2304,7 @@ class AppModel(val context: Context) {
         val previous = _state.value.section
         _state.update { it.copy(section = section, computerMenuOpen = false) }
         if (previous != section) {
+            pendingSessionNotice = null
             navigationEpoch += 1L
         }
     }
@@ -2847,6 +2895,7 @@ class AppModel(val context: Context) {
     }
 
     fun navigateTo(route: AppRoute) {
+        pendingSessionNotice = null
         _navigationQueue.value = route
     }
 
@@ -2866,9 +2915,12 @@ class AppModel(val context: Context) {
         val next = stacks.mapValues { it.value.toList() }
         openShareCopies.updateRoutes(next)
         if (next != activeTabStacks) {
+            // The first snapshot can restore pages saved before the notification was tapped.
+            if (hasNavigationSnapshot) pendingSessionNotice = null
             activeTabStacks = next
             navigationEpoch += 1L
         }
+        hasNavigationSnapshot = true
         closeLeftInvitation()
     }
 
@@ -2962,6 +3014,7 @@ class AppModel(val context: Context) {
         routineIdHint: String? = null,
         routineNameHint: String? = null,
     ) {
+        pendingSessionNotice = null
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
@@ -3710,6 +3763,7 @@ class AppModel(val context: Context) {
 
     /** Drops a link that is still waiting for its computer, for the user or for what is opened after it. */
     fun cancelIncomingLink() {
+        pendingSessionNotice = null
         incomingLinkJob?.cancel()
     }
 
@@ -4286,6 +4340,7 @@ class AppModel(val context: Context) {
         companyServerMonitor.setInFront(true)
         if (activeScope.instance.isOfficial) teams.readSoon()
         knownHostStore.open()
+        resumeSessionNotice()
         pairingRequests.expire()
         refreshOwnRelayDiscoveries()
         syncOwnRelays()

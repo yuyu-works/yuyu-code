@@ -12,12 +12,13 @@ import {
 } from '../main/ets/index.ts';
 import { peerSystem, sdp } from './rd-p2p-fixture.mjs';
 
-async function until(predicate) {
-  for (let i = 0; i < 2000; i++) {
-    if (predicate()) return;
+async function until(predicate, condition = predicate) {
+  // The fixture can advance Date and setTimeout. Keep the deadline on real time.
+  const deadline = performance.now() + 5000;
+  while (!predicate()) {
+    if (performance.now() >= deadline) assert.fail(`Timed out waiting for ${condition}`);
     await delay(1);
   }
-  assert.fail('Path state did not settle');
 }
 
 function gate() {
@@ -216,7 +217,7 @@ async function clocked(t, trips, config = {}) {
   f.until = predicate => until(() => {
     t.mock.timers.tick(0);
     return predicate();
-  });
+  }, predicate);
   // Lets time pass, and a comparison due by then and the move it may end in come to their end.
   f.pass = async ms => {
     t.mock.timers.tick(ms);
