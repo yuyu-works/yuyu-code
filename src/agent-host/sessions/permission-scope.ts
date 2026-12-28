@@ -169,7 +169,8 @@ export class SessionPermissionScope {
     // A plan, user question and an MCP server's request are the user's to answer, whatever the scope.
     if (request.plan !== undefined || request.elicitation || request.questions) return null
     if (request.unlisted || request.askedByPlugin) return null
-    if (request.mustAsk) return null
+    // Full access asks nothing, so there the agent's own ask rules do not count either.
+    if (request.mustAsk && !allowOutsideReads) return null
     const entry = live.thread.byId[request.toolEntryId]
     if (entry?.kind !== 'tool') return null
     if (live.record.origin === 'bot_work' && request.risk === 'destructive') {
@@ -190,13 +191,12 @@ export class SessionPermissionScope {
    * - `ask`: never auto-approves; always prompts the user.
    * - `null` (legacy task without a policy): falls back to non-risky in-workspace `STEP_SCOPE`.
    */
-  stepAnswer(live: Live, request: PermissionRequest): string | null {
+  stepAnswer(live: Live, request: PermissionRequest, fullAccessRoutine: boolean): string | null {
     if (
       request.plan !== undefined ||
       request.elicitation ||
       request.questions ||
       request.nonBlocking ||
-      request.mustAsk ||
       request.askedByPlugin
     ) {
       return null
@@ -210,10 +210,10 @@ export class SessionPermissionScope {
       policy,
     })
     if (level === 'full-access') {
-      if (live.record.origin !== 'routine' || request.risk === 'destructive') return null
+      if (!fullAccessRoutine) return null
       return request.options.find((option) => option.kind === 'allow_once')?.id ?? null
     }
-    if (level === 'ask') return null
+    if (request.mustAsk || level === 'ask') return null
     if (entry?.kind !== 'tool') return null
     const heuristicRisky = riskyRequest(entry.toolKind, entry.rawInput, request.shell)
     if (request.risk === 'destructive' || request.risk === 'risky' || heuristicRisky) {

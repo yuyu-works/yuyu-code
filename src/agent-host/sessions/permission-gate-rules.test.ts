@@ -554,7 +554,7 @@ describe('mustAsk vs askedByPlugin across permission auto-allow gates', () => {
     ).toBe('waits')
   })
 
-  it('standalone routine: read roots and full access respect explicit prompts', async () => {
+  it('standalone routine: readRoots block mustAsk, full access only askedByPlugin', async () => {
     const h = await launch()
     const run = await h.sessions.createRun({
       agentId: 'claude-code',
@@ -584,6 +584,7 @@ describe('mustAsk vs askedByPlugin across permission auto-allow gates', () => {
       ),
     ).toBe('waits')
 
+    // Full access asks nothing by itself, the agent's own ask rules included; a plugin still does.
     const fullRun = await h.sessions.createRun({
       agentId: 'claude-code',
       projectPath: repo,
@@ -602,13 +603,13 @@ describe('mustAsk vs askedByPlugin across permission auto-allow gates', () => {
     expect(await h.askOnce(fullRun.id, makeRequest('fr-plain', 'read', [outsideFile]))).toEqual({
       optionId: 'allow-once',
     })
-    expect(await h.askOnce(fullRun.id, frMust)).toBe('waits')
+    expect(await h.askOnce(fullRun.id, frMust)).toEqual({ optionId: 'allow-once' })
     expect(await h.askOnce(fullRun.id, frPlugin)).toBe('waits')
   })
 
   it.each([
-    ["waits in a Bot's with full access", true, 'antigravity', ANTIGRAVITY_FULL_ACCESS],
-    ["waits in a Bot's with full access", true, 'claude-code', 'bypassPermissions'],
+    ["passes in a Bot's with full access", true, 'antigravity', ANTIGRAVITY_FULL_ACCESS],
+    ["passes in a Bot's with full access", true, 'claude-code', 'bypassPermissions'],
     ["waits in a Bot's held to commands", true, 'antigravity', 'default'],
     ['waits in one held to commands', false, 'antigravity', 'default'],
   ] as const)('routine runs: mustAsk %s', async (_name, bot, agentId, mode) => {
@@ -655,8 +656,11 @@ describe('mustAsk vs askedByPlugin across permission auto-allow gates', () => {
       return answers
     }
     if (full) expect(await told({})).toEqual(Array(3).fill({ optionId: 'allow-once' }))
-    expect(await told({ mustAsk: true })).toEqual(Array(3).fill('waits'))
-    expect(await told({ risk: 'destructive' })).toEqual(Array(3).fill('waits'))
+    const destructive = await told({ risk: 'destructive' })
+    if (bot) expect(destructive).toEqual(Array(3).fill('waits'))
+    else expect(destructive[2]).toEqual({ optionId: 'allow-once' })
+    const answer = full ? { optionId: 'allow-once' } : 'waits'
+    expect(await told({ mustAsk: true })).toEqual(Array(3).fill(answer))
     expect(await told({ askedByPlugin: true })).toEqual(Array(3).fill('waits'))
   })
 
