@@ -1859,7 +1859,7 @@ export class BotManager {
 
   private async doDispose(): Promise<void> {
     this.disposed = true
-    this.roleTurns.dispose()
+    const reviews = this.roleTurns.dispose()
     this.webhookSessions.reserved.clear()
     const olderCalls = this.webhookCalls.forOlder()
     if (this.loaded) {
@@ -1960,6 +1960,7 @@ export class BotManager {
       HANDOVER_END_MS,
     )
     await Promise.all([
+      reviews,
       this.drainWrites(),
       handedOver.then(() => this.drainWrites()),
       this.channels.dispose(),
@@ -17977,7 +17978,7 @@ export class BotManager {
   /** Settles active requests as failed if a local work session disappears mid-run, and drops already-ended records. */
   async onLocalSessionRemoved(sessionId: string): Promise<void> {
     if (!this.loaded || this.disposed) return
-    await this.roleTurns.finish(sessionId)
+    void this.roleTurns.finish(sessionId).catch((error) => this.deps.log('warn', String(error)))
     this.memoryProposals.drop(sessionId)
     const affected = [...this.requests.values()].filter(
       (r) =>
@@ -18017,8 +18018,10 @@ export class BotManager {
     worker?: BotWorker
   }): Promise<void> {
     if (!this.loaded) return
-    const review = !this.disposed && this.roleTurns.update(update)
-    if (review) await review.catch((error) => this.deps.log('warn', String(error)))
+    // Only prompt dispatch waits for the baseline. Apply summaries in arrival order.
+    if (!this.disposed) {
+      void this.roleTurns.update(update)?.catch((error) => this.deps.log('warn', String(error)))
+    }
     if (this.awayWorkOf(update.sessionId)) await this.recallWorkOf(update.sessionId)
     const mainBotId = this.botIdOfMainSession(update.sessionId)
     const chatBotId = mainBotId ? null : this.botIdOfChat(update.sessionId)

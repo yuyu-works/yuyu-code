@@ -179,8 +179,10 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
       roleMarkdown: 'approved',
     })
     const sessionId = await manager.ensureMainSession(id)
-    const turn = (status: string, workPending = false) =>
-      manager.onLocalSessionUpdate({ sessionId, status, permissionCount: 0, workPending })
+    const turn = async (status: string, workPending = false) => {
+      await manager.onLocalSessionUpdate({ sessionId, status, permissionCount: 0, workPending })
+      await manager.roleTurns.settled()
+    }
     await turn('running')
     return { id, sessionId, turn, file: roleFileOf(id) }
   }
@@ -394,6 +396,41 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     expect((await manager.get(id)).roleMarkdown).toBe('approved')
     await manager.onLocalSessionUpdate({ sessionId: 'child', status: 'ready', permissionCount: 0 })
     expect((await manager.get(id)).roleProposal?.markdown).toBe('child draft')
+  })
+
+  it('finishes an unchanged outside role without another Bot update', async () => {
+    const { sessionId } = await roleTurn()
+    events = []
+    await manager.roleTurns.finish(sessionId)
+    expect(events.filter((event) => event.type === 'bot.changed')).toHaveLength(0)
+  })
+
+  it('queues the next baseline behind a finishing outside turn', async () => {
+    const { id, file, sessionId } = await roleTurn()
+    await writeFile(file, 'first draft')
+    const ended = manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    await manager.roleTurns.begin(sessionId, 'outside')
+    expect(await readFile(file, 'utf8')).toBe('approved')
+    expect((await manager.get(id)).roleProposal?.markdown).toBe('first draft')
+    await writeFile(file, 'next draft')
+    await manager.roleTurns.finish(sessionId)
+    await ended
+    const view = await manager.get(id)
+    expect(view.roleMarkdown).toBe('approved')
+    expect(view.roleProposal?.markdown).toBe('next draft')
+  })
+
+  it('saves a proposal when the host closes during session removal', async () => {
+    const { id, file, sessionId } = await roleTurn()
+    await writeFile(file, 'last draft')
+    const removed = manager.onLocalSessionRemoved(sessionId)
+    await manager.dispose()
+    expect(await readFile(file, 'utf8')).toBe('approved')
+    await removed
+    await startManager()
+    const view = await manager.get(id)
+    expect(view.roleMarkdown).toBe('approved')
+    expect(view.roleProposal?.markdown).toBe('last draft')
   })
 
   it('keeps a proposal through another turn and a restart', async () => {
