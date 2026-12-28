@@ -33,7 +33,12 @@ import type { AgentId } from '@shared/thread'
 import { listingIdOf } from '@shared/market-community'
 import type { MarketInspectItem } from '@shared/market-inspect'
 import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
-import { applyMarketServerChange, type MarketServerChangeResult } from '@shared/mcp-server-edit'
+import type { McpProjects } from '@shared/mcp-insight'
+import {
+  applyMarketServerChange,
+  mcpProjectsEdit,
+  type MarketServerChangeResult,
+} from '@shared/mcp-server-edit'
 import type { PluginReportCategory, PluginReportInput } from '@shared/plugin-recalls'
 import type { InstalledYuyuPlugin } from '@shared/plugins'
 import { applyListEdit, type ListEdit } from '@shared/settings'
@@ -248,6 +253,23 @@ export function changeServer(
 
 export async function setServerOn(scope: HostScope, id: string, on: boolean): Promise<boolean> {
   return (await changeServer(scope, id, (server) => ({ ...server, on }))).ok
+}
+
+/** Compare against the server shown. A whole-list retry on an older host would lose that check. */
+export async function setServerProjects(
+  scope: HostScope,
+  server: MarketServer,
+  projects: McpProjects | null,
+): Promise<boolean> {
+  try {
+    await scope.useSettingsStore.getState().update({
+      marketplace: { mcpProjects: mcpProjectsEdit(server, projects) },
+    })
+    return true
+  } catch (error) {
+    warn(t('toast.changeFailed', { name: serverTitle(scope, server), error: errorMessage(error) }))
+    return false
+  }
 }
 
 /** How Kettu runs the server; a setting back at its default is dropped. */

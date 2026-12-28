@@ -2853,6 +2853,114 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(grant).toHaveBeenCalledTimes(grants ? 0 : 1)
   })
 
+  it('points to the archive when retrying registration of an archived project', async () => {
+    const h = createHarness()
+    const path = OTHER_FOLDER.requestedProjectPath!
+    const project = { name: 'Docs', path, archivedAt: 1, lastOpenedAt: 0, missing: false }
+    const apply = vi.fn()
+    const ask = vi.fn()
+    const tools = new BotTools({
+      ...h.deps,
+      botIdOfSession: () => OTHER_FOLDER.botId,
+      inspectRegisterProject: async () => ({ kind: 'already_registered', project }),
+      applyTargetAccessGrant: apply,
+      askTargetAccess: ask,
+    })
+    const result = await tools.call(h.caller, REGISTER_PROJECT, { path, reason: 'Read docs' })
+    expect(result.structuredContent).toMatchObject({ outcome: 'already_registered', project })
+    expect(resultText(result)).toMatch(/restore.*archive/i)
+    expect(apply).not.toHaveBeenCalled()
+    expect(ask).not.toHaveBeenCalled()
+  })
+
+  it.each(['direct', 'card', 'folder', 'archived', 'unsaved'])(
+    'reports an incomplete registration without unlocking a project (%s)',
+    async (source) => {
+      const h = createHarness()
+      const path = OTHER_FOLDER.requestedProjectPath!
+      const card = { ...OTHER_FOLDER, requestedFolder: true as const, level: 'read' as const }
+      const recorded = vi.fn()
+      const applied = {
+        host: {
+          hostId: null,
+          name: 'This Mac',
+          platform: 'darwin' as const,
+          self: true,
+          online: true,
+          agents: [],
+          projects: [],
+          load: { cpuPct: null, memPct: null, workingSessions: 0 },
+        },
+        projectMode: 'selected_projects' as const,
+        unlockedProjects: [],
+        level: 'read' as const,
+        registrationIncomplete: true as const,
+        ...(source === 'unsaved' ? { grantSaved: false as const } : {}),
+        registrationStatus: {
+          availableLevel: source === 'folder' || source === 'archived' ? ('read' as const) : null,
+          ...(source === 'archived' ? { archived: true as const } : {}),
+        },
+      }
+      const apply = vi.fn(async () => applied)
+      const tools = new BotTools({
+        ...h.deps,
+        botIdOfSession: () => card.botId,
+        gate: (_id, action) => gateFor(source === 'direct' ? 'full' : 'ask', action, true),
+        inspectRegisterProject: async () => ({ kind: 'ask', grants: true, card }),
+        inspectTargetAccess: async () => ({ kind: 'ask', card }),
+        recordTargetAccessApplied: recorded,
+        applyTargetAccessGrant: apply,
+        askTargetAccess: () => ({
+          entryId: 'card',
+          answer: Promise.resolve({
+            decision: 'allow_permanent' as const,
+            projectMode: applied.projectMode,
+            projectPaths: [path],
+            applied,
+          }),
+        }),
+      })
+      const result =
+        source === 'folder'
+          ? await tools.call(h.caller, REQUEST_BOT_TARGET_ACCESS, {
+              projectPath: path,
+              hostId: null,
+              reason: 'Read docs',
+            })
+          : await tools.call(h.caller, REGISTER_PROJECT, { path, reason: 'Read docs' })
+      expect(result.isError).toBe(true)
+      expect(result.structuredContent).toMatchObject({
+        outcome: 'registration_incomplete',
+        grantSaved: source !== 'unsaved',
+        accessRetained: source === 'folder' || source === 'archived',
+        availableLevel: applied.registrationStatus.availableLevel,
+        projectPath: path,
+        promotedProject: false,
+        level: 'read',
+        unlockedProjects: [],
+      })
+      if (source === 'archived') {
+        expect(resultText(result)).toMatch(/restore.*archive/i)
+        expect(resultText(result)).not.toMatch(/retry/i)
+      } else {
+        if (source === 'unsaved') expect(resultText(result)).not.toMatch(/grant was saved/i)
+        expect(resultText(result)).toMatch(/retry.*register_project/i)
+        if (source !== 'folder') expect(resultText(result)).toMatch(/not currently available/i)
+      }
+      expect(apply).toHaveBeenCalledTimes(source === 'direct' ? 1 : 0)
+      if (source === 'direct') {
+        expect(recorded).toHaveBeenCalledWith(h.caller.sessionId, card, {
+          decision: 'allow_permanent',
+          projectMode: 'selected_projects',
+          projectPaths: [path],
+          level: 'read',
+          registrationIncomplete: true,
+          registrationStatus: { availableLevel: null },
+        })
+      }
+    },
+  )
+
   it.each(['grant', 'inherited', 'cleanup', 'revoked', 'sidebar revoked', 'failed'])(
     'reviews direct project registration through commit (%s)',
     async (phase) => {
