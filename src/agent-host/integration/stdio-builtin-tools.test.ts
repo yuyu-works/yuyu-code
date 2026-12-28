@@ -23,6 +23,8 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/agents'
 import type { MarketServer } from '@shared/marketplace'
+import { REPLY_CARD_KINDS } from '@shared/reply-cards'
+import { MARKETPLACE_CARDS } from '@shared/yuyu/features'
 import { takesOwnServer } from '@shared/own-server'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
@@ -333,6 +335,35 @@ const worksFor = async (client: Client): Promise<unknown> =>
 
 /** What tells an agent of the tools, so a message without it promises none. */
 const GUIDE = /own tools are on the kettu MCP server/
+
+it('follows the built-in reply card setting in each new session', async () => {
+  expect(MARKETPLACE_CARDS).toBe(false)
+  const { host, open, prepare, update, window, scripted } = await start()
+  const service = host.host.artifactService
+  const cards = service['deps'].replyCards!
+  await update({ replyCards: 'auto' })
+  const automatic = await (await open()).chat('Compare the results')
+  for (const kind of REPLY_CARD_KINDS) expect(automatic).toContain(`ui ${kind}`)
+  expect(automatic).toContain('Use one without being asked')
+  expect(automatic).not.toMatch(/ui [\w-]+\//)
+  expect(cards()).toEqual({ mode: 'auto', offers: [] })
+  const client = await bridge(scripted.asked.at(-1)!.servers[0])
+  expect((await client.listTools()).tools.map(({ name }) => name)).not.toContain('save_card')
+  await client.close()
+  await expect(window.request('cards.list', undefined)).rejects.toMatchObject({
+    code: 'unknown_method',
+  })
+
+  const prepared = await prepare()
+  const before = scripted.asked.length
+  await update({ replyCards: 'off' })
+  expect(await (await open(prepared)).chat('Compare the results')).not.toContain('ui chart')
+  expect(scripted.asked.length).toBeGreaterThan(before)
+  await update({ replyCards: 'ask' })
+  const requested = await (await open()).chat('Draw a chart')
+  expect(requested).toContain('Use one only when the user asks')
+  expect(requested).toContain('ui chart')
+})
 
 it('hands a stdio-only agent a bridge as a session starts, and another as it loads', async () => {
   const { chat, reopen, scripted } = await start({}, { agentId: 'kimi' })
