@@ -50,7 +50,7 @@ const workflow = { hostId: 'h1', id: 'build', name: 'Build notes', approval: 'ap
   workflow: { name: 'Build notes', description: '', steps } };
 const mode = { id: 'mode', category: 'mode', value: 'plan', choices: [{ value: 'plan', name: 'Plan' }] };
 
-async function route({ parity = true, workflows = [workflow], language = 'en', disk = new Map(), availableRoles } = {}) {
+async function route({ parity = kit.IOS_PARITY_UI, workflows = [workflow], language = 'en', disk = new Map(), availableRoles } = {}) {
   const parts = components(parity, availableRoles);
   const account = { sessionGeneration: 1, state: { status: 'signedOut' } };
   const lock = { lockCount: 0, isLocked: false };
@@ -157,9 +157,8 @@ test('a refused or unsent session start can be retried without asking for a rece
   }
 });
 
-test('the default tree keeps the segmented header, blocks and one editor without the parity page', async () => {
-  assert.equal(kit.IOS_PARITY_UI, false);
-  const { page } = await route({ parity: kit.IOS_PARITY_UI });
+test('the disabled layout keeps the segmented header, blocks and one editor without the parity page', async () => {
+  const { page } = await route({ parity: false });
   for (const name of ['YuyuSegmented', 'NewSessionCompactHero', 'NewSessionComputerBlock', 'NewSessionProjectBlock',
     'NewSessionAgentBlock', 'NewSessionComposer', 'ComposerMenuLayer', 'TextArea']) {
     assert.equal(all(page, name).length, 1, name);
@@ -181,7 +180,7 @@ test('recent work wraps the relative time separately and reserves room for View 
   assert.equal(link.width[0], '44%');
 });
 
-test('the opening keeps recent sessions, individual artifacts, the library and incoming shares', async () => {
+test('the default opening keeps recent sessions, individual artifacts, the library and incoming shares', async () => {
   const { page, events, press } = await route();
   page.inbox = [{ payload: { id: 'shared', items: [{ title: 'Incoming' }] } }];
   assert.equal(all(page, 'NewSessionAgentBlock').length, 0);

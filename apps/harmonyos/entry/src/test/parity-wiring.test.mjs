@@ -39,7 +39,7 @@ const { YuyuShellPage } = load('yuyu/parity/YuyuShellPage.ets', parts);
 const { YuyuShellPage: TabRoot } = load('yuyu/parity/YuyuShellPage.ets', parts);
 const { YuyuShellTabs } = load('yuyu/parity/YuyuShellTabs.ets', { ...parts, YuyuShellPage: TabRoot });
 
-function phone(enabled = true, options = {}) {
+function phone(enabled = kit.IOS_PARITY_UI, options = {}) {
   const backSteps = new BackSteps();
   const storage = new Map();
   const accountSession = { state: { status: 'signedIn' }, sessionGeneration: 1 };
@@ -281,7 +281,6 @@ test('the frame owns the top inset for both creation forms in compact and split 
 });
 
 test('off keeps all legacy tabs, split session selection, settings, links and notifications', async () => {
-  assert.equal(kit.IOS_PARITY_UI, false);
   const { page, calls, store, shortcut, link } = phone(false);
   assert.equal(page.shellOwner, '');
   page.build = () => page.ShellLayout();
@@ -316,7 +315,7 @@ test('off keeps all legacy tabs, split session selection, settings, links and no
   assert.equal(page.topRoute().parity, undefined);
 });
 
-test('on binds the four dock buttons to one Index and keeps roots and nested results across width changes', () => {
+test('the default layout binds the four dock buttons to one Index and keeps roots and nested results across width changes', () => {
   const { page, calls, backSteps } = phone();
   page.build = () => page.ShellLayout();
   page.linkHostsReady = false;

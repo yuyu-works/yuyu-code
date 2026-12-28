@@ -46,7 +46,7 @@ const context = { ...projectToolsText, ...workflowParts(), ...kit, ...metrics, .
 };
 Object.assign(context, load('components/GlassParts.ets', context));
 
-function fixture(enabled = true, initialPath = '/app') {
+function fixture(enabled = kit.IOS_PARITY_UI, initialPath = '/app') {
   const backSteps = new BackSteps();
   const calls = [];
   const record = name => (...args) => calls.push([name, ...args]);
@@ -151,8 +151,14 @@ test('only the parity project page checks confirmation state on store changes', 
   }
 });
 
+test('the default project route opens the new project page', () => {
+  const { render, view } = fixture();
+  render();
+  assert.equal(view.project.hostId, 'a');
+  assert.equal(view.project.path, '/app');
+});
+
 test('the disabled flag leaves the existing project and archive controls in place', () => {
-  assert.equal(kit.IOS_PARITY_UI, false);
   const { page, props, view, parts, calls, backSteps } = fixture(false);
   button(page, 'New session in App').press();
   button(page, 'Files').press();
