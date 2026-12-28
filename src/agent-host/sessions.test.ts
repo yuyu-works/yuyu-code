@@ -24236,6 +24236,10 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
         'grep -rn foo src/ 2>/dev/null',
         'ls ../other/*.ts',
         'cat .env.example',
+        'cd ../other && git log',
+        'cd ../other && cat README.md',
+        'rg --hidden foo .',
+        'grep -r foo .',
         'grep -rn "a:b" src',
         'grep -v "//" a.ts',
         "sed -n 's/^origin.main://p' a.txt",
@@ -24252,6 +24256,24 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       expect(live.routineScope).toBe(scope)
       expect(live.record.sessionAlwaysAllow).toBeUndefined()
       expect(live.sessionAlwaysAllow).toBe(false)
+    })
+
+    it.each([
+      'cd ~/.docker && cat config.json',
+      'cd ~/.docker/a/b && cd .. && cd .. && cat config.json',
+      'cd - && cat README.md',
+      'cd */ && cat README.md',
+      'cd $DIR && cat README.md',
+      'find . | xargs cat',
+      'find . | xargs -n 1 head',
+      'find . | xargs tail',
+      "find . | xargs sed -n '1p'",
+    ])('checks read paths after directory changes and pipes: %s', async (command) => {
+      const { send } = await setup()
+      await (await send('git status')).answer()
+      const result = await send(command)
+      expect(result.card).toBeTruthy()
+      expect(result.option).toBeUndefined()
     })
 
     it.each(['writes', 'sensitive commands', 'sensitive reads', 'special requests'])(
