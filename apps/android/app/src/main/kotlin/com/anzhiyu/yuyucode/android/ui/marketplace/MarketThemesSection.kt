@@ -859,7 +859,7 @@ internal fun LazyListScope.installedThemesSectionItems(
                     "%@ is offline. You can still switch between built-in Kettu and cached themes on this device.",
                     hostName,
                 ),
-                tone = "info",
+                tone = "warn",
             )
         }
     }

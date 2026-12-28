@@ -632,8 +632,8 @@ private fun BotDirectoryCard(
                 if (bot.activeCount > 0) {
                     BotMetricPill(
                         text = YuyuStrings.tf("%lld active", bot.activeCount),
-                        bg = colors.primaryBg,
-                        fg = colors.primaryInk,
+                        bg = colors.attTint,
+                        fg = colors.att,
                     )
                 }
                 if (bot.pendingHostCount > 0) {

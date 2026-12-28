@@ -2452,11 +2452,7 @@ private fun WorkflowProposalRequestBody(
                 onTextLayout = { if (!titleExpanded && it.hasVisualOverflow) titleCut = true },
                 softWrap = true,
             )
-            YuyuTag(
-                text = YuyuStrings.tf("%lld steps", s.workflow.steps.size),
-                color = colors.primaryInk,
-                background = colors.primaryBg,
-            )
+            YuyuTag(text = YuyuStrings.tf("%lld steps", s.workflow.steps.size))
             if (!isSave) {
                 YuyuTag(
                     text = s.pace.rawValue.replaceFirstChar { it.uppercase() },

@@ -667,7 +667,7 @@ fun PersonalAgentBadgePill(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(colors.primaryBg)
+            .background(colors.subtle)
             .padding(
                 horizontal = if (compact) 5.dp else 6.dp,
                 vertical = if (compact) 1.dp else 2.dp,
@@ -676,7 +676,7 @@ fun PersonalAgentBadgePill(
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         if (!compact) {
-            YuyuIconView(icon = YuyuIcon.Sparkles, size = 10.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Sparkles, size = 10.dp, tint = colors.ink2)
         }
         Text(
             text = YuyuStrings.t("Assistant"),
@@ -684,7 +684,7 @@ fun PersonalAgentBadgePill(
                 fontSize = if (compact) 9.5.sp else 10.5.sp,
                 fontWeight = FontWeight.SemiBold,
             ),
-            color = colors.primaryInk,
+            color = colors.ink2,
             maxLines = 1,
             softWrap = false,
         )
@@ -912,13 +912,13 @@ private fun PersonalAgentReceiptJobBlock(
                         .size(24.dp)
                         .alpha(if (isReassigned) 0.65f else 1f)
                         .clip(RoundedCornerShape(percent = 26))
-                        .background(colors.primaryBg),
+                        .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
                     YuyuIconView(
                         icon = if (isSelfRun) YuyuIcon.Sparkles else YuyuIcon.Bot,
                         size = 13.dp,
-                        tint = colors.primaryInk,
+                        tint = colors.ink2,
                     )
                 }
             }
@@ -1665,10 +1665,10 @@ fun BotReassignSheet(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(RoundedCornerShape(percent = 26))
-                                .background(colors.primaryBg),
+                                .background(colors.subtle),
                             contentAlignment = Alignment.Center,
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Sparkles, size = 17.dp, tint = colors.primaryInk)
+                            YuyuIconView(icon = YuyuIcon.Sparkles, size = 17.dp, tint = colors.ink2)
                         }
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2865,10 +2865,10 @@ fun PersonalAgentHandoffCard(
                             .size(24.dp)
                             .alpha(if (isReassigned) 0.65f else 1f)
                             .clip(RoundedCornerShape(percent = 26))
-                            .background(colors.primaryBg),
+                            .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Bot, size = 13.dp, tint = colors.primaryInk)
+                        YuyuIconView(icon = YuyuIcon.Bot, size = 13.dp, tint = colors.ink2)
                     }
                 }
                 Text(

@@ -1735,7 +1735,7 @@ private fun BranchPullRequestCard(
                             .weight(pr.checks.pending.toFloat())
                             .height(6.dp)
                             .clip(CircleShape)
-                            .background(colors.warning),
+                            .background(colors.lineStrong),
                     )
                 }
             }
@@ -1772,14 +1772,10 @@ private fun BranchPullRequestCard(
                 )
                 PullRequest.Review.CHANGES_REQUESTED -> YuyuTag(
                     text = YuyuStrings.t("Changes requested"),
-                    color = colors.dangerStrong,
-                    background = colors.dangerTint,
-                )
-                PullRequest.Review.REVIEW_REQUIRED -> YuyuTag(
-                    text = YuyuStrings.t("Review required"),
                     color = colors.warning,
                     background = colors.warningTint,
                 )
+                PullRequest.Review.REVIEW_REQUIRED -> YuyuTag(text = YuyuStrings.t("Review required"))
                 else -> Unit
             }
         }

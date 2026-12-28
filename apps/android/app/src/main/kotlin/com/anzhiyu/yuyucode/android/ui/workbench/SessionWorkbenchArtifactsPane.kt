@@ -347,7 +347,7 @@ private fun WorkbenchArtifactCard(
                     Text(
                         text = YuyuStrings.t("This session"),
                         style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                        color = colors.primaryInk,
+                        color = colors.ink2,
                     )
                 }
             }

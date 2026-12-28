@@ -1027,11 +1027,7 @@ fun TaskDocumentScreen(
                                     color = colors.ink,
                                     modifier = Modifier.weight(1f),
                                 )
-                                YuyuTag(
-                                    text = YuyuStrings.tf("%lld open", openThreads.size),
-                                    color = colors.control,
-                                    background = colors.controlTint,
-                                )
+                                YuyuTag(text = YuyuStrings.tf("%lld open", openThreads.size))
                                 YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
                             }
                         }

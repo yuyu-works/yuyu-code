@@ -1505,10 +1505,10 @@ private fun RoutinesEmptyState(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(colors.primaryBg),
+                        .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(YuyuIcon.Routines, size = 24.dp, tint = colors.primaryInk)
+                    YuyuIconView(YuyuIcon.Routines, size = 24.dp, tint = colors.ink2)
                 }
                 Text(
                     text = tr(isZh, "Automate recurring agent work", "让 Agent 按计划自动工作"),
@@ -3604,13 +3604,13 @@ private fun ScheduleEditorCard(
                                     modifier = Modifier
                                         .size(18.dp)
                                         .clip(CircleShape)
-                                        .background(colors.primaryBg),
+                                        .background(colors.subtle),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = "${idx + 1}",
                                         style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.primaryInk,
+                                        color = colors.ink2,
                                     )
                                 }
                                 Text(

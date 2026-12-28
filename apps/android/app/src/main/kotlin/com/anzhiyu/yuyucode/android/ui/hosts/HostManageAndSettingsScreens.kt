@@ -2917,11 +2917,7 @@ private fun HostRemoteAccessPage(
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
                                             if (isCurrent) {
-                                                YuyuTag(
-                                                    text = YuyuStrings.t("This device"),
-                                                    color = colors.primaryInk,
-                                                    background = colors.primaryBg,
-                                                )
+                                                YuyuTag(text = YuyuStrings.t("This device"))
                                             } else if (st?.isOtherAccount(device) == true) {
                                                 YuyuTag(
                                                     text = YuyuStrings.t("Another Kettu account"),
@@ -5553,11 +5549,7 @@ private fun MemoryPerLayerOverridesSection(
                         color = colors.ink,
                     )
                     if (overrideCount > 0) {
-                        YuyuTag(
-                            text = YuyuStrings.tf("%lld overridden", overrideCount.toLong()),
-                            color = colors.primaryInk,
-                            background = colors.primaryBg,
-                        )
+                        YuyuTag(text = YuyuStrings.tf("%lld overridden", overrideCount.toLong()))
                     }
                 }
                 Text(
@@ -6534,7 +6526,7 @@ private fun HostSharingPage(
                     HostBanner(
                         text = YuyuInstanceStrings.t("Your company doesn’t allow publishing pages online."),
                         icon = YuyuIcon.ShieldCheck,
-                        tone = "info",
+                        tone = "neutral",
                     )
                 }
             }
@@ -6654,8 +6646,8 @@ private fun HostSharingPage(
                                         }
                                         YuyuTag(
                                             text = item.openTo?.let { localizedShareAccess(it) } ?: YuyuStrings.t("Taken down"),
-                                            color = colors.primaryInk,
-                                            background = colors.primaryBg,
+                                            color = if (item.takenDown) colors.dangerStrong else colors.info,
+                                            background = if (item.takenDown) colors.dangerTint else colors.infoTint,
                                         )
                                     }
 
@@ -10032,7 +10024,7 @@ fun HostNotificationsScreen(
                     HostBanner(
                         text = YuyuStrings.t("Demo host preview: notification toggles are local only."),
                         icon = YuyuIcon.Info,
-                        tone = "info",
+                        tone = "neutral",
                     )
                 }
             }

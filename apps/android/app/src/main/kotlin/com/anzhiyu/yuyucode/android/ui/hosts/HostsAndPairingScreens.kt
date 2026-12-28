@@ -1418,8 +1418,19 @@ internal fun routePillColors(tone: RelayDisplay.RoutePillTone): Pair<Color, Colo
     val colors = Palette.colors
     return when (tone) {
         RelayDisplay.RoutePillTone.Success -> colors.success to colors.successTint
-        RelayDisplay.RoutePillTone.Primary -> colors.primaryInk to colors.primaryBg
+        RelayDisplay.RoutePillTone.Warning -> colors.warning to colors.warningTint
         RelayDisplay.RoutePillTone.Neutral -> colors.ink2 to colors.subtle
+    }
+}
+
+/** The ink of an update's badge and the tint under it. */
+@Composable
+internal fun updateBadgeColors(tone: HostUpdateBadge.Tone?): Pair<Color, Color> {
+    val colors = Palette.colors
+    return when (tone) {
+        HostUpdateBadge.Tone.Fox -> colors.att to colors.attTint
+        HostUpdateBadge.Tone.Gray -> colors.info to colors.infoTint
+        else -> colors.primaryInk to colors.primaryBg
     }
 }
 
@@ -1482,8 +1493,7 @@ private fun HostListItemCard(
                         modifier = Modifier.weight(1f),
                     )
                     if (updateBadge != null) {
-                        val badgeColor = if (updateBadge.tone == HostUpdateBadge.Tone.Fox) colors.att else colors.primaryInk
-                        val badgeBg = if (updateBadge.tone == HostUpdateBadge.Tone.Fox) colors.attTint else colors.primaryBg
+                        val (badgeColor, badgeBg) = updateBadgeColors(updateBadge.tone)
                         YuyuTag(
                             text = updateBadge.label,
                             color = badgeColor,
@@ -2542,13 +2552,13 @@ private fun GuideCommandRow(
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = step,
                 style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.primaryInk,
+                color = colors.ink2,
             )
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -3919,7 +3929,7 @@ internal fun PairedHostSuccessSheet(
                     deviceWord,
                 ),
                 icon = YuyuIcon.ShieldCheck,
-                tone = "info",
+                tone = "neutral",
             )
 
             // Name-after-adding flow: let the user name this phone on the newly paired computer.

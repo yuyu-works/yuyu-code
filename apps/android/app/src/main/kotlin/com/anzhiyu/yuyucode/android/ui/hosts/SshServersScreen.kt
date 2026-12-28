@@ -546,8 +546,8 @@ fun SshServersScreen(
                                                     if (isLeased) {
                                                         YuyuTag(
                                                             text = YuyuStrings.t("Leased"),
-                                                            color = colors.att,
-                                                            background = colors.attTint,
+                                                            color = colors.success,
+                                                            background = colors.successTint,
                                                         )
                                                     }
                                                 }
@@ -1666,8 +1666,8 @@ private fun SshAuditLogSubPage(
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         YuyuTag(
                                             text = auditActionLabel(rec.action),
-                                            color = if (rec.ok) colors.primaryInk else colors.dangerStrong,
-                                            background = if (rec.ok) colors.primaryBg else colors.dangerTint,
+                                            color = if (rec.ok) colors.info else colors.dangerStrong,
+                                            background = if (rec.ok) colors.infoTint else colors.dangerTint,
                                         )
                                         Text(
                                             text = rec.servers.joinToString(", "),

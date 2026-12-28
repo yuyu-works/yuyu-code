@@ -1312,10 +1312,10 @@ fun SurfacesPanelScreen(
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(colors.controlTint),
+                                            .background(colors.subtle),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        YuyuIconView(icon = YuyuIcon.Lock, size = 24.dp, tint = colors.control)
+                                        YuyuIconView(icon = YuyuIcon.Lock, size = 24.dp, tint = colors.ink2)
                                     }
                                     Text(text = YuyuStrings.t("Terminal is locked"), style = YuyuType.navTitle, color = colors.ink)
                                     Text(

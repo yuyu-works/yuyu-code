@@ -2606,7 +2606,7 @@ private fun ShortcutsGroupList(
                     Text(
                         text = category.localizedTitle(),
                         style = YuyuType.section.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.primaryInk,
+                        color = colors.ink3,
                         modifier = Modifier.padding(horizontal = 6.dp),
                     )
                     val cardShape = RoundedCornerShape(20.dp)

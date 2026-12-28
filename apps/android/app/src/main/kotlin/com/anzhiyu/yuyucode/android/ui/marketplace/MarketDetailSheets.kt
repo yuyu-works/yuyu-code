@@ -460,11 +460,7 @@ internal fun MarketDetailSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             tags.forEach { t ->
-                                YuyuTag(
-                                    text = if (t.name != null) t.name!! else "${t.count} ${t.kind.rawValue}",
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
+                                YuyuTag(text = if (t.name != null) t.name!! else "${t.count} ${t.kind.rawValue}")
                             }
                         }
                     }
@@ -947,7 +943,7 @@ internal fun PluginInstallPlanSheet(
 
                 if (!plan.blocked.isNullOrBlank()) MarketBanner(text = visibleRequestText(plan.blocked!!), tone = "danger")
                 if (plan.contents.hooks) {
-                    MarketBanner(text = YuyuStrings.t("This plugin's portable hooks do not run in Kettu."), tone = "info")
+                    MarketBanner(text = YuyuStrings.t("This plugin's portable hooks do not run in Kettu."), tone = "neutral")
                 }
                 if (!plan.skipped.isNullOrEmpty()) {
                     MarketBanner(

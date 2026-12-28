@@ -581,16 +581,16 @@ fun BotWorkAttributionChip(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(5.dp))
-                .background(colors.primaryBg)
+                .background(colors.subtle)
                 .padding(horizontal = 5.dp, vertical = 1.5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            YuyuIconView(icon = YuyuIcon.Bot, size = 10.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Bot, size = 10.dp, tint = colors.ink2)
             Text(
                 text = handleText,
                 style = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                color = colors.primaryInk,
+                color = colors.ink2,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

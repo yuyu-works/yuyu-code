@@ -62,7 +62,6 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
-import com.anzhiyu.yuyucode.android.app.HostUpdateBadge
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
@@ -438,7 +437,7 @@ fun HostDashboardScreen(
                         title = YuyuStrings.tf("%@ is restarting to install an update.", hostUi.name),
                         text = YuyuStrings.t("This device will reconnect automatically once it finishes."),
                         icon = YuyuIcon.Refresh,
-                        tone = "info",
+                        tone = "neutral",
                         actionLabel = YuyuStrings.t("Details"),
                         onAction = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                         modifier = Modifier.padding(horizontal = 16.dp),
@@ -486,7 +485,7 @@ fun HostDashboardScreen(
                         HostBanner(
                             text = YuyuStrings.t("Waiting to restart"),
                             icon = YuyuIcon.Clock,
-                            tone = "info",
+                            tone = "neutral",
                             actionLabel = YuyuStrings.t("Details"),
                             onAction = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -499,7 +498,7 @@ fun HostDashboardScreen(
                         HostBanner(
                             text = YuyuStrings.tf("Downloading %@ (%lld%%)", target, pct),
                             icon = YuyuIcon.Download,
-                            tone = "info",
+                            tone = "neutral",
                             actionLabel = YuyuStrings.t("Details"),
                             onAction = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -1033,8 +1032,8 @@ fun HostDashboardScreen(
                         title = YuyuStrings.t("Updates"),
                         icon = YuyuIcon.Download,
                         tagText = updateBadge?.label,
-                        tagColor = if (updateBadge?.tone == HostUpdateBadge.Tone.Fox) colors.att else colors.primaryInk,
-                        tagBg = if (updateBadge?.tone == HostUpdateBadge.Tone.Fox) colors.attTint else colors.primaryBg,
+                        tagColor = updateBadgeColors(updateBadge?.tone).first,
+                        tagBg = updateBadgeColors(updateBadge?.tone).second,
                         enabled = online || hostUi.isRestartingForUpdate,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                     )
@@ -1465,11 +1464,7 @@ fun HostLoadScreen(
                             YuyuIconView(icon = YuyuIcon.Cpu, size = 18.dp, tint = colors.control)
                             Text(text = "CPU", style = YuyuType.rowTitle, color = colors.ink, modifier = Modifier.weight(1f))
                             if (load.container) {
-                                YuyuTag(
-                                    text = YuyuStrings.t("Container quota"),
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
+                                YuyuTag(text = YuyuStrings.t("Container quota"))
                             }
                             Text(
                                 text = "${load.cpu.percent.roundToInt()}%",

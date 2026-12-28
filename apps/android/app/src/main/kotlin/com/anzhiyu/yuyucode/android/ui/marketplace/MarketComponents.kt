@@ -798,6 +798,7 @@ internal fun MarketBanner(text: String, tone: String = "danger") {
     val (bg, border, fg) = when (tone) {
         "warn" -> Triple(colors.warningTint, colors.warning.copy(alpha = 0.25f), colors.warning)
         "info" -> Triple(colors.primaryBg, colors.control.copy(alpha = 0.25f), colors.primaryInk)
+        "neutral" -> Triple(colors.subtle, colors.line, colors.ink2)
         else -> Triple(colors.dangerTint, colors.dangerBorder, colors.dangerStrong)
     }
     Row(

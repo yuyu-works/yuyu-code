@@ -350,7 +350,7 @@ fun WorkflowDetailScreen(
                                 Text(
                                     text = YuyuStrings.tf("Included with plugin %@", entry.plugin!!),
                                     style = YuyuType.tag,
-                                    color = colors.primaryInk,
+                                    color = colors.ink3,
                                 )
                             }
                             if (shownDesc.isNotBlank()) {

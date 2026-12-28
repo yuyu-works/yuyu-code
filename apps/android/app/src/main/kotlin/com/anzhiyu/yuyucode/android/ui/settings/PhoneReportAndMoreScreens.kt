@@ -460,11 +460,7 @@ internal fun WhatsNewSettingsSubScreen(
                 SettingsGroupSection(
                     header = "v${BuildConfig.VERSION_NAME}",
                     headerTrailing = {
-                        YuyuTag(
-                            text = if (YuyuStrings.isChinese()) "当前版本" else "This version",
-                            color = colors.primaryInk,
-                            background = colors.primaryBg,
-                        )
+                        YuyuTag(text = if (YuyuStrings.isChinese()) "当前版本" else "This version")
                     },
                     contentPadding = PaddingValues(14.dp),
                 ) {

@@ -1270,8 +1270,8 @@ private fun BotRoleSettingsCard(
                     if (hasDeliveryRules) {
                         BotMiniTag(
                             text = YuyuStrings.t("Delivery rules"),
-                            fg = colors.primaryInk,
-                            bg = colors.primaryBg,
+                            fg = colors.ink2,
+                            bg = colors.subtle,
                         )
                     }
                 }
@@ -1719,7 +1719,7 @@ private fun BotAccessSettingsBlock(
                         } ?: if (!ask.registerProjectOnly) {
                             BotGrantLevelPill(ask.level)
                         } else {
-                            BotMiniTag(text = YuyuStrings.t("Project"), fg = colors.control, bg = colors.controlTint)
+                            BotMiniTag(text = YuyuStrings.t("Project"), fg = colors.ink2, bg = colors.subtle)
                         }
                         YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
                     }

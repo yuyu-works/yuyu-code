@@ -381,7 +381,7 @@ internal fun PairingRequestSheet(
             HostBanner(
                 text = oneWayNotice,
                 icon = YuyuIcon.ShieldCheck,
-                tone = "info",
+                tone = "neutral",
             )
 
             Spacer(Modifier.height(12.dp))
@@ -574,13 +574,13 @@ private fun PairingHostMarks(hosts: List<HostModel>) {
             modifier = Modifier
                 .size(52.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
             HostSystemIcon(
                 system = platform,
                 size = 26.dp,
-                tint = colors.primaryInk,
+                tint = colors.ink2,
             )
         }
     }

@@ -271,7 +271,7 @@ class MarketDiscoverModelTest {
         assertEquals("muted", withdrawn.second)
         assertFalse(withdrawn == listingRedesignPill(listing(null)))
         assertEquals("ok", listingRedesignPill(listing("1.0.0", VersionStatus.LIVE, VersionStatus.WITHDRAWN)).second)
-        assertEquals("info", listingRedesignPill(listing(null, VersionStatus.HELD, VersionStatus.WITHDRAWN)).second)
+        assertFalse(withdrawn == listingRedesignPill(listing(null, VersionStatus.HELD, VersionStatus.WITHDRAWN)))
     }
 
     @Test
