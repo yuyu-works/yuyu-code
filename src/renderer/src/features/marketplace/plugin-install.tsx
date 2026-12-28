@@ -3,7 +3,7 @@
 // that adds a plugin from a GitHub address. Nothing is installed or run before the user agrees.
 
 import { CLOUD_SYNC } from '@shared/yuyu/features'
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -34,6 +34,7 @@ import {
 } from '@shared/marketplace-computers'
 import {
   declaredSettings,
+  missingSettings,
   settingTitle,
   type InstalledYuyuPlugin,
   type PluginContents,
@@ -44,7 +45,7 @@ import {
 } from '@shared/plugins'
 import { PLUGIN_SLOT_IDS } from '@shared/plugin-slots'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Dialog, DialogClose, DialogTitle } from '@renderer/components/ui/dialog'
+import { Dialog, DialogTitle } from '@renderer/components/ui/dialog'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { slotIcon } from '@renderer/features/slots/plugin-icon'
 import {
@@ -55,20 +56,12 @@ import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model
 import { openFleetUpdatesSettings } from '@renderer/features/settings/host-sections'
 import { SetButton } from '@renderer/features/settings/controls'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
-import {
-  DIALOG_MONO_FIELD,
-  SettingsDialogBody,
-  SettingsDialogContent,
-  SettingsDialogFooter,
-  SettingsDialogHeader,
-  SettingsField,
-} from '@renderer/features/settings/settings-dialog'
+import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { storageBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
-import { setMarketplaceTab } from '@renderer/stores/view'
 import { useInstallFailures } from './computer-failures'
 import { pluginKeyOf } from './computer-things'
 import {
@@ -91,7 +84,6 @@ import {
   SCRIPT_ICON,
   holdsProgram,
   holdsProgramOnly,
-  isGithubAddress,
   permissionRows,
   pluginTitle,
   scriptPermissions,
@@ -664,12 +656,14 @@ export function PluginConsent({
       done.current = true
       onSettled?.()
       useInstallFailures.getState().clear(scope.hostId, pluginKeyOf(plan.source))
-      // In a queue the next card follows, so the page stays where it is.
-      const land = !queued && shouldLandAfterPluginInstall(stayRef.current)
+      // In a queue the next one follows, so the page stays where it is. One that still needs
+      // something filled in opens its page, where that is asked for.
+      const land =
+        !queued &&
+        (missingSettings(plugin).length > 0 || shouldLandAfterPluginInstall(stayRef.current))
       onInstalled?.(plugin)
       onClose()
       pluginReady(
-        scope,
         plugin,
         land ? undefined : () => landOnPlugin(plugin, scope.hostId),
         () => void uninstallPlugin(scope, plugin).catch(() => {}),
@@ -1088,81 +1082,5 @@ function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
         </RequestFoldsContext>
       </SettingsDialogContent>
     </Dialog>
-  )
-}
-
-/** Add a plugin from a GitHub address: a repository, or a folder in one. */
-export function AddPluginGithubDialog({
-  open,
-  onOpenChange,
-  install,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  install: PluginInstall
-}) {
-  return (
-    <Dialog protected surface="plugin-consent" open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent>
-        {open && <AddPluginGithubForm install={install} onDone={() => onOpenChange(false)} />}
-      </SettingsDialogContent>
-    </Dialog>
-  )
-}
-
-function AddPluginGithubForm({ install, onDone }: { install: PluginInstall; onDone: () => void }) {
-  const { t } = useTranslation(['marketplace', 'common'])
-  const id = useId()
-  const [url, setUrl] = useState('')
-  const [busy, setBusy] = useState(false)
-  const trimmed = url.trim()
-  const ready = isGithubAddress(trimmed)
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!ready || busy) return
-    setBusy(true)
-    // A failure shows as a toast, so the dialog closes only once the consent card is up.
-    const shown = await install.start(
-      { kind: 'github', url: trimmed },
-      { onInstalled: () => setMarketplaceTab('installed') },
-    )
-    setBusy(false)
-    if (shown) onDone()
-  }
-  return (
-    <form onSubmit={(event) => void submit(event)}>
-      <SettingsDialogHeader title={t('plugin.add.githubTitle')}>
-        {t('plugin.add.githubDescription')}
-      </SettingsDialogHeader>
-      <SettingsDialogBody>
-        <SettingsField
-          label={t('plugin.add.url')}
-          htmlFor={`${id}-url`}
-          hint={trimmed && !ready ? t('plugin.add.urlInvalid') : t('plugin.add.urlHint')}
-        >
-          <input
-            id={`${id}-url`}
-            className={DIALOG_MONO_FIELD}
-            autoFocus
-            autoComplete="off"
-            spellCheck={false}
-            autoCapitalize="off"
-            inputMode="url"
-            aria-invalid={trimmed && !ready ? true : undefined}
-            placeholder={t('plugin.add.urlPlaceholder')}
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-          />
-        </SettingsField>
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <DialogClose render={<SetButton size="md" variant="ghost" />}>
-          {t('common:actions.cancel')}
-        </DialogClose>
-        <SetButton size="md" variant="primary" type="submit" loading={busy} disabled={!ready}>
-          {t('plugin.add.githubSubmit')}
-        </SetButton>
-      </SettingsDialogFooter>
-    </form>
   )
 }

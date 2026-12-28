@@ -94,7 +94,7 @@ export interface PluginSlotsDeps {
   artifact(id: string): Promise<{ title: string; type: string } | null>
   /** What a plugin with these permissions may see of a session; null for one it may not. */
   session(id: string, permissions: readonly string[]): Promise<PluginSessionInfo | null>
-  /** A project of the user's as a plugin with these permissions is told it; null for any other. */
+  /** Resolve against this host's registered projects. Never derive a reference from an arbitrary path. */
   project(
     path: string,
     permissions: readonly string[],
@@ -124,6 +124,10 @@ type Failure = { ok: false; error: PluginViewError }
 
 const NOT_FOUND: Failure = { ok: false, error: { code: 'not_found' } }
 
+/** Whether a plugin may learn which project New session is set to on a composer click. */
+const canSeeDraftProject = (permissions: readonly string[]): boolean =>
+  permissions.includes('workspace.read')
+
 /** Whether the window's `atob` can decode it; the `=` at its end may be left out. */
 function isBase64(text: string): boolean {
   const bare = text.length % 4 === 0 ? text.replace(/={1,2}$/, '') : text
@@ -146,7 +150,7 @@ export class PluginSlots {
     const menu = entry.slot === 'menu.item' ? MENUS[subject.kind] : undefined
     if (menu !== undefined && !entry.when?.in?.includes(menu)) return NOT_FOUND
     const permissions = deps.permissions(pluginId)
-    const about = await this.about(subject, permissions)
+    const about = await this.about(subject, permissions, sessionId)
     if (about === null) return NOT_FOUND
     const request: PluginSlotRunRequest = {
       slot: entry.slot,
@@ -155,6 +159,11 @@ export class PluginSlots {
       ...(menu === undefined ? {} : { in: menu }),
       ...about,
       ...(await this.session(sessionId, permissions)),
+    }
+    if (subject.kind === 'draft' && request.project) {
+      const current = deps.permissions(pluginId)
+      if (!canSeeDraftProject(current)) delete request.project
+      else if (!current.includes('projects.paths')) delete request.project.projectPath
     }
     const asked = await this.ask(pluginId, entry, PLUGIN_SLOT_EVENTS.run, request, 'action')
     if ('error' in asked) {
@@ -335,11 +344,36 @@ export class PluginSlots {
   private async about(
     subject: PluginSlotSubject,
     permissions: readonly string[],
+    sessionId?: string,
   ): Promise<Partial<PluginSlotRunRequest> | null> {
     switch (subject.kind) {
       case 'text':
-      case 'draft':
         return { text: subject.text, ...(subject.cut ? { cut: true } : {}) }
+      case 'draft': {
+        const base: Partial<PluginSlotRunRequest> = {
+          text: subject.text,
+          ...(subject.cut ? { cut: true } : {}),
+        }
+        if (
+          sessionId !== undefined ||
+          subject.projectPath === undefined ||
+          !canSeeDraftProject(permissions)
+        ) {
+          return base
+        }
+        const project = await this.deps.project(subject.projectPath, permissions)
+        if (!project?.projectKey) return base
+        // Only the local registry supplies the key, name and canonical path, never the click.
+        const { projectKey, projectName, projectPath } = project
+        return {
+          ...base,
+          project: {
+            projectKey,
+            projectName,
+            ...(permissions.includes('projects.paths') && projectPath ? { projectPath } : {}),
+          },
+        }
+      }
       case 'page':
         return { page: { url: subject.url, title: subject.title } }
       case 'artifact': {

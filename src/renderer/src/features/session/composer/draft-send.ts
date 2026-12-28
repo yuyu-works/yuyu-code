@@ -23,10 +23,11 @@ import { draftDelegateTarget, setDraftDelegateTarget } from './delegation'
 import { setDraftQuotes } from './draft-quotes'
 import {
   clearDraft,
+  type DraftPendingSend,
   flushDraft,
+  pendingForSend,
   readDraft,
   readDraftComments,
-  readPendingSend,
   writeDraft,
   writePendingSend,
 } from './drafts'
@@ -188,7 +189,7 @@ export function clearArrived(draft: string, taken: Message): void {
 }
 
 export interface DraftSend {
-  pending: PendingSend
+  pending: DraftPendingSend
   /** It is the send that got no answer before, so it may have run already. */
   again: boolean
   /** What was sent, kept in memory so only its own block is stripped if the user wrote more. */
@@ -203,7 +204,7 @@ export function draftSend(
   options: unknown,
 ): DraftSend {
   const pending = nextSend(
-    taken.pending,
+    pendingForSend(draft, taken.pending ?? null),
     { scope, message: messageOf(draft, taken), options: fingerprint(options) },
     randomId,
   )
@@ -222,6 +223,14 @@ export function draftSend(
 
 /** What was sent for each unanswered draft, by draft, while this window stays open. */
 const sentParts = new Map<string, { requestId: string; taken: Message }>()
+export type PendingSendState = 'checking' | 'unconfirmed' | null
+
+/** Current user-facing state of a draft's unanswered send, or null when none is unsure. */
+export function pendingSendStateOf(draft: string): PendingSendState {
+  const pending = pendingForSend(draft)
+  if (!pending?.unsure) return null
+  return pending.unconfirmed ? 'unconfirmed' : 'checking'
+}
 
 /**
  * Keeps a send that got no answer with the draft it was put back in, and asks its host about it.
@@ -230,7 +239,7 @@ const sentParts = new Map<string, { requestId: string; taken: Message }>()
 export function keepDraftSend(
   draft: string,
   hostId: string | null,
-  { pending, taken }: DraftSend,
+  { pending, taken, again }: DraftSend,
   error: unknown,
   onArrived?: (cleared: boolean) => void,
 ): void {
@@ -239,13 +248,39 @@ export function keepDraftSend(
     return
   }
   if (taken) sentParts.set(draft, { requestId: pending.requestId, taken })
-  writePendingSend(draft, timedOut(error) ? { ...pending, unsure: true } : pending)
+  const base: DraftPendingSend = {
+    requestId: pending.requestId,
+    scope: pending.scope,
+    message: pending.message,
+    options: pending.options,
+  }
+  if (
+    hostId === null &&
+    pending.scope === draft &&
+    (!again || pending.localRequestId === pending.requestId)
+  ) {
+    base.localRequestId = pending.requestId
+  }
+  const unsure = timedOut(error)
+  writePendingSend(draft, unsure ? { ...base, unsure: true } : base)
   flushDraft(draft)
+  if (unsure) emitAppEvent({ kind: 'send-state', draft, state: 'checking' })
   watchDraftSend(draft, hostId, onArrived)
 }
 
 /** Which host is asked about each draft's send, and by whom, so a later ask replaces it. */
 const watches = new Map<string, object>()
+
+/** Stops checking and clears the draft's pending-send state while keeping the draft text intact. */
+export function dismissPendingSend(draft: string): void {
+  watches.delete(draft)
+  sentParts.delete(draft)
+  if (pendingForSend(draft) !== null) {
+    writePendingSend(draft, null)
+    flushDraft(draft)
+  }
+  emitAppEvent({ kind: 'send-state', draft, state: null })
+}
 
 /** Asks the host whether the draft's send without an answer arrived, if it has one. */
 export function watchDraftSend(
@@ -253,18 +288,27 @@ export function watchDraftSend(
   hostId: string | null,
   onArrived?: (cleared: boolean) => void,
 ): void {
-  const pending = readPendingSend(draft)
-  if (!pending) return
+  const pending = pendingForSend(draft)
+  if (!pending || pending.unconfirmed) return
   const watch = { requestId: pending.requestId, hostId, onArrived }
   const running = watches.get(draft) as typeof watch | undefined
   // Shown again while it is asked about: what hears of it stays.
   if (!onArrived && running?.requestId === pending.requestId && running.hostId === hostId) return
   watches.set(draft, watch)
   const current = () =>
-    watches.get(draft) === watch && readPendingSend(draft)?.requestId === pending.requestId
+    watches.get(draft) === watch && pendingForSend(draft)?.requestId === pending.requestId
   void askWhetherSent(hostId, pending, current).then((arrived) => {
+    const stillCurrent = current()
     if (watches.get(draft) === watch) watches.delete(draft)
-    if (!arrived) return
+    if (!arrived) {
+      if (stillCurrent) {
+        writePendingSend(draft, { ...pending, unconfirmed: true })
+        flushDraft(draft)
+        if (pending.unsure) emitAppEvent({ kind: 'send-state', draft, state: 'unconfirmed' })
+      }
+      return
+    }
+    if (!stillCurrent) return
     const part = sentParts.get(draft)
     if (part?.requestId === pending.requestId) sentParts.delete(draft)
     writePendingSend(draft, null)
@@ -295,7 +339,7 @@ const asideParts = new Map<string, { requestId: string; taken: Message }>()
  * to this draft: an edit was under way, whose draft it returns to, or none began.
  */
 export function setSendAside(draft: string, again: boolean): void {
-  const pending = readPendingSend(draft)
+  const pending = pendingForSend(draft)
   const part = sentParts.get(draft)
   if (!again) {
     if (pending) aside.set(draft, pending)

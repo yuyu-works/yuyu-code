@@ -96,7 +96,7 @@ afterEach(async () => {
 async function host(
   data: PluginsFile = emptyPluginsFile(),
   options: {
-    appVersion?: { kettu: string; app: string }
+    appVersion?: string | { kettu: string; app: string }
     withoutKey?: boolean
     runtimeKey?: boolean
     restoredSettings?: PluginSettings
@@ -4160,5 +4160,191 @@ describe('shown access consent gate on plugin inspect and updates', () => {
       message: expect.stringMatching(/Update Yuyu Code/i),
     })
     expect((await h.plugins.view(id)).held?.updateToken).toBe(held!.held!.updateToken)
+  })
+})
+
+describe('re-parsing cached plugin manifests after host version changes (#11255)', () => {
+  const main = { 'sh.kettu/main.js': 'export default {}' }
+  const script = { script: './sh.kettu/main.js', api: 1 }
+
+  it('re-parses unpacked manifests once when the host version changes and restores newly recognized fields', async () => {
+    const channelEntry = {
+      ...script,
+      permissions: ['bots.bridge'],
+      botChannels: [
+        {
+          id: 'issues',
+          title: 'Issues',
+          capabilities: { direct: false, group: true, pairing: false },
+          roles: [
+            { id: 'maintainer', title: 'Maintainer', default: 'ask' },
+            { id: 'other', title: 'Other', default: 'ask' },
+          ],
+          connection: {
+            ownerIdentity: 'connection',
+            fields: [{ key: 'token', type: 'secret', title: 'Token', required: true }],
+          },
+        },
+      ],
+    }
+    const hOld = await host(emptyPluginsFile(), { appVersion: '0.1.97' })
+    hOld.market.files = packageFiles(main, channelEntry)
+    const { id } = await hOld.plugins.install((await hOld.plugins.inspect(fromMarket)).token)
+
+    // Simulate a record cached by an older Kettu that stripped `botChannels[0].roles` and recorded a warning.
+    const stale = structuredClone(hOld.saved())
+    const staleRecord = stale.plugins[id]!
+    delete staleRecord.contents.botChannels![0]!.roles
+    staleRecord.contents.warnings = ['Channel issues has an unknown field: roles. Ignored.']
+    delete staleRecord.parsedAppVersion
+
+    const logs: { level: string; message: string }[] = []
+    const hNew = await host(stale, {
+      appVersion: '0.1.109',
+      onLog: (level, message) => logs.push({ level, message }),
+    })
+
+    const refreshed = await hNew.plugins.view(id)
+    expect(refreshed.held).toBeNull()
+    expect(refreshed.contents.botChannels?.[0]?.roles).toEqual([
+      { id: 'maintainer', title: { en: 'Maintainer' }, default: 'ask' },
+      { id: 'other', title: { en: 'Other' }, default: 'ask' },
+    ])
+    expect(refreshed.contents.warnings).toEqual([])
+    expect(hNew.plugins.botChannels()[0]?.channel.roles).toHaveLength(2)
+
+    // A subsequent restart on the same Kettu version does not re-parse from disk again.
+    const sameVersion = structuredClone(hNew.saved())
+    const pkgDir = path.join(root, 'marketplace', 'kettu-plugins', id, sameVersion.plugins[id]!.dir)
+    await writeFile(path.join(pkgDir, 'plugin.json'), '{broken')
+    logs.length = 0
+    const hSame = await host(sameVersion, {
+      appVersion: '0.1.109',
+      onLog: (level, message) => logs.push({ level, message }),
+    })
+    expect((await hSame.plugins.view(id)).contents.botChannels?.[0]?.roles).toHaveLength(2)
+    expect(logs.filter((entry) => entry.level === 'warn')).toEqual([])
+  })
+
+  it('holds re-parsed manifests that add permissions for confirmation instead of silently granting them', async () => {
+    const hOld = await host(emptyPluginsFile(), { appVersion: '0.1.97' })
+    hOld.market.files = packageFiles(main, { ...script, permissions: ['tools', 'sessions.content'] })
+    const { id } = await hOld.plugins.install((await hOld.plugins.inspect(fromMarket)).token)
+
+    // The older reader did not recognize one permission in the signed bytes.
+    const persisted = structuredClone(hOld.saved())
+    persisted.plugins[id]!.contents.permissions = ['tools']
+    const pkgDir = path.join(root, 'marketplace', 'kettu-plugins', id, persisted.plugins[id]!.dir)
+    const writeManifestPermissions = async (permissions: string[]) => {
+      const updated = packageFiles(main, { ...script, permissions })
+      await writeFile(path.join(pkgDir, 'plugin.json'), updated['plugin.json']!)
+    }
+
+    const hUpgraded = await host(persisted, { appVersion: '0.1.109' })
+    const beforeConfirm = await hUpgraded.plugins.view(id)
+    expect(beforeConfirm.contents.permissions).toEqual(['tools'])
+    expect(hUpgraded.plugins.permissionsOf(id)).toEqual(['tools'])
+    expect(hUpgraded.plugins.scripts()[0]?.permissions).toEqual(['tools'])
+    expect(beforeConfirm.held).toMatchObject({
+      version: '1.0.0',
+      local: true,
+      script: false,
+      permissions: ['sessions.content'],
+      declared: ['tools', 'sessions.content'],
+    })
+
+    // Checking for remote updates while the remote revision has not moved keeps the local hold.
+    hUpgraded.market.version = '1.0.0'
+    await hUpgraded.plugins.checkUpdates(id)
+    expect((await hUpgraded.plugins.view(id)).held).toMatchObject({
+      local: true,
+      permissions: ['sessions.content'],
+    })
+
+    // Declining keeps the old permissions and prevents re-holding on the same Kettu version.
+    await hUpgraded.plugins.declineUpdate(id)
+    expect(hUpgraded.plugins.permissionsOf(id)).toEqual(['tools'])
+    const hAfterDecline = await host(hUpgraded.saved(), { appVersion: '0.1.109' })
+    expect((await hAfterDecline.plugins.view(id)).held).toBeNull()
+    expect(hAfterDecline.plugins.permissionsOf(id)).toEqual(['tools'])
+
+    // Restoring offers confirmation again.
+    const restored = await hAfterDecline.plugins.restoreUpdate(id)
+    expect(restored.held).toMatchObject({ permissions: ['sessions.content'] })
+
+    // The review must not bless a locally edited manifest with the same version.
+    const token = restored.held!.updateToken
+    expect(token).toBeTruthy()
+    await expect(hAfterDecline.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'restricted' })
+    await writeManifestPermissions(['tools', 'sessions.content', 'sessions.start'])
+    await expect(hAfterDecline.plugins.applyUpdate(id, token, ['access'])).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(hAfterDecline.plugins.permissionsOf(id)).toEqual(['tools'])
+    expect((await hAfterDecline.plugins.view(id)).held?.updateToken).toBe(token)
+
+    await writeManifestPermissions(['tools', 'sessions.content'])
+    const applied = await hAfterDecline.plugins.applyUpdate(id, token, ['access'])
+    expect(applied.held).toBeNull()
+    expect(applied.contents.permissions).toEqual(['tools', 'sessions.content'])
+    expect(hAfterDecline.plugins.permissionsOf(id)).toEqual(['tools', 'sessions.content'])
+    expect(hAfterDecline.plugins.scripts()[0]?.permissions).toEqual(['tools', 'sessions.content'])
+  })
+
+  it('never infers consent for missing service and native digests from the new parse', async () => {
+    const h = await host()
+    h.market.files = packageFiles({ 'bin/helper.node': 'original' })
+    const { id } = await h.plugins.install(
+      (await h.plugins.inspect(fromMarket, false, ['access'])).token,
+    )
+    const stale = structuredClone(h.saved())
+    delete stale.plugins[id]!.accessDigests
+    const appVersion = { app: '0.4.0', kettu: '0.1.109' }
+    const upgraded = await host(stale, { appVersion, restoredSettings: h.settings })
+    const held = (await upgraded.plugins.view(id)).held!
+    expect(held).toMatchObject({ local: true, native: true })
+    expect(held.servers?.map((row) => row.name).sort()).toEqual(['local', 'tracker'])
+    await upgraded.plugins.listForSync()
+    expect(upgraded.saved().plugins[id]!.accessDigests).toBeUndefined()
+    const saved = parsePluginsFile({ ...upgraded.saved() }) as PluginsFile
+    const again = await host(saved, { appVersion, restoredSettings: h.settings })
+    await expect(again.plugins.applyUpdate(id, held.updateToken)).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    const apply = () => again.plugins.applyUpdate(id, held.updateToken, ['access'])
+    const dir = again.plugins.packageDirOf(id)!
+    for (const file of ['bin/helper.node', 'bin/server', 'mcp.json']) {
+      await writeFile(path.join(dir, file), 'changed')
+      await expect(apply()).rejects.toMatchObject({ code: 'conflict' })
+      await writeFile(path.join(dir, file), h.market.files[file]!)
+    }
+    appVersion.app = '0.4.1'
+    await expect(apply()).rejects.toMatchObject({ code: 'conflict' })
+    appVersion.app = '0.4.0'
+    expect((await apply()).held).toBeNull()
+    expect(again.saved().plugins[id]!.accessDigests).toBeDefined()
+  })
+
+  it('keeps cached contents and logs a warning when an unpacked manifest cannot be read', async () => {
+    const hOld = await host(emptyPluginsFile(), { appVersion: '0.1.97' })
+    hOld.market.files = packageFiles(main, { ...script, permissions: ['tools'] })
+    const { id } = await hOld.plugins.install((await hOld.plugins.inspect(fromMarket)).token)
+
+    const persisted = structuredClone(hOld.saved())
+    const pkgDir = path.join(root, 'marketplace', 'kettu-plugins', id, persisted.plugins[id]!.dir)
+    await writeFile(path.join(pkgDir, 'plugin.json'), '{not-valid-json')
+
+    const logs: { level: string; message: string }[] = []
+    const hUpgraded = await host(persisted, {
+      appVersion: '0.1.109',
+      onLog: (level, message) => logs.push({ level, message }),
+    })
+
+    const kept = await hUpgraded.plugins.view(id)
+    expect(kept.contents.permissions).toEqual(['tools'])
+    expect(kept.held).toBeNull()
+    expect(kept.enabled).toBe(false)
+    expect(hUpgraded.plugins.scripts()).toHaveLength(0)
+    expect(logs.some((entry) => entry.level === 'warn' && entry.message.includes(id))).toBe(true)
   })
 })

@@ -58,7 +58,7 @@ import { AvatarPackStore } from './avatar-packs'
 import { QuietBotManager as BotManager } from '../testing/bot-manager'
 import { legacyView } from './grants'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
-import { BotStorage } from './storage'
+import { BotStorage, expectedMoveChecks } from './storage'
 import {
   BotTools,
   CREATE_BOT,
@@ -73,6 +73,12 @@ import {
   type BotTargetAccessAnswer,
   type BotTargetAccessAsk,
 } from './tools'
+
+// Simulate a recipient with move verification. The independent history and grant gates stay real.
+vi.mock('@shared/bot-move', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/bot-move')>()),
+  hostSupportsVerifiedBotMove: () => true,
+}))
 
 // Each BotManager test persists atomic JSON files with fsync; allow headroom under parallel CI I/O.
 vi.setConfig({ testTimeout: 20_000 })
@@ -496,27 +502,29 @@ describe('BotManager & BotTools', () => {
 
     // Custom avatar upload (valid PNG) and read-back.
     const tinyPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')
-    const updated = await manager.uploadAvatar(bot.id, 'image/png', tinyPng)
+    const updated = await manager.avatars.upload(bot.id, 'image/png', tinyPng)
     expect(updated.avatar.kind).toBe('image')
-    const dataUrl = await manager.readAvatar(bot.id)
+    const dataUrl = await manager.avatars.read(bot.id)
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
 
     // Devices keep an image by its file's name, so another image of the same type has another name.
     const before = (updated.avatar as { file: string }).file
-    const second = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0b]).toString('base64')
-    const changed = await manager.uploadAvatar(bot.id, 'image/png', second)
+    const second = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]).toString(
+      'base64',
+    )
+    const changed = await manager.avatars.upload(bot.id, 'image/png', second)
     const after = (changed.avatar as { file: string }).file
     expect(after).not.toBe(before)
     // A device that still asks for the old file gets the new image, and the old one is gone.
-    expect(await manager.readAvatar(bot.id, before)).toEqual({
+    expect(await manager.avatars.read(bot.id, before)).toEqual({
       dataUrl: `data:image/png;base64,${second}`,
     })
     const dir = path.join(tmpDir, 'bots', bot.id)
     const kept = (await readdir(dir)).filter((name) => name.startsWith('avatar'))
     expect(kept).toEqual([after])
     // The same image again keeps its file.
-    await manager.uploadAvatar(bot.id, 'image/png', second)
-    expect((await manager.readAvatar(bot.id))?.dataUrl).toBe(`data:image/png;base64,${second}`)
+    await manager.avatars.upload(bot.id, 'image/png', second)
+    expect((await manager.avatars.read(bot.id))?.dataUrl).toBe(`data:image/png;base64,${second}`)
   })
 
   it('keeps an avatar set and outfit in bot.json and through a save from an app before sets', async () => {
@@ -608,7 +616,7 @@ describe('BotManager & BotTools', () => {
     // With an image here, only the stand-in keeps it: the same fox picked in an app that draws sets
     // is a choice, and so is going back to the default.
     const tinyPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')
-    await manager.uploadAvatar(bot.id, 'image/png', tinyPng)
+    await manager.avatars.upload(bot.id, 'image/png', tinyPng)
     await manager.syncUpsertPersona(persona({ ...IMAGE_AVATAR_STAND_IN }))
     expect((await manager.get(bot.id)).avatar.kind).toBe('image')
     for (const picked of [
@@ -616,7 +624,7 @@ describe('BotManager & BotTools', () => {
       { ...IMAGE_AVATAR_STAND_IN, set: 'geo', outfit: 'crown' },
       { ...IMAGE_AVATAR_STAND_IN, set: 'geo', outfit: 'none' },
     ]) {
-      await manager.uploadAvatar(bot.id, 'image/png', tinyPng)
+      await manager.avatars.upload(bot.id, 'image/png', tinyPng)
       await manager.syncUpsertPersona(persona(picked))
       expect(await exported()).toEqual(picked)
     }
@@ -674,14 +682,14 @@ describe('BotManager & BotTools', () => {
 
       // Target host has no packs installed, so applying without a bundle fails with not_found.
       expect(await manager.avatarPacks.list()).toEqual([])
-      await expect(manager.applyPackAvatar(bot.id, 'micah', 'alex', 'amber')).rejects.toMatchObject(
-        { code: 'not_found' },
-      )
+      await expect(
+        manager.avatars.applyPack(bot.id, 'micah', 'alex', 'amber'),
+      ).rejects.toMatchObject({ code: 'not_found' })
 
       // Transferring the bundle from desktop host writes self-contained state files to the Bot dir.
       const bundle = await desktopPacks.readAvatarBundle('micah', 'alex')
       expect(bundle).not.toBeNull()
-      const applied = await manager.applyPackAvatar(bot.id, 'micah', 'alex', 'amber', bundle!)
+      const applied = await manager.avatars.applyPack(bot.id, 'micah', 'alex', 'amber', bundle!)
       expect(applied.avatar).toEqual({
         kind: 'pack',
         packId: 'micah',
@@ -699,8 +707,8 @@ describe('BotManager & BotTools', () => {
 
       // Even after uninstalling the pack on the desktop host, the target Bot serves every state.
       await desktopPacks.remove('micah')
-      const idleRead = await manager.readAvatar(bot.id, states.idle)
-      const workingRead = await manager.readAvatar(bot.id, states.working)
+      const idleRead = await manager.avatars.read(bot.id, states.idle)
+      const workingRead = await manager.avatars.read(bot.id, states.working)
       expect(idleRead?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
       expect(workingRead?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
       expect(idleRead?.dataUrl).not.toBe(workingRead?.dataUrl)
@@ -755,7 +763,7 @@ describe('BotManager & BotTools', () => {
       const rigBundle = await desktopPacks.readAvatarBundle('rig-pack', 'ghost')
       expect(rigBundle).not.toBeNull()
 
-      const rigged = await manager.applyPackAvatar(
+      const rigged = await manager.avatars.applyPack(
         bot.id,
         'rig-pack',
         'ghost',
@@ -777,16 +785,16 @@ describe('BotManager & BotTools', () => {
         name.startsWith('avatar'),
       )
       expect(left).not.toContain(states.working)
-      const rigData = await manager.readAvatar(bot.id, rigFile)
+      const rigData = await manager.avatars.read(bot.id, rigFile)
       expect(rigData?.dataUrl).toMatch(/^data:application\/json;base64,/)
       const parsedRig = parseStoredAvatarRig(rigData!.dataUrl)
       expect(parsedRig?.body.shapes[0]).toMatchObject({ k: 'sprite', asset: rigAssets[0] })
-      const spriteData = await manager.readAvatar(bot.id, rigAssets[0]!)
+      const spriteData = await manager.avatars.read(bot.id, rigAssets[0]!)
       expect(spriteData?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
 
       // Reject unsafe transferred bundles directly in BotManager without clobbering existing avatar.
       await expect(
-        manager.applyPackAvatar(bot.id, 'rig-pack', 'ghost', undefined, {
+        manager.avatars.applyPack(bot.id, 'rig-pack', 'ghost', undefined, {
           mode: 'fullBleed',
           files: {
             idle: {
@@ -6545,6 +6553,19 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         if (!online) return { ok: false, code: 'offline', message: 'DevBox is offline.' }
         const answer = remoteHook?.(call)
         if (answer) return answer
+        if (call.kind === 'move_bot') {
+          return {
+            ok: true,
+            data: {
+              moveVerification: {
+                workspace: expectedMoveChecks(call.bundle.workspace),
+                memory: expectedMoveChecks(call.bundle.memory),
+                avatars: [],
+                preservesExecutable: true,
+              },
+            },
+          }
+        }
         if (call.kind === 'dispatch_session') {
           return { ok: true, data: { sessionId: `remote-${remoteSeq++}`, branch: null } }
         }
@@ -7453,8 +7474,8 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
           return { ok: true, data: (await target!.list()).requests.length }
         }
         if (call.kind === 'move_bot') {
-          await target!.moveIn(call.bundle, 'macbook')
-          return { ok: true, data: null }
+          const moved = await target!.moveIn(call.bundle, 'macbook')
+          return { ok: true, data: moved }
         }
         return { ok: true, data: null }
       },
@@ -7763,8 +7784,8 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         }
         if (call.kind === 'move_bot') {
           if (!allowMove) return { ok: false, code: 'failed', message: 'target rejected move' }
-          await target.moveIn(call.bundle, 'macbook')
-          return { ok: true, data: null }
+          const moved = await target.moveIn(call.bundle, 'macbook')
+          return { ok: true, data: moved }
         }
         return { ok: true, data: null }
       },

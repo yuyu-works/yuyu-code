@@ -121,6 +121,7 @@ export interface WorkSessionUpdate {
   workPending?: boolean
   lastTurnEndedAt?: number | null
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
+  lastTurnContinuesAt?: number | null
   interrupted?: SessionInterrupted | null
   received?: TurnOrigin
 }
@@ -161,6 +162,7 @@ export interface BotRequestReworkSnapshot extends ErrorTemplate {
   updatedAt: BotRequest['updatedAt']
   delivery: BotRequest['delivery']
   cutAt: BotRequest['cutAt']
+  continuesAt: BotRequest['continuesAt']
   reconnectedAt: BotRequest['reconnectedAt']
   releasedAt: BotRequest['releasedAt']
   waitingUserSince: BotRequest['waitingUserSince']

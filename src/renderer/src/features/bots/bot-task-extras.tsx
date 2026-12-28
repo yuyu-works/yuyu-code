@@ -168,6 +168,7 @@ export interface BotColumnCounts {
   waitingMemory: number
   totalWaiting: number
   working: number
+  scheduled: number
 }
 
 /** Shared waiting/working counts for the Bot's column header, switcher, and collapsed top bar. */
@@ -179,6 +180,21 @@ export function useBotColumnCounts(bot: BotView): BotColumnCounts {
   const chatSummaries = useBotOpenChatSummaries(bot)
   const tasks = useBotRunningWorkflowTasks(bot, requests)
   const askedHere = useAskedHere(bot)
+  const scheduled = useSessionsStore((s) => {
+    let total = 0
+    const seen = new Set<string>()
+    for (const chat of botChats(bot)) {
+      if (chat.archived || !chat.sessionId || seen.has(chat.sessionId)) continue
+      seen.add(chat.sessionId)
+      const summary = s.byId[chat.sessionId]
+      if (summary && summary.archivedAt === null) total += summary.stillRunning?.scheduled ?? 0
+    }
+    if (bot.mainSessionId && !seen.has(bot.mainSessionId)) {
+      const summary = s.byId[bot.mainSessionId]
+      if (summary && summary.archivedAt === null) total += summary.stillRunning?.scheduled ?? 0
+    }
+    return total
+  })
   const now = useNow()
   return useMemo(() => {
     const lists = botTaskLists(requests, now)
@@ -208,6 +224,7 @@ export function useBotColumnCounts(bot: BotView): BotColumnCounts {
       waitingMemory: proposals,
       totalWaiting: waitingTasks + proposals,
       working,
+      scheduled,
     }
-  }, [allRequestsById, askedHere, bot, channels, chatSummaries, now, proposals, requests, tasks])
+  }, [allRequestsById, askedHere, bot, channels, chatSummaries, now, proposals, requests, scheduled, tasks])
 }

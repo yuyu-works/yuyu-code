@@ -29,6 +29,12 @@ import { BotStorage } from './storage'
 import { webhookKeyOf, type WebhookSessions } from './webhook-sessions'
 import { signWebhookBody, type WebhookCall } from './webhooks'
 
+// Simulate a recipient with move verification. The independent history and grant gates stay real.
+vi.mock('@shared/bot-move', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/bot-move')>()),
+  hostSupportsVerifiedBotMove: () => true,
+}))
+
 const MINUTE = 60_000
 
 function hostSettings(): HostSettings {

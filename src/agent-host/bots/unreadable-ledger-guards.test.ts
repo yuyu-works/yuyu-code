@@ -5,7 +5,7 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import type {
   Bot,
@@ -24,6 +24,12 @@ import { unreadableNotices } from '../unreadable'
 import type { BotSessionBridge } from './manager'
 import { BOT_RECORDS_FILE } from './records/db'
 import { BotStorage, type BotHandoffRecord } from './storage'
+
+// Simulate a recipient with move verification. The independent history and grant gates stay real.
+vi.mock('@shared/bot-move', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/bot-move')>()),
+  hostSupportsVerifiedBotMove: () => true,
+}))
 
 const APP = '/Users/dev/app'
 const log = (): void => {}

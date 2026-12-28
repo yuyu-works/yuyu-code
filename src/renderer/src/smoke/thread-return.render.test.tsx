@@ -20,7 +20,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import * as messageScroller from '@renderer/components/ui/message-scroller'
 import { SessionView } from '@renderer/features/session/session-view'
 import { Thread } from '@renderer/features/session/thread'
-import SideChatPane from '@renderer/features/side-chat/side-chat-rail'
+import LegacySideChat from '@renderer/features/side-window/legacy-side'
 import { PreviewFloatingChat } from '@renderer/features/files/preview-floating-chat'
 import { Composer } from '@renderer/features/session/composer/composer'
 import { ChangesCard } from '@renderer/features/session/entries/changes-card'
@@ -2031,7 +2031,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     const view = render(
       <TooltipProvider>
-        <SideChatPane sessionId={SESSION} />
+        <LegacySideChat sessionId={SESSION} />
         <PreviewFloatingChat
           panel="test-preview"
           sessionId={SESSION}
@@ -2989,7 +2989,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     const view = render(
       <TooltipProvider>
-        <SideChatPane sessionId={SESSION} />
+        <LegacySideChat sessionId={SESSION} />
       </TooltipProvider>,
       guard.rootOptions,
     )

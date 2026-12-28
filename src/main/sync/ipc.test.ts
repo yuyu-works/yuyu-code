@@ -20,9 +20,13 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import type { MarketServer } from '@shared/marketplace'
+import type { SettingsPatch } from '@shared/settings'
 import { readOnlyHostKeys } from '@shared/remote/host-admin'
 import { SyncBackendError } from './cloud-backend'
 import { encodeKeyHandoff, InMemorySyncKeyStore, masterKeyFingerprint } from './crypto'
+import { FakeSyncGateway } from './fake-gateway'
+import { SyncBackupStore } from './merge'
+import { device, removeDevices, service } from './test-devices'
 import { registerConfigSyncIpc, type SafeConfigSyncHandle } from './ipc'
 import {
   ConfigSyncManager,
@@ -32,6 +36,7 @@ import {
 } from './manager'
 import {
   applyPortableSettings,
+  exportPortableWorkspace,
   type ExportedSyncItems,
   type LocalCommandRoleInput,
   type LocalSyncInput,
@@ -401,6 +406,98 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       'signedOut',
     )
     expect(resolveConfigSyncPlan(makeProAccount(), false)).toBe('signedOut')
+  })
+
+  it('retries only the remaining failed snapshot items through IPC after reopening', async () => {
+    const gateway = new FakeSyncGateway()
+    const session = { id: 'acc' }
+    const local = await device()
+    const { settings, adapter } = local
+    const backups = new SyncBackupStore<ExportedSyncItems>(join(local.dir, 'sync/acc/backups'))
+    const open = () => service(local, gateway, session)
+    let host = open()
+    try {
+      settings.update({ appearance: { theme: 'dark', zoom: 1.1 } })
+      const { id } = await backups.createBackup({
+        reason: 'before sync',
+        domains: ['settings', 'client-prefs'],
+        itemCount: 2,
+        state: exportPortableWorkspace(await adapter.readLocalInput()),
+      })
+      settings.update({ appearance: { theme: 'light', zoom: 1.25 } })
+      const update = settings.update.bind(settings)
+      let blockZoom = true
+      settings.update = (patch, options) => {
+        const change = (patch as SettingsPatch).appearance
+        if (change?.theme === 'dark' || (blockZoom && change?.zoom === 1.1)) {
+          throw new Error('write failed')
+        }
+        return update(patch, options)
+      }
+
+      let ipc = buildHarness(host)
+      const state = () => ipc.invoke<ConfigSyncState>('config-sync:get-state')
+      const retry = (token: string) =>
+        ipc.invoke<ConfigSyncState>('config-sync:retry-snapshot', id, token)
+      const restore = () => ipc.invoke<ConfigSyncState>('config-sync:restore-snapshot', id)
+      await expect(restore()).rejects.toThrow(/\[sync_rollback_failed\]$/)
+      const first = (await state()).snapshotRetries?.[0]
+      expect(first?.count).toBe(2)
+      blockZoom = false
+      await expect(retry(first!.token)).rejects.toThrow(/\[sync_rollback_partial\]$/)
+      expect(settings.get().appearance).toMatchObject({ theme: 'light', zoom: 1.1 })
+      const pending = (await state()).snapshotRetries?.[0]
+      expect(pending).toEqual({ snapshotId: id, count: 1, token: pending!.token })
+      settings.update({ appearance: { zoom: 1.25 } })
+      settings.update = update
+      host.stop()
+      host = open()
+      ipc = buildHarness(host)
+      expect((await state()).snapshotRetries).toEqual([pending])
+      await expect(retry('')).rejects.toThrow()
+      await expect(ipc.invoke('config-sync:retry-snapshot', id, [])).rejects.toThrow()
+      await expect(
+        ipc.invoke('config-sync:retry-snapshot', id, pending!.token, []),
+      ).rejects.toThrow()
+      await expect(retry(first!.token)).rejects.toThrow(/\[sync_retry_unavailable\]$/)
+      await expect(
+        ipc.invoke('config-sync:retry-snapshot', 'other', pending!.token),
+      ).rejects.toThrow(/\[sync_retry_unavailable\]$/)
+      session.id = 'other'
+      await expect(retry(pending!.token)).rejects.toThrow()
+      session.id = 'acc'
+
+      const file = join(local.dir, 'sync/acc/snapshot-retries.json')
+      const saved = await readFile(file, 'utf8')
+      const empty = JSON.parse(saved) as { entries: { items: unknown[] }[] }
+      empty.entries[0]!.items = []
+      await writeFile(file, JSON.stringify(empty))
+      expect((await state()).snapshotRetries).toEqual([])
+      await expect(retry(pending!.token)).rejects.toThrow(/\[sync_retry_unavailable\]$/)
+      await writeFile(file, saved)
+      expect(settings.get().appearance).toMatchObject({ theme: 'light', zoom: 1.25 })
+      const batches: string[][] = []
+      const apply = adapter.applyRemoteChanges.bind(adapter)
+      adapter.applyRemoteChanges = (batch, ...args) => {
+        batches.push(Object.keys(batch.settings))
+        return apply(batch, ...args)
+      }
+      expect((await retry(pending!.token)).snapshotRetries).toEqual([])
+      expect(batches).toEqual([['appearance.theme']])
+      host.stop()
+      host = open()
+      ipc = buildHarness(host)
+      expect((await state()).snapshotRetries).toEqual([])
+      expect(settings.get().appearance).toMatchObject({ theme: 'dark', zoom: 1.25 })
+      await expect(retry(pending!.token)).rejects.toThrow(/\[sync_retry_unavailable\]$/)
+      await restore()
+      expect(settings.get().appearance).toMatchObject({ theme: 'dark', zoom: 1.1 })
+      expect(gateway.requests).toHaveLength(0)
+    } finally {
+      host.stop()
+      await settings.flush()
+      await removeDevices()
+    }
   })
 
   it('支持全新开启云同步、导出恢复码并在另一台设备解密恢复', async () => {

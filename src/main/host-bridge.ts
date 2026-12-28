@@ -4,6 +4,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 import { randomUUID } from 'node:crypto'
 import type { AgentStatus, YuyuRole, Project, SessionSummary } from '@shared/agent-host'
+import { isPlainToolSet } from '@shared/bot-tools'
 import { countHostWorkingSessions } from '@shared/bots'
 import {
   resolveRemoteHostTargetProjects,
@@ -24,9 +25,10 @@ import {
 } from '@shared/host-dispatch'
 import { reachesOwnServer } from '@shared/own-server'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
-import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
+import { hostDisplayName, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
 import { remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
+import { appName, locale } from './i18n'
 import { botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
 import {
   hasOutsideOrigin,
@@ -120,6 +122,7 @@ function bareTarget(host: HostStatus, online: boolean): HostBridgeTarget {
     name: hostDisplayName(host),
     platform: host.platform,
     online,
+    ...(!online && isHostOnDemandStandby(host) ? { onDemand: true as const } : {}),
     self: false,
     projects: [],
     agents: [],
@@ -317,6 +320,8 @@ export async function handleHostBridgeCall(params: {
   ) => Promise<unknown> | unknown
   /** Optional per-host discovery timeout override (ms) forwarded to `listBridgeTargets`. */
   perHostTimeoutMs?: number
+  /** Transparently wakes a standby `on_demand` host and waits until its session port is open. */
+  ensureHostOnline?: (hostId: string) => Promise<boolean>
 }): Promise<HostBridgeAnswer> {
   const {
     call,
@@ -326,6 +331,7 @@ export async function handleHostBridgeCall(params: {
     remoteDesktopAgentCall,
     remoteDesktopAgentControl,
     perHostTimeoutMs,
+    ensureHostOnline,
   } = params
   if (call.kind === 'list_targets') {
     if (call.hostsOnly) {
@@ -334,6 +340,30 @@ export async function handleHostBridgeCall(params: {
     }
     const targets = await listBridgeTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
     return { ok: true, data: targets }
+  }
+  if (call.kind === 'wake_host') {
+    const known = pairedHosts(hosts).find((host) => host.id === call.hostId)
+    if (!known) {
+      return { ok: false, code: 'not_found', message: `Unknown host "${call.hostId}".` }
+    }
+    let online = openHostIds.has(known.id)
+    if (
+      !online &&
+      ensureHostOnline &&
+      (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
+    ) {
+      online = await ensureHostOnline(known.id)
+    }
+    if (!online) {
+      return { ok: false, code: 'offline', message: `Host "${hostDisplayName(known)}" is offline.` }
+    }
+    const [refreshed] = await listBridgeTargets({
+      hosts: [known],
+      openHostIds: new Set([known.id]),
+      callHost,
+      perHostTimeoutMs,
+    })
+    return { ok: true, data: refreshed ?? bareTarget(known, true) }
   }
   if (call.kind === 'remote_desktop_agent_call') {
     if (!remoteDesktopAgentCall) {
@@ -371,8 +401,18 @@ export async function handleHostBridgeCall(params: {
   }
   if (!openHostIds.has(call.hostId)) {
     const known = hosts.find((host) => host.id === call.hostId)
-    const label = known ? hostDisplayName(known) : call.hostId
-    return { ok: false, code: 'offline', message: `Host "${label}" is offline.` }
+    let woke = false
+    if (
+      known &&
+      ensureHostOnline &&
+      (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
+    ) {
+      woke = await ensureHostOnline(call.hostId)
+    }
+    if (!woke) {
+      const label = known ? hostDisplayName(known) : call.hostId
+      return { ok: false, code: 'offline', message: `Host "${label}" is offline.` }
+    }
   }
   try {
     switch (call.kind) {
@@ -480,10 +520,52 @@ export async function handleHostBridgeCall(params: {
           const created = (await callHost(call.hostId, 'sessions.create', params)) as SessionSummary
           return { ok: true, data: created }
         } catch (error) {
+          const tools = params.remoteStartedBy?.tools
+          const rejectsTools =
+            tools !== undefined &&
+            ['remoteStartedBy.tools', 'tools'].includes(unsupportedField(error) ?? '')
+          // Both retries below drop the tool set. Omitting it can re-enable installed tools.
+          if (tools !== undefined && !isPlainToolSet(tools)) {
+            const rejected = unsupportedField(error)
+            if (
+              !rejectsTools &&
+              rejected !== 'remoteStartedBy' &&
+              !(rejected === 'from' && params.from)
+            )
+              throw error
+            const host = hosts.find((item) => item.id === call.hostId)
+            const name = host ? hostDisplayName(host) : call.hostId
+            return {
+              ok: false,
+              code: 'invalid',
+              remoteCode: 'invalid_params',
+              ...(isPortError(error) && error.data !== undefined ? { data: error.data } : {}),
+              message:
+                locale() === 'zh-CN'
+                  ? `${name} 无法保留指定的工具设置，未创建会话。请更新该电脑上的${appName()}后重试。`
+                  : `${name} cannot apply the requested tool settings. No session was created. Update ${appName()} on that computer and try again.`,
+            }
+          }
+          let cause: unknown = error
+          if (rejectsTools && params.remoteStartedBy) {
+            const starterWithoutTools = { ...params.remoteStartedBy }
+            delete starterWithoutTools.tools
+            const withoutToolsParams = { ...params, remoteStartedBy: starterWithoutTools }
+            try {
+              const created = (await callHost(
+                call.hostId,
+                'sessions.create',
+                withoutToolsParams,
+              )) as SessionSummary
+              return { ok: true, data: created }
+            } catch (retryError) {
+              cause = retryError
+            }
+          }
           // Retry without compatibility fields only when an older peer rejects them as unknown,
           // and never strip `allowedPaths`, `authorizedRoots`, or `permissionMode`, nor `from`
           // where it says whose text it is or how far it may go.
-          const field = unsupportedField(error)
+          const field = unsupportedField(cause)
           if (
             (field === 'from' || field === 'remoteStartedBy') &&
             call.params[field] !== undefined &&
@@ -501,7 +583,7 @@ export async function handleHostBridgeCall(params: {
             )) as SessionSummary
             return { ok: true, data: created }
           }
-          throw error
+          throw cause
         }
       }
       case 'send_session': {

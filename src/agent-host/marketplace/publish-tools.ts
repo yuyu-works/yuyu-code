@@ -16,6 +16,8 @@ import {
   VERSION,
   isSourcedFrom,
   nextPatch,
+  PUBLISH_FIXES_MAX,
+  publishFixesOf,
   reviewVersions,
   isSpentDraft,
   type GithubAccess,
@@ -36,7 +38,6 @@ import {
   type MineListing,
   type PublishAdds,
   type PublishDraft,
-  type PublishKind,
   type PublishListingText,
   type PublishManifest,
   type PublishOrigin,
@@ -54,7 +55,7 @@ import type { ListingOrigins } from '@shared/market-inspect'
 import type { Platform } from '@shared/platform'
 import type { PluginConverted } from '@shared/plugin-convert'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { LISTING_TEXT } from '@shared/yuyu/features'
+import { LISTING_TEXT, MARKETPLACE_CARDS, MARKETPLACE_PEOPLE } from '@shared/yuyu/features'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import type { MarketPublishAsk, MarketPublishChange, MarketPublishOutcome } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
@@ -72,6 +73,8 @@ import {
   tagVersion,
   type GithubItem,
 } from './github-fields'
+import { lineChanges, lineList } from './line-changes'
+import { numbered, picksVersion } from './version-number'
 import { forAgent, problemOf, problemWith } from './localized-error'
 import { MarketCallError } from './market-call-error'
 import type { PluginConverter } from './plugin-conversions'
@@ -82,6 +85,7 @@ import {
   publicationPermissions,
   listingIssueProblems,
   publishLimitsFor,
+  skillFileOf,
   type CheckedFile,
   type FolderCheck,
   type IconNote,
@@ -242,6 +246,18 @@ export const MARKET_TOOLS: Tool[] = [
           description:
             'What changed in this version, in a sentence or two. The user can edit them.',
         },
+        ...(MARKETPLACE_PEOPLE
+          ? {
+              fixes: {
+                type: 'array',
+                items: { type: 'string', maxLength: 64 },
+                maxItems: PUBLISH_FIXES_MAX,
+                description:
+                  'For a new version, the ids of the open feedback it settles, as they were given to you; ' +
+                  'its senders are told once the version is live. Leave it out when you were given none.',
+              },
+            }
+          : {}),
         from_task: FROM_TASK_FIELD,
         changes: {
           type: 'string',
@@ -334,6 +350,8 @@ export type MarketAnswer =
       decision: 'confirm'
       visibility: PublishVisibility | null
       notes: string | null
+      /** The feedback the user says the version settles; what the agent named without it. */
+      fixes?: string[]
       /** The listing's text as the publish page left it, for a first publish. */
       listing?: PublishListingText | null
     }
@@ -495,6 +513,7 @@ export function parsePublishInput(input: unknown): Target & {
   visibility: PublishVisibility | null
   version: string | null
   notes: string | null
+  fixes: string[]
   changes: string | null
 } {
   const o = fields(input, [
@@ -503,6 +522,7 @@ export function parsePublishInput(input: unknown): Target & {
     'visibility',
     'version',
     'notes',
+    'fixes',
     'from_task',
     'changes',
   ])
@@ -515,11 +535,14 @@ export function parsePublishInput(input: unknown): Target & {
   if (version !== null && !VERSION.test(version)) {
     throw invalid(`version must be a version such as 1.2.0, not "${version}".`)
   }
+  const fixes = publishFixesOf(o.fixes ?? [])
+  if (!fixes) throw invalid('fixes must be a list of ids of feedback.')
   return {
     ...target,
     visibility,
     version,
     notes: text(o, 'notes', LISTING_NOTES_CHARS, false),
+    fixes,
     changes: text(o, 'changes', CHANGES_CHARS, false),
   }
 }
@@ -528,27 +551,6 @@ function sizeText(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-function lineList(text: string): string[] {
-  const lines = text.split('\n')
-  if (lines.at(-1) === '') lines.pop()
-  return lines
-}
-
-/** Lines added and removed between two texts, counting a line moved as neither. */
-export function lineChanges(before: string, after: string): { added: number; removed: number } {
-  const left = new Map<string, number>()
-  for (const line of lineList(before)) left.set(line, (left.get(line) ?? 0) + 1)
-  let added = 0
-  for (const line of lineList(after)) {
-    const count = left.get(line) ?? 0
-    if (count > 0) left.set(line, count - 1)
-    else added++
-  }
-  let removed = 0
-  for (const count of left.values()) removed += count
-  return { added, removed }
 }
 
 /** Keys in a fixed order, so two equal objects read the same. */
@@ -609,11 +611,7 @@ const KIND_NAMES: Record<PublishableKind, string> = {
   'agent-plugin': 'plugin',
   theme: 'theme',
   'avatar-pack': 'Bot avatar pack',
-}
-
-/** A skill and a workflow have no version of their own: Kettu numbers them. */
-function numbered(kind: PublishKind | null | undefined): boolean {
-  return kind === 'skill' || kind === 'workflow'
+  card: 'card for replies',
 }
 
 export class MarketTools {
@@ -693,13 +691,15 @@ export class MarketTools {
   /** Marketplace › Published: what the account published, the drafts and where each came from. */
   async published(): Promise<MarketPublished> {
     const account = this.deps.account()
-    const all = this.deps.drafts.list()
+    const all = this.deps.drafts
+      .list()
+      .filter((d) => MARKETPLACE_CARDS || d.manifest.kind !== 'card')
     const waiting = (mine: MarketMine | null) => all.filter((draft) => !isSpentDraft(draft, mine))
     const drafts = waiting(null)
     const origins = this.deps.drafts.origins()
     if (!account) return { account: null, mine: null, error: null, drafts, origins }
     try {
-      const mine = await this.deps.call({ kind: 'mine' })
+      const mine = await this.ownListings()
       return {
         account,
         mine,
@@ -712,6 +712,12 @@ export class MarketTools {
       if (!(error instanceof MarketCallError)) throw error
       return { account, mine: null, error: userText(error.failure), drafts, origins }
     }
+  }
+
+  private async ownListings(): Promise<MarketMine> {
+    const mine = await this.deps.call({ kind: 'mine' })
+    if (MARKETPLACE_CARDS) return mine
+    return { ...mine, listings: mine.listings.filter((item) => item.kind !== 'card') }
   }
 
   /** The account's plugins' icons as data URLs, by listing id. */
@@ -747,6 +753,7 @@ export class MarketTools {
       plan,
       draft?.manifest.visibility ?? null,
       draft?.manifest.notes ?? notes?.notes ?? null,
+      draft ? { fromTask: null, changes: null, fixes: draft.manifest.fixes } : null,
     )
     return {
       ask,
@@ -757,6 +764,8 @@ export class MarketTools {
       ...(plan.check.about ? { about: plan.check.about } : {}),
       ...(plan.check.listing ? { listing: publishListingFacts(plan.check) } : {}),
       takesScreenshots: true,
+      ...(plan.listing && picksVersion(plan) ? { picksVersion: true } : {}),
+      ...skillFileOf(plan.check),
       problems,
       ...(plan.check.convertible ? { convertible: plan.check.convertible } : {}),
       ...(plan.check.candidates.length > 0 ? { candidates: plan.check.candidates } : {}),
@@ -770,6 +779,10 @@ export class MarketTools {
       draftId: string | null
       visibility: PublishVisibility | null
       notes: string | null
+      /** The listing's open feedback this version settles. */
+      fixes?: string[]
+      /** The number the publisher picked for a version whose files name none. */
+      version?: string
       /** The text a first publish lists the item with, when the review page changed it. */
       listing?: PublishListingText | null
       /** True for temporary staged snapshots (GitHub / `.zip`) whose path must not be saved as an origin. */
@@ -780,7 +793,13 @@ export class MarketTools {
   ): Promise<PublishResult> {
     this.signedIn()
     const draft = this.draftFor(answer.draftId, target)
-    const plan = await this.plan(target, null, draftVersion(draft), true, answer.github ?? null)
+    const plan = await this.plan(
+      target,
+      null,
+      answer.version ?? draftVersion(draft),
+      answer.version === undefined,
+      answer.github ?? null,
+    )
     // The name and one line a first publish lists the item with, as the publisher left them.
     const text = plan.listing ? null : (answer.listing ?? null)
     const long =
@@ -816,6 +835,9 @@ export class MarketTools {
       from,
       text,
     )
+    if (MARKETPLACE_PEOPLE && plan.listing && answer.fixes?.length) {
+      manifest.fixes = answer.fixes
+    }
     try {
       return await this.upload(
         plan,
@@ -1106,6 +1128,11 @@ export class MarketTools {
           ),
       )
       if (check.kind === 'workflow') lines.push(...workflowLines(check.adds))
+      if (check.minKettuVersion) {
+        lines.push(
+          `This workflow sets limits.parallel and requires compatibility with version ${check.minKettuVersion} or later.`,
+        )
+      }
       if (check.plugin) lines.push(...pluginLines(check.plugin))
       if (check.icon) lines.push(iconLine(check.icon))
       if (check.theme?.hints) {
@@ -1151,6 +1178,7 @@ export class MarketTools {
         slug: check.slug,
         description: check.description,
         version: plan.version,
+        ...(check.minKettuVersion ? { minKettuVersion: check.minKettuVersion } : {}),
         listing: listing ? listingName(listing) : null,
         current: listing?.current ?? null,
         files: check.files.length,
@@ -1258,6 +1286,7 @@ export class MarketTools {
   ): Promise<CallToolResult> {
     const { listing } = plan
     const manifest = this.manifestOf(plan, args.visibility, args.notes, this.from(caller.sessionId))
+    if (MARKETPLACE_PEOPLE && listing && args.fixes.length > 0) manifest.fixes = args.fixes
     const draft = (error: string | null, problems?: MarketProblem[]) =>
       this.keepDraft(plan, manifest, {
         sessionId: caller.sessionId,
@@ -1285,6 +1314,10 @@ export class MarketTools {
     }
     if (answer.notes !== null) manifest.notes = answer.notes
     else delete manifest.notes
+    if (MARKETPLACE_PEOPLE && listing && answer.fixes) {
+      if (answer.fixes.length > 0) manifest.fixes = answer.fixes
+      else delete manifest.fixes
+    }
     if (!listing && answer.visibility) manifest.visibility = answer.visibility
     if (!listing && answer.listing) {
       const text = this.listingText(plan, answer.listing)
@@ -1396,13 +1429,14 @@ export class MarketTools {
     plan: Plan,
     visibility: PublishVisibility | null,
     notes: string | null,
-    from: { fromTask: string | null; changes: string | null } | null = null,
+    from: { fromTask: string | null; changes: string | null; fixes?: string[] } | null = null,
   ): Promise<MarketAsk | null> {
     const { check, listing } = plan
     if (!check.kind || !check.slug || !check.name) return null
     const account = this.deps.account()
     return {
       ...(check.kind === 'workflow' ? await this.workflowOf(check, from) : {}),
+      ...(check.minKettuVersion ? { minKettuVersion: check.minKettuVersion } : {}),
       ...(check.plugin ? this.pluginOf(plan) : {}),
       ...(check.theme ? { theme: check.theme } : {}),
       action: 'publish',
@@ -1419,6 +1453,7 @@ export class MarketTools {
       installs: listing?.installs.total ?? 0,
       visibility: listing?.visibility ?? visibility ?? DEFAULT_PUBLISH_VISIBILITY,
       notes,
+      ...(MARKETPLACE_PEOPLE && listing && from?.fixes?.length ? { fixes: from.fixes } : {}),
       adds: check.plugin?.platform ? pluginAdds(check.plugin, 'review') : check.adds,
       runs: check.runs,
       manifest: check.manifest,
@@ -1503,6 +1538,7 @@ export class MarketTools {
       ...(listing ? {} : { visibility: visibility ?? DEFAULT_PUBLISH_VISIBILITY }),
       ...(check.server ? { server: check.server } : {}),
       ...(check.adds.length > 0 ? { adds: check.adds } : {}),
+      ...(check.minKettuVersion ? { minKettuVersion: check.minKettuVersion } : {}),
       ...(listing || !LISTING_TEXT ? {} : firstListingText(check)),
       // What the publisher wrote on the publish page wins over what the folder gave.
       ...(text ? this.listingText(plan, text) : {}),
@@ -1562,6 +1598,9 @@ export class MarketTools {
     ephemeral = false,
     screenshots?: readonly PublishScreenshot[],
   ): Promise<PublishResult> {
+    if (!MARKETPLACE_CARDS && manifest.kind === 'card') {
+      throw new Refusal('not_ready', 'This type of listing is unavailable.')
+    }
     const picked = screenshots ? pickScreenshots(screenshots, plan.check.files) : null
     if (picked) manifest.screenshots = picked.paths
     let published =
@@ -1779,7 +1818,7 @@ export class MarketTools {
         let lines: { added: number; removed: number } | null = null
         if (comparable(file, was.size) && compared < COMPARE_FILES) {
           compared++
-          lines = await this.lines(listing.id, current, file)
+          lines = await this.lines(listing.id, current, file, was.size)
         }
         out.push({
           path: file.path,
@@ -1802,9 +1841,16 @@ export class MarketTools {
     id: string,
     version: string,
     file: CheckedFile,
+    oldSize: number,
   ): Promise<{ added: number; removed: number } | null> {
     try {
-      const old = await this.deps.call({ kind: 'file', id, version, path: file.path })
+      const old = await this.deps.call({
+        kind: 'file',
+        id,
+        version,
+        path: file.path,
+        maxBytes: Math.max(0, Math.min(oldSize, COMPARE_BYTES)),
+      })
       return lineChanges(
         Buffer.from(old.data, 'base64').toString('utf8'),
         file.data.toString('utf8'),
@@ -1816,8 +1862,10 @@ export class MarketTools {
   }
 
   private async mine(): Promise<CallToolResult> {
-    const mine = await this.deps.call({ kind: 'mine' })
-    const drafts = this.deps.drafts.list().filter((draft) => !isSpentDraft(draft, mine))
+    const mine = await this.ownListings()
+    const drafts = this.deps.drafts.list().filter(
+      (draft) => (MARKETPLACE_CARDS || draft.manifest.kind !== 'card') && !isSpentDraft(draft, mine),
+    )
     const listings = mine.listings.map((listing) => ({
       id: listing.id,
       listing: listingName(listing),
@@ -2411,7 +2459,7 @@ function findingSummaryLines(listing: MineListing): string[] {
 }
 
 function comparable(file: CheckedFile, oldSize: number): boolean {
-  return file.text && file.size <= COMPARE_BYTES && oldSize <= COMPARE_BYTES
+  return file.text && file.size <= COMPARE_BYTES && oldSize >= 0 && oldSize <= COMPARE_BYTES
 }
 
 function problemLine(problem: MarketProblem): string {

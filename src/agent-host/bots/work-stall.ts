@@ -1,4 +1,9 @@
-import { BOT_TERMINAL_STATUSES, type Bot, type BotRequest } from '@shared/bots'
+import {
+  BOT_TERMINAL_STATUSES,
+  isBotRequestWaitingLimit,
+  type Bot,
+  type BotRequest,
+} from '@shared/bots'
 import type { RoutineReportPolicy } from '@shared/routines'
 import type { FromSession } from '@shared/thread'
 import type { OutsideMark } from '../turn-origin'
@@ -146,6 +151,7 @@ export class WorkStall {
       request.targetHostId === null &&
       request.sessionId !== null &&
       request.status === 'running' &&
+      !isBotRequestWaitingLimit(request) &&
       request.cutAt === undefined &&
       request.archivedAt === null &&
       this.host.requests.get(request.id) === request &&
@@ -289,6 +295,7 @@ export class WorkStall {
       !request.sessionId ||
       request.sessionId !== monitor.sessionId ||
       request.status !== 'running' ||
+      isBotRequestWaitingLimit(request) ||
       request.archivedAt !== null ||
       request.cutAt !== undefined ||
       this.host.isStoppingSession(null, request.sessionId) ||
@@ -337,6 +344,7 @@ export class WorkStall {
       this.host.requests.get(requestId) !== request ||
       monitor.activityEpoch !== firingEpoch ||
       request.status !== 'running' ||
+      isBotRequestWaitingLimit(request) ||
       request.archivedAt !== null ||
       request.cutAt !== undefined ||
       !request.sessionId ||
@@ -547,6 +555,7 @@ export class WorkStall {
       !request.sessionId ||
       request.sessionId !== monitor.sessionId ||
       request.status !== 'running' ||
+      isBotRequestWaitingLimit(request) ||
       request.archivedAt !== null ||
       request.cutAt !== undefined ||
       this.host.isStoppingSession(null, request.sessionId) ||

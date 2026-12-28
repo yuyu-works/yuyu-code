@@ -1,16 +1,21 @@
 import { createHash } from 'node:crypto'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
+  hostSupportsVerifiedBotMove,
   settleBotGrantHolds,
   type Bot,
+  type BotAvatar,
   type BotChangeFailReason,
+  type BotMoveAvatarFile,
   type BotMoveBundle,
   type BotMoveFile,
+  type BotMoveInResult,
+  type BotMoveVerification,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
@@ -20,19 +25,33 @@ import { harnessOf, type HarnessId } from '@shared/agents'
 import { hostKnownSince, SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { scopeOfLevel } from '@shared/bot-grants'
 import { hostReachable, unreachableText } from '@shared/host-reach'
+import type { Platform } from '@shared/platform'
 import { writeFileAtomic } from '../storage'
 import { HostError, invalidParams, notFound } from '../errors'
 import type { AwayBotWork } from '../sessions/moved-bot-chats'
 import { t, tYuyu } from '../i18n'
+import { avatarFiles } from './avatar-files'
 import type { BotChannelManager } from './channels/manager'
 import { botExportName, botExportZip } from './export'
 import {
+  canonicalMovePath,
+  restoreSetAsideDir,
+  setAsideExistingDir,
+  validateMoveFiles,
+} from './move-files'
+import {
   type BotStorage,
+  UnsupportedMoveEntryError,
   collectMoveFiles,
+  expectedMoveChecks,
+  extractMoveVerification,
+  inspectMoveFiles,
   isSafeMovePath,
   movedBot,
   parseMovedBot,
   parseMovedRequest,
+  verifyMoveAvatars,
+  verifyMoveEntries,
   writeMoveFiles,
   type BotRoleSnapshot,
 } from './storage'
@@ -105,7 +124,7 @@ export interface BotMovesHost {
     botId: string,
     mode:
       | { kind: 'delete'; keepSessions: boolean }
-      | { kind: 'moved'; hostId: string; hostName?: string },
+      | { kind: 'moved'; hostId: string; hostName?: string; keepFiles?: boolean },
   ): Promise<void>
   callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer>
 }
@@ -131,24 +150,37 @@ export class BotMoves {
     await this.host.load()
     const bot = this.host.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    let avatar: BotMoveFile | null = null
-    if (
-      (bot.avatar.kind === 'image' || bot.avatar.kind === 'pack') &&
-      isSafeMovePath(bot.avatar.file)
-    ) {
-      const bytes = await readFile(
-        path.join(this.host.storage.botDir(bot.id), bot.avatar.file),
-      ).catch(() => null)
-      if (bytes) avatar = { path: bot.avatar.file, data: bytes.toString('base64') }
-    }
     const budget = { left: limit }
+    const avatars: BotMoveFile[] = []
+    for (const fileName of new Set(avatarFiles(bot.avatar))) {
+      const bytes = await readMovedAvatar(this.host.storage.botDir(bot.id), fileName)
+      if (!bytes) continue
+      budget.left -= bytes.byteLength
+      if (budget.left < 0) {
+        throw new HostError(
+          'conflict',
+          t(limit < BOT_EXPORT_MAX_BYTES ? 'bot.export.tooLargeHere' : 'bot.export.tooLarge', {
+            mb: mebibytes(limit),
+          }),
+        )
+      }
+      avatars.push({ path: fileName, data: bytes.toString('base64') })
+    }
+    const primaryAvatarFile =
+      bot.avatar.kind === 'image' || bot.avatar.kind === 'pack' ? bot.avatar.file : null
+    const avatar = primaryAvatarFile
+      ? (avatars.find((entry) => entry.path === primaryAvatarFile) ?? null)
+      : null
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
     let memory: BotMoveFile[]
     let space: BotMoveFile[]
     try {
       memory = memoryDir ? await collectMoveFiles(memoryDir, budget, limit) : []
       space = await collectMoveFiles(this.host.storage.workspaceDir(bot.id), budget, limit)
-    } catch {
+    } catch (error) {
+      if (error instanceof UnsupportedMoveEntryError) {
+        throw new HostError('conflict', t('bot.move.unsupportedEntry', { path: error.relPath }))
+      }
       throw new HostError(
         'conflict',
         t(limit < BOT_EXPORT_MAX_BYTES ? 'bot.export.tooLargeHere' : 'bot.export.tooLarge', {
@@ -163,6 +195,7 @@ export class BotMoves {
       bot: this.host.bots.get(bot.id) ?? bot,
       roleMarkdown: roleSnapshot.markdown,
       avatar,
+      avatars,
       chats,
       memory,
       space,
@@ -222,21 +255,48 @@ export class BotMoves {
     if (!hostReachable(target)) {
       throw new HostError('conflict', unreachableText(target, `${target.name} is offline.`))
     }
+    if (!hostSupportsVerifiedBotMove(target.version)) {
+      throw new HostError(
+        'conflict',
+        t('bot.move.targetNeedsUpdate', { name: target.name }),
+      )
+    }
 
     const budget = { left: BOT_MOVE_MAX_BYTES }
-    let avatar: BotMoveBundle['avatar'] = null
-    if (
-      (bot.avatar.kind === 'image' || bot.avatar.kind === 'pack') &&
-      isSafeMovePath(bot.avatar.file)
-    ) {
-      const bytes = await readFile(
-        path.join(this.host.storage.botDir(bot.id), bot.avatar.file),
-      ).catch(() => null)
-      if (bytes) avatar = { fileName: bot.avatar.file, data: bytes.toString('base64') }
-    }
-    const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
     const roleSnapshot = await this.host.refreshRole(bot.id)
     const latestBot = this.host.bots.get(bot.id) ?? bot
+    const collectedAvatars: BotMoveAvatarFile[] = []
+    for (const fileName of new Set(avatarFiles(latestBot.avatar))) {
+      const bytes = await readMovedAvatar(this.host.storage.botDir(bot.id), fileName)
+      if (!bytes) continue
+      budget.left -= bytes.byteLength
+      if (budget.left < 0) {
+        throw new HostError(
+          'conflict',
+          `The Bot's files are larger than ${Math.round(BOT_MOVE_MAX_BYTES / 1024 / 1024)} MB.`,
+        )
+      }
+      collectedAvatars.push({ fileName, data: bytes.toString('base64') })
+    }
+    const primaryAvatarFile =
+      latestBot.avatar.kind === 'image' || latestBot.avatar.kind === 'pack'
+        ? latestBot.avatar.file
+        : null
+    const avatar: BotMoveBundle['avatar'] = primaryAvatarFile
+      ? (collectedAvatars.find((entry) => entry.fileName === primaryAvatarFile) ?? null)
+      : null
+    const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
+    let memory: BotMoveFile[]
+    let workspace: BotMoveFile[]
+    try {
+      memory = memoryDir ? await collectMoveFiles(memoryDir, budget) : []
+      workspace = await collectMoveFiles(this.host.storage.workspaceDir(bot.id), budget)
+    } catch (error) {
+      if (error instanceof UnsupportedMoveEntryError) {
+        throw new HostError('conflict', t('bot.move.unsupportedEntry', { path: error.relPath }))
+      }
+      throw error
+    }
     const older = await this.host.storage.records.allRequests(botId)
     if (!older) throw new HostError('unavailable', 'The work record could not be read. Try again.')
     const requests = new Map(older.requests.map((request) => [request.id, request]))
@@ -286,8 +346,9 @@ export class BotMoves {
       }),
       roleMarkdown: roleSnapshot.markdown,
       avatar,
-      memory: memoryDir ? await collectMoveFiles(memoryDir, budget) : [],
-      workspace: await collectMoveFiles(this.host.storage.workspaceDir(bot.id), budget),
+      ...(collectedAvatars.length > 0 ? { avatarFiles: collectedAvatars } : {}),
+      memory,
+      workspace,
       requests: [...requests.values()],
       ...(groupName !== null ? { groupName } : {}),
     }
@@ -309,28 +370,87 @@ export class BotMoves {
     }
     const res = await this.host.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)
+
+    // The target host has already activated the Bot. Always retire this local copy so only one
+    // Bot stays active, but keep the original files on disk if verification fails or is absent.
+    const expectedWorkspace = expectedMoveChecks(workspace)
+    const expectedMemory = expectedMoveChecks(memory)
+    const expectedAvatars = collectedAvatars.map((entry) => ({
+      fileName: entry.fileName,
+      size: Buffer.from(entry.data, 'base64').byteLength,
+    }))
+    const hasFilesToVerify =
+      expectedWorkspace.length > 0 || expectedMemory.length > 0 || expectedAvatars.length > 0
+    const verification = extractMoveVerification(res.data)
+    let verificationIssue: { kind: 'missing' } | { kind: 'mismatch'; detail: string } | null = null
+    if (hasFilesToVerify && !verification) {
+      verificationIssue = { kind: 'missing' }
+    } else if (verification) {
+      const checkExecutable = verification.preservesExecutable
+      const mismatch =
+        verifyMoveEntries('workspace', expectedWorkspace, verification.workspace, {
+          checkExecutable,
+          requireExecutable: checkExecutable,
+        }) ??
+        verifyMoveEntries('memory', expectedMemory, verification.memory, {
+          checkExecutable,
+          requireExecutable: checkExecutable,
+        }) ??
+        verifyMoveAvatars(expectedAvatars, verification.avatars)
+      if (mismatch) verificationIssue = { kind: 'mismatch', detail: mismatch }
+    }
+
+    const keepFiles = verificationIssue !== null
     // Written down first, so a stop from here on leaves no second Bot at work on this computer.
     const left: Bot = {
       ...(this.host.bots.get(botId) ?? latestBot),
       paused: true,
-      relocatedTo: { hostId, hostName: target.name, at: this.host.now(), leaving: true },
+      relocatedTo: {
+        hostId,
+        hostName: target.name,
+        at: this.host.now(),
+        leaving: true,
+        ...(keepFiles ? { keepFiles: true as const } : {}),
+      },
     }
     this.host.bots.set(botId, left)
     await this.host.persistBot(botId)
     await this.finishLeaving(left)
+
+    if (verificationIssue !== null) {
+      const botDir = this.host.storage.botDir(bot.id)
+      const keptPath = memoryDir && expectedMemory.length > 0 ? `${botDir}, ${memoryDir}` : botDir
+      throw new HostError(
+        'conflict',
+        verificationIssue.kind === 'missing'
+          ? t('bot.move.unverifiedKept', {
+              name: latestBot.name,
+              host: target.name,
+              path: keptPath,
+            })
+          : t('bot.move.verifyFailedKept', {
+              name: latestBot.name,
+              host: target.name,
+              detail: verificationIssue.detail,
+              path: keptPath,
+            }),
+      )
+    }
   }
 
   /** Clears away what is left here of a Bot another computer has taken in, apart from its chats. */
   private async finishLeaving(bot: Bot): Promise<void> {
     const hostId = bot.relocatedTo?.hostId
     if (!hostId) return
+    const keepFiles = bot.relocatedTo?.keepFiles === true
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
     await this.host.removeBotRecord(bot.id, {
       kind: 'moved',
       hostId,
+      keepFiles,
       ...(bot.relocatedTo?.hostName ? { hostName: bot.relocatedTo.hostName } : {}),
     })
-    if (memoryDir) await rm(memoryDir, { recursive: true, force: true })
+    if (memoryDir && !keepFiles) await rm(memoryDir, { recursive: true, force: true })
     this.host.deps.log('info', `Bot ${bot.id} moved to ${bot.relocatedTo?.hostName ?? hostId}`)
   }
 
@@ -413,7 +533,7 @@ export class BotMoves {
    * Takes in a Bot another computer moved here. `fromHostId` is that computer's id here: what was
    * its own becomes that computer, and what named this one becomes this computer's own.
    */
-  async moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotView> {
+  async moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotMoveInResult> {
     await this.host.load()
     const parsed = parseMovedBot(bundle.bot)
     if (!parsed) throw invalidParams('The moved Bot is not a valid Bot.')
@@ -455,21 +575,139 @@ export class BotMoves {
     if (requests.length !== bundle.requests.length) {
       throw new HostError('conflict', tYuyu('botMoveUnread', { name: bot.name }))
     }
+    const platform = this.host.deps.platform
+    const incomingAvatars = collectIncomingAvatars(bundle, platform)
+    const writtenAvatarNames = new Set(incomingAvatars.map((entry) => entry.fileName))
+    bot = { ...bot, avatar: reconcileMovedAvatar(bot.avatar, writtenAvatarNames) }
 
     const movedRoleMarkdown = bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS)
     const movedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
-    await this.host.writeBot(bot.id, async () => {
-      await this.host.storage.dropWorkspaceLink(bot.id)
-      await this.host.storage.saveBotConfig(bot)
-      movedRole.snapshot = await this.host.storage.saveRole(bot.id, movedRoleMarkdown)
-    })
-    await writeMoveFiles(this.host.storage.workspaceDir(bot.id), bundle.workspace)
-    const memoryDir = this.host.deps.memoryDir?.(bot.id)
-    if (memoryDir && bundle.memory.length > 0) await writeMoveFiles(memoryDir, bundle.memory)
-    if (bundle.avatar && isSafeMovePath(bundle.avatar.fileName)) {
-      await writeFile(
-        path.join(this.host.storage.botDir(bot.id), bundle.avatar.fileName),
-        Buffer.from(bundle.avatar.data, 'base64'),
+    const botDir = this.host.storage.botDir(bot.id)
+    const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
+    const preservesExecutable = platform !== 'win32'
+    const renamePath = (from: string, to: string) => this.host.storage.renamePath(from, to)
+    const writeOpts = {
+      allowSymlinks: true,
+      platform,
+      createSymlink: (target: string, linkPath: string) =>
+        this.host.storage.createSymlink(target, linkPath),
+    }
+
+    // Validate all incoming workspace and memory paths before touching disk or setting aside folders.
+    validateMoveFiles(bundle.workspace, writeOpts)
+    if (memoryDir && bundle.memory.length > 0) {
+      validateMoveFiles(bundle.memory, writeOpts)
+    }
+
+    // Preserve any non-empty leftover folder/memory from an earlier move (e.g. kept after a
+    // verification mismatch) under a timestamped sibling path before writing fresh files.
+    const setAsideAt = this.host.now()
+    let keptBotDir: string | null = null
+    let keptMemoryDir: string | null = null
+    try {
+      keptBotDir = await setAsideExistingDir(botDir, setAsideAt, renamePath)
+      if (memoryDir) {
+        keptMemoryDir = await setAsideExistingDir(memoryDir, setAsideAt, renamePath)
+      }
+    } catch (error) {
+      if (keptBotDir) {
+        await restoreSetAsideDir(keptBotDir, botDir, renamePath, this.host.deps.log)
+      }
+      throw error
+    }
+
+    let moveVerification: BotMoveVerification
+    try {
+      await this.host.writeBot(bot.id, async () => {
+        await this.host.storage.saveBotConfig(bot)
+        movedRole.snapshot = await this.host.storage.saveRole(bot.id, movedRoleMarkdown)
+      })
+      await writeMoveFiles(this.host.storage.workspaceDir(bot.id), bundle.workspace, writeOpts)
+      if (memoryDir && bundle.memory.length > 0) {
+        await writeMoveFiles(memoryDir, bundle.memory, writeOpts)
+      }
+      for (const entry of incomingAvatars) {
+        await writeFile(path.join(botDir, entry.fileName), Buffer.from(entry.data, 'base64'), {
+          flag: 'wx',
+        })
+      }
+      // Equal lengths do not prove the destination has the original contents.
+      const verifyBytes = async (file: string, data: string): Promise<void> => {
+        if (
+          !(await lstat(file)).isFile() ||
+          !(await readFile(file)).equals(Buffer.from(data, 'base64'))
+        ) {
+          throw new HostError('conflict', 'Moved files verification failed on destination.')
+        }
+      }
+      for (const file of bundle.workspace) {
+        if ((file.kind ?? 'file') === 'file') {
+          await verifyBytes(path.join(this.host.storage.workspaceDir(bot.id), file.path), file.data)
+        }
+      }
+      for (const file of bundle.memory) {
+        if (memoryDir && (file.kind ?? 'file') === 'file') {
+          await verifyBytes(path.join(memoryDir, file.path), file.data)
+        }
+      }
+      for (const entry of incomingAvatars) {
+        await verifyBytes(path.join(botDir, entry.fileName), entry.data)
+      }
+      const actualWorkspace = await inspectMoveFiles(
+        this.host.storage.workspaceDir(bot.id),
+        platform,
+      )
+      const actualMemory = memoryDir ? await inspectMoveFiles(memoryDir, platform) : []
+      const actualAvatars: { fileName: string; size: number }[] = []
+      for (const entry of incomingAvatars) {
+        const info = await lstat(path.join(botDir, entry.fileName))
+        actualAvatars.push({ fileName: entry.fileName, size: info.size })
+      }
+      const expectedAvatars = incomingAvatars.map((entry) => ({
+        fileName: entry.fileName,
+        size: Buffer.from(entry.data, 'base64').byteLength,
+      }))
+      const mismatch =
+        verifyMoveEntries('workspace', expectedMoveChecks(bundle.workspace), actualWorkspace, {
+          checkExecutable: preservesExecutable,
+        }) ??
+        verifyMoveEntries('memory', expectedMoveChecks(bundle.memory), actualMemory, {
+          checkExecutable: preservesExecutable,
+        }) ??
+        verifyMoveAvatars(expectedAvatars, actualAvatars)
+      if (mismatch) {
+        throw new HostError(
+          'conflict',
+          `Moved files verification failed on destination: ${mismatch}`,
+        )
+      }
+      moveVerification = {
+        workspace: actualWorkspace,
+        memory: actualMemory,
+        avatars: actualAvatars,
+        preservesExecutable,
+      }
+    } catch (error) {
+      await this.host.storage.deleteBotDir(bot.id).catch(() => {})
+      if (memoryDir) await rm(memoryDir, { recursive: true, force: true }).catch(() => {})
+      if (keptBotDir) {
+        await restoreSetAsideDir(keptBotDir, botDir, renamePath, this.host.deps.log)
+      }
+      if (keptMemoryDir && memoryDir) {
+        await restoreSetAsideDir(keptMemoryDir, memoryDir, renamePath, this.host.deps.log)
+      }
+      throw error
+    }
+    if (keptBotDir) {
+      this.host.deps.log(
+        'info',
+        `Kept previous folder for Bot ${bot.id} at ${keptBotDir} before moving in`,
+      )
+    }
+    if (keptMemoryDir) {
+      this.host.deps.log(
+        'info',
+        `Kept previous memory folder for Bot ${bot.id} at ${keptMemoryDir} before moving in`,
       )
     }
     this.host.bots.set(bot.id, bot)
@@ -484,6 +722,78 @@ export class BotMoves {
     }
     await this.host.channels.syncAll()
     this.host.deps.log('info', `Bot ${bot.id} moved in from ${fromHostId}`)
-    return this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)
+    const view = await this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)
+    return { ...view, moveVerification }
+  }
+}
+
+const SAFE_AVATAR_FILE = /^avatar[a-z0-9._-]*$/i
+
+async function readMovedAvatar(dir: string, name: string): Promise<Buffer | null> {
+  if (!SAFE_AVATAR_FILE.test(name) || !isSafeMovePath(name)) return null
+  const file = path.join(dir, name)
+  const info = await lstat(file).catch(() => null)
+  if (!info?.isFile() || info.nlink > 1) return null
+  return readFile(file).catch(() => null)
+}
+
+function collectIncomingAvatars(bundle: BotMoveBundle, platform: Platform): BotMoveAvatarFile[] {
+  const raw =
+    bundle.avatarFiles !== undefined ? bundle.avatarFiles : bundle.avatar ? [bundle.avatar] : []
+  const seen = new Map<string, string>()
+  const out: BotMoveAvatarFile[] = []
+  for (const entry of raw) {
+    if (!isSafeMovePath(entry.fileName, platform) || !SAFE_AVATAR_FILE.test(entry.fileName)) {
+      throw invalidParams(`Unsafe avatar filename in moved Bot: ${entry.fileName}`)
+    }
+    const key = canonicalMovePath(entry.fileName, platform)
+    const existing = seen.get(key)
+    if (existing !== undefined) {
+      if (existing !== entry.fileName) {
+        throw invalidParams(
+          `Conflicting avatar filenames in moved Bot: "${existing}" and "${entry.fileName}"`,
+        )
+      }
+      throw invalidParams('Duplicate avatar filename in moved Bot.')
+    }
+    seen.set(key, entry.fileName)
+    out.push(entry)
+  }
+  return out
+}
+
+/** Ensures a moved Bot's avatar never references image or rig files that were not transferred. */
+function reconcileMovedAvatar(avatar: BotAvatar, written: ReadonlySet<string>): BotAvatar {
+  if (avatar.kind === 'image') {
+    return written.has(avatar.file) ? avatar : { kind: 'preset', preset: 'fox', palette: 'fox' }
+  }
+  if (avatar.kind !== 'pack') return avatar
+  if (!written.has(avatar.file)) {
+    return { kind: 'preset', preset: 'fox', palette: avatar.palette ?? 'fox' }
+  }
+  const stateFiles = avatar.stateFiles
+    ? Object.fromEntries(
+        Object.entries(avatar.stateFiles).filter(
+          ([, file]) => typeof file === 'string' && written.has(file),
+        ),
+      )
+    : undefined
+  const rigAssets = avatar.rigAssets?.filter((file) => written.has(file))
+  const rigFile =
+    avatar.rigFile &&
+    written.has(avatar.rigFile) &&
+    (avatar.rigAssets?.length ?? 0) === (rigAssets?.length ?? 0)
+      ? avatar.rigFile
+      : undefined
+  return {
+    kind: 'pack',
+    packId: avatar.packId,
+    avatarId: avatar.avatarId,
+    mode: avatar.mode,
+    ...(avatar.palette !== undefined ? { palette: avatar.palette } : {}),
+    file: avatar.file,
+    ...(stateFiles && Object.keys(stateFiles).length > 0 ? { stateFiles } : {}),
+    ...(rigFile ? { rigFile } : {}),
+    ...(rigFile && rigAssets && rigAssets.length > 0 ? { rigAssets } : {}),
   }
 }

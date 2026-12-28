@@ -65,7 +65,16 @@ export interface PortHubDeps {
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
-const METHODS: ReadonlySet<string> = new Set(HOST_METHODS)
+// yuyu: ours. Neither hosted Bots nor executable Marketplace cards are available.
+// Reject before dispatch on desktop and paired devices, including previews that download files.
+const METHODS: ReadonlySet<string> = new Set(
+  HOST_METHODS.filter(
+    (method) =>
+      !method.startsWith('bots.external') &&
+      method !== 'cards.preview' &&
+      method !== 'cards.installMarketplace',
+  ),
+)
 const REMOVED: ReadonlySet<string> = new Set(REMOVED_PLUGIN_METHODS)
 
 /**
@@ -155,6 +164,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'ssh.revokeLease',
   'ssh.stopForward',
   'ssh.cancelDraftProbe',
+  'git.cancelGraph',
   'ssh.claimSignIn',
   'ssh.answerSignIn',
 ])
@@ -591,7 +601,12 @@ export class PortHub {
     )
     return [
       ...(host ? [{ kind: 'host' as const }] : []),
-      ...named.map(({ id, name }) => ({ kind: 'device' as const, id, name })),
+      ...named.map(({ id, name, kind }) => ({
+        kind: 'device' as const,
+        id,
+        name,
+        ...(kind ? { deviceKind: kind } : {}),
+      })),
     ]
   }
 

@@ -3,8 +3,9 @@
 
 import messages from '@shared/message-templates.json'
 import { createHash } from 'node:crypto'
-import type { Dirent, Stats } from 'node:fs'
+import { constants as fsConstants, type Dirent, type Stats } from 'node:fs'
 import {
+  type FileHandle,
   lstat,
   mkdir,
   open,
@@ -12,6 +13,7 @@ import {
   readFile,
   readlink,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -19,6 +21,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import { isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { sniffBotAvatarMime } from '@shared/bot-avatar-image'
 import {
   AVATAR_PACK_MAX_IMAGE_BYTES,
   AVATAR_PACK_STATES,
@@ -34,7 +37,6 @@ import {
   BOT_ID_RE,
   BOT_MAX_AUTHORIZED_ROOTS,
   BOT_MAX_JOINED_DEDUP_KEYS,
-  BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_SPACE_ADD_MAX_BYTES,
@@ -94,7 +96,6 @@ import {
   type BotGrantLevel,
   type BotWorkOrigin,
   type BotHandoffView,
-  type BotMoveFile,
   type BotRequest,
   type BotSpaceList,
   type BotTemporaryGrant,
@@ -107,7 +108,6 @@ import { storedProposalFields, type StoredProposal } from './memory-proposals'
 import { storedBotTools } from '@shared/bot-tools'
 import { isRequestCause } from '@shared/bot-webhook-answers'
 import { botChatCursor, botPageOf } from '@shared/bot-paging'
-import { startsWithSvg } from '@shared/leading-markup'
 import { mediaKindOfName, type MediaFile, type MediaGrant } from '@shared/media'
 import {
   grantLevelOfScope,
@@ -139,6 +139,13 @@ import { parseRemoteRetry, parseResume } from './remote-resume'
 import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
 import { parseChannelWaiting, type ChannelWaitingMessage } from './channel-waiting'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
+import {
+  BINARY_EXTENSIONS,
+  SPACE_EXT_BY_MIME,
+  sniffSpaceFileExtension,
+  DELIVERABLE_MIME_BY_EXT,
+} from './space-file-types'
+export { sniffSpaceFileExtension } from './space-file-types'
 
 /** Bot ID validation pattern preventing path traversal. */
 export { BOT_ID_RE }
@@ -509,7 +516,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
   const state = emptyBotRuntimeState()
   if (!isRecord(raw)) return state
   const list =
-    <T>(parse: (item: unknown) => T | null) =>
+    <T,>(parse: (item: unknown) => T | null) =>
     (value: unknown): T[] | null =>
       Array.isArray(value) ? value.map(parse).filter((item): item is T => item !== null) : null
   state.pendingReports = botKeyed(raw.pendingReports, (v) =>
@@ -687,63 +694,11 @@ export interface BotStorageOptions {
   readWorkspaceDir?: (dir: string) => Promise<Dirent[]>
   /** The Bots' database; one in this process when absent. */
   records?: BotRecordStore
+  /** Overrides directory reads in tests to reproduce concurrent cleanup races. */
+  readDir?: typeof readdir
 }
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
-/** Extensions taken as binary without decoding the file. */
-const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.ico',
-  '.bmp',
-  '.tiff',
-  '.avif',
-  '.heic',
-  '.pdf',
-  '.zip',
-  '.tar',
-  '.gz',
-  '.tgz',
-  '.bz2',
-  '.xz',
-  '.7z',
-  '.rar',
-  '.exe',
-  '.dll',
-  '.so',
-  '.dylib',
-  '.bin',
-  '.dmg',
-  '.pkg',
-  '.wasm',
-  '.mp3',
-  '.wav',
-  '.ogg',
-  '.flac',
-  '.m4a',
-  '.mp4',
-  '.mov',
-  '.avi',
-  '.mkv',
-  '.webm',
-  '.ttf',
-  '.otf',
-  '.woff',
-  '.woff2',
-  '.sqlite',
-  '.sqlite3',
-  '.db',
-  '.docx',
-  '.xlsx',
-  '.pptx',
-  '.pyc',
-  '.class',
-  '.o',
-  '.a',
-])
 
 /** Splits a workspace-relative path, rejecting absolute paths, NUL and any `..` segment. */
 function splitWorkspaceRelPath(relPath: string | undefined, platform: Platform): string[] {
@@ -782,13 +737,7 @@ async function listWorkspaceDir(
   platform: Platform,
   readDir: (dir: string) => Promise<Dirent[]> = defaultReadWorkspaceDir,
 ): Promise<BotWorkspaceEntry[]> {
-  let dirents: Dirent[]
-  try {
-    dirents = await readDir(targetReal)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw error
-  }
+  const dirents = await readDir(targetReal)
   const entries: BotWorkspaceEntry[] = []
   for (const dirent of dirents) {
     const fullPath = path.join(targetReal, dirent.name)
@@ -836,62 +785,6 @@ async function listWorkspaceDir(
 const SPACE_FILE_NAME_MAX_CHARS = 200
 /** 视为已包含有效文件扩展名的格式（至少含 1 个 ASCII 字母，避免将版本号 `.2` 或尾随 `.` 误判为后缀）。 */
 const VALID_FILE_EXTENSION_RE = /^\.[a-z0-9]*[a-z][a-z0-9]{0,15}$/i
-/** PDF 文件头 `%PDF-` 允许出现在前 1 KiB 内。 */
-const PDF_MAGIC_PROBE_BYTES = 1024
-/** SVG 魔数检测读取的最大前缀字节数。 */
-const SVG_MAGIC_PROBE_BYTES = 4096
-
-/** 常见 MIME 类型对应的小写文件扩展名映射表。 */
-const SPACE_EXT_BY_MIME: Readonly<Record<string, string>> = {
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/jpg': '.jpg',
-  'image/gif': '.gif',
-  'image/webp': '.webp',
-  'image/bmp': '.bmp',
-  'image/x-ms-bmp': '.bmp',
-  'image/svg+xml': '.svg',
-  'image/avif': '.avif',
-  'image/heic': '.heic',
-  'image/heif': '.heif',
-  'image/tiff': '.tiff',
-  'image/x-icon': '.ico',
-  'image/vnd.microsoft.icon': '.ico',
-  'audio/wav': '.wav',
-  'audio/x-wav': '.wav',
-  'audio/wave': '.wav',
-  'audio/mpeg': '.mp3',
-  'audio/mp3': '.mp3',
-  'audio/ogg': '.ogg',
-  'audio/flac': '.flac',
-  'audio/x-flac': '.flac',
-  'audio/mp4': '.m4a',
-  'audio/x-m4a': '.m4a',
-  'audio/m4a': '.m4a',
-  'audio/aac': '.aac',
-  'audio/webm': '.weba',
-  'video/mp4': '.mp4',
-  'video/quicktime': '.mov',
-  'video/webm': '.webm',
-  'video/x-matroska': '.mkv',
-  'application/pdf': '.pdf',
-  'application/zip': '.zip',
-  'application/x-zip-compressed': '.zip',
-  'application/gzip': '.gz',
-  'application/x-gzip': '.gz',
-  'application/json': '.json',
-  'text/plain': '.txt',
-  'text/markdown': '.md',
-  'text/x-markdown': '.md',
-  'text/csv': '.csv',
-  'text/html': '.html',
-  'application/xml': '.xml',
-  'text/xml': '.xml',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
-  'application/vnd.ms-excel': '.xls',
-}
 
 /** 规范化 MIME 类型（去除 `; charset=...` 等参数并转小写），通用二进制占位类型视为未知。 */
 function normalizeSpaceMimeType(mimeType: string | null | undefined): string | null {
@@ -899,92 +792,6 @@ function normalizeSpaceMimeType(mimeType: string | null | undefined): string | n
   const base = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
   if (!base || base === 'application/octet-stream') return null
   return base
-}
-
-/** 按文件头魔数嗅探常见媒体与文档的小写扩展名，用于无 MIME 或通用二进制流兜底。 */
-export function sniffSpaceFileExtension(bytes: Uint8Array): string | null {
-  if (bytes.byteLength === 0) return null
-  const head = Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, 32))
-  const ascii = (start: number, end: number) =>
-    head.length >= end ? head.toString('latin1', start, end) : ''
-
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (head.length >= 8 && head[0] === 0x89 && ascii(1, 8) === 'PNG\r\n\x1a\n') return '.png'
-  // JPEG: FF D8 FF
-  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return '.jpg'
-  // GIF: GIF87a / GIF89a
-  if (head.length >= 6 && (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a')) return '.gif'
-  // RIFF 容器：WebP / WAV
-  if (head.length >= 12 && ascii(0, 4) === 'RIFF') {
-    const format = ascii(8, 12)
-    if (format === 'WEBP') return '.webp'
-    if (format === 'WAVE') return '.wav'
-  }
-  // BMP：14 字节文件头 + 4 字节保留字全为 0，避免误判普通以 "BM" 开头的纯文本。
-  if (
-    head.length >= 14 &&
-    head[0] === 0x42 &&
-    head[1] === 0x4d &&
-    head[6] === 0 &&
-    head[7] === 0 &&
-    head[8] === 0 &&
-    head[9] === 0
-  ) {
-    return '.bmp'
-  }
-  // ICO: 00 00 01 00
-  if (
-    head.length >= 6 &&
-    head[0] === 0x00 &&
-    head[1] === 0x00 &&
-    head[2] === 0x01 &&
-    head[3] === 0x00
-  ) {
-    return '.ico'
-  }
-  // ISO BMFF 图片品牌：AVIF / HEIC
-  if (head.length >= 12 && ascii(4, 8) === 'ftyp') {
-    const brand = ascii(8, 12)
-    if (brand === 'avif' || brand === 'avis') return '.avif'
-    if (
-      brand === 'heic' ||
-      brand === 'heix' ||
-      brand === 'hevc' ||
-      brand === 'mif1' ||
-      brand === 'msf1'
-    ) {
-      return '.heic'
-    }
-  }
-  // OGG / FLAC
-  if (head.length >= 4 && ascii(0, 4) === 'OggS') return '.ogg'
-  if (head.length >= 4 && ascii(0, 4) === 'fLaC') return '.flac'
-  // MP3（ID3 标签或 MPEG Audio 帧同步头）与 ADTS AAC
-  if (head.length >= 4 && ascii(0, 3) === 'ID3') return '.mp3'
-  if (head.length >= 3 && head[0] === 0xff) {
-    if ((head[1]! & 0xf6) === 0xf0) return '.aac'
-    const isMpegAudio =
-      (head[1]! & 0xe0) === 0xe0 &&
-      ((head[1]! >> 3) & 3) !== 1 &&
-      ((head[1]! >> 1) & 3) !== 0 &&
-      head[2]! >> 4 !== 15
-    if (isMpegAudio) return '.mp3'
-  }
-  // PDF：允许前导字节，在前 1 KiB 中查找 `%PDF-` 标记。
-  const pdfProbe = Buffer.from(
-    bytes.buffer,
-    bytes.byteOffset,
-    Math.min(bytes.byteLength, PDF_MAGIC_PROBE_BYTES),
-  )
-  if (pdfProbe.includes('%PDF-', 0, 'latin1')) return '.pdf'
-  // SVG：排除含 NUL 的二进制内容后按 UTF-8 检查根 `<svg` 标记。
-  const svgProbe = Buffer.from(
-    bytes.buffer,
-    bytes.byteOffset,
-    Math.min(bytes.byteLength, SVG_MAGIC_PROBE_BYTES),
-  )
-  if (!svgProbe.includes(0) && startsWithSvg(svgProbe.toString('utf8'))) return '.svg'
-  return null
 }
 
 /** 优先按显式 MIME 类型、其次按内容魔数推断应补齐的小写文件扩展名。 */
@@ -1045,6 +852,37 @@ function spaceEntry(name: string, size: number, mtimeMs: number): BotWorkspaceEn
     kind: 'file',
     size,
     updatedAt: Math.round(mtimeMs),
+  }
+}
+
+const SPACE_COMPARE_CHUNK_BYTES = 64 * 1024
+
+/** Streams `filePath` in fixed chunks to compare exact bytes against `bytes` without copying it whole. */
+async function fileEqualsBytes(filePath: string, bytes: Uint8Array): Promise<boolean> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
+  let handle: FileHandle | undefined
+  try {
+    handle = await open(filePath, flags)
+    const info = await handle.stat()
+    if (!info.isFile() || info.size !== bytes.byteLength) return false
+    const chunk = Buffer.allocUnsafe(
+      Math.min(SPACE_COMPARE_CHUNK_BYTES, Math.max(1, bytes.byteLength)),
+    )
+    let offset = 0
+    while (offset < bytes.byteLength) {
+      const toRead = Math.min(chunk.byteLength, bytes.byteLength - offset)
+      const { bytesRead } = await handle.read(chunk, 0, toRead, offset)
+      if (bytesRead === 0) return false
+      const expected = Buffer.from(bytes.buffer, bytes.byteOffset + offset, bytesRead)
+      if (!chunk.subarray(0, bytesRead).equals(expected)) return false
+      offset += bytesRead
+    }
+    const { bytesRead: trailing } = await handle.read(chunk, 0, 1, offset)
+    return trailing === 0
+  } catch {
+    return false
+  } finally {
+    await handle?.close().catch(() => {})
   }
 }
 
@@ -1317,6 +1155,7 @@ function parseBotJson(raw: unknown): Bot | null {
     typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
   const defaultChatId =
     typeof o.defaultChatId === 'string' && o.defaultChatId.length > 0 ? o.defaultChatId : undefined
+  if (o.agentId.startsWith('external~') || o.external != null) return null
   const chats = normalizeBotChats(o.chats, { mainSessionId, defaultChatId, createdAt })
   const resolvedDefault = botDefaultChat({ chats, mainSessionId, defaultChatId, createdAt })
   return settleBotGrantHolds({
@@ -1584,6 +1423,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(isTime(o.askedAt) ? { askedAt: o.askedAt } : {}),
     ...(isTime(o.releasedAt) ? { releasedAt: o.releasedAt } : {}),
     ...(isTime(o.cutAt) ? { cutAt: o.cutAt } : {}),
+    ...(isTime(o.continuesAt) ? { continuesAt: o.continuesAt } : {}),
     ...(isTime(o.reconnectedAt) ? { reconnectedAt: o.reconnectedAt } : {}),
     ...(typeof o.interruptions === 'number' &&
     Number.isInteger(o.interruptions) &&
@@ -1633,63 +1473,19 @@ export function parseMovedRequest(raw: unknown): BotRequest | null {
   return parseRequest(raw)
 }
 
-/** Whether a path from another computer stays inside the folder it is written to. */
-export function isSafeMovePath(relPath: string): boolean {
-  if (relPath.length === 0 || relPath.length > 1024) return false
-  if (relPath.startsWith('/') || relPath.includes('\\') || relPath.includes('\0')) return false
-  return relPath
-    .split('/')
-    .every((part) => part.length > 0 && part !== '.' && part !== '..' && !/^[a-z]:$/i.test(part))
-}
-
-/**
- * Reads every regular file under `root` for a move or an export, skipping links; refuses once the
- * files pass `budget.left` bytes, which it lowers, naming `limit` as the most they may take.
- */
-export async function collectMoveFiles(
-  root: string,
-  budget: { left: number },
-  limit = BOT_MOVE_MAX_BYTES,
-): Promise<BotMoveFile[]> {
-  const files: BotMoveFile[] = []
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    let entries
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-      throw error
-    }
-    for (const entry of entries) {
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
-      const full = path.join(dir, entry.name)
-      if (entry.isDirectory()) await walk(full, rel)
-      else if (entry.isFile()) {
-        const bytes = await readFile(full)
-        budget.left -= bytes.byteLength
-        if (budget.left < 0) {
-          throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
-        }
-        files.push({ path: rel, data: bytes.toString('base64') })
-      }
-    }
-  }
-  await walk(root, '')
-  return files
-}
-
-/** Writes files another computer sent under `root`, refusing any path that leaves it. */
-export async function writeMoveFiles(root: string, files: readonly BotMoveFile[]): Promise<void> {
-  for (const file of files) {
-    if (!isSafeMovePath(file.path)) throw invalidParams(`Unsafe path in moved files: ${file.path}`)
-  }
-  await mkdir(root, { recursive: true })
-  for (const file of files) {
-    const target = path.join(root, ...file.path.split('/'))
-    await mkdir(path.dirname(target), { recursive: true })
-    await writeFile(target, Buffer.from(file.data, 'base64'))
-  }
-}
+export {
+  UnsupportedMoveEntryError,
+  canonicalMovePath,
+  collectMoveFiles,
+  expectedMoveChecks,
+  extractMoveVerification,
+  inspectMoveFiles,
+  isSafeMovePath,
+  validateMoveFiles,
+  verifyMoveAvatars,
+  verifyMoveEntries,
+  writeMoveFiles,
+} from './move-files'
 
 async function isLink(target: string): Promise<boolean> {
   try {
@@ -1973,7 +1769,11 @@ export class BotStorage {
     )
     this.workspaceScanOptions = options?.workspaceScanOptions
     this.now = options?.now ?? (() => Date.now())
-    this.readWorkspaceDir = options?.readWorkspaceDir ?? defaultReadWorkspaceDir
+    this.readWorkspaceDir =
+      options?.readWorkspaceDir ??
+      (options?.readDir
+        ? (dir) => options.readDir!(dir, { withFileTypes: true })
+        : defaultReadWorkspaceDir)
     const requests = new UnreadableEntries(this.requestsFile, 'botRequests', log, this.now)
     const handoffs = new UnreadableEntries(this.handoffsFile, 'botHandoffs', log, this.now)
     const rows = new UnreadableRows(
@@ -2233,21 +2033,30 @@ export class BotStorage {
   /** The three parts of a Bot's space, each with its top-level entries. */
   async listSpace(botId: string, platform: Platform): Promise<BotSpaceList> {
     const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const listIfPresent = async (dir: string, rel: string): Promise<BotWorkspaceEntry[]> => {
+      try {
+        return await listWorkspaceDir(dir, rel, rootReal, platform, this.readWorkspaceDir)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw error
+      }
+    }
     const part = async (folder: string): Promise<BotWorkspaceEntry[]> => {
       const target = path.join(rootReal, folder)
       let real: string
       try {
         real = await realpath(target)
-      } catch {
-        return []
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw error
       }
       // A part replaced by a link out of the space lists nothing.
       if (!withinWorkspaceRoot(real, rootReal, platform)) return []
-      return listWorkspaceDir(real, folder, rootReal, platform, this.readWorkspaceDir)
+      return listIfPresent(real, folder)
     }
     const folders = new Set(Object.values(BOT_SPACE_FOLDERS))
     const [root, notes, inbox, temp, totalBytes] = await Promise.all([
-      listWorkspaceDir(rootReal, '', rootReal, platform, this.readWorkspaceDir),
+      listIfPresent(rootReal, ''),
       part(BOT_SPACE_FOLDERS.notes),
       part(BOT_SPACE_FOLDERS.inbox),
       part(BOT_SPACE_FOLDERS.temp),
@@ -2266,7 +2075,7 @@ export class BotStorage {
 
   /**
    * Saves a file the user handed the Bot into its inbox, under a name of its own when one is
-   * taken; the same name with the same size is the same file and is not saved twice.
+   * taken; the same name with the same content is the same file and is not saved twice.
    */
   async addToSpace(
     botId: string,
@@ -2291,7 +2100,11 @@ export class BotStorage {
       const target = path.join(inboxReal, candidate)
       const existing = await lstat(target).catch(() => null)
       if (existing) {
-        if (existing.isFile() && existing.size === bytes.byteLength) {
+        if (
+          existing.isFile() &&
+          existing.size === bytes.byteLength &&
+          (await fileEqualsBytes(target, bytes))
+        ) {
           return spaceEntry(candidate, existing.size, existing.mtimeMs)
         }
         continue
@@ -2821,7 +2634,30 @@ export class BotStorage {
     await this.deleteBotDir(botId)
   }
 
-  /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */
+  /**
+   * Retires a Bot record so it does not reload on restart while keeping its folder, workspace,
+   * ROLE.md and avatar files intact on disk.
+   */
+  async retireBotKeepFiles(botId: string): Promise<void> {
+    this.invalidateWorkspaceBytesCache(botId)
+    const dir = this.botDir(botId)
+    await rename(path.join(dir, 'bot.json'), path.join(dir, 'bot.moved.json')).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    })
+    await this.records.removeBot(botId)
+  }
+
+  /** Creates a symbolic link on disk (method on storage so tests can simulate permission errors). */
+  createSymlink(target: string, linkPath: string): Promise<void> {
+    return symlink(target, linkPath)
+  }
+
+  /** Renames a file or folder on disk (method on storage so tests can simulate busy/permission errors). */
+  renamePath(from: string, to: string): Promise<void> {
+    return rename(from, to)
+  }
+
+  /** Saves an uploaded custom avatar after validating format header and <= 64 KB limit. */
   async saveAvatar(
     botId: string,
     mimeType: BotAvatarMimeType,
@@ -2835,9 +2671,13 @@ export class BotStorage {
     if (bytes.byteLength === 0 || bytes.byteLength > BOT_AVATAR_MAX_BYTES) {
       throw new Error(`Avatar image must be between 1 byte and ${BOT_AVATAR_MAX_BYTES} bytes`)
     }
+    const actualMime = sniffBotAvatarMime(bytes)
+    if (!actualMime) {
+      throw new Error('Unsupported avatar image format')
+    }
     const dir = this.botDir(botId)
     await mkdir(dir, { recursive: true })
-    const fileName = avatarFileName('avatar', AVATAR_EXT[mimeType], bytes)
+    const fileName = avatarFileName('avatar', AVATAR_EXT[actualMime], bytes)
     await writeFile(path.join(dir, fileName), bytes)
     return fileName
   }
@@ -3066,29 +2906,6 @@ export class BotStorage {
   async saveOrder(order: readonly string[]): Promise<void> {
     await writeFileAtomic(this.orderFile, `${JSON.stringify({ version: 1, order }, null, 2)}\n`)
   }
-}
-
-const DELIVERABLE_MIME_BY_EXT: Readonly<Record<string, string>> = {
-  '.md': 'text/markdown',
-  '.txt': 'text/plain',
-  '.csv': 'text/csv',
-  '.json': 'application/json',
-  '.html': 'text/html',
-  '.htm': 'text/html',
-  '.xml': 'application/xml',
-  '.yaml': 'text/yaml',
-  '.yml': 'text/yaml',
-  '.pdf': 'application/pdf',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.zip': 'application/zip',
 }
 
 /** Infers a conservative MIME type from a deliverable filename extension, or null when unknown. */

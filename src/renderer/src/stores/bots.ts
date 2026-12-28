@@ -74,6 +74,7 @@ import {
   type StashedPrompt,
 } from '@shared/prompt-stash'
 import { isPermissionScope } from '@shared/routines'
+import { scopeBotRequestForWindow } from '@renderer/lib/host-session-qualify'
 import type { UserContent } from '@shared/thread'
 import {
   botHost,
@@ -88,13 +89,23 @@ import {
   hostOfBotKey,
   learnBotHost,
   learnBotRequestHost,
+  markSessionLocal,
+  rawSessionId,
   relinkBotWork,
+  resolveRecordTargetHost,
 } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
 import { loadBotGroups } from './bot-groups'
 import { forgetBotChatLists } from './bot-chat-list'
 import { botChatsBefore, keepShownBotChat, shownBotChatAfter } from './bot-chat-views'
+import {
+  INITIAL_BOT_TARGETS_STATE,
+  NO_BOT_TARGETS,
+  refreshBotTargets,
+  syncBotTargetNames,
+  type BotTargetsFetchState,
+} from './bot-targets'
 import {
   botStashAccountId,
   cancelBotStashRestore,
@@ -442,6 +453,8 @@ interface BotsStore {
   targets: BotHostTarget[]
   /** The home host `targets` was fetched from, null being this computer. */
   targetsHome: string | null
+  /** Fetch status and error for `targets`. */
+  targetsState: BotTargetsFetchState
   /** Cached custom image avatar data URLs keyed by `${botId}:${file}`. */
   avatars: Record<string, string>
   /** First main-chat prompt currently being sent for a Bot whose main session has not opened yet. */
@@ -733,10 +746,7 @@ export function followBotOrders(take: typeof takesOrder): void {
  * terms, null being the home host itself, and this computer by its id.
  */
 function seenFrom(home: string | null, request: BotRequest): BotRequest {
-  if (home === null) return request
-  const target = request.targetHostId
-  if (target === null) return { ...request, targetHostId: home }
-  return connectsTo(target) ? request : { ...request, targetHostId: null }
+  return scopeBotRequestForWindow(home, request, connectsTo)
 }
 
 function scopeReassignRef(
@@ -1165,8 +1175,6 @@ function listedBot(bot: BotView, askedAt: number): BotView {
   return takeChats(bot, shown.ahead)
 }
 
-let targetsSeq = 0
-
 export const useBotsStore = create<BotsStore>()((set, get) => ({
   byId: {},
   homes: {},
@@ -1180,8 +1188,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   channels: [],
   remoteChannels: {},
   channelGrace: {},
-  targets: [],
+  targets: NO_BOT_TARGETS,
   targetsHome: null,
+  targetsState: INITIAL_BOT_TARGETS_STATE,
   avatars: {},
   pendingMain: {},
   pendingChat: {},
@@ -1407,40 +1416,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     if (hostId !== null) relinkSentWork()
   },
 
-  async refreshTargets(home = null, options) {
-    const seq = ++targetsSeq
-    try {
-      const res = await hostAt(
-        home,
-        'bots.listTargets',
-        options?.force ? { force: true } : undefined,
-      )
-      // Lazy-load `./hosts` so importing `stores/bots` in Node unit tests does not pull in
-      // `@renderer/lib/platform` (which reads `window.kettu.platform` at module load).
-      const { resolveHostLabel } = await import('./hosts')
-      const targets = res.targets.map((target) => ({
-        ...target,
-        name: resolveHostLabel(target.hostId, target.name, { homeHostId: home }),
-      }))
-      if (seq === targetsSeq) set({ targets, targetsHome: home })
-      return targets
-    } catch {
-      return get().targets
-    }
+  refreshTargets(home = null, options) {
+    return refreshBotTargets(set, get, home, options)
   },
 
   syncTargetNames(home, names) {
-    set((state) => {
-      if (state.targetsHome !== home || state.targets.length === 0) return state
-      let changed = false
-      const next = state.targets.map((target) => {
-        const updated = names.get(target.hostId)?.trim()
-        if (!updated || updated === target.name) return target
-        changed = true
-        return { ...target, name: updated }
-      })
-      return changed ? { targets: next } : state
-    })
+    set((state) => syncBotTargetNames(state, home, names) ?? state)
   },
 
   async checkFolder(hostId, path, home = null) {
@@ -1951,8 +1932,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async copyAsMySession(sessionId, botId) {
     const homeHost = botId ? (get().homes[botId] ?? botHost(botId)) : null
-    const res = await hostAt(homeHost, 'bots.copyAsMySession', { sessionId })
-    const targetHost = homeHost === null ? res.hostId : res.hostId === null ? homeHost : res.hostId
+    const res = await hostAt(homeHost, 'bots.copyAsMySession', {
+      sessionId: rawSessionId(sessionId),
+    })
+    const targetHost = resolveRecordTargetHost(homeHost, res.hostId)
     const copied =
       targetHost !== null
         ? (fromHost(
@@ -1961,6 +1944,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
             structuredClone(res.session),
           ) as SessionSummary)
         : res.session
+    if (targetHost === null) markSessionLocal(copied.id)
     useSessionsStore.getState().upsert(copied)
     await get().load(homeHost)
     return copied
@@ -2223,7 +2207,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     try {
       await hostAt(home, 'bots.answerMemoryProposal', {
         botId,
-        sessionId: proposal.sessionId,
+        sessionId: rawSessionId(proposal.sessionId),
         entryId: proposal.entryId,
         decision,
         digest: decision === 'remember' ? proposal.digest : undefined,
@@ -2574,6 +2558,7 @@ export function botsHostClosed(hostId: string): void {
     const hasSynced = hostId in state.syncedAt
     const hasLoaded = hostId in state.loadedHosts
     const hasRemoteError = hostId in state.remoteErrors
+    const hasTargets = state.targetsHome === hostId
     const hasPersonal = hostId in state.personalBotByHost || hostId in state.routingModeByHost
     if (
       gone.size === 0 &&
@@ -2581,6 +2566,7 @@ export function botsHostClosed(hostId: string): void {
       !hasSynced &&
       !hasLoaded &&
       !hasRemoteError &&
+      !hasTargets &&
       !hasPersonal
     ) {
       return state
@@ -2632,6 +2618,9 @@ export function botsHostClosed(hostId: string): void {
       ...(hasRemoteError ? { remoteErrors } : {}),
       ...(hasPersonal ? { personalBotByHost, routingModeByHost } : {}),
       ...(emptyStartChanged ? { emptyStart } : {}),
+      ...(hasTargets
+        ? { targets: NO_BOT_TARGETS, targetsHome: null, targetsState: INITIAL_BOT_TARGETS_STATE }
+        : {}),
     }
   })
 }

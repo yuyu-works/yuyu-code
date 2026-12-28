@@ -1392,6 +1392,7 @@ function StepModelPicker({
       lockedPick.effort
     return [
       agentName(lockedPick.agentId, hostId),
+      names.origin,
       modelLabel,
       lockedPick.effort && levelName(lockedPick.effort, effortLabel),
     ]

@@ -21,6 +21,7 @@ import {
   routineId,
   routineKeptRunSessions,
 } from '../routines'
+import { isSessionPinScope, type SessionPinScope } from '@shared/agent-host'
 import { invalidParams } from '../../errors'
 import { roleSave, roleSlug } from '../roles'
 import {
@@ -328,6 +329,16 @@ export function tasksValidators(
       const o = fields(params)
       const title = optionalString(o, 'title', TASK_TITLE_CHARS)
       const pinned = optionalFlag(o, 'pinned')
+      let pinScope: SessionPinScope | undefined
+      if (o.pinScope !== undefined) {
+        if (pinned !== true) {
+          throw invalidParams('pinScope requires pinned to be true')
+        }
+        if (!isSessionPinScope(o.pinScope)) {
+          throw invalidParams('pinScope must be global, project or sidebar')
+        }
+        pinScope = o.pinScope
+      }
       const archived = optionalFlag(o, 'archived')
       const unread = optionalFlag(o, 'unread')
       let permissionMode: WorkflowPermissionMode | undefined
@@ -341,6 +352,7 @@ export function tasksValidators(
         taskId: taskId(o),
         ...(title === undefined ? {} : { title }),
         ...(pinned === undefined ? {} : { pinned }),
+        ...(pinScope === undefined ? {} : { pinScope }),
         ...(archived === undefined ? {} : { archived }),
         ...(unread === undefined ? {} : { unread }),
         ...(permissionMode === undefined ? {} : { permissionMode }),

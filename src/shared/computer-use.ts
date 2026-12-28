@@ -3,6 +3,7 @@
 
 import type { ActiveControl, ControlAsk, SurfaceControl } from './control'
 import type { FileAccessStatus } from './file-access'
+import { SINCE_KETTU_0_1_109 } from './yuyu/kettu-version'
 
 /** Full-screen vision fallback tools backed by the Remote Desktop engine (`caller.kind = 'agent'`). */
 export const COMPUTER_SCREEN_TOOL_NAMES = [
@@ -53,6 +54,9 @@ export type ComputerToolErrorCode =
   | 'failed'
   | 'timeout'
 
+/** First host version that supports user-configured `computerUse.blockedApps`. */
+export const COMPUTER_BLOCKED_APPS_SINCE = SINCE_KETTU_0_1_109
+
 /** An app as approvals know it: an identity that outlives its process, and the name shown. */
 export interface ComputerApp {
   /** A bundle id on macOS; on Windows and Linux the executable's file name, lowercased. */
@@ -60,12 +64,22 @@ export interface ComputerApp {
   name: string
 }
 
+/** Normalizes a computer app identity (bundle id or executable filename) for case-insensitive matching. */
+export function normalizeComputerAppId(id: string): string {
+  return id.trim().toLowerCase()
+}
+
+/** Whether two computer app identities refer to the same app. */
+export function sameComputerAppId(a: string, b: string): boolean {
+  return normalizeComputerAppId(a) === normalizeComputerAppId(b)
+}
+
 export function isComputerApp(value: unknown): value is ComputerApp {
   if (typeof value !== 'object' || value === null) return false
   const { id, name } = value as Record<string, unknown>
   return (
     typeof id === 'string' &&
-    id.length > 0 &&
+    id.trim().length > 0 &&
     id.length <= 512 &&
     typeof name === 'string' &&
     name.length <= 512
@@ -116,6 +130,8 @@ export interface ComputerUseSettings {
   allowRemoteAgentAutomation: boolean
   /** Apps the user allowed for every session. */
   allowedApps: ComputerApp[]
+  /** Apps the user blocked from computer use; checked after the built-in list and before allowedApps. */
+  blockedApps: ComputerApp[]
   /** A click or key of the user's in the app an agent uses takes it over, and the agent waits. */
   pauseOnUse: boolean
   /** The global shortcut that stops using the computer from anywhere, as an Electron accelerator. */
@@ -131,6 +147,7 @@ export const DEFAULT_COMPUTER_USE: ComputerUseSettings = {
   enabled: false,
   allowRemoteAgentAutomation: false,
   allowedApps: [],
+  blockedApps: [],
   pauseOnUse: true,
   stopShortcut: '',
 }
@@ -292,6 +309,34 @@ export function isComputerPermissionKind(value: unknown): value is ComputerPermi
   return value === 'accessibility' || value === 'screen-recording'
 }
 
+/** IPC invoke channels for desktop Computer use. */
+export interface ComputerInvokes {
+  /** This computer as computer use sees it: the driver, and the permissions on macOS. */
+  'computer:status': { args: []; result: ComputerUseStatus }
+  /** Asks macOS for a permission computer use needs, or opens its pane in System Settings. */
+  'computer:request-permission': {
+    args: [kind: ComputerPermissionKind, both: boolean]
+    result: void
+  }
+  /** The icon of an app a session uses, as a data URL; null when the system has none. */
+  'computer:app-icon': { args: [path: string]; result: string | null }
+  /** Opens a native file dialog to pick an app on this computer and resolves its identity. */
+  'computer:pick-app': { args: []; result: ComputerApp | null }
+}
+
+/** Preload API surface for desktop Computer use (`window.kettu.computer`). */
+export interface ComputerPart {
+  /** Agents using the desktop apps of this computer. */
+  computer: {
+    status(): Promise<ComputerUseStatus>
+    requestPermission(kind: ComputerPermissionKind, both?: boolean): Promise<void>
+    /** The icon of the app at `path`, the bundle on macOS, as a data URL; null when none. */
+    appIcon(path: string): Promise<string | null>
+    /** Opens a native file picker for an app on this computer; null when cancelled. */
+    pickApp(): Promise<ComputerApp | null>
+  }
+}
+
 function isShare(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && value >= 0 && value <= 1)
 }
@@ -353,4 +398,20 @@ export function isComputerFrame(value: unknown): value is ComputerFrame {
     typeof visible === 'boolean' &&
     (title === null || isText(title))
   )
+}
+
+/** Reads stored Computer use app entries leniently: drops malformed rows and merges case-only duplicates. */
+export function readComputerApps(value: unknown, limit: number): ComputerApp[] {
+  if (!Array.isArray(value)) return []
+  const out: ComputerApp[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (!isComputerApp(entry)) continue
+    const id = normalizeComputerAppId(entry.id)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, name: entry.name.trim() || id })
+    if (out.length >= limit) break
+  }
+  return out
 }

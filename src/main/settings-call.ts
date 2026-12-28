@@ -119,3 +119,15 @@ export async function answerSettingsCall(
     ...(addedAgentId !== undefined ? { addedAgentId } : {}),
   }
 }
+
+export function writesHostSettings(method: string): boolean {
+  return (
+    (method.startsWith('settings.') && method !== 'settings.get') ||
+    method === 'remote.useOwnRelay' ||
+    method === 'remote.addOwnRelay' ||
+    method === 'remote.updateOwnRelay' ||
+    method === 'remote.removeOwnRelay' ||
+    method === 'remote.reorderRelays' ||
+    method === 'remote.setRelayMode'
+  )
+}

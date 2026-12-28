@@ -1,7 +1,12 @@
 import type { SessionSummary } from '@shared/agent-host'
+import { rawSessionId, sessionKey } from '@shared/session-keys'
 import { MAX_PAGE_CHARS, type PageReadState, type SessionPagesApi } from '@shared/session-pages'
 import type { SessionSnapshot, SessionStatus, ThreadEntry } from '@shared/thread'
 import { sessionHost } from '@renderer/lib/host'
+import {
+  qualifyRemoteSessionSummaryIds,
+  qualifyRemoteSessionViewExtras,
+} from '@renderer/lib/host-session-qualify'
 import { sessionArchived, useSessionsStore } from './sessions'
 import { pageIsKept } from './kept-page'
 import { followKeptPages, latestPage, useThreadsStore } from './threads'
@@ -220,7 +225,7 @@ export function keepSessionPages(
     if (sessionIds.length === 0) return
     for (const sessionId of sessionIds) stored.delete(sessionId)
     api
-      .remove(hostId, sessionIds)
+      .remove(hostId, sessionIds.map(rawSessionId))
       .catch((error: unknown) => console.warn('Could not delete kept session pages', error))
   }
 
@@ -246,7 +251,7 @@ export function keepSessionPages(
     stored.set(session.id, hostId)
     try {
       return await api.save(hostId, {
-        sessionId: session.id,
+        sessionId: rawSessionId(session.id),
         updatedAt: session.updatedAt,
         ...readState,
         viewed,
@@ -280,10 +285,19 @@ export function keepSessionPages(
     async read(sessionId) {
       const hostId = sessionHost(sessionId)
       if (hostId === null) return null
-      const text = await api.read(hostId, sessionId)
+      const text = await api.read(hostId, rawSessionId(sessionId))
       if (text === null) return null
       stored.set(sessionId, hostId)
-      const page = parsePage(sessionId, text)
+      let page = parsePage(sessionId, text)
+      // Earlier versions kept a bare id inside the host's own cache. Only this host's
+      // directory can supply such a page. Never reassign a page bearing a different host.
+      if (!page && sessionKey(hostId, sessionId) === sessionId) {
+        page = parsePage(rawSessionId(sessionId), text)
+        if (page) {
+          qualifyRemoteSessionSummaryIds(hostId, page.session)
+          qualifyRemoteSessionViewExtras(hostId, page.session)
+        }
+      }
       if (!page) {
         remove(hostId, [sessionId])
         return null
@@ -332,11 +346,9 @@ export function keepSessionPages(
     async listed(hostId) {
       const pages = await api.list(hostId)
       if (!hostListed(hostId)) return
-      for (const { sessionId } of pages) stored.set(sessionId, hostId)
-      remove(
-        hostId,
-        pages.map(({ sessionId }) => sessionId).filter((sessionId) => !keepable(sessionId)),
-      )
+      const keys = pages.map(({ sessionId }) => sessionKey(hostId, sessionId))
+      for (const key of keys) stored.set(key, hostId)
+      remove(hostId, keys.filter((key) => !keepable(key)))
     },
     flush,
     stop() {

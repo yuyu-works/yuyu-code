@@ -164,7 +164,7 @@ function reviewedBack(view: TaskView, round: RoundView) {
 
 /** A round of a step as a card: its head opens the round's session. */
 function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
-  const { t } = useTranslation('tasks')
+  const { t, i18n } = useTranslation('tasks')
   const now = useNow()
   const hostId = round.hostId ?? hostOfPath(view.projectPath)
   const models = useModelText(hostId, round.by)
@@ -228,6 +228,17 @@ function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
       {reason && (
         <p className="text-small text-(--thread-muted)" data-selectable="">
           {t('timeline.why', { reason })}
+        </p>
+      )}
+      {round.missingTools && round.missingTools.length > 0 && (
+        <p className="text-small text-(--attention)" data-selectable="">
+          {t('inspector.toolsNotCarried', {
+            host: round.hostName ?? round.hostId ?? '',
+            names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
+              round.missingTools,
+            ),
+            count: round.missingTools.length,
+          })}
         </p>
       )}
       {back ? (
