@@ -185,7 +185,7 @@ internal fun RoutineCardSettings(
                 }
             }
         }
-        Footnote(t("Anything else needs your approval. Runs stop at the time limit, excluding time waiting for you."))
+        Footnote(t("Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval."))
         if (routine.hasBotFullAccess) {
             Footnote(com.anzhiyu.yuyucode.android.ui.routines.fullAccessWarning(clock.zh))
         }

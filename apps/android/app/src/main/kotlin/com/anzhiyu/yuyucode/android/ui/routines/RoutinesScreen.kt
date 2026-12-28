@@ -2008,7 +2008,7 @@ fun RoutineDetailScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = when (activeRun.status) {
-                                                RunStatus.Waiting -> tr(isZh, "Waiting for your answer", "正在等待你的确认")
+                                                RunStatus.Waiting -> YuyuStrings.t("Waiting for you · Timer still running")
                                                 RunStatus.Queued -> tr(isZh, "Run queued", "运行排队中")
                                                 RunStatus.Starting -> tr(isZh, "Starting agent…", "正在启动 Agent…")
                                                 else -> tr(isZh, "Running right now", "正在运行中")
@@ -3823,7 +3823,7 @@ private fun TimeLimitSelector(
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = tr(isZh, "Time limit per run", "单次运行时间上限"),
+            text = YuyuStrings.t("A run stops at its time limit, including time spent waiting for approval."),
             style = YuyuType.facts,
             color = colors.ink3,
         )

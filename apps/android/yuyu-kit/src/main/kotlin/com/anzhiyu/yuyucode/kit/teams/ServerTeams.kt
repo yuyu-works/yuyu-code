@@ -72,7 +72,10 @@ class ServerTeams(
                     shown.value?.refresh()
                 }
         } finally {
-            if (this.line === line) this.line = null
+            if (this.line === line) {
+                this.line = null
+                shown.value?.discardTeamPreview()
+            }
         }
     }
 
@@ -82,7 +85,10 @@ class ServerTeams(
     }
 
     /** Leaves the disk alone from now on, for when the server was removed from this phone. */
-    fun close() = store.close()
+    fun close() {
+        shown.value?.discardTeamPreview()
+        store.close()
+    }
 
     private suspend fun show(signedIn: String?) {
         val account = withContext(dispatcher) {
@@ -105,7 +111,7 @@ class ServerTeams(
 
     private fun directoryOf(account: String) = TeamDirectory(
         account = account,
-        api = TeamApi(server.origin, fetcher, SignIn(account)),
+        api = TeamApi(server.origin, fetcher, SignIn(account), window = TeamRequestWindow(nowMs)),
         store = store,
         server = TeamServerSource(server.discovery?.let(TeamServer::of), ::readServer),
         model = model,
@@ -126,6 +132,9 @@ class ServerTeams(
     /** The sign-in of [account], and of nobody else: the answer to another's would be about other teams. */
     private inner class SignIn(private val account: String) : TeamSignIn {
         override val isSignedIn: Boolean get() = line?.account?.status?.value?.accountId == account
+
+        override val session: YuyuAccount.Session?
+            get() = line?.account?.let { if (it.status.value.accountId == account) it.sessions.value else null }
 
         override suspend fun token(refused: String?): String? = line?.account?.accessToken(refused, owner = account)
     }

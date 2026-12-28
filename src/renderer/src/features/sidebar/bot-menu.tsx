@@ -35,6 +35,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotChatDeleteDialog, BotChatRenameDialog } from '@renderer/features/bots/bot-chat-dialogs'
+import { canManageBot, useBotHostOnline } from '@renderer/features/bots/bot-page-model'
 import { startNewBotChat } from '@renderer/features/bots/start-bot-chat'
 import {
   useHostSupportsPersonalAgent,
@@ -87,6 +88,7 @@ export function BotMenuItems({
   const revealable = !isWeb && (home === null || wslDistro !== null)
   const ordered = useBotChatListStore((s) => bot.id in s.order)
   const groups = botMenuGroups({ expandable, ordered, revealable, away, supportsPersonal })
+  const online = useBotHostOnline(home)
 
   const handleTogglePersonal = () => {
     void useBotsStore
@@ -103,6 +105,7 @@ export function BotMenuItems({
   }
 
   const handleTogglePause = () => {
+    if (!canManageBot(bot, home)) return
     void useBotsStore
       .getState()
       .setPaused(bot.id, !bot.paused)
@@ -132,6 +135,7 @@ export function BotMenuItems({
   }
 
   const handleExport = () => {
+    if (!canManageBot(bot, home)) return
     void useBotsStore
       .getState()
       .exportBot(bot.id)
@@ -142,7 +146,8 @@ export function BotMenuItems({
   }
 
   const renderItem = (item: BotMenuItem) => {
-    const disabled = isBotMenuItemDisabled(item, { away })
+    const management = item === 'togglePause' || item === 'export' || item === 'delete'
+    const disabled = isBotMenuItemDisabled(item, { away }) || (management && !online)
     switch (item) {
       case 'openPage':
         return (
@@ -225,7 +230,9 @@ export function BotMenuItems({
             key={item}
             variant="destructive"
             disabled={disabled}
-            onClick={onRequestDelete}
+            onClick={() => {
+              if (canManageBot(bot, home)) onRequestDelete()
+            }}
           >
             <Glyph icon={Delete02Icon} size={15} />
             {t('sidebar.menu.delete')}

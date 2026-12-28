@@ -12508,6 +12508,50 @@
         }
       }
     },
+    "For anything else, the run asks you first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "除此之外的事，运行时都会先问你。"
+          }
+        }
+      }
+    },
+    "A run stops at its time limit, including time spent waiting for approval.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次运行到时限就会停止，等你批准的时间也算在内。"
+          }
+        }
+      }
+    },
+    "Waiting since %@ · Timer running": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %@ 开始等你，仍在计时"
+          }
+        }
+      }
+    },
+    "Waiting for you · Timer still running": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等你确认，等待时间计入时限"
+          }
+        }
+      }
+    },
     "The copy may still be on. Check the routines list and turn it off.": {
       "extractionState": "manual",
       "localizations": {
@@ -17024,6 +17068,314 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@（%2$@）"
+          }
+        }
+      }
+    },
+    "Leave team": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出团队"
+          }
+        }
+      }
+    },
+    "Leave project": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出项目"
+          }
+        }
+      }
+    },
+    "Member": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员"
+          }
+        }
+      }
+    },
+    "You’re not in any projects in this team.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你没有加入这个团队的任何项目。"
+          }
+        }
+      }
+    },
+    "These projects will still have members. Counts include you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下项目在你退出后仍有其他成员。当前人数包含你本人。"
+          }
+        }
+      }
+    },
+    "Membership changed or the preview expired. Tap Leave team to review the projects again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员已变化或预览已过期。请再点一次“退出团队”，重新核对项目。"
+          }
+        }
+      }
+    },
+    "The server can’t verify which projects you’d leave. You’re still in the team.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器无法核实你将退出哪些项目。你仍在团队中。"
+          }
+        }
+      }
+    },
+    "Too many requests. Wait before reviewing the projects again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求过于频繁，请稍后重新核对项目。"
+          }
+        }
+      }
+    },
+    "Checking project members…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在核对项目成员…"
+          }
+        }
+      }
+    },
+    "Leaving…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在退出…"
+          }
+        }
+      }
+    },
+    "Leave project “%@”?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出项目「%@」？"
+          }
+        }
+      }
+    },
+    "Leave team “%@”?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出团队「%@」？"
+          }
+        }
+      }
+    },
+    "Leave and keep code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出并保留代码"
+          }
+        }
+      }
+    },
+    "You’ve left. This device will retry local cleanup.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退出。此设备会自动重试清理本地数据。"
+          }
+        }
+      }
+    },
+    "You left the team.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退出团队。"
+          }
+        }
+      }
+    },
+    "You left the project.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退出项目。"
+          }
+        }
+      }
+    },
+    "You’ll leave all its projects. This device will clear the team and project keys and saved content. You’ll need a new invitation to return.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你会同时退出团队里的所有项目。此设备会清除该团队和项目的密钥及缓存。想再加入，需要有人重新邀请你。"
+          }
+        }
+      }
+    },
+    "You’ll stay in the team and your other projects. This device will clear this project’s keys and saved content. A lead can add you back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你仍是团队成员，其他项目不受影响。此设备会清除该项目的密钥及缓存。想再加入，请让负责人把你加回来。"
+          }
+        }
+      }
+    },
+    "Your running tasks here will stop. Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留。要先检查或交付，请取消退出，去电脑上处理。"
+          }
+        }
+      }
+    },
+    "You’re the only member of these projects. After you leave, only a project recovery code or company recovery key can reopen them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下项目里只剩你一人。退出后，只有用项目恢复码或公司的恢复密钥才能重新打开这些项目。"
+          }
+        }
+      }
+    },
+    "You own this team. Transfer ownership to another member or dissolve the team first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你是团队所有者。请先把团队转让给另一位成员，或解散团队。"
+          }
+        }
+      }
+    },
+    "You’re the only member. Add someone and make them a lead before leaving this project.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目里只剩你一人。请先添加一位成员并将其设为负责人，再退出项目。"
+          }
+        }
+      }
+    },
+    "You’re the only lead. Make another member a lead before leaving.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你是唯一的负责人。请先将另一位成员设为负责人，再退出。"
+          }
+        }
+      }
+    },
+    "Membership changed. Refresh and check who will be affected before leaving.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员已变化。请刷新后重新确认退出会影响哪些项目。"
+          }
+        }
+      }
+    },
+    "Sign in again or use another approved device to leave.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新登录或换一台已核准的设备退出。"
+          }
+        }
+      }
+    },
+    "This device couldn’t save the request. Nothing was sent. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备无法保存退出请求，尚未发送。请重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t leave. Check your connection and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法退出。请检查网络连接后重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm whether you left. Saved content is hidden until membership is verified.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法确认是否已退出。已隐藏缓存内容，核实成员身份后再显示。"
           }
         }
       }

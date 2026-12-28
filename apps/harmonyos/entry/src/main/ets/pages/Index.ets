@@ -3124,7 +3124,7 @@ struct Index {
     } else if (route.kind === 'newSubSession') {
       NewSubSessionPage({
         store: this.store, parentId: route.sessionId!, palette: this.palette(),
-        strings: this.strings(), isDark: this.isDark(), topInset: this.topInset,
+        strings: this.strings(), isDark: this.isDark(), topInset: 0,
         onBack: (): void => { this.popRoute(); },
         onCreated: (id: string): void => {
           this.popRoute();
@@ -3139,7 +3139,7 @@ struct Index {
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),
-        topInset: this.topInset,
+        topInset: 0,
         bottomInset: this.bottomInset,
         initialHostId: route.hostId ?? '',
         initialProjectPath: route.projectPath ?? '',

@@ -23,7 +23,7 @@ import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { openFileInDefaultApp } from '@renderer/features/files/operations'
-import { changeServer } from '@renderer/features/marketplace/actions'
+import { setServerProjects } from '@renderer/features/marketplace/actions'
 import { keptItemKey } from '@renderer/features/marketplace/model'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -199,9 +199,8 @@ export function EditProjectMcpSection({
     if (busyIds.has(server.id)) return
     setBusyIds((prev) => new Set(prev).add(server.id))
     try {
-      await changeServer(scope, server.id, (current) =>
-        toggleServerForProject(current, rawProjectPath, nextEnabled),
-      )
+      const next = toggleServerForProject(server, rawProjectPath, nextEnabled)
+      await setServerProjects(scope, server, next.projects ?? null)
     } finally {
       setBusyIds((prev) => {
         const next = new Set(prev)

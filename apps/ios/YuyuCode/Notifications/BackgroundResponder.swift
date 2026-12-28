@@ -16,6 +16,73 @@ enum BackgroundResponder {
     case unknownHost
   }
 
+  @MainActor
+  private static func standaloneHost(_ signingHostId: String) throws -> (KnownHost, KnownHostStore, AccountModel) {
+    let services = CloudServices.current
+    let servers = InstanceStore(officialOrigin: services.account.absoluteString)
+    let server =
+      YuyuBrand.TEAM_INSTANCES
+      ? servers.activeInstance : ServerInstance.official(origin: services.account.absoluteString)
+    let store = KnownHostStore(file: server.storageScope.knownHostsFile())
+    guard let known = store.hosts.first(where: { $0.signingId == signingHostId }) else {
+      throw ConnectionError.unknownHost
+    }
+    let account = AccountModel(
+      services: services, instance: server, policy: AppModel.policy(of: server, in: servers),
+      managedLockedSHA256: YuyuBrand.TEAM_INSTANCES ? servers.managedConfig?.lockedCertificateSHA256 : nil)
+    return (known, store, account)
+  }
+
+  /// Resolve the recipient before the first suspension, including when there is no scene yet.
+  @MainActor
+  struct Answer {
+    fileprivate let scope: NotificationAnswerScope
+    fileprivate let app: AppModel?
+    fileprivate let known: KnownHost
+    fileprivate let account: AccountModel
+
+    init(_ signingHostId: String, in model: NotificationsModel, action: NotificationAnswerScope.Action) throws {
+      let store: KnownHostStore
+      let app = model.app
+      self.app = app
+      if let app {
+        store = app.knownHosts
+        guard let host = store.notificationHosts?.first(where: { $0.signingId == signingHostId }) else {
+          throw ConnectionError.unknownHost
+        }
+        known = host
+        account = app.account
+      } else {
+        (known, store, account) = try BackgroundResponder.standaloneHost(signingHostId)
+      }
+      let unlockKey = AppLock.unlockKey
+      let allowKey = AppLock.allowKey
+      let scope = NotificationAnswerScope(
+        owner: account.pairingAccount, host: known, store: store, action: action,
+        isActive: model.answerIsCurrent(),
+        locks: { (UserDefaults.standard.bool(forKey: unlockKey), UserDefaults.standard.bool(forKey: allowKey)) })
+      guard scope.isCurrent(signedIn: account.signedInId.value) else {
+        if app == nil { account.stop() }
+        throw CancellationError()
+      }
+      self.scope = scope
+    }
+  }
+
+  @MainActor
+  static func withHostClient(
+    for answer: Answer, timeout: Duration,
+    operation: @escaping @Sendable (HostClient, RemoteChannel?) async throws -> Void
+  ) async throws {
+    let app = answer.app
+    defer { if app == nil { answer.account.stop() } }
+    guard let signingHostId = answer.known.signingId, app == nil || app?.account === answer.account,
+      answer.scope.isCurrent(signedIn: answer.account.signedInId.value)
+    else { throw CancellationError() }
+    try await withHostClient(
+      signingHostId: signingHostId, app: app, timeout: timeout, answer: answer, operation: operation)
+  }
+
   /// Runs `operation` against the host identified by `signingHostId`, preferring an already
   /// connected live host and falling back to an ephemeral standalone `RemoteChannel` on cold wake.
   @MainActor
@@ -23,6 +90,7 @@ enum BackgroundResponder {
     signingHostId: String,
     app: AppModel?,
     timeout: Duration,
+    answer: Answer? = nil,
     operation: @escaping @Sendable (HostClient, RemoteChannel?) async throws -> T
   ) async throws -> T {
     if let app,
@@ -32,7 +100,8 @@ enum BackgroundResponder {
     {
       let client = liveHost.client
       let remote = liveHost.remote
-      return try await withTimeout(timeout) {
+      if let answer, remote == nil || liveHost.id != answer.known.id { throw ConnectionError.unknownHost }
+      return try await withTimeout(timeout, answer: answer?.scope) {
         try await operation(client, remote)
       }
     }
@@ -43,20 +112,12 @@ enum BackgroundResponder {
       guard let known = app.knownHosts.hosts.first(where: { $0.signingId == signingHostId }) else {
         throw ConnectionError.unknownHost
       }
+      if let answer, known.id != answer.known.id { throw ConnectionError.unknownHost }
       channel = app.channel(to: known)
+    } else if let answer {
+      channel = makeStandaloneChannel(to: answer.known, account: answer.account)
     } else {
-      let services = CloudServices.current
-      let servers = InstanceStore(officialOrigin: services.account.absoluteString)
-      let server =
-        YuyuBrand.TEAM_INSTANCES
-        ? servers.activeInstance : ServerInstance.official(origin: services.account.absoluteString)
-      let store = KnownHostStore(file: server.storageScope.knownHostsFile())
-      guard let known = store.hosts.first(where: { $0.signingId == signingHostId }) else {
-        throw ConnectionError.unknownHost
-      }
-      let standalone = AccountModel(
-        services: services, instance: server, policy: AppModel.policy(of: server, in: servers),
-        managedLockedSHA256: YuyuBrand.TEAM_INSTANCES ? servers.managedConfig?.lockedCertificateSHA256 : nil)
+      let (known, _, standalone) = try standaloneHost(signingHostId)
       account = standalone
       channel = makeStandaloneChannel(to: known, account: standalone)
     }
@@ -69,7 +130,7 @@ enum BackgroundResponder {
       Task { await channel.stop() }
     }
     let client = HostClient(channel: channel)
-    return try await withTimeout(timeout) {
+    return try await withTimeout(timeout, answer: answer?.scope) {
       try await operation(client, channel)
     }
   }

@@ -260,7 +260,7 @@ function buildHostTree(
     for (let j = 0; j < t.steps.length; j++) {
       const sid = t.steps[j].sessionId;
       if (sid !== undefined && sid.length > 0) {
-        stepSessions.add(sid);
+        stepSessions.add(stripHostPrefix(hostId, sid));
       }
     }
     if (t.archivedAt === undefined && !sources.recorded(t)) {
@@ -268,9 +268,10 @@ function buildHostTree(
     }
   }
 
-  const subagentsOf = (rawId: string): SessionSummary[] => agentsMap.get(rawId) ?? [];
-
-  const homeRowsUnder = (rawId: string, level: number, seen: Set<string>): HomeChild[] => {
+  // Each session or step owns its agents, including agents they dispatch in turn.
+  const homeRowsUnder = (
+    rawId: string, level: number, seen: Set<string>, subagents: SessionSummary[]
+  ): HomeChild[] => {
     const out: HomeChild[] = [];
     const kids = kidsMap.get(rawId) ?? [];
     for (let i = 0; i < kids.length; i++) {
@@ -278,8 +279,9 @@ function buildHostTree(
       const kidRaw = rawSessionId(kid);
       if (seen.has(kidRaw)) continue;
       seen.add(kidRaw);
-      out.push(makeSessionChild(kid, level, subagentsOf(kidRaw)));
-      const nested = homeRowsUnder(kidRaw, 2, seen);
+      const kidAgents: SessionSummary[] = [];
+      const nested = homeRowsUnder(kidRaw, 2, seen, kidAgents);
+      out.push(makeSessionChild(kid, level, kidAgents));
       for (let j = 0; j < nested.length; j++) out.push(nested[j]);
     }
     const agents = agentsMap.get(rawId) ?? [];
@@ -287,7 +289,8 @@ function buildHostTree(
       const agentRaw = rawSessionId(agents[i]);
       if (seen.has(agentRaw)) continue;
       seen.add(agentRaw);
-      const nested = homeRowsUnder(agentRaw, level, seen);
+      subagents.push(agents[i]);
+      const nested = homeRowsUnder(agentRaw, level, seen, subagents);
       for (let j = 0; j < nested.length; j++) out.push(nested[j]);
     }
     return out;
@@ -303,9 +306,9 @@ function buildHostTree(
       return;
     }
     const seen: Set<string> = new Set([rawId]);
-    const children = homeRowsUnder(rawId, 1, seen);
+    const subagents: SessionSummary[] = [];
+    const children = homeRowsUnder(rawId, 1, seen, subagents);
     annotatePlaces(children);
-    const subagents = subagentsOf(rawId);
     const ownWaits = sessionWaits(summary);
     const ownRuns = sessionWorking(summary);
     const needsYou = ownWaits || subagents.some(sessionWaits) || children.some((c: HomeChild): boolean => c.waits);
@@ -348,14 +351,16 @@ function buildHostTree(
     const started = startedTaskSteps(task);
     for (let j = 0; j < started.length; j++) {
       const step = started[j];
-      const stepSession = step.sessionId !== undefined ? byRawId.get(step.sessionId) : undefined;
-      const stepSubagents = step.sessionId !== undefined ? subagentsOf(step.sessionId) : [];
-      children.push(makeStepChild(hostId, step, stepSession, stepSubagents));
-      if (step.sessionId !== undefined && step.sessionId.length > 0 && !seen.has(step.sessionId)) {
-        seen.add(step.sessionId);
-        const nested = homeRowsUnder(step.sessionId, 2, seen);
-        for (let k = 0; k < nested.length; k++) children.push(nested[k]);
+      const sessionId = step.sessionId ? stripHostPrefix(hostId, step.sessionId) : undefined;
+      const stepSession = sessionId ? byRawId.get(sessionId) : undefined;
+      const stepSubagents: SessionSummary[] = [];
+      let nested: HomeChild[] = [];
+      if (sessionId && !seen.has(sessionId)) {
+        seen.add(sessionId);
+        nested = homeRowsUnder(sessionId, 2, seen, stepSubagents);
       }
+      children.push(makeStepChild(hostId, step, stepSession, stepSubagents));
+      for (let k = 0; k < nested.length; k++) children.push(nested[k]);
     }
     annotatePlaces(children);
     const ownWaits = task.status === 'running' && (task.needsYou || task.error);

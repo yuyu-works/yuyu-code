@@ -3,7 +3,7 @@
 import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
 import type { TeamChainHead, TeamSignedRecord } from '../crypto/TeamSuite';
 import type { TeamDraft, TeamSealedKey } from '../crypto/TeamWriter';
-import { AccountError, parseServiceDate, readServiceFailure } from '../protocol/AccountClient';
+import { AccountError, isTeamLeaveStep, parseServiceDate, readServiceFailure } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse } from '../protocol/AccountClient';
 import { teamIdText } from './TeamKeys';
 
@@ -72,9 +72,25 @@ export interface TeamPersonRow {
   isDisabled: boolean;
 }
 
+export interface TeamProjectGrant {
+  accountId: string;
+  role: 'lead' | 'member';
+}
+
 export interface TeamProjectRow {
   id: string;
   code: string;
+}
+
+export interface TeamLeaveProject extends TeamProjectRow {
+  role: 'lead' | 'member';
+  memberCount: number;
+  willEmpty: boolean;
+}
+
+export interface TeamLeaveScope {
+  projects: TeamLeaveProject[];
+  scopeToken: string;
 }
 
 export interface TeamDeviceRow {
@@ -242,8 +258,8 @@ const MAX_UNANSWERED = 2;
 /** After how long a server that was only busy is asked again. */
 const BUSY_MS = 1000;
 const LINKS = '/api/v1/team-invites';
-/** What one pass asks for at most. A server takes 120 requests a minute from an account. */
-const MOST_ASKED = 100;
+/** Leave some of a sign-in's 120 requests per minute for other work. */
+export const TEAM_REQUEST_BUDGET = 100;
 const HASH_BYTES = 32;
 /** Servers name their errors like this. What stands in front of one answers in prose, HTML or not at all. */
 const SERVER_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -298,6 +314,26 @@ function readRefusal(response: AccountResponse): TeamRequestError {
   const answer = JSON.parse(response.body) as TeamJson;
   const isPassing = response.status === 429 || response.status >= 500;
   return new TeamRequestError(isPassing ? 'offline' : 'refused', code, answer, response.status);
+}
+
+// Keep the status even when an older server or a proxy sends HTML. Never retain a reflected request body.
+function leaveRefusal(response: AccountResponse): TeamRequestError {
+  const failure = readRefusal(response);
+  const status = response.status;
+  if (status === 401) {
+    return new TeamRequestError('signed-out', 'invalid_token', {}, status);
+  }
+  if (status === 429) {
+    const retry = response.headers?.['retry-after'] ?? response.headers?.['Retry-After'];
+    const seconds = failure.answer.retryAfter;
+    return new TeamRequestError('offline', 'rate_limited', {
+      retryAfter: typeof seconds === 'number' ? seconds : 60, retry,
+    }, status);
+  }
+  const ids = failure.answer.projectIds;
+  const projectIds = Array.isArray(ids) ? ids.filter(isTeamUuid) : [];
+  return new TeamRequestError(status >= 400 && status < 500 ? 'refused' : 'offline',
+    failure.code, { projectIds }, status);
 }
 
 function readJson(body: string): TeamJson {
@@ -522,6 +558,16 @@ export class TeamApi {
     return this.rest === null && this.isTooMuch;
   }
 
+  /** Take the usual break before a group of requests so its last checks stay together. */
+  async restBefore(count: number, rest: () => Promise<void>, recent: number = 0): Promise<boolean> {
+    // The two counts overlap. Honor both the per-pass cap and the recent requests across passes.
+    if (!this.givesUp || Math.max(this.asked, recent) + count <= TEAM_REQUEST_BUDGET) {
+      return false;
+    }
+    await this.takeRest(rest);
+    return true;
+  }
+
   async teams(): Promise<TeamListing[]> {
     return readList(await this.get('/api/v1/teams'), 'teams', (row: TeamJson): TeamListing => ({
       id: id(row, 'id'), name: cleanTeamName(text(row, 'name')), role: text(row, 'role'),
@@ -562,6 +608,65 @@ export class TeamApi {
     return readList(await this.get(`${teamPath(teamId)}/projects`), 'projects', (row: TeamJson): TeamProjectRow => ({
       id: id(row, 'id'), code: cleanTeamName(optionalText(row, 'code')),
     }));
+  }
+
+  /** Active grants can end before the signed record changes. */
+  async projectMembers(teamId: string, projectId: string): Promise<TeamProjectGrant[]> {
+    const answer = await this.get(`${teamPath(teamId, projectId)}/members`);
+    return readList(answer, 'members', (row: TeamJson): TeamProjectGrant => {
+      const role = text(row, 'role');
+      if (role !== 'lead' && role !== 'member') {
+        throw notTheServer();
+      }
+      return { accountId: id(row, 'accountId'), role };
+    });
+  }
+
+  async previewTeamLeave(teamId: string, current: () => boolean): Promise<TeamLeaveScope> {
+    const answer = await this.ask({
+      method: 'POST', path: teamPath(teamId) + '/leave/preview', body: '{}', canSend: current,
+    });
+    const scopeToken = text(answer, 'scopeToken');
+    if (scopeToken.trim().length === 0 || !Array.isArray(answer.projects)) {
+      throw notTheServer();
+    }
+    const seen = new Set<string>();
+    const projects = readList(answer, 'projects', (row: TeamJson): TeamLeaveProject => {
+      const projectId = id(row, 'id');
+      const code = cleanTeamName(text(row, 'code'));
+      const role = text(row, 'role');
+      const memberCount = count(row, 'memberCount');
+      const willEmpty = memberCount === 1;
+      if (seen.has(projectId) || !code || (role !== 'lead' && role !== 'member') ||
+        memberCount < 1 || row.willEmpty !== willEmpty) {
+        throw notTheServer();
+      }
+      seen.add(projectId);
+      return { id: projectId, code, role, memberCount, willEmpty };
+    });
+    return { projects, scopeToken };
+  }
+
+  async confirmTeamLeave(teamId: string, accountId: string, scopeToken: string, current: () => boolean): Promise<void> {
+    if (!scopeToken) {
+      throw new TeamRequestError('refused', 'leave_scope_changed');
+    }
+    const answer = await this.ask({
+      method: 'POST', path: teamPath(teamId) + '/leave/confirm', body: JSON.stringify({ scopeToken }), canSend: current,
+    });
+    if (id(answer, 'accountId') !== accountId || answer.status !== 'removed') {
+      throw notTheServer();
+    }
+  }
+
+  async leaveProject(teamId: string, projectId: string, accountId: string): Promise<void> {
+    if (!isTeamUuid(projectId)) {
+      throw new TeamRequestError('refused', 'validation');
+    }
+    const answer = await this.post(teamPath(teamId, projectId) + '/leave', {});
+    if (id(answer, 'accountId') !== accountId) {
+      throw notTheServer();
+    }
   }
 
   async devices(teamId: string): Promise<TeamDeviceRow[]> {
@@ -801,7 +906,7 @@ export class TeamApi {
   }
 
   private get isTooMuch(): boolean {
-    return this.givesUp && this.asked >= MOST_ASKED && this.unanswered < MAX_UNANSWERED;
+    return this.givesUp && this.asked >= TEAM_REQUEST_BUDGET && this.unanswered < MAX_UNANSWERED;
   }
 
   protected async ask(request: AccountRequest): Promise<TeamJson> {
@@ -813,11 +918,11 @@ export class TeamApi {
   }
 
   /** Waits once for everybody who still wants to ask something. */
-  private takeRest(): Promise<void> {
-    if (this.rest === null) {
+  private takeRest(rest: (() => Promise<void>) | null = this.rest): Promise<void> {
+    if (rest === null) {
       throw new TeamRequestError('later', 'enough');
     }
-    this.resting = this.resting ?? this.rest().then((): void => {
+    this.resting = this.resting ?? rest().then((): void => {
       this.asked = 0;
     }, (error: Error): void => {
       throw asTeamRequestError(error);
@@ -841,6 +946,9 @@ export class TeamApi {
       throw asTeamRequestError(error);
     }
     this.unanswered = 0;
+    if (isTeamLeaveStep(request.path) && response.status !== 200) {
+      throw leaveRefusal(response);
+    }
     if (response.status < 200 || response.status >= 300) {
       throw readRefusal(response);
     }

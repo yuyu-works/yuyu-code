@@ -695,6 +695,8 @@ struct ArtifactViewer: View {
         .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
+    // The bar stays behind the keyboard, or it would cover the field the page is typed in.
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .task {
       // Version and comment reads in the viewer must not hold up a change of sharing account.
       guard !model.isRemoteDeliverable else { return }
@@ -949,7 +951,9 @@ struct ArtifactViewer: View {
             webStopped(version: shown.version, reload: reload, page: page)
           }, onScroll: scrolled,
           pins: sheet == .comments ? Comments.pins(model.threads ?? []) : [],
-          mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] }
+          mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] },
+          // The bars that stay. The rest under the title come and go, and the page would jump.
+          bars: UIEdgeInsets(top: model.inTrash ? topRoom : 0, left: 0, bottom: bottomRoom, right: 0)
         )
         .id("\(shown.version)/\(model.reloads)")
         // The page scrolls under the glass bar; the web view keeps its top clear of it.
@@ -963,11 +967,16 @@ struct ArtifactViewer: View {
         .contentMargins(.bottom, showsPersonalAgentBar ? max(bottomRoom + 12, 76) : 0, for: .scrollContent)
       case .slides(let deck):
         SlidesViewer(
-          deck: deck, version: shown.version, files: model.handler, top: topRoom, initialPlace: model.initialPlace)
+          deck: deck, version: shown.version, files: model.handler, top: topRoom, initialPlace: model.initialPlace
+        )
+        .padding(.bottom, bottomRoom)
       case .sheet(let workbook):
         SheetArtifactView(
           workbook: workbook, top: topRoom, initialPlace: model.initialPlace,
-          rotated: supportsRotationButton && !model.inTrash ? isLandscape : nil)
+          rotated: supportsRotationButton && !model.inTrash ? isLandscape : nil
+        )
+        // The sheets' tabs stay above the bar.
+        .padding(.bottom, bottomRoom)
       case .unknownType:
         ContentUnavailableView {
           Label("This Kettu can't show it yet", image: .alert)

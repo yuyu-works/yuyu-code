@@ -280,6 +280,20 @@ public enum Artifacts {
     return String(html[..<at]) + markup + String(html[at...])
   }
 
+  /// The HTML with `viewport-fit` renamed in its meta tags, so that it is ignored. A page that asks to
+  /// cover the screen's edges is laid out under the viewer's bars, and one that does not scroll can
+  /// never bring what lies there into reach.
+  public static func withoutViewportFit(_ html: String) -> String {
+    var page = html
+    // From the last, so that the offsets of those before it stay true.
+    for tag in ArtifactSource.startTags(html).reversed() where tag.name == "meta" {
+      let written = String.Index(utf16Offset: tag.start, in: page)..<String.Index(utf16Offset: tag.end, in: page)
+      page = page.replacingOccurrences(
+        of: "viewport-fit", with: "x-viewport-fit", options: .caseInsensitive, range: written)
+    }
+    return page
+  }
+
   /// The HTML with markup at the start of its head, before anything that loads, such as a policy.
   public static func withHeadStart(_ html: String, _ markup: String) -> String {
     let at =
