@@ -277,6 +277,7 @@ it('drains forwarded bytes before closing a slow local socket', async () => {
   })
   const client = net.connect(forward.localPort, '127.0.0.1')
   try {
+    // real-time: let the TCP send buffer fill before the client starts reading.
     await new Promise((resolve) => setTimeout(resolve, 200))
     let received = 0
     for await (const chunk of client) received += chunk.length

@@ -11,6 +11,7 @@ import {
 } from '@renderer/features/session/entries/raw-params'
 import { blockingFactsOf, isPathInsideProject } from './home-helpers'
 import { batchOptionsOf, entryToInboxItem, isEntryWaiting } from './inbox-model'
+import { messagePreview } from './message-preview'
 import { frontStep, overviewRows, runningJobs, taskSteps } from './model'
 
 const NOW = new Date(2026, 11, 23, 15).getTime()
@@ -884,4 +885,13 @@ describe('unshownRawParams and hasUnlistedFilePaths', () => {
       }),
     ).toBeNull()
   })
+})
+
+it('summarizes adjacent code blocks once and keeps surrounding prose', () => {
+  const message = '# **Ready**\n\n```ts\nx()\n```\n\n~~~\ny()\n~~~\n\nUse `test`'
+  expect(messagePreview(message, 'a block of code').split(/\s+/).join(' ')).toBe(
+    'Ready a block of code Use test',
+  )
+  expect(messagePreview('```\nunfinished', '一段代码')).toBe('一段代码')
+  expect(messagePreview('   ', 'code')).toBe('')
 })

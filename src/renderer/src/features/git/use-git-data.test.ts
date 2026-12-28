@@ -278,6 +278,12 @@ vi.mock('@renderer/stores/hosts', () => ({
 vi.mock('@renderer/stores/web-host', () => ({
   useWebHostStore: { getState: () => ({ host: targetHost }) },
 }))
+vi.mock('@renderer/features/session/open-link', () => ({}))
+vi.mock('@renderer/features/split/layout', () => ({}))
+vi.mock('@renderer/lib/session-folder', () => ({}))
+vi.mock('@renderer/stores/sessions', () => ({}))
+vi.mock('@renderer/stores/view', () => ({}))
+vi.mock('./pane/open-pane', () => ({}))
 vi.mock('@renderer/components/ui/toast', () => ({ toast: vi.fn() }))
 
 vi.mock('@renderer/lib/host', () => ({
@@ -347,6 +353,7 @@ import {
   usePullRequestDraft,
   type PullRequestGuideLock,
 } from './pane/pr-draft'
+import { pushNow } from './steps'
 import { performBranchSwitch } from './switcher/switcher-actions'
 import { canScopeGitWrite } from './sync'
 import { guideCommits, NO_PROGRESS, runPrGuide, type PrGuideProgress } from './pane/pr-guide'
@@ -1967,4 +1974,40 @@ describe('useBranches cross-repository isolation (#10131)', () => {
     receiveGitStatus(makeStatus(repoA, { repoRoot: `${repoA}/nested` }))
     expect(currentRepoKey(repoA)).not.toBe(before)
   })
+})
+
+it.each([
+  ['stale', true],
+  ['new commit', true],
+  ['missing status', true],
+  ['different branch', false],
+  ['different target', false],
+] as const)('after checking tags handles %s', async (change, expected) => {
+  const path = '/push'
+  const status = makeStatus(path)
+  status.head.branch = 'feature'
+  status.stale = change === 'stale'
+  status.push = {
+    kind: 'remote',
+    remote: 'origin',
+    branch: 'feature',
+    setUpstream: false,
+    github: null,
+  }
+  const latest = structuredClone(status)
+  if (change === 'different branch') latest.head.branch = 'other'
+  if (change === 'new commit') latest.head.oid = 'b'.repeat(40)
+  if (change === 'different target' && latest.push?.kind === 'remote') latest.push.remote = 'other'
+  useGitStore.setState({ status: { [path]: status } })
+  hostMock.mockReset().mockImplementation(async (method) => {
+    if (method === 'git.pushTags') {
+      useGitStore.setState({ status: change === 'missing status' ? {} : { [path]: latest } })
+      return []
+    }
+    return { status: latest, log: '' }
+  })
+  expect(await pushNow(path)).toBe(expected)
+  expect(hostMock.mock.calls.filter(([method]) => method === 'git.push')).toHaveLength(
+    expected ? 1 : 0,
+  )
 })
