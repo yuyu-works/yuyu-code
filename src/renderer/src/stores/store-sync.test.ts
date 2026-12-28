@@ -17477,6 +17477,50 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ...overrides,
     })
 
+    it.each(['cancel', 'archive', 'retry'])(
+      'keeps the %s answer through five stale pushes',
+      async (action) => {
+        const { useBotsStore, followBotHosts } = await import('./bots')
+        followBotHosts((id) => id === HOST_B)
+        const store = useBotsStore.getState()
+        const bot = makeBot({ id: SHARED_BOT_ID, name: 'Remote Bot' })
+        const old = makeRequest({
+          id: 'req-order',
+          botId: bot.id,
+          status: action === 'archive' ? 'delivered' : 'waiting_host',
+        })
+        const list = { bots: [bot], requests: [old], channels: [] }
+        const current = () => useBotsStore.getState().requestsById[old.id]
+        store.receiveBotList(list, HOST_B)
+        const answer = makeRequest({
+          ...old,
+          status: action === 'cancel' ? 'cancelled' : action === 'archive' ? 'delivered' : 'queued',
+          archivedAt: action === 'archive' ? 2000 : null,
+          updatedAt: 2000,
+        })
+        hostAtMock.mockResolvedValueOnce(action === 'archive' ? { requests: [answer] } : answer)
+        if (action === 'archive') await store.archiveRequests(mockBotKey(HOST_B, bot.id), [old.id])
+        else if (action === 'cancel') await store.cancelRequest(old.id)
+        else await store.retryPending(old.id)
+        const saved = current()
+        expect(saved).toMatchObject({ status: answer.status, archivedAt: answer.archivedAt })
+        for (let i = 1; i <= 5; i++) {
+          store.receiveRequest({ ...old, updatedAt: old.updatedAt + i }, HOST_B)
+          expect(current()).toEqual(saved)
+        }
+        store.receiveRequest({ ...old, updatedAt: answer.updatedAt }, HOST_B)
+        expect(current()?.status).toBe(old.status)
+        expect(current()?.archivedAt).toBeNull()
+        store.receiveRequest({ ...old, status: 'running', updatedAt: 3000 }, HOST_B)
+        expect(current()?.status).toBe('running')
+        hostAtMock.mockResolvedValueOnce({ requests: [answer] })
+        await store.archiveRequests(mockBotKey(HOST_B, bot.id), [old.id])
+        expect(current()?.updatedAt).toBe(3000)
+        store.receiveBotList(list, HOST_B)
+        expect(current()?.updatedAt).toBe(old.updatedAt)
+      },
+    )
+
     it('preserves remote Bot ownership and targetHostId across all 5 work-request actions when local shares the synced botId', async () => {
       const botsMod = await import('./bots')
       botsMod.followBotHosts((id) => id === HOST_A || id === HOST_B)
@@ -17558,7 +17602,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             botId: SHARED_BOT_ID,
             targetHostId: null,
             status: 'queued',
-            updatedAt: 2_000,
           }),
           expectedStatus: 'queued',
           expectedTargetHostId: HOST_B,
