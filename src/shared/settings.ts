@@ -468,6 +468,8 @@ export interface SettingsFile {
     // macOS: the notch island shows what needs the user, in place of the notifications of the
     // kinds it shows, while it runs
     island: boolean
+    // Whether the user can grant requests directly on this Mac's island.
+    islandAllow: boolean
     // macOS: cutout presentation style — auto-detect, top-attached notch, or floating pill
     islandStyle: IslandStyle
   }
@@ -1577,6 +1579,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     toastDuration: DEFAULT_IN_APP_TOAST_DURATION,
     badge: true,
     island: true,
+    islandAllow: true,
     islandStyle: 'auto',
   },
   agents: {},
