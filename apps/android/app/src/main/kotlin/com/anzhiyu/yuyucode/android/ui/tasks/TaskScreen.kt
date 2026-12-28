@@ -133,7 +133,6 @@ import com.anzhiyu.yuyucode.kit.client.addTaskNote
 import com.anzhiyu.yuyucode.kit.client.answerStep
 import com.anzhiyu.yuyucode.kit.client.artifactComments
 import com.anzhiyu.yuyucode.kit.client.artifactFile
-import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.deleteTask
 import com.anzhiyu.yuyucode.kit.client.pinStep
 import com.anzhiyu.yuyucode.kit.client.readArtifact
@@ -224,6 +223,7 @@ fun TaskScreen(
     var stopping by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var pendingUrl by remember { mutableStateOf<String?>(null) }
+    val stopped by host.stoppingWorkflows.collectAsState()
     // One for the whole workflow, so that what is half typed stays when the step moves on.
     val note = remember(host, taskRef) { host.workflowNote(taskRef.taskId) }
     val typed by note.state.collectAsState()
@@ -479,7 +479,8 @@ fun TaskScreen(
         Column(Modifier.fillMaxSize()) {
             val away = reach.away
             WorkflowPageBar(
-                onBack, open = menu, onOpen = { menu = it }, menu = { WorkflowPageMenu(task, online && !busy, ::act) },
+                onBack, open = menu, onOpen = { menu = it },
+                menu = { WorkflowPageMenu(task, online && !busy, stopping = task.id in stopped, ::act) },
             ) {
                 if (paired) {
                     WorkflowSwitch(
@@ -519,6 +520,7 @@ fun TaskScreen(
                             },
                             mend = ::mend,
                             stop = if (task.status == TaskStatus.RUNNING && online) ({ stopping = true }) else null,
+                            stopping = task.id in stopped,
                             chart = chart,
                             onChart = if (shown == null && !online) null else {
                                 {
@@ -687,7 +689,7 @@ fun TaskScreen(
         )
     }
 
-    if (stopping && online && task.status == TaskStatus.RUNNING) {
+    if (stopping && online && task.status == TaskStatus.RUNNING && task.id !in stopped) {
         val origin = source.session
         WorkflowStopDialog(
             task, shown,
@@ -695,7 +697,7 @@ fun TaskScreen(
                 stopping = false
                 busy = true
                 // Not held up by another request of this page.
-                scope.launch { finish(null, origin?.let { { openSource(it) } }) { host.client.cancelTask(task.id) } }
+                scope.launch { finish(null, origin?.let { { openSource(it) } }) { host.stopWorkflow(task.id) } }
             },
             onDismiss = { stopping = false },
             back = origin?.let {

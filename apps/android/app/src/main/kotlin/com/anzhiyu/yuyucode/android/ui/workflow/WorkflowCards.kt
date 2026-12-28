@@ -27,7 +27,6 @@ import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.SegmentStepState
 import com.anzhiyu.yuyucode.android.ui.home.cards.listClock
 import com.anzhiyu.yuyucode.android.ui.home.toSegmentStates
-import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry.Deliverable
@@ -320,6 +319,7 @@ internal fun WorkflowReturnCard(
     var view by remember(ref) { mutableStateOf(app.taskScreenState.stateFor(ref)?.cachedView) }
     var asks by remember(ref) { mutableStateOf(false) }
     var busy by remember(ref) { mutableStateOf(false) }
+    val stopping by host.stoppingWorkflows.collectAsState()
     val scope = rememberCoroutineScope()
     val written = entry?.written
     LaunchedEffect(ref, task?.updatedAt, online, entry == null) {
@@ -361,7 +361,7 @@ internal fun WorkflowReturnCard(
                         // The first step may have made something since the card was drawn.
                         val now = host.client.task(taskId)
                         view = now
-                        if (now.canStopImmediately) host.client.cancelTask(taskId)
+                        if (now.canStopImmediately) host.stopWorkflow(taskId)
                         else if (now.status == TaskStatus.RUNNING) asks = true
                     }
                 }
@@ -369,7 +369,7 @@ internal fun WorkflowReturnCard(
             restart = restart?.let { { act(it) } },
             chat = chat,
             taken = online && archivedAt == null,
-            busy = busy,
+            busy = busy || taskId in stopping,
         ),
         opener, modifier, away = away, quick = quick,
     ) {
@@ -381,7 +381,7 @@ internal fun WorkflowReturnCard(
             task, view, onDismiss = dismiss, back = dismiss,
             onStop = {
                 asks = false
-                act { host.client.cancelTask(taskId) }
+                act { host.stopWorkflow(taskId) }
             },
         )
     }

@@ -87,6 +87,7 @@ import com.anzhiyu.yuyucode.kit.client.botWorkspaceReveal
 import com.anzhiyu.yuyucode.kit.client.bots
 import com.anzhiyu.yuyucode.kit.client.cancelBotRequest
 import com.anzhiyu.yuyucode.kit.client.cancelConnect
+import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.cancelUpdate
 import com.anzhiyu.yuyucode.kit.client.checkBotFolder
 import com.anzhiyu.yuyucode.kit.client.checkForUpdate
@@ -270,6 +271,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionView
 import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadReadAhead
 import com.anzhiyu.yuyucode.kit.model.ThreadReadAheadSource
@@ -1304,6 +1306,9 @@ class HostModel(
 
     private var savesDrafts = true
     private val workflowNotes = HashMap<String, WorkflowNote>()
+    private val _stoppingWorkflows = MutableStateFlow<Set<String>>(emptySet())
+    /** Workflows asked to stop whose answer has not come. */
+    val stoppingWorkflows: StateFlow<Set<String>> = _stoppingWorkflows.asStateFlow()
     private val pendingDeleteLock = Any()
     private var lastDeleteToken = 0.0
     private val pendingSessionDeleteDrafts = HashMap<String, PendingSessionDeleteDrafts>()
@@ -3733,6 +3738,17 @@ class HostModel(
     /** What is typed to a workflow's steps and has not gone, one for all its pages. */
     fun workflowNote(taskId: String): WorkflowNote =
         workflowNotes.getOrPut(taskId) { WorkflowNote(taskId, id) { drafts.takeIf { savesDrafts } } }
+
+    /** Stops a workflow; null when it was asked to already and has not answered. */
+    suspend fun stopWorkflow(taskId: String): TaskView? {
+        if (taskId in _stoppingWorkflows.value) return null
+        _stoppingWorkflows.update { it + taskId }
+        try {
+            return client.cancelTask(taskId)
+        } finally {
+            _stoppingWorkflows.update { it - taskId }
+        }
+    }
 
     /** Removes the pictures a deleted session's saved draft no longer owns. */
     private fun discardSessionDrafts(sessionIds: Set<String>) {
