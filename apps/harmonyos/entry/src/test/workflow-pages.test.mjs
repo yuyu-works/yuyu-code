@@ -2,12 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, mountedComponent, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { returnCopy } from '../main/ets/yuyu/YuyuWorkflowReturnText.ts';
-import * as copy from '../main/ets/yuyu/YuyuWorkflowText.ts';
+import { all, controls, load, mountedComponents, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import * as motion from '../main/ets/theme/PopMotion.ts';
+import * as place from '../main/ets/theme/PopPlace.ts';
+import { workflowParts } from './workflow-parts.mjs';
 
-const parts = { ...kit, ...copy, returnCopy, ...load('theme/WorkflowStrings.ets', kit) };
+const parts = workflowParts();
 const { TaskScreen } = load('pages/TaskScreen.ets', parts);
+/** What the pages ask of the store about a computer in reach. */
+const reachable = {
+  isHostConnected: () => true, isHostCutOff: () => false, hostById: () => ({ id: 'mac', name: 'Mac' }),
+  hostSignal: () => 'connected', findSession: () => undefined, agentDisplayName: (_, id) => id,
+  gitStatusByKey: {}, textSizeIndex: 2, activeThread: { entries: [] }, workflowDrafts: new Map(),
+};
 
 function deliveryFiles(write = async () => {}) {
   const reads = [];
@@ -20,32 +28,34 @@ function deliveryFiles(write = async () => {}) {
       setData(path) { copies.push(path); return write(); },
     }),
   };
-  const { LocalFilePreviewSheet } = load('components/MediaViewerSheet.ets', { ...parts, ...load('theme/Typography.ets') });
+  const { LocalFilePreviewSheet } = load('components/MediaViewerSheet.ets', parts);
   const cards = load('components/TaskDeliverables.ets', {
-    ...parts, LocalFilePreviewSheet, ...load('theme/ArtifactStrings.ets'),
-    pasteboard, ...load('components/ArtifactExportHelper.ets', { pasteboard }),
+    ...parts, LocalFilePreviewSheet, pasteboard, ...load('components/ArtifactExportHelper.ets', { pasteboard }),
   });
-  const { TaskTimeline } = load('components/TaskTimeline.ets', { ...parts, ...cards });
-  const { TaskScreen } = load('pages/TaskScreen.ets', { ...parts, ...cards, TaskTimeline });
-  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, ...cards });
+  const { TaskScreen } = load('pages/TaskScreen.ets', { ...parts, ...cards });
+  const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', { ...parts, ...cards });
+  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, WorkflowReturnCard });
   const file = { kind: 'file', title: 'Report', path: 'out/report.md' };
   const summary = { id: 'release', hostId: 'mac', title: 'Ship', status: 'done', steps: [],
     workflowName: 'Daily', projectPath: '/repo', worktreePath: '/work/release' };
   const view = { summary, rounds: [], needs: [], deliverables: [file] };
+  const taskDelivery = { taskId: 'release', title: 'Ship', status: 'done', steps: 1, durationMs: 0, deliverables: [file] };
+  const entry = { kind: 'task_delivery', taskDelivery };
   const store = {
+    ...reachable, activeThread: { entries: [entry] },
     tasks: [{ ...summary, hostId: 'other', worktreePath: '/wrong' }],
     taskViewFor: (host, id) => host === 'mac' && id === 'release' ? view : undefined,
-    isHostConnected: () => true, showToast(message) { notices.push(message); }, textSizeIndex: 2,
+    showToast(message) { notices.push(message); },
     readProjectFile: async (...args) => { reads.push(args); return { kind: 'text', text: 'ok' }; },
   };
   const props = { hostId: 'mac', store, palette: {}, taskId: 'release' };
   const task = showDocsSheet => Object.assign(new TaskScreen.struct(), {
     ...props, activeTab: showDocsSheet ? 'flowchart' : 'timeline', showDocsSheet,
   });
-  const taskDelivery = { taskId: 'release', title: 'Ship', status: 'done', steps: 1, durationMs: 0, deliverables: [file] };
   const chat = Object.assign(new StoreThreadEntryView.struct(), { ...props, folder: '/unrelated', strings: { language: 'en' },
-    row: { entries: [{ kind: 'task_delivery', taskDelivery }] } });
-  const list = page => mountedComponent(page, cards.TaskDeliverablesList);
+    row: { entries: [entry] } });
+  // The documents open over the page, which has a list of its own.
+  const list = page => mountedComponents(page, cards.TaskDeliverablesList).at(-1);
   function tap(page) {
     const rows = list(page);
     controls(rows).find(c => c.label.includes('Report')).press();
@@ -54,7 +64,7 @@ function deliveryFiles(write = async () => {}) {
   return { reads, copies, notices, file, store, summary, task, chat, tap };
 }
 
-test('the task timeline, delivery menu and chat open files from the task computer and worktree', () => {
+test('the workflow page, its documents and the chat open files from the task computer and worktree', () => {
   const f = deliveryFiles();
   f.tap(f.task(false));
   f.file.path = '/work/release/out/report.md';
@@ -99,18 +109,57 @@ test('Copy path reports the result of the clipboard write for a delivery outside
 
 test('a task with no view distinguishes offline from a failed read and retries the same task', async () => {
   const reads = [];
-  const store = { isHostConnected: () => false, tasks: [], taskViewFor: () => undefined,
+  const store = { ...reachable, isHostConnected: () => false, tasks: [], taskViewFor: () => undefined,
     loadTaskView: async (...args) => reads.push(args) };
   const page = Object.assign(new TaskScreen.struct(), { hostId: 'mac', taskId: 'release', palette: {}, store });
   assert.match(textOn(page), /Offline/);
   assert.ok(!controls(page).some(c => c.label === 'Retry'));
+  // Back in reach, it is read again by itself.
   store.isHostConnected = () => true;
+  assert.doesNotMatch(textOn(page), /Offline|Couldn't open/);
+  assert.deepEqual(reads, [['mac', 'release']]);
+  await settle();
   assert.match(textOn(page), /Couldn't open this task/);
   controls(page).find(c => c.label === 'Retry').press();
-  assert.deepEqual(reads, [['mac', 'release']]);
+  assert.deepEqual(reads, [['mac', 'release'], ['mac', 'release']]);
   assert.ok(!controls(page).some(c => c.label === 'Retry'));
   await settle();
   assert.match(textOn(page), /Couldn't open this task/);
+});
+
+test('the page of a conversation that is gone has a ground of its own, and a closed menu shows nothing', async () => {
+  const more = { ...parts, ...motion, ...place, backSteps: new BackSteps(), withAlpha: color => color };
+  for (const file of ['PopMenu', 'WorkflowTabs', 'WorkflowSourceNotice']) Object.assign(more, load(`components/${file}.ets`, more));
+  const { TaskScreen } = load('pages/TaskScreen.ets', more);
+  const summary = { id: 'release', hostId: 'mac', hostName: 'Mac', title: 'Ship', status: 'cancelled', steps: [], agents: [],
+    workflowName: 'Daily', projectPath: '/repo', from: { sessionId: 'source' }, createdAt: 1, updatedAt: 2, endedAt: 2 };
+  const store = { ...reachable, tasks: [summary], taskViewFor: () => ({ summary, needs: [], deliverables: [] }),
+    loadTaskView: async () => {}, resolveWorkflowSource: async () => null, reduceMotion: true };
+  const told = [];
+  const page = open(TaskScreen, { hostId: 'mac', taskId: 'release', store, palette: { app: 'app', desk: 'desk', ink2: 'ink2' },
+    onLost: shown => told.push(shown), getUIContext: () => ({ animateTo: (_, change) => change() }) });
+  await settle();
+  const ground = () => all(page, 'Stack').find(({ id }) => id?.[0] === 'workflow-page').backgroundColor[0];
+  const copy = parts.returnCopy('en');
+  const half = name => controls(page).filter(c => c.label.includes(name)).at(0);
+  assert.equal(ground(), 'desk');
+  assert.ok(page.menuEntries().length > 0);
+  for (const { label } of page.menuEntries()) assert.ok(!label || !textOn(page).includes(label), label);
+
+  half(copy.source).press();
+  assert.equal(ground(), 'app');
+  const { text } = textNodes(page).find(node => node.text.startsWith(copy.deletedEmpty.split('.')[0]));
+  assert.equal(text.replaceAll('\n', ' '), copy.deletedEmpty);
+  half(copy.tabStopped).press();
+  assert.equal(ground(), 'desk');
+  half(copy.source).press();
+  page.aboutToDisappear();
+  assert.deepEqual(told, [true, false, true, false]);
+});
+
+test('each sentence about a conversation that is gone starts a line, in both languages', () => {
+  assert.equal(parts.sentenceLines('它不在了。结果还在这里。'), '它不在了。\n结果还在这里。');
+  assert.equal(parts.sentenceLines('It is gone. Version 1.2 is still here.'), 'It is gone.\nVersion 1.2 is still here.');
 });
 
 const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
@@ -267,12 +316,18 @@ test('a linked task defaults to timeline and leaves its draft with the current s
 test('a stopped proposal can return to editing without starting work', async () => {
   const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', parts);
   const replies = [];
-  const store = { answerWorkflowSuggestion: async (...args) => replies.push(args) };
-  const card = Object.assign(new WorkflowReturnCard.struct(), { store, sessionId: 'a/source', cardId: 'card', online: false });
-  await card.restart();
-  assert.deepEqual(replies, []);
-  card.online = true;
-  await card.restart();
+  const task = { id: 'one', hostId: 'a', title: 'Export', status: 'cancelled', at: 1, from: { sessionId: 'source' },
+    steps: [{ id: 'build', name: 'Build', state: 'cancelled', rounds: 1 }], createdAt: 1, updatedAt: 2, endedAt: 2 };
+  const store = { ...reachable, tasks: [task], taskViewFor: () => ({ summary: task, needs: [], deliverables: [] }),
+    isHostConnected: () => false, answerWorkflowSuggestion: async (...args) => replies.push(args) };
+  const card = Object.assign(new WorkflowReturnCard.struct(),
+    { store, hostId: 'a', taskId: 'one', sessionId: 'a/source', cardId: 'card', palette: {} });
+  const again = () => controls(card).find(c => c.label === parts.returnCopy('en').again);
+  assert.match(textOn(card), /Stopped.*Start again/);
+  assert.equal(again(), undefined);
+  store.isHostConnected = () => true;
+  again().press();
+  await settle();
   assert.deepEqual(replies, [['a/source', 'card', 'reconsider']]);
 });
 
@@ -282,9 +337,9 @@ test('only hide a delivery when its original, matching card is loaded on the sam
   const store = { tasks: [task], activeThread: { entries: [] },
     workflowSuggestionsFor: () => [{ id: 'card', answer: { kind: 'started', taskId: 'one' } }] };
   const row = Object.assign(new StoreThreadEntryView.struct(), { hostId: 'a', sessionId: 'a/source', store });
-  assert.equal(row.hasReturnCard('one'), false);
-  store.activeThread.entries.push({ workflowSuggestionId: 'card' });
-  assert.equal(row.hasReturnCard('one'), true);
+  assert.equal(row.shownAtSuggestion('one'), false);
+  store.activeThread.entries.push({ kind: 'tool', workflowSuggestionId: 'card' });
+  assert.equal(row.shownAtSuggestion('one'), true);
   task.hostId = 'b';
-  assert.equal(row.hasReturnCard('one'), false);
+  assert.equal(row.shownAtSuggestion('one'), false);
 });
