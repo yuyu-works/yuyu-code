@@ -65,10 +65,10 @@ extension HostClient {
     try await call("providers.import", input.json)
   }
 
-  public func listAllAgentProviders() async throws -> [String: AgentProvidersConfig] {
+  public func listAllAgentProviders(requireSupport: Bool = false) async throws -> [String: AgentProvidersConfig] {
     do {
       return try await call("agentProviders.listAll")
-    } catch let error as HostRequestError where error.isMethodUnavailable {
+    } catch let error as HostRequestError where !requireSupport && error.isMethodUnavailable {
       return [:]
     }
   }
