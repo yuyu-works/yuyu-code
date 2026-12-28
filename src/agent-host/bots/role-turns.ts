@@ -1,0 +1,139 @@
+import type { Bot } from '@shared/bots'
+import { t } from '../i18n'
+import { isOwnOrigin, leastTrusted, type TurnOrigin } from '../turn-origin'
+import type { BotManagerDeps } from './manager-deps'
+import type { RoleProposals } from './role-proposals'
+import type { BotSettingsFiles } from './settings-files'
+import type { BotRoleSnapshot } from './storage'
+
+interface Host {
+  deps: BotManagerDeps
+  reviews: RoleProposals
+  settings: BotSettingsFiles
+  bots: Map<string, Bot>
+  chat(id: string): string | null
+  origin(id: string): TurnOrigin | undefined
+  changed(bot: Bot, role: BotRoleSnapshot): Promise<void>
+}
+
+export class RoleTurns {
+  private readonly active = new Map<string, { ids: string[]; ready: Promise<void> }>()
+  private readonly waiting = new Set<string>()
+  private timer?: ReturnType<typeof setTimeout>
+
+  constructor(private readonly host: Host) {}
+
+  recoverSettings() {
+    return this.host.settings.recover()
+  }
+
+  saveRoutines(contents: string) {
+    return this.host.settings.write('routines', contents)
+  }
+
+  begin(sessionId: string, origin?: TurnOrigin): Promise<void> | undefined {
+    const previous = this.active.get(sessionId)
+    if (previous) return previous.ready
+    const {
+      deps: { sessions },
+      reviews,
+      bots,
+    } = this.host
+    const id = sessions.botRefOf?.(sessionId)?.botId ?? this.host.chat(sessionId)
+    const turn = sessions.turnOrigin?.(sessionId)
+    if (!id && origin !== 'outside' && turn !== 'outside') return
+    const source = leastTrusted(turn, this.host.origin(sessionId))
+    if (isOwnOrigin(source) && (origin === undefined || isOwnOrigin(origin))) return
+    const ids = id && bots.has(id) ? [id] : [...bots.keys()]
+    if (!ids.length) return
+    const ready = Promise.all([
+      this.host.settings.begin(sessionId, ids),
+      ...ids.map((botId) => reviews.begin(botId, sessionId)),
+    ]).then(() => {})
+    this.active.set(sessionId, { ids, ready })
+    return ready
+  }
+
+  update({
+    sessionId,
+    status,
+    workPending,
+  }: {
+    sessionId: string
+    status: string
+    workPending?: boolean
+  }): Promise<void> | undefined {
+    const sessions = this.host.deps.sessions
+    if (status === 'running' || status === 'awaiting_permission') {
+      this.waiting.delete(sessionId)
+      return this.begin(sessionId)
+    }
+    if (!this.active.has(sessionId) || status === 'starting') return
+    if (workPending || sessions.hasRunningWork?.(sessionId)) {
+      if (sessions.hasRunningWork) {
+        this.waiting.add(sessionId)
+        this.checkLater()
+      }
+      return
+    }
+    return this.finish(sessionId)
+  }
+
+  // The last child can finish without another update to the parent.
+  private checkLater() {
+    if (this.timer || !this.waiting.size) return
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      const { sessions, log } = this.host.deps
+      for (const id of this.waiting) {
+        if (!sessions.hasRunningWork?.(id) && !sessions.isSessionRunning(id)) {
+          void this.finish(id).catch((error) => log('warn', String(error)))
+        }
+      }
+      this.checkLater()
+    }, 1000)
+    this.timer.unref()
+  }
+
+  dispose() {
+    if (this.timer) clearTimeout(this.timer)
+    this.waiting.clear()
+  }
+
+  async finish(sessionId: string) {
+    this.waiting.delete(sessionId)
+    const active = this.active.get(sessionId)
+    if (!active) return
+    this.active.delete(sessionId)
+    const { reviews, bots, deps } = this.host
+    const snapshots = active.ids.map((id) => ({
+      id,
+      before: reviews.proposal(id),
+      snapshot: reviews.finish(id, sessionId).catch((error) => {
+        deps.log('warn', String(error))
+      }),
+    }))
+    const settings = await this.host.settings.finish(sessionId).catch((error) => {
+      deps.log('warn', String(error))
+      return []
+    })
+    for (const { id, before, snapshot } of snapshots) {
+      const role = await snapshot
+      const bot = bots.get(id)
+      if (!bot || !role) continue
+      await this.host.changed(bot, role)
+      if (bot.mainSessionId && settings.length) {
+        await deps.sessions.addNotice?.(bot.mainSessionId, {
+          severity: 'warning',
+          title: t('settingsReview', { files: settings.join(', ') }),
+        })
+      }
+      if (bot.mainSessionId && !before && reviews.proposal(id)) {
+        await deps.sessions.addNotice?.(bot.mainSessionId, {
+          severity: 'info',
+          title: t('roleReview'),
+        })
+      }
+    }
+  }
+}

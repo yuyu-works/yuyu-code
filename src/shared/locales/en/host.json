@@ -1,4 +1,6 @@
 {
+  "settingsReview": "Direct edits to {{files}} were set aside. Review changes in Settings on this computer.",
+  "roleReview": "Review the proposed ROLE.md changes in the Bot panel on this computer.",
   "session": {
     "status": {
       "starting": "starting",

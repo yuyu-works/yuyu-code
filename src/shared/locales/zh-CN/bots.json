@@ -1,4 +1,13 @@
 {
+  "roleReview": {
+    "full": "查看提议全文",
+    "empty": "角色内容为空",
+    "title": "确认 ROLE.md 修改",
+    "description": "外部触发的任务提出了以下修改。确认前，Bot 继续使用原来的角色。",
+    "desktop": "请在 Bot 所在的电脑上处理。",
+    "accept": "采用修改",
+    "reject": "保留原版"
+  },
   "title": "Bots",
   "newBot": "新建 Bot",
   "editBot": "编辑 Bot",

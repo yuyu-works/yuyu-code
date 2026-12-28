@@ -4587,6 +4587,7 @@ export class AgentHost {
         this.hub.interactivePorts().some((port) => this.hub.deviceOf(port)?.id === deviceId),
       botWorkHasFullAccess: (botId, sessionId, requestId) =>
         this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
+      reviewBotRole: (id, origin) => this.bots.roleTurns.begin(id, origin),
       botWorkReceived: (sessionId, bot, received) =>
         this.bots?.noteWorkReceived(sessionId, bot, received) ?? Promise.resolve(),
       applyBotTargetGrant: (params) => this.bots.applyTargetAccessGrant(params),
@@ -4911,7 +4912,11 @@ export class AgentHost {
     this.routines = new RoutinesManager({
       runsHeld: () => this.runsHeld(),
       userDataPath: options.userDataPath,
-      file: this.damaged.openList('routines', routinesFile),
+      file: this.damaged.openList('routines', (dir, log, damaged) =>
+        routinesFile(dir, log, damaged, (_file, contents) =>
+          this.bots.roleTurns.saveRoutines(contents),
+        ),
+      ),
       threads: this.threads,
       sessions: {
         ...routineSessions(this.sessions, () => this.env.ready()),
@@ -6018,6 +6023,7 @@ export class AgentHost {
     const { options, moves, last } = pre
     const host = new AgentHost(options, moves, last)
     options.onCreated?.(host)
+    await host.bots.roleTurns.recoverSettings()
     await startup.measure('damaged', () => host.damaged.load())
     const projectsReady = host.projects.load()
     const { remembered, updates, listing, manifest, pendingUpdateResume, loadedAgentProviders } =
@@ -13415,6 +13421,10 @@ export class AgentHost {
       'bots.spaceAdd': ({ botId, name, bytes }) =>
         this.bots.addToSpace(botId, name, new Uint8Array(bytes)),
       'bots.memoryProposals': ({ botId }) => this.bots.listMemoryProposals(botId),
+      'bots.answerRoleProposal': ({ botId, proposalId, accept }, { portId }) => {
+        if (this.hub.windowOf(portId) === null) throw new HostError('forbidden', t('roleReview'))
+        return this.bots.answerRoleProposal(botId, proposalId, accept)
+      },
       'bots.answerMemoryProposal': ({ botId, sessionId, entryId, decision, digest }, { device }) =>
         this.bots.answerMemoryProposal(
           botId,

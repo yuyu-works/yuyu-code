@@ -1,0 +1,190 @@
+import { randomUUID } from 'node:crypto'
+import { readFile, rm } from 'node:fs/promises'
+import path from 'node:path'
+import { BOT_ROLE_CHARS, isBotId, type BotView } from '@shared/bots'
+import { writeFileAtomic } from '../storage'
+import { roleConflictError } from './role-files'
+import { BotRoleConflictError, hashRoleMarkdown, type BotRoleSnapshot } from './storage'
+
+type Proposal = NonNullable<BotView['roleProposal']>
+interface Review {
+  base: string
+  active: boolean
+  proposal?: Proposal
+}
+
+interface Files {
+  read(id: string): Promise<BotRoleSnapshot>
+  save(id: string, text: string, options?: { expectedHash?: string }): Promise<BotRoleSnapshot>
+}
+
+/** Keep the approved text across a restart, including a restart before the last writer stops. */
+export class RoleProposals {
+  private readonly reviews = new Map<string, Review>()
+  private readonly loaded = new Set<string>()
+  private readonly writers = new Map<string, Set<string>>()
+  private readonly tails = new Map<string, Promise<void>>()
+
+  constructor(
+    private readonly root: string,
+    private readonly files: Files,
+  ) {}
+
+  private queue<T>(id: string, task: () => Promise<T>): Promise<T> {
+    const next = (this.tails.get(id) ?? Promise.resolve()).then(task)
+    const release = () => {
+      if (this.tails.get(id) === tail) this.tails.delete(id)
+    }
+    const tail = next.then(release, release)
+    this.tails.set(id, tail)
+    return next
+  }
+
+  private file(id: string): string {
+    if (!isBotId(id)) throw roleConflictError()
+    return path.join(this.root, 'state', 'bot-role-reviews', id + '.json')
+  }
+
+  private async store(id: string, review?: Review): Promise<void> {
+    if (review) {
+      await writeFileAtomic(this.file(id), JSON.stringify(review), 0o600)
+      this.reviews.set(id, review)
+    } else {
+      await rm(this.file(id), { force: true })
+      this.reviews.delete(id)
+    }
+    this.loaded.add(id)
+  }
+
+  private async load(id: string): Promise<void> {
+    if (this.loaded.has(id)) return
+    const text = await readFile(this.file(id), 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    if (text !== null) {
+      const item: Review = JSON.parse(text)
+      if (
+        typeof item.base !== 'string' ||
+        item.base.length > BOT_ROLE_CHARS ||
+        typeof item.active !== 'boolean' ||
+        (item.proposal !== undefined &&
+          (typeof item.proposal?.id !== 'string' ||
+            typeof item.proposal.markdown !== 'string' ||
+            item.proposal.markdown.length > BOT_ROLE_CHARS))
+      ) {
+        throw roleConflictError()
+      }
+      this.reviews.set(id, item)
+    }
+    this.loaded.add(id)
+  }
+
+  proposal(id: string): Proposal | undefined {
+    const review = this.reviews.get(id)
+    if (!review?.proposal) return
+    const { markdown, id: nonce } = review.proposal
+    return { markdown, id: hashRoleMarkdown(JSON.stringify([id, nonce, review.base, markdown])) }
+  }
+
+  private async current(id: string): Promise<BotRoleSnapshot> {
+    await this.load(id)
+    const disk = await this.files.read(id)
+    const review = this.reviews.get(id)
+    if (!review) return disk
+    const hash = hashRoleMarkdown(review.base)
+    if (!review.active) {
+      if (hash !== disk.hash) await this.store(id)
+      return disk
+    }
+    if (this.writers.has(id)) {
+      // Keep intermediate writes on disk so that subsequent edits see the whole draft.
+      return { ...disk, markdown: review.base, hash, mtimeNs: null, ctimeNs: null }
+    }
+    let snapshot = disk
+    let proposal = review.proposal
+    if (disk.hash !== hash) {
+      proposal = { id: randomUUID(), markdown: disk.markdown }
+      // Write the proposal before restoring the file. Either step can be interrupted.
+      await this.store(id, { ...review, proposal })
+      snapshot = await this.files.save(id, review.base, { expectedHash: disk.hash })
+    }
+    await this.store(id, proposal ? { base: review.base, active: false, proposal } : undefined)
+    return snapshot
+  }
+
+  read(id: string) {
+    return this.queue(id, () => this.current(id))
+  }
+
+  begin(id: string, sessionId: string) {
+    return this.queue(id, async () => {
+      const writers = this.writers.get(id)
+      if (writers) {
+        writers.add(sessionId)
+        return
+      }
+      const approved = await this.current(id)
+      if (approved.hash !== hashRoleMarkdown(approved.markdown)) throw roleConflictError()
+      const review = {
+        base: approved.markdown,
+        active: true,
+        proposal: this.reviews.get(id)?.proposal,
+      }
+      this.writers.set(id, new Set([sessionId]))
+      this.reviews.set(id, review)
+      await this.store(id, review)
+    })
+  }
+
+  finish(id: string, sessionId: string) {
+    return this.queue(id, async () => {
+      const writers = this.writers.get(id)
+      if (!writers?.delete(sessionId) || writers.size) return
+      this.writers.delete(id)
+      return this.current(id)
+    })
+  }
+
+  save(id: string, text: string, expectedHash?: string) {
+    return this.queue(id, async () => {
+      const review = this.reviews.get(id)
+      if (review?.active) {
+        if (expectedHash !== undefined && hashRoleMarkdown(review.base) !== expectedHash) {
+          throw new BotRoleConflictError(id, expectedHash, await this.current(id))
+        }
+        expectedHash = (await this.files.read(id)).hash
+      }
+      const saved = await this.files.save(id, text, { expectedHash }).catch(async (error) => {
+        if (review?.active && error instanceof BotRoleConflictError) {
+          throw new BotRoleConflictError(id, error.expectedHash, await this.current(id))
+        }
+        throw error
+      })
+      if (review)
+        await this.store(id, review.active ? { active: true, base: saved.markdown } : undefined)
+      return saved
+    })
+  }
+
+  answer(id: string, proposalId: string, accept: boolean) {
+    return this.queue(id, async () => {
+      const base = await this.current(id)
+      const review = this.reviews.get(id)
+      if (!review?.proposal || this.proposal(id)?.id !== proposalId) throw roleConflictError()
+      const saved = accept
+        ? await this.files.save(id, review.proposal.markdown, { expectedHash: base.hash })
+        : base
+      await this.store(id, review.active ? { active: true, base: saved.markdown } : undefined)
+      return saved
+    })
+  }
+
+  remove(id: string) {
+    return this.queue(id, async () => {
+      this.writers.delete(id)
+      if (this.reviews.has(id)) await this.store(id)
+      this.loaded.delete(id)
+    })
+  }
+}

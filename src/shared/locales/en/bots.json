@@ -1,4 +1,13 @@
 {
+  "roleReview": {
+    "full": "View proposed role",
+    "empty": "Empty role",
+    "title": "Review ROLE.md changes",
+    "description": "Work triggered from outside proposed these changes. The approved role stays in use until you accept.",
+    "desktop": "Review this change on the Bot’s home computer.",
+    "accept": "Apply changes",
+    "reject": "Keep current role"
+  },
   "title": "Bots",
   "newBot": "New Bot",
   "editBot": "Edit Bot",
