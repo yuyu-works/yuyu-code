@@ -21,6 +21,8 @@ export type ShareFailureKind = 'uncertain' | 'attachment_uncertain' | 'refused' 
 
 export interface ShareFailure {
   kind: ShareFailureKind;
+  /** A failed removal can still have a durable stop. Only used for display. */
+  stopSaved?: boolean;
   /** The computer's answer, when it gave one, and the message it names for that. */
   code?: string;
   reason?: string;
@@ -74,7 +76,15 @@ export function shareAccountOf(state: AccountViewState): ShareAccount {
   return { known: signedOut || id.length > 0, id };
 }
 
+/** A replacement page stops new writes and waits for the ones already accepted. */
+export interface BotShareWriter {
+  current: boolean;
+  writeTail?: Promise<void>;
+  stopSaved?: (id: string) => boolean;
+}
+
 export interface BotShareQueueIo {
+  writer?: () => BotShareWriter;
   /** Resolves once the list is on disk, and rejects when it is not. */
   save: (items: ReadonlyArray<QueuedBotShare>) => Promise<void>;
   changed: (items: QueuedBotShare[]) => void;
@@ -161,7 +171,7 @@ export class BotShareQueue {
   private readonly running: Set<string> = new Set();
   private readonly adding: Set<string> = new Set();
   private readonly cancelling: Set<QueuedBotShare> = new Set();
-  private writeTail: Promise<void> = Promise.resolve();
+  private readonly localWriter: BotShareWriter = { current: true };
   private readonly again: Set<string> = new Set();
   private readonly lastAccounts: Map<string, string> = new Map();
 
@@ -203,11 +213,6 @@ export class BotShareQueue {
       await this.save(item);
       return true;
     } catch {
-      // Keep any earlier uncertain receipt. A waiting share now needs an explicit action.
-      if (this.find(id) === item && item.status === 'waiting_host') {
-        this.replace(withStatus(item, 'failed', { kind: 'cancel_failed' }));
-        void this.trySave();
-      }
       return false;
     } finally {
       this.cancelling.delete(item);
@@ -222,6 +227,19 @@ export class BotShareQueue {
     this.replace(withStatus(item, 'waiting_host'));
     await this.trySave();
     await this.flush(item.hostId);
+  }
+
+  /** A reconnect or foreground return can be the only write opportunity after a failed removal. */
+  savePendingStops(hostId?: string): Promise<void> | undefined {
+    const writer = this.io.writer?.();
+    if (!writer?.current) return undefined;
+    const pending = this.items.some(item => item.failure?.kind === 'cancel_failed' &&
+      (hostId === undefined || item.hostId === hostId) && writer.stopSaved?.(item.id) === false &&
+      this.belongsTo(item, this.io.account()));
+    if (!pending || this.io.canProcess?.() === false) return undefined;
+    // An active write already includes the stop or is removing the share. Join it instead
+    // of queuing retries, and let save publish only the evidence the writer actually kept.
+    return writer.writeTail ?? this.trySave();
   }
 
   /** Sends what waits for a computer, one share at a time. */
@@ -396,21 +414,53 @@ export class BotShareQueue {
 
   private set(items: QueuedBotShare[]): void {
     this.items = items;
-    this.io.changed(items);
+    this.publish();
+  }
+
+  private publish(stopsOnly: boolean = false): void {
+    const saved = this.io.writer?.().stopSaved;
+    if (!saved || !this.items.some(item => item.failure?.kind === 'cancel_failed')) {
+      if (!stopsOnly) this.io.changed(this.items);
+      return;
+    }
+    // Keep the objects guarded by cancelling intact, and never persist a UI hint as evidence.
+    this.io.changed(this.items.map(item => item.failure?.kind === 'cancel_failed' && saved(item.id)
+      ? withStatus(item, 'failed', { kind: 'cancel_failed', stopSaved: true }) : item));
   }
 
   /** Exclude later additions and removals confirmed by an earlier write. */
   private save(removing?: QueuedBotShare): Promise<void> {
+    const writer = this.io.writer?.() ?? this.localWriter;
+    if (!writer.current) return Promise.reject(new Error('Share queue was replaced.'));
     const ids = new Set<string>(this.items.map((item: QueuedBotShare): string => item.id));
-    const written = this.writeTail.then(async (): Promise<void> => {
+    const written = (writer.writeTail ?? Promise.resolve()).then(async (): Promise<void> => {
       const next = this.items.filter(item => item !== removing && ids.has(item.id));
-      await this.io.save(next);
+      try {
+        await this.io.save(next);
+      } catch (error) {
+        // Record the stop in this same write slot, before another page can resume delivery.
+        // A failed pre-send save or an unsaved stop can leave a waiting share on disk.
+        // Keep the same item on repeat removal so cancelling still guards it during the write.
+        const retryingRemoval = removing?.failure?.kind === 'cancel_failed';
+        if (removing && this.find(removing.id) === removing &&
+          (removing.status === 'waiting_host' || removing.failure?.kind === 'not_saved' || retryingRemoval)) {
+          if (!retryingRemoval) this.replace(withStatus(removing, 'failed', { kind: 'cancel_failed' }));
+          await this.io.save(this.items.filter(item => ids.has(item.id)));
+        }
+        throw error as Error;
+      } finally {
+        this.publish(true);
+      }
       if (removing && this.find(removing.id) === removing) {
         this.remove([removing]);
         this.io.discardFiles(removing.fileUris);
       }
     });
-    this.writeTail = written.catch((): void => {});
+    const tail = written.catch((): void => {});
+    writer.writeTail = tail;
+    void tail.then((): void => {
+      if (writer.writeTail === tail) writer.writeTail = undefined;
+    });
     return written;
   }
 

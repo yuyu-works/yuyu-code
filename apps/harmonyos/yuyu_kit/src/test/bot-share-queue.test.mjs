@@ -260,6 +260,36 @@ test('earlier queue writes cannot accept another share before its own save', asy
   assert.deepEqual(p.disk.map(item => item.id), ['a']);
 });
 
+test('failed removal records only the cancelled share and excludes unconfirmed additions', async () => {
+  const p = phone();
+  const queue = new BotShareQueue(p.io);
+  const failed = (id, kind) => share(id, { status: 'failed', failure: { kind } });
+  queue.load([failed('a', 'not_saved'), failed('b', 'not_saved'), failed('c', 'uncertain'),
+    failed('d', 'attachment_uncertain')]);
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const save = p.io.save;
+  let writes = 0;
+  p.io.save = async items => {
+    if (++writes === 1) {
+      started.resolve();
+      await finish.promise;
+      throw new Error('full');
+    }
+    if (items.some(item => item.id === 'later')) throw new Error('later');
+    await save(items);
+  };
+  const removing = queue.cancel('a');
+  await started.promise;
+  const adding = assert.rejects(queue.add(share('later')), /later/);
+  finish.resolve();
+  assert.equal(await removing, false);
+  await adding;
+  assert.deepEqual(p.disk, [failed('a', 'cancel_failed'), failed('b', 'not_saved'),
+    failed('c', 'uncertain'), failed('d', 'attachment_uncertain')]);
+  assert.deepEqual(p.shown, p.disk);
+});
+
 test('an uncertain receipt cannot be retried while removal is pending', async () => {
   const p = phone();
   const queue = new BotShareQueue(p.io);
