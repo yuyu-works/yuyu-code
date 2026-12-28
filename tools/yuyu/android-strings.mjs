@@ -1209,7 +1209,6 @@ function brandTable(source) {
     ['Ends in %lld days', '%lld 天后到期'],
     ['Ends %@', '%@到期'],
     ['Plan: %lld days left', '还有 %lld 天'],
-    ['1 day left', '还有 1 天'],
     ['No new date has been confirmed', '还没核对到新日期'],
     ['Set by you', '你填的'],
     ['From the vendor’s sign-in', '来自官网的登录信息'],
@@ -1227,9 +1226,7 @@ function brandTable(source) {
     ['Recheck', '重新检查'],
     ['Manage subscription', '管理订阅'],
     ['Choose another account', '换个账号'],
-    ['1 routine', '1 个定时任务'],
     ['%lld routines', '%lld 个定时任务'],
-    ['1 Bot', '1 个 Bot'],
     ['%lld Bots', '%lld 个 Bot'],
     ['%@, %@ (plan impact)', '%1$@、%2$@'],
     ['%@. Resumes after renewal.', '%@，续好以后自己接着跑'],
@@ -1624,7 +1621,7 @@ const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s
 /** Brands the right-hand English templates of CountForms.kt while keeping lookup keys intact. */
 function brandCountForms(text) {
   let changed = 0
-  const branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
+  let branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
     const ours =
       value === 'Skipped %lld {time|times} · Paused near plan limit'
         ? 'Skipped %lld {time|times} · On hold near the plan limit'
@@ -1633,6 +1630,19 @@ function brandCountForms(text) {
     changed++
     return `${prefix}"${ours}"${suffix}`
   })
+  // Keep Android-only count forms when a sync replaces the upstream table.
+  for (const [key, form] of [
+    ['%lld Bots', '%lld {Bot|Bots}'],
+    ['%lld routines', '%lld {routine|routines}'],
+    ['Ends in %lld days', 'Ends in %lld {day|days}'],
+    ['Plan: %lld days left', '%lld {day|days} left'],
+  ]) {
+    if (branded.includes(`    "${key}" to "`)) continue
+    const end = branded.lastIndexOf('\n)')
+    if (end < 0) throw new Error('Could not locate the end of COUNT_FORMS')
+    branded = branded.slice(0, end) + `\n    "${key}" to "${form}",` + branded.slice(end)
+    changed++
+  }
   return { text: branded, changed }
 }
 

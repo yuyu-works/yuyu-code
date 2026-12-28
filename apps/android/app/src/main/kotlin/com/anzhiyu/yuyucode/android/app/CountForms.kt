@@ -274,4 +274,8 @@ internal val COUNT_FORMS: Map<String, String> = mapOf(
     "Updated %lld items" to "Updated %lld {item|items}",
     "Uploads %lld local files from this computer to %@" to "Uploads %lld local {file|files} from this computer to %@",
     "Your %lld comments on the document go back with a send back" to "Your %lld {comment on the document goes|comments on the document go} back with a send back",
+    "%lld Bots" to "%lld {Bot|Bots}",
+    "%lld routines" to "%lld {routine|routines}",
+    "Ends in %lld days" to "Ends in %lld {day|days}",
+    "Plan: %lld days left" to "%lld {day|days} left",
 )

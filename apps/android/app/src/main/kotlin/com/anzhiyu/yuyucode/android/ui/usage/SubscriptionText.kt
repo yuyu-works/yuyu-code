@@ -89,7 +89,6 @@ internal fun PlanStatus.subscriptionText(today: LocalDate, loginHosts: String): 
     val title = if (plan.renews) tf("Renews %@", label) else tf("Ends %@", label)
     val remaining = when (left) {
         0L -> if (plan.renews) t("Renews today") else t("Ends today")
-        1L -> t("1 day left")
         else -> tf("Plan: %lld days left", left)
     }
     if (badge != null) {
@@ -108,8 +107,8 @@ internal fun PlanStatus.subscriptionText(today: LocalDate, loginHosts: String): 
 }
 
 internal fun Subscription.impactText(): String? {
-    val jobs = routines?.takeIf { it > 0 }?.let { if (it == 1) t("1 routine") else tf("%lld routines", it) }
-    val agents = bots?.takeIf { it > 0 }?.let { if (it == 1) t("1 Bot") else tf("%lld Bots", it) }
+    val jobs = routines?.takeIf { it > 0 }?.let { tf("%lld routines", it) }
+    val agents = bots?.takeIf { it > 0 }?.let { tf("%lld Bots", it) }
     val counts = if (jobs != null && agents != null) tf("%@, %@ (plan impact)", jobs, agents)
         else jobs ?: agents ?: return null
     return if (stopped == null) counts else tf("%@. Resumes after renewal.", counts)

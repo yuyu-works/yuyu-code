@@ -67,6 +67,9 @@ class PlanPoolTextTest {
         check(PlanStatus(Subscription(soon)),
             listOf("3 天后到期", "1月1日", "1月1日到期", "还有 3 天。到期后开不了新会话。"),
             listOf("Ends in 3 days", "Jan 1", "Ends Jan 1", "3 days left. New sessions can’t start after that."))
+        check(PlanStatus(Subscription(soon.copy(day = "2026-12-30"))),
+            listOf("明天到期", "12月30日", "12月30日到期", "还有 1 天。到期后开不了新会话。"),
+            listOf("Ends tomorrow", "Dec 30", "Ends Dec 30", "1 day left. New sessions can’t start after that."))
         check(PlanStatus(Subscription(soon.copy(source = "estimated"))),
             listOf("3 天后到期", "约1月1日", "约1月1日到期", "还有 3 天。到期后开不了新会话。"),
             listOf("Ends in 3 days", "around Jan 1", "Ends around Jan 1", "3 days left. New sessions can’t start after that."))
@@ -103,6 +106,7 @@ class PlanPoolTextTest {
             assertEquals(if (locale == "zh") "12月28日发现的" else "Detected Dec 28",
                 status.subscriptionText(today.plusDays(1), "Mac")?.bottom)
             assertNull(plan.copy(routines = 0, bots = 0).impactText())
+            assertEquals(if (locale == "zh") "2 个 Bot" else "2 Bots", plan.copy(bots = 2).impactText())
             assertEquals(if (locale == "zh") "1 个定时任务，续好以后自己接着跑" else "1 routine. Resumes after renewal.",
                 stopped.copy(routines = 1, bots = 0).impactText())
             assertEquals(if (locale == "zh") "2 个定时任务、1 个 Bot" else "2 routines, 1 Bot",
