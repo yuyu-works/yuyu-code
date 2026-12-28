@@ -2,8 +2,7 @@ import {
   createContext,
   createElement,
   useContext,
-  useLayoutEffect,
-  useState,
+  useMemo,
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
@@ -23,7 +22,12 @@ import {
 } from '@renderer/stores/agent-providers'
 import { agentsOn, listedAgents, useAgentsStore } from '@renderer/stores/agents'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
-import { reachable } from '@renderer/stores/usage'
+import {
+  reachable,
+  resolveUsageHostKey,
+  useUsageHostKey,
+  useUsageStore,
+} from '@renderer/stores/usage'
 
 function targetsFor(anchor: PlanTarget) {
   const state = useAgentsStore.getState()
@@ -40,17 +44,32 @@ function stillSignedIn({ agent, hostId }: PlanTarget) {
   return samePlanOwner(agent, agentsOn(useAgentsStore.getState(), hostId).byId[agent.id])
 }
 
-const Edits = createContext<SubscriptionWrites | null>(null)
+// The usage page unmounts on navigation. Retain only scopes with unfinished writes.
+const pending = new Map<string | null, SubscriptionWrites>()
+
+function editsFor(scope: string | null) {
+  const writes = pending.get(scope) ?? new SubscriptionWrites()
+  if (!pending.has(scope)) {
+    writes.subscribe(() => {
+      if (writes.empty) pending.delete(scope)
+      else pending.set(scope, writes)
+    })
+  }
+  return { scope, writes }
+}
+
+const Edits = createContext<ReturnType<typeof editsFor> | null>(null)
 
 export function SubscriptionEdits({ children }: { children: ReactNode }) {
-  const [writes] = useState(() => new SubscriptionWrites())
-  useLayoutEffect(() => () => writes.clear(), [writes])
-  return createElement(Edits, { value: writes }, children)
+  const scope = useUsageHostKey()
+  const value = useMemo(() => editsFor(scope), [scope])
+  return createElement(Edits, { value }, children)
 }
 
 export function useSubscriptionEdit(plan: AccountPlan | undefined) {
-  const writes = useContext(Edits)
-  if (!writes) throw new Error('Missing subscription edit scope')
+  const context = useContext(Edits)
+  if (!context) throw new Error('Missing subscription edit scope')
+  const { scope, writes } = context
   const anchor = plan?.target
   const edit = useSyncExternalStore(writes.subscribe, () => writes.get(anchor))
 
@@ -65,7 +84,9 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
         async read(target) {
           if (!reachable(target.hostId)) return undefined
           const agents = await hostAt(target.hostId, 'agents.list', undefined)
+          const hosts = otherHosts(useHostsStore.getState())
           if (
+            resolveUsageHostKey(hosts, useUsageStore.getState().hostFilter) !== scope ||
             !targetsFor(anchor).some(
               (item) => item.hostId === target.hostId && samePlanOwner(target.agent, item.agent),
             )
@@ -79,5 +100,10 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
     )
   }
 
-  return { ...edit, change: apply, retry: () => apply() }
+  return {
+    ...edit,
+    change: apply,
+    retry: () => apply(),
+    dismiss: (error: 'failed' | 'unavailable') => anchor && writes.dismiss(anchor, error),
+  }
 }

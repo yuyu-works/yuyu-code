@@ -7,7 +7,7 @@ import { SubscriptionEdits } from '@renderer/features/usage/use-subscription-edi
 import { monthDay } from '@renderer/lib/format'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { setHostAgents, useAgentsStore } from '@renderer/stores/agents'
-import type { UsageViewMode } from '@renderer/stores/usage'
+import { setUsageHostFilter, type UsageViewMode } from '@renderer/stores/usage'
 import { seedStores, settle } from './fixtures'
 
 vi.mock('@shared/yuyu/features', async (original) => ({
@@ -15,16 +15,27 @@ vi.mock('@shared/yuyu/features', async (original) => ({
   SUBSCRIPTION_ACCOUNTS: true,
 }))
 
-const refresh = vi.hoisted(() => vi.fn())
+const { refresh, list, save } = vi.hoisted(() => ({
+  refresh: vi.fn(),
+  list: vi.fn(),
+  save: vi.fn(),
+}))
 vi.mock('@renderer/lib/host', async (original) => ({
   ...(await original<typeof import('@renderer/lib/host')>()),
-  hostAt: (hostId: string | null, method: string, params: unknown) =>
-    method === 'agents.refreshLimits' ? refresh(hostId, params) : new Promise(() => {}),
+  hostAt: (hostId: string | null, method: string, params: unknown) => {
+    if (method === 'agents.refreshLimits') return refresh(hostId, params)
+    if (method === 'agents.list') return list(hostId)
+    if (method === 'agents.setSubscription') return save(hostId, params)
+    return new Promise(() => {})
+  },
 }))
 
 afterEach(() => {
   cleanup()
   refresh.mockReset()
+  list.mockReset()
+  save.mockReset()
+  setUsageHostFilter(null)
 })
 
 function windowAt(usedPercent: number, observedAt: number): PlanLimit {
@@ -133,7 +144,7 @@ async function openCalendar(locale: 'en' | 'zh-CN', initial?: string) {
   await settle()
   await activate(editButton())
   await settle()
-  return { trigger, editButton, now }
+  return { trigger, editButton, now, agent }
 }
 
 function expectDay(day: string) {
@@ -173,7 +184,9 @@ it.each(['en', 'zh-CN'] as const)('moves focus through the plan calendar in %s',
 it.each(['en', 'zh-CN'] as const)(
   'focuses today and keeps focus while saving in %s',
   async (locale) => {
-    const { trigger, now, editButton } = await openCalendar(locale)
+    const { trigger, now, editButton, agent } = await openCalendar(locale)
+    const check = Promise.withResolvers<AgentStatus[]>()
+    list.mockReturnValue(check.promise)
     expectDay('2028-03-10')
     const name = i18n.t('usage:subscription.save', { date: monthDay(now) })
     await activate(screen.getByRole('button', { name }))
@@ -182,5 +195,89 @@ it.each(['en', 'zh-CN'] as const)(
     await press('Escape')
     await settle()
     expect(document.activeElement).toBe(trigger)
+    await act(async () => check.resolve([agent]))
+  },
+)
+
+it.each(['after failure', 'during verification'] as const)(
+  'keeps the remote retry when leaving Usage %s',
+  async (when) => {
+    seedStores()
+    await applyLanguage('en')
+    const agent: AgentStatus = {
+      ...useAgentsStore.getState().byId.codex!,
+      account: { kind: 'account', id: when, label: 'Pro', email: 'same@example.com' },
+      subscription: { renews: false },
+    }
+    useAgentsStore.getState().setAll([agent])
+    setHostAgents('studio', [agent])
+    const check = Promise.withResolvers<AgentStatus[]>()
+    list.mockImplementation((id) => (id === 'studio' ? check.promise : [agent]))
+    let offline = true
+    save.mockImplementation(async (id) => {
+      if (id === 'studio' && offline) throw new Error('Offline')
+    })
+
+    async function open(owner = agent, hostId: string | null = null) {
+      setUsageHostFilter(hostId)
+      const page = render(
+        <SubscriptionEdits>
+          <SubscriptionControls
+            plan={{ target: { agent: owner, hostId }, subscription: owner.subscription }}
+            name="Sample"
+            now={Date.now()}
+            away={false}
+            onSettings={vi.fn()}
+          />
+        </SubscriptionEdits>,
+      )
+      await activate(page.container.querySelector<HTMLButtonElement>('.k-sub-more')!)
+      await settle()
+      return page
+    }
+
+    const page = await open()
+    await activate(screen.getByRole('switch'))
+    await settle()
+    expect(list).toHaveBeenCalledWith('studio')
+    expect(save.mock.calls).toEqual([[null, { agentId: agent.id, renews: true }]])
+    if (when === 'during verification') page.unmount()
+    await act(async () => check.resolve([agent]))
+    if (when === 'after failure') {
+      expect(screen.getByRole('alert').textContent).toContain('Studio')
+      page.unmount()
+    }
+
+    const back = await open()
+    expect(screen.getByRole('alert').textContent).toContain('Studio')
+    const retry = () => screen.getByRole('button', { name: i18n.t('usage:error.retry') })
+    expect(retry().hasAttribute('disabled')).toBe(false)
+    expect(save.mock.calls.map(([id]) => id)).toEqual([null, 'studio'])
+    back.unmount()
+
+    const other = { ...agent, account: { ...agent.account!, id: 'other' } }
+    useAgentsStore.getState().setAll([other])
+    const switched = await open(other)
+    expect(screen.queryByRole('alert')).toBeNull()
+    switched.unmount()
+    useAgentsStore.getState().setAll([agent])
+    const remote = await open(agent, 'studio')
+    expect(screen.queryByRole('alert')).toBeNull()
+    remote.unmount()
+
+    const original = await open()
+    if (when === 'after failure') {
+      offline = false
+      await activate(retry())
+      await settle()
+      expect(save.mock.calls.map(([id]) => id)).toEqual([null, 'studio', 'studio'])
+    } else {
+      await activate(screen.getByRole('button', { name: i18n.t('usage:banner.dismiss') }))
+      expect(save).toHaveBeenCalledTimes(2)
+    }
+    expect(screen.queryByRole('alert')).toBeNull()
+    original.unmount()
+    await open()
+    expect(screen.queryByRole('alert')).toBeNull()
   },
 )

@@ -521,7 +521,7 @@ export function resolveUsageHostAway(
   return matched && isAway(matched.connection) ? matched : null
 }
 
-function useUsageHostKey(): string | null {
+export function useUsageHostKey(): string | null {
   const filter = useUsageStore((s) => s.hostFilter)
   return useHostsStore((s) => resolveUsageHostKey(otherHosts(s), filter))
 }

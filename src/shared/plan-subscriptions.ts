@@ -298,6 +298,19 @@ export class SubscriptionWrites {
     return (anchor && this.edits.get(editKey(anchor))) ?? IDLE_EDIT
   }
 
+  get empty(): boolean {
+    return this.edits.size === 0
+  }
+
+  dismiss(anchor: PlanTarget, error: 'failed' | 'unavailable'): void {
+    const edit = this.get(anchor)
+    if (edit.busy) return
+    this.update(
+      editKey(anchor),
+      error === 'failed' ? { ...edit, failed: [] } : { ...edit, unavailable: undefined },
+    )
+  }
+
   clear(): void {
     this.edits.clear()
   }

@@ -453,6 +453,14 @@ export function SubscriptionControls({
             >
               {t('error.retry')}
             </button>
+            <button
+              type="button"
+              className="k-u-qfoot__link"
+              disabled={edit.busy}
+              onClick={() => edit.dismiss('unavailable')}
+            >
+              {t('banner.dismiss')}
+            </button>
           </div>
         )}
         {failed.length > 0 && (
@@ -465,6 +473,14 @@ export function SubscriptionControls({
               onClick={edit.retry}
             >
               {t('error.retry')}
+            </button>
+            <button
+              type="button"
+              className="k-u-qfoot__link"
+              disabled={edit.busy}
+              onClick={() => edit.dismiss('failed')}
+            >
+              {t('banner.dismiss')}
             </button>
           </div>
         )}
