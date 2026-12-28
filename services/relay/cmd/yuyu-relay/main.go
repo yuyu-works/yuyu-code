@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,7 +29,9 @@ import (
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/private"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/stunserver"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/web"
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/webhooks"
 	"github.com/yuyu-works/yuyu-code/services/relay/link"
+	"github.com/yuyu-works/yuyu-code/services/relay/relay"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -388,18 +391,75 @@ func run() error {
 	case <-ctx.Done():
 	}
 	logf("stopping: telling computers and devices to move")
-	drain, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	r.Shutdown(drain)
-	if rt.webhooks != nil {
-		rt.webhooks.Close()
-	}
-	if vaults != nil {
-		vaults.Shutdown(drain)
-	}
-	server.Shutdown(drain)
-	if challenges != nil {
-		challenges.Shutdown(drain)
-	}
+	shutdownServers(r, rt.webhooks, server, challenges, vaults, shutdownTimeouts{
+		relay: relayDrainTimeout,
+		http:  httpShutdownTimeout,
+	}, logf)
 	return nil
+}
+
+const (
+	// relayDrainTimeout plus Relay.closeAll's 5s bound stays within Docker's default 10s stop timeout.
+	relayDrainTimeout   = 4 * time.Second
+	httpShutdownTimeout = 5 * time.Second
+)
+
+type shutdownTimeouts struct {
+	relay time.Duration
+	http  time.Duration
+}
+
+// shutdownServers drains relay sockets and shuts down the HTTP servers concurrently, each with its
+// own deadline, so a full relay drain cannot exhaust the HTTP server shutdown budget and total
+// shutdown time stays bounded.
+func shutdownServers(
+	r *relay.Relay,
+	wh *webhooks.Gateway,
+	server, challenges, vaults *http.Server,
+	timeouts shutdownTimeouts,
+	logf func(string, ...any),
+) {
+	if timeouts.relay <= 0 {
+		timeouts.relay = relayDrainTimeout
+	}
+	if timeouts.http <= 0 {
+		timeouts.http = httpShutdownTimeout
+	}
+	if wh != nil {
+		// Wake offline callers but let connected hosts finish acknowledgments.
+		wh.Drain()
+	}
+
+	var wg sync.WaitGroup
+	if r != nil {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), timeouts.relay)
+			defer cancel()
+			r.Shutdown(ctx)
+		})
+	}
+	shutdownHTTP := func(name string, srv *http.Server) {
+		if srv == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeouts.http)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil && logf != nil {
+			// Listener errors may include an address or the private socket path.
+			if ctx.Err() != nil {
+				logf("%s server shutdown: %v", name, ctx.Err())
+			} else {
+				logf("%s server shutdown failed", name)
+			}
+		}
+	}
+	wg.Go(func() {
+		shutdownHTTP("http", server)
+		if wh != nil {
+			wh.Close()
+		}
+	})
+	wg.Go(func() { shutdownHTTP("http challenge", challenges) })
+	wg.Go(func() { shutdownHTTP("sync", vaults) })
+	wg.Wait()
 }
