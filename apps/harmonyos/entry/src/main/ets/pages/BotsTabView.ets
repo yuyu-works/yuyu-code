@@ -682,12 +682,12 @@ export struct BotsTabView {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'sparkles', iconSize: 16, tint: this.palette.control });
+          YuyuIcon({ icon: 'sparkles', iconSize: 16, tint: this.palette.ink2 });
         }
         .width(34)
         .height(34)
         .borderRadius(10)
-        .backgroundColor(this.palette.controlTint);
+        .backgroundColor(this.palette.subtle);
 
         Column({ space: 2 }) {
           Text(personalAgentCopy(this.strings.language).assistantSetupTitle)

@@ -429,7 +429,7 @@ export struct PairingRequestSheet {
       .width('100%')
       .alignItems(VerticalAlign.Top)
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-      .backgroundColor(this.palette.controlTint)
+      .backgroundColor(this.palette.subtle)
       .borderRadius(12);
 
       // Editable device name input (pre-filled with device.name, max 64 chars)

@@ -140,9 +140,9 @@ export struct BotCompactRow {
             Text(personalAgentCopy(this.strings.language).assistantBadge)
               .fontSize(scaledFont(11, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink2)
               .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(this.palette.subtle)
               .borderRadius(999);
           }
 

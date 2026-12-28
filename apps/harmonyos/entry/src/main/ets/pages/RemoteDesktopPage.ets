@@ -851,8 +851,8 @@ struct DesktopStage {
       Column({ space: 18 }) {
         Column({ space: 10 }) {
           Row() {
-            YuyuIcon({ icon: 'computer', iconSize: 29, tint: this.palette.control });
-          }.width(58).height(58).justifyContent(FlexAlign.Center).borderRadius(17).backgroundColor(this.palette.controlTint);
+            YuyuIcon({ icon: 'computer', iconSize: 29, tint: this.palette.ink2 });
+          }.width(58).height(58).justifyContent(FlexAlign.Center).borderRadius(17).backgroundColor(this.palette.subtle);
           Text(this.store.hostById(this.hostId)?.name ?? this.copy().title)
             .fontSize(14).fontColor(this.palette.ink2).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
           Text(this.statusTitle()).fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.palette.ink)

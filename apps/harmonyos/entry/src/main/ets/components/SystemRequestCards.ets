@@ -772,7 +772,7 @@ export struct McpChangeCard {
               if (this.entry.server.oauth === true) {
                 Text(requestStrings(this.lang).mcpAuthOAuth)
                   .fontSize(scaledFont(12, this.textSizeIndex))
-                  .fontColor(this.approvalPalette().control);
+                  .fontColor(this.approvalPalette().ink2);
               }
 
               if (this.entry.server.values.length > 0) {

@@ -314,7 +314,7 @@ export struct BotNewWebhookSheet {
                           .width(8)
                           .height(8)
                           .borderRadius(4)
-                          .backgroundColor(this.palette.primaryBg);
+                          .backgroundColor(this.palette.control);
                       }
                     }
                     .width(16)
@@ -323,7 +323,7 @@ export struct BotNewWebhookSheet {
                     .border({
                       width: 1.2,
                       color: this.authMode === mode
-                        ? this.palette.primaryBg
+                        ? this.palette.control
                         : this.palette.faint,
                     });
 
@@ -696,11 +696,11 @@ export struct BotWebhookDetailPage {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.webhook()!.authMode === 'none'
                       ? this.palette.warning
-                      : (this.webhook()!.authMode === 'token' ? this.palette.control : this.palette.ink2))
+                      : this.palette.ink2)
                     .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
                     .backgroundColor(this.webhook()!.authMode === 'none'
                       ? this.palette.warningTint
-                      : (this.webhook()!.authMode === 'token' ? this.palette.controlTint : this.palette.subtle))
+                      : this.palette.subtle)
                     .borderRadius(999);
                 }
                 .width('100%')
@@ -791,7 +791,7 @@ export struct BotWebhookDetailPage {
                               .width(8)
                               .height(8)
                               .borderRadius(4)
-                              .backgroundColor(this.palette.primaryBg);
+                              .backgroundColor(this.palette.control);
                           }
                         }
                         .width(16)
@@ -800,7 +800,7 @@ export struct BotWebhookDetailPage {
                         .border({
                           width: 1.2,
                           color: this.authModeDraft === mode
-                            ? this.palette.primaryBg
+                            ? this.palette.control
                             : this.palette.faint,
                         });
 

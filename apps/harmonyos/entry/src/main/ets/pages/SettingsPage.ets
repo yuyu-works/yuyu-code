@@ -3107,10 +3107,10 @@ export struct SettingsPage {
             Text(this.strings.whatsNewThisVersion)
               .fontSize(scaledFont(11.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink2)
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
               .borderRadius(6)
-              .backgroundColor(this.palette.controlTint);
+              .backgroundColor(this.palette.subtle);
           }
           Blank();
           Text(release.date)

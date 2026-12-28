@@ -348,7 +348,7 @@ export struct YuyuNeedPage {
           }
           ForEach(this.view.notes, (note: NeedNotice) => {
             Text(this.note(note)).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex))
-              .fontColor(this.palette.ink2).padding(10).backgroundColor(this.palette.controlTint).borderRadius(12)
+              .fontColor(this.palette.ink2).padding(10).backgroundColor(this.palette.subtle).borderRadius(12)
               .enabled(note.state === 'failed').onClick((): void => this.onRetry(note.host.id));
           }, (note: NeedNotice): string => JSON.stringify([note.host.id, this.note(note)]));
           if (this.view.empty) {

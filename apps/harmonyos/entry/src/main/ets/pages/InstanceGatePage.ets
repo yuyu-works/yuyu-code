@@ -190,14 +190,14 @@ export struct InstanceGatePage {
           YuyuIcon({
             icon: this.instanceState.gate === 'managed_server' ? 'shield-check' : 'alert',
             iconSize: 26,
-            tint: this.instanceState.gate === 'managed_server' ? this.palette().control : this.palette().warning,
+            tint: this.instanceState.gate === 'managed_server' ? this.palette().ink2 : this.palette().warning,
           });
         }
         .width(56)
         .height(56)
         .borderRadius(16)
         .backgroundColor(
-          this.instanceState.gate === 'managed_server' ? this.palette().controlTint : this.palette().warningTint,
+          this.instanceState.gate === 'managed_server' ? this.palette().subtle : this.palette().warningTint,
         )
         .accessibilityLevel('no');
 

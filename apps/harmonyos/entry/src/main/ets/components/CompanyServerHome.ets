@@ -234,7 +234,7 @@ export struct CompanyServerHome {
       case 'warning':
         return this.palette.warning;
       default:
-        return this.palette.control;
+        return this.palette.ink2;
     }
   }
 
@@ -245,7 +245,7 @@ export struct CompanyServerHome {
       case 'warning':
         return this.palette.warningTint;
       default:
-        return this.palette.controlTint;
+        return this.palette.subtle;
     }
   }
 

@@ -1637,9 +1637,9 @@ export struct BotSettingsPage {
                 Text(botV2Strings(this.lang()).deliveryRulesBadge)
                   .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.control)
+                  .fontColor(this.palette.ink2)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .backgroundColor(this.palette.controlTint)
+                  .backgroundColor(this.palette.subtle)
                   .borderRadius(999);
               }
             }

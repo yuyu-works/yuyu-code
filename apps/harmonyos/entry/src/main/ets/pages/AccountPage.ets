@@ -419,7 +419,7 @@ export struct AccountPage {
                       iconSize: 22,
                       tint: this.companyAccountView().tone === 'danger'
                         ? this.palette.danger
-                        : (this.companyAccountView().tone === 'warning' ? this.palette.warning : this.palette.control),
+                        : (this.companyAccountView().tone === 'warning' ? this.palette.warning : this.palette.ink2),
                     });
                   }
                   .width(46)
@@ -428,7 +428,7 @@ export struct AccountPage {
                   .backgroundColor(
                     this.companyAccountView().tone === 'danger'
                       ? this.palette.dangerTint
-                      : (this.companyAccountView().tone === 'warning' ? this.palette.warningTint : this.palette.controlTint),
+                      : (this.companyAccountView().tone === 'warning' ? this.palette.warningTint : this.palette.subtle),
                   );
                 }
 

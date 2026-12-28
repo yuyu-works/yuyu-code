@@ -347,8 +347,8 @@ export struct InstanceServerPage {
           .width('100%')
           .padding(12)
           .borderRadius(12)
-          .backgroundColor(this.palette().controlTint)
-          .border({ width: 0.5, color: this.palette().control });
+          .backgroundColor(this.palette().subtle)
+          .border({ width: 0.5, color: this.palette().line });
         }
 
         this.OfficialCard();

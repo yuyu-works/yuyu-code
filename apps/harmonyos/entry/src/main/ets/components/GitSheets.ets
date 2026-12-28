@@ -969,7 +969,7 @@ export struct FullPullRequestSheet {
                   YuyuIcon({
                     icon: run.outcome === 'passed' ? 'check-circle' : run.outcome === 'failed' ? 'alert' : 'timer',
                     iconSize: 14,
-                    tint: run.outcome === 'passed' ? this.palette.ok : run.outcome === 'failed' ? this.palette.danger : this.palette.warning,
+                    tint: run.outcome === 'passed' ? this.palette.ok : run.outcome === 'failed' ? this.palette.danger : this.palette.ink3,
                   });
                   Text(run.name).fontSize(13).fontColor(this.palette.ink).layoutWeight(1)
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });

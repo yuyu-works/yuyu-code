@@ -998,7 +998,7 @@ export struct McpServerPage {
     if (c.state === 'connected') return this.palette.success;
     if (c.state === 'needs-sign-in' || c.held === true) return this.palette.warning;
     if (c.state === 'error') return this.palette.danger;
-    return this.palette.control;
+    return this.palette.ink3;
   }
 
   private filteredTools(): McpToolInfo[] {
@@ -1313,18 +1313,20 @@ export struct McpServerPage {
 
   private summaryStatusFg(srv: McpLibraryServer): string {
     if (!srv.on) return this.palette.ink3;
-    if (this.waitsForKeys() || mcpToolChangesHeld(this.toolChanges)) return this.palette.att;
+    if (this.waitsForKeys()) return this.palette.warning;
+    if (mcpToolChangesHeld(this.toolChanges)) return this.palette.att;
     const c = this.effectiveCheck();
-    if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.att;
+    if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.warning;
     if (c?.state === 'error' || this.connection?.state === 'error') return this.palette.danger;
     return this.palette.success;
   }
 
   private summaryStatusBg(srv: McpLibraryServer): string {
     if (!srv.on) return this.palette.subtle;
-    if (this.waitsForKeys() || mcpToolChangesHeld(this.toolChanges)) return this.palette.attTint;
+    if (this.waitsForKeys()) return this.palette.warningTint;
+    if (mcpToolChangesHeld(this.toolChanges)) return this.palette.attTint;
     const c = this.effectiveCheck();
-    if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.attTint;
+    if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.warningTint;
     if (c?.state === 'error' || this.connection?.state === 'error') return this.palette.dangerTint;
     return this.palette.successTint;
   }

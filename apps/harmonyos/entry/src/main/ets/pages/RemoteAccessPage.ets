@@ -1342,7 +1342,7 @@ export struct RemoteAccessPage {
               .width('100%')
               .alignItems(VerticalAlign.Top)
               .padding({ left: 14, right: 14, top: 11, bottom: 11 })
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(this.palette.subtle)
               .borderRadius(14);
             }
 
@@ -1467,10 +1467,10 @@ export struct RemoteAccessPage {
                         Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                           .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.control)
+                          .fontColor(this.palette.success)
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                           .borderRadius(999)
-                          .backgroundColor(this.palette.primaryBg);
+                          .backgroundColor(this.palette.successTint);
                       }
                     }
                     Text(this.strings.raOfficialAutoNote)
@@ -1609,10 +1609,10 @@ export struct RemoteAccessPage {
                           Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                             .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.control)
+                            .fontColor(this.palette.success)
                             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                             .borderRadius(999)
-                            .backgroundColor(this.palette.primaryBg);
+                            .backgroundColor(this.palette.successTint);
                         }
                         if (this.status()?.ownRelay.pinned === true) {
                           Text(this.strings.raOwnCertPinned)
@@ -1804,10 +1804,10 @@ export struct RemoteAccessPage {
                       Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                         .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.success)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                         .borderRadius(999)
-                        .backgroundColor(this.palette.primaryBg);
+                        .backgroundColor(this.palette.successTint);
                     }
                   }
                   .layoutWeight(1);
@@ -2246,9 +2246,9 @@ export struct RemoteAccessPage {
                             Text(this.strings.raDeviceThis)
                               .fontSize(scaledFont(11, this.store.textSizeIndex))
                               .fontWeight(FontWeight.Medium)
-                              .fontColor(this.palette.primaryInk)
+                              .fontColor(this.palette.ink2)
                               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                              .backgroundColor(this.palette.primaryBg)
+                              .backgroundColor(this.palette.subtle)
                               .borderRadius(999);
                           }
                         }
@@ -2588,9 +2588,9 @@ export struct RemoteAccessPage {
               .fontSize(scaledFont(11, this.store.textSizeIndex))
               .fontWeight(FontWeight.Bold)
               .fontFamily(MONO_FONT_FAMILY)
-              .fontColor(this.palette.control)
+              .fontColor(entry.rank === 1 ? this.palette.control : this.palette.ink2)
               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(entry.rank === 1 ? this.palette.controlTint : this.palette.subtle)
               .borderRadius(6);
           }
           .alignItems(HorizontalAlign.Center)
@@ -2612,9 +2612,9 @@ export struct RemoteAccessPage {
               Text(relayComboStrings(this.strings.language).officialBadgePro)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(entry.lockedReason !== null ? this.palette.ink3 : this.palette.control)
+                .fontColor(entry.lockedReason !== null ? this.palette.ink3 : this.palette.ink2)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(entry.lockedReason !== null ? this.palette.subtle : this.palette.controlTint)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
             } else if (entry.kind === 'community') {
               Text(relayComboStrings(this.strings.language).communityBadgeFree)

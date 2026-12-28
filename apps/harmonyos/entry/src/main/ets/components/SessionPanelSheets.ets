@@ -734,10 +734,10 @@ export struct SessionPanelSheet {
                         Text(this.wbCopy().artifactsThisSession)
                           .fontSize(10.5)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.control)
+                          .fontColor(this.palette.ink2)
                           .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                           .borderRadius(999)
-                          .backgroundColor(this.palette.controlTint);
+                          .backgroundColor(this.palette.subtle);
                       }
                     }.width('100%').alignItems(VerticalAlign.Center);
 

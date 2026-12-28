@@ -1239,10 +1239,10 @@ export struct SshServersPage {
                           Text(providersThemesStrings(this.lang).sshLeasedBadge)
                             .fontSize(scaledFont(11, this.textScaleIndex))
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.control)
+                            .fontColor(this.palette.success)
                             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                             .borderRadius(999)
-                            .backgroundColor(this.palette.primaryBg)
+                            .backgroundColor(this.palette.successTint)
                         }
                       }
 

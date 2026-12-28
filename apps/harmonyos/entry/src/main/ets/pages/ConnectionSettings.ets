@@ -321,7 +321,7 @@ export struct ConnectionSettings {
             Text(localizedRegionName(node.name, node.names, this.strings.language))
               .fontSize(14).fontColor(this.palette.ink).layoutWeight(1)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
-            Text(desktopStrings(this.strings.language).rdBadge).fontSize(12).fontColor(this.palette.control);
+            Text(desktopStrings(this.strings.language).rdBadge).fontSize(12).fontColor(this.palette.ink3);
           }.width('100%');
         }, (node: RdNode): string => node.id + JSON.stringify(node.names) + node.name);
         Text(desktopStrings(this.strings.language).rdHint).fontSize(13).fontColor(this.palette.ink2);
@@ -684,9 +684,9 @@ export struct ConnectionSettings {
                 Text(relayComboStrings(this.strings.language).officialBadgePro)
                   .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.control)
+                  .fontColor(this.palette.ink2)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .backgroundColor(this.palette.controlTint)
+                  .backgroundColor(this.palette.subtle)
                   .borderRadius(999);
               }
               .width('100%')

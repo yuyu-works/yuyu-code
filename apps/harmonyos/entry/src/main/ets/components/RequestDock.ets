@@ -2311,18 +2311,18 @@ export struct RequestDock {
                 }, (p: string, idx: number): string => `fa-dock-${idx}-${p}`);
               }
               Row({ space: 6 }) {
-                YuyuIcon({ icon: 'computer', iconSize: 13, tint: this.approvalPalette().control });
+                YuyuIcon({ icon: 'computer', iconSize: 13, tint: this.approvalPalette().ink2 });
                 Text(requestStrings(this.lang).fileAccessAway
                   .replace('{host}', this.hostName.length > 0 ? this.hostName : requestStrings(this.lang).fileAccessThisMac))
                   .fontSize(scaledFont(12.5, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.approvalPalette().control)
+                  .fontColor(this.approvalPalette().ink2)
                   .layoutWeight(1);
               }
               .width('100%')
               .padding({ left: 9, right: 9, top: 7, bottom: 7 })
               .borderRadius(10)
-              .backgroundColor(this.approvalPalette().controlTint)
+              .backgroundColor(this.approvalPalette().subtle)
               .alignItems(VerticalAlign.Center);
             }
             .width('100%')

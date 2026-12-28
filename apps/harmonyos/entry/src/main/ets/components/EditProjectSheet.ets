@@ -503,10 +503,10 @@ export struct EditProjectSheet {
                         .flexShrink(1);
                       Text(homeNewSessionStrings(this.lang()).primaryRoot)
                         .fontSize(scaledFont(11, this.store.textSizeIndex))
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.ink2)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                         .borderRadius(6)
-                        .backgroundColor(this.palette.controlTint);
+                        .backgroundColor(this.palette.subtle);
                     }
                     Text(this.project.path)
                       .fontSize(scaledFont(11.5, this.store.textSizeIndex))

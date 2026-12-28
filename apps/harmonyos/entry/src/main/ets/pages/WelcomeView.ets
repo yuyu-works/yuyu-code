@@ -685,13 +685,13 @@ export struct WelcomeView {
           YuyuIcon({
             icon,
             iconSize: 20,
-            tint: this.palette.control,
+            tint: this.palette.ink2,
           });
         }
         .width(40)
         .height(40)
         .borderRadius(11)
-        .backgroundColor(this.palette.controlTint);
+        .backgroundColor(this.palette.subtle);
 
         Column({ space: 2 }) {
           Row({ space: 7 }) {
@@ -703,9 +703,9 @@ export struct WelcomeView {
               Text(badge)
                 .fontSize(this.ts(11.5))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
+                .fontColor(this.palette.ink2)
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                .backgroundColor(this.palette.primaryBg)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
             }
           }
@@ -1406,12 +1406,12 @@ export struct WelcomeView {
   private FactRow(icon: string, text: string) {
     Row({ space: 12 }) {
       Stack({ alignContent: Alignment.Center }) {
-        YuyuIcon({ icon, iconSize: 16, tint: this.palette.control });
+        YuyuIcon({ icon, iconSize: 16, tint: this.palette.ink2 });
       }
       .width(28)
       .height(28)
       .borderRadius(8)
-      .backgroundColor(this.palette.controlTint);
+      .backgroundColor(this.palette.subtle);
 
       Text(text)
         .fontSize(this.ts(14))

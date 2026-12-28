@@ -290,7 +290,7 @@ export struct YuyuBotAboutPage {
       }
       Text(this.status()).textAlign(TextAlign.Center)
         .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink2)
-        .padding({ left: 12, right: 12, top: 5, bottom: 5 }).backgroundColor(this.palette.controlTint)
+        .padding({ left: 12, right: 12, top: 5, bottom: 5 }).backgroundColor(this.palette.subtle)
         .borderRadius(DrawerSize.groupRadius);
       if (botRoleFirstSentence(this.profile.bot!)) {
         Text(botRoleFirstSentence(this.profile.bot!)).textAlign(TextAlign.Center)
@@ -422,7 +422,7 @@ export struct YuyuBotAboutPage {
             if (!this.profile.bot || this.profile.state === 'failed' || this.profile.state === 'reading') {
               Text(this.readLabel()).fontSize(scaledFont(TypeSize.row, this.textSizeIndex))
                 .fontColor(this.palette.ink2).textAlign(TextAlign.Center)
-                .padding(BarSize.edge).backgroundColor(this.palette.controlTint).borderRadius(DrawerSize.groupRadius);
+                .padding(BarSize.edge).backgroundColor(this.palette.subtle).borderRadius(DrawerSize.groupRadius);
             }
             if (this.profile.bot) {
               this.Header();
