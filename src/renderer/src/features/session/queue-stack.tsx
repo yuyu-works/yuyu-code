@@ -118,6 +118,16 @@ function decisionEventText(event: FromYuyuEvent | undefined, t: Translate): stri
   if (event.kind === 'work_stall') {
     return t('kettuEvent.workStall', { count: event.minutes })
   }
+  if (event.kind === 'work_asks') {
+    if (event.ask === 'plan') return t('kettuEvent.workAsks.plan')
+    return event.label
+      ? t(`kettuEvent.workAsks.${event.ask}`, { label: event.label })
+      : t(`kettuEvent.workAsks.${event.ask}Bare`)
+  }
+  if (event.kind === 'file_access_allowed') {
+    return t('kettuEvent.fileAccessAllowed', { label: event.label })
+  }
+  if (event.kind === 'file_access_reopened') return t('kettuEvent.fileAccessReopened')
   if (event.kind === 'inbox_answer') {
     if (event.label) {
       return event.note
@@ -663,15 +673,16 @@ export function QueueStack({
           const sendKeys =
             canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
           const sender = item.from && (item.from.job ?? item.from.bot)?.name
+          const fromTitle = sender || item.from?.title
           const from = [
             item.nextTurn && running && i === 0 && !queuePaused && t('queue.nextTurn'),
             item.device && t('queue.from', { device: item.device.name }),
-            item.from &&
-              !report &&
+            // Yuyu Code's notice about a session names that session alone, as the thread does.
+            !report &&
               !decisionEvent &&
-              (sender || item.from.title) &&
-              t('queue.fromSession', { title: sender ?? item.from.title }),
-            item.kettu && !report && !decisionEvent && t('queue.fromKettu'),
+              (fromTitle
+                ? t('queue.fromSession', { title: fromTitle })
+                : item.kettu && t('queue.fromKettu')),
           ].filter((one): one is string => !!one)
           const source = from.join(' · ')
           const card = (

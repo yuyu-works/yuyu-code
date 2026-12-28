@@ -18,6 +18,8 @@ import {
   type ProxySettings,
 } from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/agents'
+import { readsSocksProxy } from '@shared/socks-support'
+import { powerShellScriptArgs } from '@shared/windows-shell'
 import { programFailure, runProgram } from './adapter-install' // yuyu: bound the whole node probe.
 import {
   deleteEnv,
@@ -123,12 +125,6 @@ export function parseProbeOutput(stdout: string, mark: string): Env | null {
     return null
   }
 }
-
-/**
- * Agents known to connect through a SOCKS address in their variables. Claude Code refuses to
- * connect at all with one, so the others go on without the system's when it is a SOCKS proxy.
- */
-const SOCKS_HARNESSES = new Set<string>(['codex'])
 
 /**
  * Harnesses whose subprocess sanitizer strips variables with `KEY` in their name. Injecting git's
@@ -314,6 +310,15 @@ function applyCustomProxy(
   return ensureLoopbackNoProxy(out, platform, extraHosts)
 }
 
+/** The environment's own proxy, in both letter cases and around this computer. */
+function applyEnvironmentProxy(env: Env, platform: Platform, extraHosts: readonly string[]): Env {
+  return ensureLoopbackNoProxy(
+    platform === 'win32' ? env : withHttpProxyAliases(env),
+    platform,
+    extraHosts,
+  )
+}
+
 /**
  * 应用 Kettu 代理设置并确保代理生效时本机回环地址与自建中继始终绕过代理：
  * - `off` 模式清除所有代理环境变量以强制直连；
@@ -328,7 +333,7 @@ export function applyProxy(
 ): Env {
   if (proxy.mode === 'off') return stripProxyEnv(env)
   const extra = extraNoProxyHosts(options)
-  if (proxy.mode !== 'custom') return ensureLoopbackNoProxy(env, platform, extra)
+  if (proxy.mode !== 'custom') return applyEnvironmentProxy(env, platform, extra)
   return applyCustomProxy(env, proxy.url, proxy.noProxy, platform, extra)
 }
 
@@ -351,7 +356,7 @@ export function applyAgentProxy(
   if (effective.kind === 'custom') {
     return applyCustomProxy(env, effective.url, effective.noProxy, platform, extra)
   }
-  return ensureLoopbackNoProxy(env, platform, extra)
+  return applyEnvironmentProxy(env, platform, extra)
 }
 
 /** Some child programs read only one spelling. An empty value can explicitly disable a proxy. */
@@ -613,9 +618,9 @@ async function readRegistryEnvironment(env: Env, timeoutMs: number): Promise<Reg
   const powershell = root
     ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     : 'powershell.exe'
-  const encoded = Buffer.from(REGISTRY_SCRIPT, 'utf16le').toString('base64')
-  const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
-  return parseRegistryEnvironment(await runTool(powershell, args, timeoutMs))
+  return parseRegistryEnvironment(
+    await runTool(powershell, powerShellScriptArgs(REGISTRY_SCRIPT), timeoutMs),
+  )
 }
 
 function runProbe(shell: string, options: ResolveOptions, timeoutMs: number): Promise<Env> {
@@ -1089,9 +1094,10 @@ export class EnvironmentService {
    * The environment for agents, MCP servers, git and every other program the host starts:
    * resolved, without Electron's variables, with the proxy, the system's among them. An agent's
    * own adds its per-agent proxy override and configuration folder; the rest use the global proxy.
+   * A system proxy that is a SOCKS one goes only to the agents known to read it.
    */
   agentEnv(agentId?: AgentId): Env {
-    const socks = agentId === undefined || SOCKS_HARNESSES.has(harnessOf(agentId))
+    const socks = agentId === undefined || readsSocksProxy(agentId)
     return this.withFolder(this.childEnv(agentId, socks), agentId)
   }
 
@@ -1105,15 +1111,14 @@ export class EnvironmentService {
    * about each address instead. Never for a program: it would go past the proxy.
    */
   ownEnv(agentId?: AgentId): Env {
-    return this.withFolder(this.withProxy(this.baseEnv(), agentId), agentId)
+    return this.withFolder(this.withProxy(this.baseEnv(), agentId, true), agentId)
   }
 
   private childEnv(agentId: AgentId | undefined, socks: boolean): Env {
     const base = this.baseEnv()
     const follows = this.followsSystemProxy(agentId)
     const env = follows && this.system ? this.system.apply(base, { socks }) : base
-    const child = this.withProxy(env, agentId)
-    return follows && this.deps.platform !== 'win32' ? withHttpProxyAliases(child) : child
+    return this.withProxy(env, agentId)
   }
 
   private baseEnv(): Env {
@@ -1124,15 +1129,18 @@ export class EnvironmentService {
     return agentId ? applyConfigFolder(env, this.configFolders[agentId], this.deps.platform) : env
   }
 
-  private withProxy(base: Env, agentId: AgentId | undefined): Env {
+  private withProxy(base: Env, agentId: AgentId | undefined, own = false): Env {
     const { platform } = this.deps
     const proxyOptions =
       this.ownRelayUrls.length > 0
         ? { ownRelayUrl: this.ownRelayUrls[0], ownRelayUrls: this.ownRelayUrls }
         : undefined
-    const applied = agentId
-      ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform, proxyOptions)
-      : applyProxy(base, this.proxy, platform, proxyOptions)
+    const applied =
+      own && this.followsSystemProxy(agentId)
+        ? ensureLoopbackNoProxy(base, platform, extraNoProxyHosts(proxyOptions))
+        : agentId
+          ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform, proxyOptions)
+          : applyProxy(base, this.proxy, platform, proxyOptions)
     if (agentId !== undefined && KEY_SCRUBBING_HARNESSES.has(harnessOf(agentId))) {
       return applied
     }

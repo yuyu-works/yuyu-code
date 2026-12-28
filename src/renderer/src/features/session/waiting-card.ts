@@ -7,6 +7,7 @@ import {
   queryProtectedEntryControl,
 } from '@renderer/lib/protected-surface'
 import { resolveClippedVisibleRect } from '@renderer/lib/protected-surface-core'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSuggestion } from './entries/workflow-tools'
 
@@ -156,8 +157,9 @@ export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolea
           : `:is([data-answer-option="${key}"], [data-review-row="${key - 1}"], .ui-xcc__rows > .ui-xcc__row:nth-child(${key}))`
   const selector = `${scope} ${controlSelector}`
   const target =
-    [...document.querySelectorAll<HTMLElement>(selector)].find((el) => !el.closest('[inert]')) ??
-    queryProtectedEntryControl(id, controlSelector)
+    [...document.querySelectorAll<HTMLElement>(selector)].find(
+      (el) => !isOutOfReach(el) && el.checkVisibility(),
+    ) ?? queryProtectedEntryControl(id, controlSelector)
   if (!target) return false
   // Any primary control marked `data-confirm-key="mod-enter"` refuses bare Enter.
   if (key === 'enter' && target.getAttribute('data-confirm-key') === 'mod-enter') {

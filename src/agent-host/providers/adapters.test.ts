@@ -20,7 +20,6 @@ import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
-  codexWindow,
   discoverConfigProviders,
   inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
@@ -31,6 +30,7 @@ import {
   writeTerminalProviderConfig,
 } from './adapters'
 import { validateBaseUrl } from './backup'
+import { codexWindow } from './binding-window'
 import { deriveProtocolEndpointsFromBaseUrl } from './probe'
 
 const tempDirs: string[] = []

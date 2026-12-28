@@ -19,6 +19,7 @@ import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
   moveProviderRefs,
+  type ProviderMoved,
   resolveProviderRoute,
   routedModel,
   routeUpstreamProtocol,
@@ -632,7 +633,7 @@ import {
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
 import type { GitEventDraft } from './git/api'
-import { isInside, pathKey, samePath } from './paths'
+import { isInside, mappedDrivePath, pathKey, samePath } from './paths'
 import type {
   AllowProjectConfigResult,
   ProjectConfigConsentRow,
@@ -1054,6 +1055,7 @@ import {
   hasUnendedThreadEntries,
   turnRoundOf,
 } from './sessions/stored-entries'
+import { retractEntries } from './sessions/retract-entries'
 import {
   dismissedReferenceKeys,
   githubReferenceKey,
@@ -1062,6 +1064,7 @@ import {
 import { RunRetention } from './sessions/run-retention'
 import {
   workDir,
+  sessionDrive,
   cloneWorktreeRecord,
   WORKTREE_COMMIT_OID_RE,
   isWorktreeFolderAllowed,
@@ -4180,10 +4183,15 @@ export class SessionManager {
   }
 
   /** Marks the project a session is started from as opened now, or makes its folder one. */
-  private async openProjectFor(projectPath: string, projectOwner?: string): Promise<void> {
+  private async openProjectFor(
+    projectPath: string,
+    within?: string,
+    requested?: string | null,
+  ): Promise<void> {
+    const drivePath = mappedDrivePath(requested, projectPath, this.deps.platform)
     await this.deps.projects.add(
       projectPath,
-      ...(projectOwner === undefined ? [] : [{ within: projectOwner }]),
+      ...(within || drivePath ? [{ within, drivePath }] : []),
     )
   }
 
@@ -13476,8 +13484,12 @@ export class SessionManager {
   ): SessionProviderView | null {
     const current = live.record.provider
     if (!current) return null
-    const nextModel = this.providerModelFromConfig(live.record, config)
-    if (!nextModel || nextModel === current.model) return null
+    const running = this.providerModelFromConfig(live.record, config)
+    if (!running) return null
+    // An agent that started before its model got another id still says the old one.
+    const nextModel =
+      this.deps.agentProviders?.listedModelSync?.({ ...current, model: running }) ?? running
+    if (nextModel === current.model) return null
     const updated: SessionProviderView = { ...current, model: nextModel }
     live.record.provider = updated
     live.record.model = nextModel
@@ -14237,17 +14249,21 @@ export class SessionManager {
     return `{"version":${data.version},"sessions":[${parts.join(',')}]${tail}}`
   }
 
-  /** Points sessions, their queued prompts and earlier agents at a provider's new id. */
-  moveProvider(fromId: string, toId: string): void {
+  /** Points sessions, their queued prompts and earlier agents at the new ids of a provider and its models. */
+  moveProvider({ fromId, toId, models }: ProviderMoved): void {
     const moved: string[] = []
     const lives = new Map([...this.live.values()].map((live) => [live.record, live]))
     for (const record of new Set([...this.records.values(), ...lives.keys()])) {
       const { provider, earlier, queue, pendingInterSession, config, carry, model } = record
       const refs = { provider, earlier, queue, pendingInterSession, config, carry, model }
-      const next = moveProviderRefs(refs, fromId, toId)
+      const next = moveProviderRefs(refs, fromId, toId, models)
+      // The session's own model is kept beside its provider's.
+      if (next.provider && next.provider !== provider && model === provider?.model) {
+        next.model = next.provider.model
+      }
       const live = lives.get(record)
       const waiting = live?.thread.session.queue
-      const nextWaiting = waiting && moveProviderRefs(waiting, fromId, toId)
+      const nextWaiting = waiting && moveProviderRefs(waiting, fromId, toId, models)
       if (next === refs && nextWaiting === waiting) continue
       for (const [key, value] of Object.entries(next)) {
         if (value !== undefined) Object.assign(record, { [key]: value })
@@ -14872,6 +14888,9 @@ export class SessionManager {
         break
       case 'modelRetry':
         this.recordModelRetry(live, effect)
+        break
+      case 'retract':
+        this.retract(live, effect.entryIds)
         break
       case 'thinking': {
         const change = thinkingChange(live.thread.session, effect, !!live.turn?.cancelRequested)
@@ -15908,6 +15927,7 @@ export class SessionManager {
     params: {
       agentId: AgentId
       projectPath: string | null
+      requestedProjectPath?: string
       /** The project it is started from, when others may have the folder too. */
       projectOwner?: string
       parentId?: string
@@ -16202,8 +16222,11 @@ export class SessionManager {
     const staysOut =
       params.inStarterFolder === true && (await isInBotWorkspace(projectPath, this.deps))
     const startedFrom = params.projectOwner ?? this.starterProject(params.startedBy, projectPath)
+    const requestedPath = existingWorktree
+      ? null
+      : (params.requestedProjectPath ?? params.projectPath)
     if (!isScratch && params.registerProject !== false && !staysOut) {
-      await this.openProjectFor(projectPath, startedFrom)
+      await this.openProjectFor(projectPath, startedFrom, requestedPath)
     }
     const projectOwner =
       params.registerProject === false
@@ -16280,12 +16303,10 @@ export class SessionManager {
     }
     const now = this.now()
     const givenTitle = params.title?.trim() ? params.title : null
+    const parentRecord = params.parentId !== undefined ? this.recordOf(params.parentId) : undefined
     const folders = worktree
       ? undefined
-      : params.parentId !== undefined
-        ? (this.recordOf(params.parentId).folders ??
-          (await this.sessionFoldersOf(projectPath, projectOwner)))
-        : await this.sessionFoldersOf(projectPath, projectOwner)
+      : (parentRecord?.folders ?? (await this.sessionFoldersOf(projectPath, projectOwner)))
     const resolvedProvider = this.resolveInitialProvider(
       params.agentId,
       params.provider,
@@ -16296,6 +16317,7 @@ export class SessionManager {
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
+      ...(worktree ? {} : sessionDrive(this.deps, projectPath, requestedPath, parentRecord)),
       ...(isScratch ? { scratch: true as const } : {}),
       ...(projectOwner ? { projectOwner, projectOwnerChosen: true as const } : {}),
       ...(folders && folders.length > 1 ? { folders: [...folders] } : {}),
@@ -17917,12 +17939,10 @@ export class SessionManager {
       params.parentId !== undefined
         ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
         : this.projectOwnerOf(projectPath, params.projectOwner)
+    const parentRecord = params.parentId !== undefined ? this.recordOf(params.parentId) : undefined
     const folders = worktree
       ? undefined
-      : params.parentId !== undefined
-        ? (this.recordOf(params.parentId).folders ??
-          (await this.sessionFoldersOf(projectPath, projectOwner)))
-        : await this.sessionFoldersOf(projectPath, projectOwner)
+      : (parentRecord?.folders ?? (await this.sessionFoldersOf(projectPath, projectOwner)))
     const resolvedProvider = this.resolveInitialProvider(
       params.agentId,
       params.provider,
@@ -17933,6 +17953,7 @@ export class SessionManager {
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
+      ...(worktree ? {} : sessionDrive(this.deps, projectPath, params.projectPath, parentRecord)),
       ...(isScratch ? { scratch: true as const } : {}),
       ...(projectOwner ? { projectOwner, projectOwnerChosen: true as const } : {}),
       ...(folders && folders.length > 1 ? { folders: [...folders] } : {}),
@@ -18617,7 +18638,11 @@ export class SessionManager {
     }
     const { projectPath } = live.record
     if (!this.isScratchRecord(live.record)) {
-      await this.openProjectFor(projectPath, live.record.projectOwner)
+      await this.openProjectFor(
+        projectPath,
+        live.record.projectOwner,
+        preparedRef.params.projectPath,
+      )
     }
     const projectOwner =
       live.record.parentId !== null && this.has(live.record.parentId)
@@ -22829,23 +22854,11 @@ export class SessionManager {
       const turnIdx = live.thread.order.indexOf(turn.entryId)
       if (turnIdx >= 0 && noticeIdx <= turnIdx) return
     }
-    const hadOutputBefore = turn.hadOutput
-    this.removeEntry(live, noticeId)
-    if (!hadOutputBefore) turn.hadOutput = false
+    this.retract(live, [noticeId])
   }
 
-  /** Takes an entry out of the thread, where what came after it stays. */
-  private removeEntry(live: Live, entryId: string): void {
-    const cutPos = live.positions.get(entryId)
-    const tailEntries = live.thread.order
-      .slice(live.thread.order.indexOf(entryId) + 1)
-      .map((id) => live.thread.byId[id])
-      .filter((item): item is ThreadEntry => item !== undefined)
-    this.emit(live, [
-      { op: 'thread.truncate', id: entryId },
-      ...tailEntries.map((item) => ({ op: 'entry.add' as const, entry: item })),
-    ])
-    if (cutPos !== undefined) markRewriteFrom(live, cutPos)
+  private retract(live: Live, entryIds: readonly string[]): void {
+    retractEntries(live, entryIds, (to, patches) => this.emit(to, patches))
   }
 
   private async evictPoisonedAgySession(live: Live, reason: string): Promise<void> {
@@ -34515,7 +34528,7 @@ export class SessionManager {
   private retractTurn(live: Live, turn: Turn, item: QueuedPrompt, retryBot: boolean): void {
     turn.suppressReport = true
     this.finishTurn(live, turn, null)
-    if (turn.entryId !== null) this.removeEntry(live, turn.entryId)
+    if (turn.entryId !== null) this.retract(live, [turn.entryId])
     this.update(live, {
       status: 'ready',
       turnStartedAt: null,
@@ -44830,6 +44843,7 @@ export class SessionManager {
       const summary = await this.create({
         agentId: params.agentId,
         projectPath: resolvedTarget,
+        requestedProjectPath: params.projectPath ?? undefined,
         ...(existingWorktree ? { existingWorktree } : {}),
         options,
         prompt: [{ type: 'text', text: params.prompt }],
@@ -44899,6 +44913,7 @@ export class SessionManager {
     const summary = await this.create({
       agentId,
       projectPath: resolvedTarget,
+      requestedProjectPath: params.projectPath ?? undefined,
       ...(!detached && sameProject && sameHost ? { parentId: callerId, topLevel } : {}),
       inStarterFolder: params.projectPath === undefined,
       ...(existingWorktree ? { existingWorktree } : {}),

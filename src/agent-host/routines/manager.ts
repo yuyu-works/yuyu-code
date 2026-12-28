@@ -10,7 +10,11 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
-import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
+import {
+  decodeProviderModelChoice,
+  moveProviderRefs,
+  type ProviderMoved,
+} from '@shared/agent-providers'
 import { capBotRoutinePermissionMode, minGrantLevel } from '@shared/bot-grants'
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
 import {
@@ -753,11 +757,11 @@ export class RoutinesManager {
     return { status: 'created' }
   }
 
-  /** Points the model choices of Routines at a provider's new id. */
-  async moveProvider(fromId: string, toId: string): Promise<void> {
+  /** Points the model choices of Routines at the new ids of a provider and its models. */
+  async moveProvider({ fromId, toId, models }: ProviderMoved): Promise<void> {
     if (!this.loaded) await this.load()
     for (const routine of [...this.routines.values()]) {
-      const next = moveProviderRefs(routine, fromId, toId)
+      const next = moveProviderRefs(routine, fromId, toId, models)
       if (next === routine) continue
       this.routines.set(routine.id, next)
       this.save()

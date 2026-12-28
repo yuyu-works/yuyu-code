@@ -123,7 +123,7 @@
 }
 
 /* The body: the steps, what it costs and where it works, and what is still missing. */
-.k-sgb > * + * {
+.k-sgb > :where(:not(:first-child)) {
   margin-top: 12px;
 }
 .k-sgb__tools {
@@ -232,7 +232,7 @@
 .k-sgm > section + section {
   padding-top: 10px;
 }
-.k-sgm > * + * {
+.k-sgm > :where(:not(:first-child)) {
   border-top: var(--border-width) solid var(--thread-line);
 }
 .k-sgm > :last-child {

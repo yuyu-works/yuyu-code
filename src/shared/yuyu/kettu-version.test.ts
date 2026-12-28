@@ -66,7 +66,7 @@ it('keeps published workflow requirements separate from Yuyu host capabilities',
   expect(hostSupportsWorkflowParallel(null)).toBe(true)
   expect(hostKnownSince('1.0.0', null)).toBe(false)
   expect(hostIsSince('1.0.0', null)).toBe(false)
-  for (const version of ['0.1.109', SINCE_KETTU_0_1_107]) {
+  for (const version of ['0.1.109', SINCE_KETTU_0_1_107, '0.2.15', '0.2.16', '0.2.17']) {
     expect(hostSupportsWorkflowParallel(version)).toBe(false)
     expect(hostSupportsVerifiedBotMove(version)).toBe(false)
     expect(hostIsSince(version, COMPUTER_BLOCKED_APPS_SINCE)).toBe(false)

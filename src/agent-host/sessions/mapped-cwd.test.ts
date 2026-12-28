@@ -412,6 +412,7 @@ describe('SessionManager Windows mapped drive lifecycle (#1457)', () => {
         list: () => [],
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},
+        findPrimary: () => undefined,
         mappedDriveRoots: () => options.mappedRoots ?? [MAPPING],
       } as unknown as Projects,
       scratch: {

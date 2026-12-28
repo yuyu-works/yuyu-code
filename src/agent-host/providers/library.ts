@@ -70,6 +70,7 @@ import {
 import type { ListedLetter } from '@shared/yuyu/letter'
 import { orderProviderModels } from '@shared/yuyu/model-order'
 import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
+import { CodexKnownModels, type CodexKnownModelsDeps } from '../codex/known-models'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { markingFetch, type RequestMarker } from '../letter/marker' // yuyu: ours
@@ -160,6 +161,9 @@ interface ModelsRefreshOutcome {
 
 const UNCHANGED: ModelsRefreshOutcome = { changed: false }
 
+/** Gets the new ids of a provider's models by the old ones. */
+type ModelsRenamedListener = (providerId: string, models: Readonly<Record<string, string>>) => void
+
 interface StoredManifestCache {
   version: 1
   readAt: number
@@ -190,6 +194,8 @@ export interface ProviderLibraryDeps {
   readRetryMs?: readonly number[]
   now?: () => number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
+  /** Where the installed Codex is asked which models it knows. */
+  codex?: Pick<CodexKnownModelsDeps, 'platform' | 'agents' | 'run'>
 }
 
 function slugifyProviderId(raw: string): string {
@@ -404,6 +410,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly manifestUrl: string
   private readonly fetchFn: Fetch
   readonly modelFacts: ModelFactsFeed
+  readonly codexModels: CodexKnownModels
   readonly unreadable: UnreadableEntries
   private readonly readRetryMs: readonly number[]
   private readonly now: () => number
@@ -448,6 +455,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private keysPlainText = false
   private readonly listeners = new Set<() => void>()
   private readonly checkedListeners = new Set<() => void>()
+  private readonly renamedListeners = new Set<ModelsRenamedListener>()
   private writeQueue: Promise<void> = Promise.resolve()
   private landed = true
 
@@ -532,6 +540,15 @@ export class ProviderLibrary implements ProviderLibraryService {
       wanted: () => this.entries.size > 0,
       save: (file, kept) => writeAtomicJson(file, kept),
       changed: () => this.takeUpModelFacts(),
+    })
+    this.codexModels = new CodexKnownModels({
+      platform: deps.codex?.platform ?? process.platform,
+      agents: () => deps.codex?.agents(),
+      ...(deps.codex?.run ? { run: deps.codex.run } : {}),
+      now: this.now,
+      wanted: () =>
+        [...this.entries.values()].some(({ models }) => models.some((one) => one.contextFilled)),
+      changed: () => this.tellChecked(),
     })
   }
 
@@ -874,7 +891,10 @@ export class ProviderLibrary implements ProviderLibraryService {
       models: (stored.kind === 'plugin'
         ? structuredClone(stored.models)
         : orderProviderModels(structuredClone(stored.models))
-      ).map((model) => withMakerFacts(model)),
+      ).map((model) => ({
+        ...withMakerFacts(model),
+        ...(this.codexModels.keepsWindow(model) ? { codexKeepsWindow: true as const } : {}),
+      })),
       ...(stored.modelsPicked ? { modelsPicked: true } : {}),
       ...(stored.disabled ? { disabled: true } : {}),
       ...(stored.newModels ? { newModels: stored.newModels } : {}),
@@ -2366,6 +2386,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           input.probeMode !== 'minimal_request' &&
           input.endpoints === undefined &&
           input.baseUrl === undefined
+        let renamed = {}
         if (updatesModels) {
           const offered = this.besidePreset(nextEntry, listed)
           const merged = mergeUpstreamModels(nextEntry.models, offered, {
@@ -2377,9 +2398,11 @@ export class ProviderLibrary implements ProviderLibraryService {
             nextEntry.models = merged.models
             nextEntry.updatedAt = checkedAt
           }
+          renamed = merged.renamed
         }
         await this.writeEntriesSnapshot(this.withEntry(existing.id, nextEntry))
         this.entries.set(existing.id, nextEntry)
+        this.tellRenamed(existing.id, renamed)
         if (updatesModels) {
           this.noteModelsAnswer(existing.id, checkedAt)
           if (result.modelsComplete !== false) this.reconnected.delete(existing.id)
@@ -2799,11 +2822,10 @@ export class ProviderLibrary implements ProviderLibraryService {
         this.modelsCheckedAt.set(providerId, checkedAt)
         if (probe.modelsComplete !== false) this.reconnected.delete(providerId)
         this.modelsCheckTold.set(providerId, checkedAt)
+        this.tellRenamed(providerId, merged.renamed)
         return { changed: true, shouldTellChecked: false }
       })
-      if (committed.shouldTellChecked) {
-        for (const listener of this.checkedListeners) listener()
-      }
+      if (committed.shouldTellChecked) this.tellChecked()
       if (committed.changed) this.notify()
       return { changed: committed.changed }
     }
@@ -2872,7 +2894,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
   }
 
-  /** Hears when providers answered with the models they had, which changes only the time shown. */
+  /** Hears when only what is shown beside the models changed, such as when they were last read. */
   onModelsChecked(listener: () => void): () => void {
     this.checkedListeners.add(listener)
     return () => {
@@ -2880,8 +2902,26 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
   }
 
+  /** Hears when models a provider listed under other ids got their own, once that is saved. */
+  onModelsRenamed(listener: ModelsRenamedListener): () => void {
+    this.renamedListeners.add(listener)
+    return () => {
+      this.renamedListeners.delete(listener)
+    }
+  }
+
+  private tellRenamed(providerId: string, models: Readonly<Record<string, string>>): void {
+    if (Object.keys(models).length === 0) return
+    for (const listener of this.renamedListeners) listener(providerId, models)
+  }
+
   private notify(): void {
     for (const listener of this.listeners) listener()
+    void this.codexModels.refresh()
+  }
+
+  private tellChecked(): void {
+    for (const listener of this.checkedListeners) listener()
   }
 
   private runSerializedWrite<T>(task: () => Promise<T>): Promise<T> {
