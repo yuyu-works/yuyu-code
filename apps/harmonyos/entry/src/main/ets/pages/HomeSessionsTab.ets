@@ -31,6 +31,7 @@ import {
   resolveHomeTreeOpenStates,
   resumeCommandOf,
   shouldShowHomeBotsSection,
+  workflowSourceId,
 } from '@yuyu/kit';
 import type {
   HomeHostProjectGroup,
@@ -74,6 +75,7 @@ import {
   archiveSessionOnly,
   copyResumeCommandToClipboard,
   homeNodeKey,
+  homeWorkflowLine,
   openPullRequestLink,
   primaryPullRequestOf,
   userSubSessionsOf,
@@ -94,6 +96,13 @@ import { NewSubSessionPage } from './NewSubSessionPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { Scrim } from '../components/Scrim';
+import { WorkflowLineText } from '../components/WorkflowCardParts';
+import { WorkflowMovedNotice, WorkflowRecordList, WorkflowRecordPill } from '../components/WorkflowRecord';
+import { backSteps } from '../state/BackSteps';
+import { movedNotice, RECORD_SINCE_KEY, WorkflowRecords } from '../yuyu/YuyuWorkflowRecord';
+import type { RecordedWorkflow } from '../yuyu/YuyuWorkflowRecord';
+import { workflowLineText, workflowRingStates } from '../yuyu/YuyuWorkflowWords';
+import type { WorkflowLine } from '../yuyu/YuyuWorkflowWords';
 
 PersistentStorage.persistProp(HOME_BOTS_COLLAPSED_KEY, false);
 
@@ -170,6 +179,11 @@ interface ArchiveProjectTarget {
   projectName: string;
 }
 
+interface RecordPlace {
+  hostId: string;
+  path: string | null;
+}
+
 interface ProjectPinWireParams {
   path: string | null;
   pinned: boolean;
@@ -193,6 +207,8 @@ class HomeSnapshotCache {
   private taskSessionsRef: SessionSummary[] | null = null;
   private dustSessionsRef: string[] | null = null;
   private dustTasksRef: string[] | null = null;
+  private archivedRef: SessionSummary[] | null = null;
+  private botSessionsRef: SessionSummary[] | null = null;
   private selectedHostId: string | null = null;
   private layout: HomeProjectLayout = 'computer';
   private sort: HomeProjectSort = 'custom';
@@ -216,6 +232,8 @@ class HomeSnapshotCache {
       this.taskSessionsRef === store.taskSessions &&
       this.dustSessionsRef === store.dustHiddenSessionIds &&
       this.dustTasksRef === store.dustHiddenTaskIds &&
+      this.archivedRef === store.archivedSessions &&
+      this.botSessionsRef === store.botSessions &&
       this.selectedHostId === store.selectedHostId &&
       this.layout === store.homeProjectLayout &&
       this.sort === store.homeProjectSort &&
@@ -234,6 +252,8 @@ class HomeSnapshotCache {
     this.taskSessionsRef = store.taskSessions;
     this.dustSessionsRef = store.dustHiddenSessionIds;
     this.dustTasksRef = store.dustHiddenTaskIds;
+    this.archivedRef = store.archivedSessions;
+    this.botSessionsRef = store.botSessions;
     this.selectedHostId = store.selectedHostId;
     this.layout = store.homeProjectLayout;
     this.sort = store.homeProjectSort;
@@ -303,10 +323,14 @@ export struct HomeSessionsTab {
   @State removeTarget: RemoveProjectTarget | null = null;
   @State removingProject: boolean = false;
   @State scrolled: boolean = false;
+  @State private recordShown: boolean = false;
+  @State private recordOf: RecordPlace = { hostId: '', path: null };
+  @StorageLink(RECORD_SINCE_KEY) recordSince: number = 0;
   @State private tick: number = 0;
   private scroller: ListScroller = new ListScroller();
   private tickTimer: number = -1;
   private snapshotCache: HomeSnapshotCache = new HomeSnapshotCache();
+  private records: WorkflowRecords = new WorkflowRecords();
 
   aboutToAppear(): void {
     this.store.refreshPendingAsks();
@@ -509,11 +533,42 @@ export struct HomeSessionsTab {
     const pinnedSort: SessionSort = noProj?.pinnedSessionSort ?? 'pin';
     const pinnedOrder: string[] | undefined = noProj?.pinnedSessionOrder;
     const ordered = orderProjectTreeNodes(item.nodes, sort, order, pinnedSort, pinnedOrder);
+    // A workflow kept in sight keeps the conversation it came from above it.
+    const above = new Set<string>();
+    for (const node of ordered) {
+      const source = node.task !== undefined && (node.needsYou || node.running)
+        ? workflowSourceId(node.task) : undefined;
+      if (source !== undefined) above.add(source);
+    }
     return limitHomeTreeRows(
       ordered,
-      (n: HomeNode): boolean => n.needsYou || n.running,
+      (n: HomeNode): boolean => n.needsYou || n.running || (n.session !== undefined && above.has(n.session.id)),
       HOME_TREE_ROWS_SHOWN,
     );
+  }
+
+  private recordAt(hostId: string, path: string | null): RecordedWorkflow[] {
+    return this.records.read(this.store.tasks, this.store.archivedSessions, this.store.botSessions,
+      this.store.subSessions, this.store.sessions).of(hostId, path);
+  }
+
+  private recorded(item: HomeProjectRowModel): RecordedWorkflow[] {
+    return this.recordAt(item.hostId, item.project !== undefined ? item.project.path : null);
+  }
+
+  /** Said over the rows of a project that shows them, or that has none. */
+  private movedLines(item: HomeProjectRowModel): string[] {
+    if (item.nodes.length > 0 && !this.isTreeItemExpanded(item)) return [];
+    return movedNotice(this.recorded(item), this.recordSince, this.lang());
+  }
+
+  private nodeLine(node: HomeNode): WorkflowLine | undefined {
+    return homeWorkflowLine(this.store, node, Date.now(), this.lang());
+  }
+
+  /** While its computer is out of reach, nobody knows whether a workflow is at work or waits. */
+  private isUnseen(node: HomeNode): boolean {
+    return node.task !== undefined && this.store.isHostCutOff(node.hostId);
   }
 
   private allHomeNodes(): HomeNode[] {
@@ -522,8 +577,11 @@ export struct HomeSessionsTab {
     const sessions = this.store.sessions.concat(this.store.subSessions)
       .filter((s: SessionSummary): boolean => !dustSessions.has(s.id));
     const tasks = this.store.tasks.filter((t): boolean => !dustTasks.has(`${t.hostId}/task/${t.id}`));
-    const groups = buildHomeGroups(sessions, tasks, this.store.taskSessions, this.store.selectedHostId);
-    return groups.needsYou.concat(groups.running).concat(groups.recent);
+    const groups = buildHomeGroups(sessions, tasks, this.store.taskSessions, this.store.selectedHostId,
+      this.store.unlistedSessions());
+    const nodes = groups.needsYou.concat(groups.running).concat(groups.recent);
+    for (let i = 0; i < nodes.length; i++) nodes[i].stale = this.isUnseen(nodes[i]);
+    return nodes;
   }
 
   private currentSnapshot(): HomeProjectsSnapshot {
@@ -965,7 +1023,8 @@ export struct HomeSessionsTab {
       ? `${this.store.swarmRevision}:${swarmMembers.map((m: SwarmSidebarMember): string =>
         `${m.name}/${m.working ? 1 : 0}/${m.needsYou ? 1 : 0}`).join(',')}`
       : '0';
-    return `tsr:${homeNodeKey(node)}:${homeNodeTitle(node)}:${muted}:${wt}:${hostOnline ? 1 : 0}:${this.store.activeSessionId === node.session?.id ? 1 : 0}:${swarmSig}:${this.tick}`;
+    const line = this.nodeLine(node);
+    return `tsr:${line === undefined ? '' : workflowLineText(line)}:${homeNodeKey(node)}:${homeNodeTitle(node)}:${muted}:${wt}:${hostOnline ? 1 : 0}:${this.store.activeSessionId === node.session?.id ? 1 : 0}:${swarmSig}:${this.tick}`;
   }
 
   private treeProjectBlockKey(item: HomeProjectRowModel, showHostPill: boolean): string {
@@ -978,7 +1037,7 @@ export struct HomeSessionsTab {
         childSigs.push(this.treeSessionRowKey(visible[i], hostOnline));
       }
     }
-    return `tblk:${item.id}:${item.project?.name ?? ''}:${item.project?.icon?.kind ?? ''}:${item.project?.icon?.value ?? ''}:${expanded ? 1 : 0}:${item.nodes.length}:${item.updatedAt}:${item.line.kind}:${item.hasUnread ? 1 : 0}:${item.project?.pinnedAt ?? 0}:${hostOnline ? 1 : 0}:${showHostPill ? 1 : 0}:${this.tick}|${childSigs.join(';')}`;
+    return `tblk:${this.recorded(item).length}:${this.movedLines(item).join()}:${item.id}:${item.project?.name ?? ''}:${item.project?.icon?.kind ?? ''}:${item.project?.icon?.value ?? ''}:${expanded ? 1 : 0}:${item.nodes.length}:${item.updatedAt}:${item.line.kind}:${item.hasUnread ? 1 : 0}:${item.project?.pinnedAt ?? 0}:${hostOnline ? 1 : 0}:${showHostPill ? 1 : 0}:${this.tick}|${childSigs.join(';')}`;
   }
 
   private hostGroupBrowseKey(group: HomeHostProjectGroup, index: number): string {
@@ -1546,6 +1605,17 @@ export struct HomeSessionsTab {
       Text(String(item.nodes.length))
         .fontSize(scaledFont(12, this.store.textSizeIndex))
         .fontColor(this.palette.faint);
+
+      if (this.recorded(item).length > 0) {
+        WorkflowRecordPill({
+          count: this.recorded(item).length, palette: this.palette, language: this.lang(),
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            this.recordOf = { hostId: item.hostId, path: item.project !== undefined ? item.project.path : null };
+            this.recordShown = true;
+          },
+        }).margin({ top: -4, bottom: -4 });
+      }
     }
     .width('100%')
     .padding({ left: 16, right: 18, top: 10, bottom: 8 })
@@ -1559,6 +1629,28 @@ export struct HomeSessionsTab {
       }
     })
     .bindContextMenu(this.ProjectContextMenu(item, true), ResponseType.LongPress);
+  }
+
+  @Builder
+  private MovedNotice(item: HomeProjectRowModel) {
+    WorkflowMovedNotice({
+      lines: this.movedLines(item), palette: this.palette, language: this.lang(),
+      textSizeIndex: this.store.textSizeIndex, onRead: (): void => { this.recordSince = 0; },
+    }).margin({ left: 16, right: 16, bottom: 8 });
+  }
+
+  @Builder
+  private RecordSheet() {
+    WorkflowRecordList({
+      runs: this.recordAt(this.recordOf.hostId, this.recordOf.path),
+      faint: !this.store.isHostConnected(this.recordOf.hostId), palette: this.palette, language: this.lang(),
+      isDark: this.isDark, textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
+      onClose: (): void => { this.recordShown = false; },
+      onOpen: (taskId: string): void => {
+        this.recordShown = false;
+        this.onOpenTask(this.recordOf.hostId, taskId);
+      },
+    });
   }
 
   private openSwarmSidebarMember(coordinatorSessionId: string, member: SwarmSidebarMember): void {
@@ -1578,16 +1670,16 @@ export struct HomeSessionsTab {
         Stack({ alignContent: Alignment.BottomEnd }) {
           if (node.kind === 'task' && node.task !== undefined) {
             TaskMark({
-              statesKey: node.task.steps.map((s): string => s.state).join(','),
+              statesKey: workflowRingStates(node.task, this.isUnseen(node)),
               ended: node.task.status === 'dropped' || node.task.status === 'cancelled',
               bubbleSize: 26,
               bubbleColor: this.palette.subtle,
               okColor: this.palette.ok,
               foxColor: this.palette.fox,
-              amberColor: this.palette.limitWarn,
+              amberColor: this.palette.attDot,
               dangerColor: this.palette.dangerStrong,
               trackColor: this.palette.ringTrack,
-              offColor: this.palette.lineSubtle,
+              offColor: this.palette.ringTrack,
               reduceMotion: this.store.reduceMotion,
             });
           } else if (node.session !== undefined) {
@@ -1600,7 +1692,9 @@ export struct HomeSessionsTab {
               bubbleSize: 26,
             });
           }
-          if (node.needsYou) {
+          if (this.isUnseen(node)) {
+            // Its line says so.
+          } else if (node.needsYou) {
             Column()
               .width(8)
               .height(8)
@@ -1657,7 +1751,11 @@ export struct HomeSessionsTab {
           .width('100%')
           .alignItems(VerticalAlign.Center);
 
-          if (node.session?.needsYouReason !== undefined && node.session.needsYouReason.length > 0) {
+          if (this.nodeLine(node) !== undefined) {
+            WorkflowLineText({
+              line: this.nodeLine(node)!, textSize: 12, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+            });
+          } else if (node.session?.needsYouReason !== undefined && node.session.needsYouReason.length > 0) {
             Text(sessionReasonText(node.session.needsYouReason, this.strings.language))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.att)
@@ -2210,6 +2308,11 @@ export struct HomeSessionsTab {
                       ListItem() {
                         this.TreeProjectHeaderRow(item, false);
                       }
+                      if (this.movedLines(item).length > 0) {
+                        ListItem() {
+                          this.MovedNotice(item);
+                        }
+                      }
                       if (this.isTreeItemExpanded(item)) {
                         ForEach(this.treeVisibleSessionsForProject(item), (node: HomeNode) => {
                           ListItem() {
@@ -2279,6 +2382,11 @@ export struct HomeSessionsTab {
               ForEach(this.currentSnapshot().flatItems, (item: HomeProjectRowModel) => {
                 ListItem() {
                   this.TreeProjectHeaderRow(item, this.isSeveral());
+                }
+                if (this.movedLines(item).length > 0) {
+                  ListItem() {
+                    this.MovedNotice(item);
+                  }
                 }
                 if (this.isTreeItemExpanded(item)) {
                   ForEach(this.treeVisibleSessionsForProject(item), (node: HomeNode) => {
@@ -2456,6 +2564,10 @@ export struct HomeSessionsTab {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.transparentBackground ? Color.Transparent : this.palette.app);
+    .backgroundColor(this.transparentBackground ? Color.Transparent : this.palette.app)
+    .bindSheet($$this.recordShown, this.RecordSheet, {
+      height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
+      onWillAppear: (): void => backSteps.notifyCover(),
+    });
   }
 }

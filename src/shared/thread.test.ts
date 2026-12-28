@@ -1561,6 +1561,14 @@ describe('retryableTurn', () => {
     expect(retryableTurn(state([user, failed, { ...plan, id: 'p:2' }, done, plan]))).toBeNull()
   })
 
+  it("keeps a failure to retry when a workflow's result comes after it", () => {
+    const result = { kind: 'task_delivery', id: 'd:1' } as unknown as ThreadEntry
+    const thread = state([user, failed, result])
+    expect(retryableTurn(thread)?.prompt).toBe(user)
+    expect(turnFailedNoticeState(thread, failed.id)).toBe('active')
+    expect(retryableTurn(state([user, failed, result, done]))).toBeNull()
+  })
+
   it('gives a turn refused for want of credit too', () => {
     expect(retryableTurn(state([user, unpaid]))?.notice.cause).toBe('out_of_credit')
   })

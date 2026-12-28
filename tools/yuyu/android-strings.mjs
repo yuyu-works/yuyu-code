@@ -31,6 +31,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
   brand,
   MAC_CONTROL,
@@ -1358,6 +1359,7 @@ function brandTable(source) {
     ...MOBILE_ACCOUNT_TEXT,
     ...MAC_PERMISSION_TEXT,
     ...ANDROID_MAC_PERMISSION_TEXT,
+    ...WORKFLOW_TEXT,
   ]) {
     if (en !== key) english.set(key, ours(english.get(key), en))
     chinese.set(key, ours(chinese.get(key), zh))

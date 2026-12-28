@@ -2245,6 +2245,8 @@ export interface TaskDeliveryEntry {
   /** The steps that ran, and how long the task took from its start. */
   steps: number
   durationMs: number
+  conclusion?: string
+  heldForUser?: boolean
   deliverables: TaskDeliverable[]
   written: { agentId: AgentId } | null
   publishAsked?: number
@@ -3719,7 +3721,8 @@ function trailingTurnNotice(state: Pick<ThreadState, 'order' | 'byId'>) {
   let planAfter = false
   for (let i = state.order.length - 1; i >= 0; i--) {
     const entry = state.byId[state.order[i]!]
-    if (!entry || entry.kind === 'git') continue
+    // A workflow's result comes from beside the conversation and answers no message of it.
+    if (!entry || entry.kind === 'git' || entry.kind === 'task_delivery') continue
     // A plan can arrive after a failed turn. A card answer, although hidden, starts new work.
     if (entry.kind === 'plan') {
       planAfter = true
@@ -5237,6 +5240,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.status === 'done' || value.status === 'dropped' || value.status === 'cancelled') &&
         typeof value.steps === 'number' &&
         typeof value.durationMs === 'number' &&
+        (value.conclusion === undefined || typeof value.conclusion === 'string') &&
+        (value.heldForUser === undefined || typeof value.heldForUser === 'boolean') &&
         isListOf(value.deliverables, isTaskDeliverable) &&
         (value.written === null || (isRecord(value.written) && isAgentId(value.written.agentId))) &&
         (value.publishAsked === undefined || typeof value.publishAsked === 'number') &&

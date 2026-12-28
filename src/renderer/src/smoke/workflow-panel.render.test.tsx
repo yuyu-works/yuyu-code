@@ -145,6 +145,9 @@ describe('completing one of two parallel steps (#9813)', () => {
         tab="step"
         onTabChange={() => {}}
         onClose={() => {}}
+        source={{ kind: 'none' }}
+        redoing={false}
+        onRedo={() => {}}
         overlay={false}
       />
     </TooltipProvider>

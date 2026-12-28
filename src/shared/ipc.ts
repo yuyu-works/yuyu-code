@@ -1375,7 +1375,10 @@ export interface IpcInvokeContract
   /** This computer as computer use sees it: the driver, and the permissions on macOS. */
   'computer:status': { args: []; result: ComputerUseStatus }
   /** Asks macOS for a permission computer use needs, or opens its pane in System Settings. */
-  'computer:request-permission': { args: [kind: ComputerPermissionKind]; result: void }
+  'computer:request-permission': {
+    args: [kind: ComputerPermissionKind, both: boolean]
+    result: void
+  }
   /** The icon of an app a session uses, as a data URL; null when the system has none. */
   'computer:app-icon': { args: [path: string]; result: string | null }
   /** Read-only probe of macOS Full Disk Access from a fresh child process. */
@@ -2451,7 +2454,7 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
   /** Agents using the desktop apps of this computer. */
   computer: {
     status(): Promise<ComputerUseStatus>
-    requestPermission(kind: ComputerPermissionKind): Promise<void>
+    requestPermission(kind: ComputerPermissionKind, both?: boolean): Promise<void>
     /** The icon of the app at `path`, the bundle on macOS, as a data URL; null when none. */
     appIcon(path: string): Promise<string | null>
   }

@@ -1,0 +1,106 @@
+/* What a workflow made, one row each. The fill under the pointer is the list's own and glides. */
+
+.k-outs {
+  overflow: hidden;
+}
+.k-out {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  font-size: var(--text-control);
+  line-height: var(--text-control--line-height);
+  text-align: left;
+  text-decoration: none;
+  color: var(--thread-ink);
+  background: none;
+}
+:is(a, button).k-out {
+  cursor: pointer;
+}
+.k-out:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: calc(var(--border-width-focus) * -1);
+}
+.k-out__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--thread-muted);
+}
+.k-out__text {
+  flex: 1;
+  min-width: 0;
+}
+.k-out__text,
+.k-out__text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-out > em {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* On the card: an icon in a box, a name over what it is, and the way in. */
+.k-outs[data-look='card'] {
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: color-mix(in srgb, var(--thread-ink) 2%, var(--thread-card));
+  box-shadow: inset 0 0 0 var(--border-width) var(--thread-line);
+}
+.k-outs[data-look='card'] > .k-out {
+  gap: 10px;
+  min-height: calc(46px * var(--ui-scale));
+  padding: 5px 12px 5px 9px;
+}
+.k-outs[data-look='card'] > .k-out ~ .k-out::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: calc(19px + 28px * var(--ui-scale));
+  border-top: var(--border-width) solid var(--thread-line);
+}
+.k-outs[data-look='card'] .k-out__icon {
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 7 / 6);
+  color: var(--thread-quiet);
+  background: var(--thread-card);
+  box-shadow: 0 0 0 var(--border-width) var(--thread-line);
+}
+.k-outs[data-look='card'] b {
+  display: block;
+  font-weight: var(--weight-medium);
+}
+.k-outs[data-look='card'] small {
+  display: block;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.k-outs[data-look='card'] em {
+  color: var(--thread-quiet);
+}
+.k-outs[data-look='card'] .k-out:hover em {
+  color: var(--thread-ink);
+}
+
+/* On the page: one line each, with what it is at the end. */
+.k-outs[data-look='list'] > .k-out {
+  gap: 9px;
+  min-height: calc(36px * var(--ui-scale));
+  padding: 4px 14px;
+}
+.k-outs[data-look='list'] em {
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}

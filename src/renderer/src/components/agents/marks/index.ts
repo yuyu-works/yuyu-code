@@ -48,6 +48,7 @@ import * as opencode from './opencode'
 import * as pi from './pi'
 import * as plugin from './plugin'
 import * as poolside from './poolside'
+import * as profer from './profer'
 import * as qoder from './qoder'
 import * as qwen from './qwen'
 import * as sigit from './sigit'
@@ -113,6 +114,7 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   junie,
   'mistral-vibe': mistralVibe,
   poolside,
+  profer,
   stakpak,
   vtcode,
   'fast-agent': fastAgent,

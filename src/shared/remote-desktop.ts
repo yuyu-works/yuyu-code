@@ -1,6 +1,11 @@
 // Shared models, runtime validators, and binary/JSON stream codecs for Remote Desktop.
 // Uses only cross-platform standard primitives declared in `runtime.d.ts`.
 
+import type {
+  RemoteDesktopPrivacyChanged,
+  RemoteDesktopPrivacyNoticeCode,
+  RemoteDesktopSetPrivacy,
+} from './remote-desktop-privacy'
 import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
@@ -451,6 +456,7 @@ export type RemoteDesktopHostToPluginControl =
 
 /** Control messages sent from viewer to host over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopViewerToHostControl =
+  | RemoteDesktopSetPrivacy
   | { type: 'input'; event: RemoteDesktopInputEvent }
   | { type: 'input.releaseAll' }
   | {
@@ -472,6 +478,7 @@ export type RemoteDesktopViewerToHostControl =
 
 /** Control messages sent from host to viewer over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopHostToViewerControl =
+  | RemoteDesktopPrivacyChanged
   | {
       type: 'session.ready'
       viewerId: string
@@ -504,7 +511,7 @@ export type RemoteDesktopHostToViewerControl =
     }
   | {
       type: 'notice'
-      code: RemoteDesktopNoticeCode
+      code: RemoteDesktopNoticeCode | RemoteDesktopPrivacyNoticeCode
       message: string
     }
   | ({ type: 'session.stats' } & RemoteDesktopSessionStats)
@@ -1153,6 +1160,8 @@ export function parseRemoteDesktopViewerControl(
         value.displayIndex >= 0
         ? { type: 'session.selectDisplay', displayIndex: value.displayIndex }
         : null
+    case 'session.setPrivacy':
+      return typeof value.on === 'boolean' ? { type: 'session.setPrivacy', on: value.on } : null
     case 'session.setMode':
       return isRemoteDesktopMode(value.mode) ? { type: 'session.setMode', mode: value.mode } : null
     case 'session.setLocalCursor':
