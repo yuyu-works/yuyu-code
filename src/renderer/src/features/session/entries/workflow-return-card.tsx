@@ -323,8 +323,10 @@ function Ended({
       (slot) => t(stopped ? 'return.stopped' : 'return.dropped', { title: slot }),
       name,
     )
-    // One that ran for longer may have changed files without handing anything in.
-    if (stopped && steps <= 1 && known && outputs.length === 0 && (took ?? 0) < 2 * MINUTE)
+    // One that ran for longer, or nobody knows how long, may have changed files without handing
+    // anything in.
+    const brief = took !== null && took !== undefined && took < 2 * MINUTE
+    if (stopped && steps <= 1 && known && outputs.length === 0 && brief)
       return <Frame quiet tile={tile} title={title} sub={t('return.empty')} actions={again} />
     const step = task && currentStep(task)
     const why = entry?.conclusion || conclusionOf(view)
