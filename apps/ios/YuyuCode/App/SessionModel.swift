@@ -2462,27 +2462,41 @@ final class SessionModel {
   private var retryState = SessionRetryState()
   var retrying: Bool { retryState.retrying }
 
-  /// Runs the failed turn again, on the agent picked to take over next if there is one, as the
-  /// desktop's Retry does.
-  func retry() {
+  var retryNotice: NoticeEntry? {
+    thread?.retryableNotice(allowLatePlan: summary?.supportsTargetedRetry == true)
+  }
+
+  var retryTarget: RetryTarget { RetryTarget(notice: retryNotice, summary: summary, status: status) }
+
+  func retry(_ failure: RetryTarget) {
     guard origin != .botWork, retryState.begin() else { return }
     let next = picked
     run {
       defer { self.retryState.finish() }
-      guard let next else { return try await self.host.client.retry(self.id) }
-      try await self.host.client.retry(
-        self.id, switchingTo: next.agentId, options: next.options, summarize: next.summarize, provider: next.provider)
+      let accepted: Bool
+      if let next {
+        accepted = try await self.host.client.retry(
+          self.id, switchingTo: next.agentId, options: next.options, summarize: next.summarize,
+          provider: next.provider, failure: failure)
+      } else {
+        accepted = try await self.host.client.retry(self.id, failure: failure)
+      }
+      if !accepted { self.resync() }
     }
   }
 
   /// Hands the failed or limit-stopped turn to another agent, which runs it again at once.
-  func retry(switchingTo agentId: String, options: [String: ConfigValue] = [:], official: Bool = false) {
+  func retry(
+    _ failure: RetryTarget, switchingTo agentId: String, options: [String: ConfigValue] = [:], official: Bool = false
+  ) {
     guard origin != .botWork, let agent = host.agents.first(where: { $0.id == agentId }),
       let provider = botWorkProvider(for: agent, official: official), retryState.begin()
     else { return }
     run {
       defer { self.retryState.finish() }
-      try await self.host.client.retry(self.id, switchingTo: agentId, options: options, provider: provider)
+      let accepted = try await self.host.client.retry(
+        self.id, switchingTo: agentId, options: options, provider: provider, failure: failure)
+      if !accepted { self.resync() }
     }
   }
 
@@ -2510,7 +2524,7 @@ final class SessionModel {
   /// The account the plan-limit card offers to run the stopped turn on. Not offered on a host whose
   /// retry would also send the messages held in a paused queue.
   var limitBackup: LimitBackupAccount? {
-    guard let session, summary?.lastTurn?.reason == .limit || thread?.endsOnRetryableFailure == true,
+    guard let session, summary?.lastTurn?.reason == .limit || retryNotice != nil,
       !session.queuePaused || session.queue.isEmpty || host.info.keepsPausedQueueOnRetry
     else { return nil }
     return LimitBackupAccount.best(

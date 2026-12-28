@@ -1389,6 +1389,32 @@ private var shortSessionTiming: RemoteChannel.Timing {
     await channel.stop()
   }
 
+  @Test func reconnectReplaysOnlyTheFailureThatWasTapped() async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    await setup.host.speak(2)
+    await setup.host.onRequest { _, _, _ in .success("skipped") }
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    await setup.host.deafen(true)
+    let pending = Task {
+      try await HostClient(channel: channel).retry(
+        "s", switchingTo: "backup", failure: .failure(noticeId: "card", turnId: "turn-a"))
+    }
+    try await waitFor { await setup.host.unheard.contains { $0["method"] == "sessions.retry" } }
+    await setup.host.deafen(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    let accepted = try await pending.value
+    #expect(!accepted)
+    let writes = await setup.host.requests.filter { $0["method"] == "sessions.retry" }
+    #expect(writes.count == 1)
+    #expect(writes.first?["params"]?["failure"] == ["noticeId": "card", "turnId": "turn-a"])
+    #expect(writes.first?["params"]?["switchAgent"]?["agentId"] == "backup")
+    await channel.stop()
+  }
+
   @Test func failsRequestsInFlightWhenTheConnectionDropsThenReconnects() async throws {
     let setup = await Setup()
     let channel = setup.channel()

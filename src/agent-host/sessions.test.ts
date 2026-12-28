@@ -37705,6 +37705,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
         const stale = await failure()
         await sessions.prompt(id, [{ type: 'text', text: 'Question B' }])
         const current = await failure()
+        expect(sessions.planSet(id, [...plan])).toBe(true)
         expect(current.noticeId).not.toBe(stale.noticeId)
         const target = switching ? backup : undefined
         expect(await sessions.retry(id, 'slow-client', target, stale)).toBe('skipped')
@@ -37713,6 +37714,35 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
         expect(await sessions.retry(id, 'current-client', target, current)).toBe('resent')
         await vi.waitFor(() => expect(h.promptCalls).toHaveLength(4))
         expect(JSON.stringify(h.promptCalls[3]?.blocks).match(/Question B/g)).toHaveLength(1)
+      },
+    )
+
+    it.each([false, true])(
+      'only retries a terminal failure for legacy clients (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question A' }])
+        await failure()
+        const target = switching ? backup : undefined
+        expect(await sessions.retry(id, 'legacy', target)).toBe('resent')
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+        expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('Question A')
+        await failure()
+      },
+    )
+
+    it.each([false, true])(
+      'does not retry past a late plan for legacy clients (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question A' }])
+        await failure()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question B' }])
+        await failure()
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        expect(await sessions.retry(id, 'legacy', switching ? backup : undefined)).toBe('skipped')
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+        expect(h.promptCalls).toHaveLength(3)
       },
     )
 
@@ -42157,7 +42187,13 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       ]),
     ).toBe(true)
     expect((await sessions.snapshot(created.id)).entries.at(-1)?.kind).toBe('plan')
-    const retries = await Promise.all([sessions.retry(created.id), sessions.retry(created.id)])
+    const retryCard = (notice: (typeof initialNotices)[number]) =>
+      sessions.retry(created.id, 'paired-phone', undefined, {
+        noticeId: notice.id,
+        turnId: notice.retryTurnId!,
+      })
+    const first = initialNotices[0]!
+    const retries = await Promise.all([retryCard(first), retryCard(first)])
     expect(retries.sort()).toEqual(['resent', 'skipped'])
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).status).toBe('ready')
@@ -42190,7 +42226,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     sessions.watch(created.id, 'paired-phone')
     batches.length = 0
     nextError = 'gateway timeout 504'
-    await sessions.retry(created.id)
+    await retryCard(afterSameRetry[0]!)
     await vi.waitFor(() => {
       const notices = sessions.summary(created.id).lastTurn?.error
       expect(notices).toBe('gateway timeout 504')
@@ -42229,7 +42265,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     // 3. Manual retry that emits new assistant output before failing appends a fresh turn_failed notice.
     emitBeforeFail = true
     nextError = 'stream interrupted mid-reply'
-    await sessions.retry(created.id)
+    await retryCard(afterChangedRetry[0]!)
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.error).toBe('stream interrupted mid-reply')
     })

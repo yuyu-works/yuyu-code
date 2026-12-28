@@ -23,6 +23,8 @@ import {
   resolveSwitchAgentTargets,
   resolveWorktreeGoneBarState,
 } from '@yuyu/kit';
+import { openApp } from './app-store.mjs';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import {
   isBackupAccountAvailable,
@@ -229,6 +231,68 @@ test('#792: quota pool exhaustion without live reading or reset time shows quota
   const resumeReq = wire.sessionAction('resumeQueue', summary.id);
   assert.equal(resumeReq.method, 'sessions.resumeQueue');
   assert.deepEqual(resumeReq.params, { sessionId: 's-quota' });
+});
+
+test('a second tap is ignored while a retry is pending on the session page', async () => {
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', { resolvePlainRetryExecution });
+  const page = Object.create(SessionDetailPage.struct.prototype);
+  const sent = [];
+  const failure = { noticeId: 'n', turnId: 'turn-a' };
+  const pending = Promise.withResolvers();
+  page.sessionId = 'h1/s';
+  page.store = {
+    activeThread: { queuePaused: false, queuedMessages: [] },
+    retrySessionTurn: (...args) => { sent.push(args); return pending.promise; },
+  };
+  const one = page.handleRetryNotice(failure);
+  const two = page.handleRetryNotice(failure);
+  pending.resolve(false);
+  await Promise.all([one, two]);
+  assert.deepEqual(sent, [['h1/s', undefined, failure]]);
+  assert.equal(page.noticeActionBusy, false);
+});
+
+test('a retry after a late plan keeps the displayed failure through a switch and refreshes a stale card', async () => {
+  const wire = makeWire();
+  const { summary, thread } = openSessionFromWire(wire, {
+    summary: {
+      id: 's', agentId: 'codex', projectPath: '/repo', status: 'ready', updatedAt: NOW,
+      supportsTargetedRetry: true, lastTurn: { reason: 'failed', endedAt: NOW },
+    },
+    entries: [
+      { kind: 'user', id: 'q', content: [{ type: 'text', text: 'Question A' }] },
+      { kind: 'notice', id: 'n', cause: 'turn_failed', retryTurnId: 'turn-a', severity: 'error', title: 'Failed' },
+      { kind: 'plan', id: 'p', items: [] },
+    ],
+  });
+  const actions = resolveNoticeCardActionsMap({
+    entries: thread.entries, hasOlder: false, status: thread.status, origin: summary.origin, online: true, summary,
+  });
+  assert.equal(actions.n?.primaryAction, 'retry');
+  const failure = actions.n.failure;
+  assert.deepEqual(failure, { noticeId: 'n', turnId: 'turn-a' });
+  const { store, calls, answers } = openApp();
+  const current = store.qualifySession('h1', summary);
+  store.sessions = [current];
+  store.activeSessionId = store.readySession = current.id;
+  store.activeSummary = current;
+  store.activeThread = { ...thread, sessionId: current.id };
+  const refreshed = [];
+  store.loadSession = async id => { refreshed.push(id); };
+  answers['sessions.retry'] = { result: 'skipped' };
+  for (const agent of [undefined, { agentId: 'backup' }]) {
+    assert.equal(await store.retrySessionTurn(current.id, agent, failure), false);
+    const sent = calls.at(-1);
+    assert.equal(sent.method, 'sessions.retry');
+    assert.deepEqual(sent.params.failure, { noticeId: 'n', turnId: 'turn-a' });
+    assert.deepEqual(sent.params.switchAgent, agent);
+  }
+  assert.deepEqual(refreshed, [current.id, current.id]);
+  assert.equal(store.threadError, null);
+  store.activeSummary = { ...current, supportsTargetedRetry: undefined };
+  answers['sessions.retry'] = {};
+  assert.equal(await store.retrySessionTurn(current.id), true);
+  assert.deepEqual(calls.at(-1).params, { sessionId: 's' });
 });
 
 test('#399: account or model failure notice offers Switch agent on the marked notice only and retries via sessions.retry', () => {

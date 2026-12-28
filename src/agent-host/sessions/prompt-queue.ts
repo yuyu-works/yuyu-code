@@ -289,10 +289,10 @@ export function reportBatchAt(
 }
 
 /** The takeover itself, like a late plan or git update, does not start new work. */
-export function retryTail(thread: ThreadState) {
+export function retryTail(thread: ThreadState, allowUpdates: boolean) {
   return thread.order.findLast((id) => {
     const kind = thread.byId[id]?.kind
-    return kind !== 'takeover' && kind !== 'plan' && kind !== 'git'
+    return kind !== 'takeover' && (!allowUpdates || (kind !== 'plan' && kind !== 'git'))
   })
 }
 
@@ -349,6 +349,9 @@ export function retrySource(
       retryTurnId(failed.notice, record.lastTurn) !== target.turnId)
   )
     return null
+  // A legacy client cannot tell us which card it saw. Never look past a later entry for it.
+  const notice = failed?.notice ?? trailing
+  if (!target && notice && thread.order.at(-1) !== notice.id) return null
   if (!failed) return { failed: null, trailing }
   const entries = reportPrompts(thread, record, failed.prompt)
   if (!entries) return null
@@ -362,6 +365,7 @@ export function retrySource(
       content: interSessionWireContent(entries),
       unchanged,
       current(state: ThreadState) {
+        if (!target && state.order.at(-1) !== failed.notice.id) return false
         const latest = retryableTurn(state, botWork)
         return (
           latest?.notice === failed.notice && latest.prompt === failed.prompt && unchanged(state)

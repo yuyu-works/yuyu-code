@@ -44,6 +44,7 @@ import com.anzhiyu.yuyucode.kit.client.sideStop
 import com.anzhiyu.yuyucode.kit.client.undoMcpChange
 import com.anzhiyu.yuyucode.kit.client.workflowSuggestions
 import com.anzhiyu.yuyucode.kit.client.HostClient.RetrySwitchAgent
+import com.anzhiyu.yuyucode.kit.client.HostClient.RetryTarget
 import com.anzhiyu.yuyucode.kit.client.setSessionProvider
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.AgentDefaultProviderChoice
@@ -96,6 +97,7 @@ import com.anzhiyu.yuyucode.kit.model.extractContentDraftPayload
 import com.anzhiyu.yuyucode.kit.model.extractDraftPayload
 import com.anzhiyu.yuyucode.kit.model.SessionDraft
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionUsage
@@ -562,6 +564,38 @@ data class SessionUiState(
     /** 是否还可以向上加载更早历史页。 */
     val hasOlder: Boolean
         get() = olderCursor != null
+
+    /** Freeze the displayed turn before an account picker or a reconnect can replace it. */
+    val retryFailure: RetryTarget?
+        get() {
+            if (summary?.supportsTargetedRetry != true) return null
+            val status = sessionView?.status ?: summary.status
+            if (status != SessionStatus.READY && status != SessionStatus.CLOSED) return null
+            val last = summary.lastTurn ?: return null
+            if (last.reason != LastTurn.Reason.FAILED && last.reason != LastTurn.Reason.LIMIT) return null
+            for (entry in entries.asReversed()) {
+                when (entry) {
+                    is ThreadEntry.Git, is ThreadEntry.Plan -> continue
+                    is ThreadEntry.Notice -> {
+                        val notice = entry.entry
+                        if (notice.dismissed) continue
+                        when (notice.cause) {
+                            "turn_failed", "out_of_credit", "protocol_conversion_failed", "agent_stopped" -> {
+                                val turnId = notice.retryTurnId?.takeIf { it.isNotEmpty() } ?: run {
+                                    val time = last.endedAt.toLong()
+                                    if (time.toDouble() != last.endedAt || time !in -9007199254740991L..9007199254740991L) return null
+                                    "legacy-$time"
+                                }
+                                return RetryTarget(notice.id, turnId)
+                            }
+                            "update_resume_blocked" -> return null
+                        }
+                    }
+                    else -> return null
+                }
+            }
+            return null
+        }
 
     /** Whether Retry under an empty reply can be pressed: no turn runs, and none is being asked for. */
     fun canRetryEmptyReply(endId: String): Boolean =
@@ -2765,7 +2799,7 @@ class SessionModel(
      * Runs the failed or limit-stopped turn again, first handing the session to [switchAgent], or
      * else to the agent staged in the composer, which would otherwise wait for the next message.
      */
-    fun retryTurn(switchAgent: RetrySwitchAgent? = null) {
+    fun retryTurn(switchAgent: RetrySwitchAgent? = null, failure: RetryTarget? = _state.value.retryFailure) {
         if (!host.isOnline) {
             host.reportActionError(YuyuStrings.t("Host is offline"))
             return
@@ -2776,11 +2810,20 @@ class SessionModel(
             val summary = host.sessionSummary(ref.sessionId)
             if (cur.isRunning || (summary?.isBotWork == true && !summary.canRetryBotWorkWithAgent)) return
         }
+        val status = cur.sessionView?.status ?: cur.summary?.status
+        val startup = status == SessionStatus.FAILED || status == SessionStatus.AUTH_REQUIRED
+        if (failure != cur.retryFailure || (!startup && cur.summary?.supportsTargetedRetry != false && failure == null)) {
+            reloadSnapshot()
+            return
+        }
         val handover = switchAgent ?: stagedHandover(cur)
         _state.update { it.copy(retryingTurn = true) }
         scope.launch {
             try {
-                host.client.retry(ref.sessionId, handover)
+                if (!host.client.retry(ref.sessionId, handover, failure)) {
+                    reloadSnapshot()
+                    return@launch
+                }
                 val staged = cur.pendingSwitchAgentId
                 if (handover != null && !staged.isNullOrBlank()) {
                     // The patches of the switch came before this answer.

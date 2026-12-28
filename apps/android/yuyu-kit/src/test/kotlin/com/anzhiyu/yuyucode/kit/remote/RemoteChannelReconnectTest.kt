@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
@@ -163,6 +164,59 @@ class RemoteChannelReconnectTest {
             assertFalse(JsonPrimitive(RD_RELAY_FEATURE) in ordinary["features"] as JsonArray)
             val enabled = helloMessage(testClient, role = role, rdRelay = true)
             assertEquals(role == HelloRole.CONTROL, JsonPrimitive(RD_RELAY_FEATURE) in enabled["features"] as JsonArray)
+        }
+    }
+
+    @Test
+    fun retryReplayKeepsTheDisplayedFailure(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses), client = testClient, deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        suspend fun nextRequest(socket: Transport, peer: NoiseChannel): JsonObject {
+            while (true) {
+                val frame = (peer.open(socket.receive()) as? NoiseChannel.Message.Json)?.value ?: continue
+                if (frame.str("type") == "request") return frame
+                if (frame.str("type") == "ping") sendJson(socket, peer, pongMessage())
+            }
+        }
+        try {
+            withTimeout(10_000L) {
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(addresses = addresses))
+                channel.computerLiveConnection.first { it != null }
+                val pending = async {
+                    HostClient(channel).retry(
+                        "s", HostClient.RetrySwitchAgent("backup"), HostClient.RetryTarget("n", "turn-a"),
+                    )
+                }
+                val sent = nextRequest(before, initial)
+                before.close()
+                val resumed = acceptHostHandshake(after, hostKey)
+                val hello = resumed.open(after.receive()) as NoiseChannel.Message.Json
+                assertNotNull(hello.value.obj("resume"))
+                sendJson(after, resumed, welcomeJson(resumedRequest = 0, addresses = addresses))
+                val replay = nextRequest(after, resumed)
+                assertEquals("sessions.retry", replay.str("method"))
+                assertEquals(sent.obj("params"), replay.obj("params"))
+                assertEquals(jsonObj("noticeId" to "n", "turnId" to "turn-a"), replay.obj("params")?.obj("failure"))
+                assertEquals("backup", replay.obj("params")?.obj("switchAgent")?.str("agentId"))
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to replay.int("id")!!, "result" to "skipped"))
+                assertFalse(pending.await())
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
         }
     }
 

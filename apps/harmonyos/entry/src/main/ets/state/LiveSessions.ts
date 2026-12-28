@@ -28,7 +28,7 @@ import type {
   PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectFolderList, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
   ProjectRepository, ProjectWorktreeSettings, PromptCacheDrop, PromptCacheDropReason, PullRequestRef,
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, RelayRegionSample, RelayRoutingMode, ReportContext,
-  ReportExtra, ReportRange, RetrySwitchAgentParams, RichAgentStatus, Routine,
+  ReportExtra, ReportRange, RetrySwitchAgentParams, RetryTarget, RichAgentStatus, Routine,
   RoutineChangeDecision, RoutineDraft, RoutineRun, RoutineRunPage, RoutineUpdatePatch, RunningWork,
   SessionBrowserTab, SessionCommand, SessionConfig, SessionCost, SessionCostAmount, SessionOrigin, SessionOutputs, SessionPromptCache,
   SessionProviderSwitchResult, SessionProviderView, SessionPullRequest,
@@ -2235,6 +2235,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
       noticeDescription,
       noticeMessages: parseNoticeMessages(raw),
       noticeCause,
+      retryTurnId: text(raw.retryTurnId) || undefined,
       noticeAfter,
       severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info',
     };
@@ -4193,8 +4194,12 @@ export class LiveSessions {
    * Retries the latest failed turn, optionally switching to another agent atomically on the host.
    * Never resumes paused queued user messages; those remain paused until the user taps Resume.
    */
-  retrySession(sessionId: string, switchAgent?: RetrySwitchAgentParams): LiveSessionRequest {
+  retrySession(sessionId: string, switchAgent?: RetrySwitchAgentParams, failure?: RetryTarget): LiveSessionRequest {
     const params: WireObject = { sessionId: identifier(sessionId) };
+    if (failure !== undefined) {
+      const clicked: RetryTarget = { noticeId: identifier(failure.noticeId), turnId: identifier(failure.turnId) };
+      params.failure = clicked;
+    }
     if (switchAgent !== undefined) {
       const target: WireObject = { agentId: identifier(switchAgent.agentId) };
       if (switchAgent.options !== undefined && Object.keys(switchAgent.options).length > 0) {
@@ -6705,6 +6710,7 @@ export class LiveSessions {
     const title = origin === 'subagent'
       ? (trimmedTitle || description || '')
       : (cleanedRoutineTitle || projectName || agentId);
+    const supportsTargetedRetry = raw.supportsTargetedRetry === true ? true : undefined;
     const canRetryBotWorkWithAgent = raw.canRetryBotWorkWithAgent === true ? true : undefined;
     const botWorkBackup = mapBotWorkBackup(raw.botWorkBackup);
     const createdAt = optionalNumber(raw.createdAt);
@@ -6801,7 +6807,7 @@ export class LiveSessions {
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
       unread: raw.attention === 'unread', pinned: raw.pinnedAt != null, pinnedAt,
-      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, canRetryBotWorkWithAgent, botWorkBackup, archivedAt, prepared: raw.prepared != null ? true : undefined, mcpChanged, provider, pendingProvider, computer,
+      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, canRetryBotWorkWithAgent, supportsTargetedRetry, botWorkBackup, archivedAt, prepared: raw.prepared != null ? true : undefined, mcpChanged, provider, pendingProvider, computer,
       waitsOnBackground: raw.phase === 'waiting_background' ? true : undefined,
       backgroundWork: still === undefined ? undefined : work.kind === 'background',
       backgroundTasks: work.tasks,

@@ -22815,7 +22815,9 @@ export class SessionManager {
       // Another retry or a late reply may have taken this failure while options loaded.
       if (failed) {
         if (!failed.current(live.thread)) return 'skipped'
-      } else if (trailingRetryableNotice(live.thread) !== trailing) return 'skipped'
+      } else if (retrySource(live.thread, live.record, undefined)?.trailing !== trailing) {
+        return 'skipped'
+      }
       this.resumeBackgroundQueue(live)
       live.used = true
       // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
@@ -23014,7 +23016,8 @@ export class SessionManager {
       return 'skipped'
     }
 
-    const tail = retryTail(live.thread)
+    const tail = () => retryTail(live.thread, !!target || (!failed && !trailing))
+    const before = tail()
     const current = () => {
       if (
         live.record.lastTurn !== lastTurn ||
@@ -23023,11 +23026,11 @@ export class SessionManager {
         this.blockingWaitingCount(live) > 0
       )
         return false
-      if (!failed && !trailing) return retryTail(live.thread) === tail
+      if (!failed && !trailing) return tail() === before
       if (failed) return failed.current(live.thread)
-      const turn = retryableTurn(live.thread, botWork)
       // Loading the full thread during handoff may have brought back the opening prompt.
-      return (turn?.notice ?? trailingRetryableNotice(live.thread, botWork)) === trailing
+      const latest = retrySource(live.thread, live.record, target, botWork)
+      return (latest?.failed?.notice ?? latest?.trailing) === trailing
     }
     const failedAfterEnd = failed ? failedAfterTurnEnd(live.thread, failed) : false
     const hadNoAgentOutput = failed
@@ -23097,8 +23100,7 @@ export class SessionManager {
       if (changingAgent) {
         this.applyBotChatLevelToTakeover(live)
         // Output can arrive even as the completed handoff returns to this caller.
-        if (retryTail(live.thread) !== tail || (failed && !failed.unchanged(live.thread)))
-          return 'skipped'
+        if (tail() !== before || (failed && !failed.unchanged(live.thread))) return 'skipped'
       }
 
       this.reportsSent.delete(sessionId)

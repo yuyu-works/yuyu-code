@@ -424,6 +424,7 @@ fun SessionScreen(
     val noticeActionsById = remember(
         displayEntries,
         lastTurn,
+        summary?.supportsTargetedRetry,
         workRetry,
         sessionState.hasOlder,
         sessionStatus,
@@ -442,8 +443,10 @@ fun SessionScreen(
             isOnline = isOnline,
             isArchived = isArchived,
             worktree = summary?.worktree,
+            allowLatePlan = summary?.supportsTargetedRetry == true,
         )
     }
+    val retryFailure = sessionState.retryFailure
     val worktreeGone = worktreeGoneNext(summary, isArchived, noticeActionsById)
     val retryNoticeId = noticeActionsById.entries.firstOrNull { it.value.allowAgentSwitch }?.key
     val switchSource = workRetry ?: summary?.takeIf {
@@ -478,7 +481,7 @@ fun SessionScreen(
             null
         }
     }
-    var showRetryPicker by remember(sessionRef, retryNoticeId, agentId) { mutableStateOf(false) }
+    var showRetryPicker by remember(sessionRef, retryNoticeId, agentId, retryFailure) { mutableStateOf(false) }
     // An agent picked on a failed turn retries it at once, one picked on the limit card takes over
     // from the next message, as on the desktop.
     var pickRetries by remember(sessionRef, retryNoticeId, agentId) { mutableStateOf(true) }
@@ -494,7 +497,7 @@ fun SessionScreen(
             onSwitchAgent = { id ->
                 showRetryPicker = false
                 retryChoices.targets[id]?.let {
-                    if (pickRetries) sessionModel.retryTurn(it) else sessionModel.stageAgentSwitch(id)
+                    if (pickRetries) sessionModel.retryTurn(it, retryFailure) else sessionModel.stageAgentSwitch(id)
                 }
             },
             onDismiss = { showRetryPicker = false },
@@ -956,6 +959,7 @@ fun SessionScreen(
 
     // 各类菜单、弹窗与状态
     var showTitleMenu by remember { mutableStateOf(false) }
+    var titleRetry by remember(sessionRef) { mutableStateOf(retryFailure) }
     var showPanelsSheet by remember { mutableStateOf(false) }
     var showOutlineSheet by remember { mutableStateOf(false) }
     var showBranchesSheet by remember { mutableStateOf(false) }
@@ -1180,7 +1184,10 @@ fun SessionScreen(
             subtitle = topBarSubtitle,
             isSubSession = !parentId.isNullOrBlank(),
             onBack = onBack,
-            onTitleClick = { showTitleMenu = true },
+            onTitleClick = {
+                titleRetry = retryFailure
+                showTitleMenu = true
+            },
             onPanelsClick = {
                 if (onOpenWorkbench != null) {
                     onOpenWorkbench()
@@ -1733,7 +1740,7 @@ fun SessionScreen(
                                         entry = entry.entry,
                                         actions = noticeActionsById[entry.entry.id] ?: NoticeCardActions(),
                                         actionBusy = sessionState.noticeActionBusy,
-                                        onRetry = { sessionModel.retryTurn() },
+                                        onRetry = { sessionModel.retryTurn(failure = retryFailure) },
                                         onSwitchAgent = if (!retryChoices?.targets.isNullOrEmpty()) {
                                             {
                                                 pickRetries = true
@@ -1742,7 +1749,7 @@ fun SessionScreen(
                                         } else null,
                                         backupName = retryChoices?.backup?.name,
                                         onRetryWithBackup = retryChoices?.backup?.let { account ->
-                                            { sessionModel.retryTurn(RetrySwitchAgent(account.agentId, account.options)) }
+                                            { sessionModel.retryTurn(RetrySwitchAgent(account.agentId, account.options), retryFailure) }
                                         },
                                         onResume = { sessionModel.resumeTurn() },
                                         onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
@@ -2444,7 +2451,7 @@ fun SessionScreen(
                             onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
                             backup = limitBackup,
                             onRetryWithBackup = { account ->
-                                sessionModel.retryTurn(RetrySwitchAgent(account.agentId, account.options))
+                                sessionModel.retryTurn(RetrySwitchAgent(account.agentId, account.options), retryFailure)
                             },
                             retrying = sessionState.retryingTurn,
                         )
@@ -2738,7 +2745,7 @@ fun SessionScreen(
             },
             onRetry = {
                 showTitleMenu = false
-                sessionModel.retryTurn()
+                sessionModel.retryTurn(failure = titleRetry)
             },
             onExport = {
                 showTitleMenu = false
