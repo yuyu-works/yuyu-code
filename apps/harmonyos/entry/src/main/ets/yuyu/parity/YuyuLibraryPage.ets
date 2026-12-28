@@ -1,4 +1,4 @@
-import { formatTerminalNameList } from '@yuyu/kit';
+import { formatTerminalNameList, workflowStepAt } from '@yuyu/kit';
 import type { ArtifactSummary, MarketplaceInstalledItem, TaskViewSummary } from '@yuyu/kit';
 import { ArtifactPreview } from '../../components/ArtifactPreview';
 import { GlassButton, TitlePill } from '../../components/GlassParts';
@@ -222,7 +222,7 @@ export struct YuyuLibraryPage {
     }
     if (line.stand === 'stopped') return this.stopNote(line);
     if (task.at === undefined || (task.status !== 'running' && task.status !== 'unknown')) return line.workflow;
-    const step = w.step.replace('{at}', String(task.at)).replace('{count}', String(task.steps.length));
+    const step = w.step.replace('{at}', String(workflowStepAt(task))).replace('{count}', String(task.steps.length));
     const what = task.needsYou ? w.review : line.step;
     return line.workflow + ' · ' + step + (what ? (this.strings.language === 'zh-CN' ? '：' : ', ') + what : '');
   }

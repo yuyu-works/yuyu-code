@@ -3874,7 +3874,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
   // A note for the running steps and every later one.
-  'tasks.note': { params: { taskId: string; text: string }; result: TaskView }
+  'tasks.note': { params: { taskId: string; text: string; requestId?: string }; result: TaskView }
   // Who does a step for this task only; null goes back to what the workflow's page says.
   'tasks.pin': {
     params: { taskId: string; stepId: string; pick: StepPick | null }

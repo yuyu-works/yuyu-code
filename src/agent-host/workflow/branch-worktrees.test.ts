@@ -151,6 +151,46 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(saves).toBe(1)
   })
 
+  it('keeps every worktree and branch of a stopped task, clean ones too', async () => {
+    const main = worktree('task')
+    const merged = worktree('merged', 'task')
+    const clean = worktree('clean', 'task')
+    const dirty = worktree('dirty', 'task')
+    const gone = worktree('gone', 'task')
+    await writeFile(path.join(dirty.path, 'draft.txt'), 'draft\n')
+    git(repo, 'worktree', 'remove', gone.path)
+    const record = task(
+      lane('main', main, 'open'),
+      lane('l1', merged, 'merged'),
+      lane('l2', clean, 'abandoned'),
+      lane('l3', dirty, 'abandoned'),
+      lane('l4', gone, 'abandoned'),
+    )
+    record.status = 'cancelled'
+
+    await branches.clean(record)
+    // The next start looks again.
+    await branches.reconcile()
+
+    for (const kept of [main, merged, clean, dirty]) expect(await isThere(kept.path)).toBe(true)
+    expect(record.lanes.map((entry) => entry.state)).toEqual([
+      'open',
+      'merged',
+      'abandoned',
+      'abandoned',
+      'removed',
+    ])
+    expect(keptWorktrees(record).map((entry) => entry.lane)).toEqual(['l3'])
+    expect(git(repo, 'branch', '--format=%(refname:short)').split('\n').sort()).toEqual([
+      'clean',
+      'dirty',
+      'gone',
+      'main',
+      'merged',
+      'task',
+    ])
+  })
+
   it('removes a kept worktree only as the user was shown it', async () => {
     const dirty = worktree('dirty')
     await writeFile(path.join(dirty.path, 'draft.txt'), 'draft\n')

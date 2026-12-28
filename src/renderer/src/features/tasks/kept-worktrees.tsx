@@ -78,21 +78,16 @@ export function KeptWorktreesCard({ view }: { view: TaskView }) {
   const kept = view.keptWorktrees ?? []
   if (kept.length === 0) return null
   return (
-    <div className="shrink-0 border-b border-(--border-subtle) px-5 py-2.5">
-      <div
-        data-thread-column=""
-        className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2 rounded-xl bg-(--thread-card) px-3.5 py-2.5 shadow-(--thread-card-shadow)"
-      >
-        <span className="inline-flex items-center gap-1.5 text-small font-semibold text-primary">
-          <Glyph icon={Folder01Icon} size={14} />
-          <span>{t('kept.title', { count: kept.length })}</span>
-        </span>
-        <ul className="flex max-h-48 min-w-0 flex-col gap-2 overflow-y-auto">
-          {kept.map((entry) => (
-            <KeptRow key={entry.lane} view={view} kept={entry} />
-          ))}
-        </ul>
-      </div>
-    </div>
+    <section className="k-wfp__kept">
+      <h3>
+        <Glyph icon={Folder01Icon} size={14} />
+        {t('kept.title', { count: kept.length })}
+      </h3>
+      <ul>
+        {kept.map((entry) => (
+          <KeptRow key={entry.lane} view={view} kept={entry} />
+        ))}
+      </ul>
+    </section>
   )
 }

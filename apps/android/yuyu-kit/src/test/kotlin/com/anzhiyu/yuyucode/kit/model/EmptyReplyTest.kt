@@ -107,6 +107,13 @@ class EmptyReplyTest {
     }
 
     @Test
+    fun `is not hidden by a workflow's result, before its end or after it`() {
+        val result = entry("task_delivery", more = """"taskId":"t1","title":"Export audit","status":"done","steps":1,"durationMs":1""")
+        assertEquals(true, isEmpty(user(), result, agent("\\n"), end()))
+        assertEquals(true, retry(user(), agent("\\n"), end(), result))
+    }
+
+    @Test
     fun `waits for background work of the latest turn`() {
         val waiting = """"waitingBackground":true"""
         assertNull(retry(user(), end(), session = waiting))

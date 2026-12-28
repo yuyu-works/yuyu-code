@@ -286,8 +286,10 @@ export const sheetsIn = () => readdirSync(ets, { recursive: true }).filter((file
   });
 });
 
-/** The live child, including state initialized by its actual parent and aboutToAppear. */
-export function mountedComponent(page, component) {
+/** The live children, including state initialized by their actual parent and aboutToAppear. */
+export function mountedComponents(page, component) {
   draw(page);
-  return [...mounted.get(page).values()].find(child => child instanceof component.struct);
+  return [...mounted.get(page).values()].filter(child => child instanceof component.struct);
 }
+
+export const mountedComponent = (page, component) => mountedComponents(page, component)[0];

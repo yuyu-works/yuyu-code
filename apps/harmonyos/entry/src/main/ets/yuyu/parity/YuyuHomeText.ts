@@ -1,7 +1,6 @@
 export interface HomeWords {
   less: string;
   more: string;
-  started: string;
   notReached: string;
   read: string;
   pin: string;
@@ -43,7 +42,7 @@ export interface HomeWords {
 const zh: HomeWords = {
   read: '已读', pin: '置顶', unpin: '取消置顶', archive: '归档', remove: '删除',
   onlyHost: '仅查看这台电脑', display: '显示选项', idleBots: '清理闲置 Bot', mainChat: '设为主对话', pullRequest: '打开 PR',
-  started: '从这里开始', notReached: '还没到', less: '收短', more: '展开', pinned: '已置顶', projects: '项目', noProject: '无项目', main: '主对话', chat: '对话',
+  notReached: '还没到', less: '收短', more: '展开', pinned: '已置顶', projects: '项目', noProject: '无项目', main: '主对话', chat: '对话',
   newChat: '新建对话', newSession: '新建会话', loading: '正在读取', failed: '没读到会话',
   empty: '还没有会话', hidden: '显示空项目', pair: '添加电脑', pairingFailed: '没读到配对信息',
   offline: '离线', unreachable: '连不上这台电脑', reconnecting: '正在重连', direct: '内网', relay: '中继',
@@ -55,7 +54,7 @@ const en: HomeWords = {
   read: 'Read', pin: 'Pin', unpin: 'Unpin', archive: 'Archive', remove: 'Delete',
   onlyHost: 'Only this computer', display: 'Display options', idleBots: 'Clean up idle Bots',
   mainChat: 'Make main chat', pullRequest: 'Open PR',
-  started: 'Started here', notReached: 'Not reached', less: 'Show fewer', more: 'Show more', pinned: 'Pinned', projects: 'Projects', noProject: 'No project', main: 'Main chat', chat: 'Chat',
+  notReached: 'Not reached', less: 'Show fewer', more: 'Show more', pinned: 'Pinned', projects: 'Projects', noProject: 'No project', main: 'Main chat', chat: 'Chat',
   newChat: 'New chat', newSession: 'New session', loading: 'Loading', failed: 'Couldn’t read sessions',
   empty: 'No sessions yet', hidden: 'Show empty projects', pair: 'Add computer', pairingFailed: 'Couldn’t read pairings',
   offline: 'Offline', unreachable: 'Can’t connect to this computer', reconnecting: 'Reconnecting',
@@ -100,11 +99,6 @@ export function homeOther(running: number, waiting: number, fresh: number, langu
   if (waiting) labels.push(homeWaiting(waiting, language));
   if (fresh) labels.push(zh ? fresh + ' 个有新结果' : fresh + ' new');
   return labels;
-}
-
-export function homeStep(at: number, total: number, language: string): string {
-  if (language === 'zh-CN') return at > 0 ? '第 ' + at + ' 步，共 ' + total + ' 步' : total + ' 步';
-  return at > 0 ? 'Step ' + at + ' of ' + total : total + (total === 1 ? ' step' : ' steps');
 }
 
 export function homeChildren(n: number, language: string, kind: 'session' | 'member' | 'agent',

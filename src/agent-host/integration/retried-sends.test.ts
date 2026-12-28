@@ -1,6 +1,7 @@
 // A request to another computer whose answer was lost and that is sent again, also to a host that
 // restarted in between (#10368): it runs once and is answered as the first was.
 
+import type { TaskSummary } from '@shared/workflow'
 import { afterEach, expect, it, vi } from 'vitest'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
@@ -118,6 +119,18 @@ const PATHS: Record<string, Path> = {
       }),
     answer: idOf,
     ran: async (window) => (await window.request('tasks.list', undefined)).length,
+  },
+  'tasks.note': {
+    send: async (window, at, requestId) => {
+      const [task] = await window.request('tasks.list', undefined)
+      const { id } = task ?? ((await PATHS['tasks.start']!.send(window, at, 'r0')) as TaskSummary)
+      return window.request('tasks.note', { taskId: id, text: 'Mind the changelog', requestId })
+    },
+    answer: idOf,
+    ran: async (window) => {
+      const [task] = await window.request('tasks.list', undefined)
+      return (await window.request('tasks.get', { taskId: task!.id })).notes.length
+    },
   },
   'sessions.create': {
     send: (window, { project }, requestId) =>
