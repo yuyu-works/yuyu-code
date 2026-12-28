@@ -4,11 +4,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { remoteDesktopSwitch, type RemoteDesktopHostStatus } from '@shared/remote-desktop'
-import { PRIVACY_SCREEN } from '@shared/yuyu/features'
+import { offersPrivacyScreen } from '@shared/remote-desktop-privacy'
 import type { GroupDef, RowDef } from '@renderer/features/settings/model'
 import { GroupNote } from '@renderer/features/settings/rows'
 import { permissionDescription } from '@renderer/lib/mac-permissions'
-import { isMac } from '@renderer/lib/platform'
+import { isMac, platform } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { PrivacyControl } from './privacy-control'
@@ -91,7 +91,8 @@ export function useRemoteDesktopRows(here: boolean): RowDef[] {
   const on = useSettingsStore((s) => s.loaded && remoteDesktopSwitch(s.settings) === true)
   const reachable = useSettingsStore((s) => s.settings.remote.enabled)
   const [status, setStatus] = useOwnStatus(here, on)
-  const privacy = usePrivacyInfo(PRIVACY_SCREEN && here && on)
+  const privacyEnabled = offersPrivacyScreen(platform)
+  const privacy = usePrivacyInfo(privacyEnabled && here && on)
   if (!here) return []
 
   const noProgram = status !== null && !status.installed
@@ -152,7 +153,7 @@ export function useRemoteDesktopRows(here: boolean): RowDef[] {
       group,
       render: () => <Quality label={t('remote.remoteDesktop.quality.name')} />,
     },
-    ...(PRIVACY_SCREEN && privacy.supported
+    ...(privacyEnabled && privacy.supported
       ? [
           {
             id: 'remote-desktop-privacy',

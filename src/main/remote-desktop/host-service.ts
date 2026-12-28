@@ -116,8 +116,10 @@ import {
 } from './display-wake'
 import { lockHostScreen, type ScreenLocker } from './screen-lock'
 import { ScreenLockNotices } from './screen-lock-notices'
-import { PRIVACY_SCREEN } from '@shared/yuyu/features'
-import type { RemoteDesktopPrivacyNoticeCode } from '@shared/remote-desktop-privacy'
+import {
+  offersPrivacyScreen,
+  type RemoteDesktopPrivacyNoticeCode,
+} from '@shared/remote-desktop-privacy'
 import type { PrivacyPass } from './privacy-cover'
 import { PrivacyScreen } from './privacy-screen'
 import { RemoteDrag } from './window-drag'
@@ -401,10 +403,11 @@ export class RemoteDesktopHostService {
       this.ownsBridge = true
     }
 
+    const privacyEnabled = offersPrivacyScreen(this.platform)
     this.privacy = new PrivacyScreen<ViewerRecord>(
       async () => {
         const { program, supported } = this.deps
-        if (!PRIVACY_SCREEN || !supported || !program || !this.isTurnedOn() || this.disposed) return
+        if (!privacyEnabled || !supported || !program || !this.isTurnedOn() || this.disposed) return
         await this.permissions.start(program)
         if (!this.disposed) return this.bridge.cover
         return undefined
@@ -413,7 +416,7 @@ export class RemoteDesktopHostService {
       async () => (await import('./privacy-picture-system')).localPictures(),
       (message) => this.log.warn(message),
       {
-        channel: () => (PRIVACY_SCREEN ? this.bridge.cover : undefined),
+        channel: () => (privacyEnabled ? this.bridge.cover : undefined),
         viewers: () => [...this.viewers.values()],
         windows: this.platform === 'win32',
         lock: this.lockScreen,
