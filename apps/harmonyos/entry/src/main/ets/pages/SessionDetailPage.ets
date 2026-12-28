@@ -3251,7 +3251,7 @@ export struct SessionDetailPage {
           thread: this.store.activeThread,
           host: this.store.activeHost,
           hostSessions: this.store.allHostSessions(this.resolvedHostId()),
-          boardLive: this.store.isLive(this.sessionId),
+          board: this.store.boardWork(this.sessionId),
           parentSession: this.parentSessionSummary(),
           agentDisplayName: this.store.agentNameForHost(
             this.resolvedHostId(), this.store.activeThread.agentId || this.store.activeSummary?.agentId || ''),

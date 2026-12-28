@@ -79,6 +79,21 @@ function report(client, stillRunning) {
   return client.receive({ type: 'event', event: { type: 'session.summary', summary } }).summary;
 }
 
+test('cleared host report overrides stale descendants but keeps approvals and old hosts', () => {
+  const client = new LiveSessions('h', 'Mac');
+  const rows = [agent('a'), agent('b', 'a', { status: 'starting' })];
+  const work = (still, extra = []) => sessionBoardWork([...rows, report(client, still), ...extra], 'h/p',
+    { sessionId: 'h/p', background: [{ ...task, status: 'stopped' }] }, true);
+  assert.equal(work(undefined).agentCount, 2);
+  assert.equal(work(null).hasWork, false);
+  assert.deepEqual(work(null).runningAgents, []);
+  assert.deepEqual(work(null).agents, []);
+  assert.equal(work({ commands: 1, subagents: 0 }).agentCount, 0);
+  const waiting = work({ subagents: 1 }, [agent('ask', 'p', { pendingRequestCount: 1 })]);
+  assert.deepEqual(waiting.agents.map(row => row.id), ['h/ask']);
+  assert.equal(waiting.hasWork, false);
+});
+
 test('host reports fill gaps by category without counting nested approvals twice', () => {
   const client = new LiveSessions('h', 'Mac');
   const rows = [agent('a'), agent('wait', 'a', { pendingRequestCount: 1 }),
@@ -96,7 +111,8 @@ test('host reports fill gaps by category without counting nested approvals twice
   assert.equal(merged.tasks.length, 3);
   assert.equal(work(report(client, still), false).runningCount, 0);
   assert.equal(work(report(client, still), false).lastCount, 7);
-  assert.equal(work(report(client, null)).runningCount, 4);
+  assert.equal(work(report(client, undefined)).runningCount, 4);
+  assert.equal(work(report(client, null)).runningCount, 3);
   const waiting = [report(client, { subagents: 2 }), agent('a', 'p', { pendingRequestCount: 1 }), rows[1]];
   assert.equal(sessionBoardWork(waiting, 'h/p', undefined, true).hasWork, false);
 });

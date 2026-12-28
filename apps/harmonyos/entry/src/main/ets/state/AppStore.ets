@@ -349,6 +349,7 @@ import {
   encodeBase64Url,
   rawSessionIdOf,
   sessionBoardWork,
+  BackgroundTask,
   SessionBoardWork,
   RemoteAccessSettingsData,
   RemoteAccessStatusData,
@@ -12721,7 +12722,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   boardWork(id: string): SessionBoardWork {
     const hostId = id.split('/')[0];
-    return sessionBoardWork(this.allHostSessions(hostId), id, this.getThread(id), this.isLive(id));
+    const summary = this.findRoutineSession(id);
+    const rows = this.allHostSessions(hostId);
+    if (summary !== undefined && this.routineSessions.has(id)) rows.push(summary);
+    // Routine runs can be watched without making the rest of their session editable.
+    const thread = this.threads[id];
+    const live = summary?.hostId === hostId && this.hostOnline(hostId) && this.clients.has(hostId) &&
+      this.readySession === id && thread?.sessionId === id;
+    return sessionBoardWork(rows, id, thread, live);
   }
 
   allHostSessions(hostId: string): SessionSummary[] {
@@ -13257,6 +13265,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async stopBackgroundTask(fullSessionId: string, taskId: string): Promise<boolean> {
+    const work = this.boardWork(fullSessionId);
+    if (!work.live || !work.tasks.some((task: BackgroundTask): boolean => task.id === taskId && task.status === 'running')) {
+      return false;
+    }
     const target = this.target(fullSessionId);
     if (target === undefined) return false;
     return this.call(fullSessionId, target, target.client.wire.stopTask(target.id, taskId));

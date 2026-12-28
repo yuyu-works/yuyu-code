@@ -381,3 +381,59 @@ test('the end of a routine run is told once, and an old run sent again changes n
   assert.equal(store.routines[0].lastRun.id, 'c');
   assert.deepEqual(store.routineRunsFor('h1', 'r1').map((r) => r.id), ['c', 'b', 'a']);
 });
+
+test('routine board uses its own connected host, ready thread and separate summary', async () => {
+  const { store, hosts } = connect('h1', 'h2');
+  const id = 'h2/run';
+  store.routineSessions.set(id, { ...summary(id), hostId: 'h2', origin: 'routine', stillRunning: { subagents: 2 } });
+  store.activeSessionId = id;
+  store.threads[id] = {
+    sessionId: id, entries: [], queuedMessages: [],
+    background: [{ id: 'job', title: 'Build', status: 'running', kind: 'shell' }],
+  };
+  const board = () => store.boardWork(id);
+  assert.equal(store.findSession(id), undefined);
+  assert.equal(board().live, false);
+  store.readySession = 'h1/run';
+  assert.equal(board().live, false);
+  store.readySession = id;
+  assert.equal(board().live, true);
+  assert.equal(board().runningCount, 3);
+  assert.equal(store.isLive(id), false);
+  const { load, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
+    scaledFont: n => n, sessionStrings: () => ({ stopAction: 'Stop' }),
+  });
+  const sheet = Object.assign(new SessionPanelSheet.struct(), {
+    panel: 'board', embedded: true, sessionId: id, palette: {}, strings: { language: 'en' }, store,
+  });
+  assert.match(textOn(sheet), /Build.*Running/);
+  const stop = controls(sheet).find(c => c.label === 'Stop');
+  assert.ok(stop);
+  store.hosts[1].signal = 'reconnecting';
+  assert.equal(board().live, false);
+  assert.match(textOn(sheet), /Disconnected/);
+  assert.ok(!controls(sheet).some(c => c.label === 'Stop'));
+  stop.press();
+  assert.deepEqual(hosts.h2.asked, []);
+  store.hosts[1].signal = 'connected';
+  store.readySession = null;
+  assert.equal(board().live, false);
+  store.readySession = id;
+  store.threads[id].sessionId = 'h1/run';
+  assert.equal(board().live, false);
+  store.threads[id].sessionId = id;
+  assert.equal(board().live, true);
+  hosts.h2.answers['sessions.stopTask'] = null;
+  controls(sheet).find(c => c.label === 'Stop').press();
+  await settle();
+  assert.deepEqual(hosts.h2.asked, ['sessions.stopTask']);
+  assert.deepEqual(hosts.h1.asked, []);
+  store.threads[id].background.push({ id: 'job', title: 'Build', status: 'stopped', kind: 'shell' });
+  assert.match(textOn(sheet), /Build.*Stopped/);
+  assert.ok(!controls(sheet).some(c => c.label === 'Stop'));
+  assert.equal(await store.stopBackgroundTask(id, 'job'), false);
+  store.clients.delete('h2');
+  assert.equal(board().live, false);
+  assert.equal(store.findSession(id), undefined);
+});

@@ -403,7 +403,7 @@ export function sessionBoardWork(
   const seen = new Set<string>([root]);
   const parents: string[] = [root];
   const agents: SessionSummary[] = [];
-  const runningAgents: SessionSummary[] = [];
+  const candidates: SessionSummary[] = [];
   const waiting = new Set<string>();
   for (let i = 0; i < parents.length; i++) {
     const rows: SessionSummary[] = children.get(parents[i]) ?? [];
@@ -413,22 +413,31 @@ export function sessionBoardWork(
       seen.add(id);
       parents.push(id);
       const running = boardAgentRunning(child);
-      if (running) runningAgents.push(child);
-      else if (boardAgentWaiting(child)) waiting.add(id);
-      if (running || i === 0) agents.push(child);
+      if (running) {
+        candidates.push(child);
+      } else {
+        if (boardAgentWaiting(child)) waiting.add(id);
+        if (i === 0) agents.push(child);
+      }
     }
   }
-  agents.sort((a: SessionSummary, b: SessionSummary): number => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt));
   const byId = new Map<string, BackgroundTask>();
   if (thread?.sessionId === sessionId && thread.background !== undefined) {
     for (const task of thread.background) byId.set(task.id, task);
   }
   // The host reports the larger of two counts. Only the tree includes waiting agents.
-  const still = latest.get(root)?.stillRunning;
+  const summary = latest.get(root);
+  const still = summary?.stillRunning;
   const reported = still?.subagents ?? 0;
   const workers = thread?.sessionId === sessionId ? thread.workingSwarmSessions ?? [] : [];
   const working = workers.filter((id: string): boolean => !waiting.has(rawSessionIdOf(id, hostId))).length;
-  const agentCount = Math.max(runningAgents.length, reported - waiting.size, Math.min(reported, working));
+  // Hosts omit the field on older versions and do not report totals for sub-agent roots.
+  const agentCount = still === undefined || summary?.origin === 'subagent' ? candidates.length :
+    Math.max(reported - waiting.size, Math.min(reported, working));
+  // When flags outnumber the host's workers, there is no way to identify the stale rows.
+  const runningAgents: SessionSummary[] = candidates.length <= agentCount ? candidates : [];
+  for (const child of runningAgents) agents.push(child);
+  agents.sort((a: SessionSummary, b: SessionSummary): number => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt));
   const tasks: BackgroundTask[] = [];
   const runningTasks: BackgroundTask[] = [];
   let scheduled = 0;

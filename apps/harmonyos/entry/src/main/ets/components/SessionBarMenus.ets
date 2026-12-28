@@ -9,6 +9,7 @@ import type {
   HostModelProvider,
   HostSummary,
   ModelChoiceOptionEntry,
+  SessionBoardWork,
   SessionConfig,
   SessionPullRequest,
   SessionSummary,
@@ -24,7 +25,6 @@ import {
   isSessionRunning,
   isWorktreeLive,
   menuPullRequestsOf,
-  sessionBoardWork,
   panelChangesDisplay,
   panelSubSessionsDisplay,
   pullRequestColor,
@@ -145,7 +145,7 @@ export struct SessionBarMenuLayer {
   @Prop thread: SessionThread | undefined = undefined;
   @Prop host: HostSummary | undefined = undefined;
   @Prop hostSessions: SessionSummary[] = [];
-  @Prop boardLive: boolean = false;
+  @Prop board: SessionBoardWork | undefined = undefined;
   @Prop parentSession: SessionSummary | undefined = undefined;
   @Prop agentDisplayName: string = '';
   @Prop hostAgents: LiveAgent[] = [];
@@ -326,7 +326,8 @@ export struct SessionBarMenuLayer {
   }
 
   private boardBadge(): string {
-    const work = sessionBoardWork(this.hostSessions, this.sessionId, this.thread, this.boardLive);
+    const work = this.board;
+    if (work === undefined) return '';
     if (work.live && work.unnamed) return this.strings.language === 'zh-CN' ? '运行中' : 'Running';
     const count = work.runningCount;
     if (count <= 0) return '';
