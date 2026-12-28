@@ -81,7 +81,8 @@ describe('followLogs', () => {
     }
 
     await appendFile(path.join(dir, 'daemon.log'), `${line(10, 'live')}\n`)
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    // A busy machine needs longer than a poll or two to read the line.
+    await vi.waitFor(() => expect(seen).not.toHaveLength(0), { timeout: 4000 })
 
     controller.abort()
     await running

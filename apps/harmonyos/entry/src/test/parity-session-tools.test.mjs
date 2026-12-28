@@ -8,6 +8,7 @@ import { formatBotCount } from '../main/ets/state/BotCountText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import { mergeComposerCommands } from '../main/ets/state/ComposerInput.ts';
+import { formatCount } from '../main/ets/state/CountWords.ts';
 import { ownAnswers } from '../main/ets/state/HostSessions.ts';
 import { ThreadPlace } from '../main/ets/state/ThreadPlace.ts';
 import * as swarm from '../main/ets/state/SwarmProtocol.ts';
@@ -35,7 +36,7 @@ function partsFor(enabled) {
   const backSteps = new BackSteps();
   const parts = {
     ...kit, homeWords, teamInFront, ...botHelpers, ...place, ...motion, ...swarm, IOS_PARITY_UI: enabled, backSteps,
-    ATTACHMENT_COUNT: 10, botPauseActionKey, botActionFailedLead, formatBotCount, ownAnswers, PendingActionTracker, mergeComposerCommands, ThreadPlace, personalAgentCopy,
+    ATTACHMENT_COUNT: 10, botPauseActionKey, botActionFailedLead, formatBotCount, formatCount, ownAnswers, PendingActionTracker, mergeComposerCommands, ThreadPlace, personalAgentCopy,
     ...workflowWords, fill, returnCopy,
     ThreadRefDirectory: class { sync() {} find() { return null; } },
     accountSession: { sessionGeneration: 1 }, securityLock: { lockCount: 0, isLocked: false },
@@ -50,7 +51,7 @@ function partsFor(enabled) {
     'theme/Metrics', 'theme/PullColors', 'theme/BotStrings', 'theme/BotV2Strings', 'theme/SessionStrings',
     'theme/HomeNewSessionStrings', 'theme/ProjectStrings', 'theme/PinStrings', 'theme/WorkbenchSwarmStrings', 'components/BackStep', 'components/Scrim',
     'components/GlassParts', 'components/PopMenu', 'components/SessionBarMenus', 'components/SwarmMarks', 'components/WorkflowTabs', 'components/SessionHeader',
-    'components/BotBadges', 'components/BotAVComponents', 'yuyu/parity/YuyuBotChatHeader', 'yuyu/parity/YuyuSessionHeader',
+    'components/BotBadges', 'components/BotAVComponents', 'yuyu/parity/YuyuWaitCount', 'yuyu/parity/YuyuBotChatHeader', 'yuyu/parity/YuyuSessionHeader',
     'pages/BotChatPage', 'pages/SessionDetailPage', 'pages/Index',
   ]) Object.assign(parts, load(file + '.ets', parts));
   return parts;
@@ -135,6 +136,22 @@ for (const enabled of [false, true]) {
     assert.equal(retry(), 1);
   });
 }
+
+test('the back button counts the other sessions that wait in white on orange', () => {
+  const { page, parts, store } = fixture();
+  let waiting = 2;
+  store.waitingElsewhereCount = () => waiting;
+  const header = () => mountedComponent(page, parts.YuyuSessionHeader);
+  const count = text => textNodes(header()).find(node => node.text === text)?.set;
+  const spoken = () => mountedComponents(page, parts.GlassButton).find(button => button.icon === 'back').label;
+  assert.deepEqual([count('2').fontColor[0], count('2').backgroundColor[0]], ['Color.White', palette.attDot]);
+  assert.equal(spoken(), 'Back, 2 need you');
+  waiting = 100;
+  assert.ok(count('99+'));
+  waiting = 0;
+  assert.equal(spoken(), 'Back');
+  assert.equal(count('0'), undefined);
+});
 
 test('the title uses the page menu and system back preserves the draft, find query and scroll owner', () => {
   const { page, back } = fixture();
@@ -507,9 +524,9 @@ test('Bot headers distinguish a plain label from active and waiting work in both
     Object.assign(bar, { palette: colors, badge: 'Assistant', online: true, active: 3, waiting: 0 });
     const label = text => textNodes(bar).find(node => node.text === text).set;
     assert.equal(label('Assistant').backgroundColor[0], colors.subtle);
-    assert.equal(label('3').fontColor[0], colors.att);
+    assert.deepEqual([label('3').fontColor[0], label('3').backgroundColor[0]], [colors.att, colors.attTint]);
     bar.waiting = 2;
-    assert.equal(label('2').fontColor[0], colors.att);
+    assert.deepEqual([label('2').fontColor[0], label('2').backgroundColor[0]], ['Color.White', colors.attDot]);
   }
 });
 

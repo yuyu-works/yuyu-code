@@ -14,6 +14,7 @@ import type { ThemePalette } from '../../theme/Palette';
 import type { YuyuStrings } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { homeWords } from './YuyuHomeText';
+import { YuyuWaitCount } from './YuyuWaitCount';
 
 @Component
 export struct YuyuBotChatHeader {
@@ -248,8 +249,10 @@ export struct YuyuBotChatHeader {
             icon: !this.online ? 'wifi-off' : this.bot?.paused ? 'pause' : 'more',
             label: botStrings(this.strings.language).workbench + ' · ' + this.stateLabel(), palette: this.palette,
           }).accessibilityLevel('no-hide-descendants');
-          if (this.online && !this.bot?.paused && (this.waiting > 0 || this.active > 0)) {
-            Text((this.waiting || this.active) > 99 ? '99+' : String(this.waiting || this.active))
+          if (this.online && !this.bot?.paused && this.waiting > 0) {
+            YuyuWaitCount({ count: this.waiting, palette: this.palette });
+          } else if (this.online && !this.bot?.paused && this.active > 0) {
+            Text(this.active > 99 ? '99+' : String(this.active))
               .fontSize(TypeSize.small).fontWeight(FontWeight.Bold)
               .fontColor(this.palette.att).backgroundColor(this.palette.attTint)
               .padding({ left: 4, right: 4 }).borderRadius(10).offset({ x: -4, y: 2 })

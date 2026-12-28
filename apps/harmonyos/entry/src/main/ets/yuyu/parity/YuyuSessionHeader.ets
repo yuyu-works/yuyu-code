@@ -8,12 +8,14 @@ import { SlowConnectionBanner } from '../../components/SlowConnectionBanner';
 import { SwarmHeaderChip } from '../../components/SwarmMarks';
 import { WorkflowTabs } from '../../components/WorkflowTabs';
 import { YuyuIcon } from '../../components/YuyuIcon';
+import { formatCount } from '../../state/CountWords';
 import { BarSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import { sessionStrings } from '../../theme/SessionStrings';
 import type { YuyuStrings } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { workflowRingStates, workflowTabSpoken, workflowTabText } from '../YuyuWorkflowWords';
+import { YuyuWaitCount } from './YuyuWaitCount';
 
 /** The page owns the menus, search and editor. The shell owns both the tools drawer and the docked workbench. */
 @Component
@@ -233,15 +235,13 @@ export struct YuyuSessionHeader {
           Stack({ alignContent: Alignment.TopEnd }) {
             GlassButton({
               icon: 'back', label: this.strings.back + (this.waitingElsewhere > 0 ? ', ' +
-                sessionStrings(this.strings.language).needsYouCount.replace('{count}', String(this.waitingElsewhere)) : ''),
+                formatCount(this.waitingElsewhere, sessionStrings(this.strings.language).needsYouCount,
+                  sessionStrings(this.strings.language).needYouCount) : ''),
               buttonSize: BarSize.button, palette: this.palette,
               isDark: this.isDark, onTap: (): void => this.onBack(),
             });
             if (this.waitingElsewhere > 0) {
-              Text(this.waitingElsewhere > 99 ? '99+' : String(this.waitingElsewhere))
-                .fontSize(TypeSize.small).fontWeight(FontWeight.Bold).fontColor(this.palette.att)
-                .padding({ left: 5, right: 5, top: 1, bottom: 1 }).backgroundColor(this.palette.attTint)
-                .borderRadius(12).offset({ x: 4, y: -3 }).hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
+              YuyuWaitCount({ count: this.waitingElsewhere, palette: this.palette, overEdge: true });
             }
           }
         } else {
