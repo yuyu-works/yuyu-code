@@ -855,6 +855,7 @@ import { UsageFeed } from './UsageFeed';
 import { UsageLimitsFeed } from './UsageLimitsFeed';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
 import type { SubscriptionChange } from './UsageSubscriptions';
+import { WorkflowNote, workflowNoteId, WorkflowStepOver } from './WorkflowNote';
 import type { UsageLimitsFeedState, UsageLimitsPhase, UsageLimitsSpendCode } from './UsageLimitsFeed';
 import type { UsageLimitsCards, UsageLimitsHost, UsageLimitsPlace } from './UsageLimitsModel';
 import { UsageCalendar } from './UsageCalendar';
@@ -3905,6 +3906,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private removeTaskLocal(hostId: string, taskId: string): void {
     const key = `${hostId}/${taskId}`;
+    this.forgetWorkflowNote(hostId, taskId);
     this.taskViewLoadedAt.delete(key);
     this.tasks = this.tasks.filter((t: TaskSummary): boolean => !(t.hostId === hostId && t.id === taskId));
     if (this.taskViews[key] !== undefined) {
@@ -4299,7 +4301,31 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     throw new Error('Missing task view');
   }
 
-  readonly workflowDrafts: Map<string, string> = new Map();
+  private readonly workflowNotes: Map<string, WorkflowNote> = new Map();
+  /** Grows with every change of one that was not typed. */
+  workflowNoteRevision: number = 0;
+
+  /** What is typed to a workflow's steps, for who uses its computer now. */
+  workflowNote(hostId: string, taskId: string): WorkflowNote {
+    const id = workflowNoteId(hostId, taskId, this.workflowOwner());
+    let note = this.workflowNotes.get(id);
+    if (note === undefined) {
+      const changed = (): void => { this.workflowNoteRevision++; };
+      note = new WorkflowNote(id, this.drafts, (scope: string, requestId: string): Promise<boolean> =>
+        this.checkSend(hostId, scope, requestId), (): string => util.generateRandomUUID(), changed);
+      this.workflowNotes.set(id, note);
+      // Told too when one that could not be read is read after all.
+      this.tileWatchers.set(id, changed);
+    }
+    return note;
+  }
+
+  private forgetWorkflowNote(hostId: string, taskId: string): void {
+    const id = workflowNoteId(hostId, taskId, this.workflowOwner());
+    this.workflowNotes.delete(id);
+    this.tileWatchers.delete(id);
+    void this.drafts.discard(id);
+  }
 
   async resolveWorkflowSource(hostId: string, id: string): Promise<SessionSummary | null | undefined> {
     const client = this.clients.get(hostId);
@@ -4338,16 +4364,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return true;
   }
 
-  /** Tells the step at work something in its own session. False once the workflow is past that step. */
-  async queueStepMessage(hostId: string, taskId: string, stepId: string, text: string): Promise<boolean> {
-    const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) return false;
-    const view = (await client.call(client.wire.getTask(taskId))).taskView;
-    if (!view || this.clients.get(hostId) !== client) return false;
-    this.upsertTaskView(hostId, view);
-    if (!activeWorkflow(view.summary) || workflowNoteSession(view.summary) !== stepId) return false;
-    await client.call(client.wire.queueText(stepId, text));
-    return true;
+  /**
+   * Tells the step at work what is typed to it, in its own session, or without one the workflow
+   * itself. Returns where it went, undefined when nothing did. Throws `WorkflowStepOver` once the
+   * workflow is past that step.
+   */
+  async sendWorkflowNote(hostId: string, taskId: string, stepId: string): Promise<string | undefined> {
+    const note = this.workflowNote(hostId, taskId);
+    if (!this.prepareDraftSend(workflowNoteId(hostId, taskId, this.workflowOwner()))) return undefined;
+    const client = this.requireHostClient(hostId);
+    // Whoever uses the computer by the time it answers did not write this.
+    const mine = this.hostWriteGuard(hostId);
+    return await note.send(async (): Promise<string> => {
+      if (stepId.length === 0) return taskId;
+      const view = (await client.call(client.wire.getTask(taskId))).taskView;
+      if (view === undefined) throw new Error('Missing task view');
+      if (this.clients.get(hostId) === client) this.upsertTaskView(hostId, view);
+      if (!activeWorkflow(view.summary) || workflowNoteSession(view.summary) !== stepId) throw new WorkflowStepOver();
+      return stepId;
+    }, async (words: string, requestId: string): Promise<void> => {
+      if (!mine()) throw new HostRequestNotStarted('offline');
+      if (stepId.length === 0) await this.addTaskNote(hostId, taskId, words, requestId);
+      else await client.call(client.wire.queueText(stepId, words, [], [], requestId));
+    });
   }
 
   async cancelTask(hostId: string, taskId: string): Promise<TaskViewSummary> {
@@ -4362,10 +4401,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     throw new Error('Missing task view');
   }
 
-  async addTaskNote(hostId: string, taskId: string, text: string): Promise<TaskViewSummary> {
+  private async addTaskNote(hostId: string, taskId: string, text: string, requestId: string): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.addTaskNote(taskId, text));
+    const res = await client.call(client.wire.addTaskNote(taskId, text, requestId));
     if (res.taskView !== undefined) {
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
@@ -11825,7 +11864,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.subSessions = [];
     this.archivedSessions = [];
     this.tasks = [];
-    this.workflowDrafts.clear();
     this.taskSessions = [];
     this.taskViews = {};
     this.threads = {};

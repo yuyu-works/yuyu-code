@@ -8,6 +8,7 @@ import { buildArtifactConsentAnswerParams } from '../main/ets/state/ArtifactsPro
 import { buildPluginTokenParams } from '../main/ets/state/MarketplaceProtocol.ts';
 import { HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import { shouldLeaveOverviewDetail } from '../main/ets/state/OverviewDecisionNote.ts';
+import { WorkflowStepOver } from '../main/ets/state/WorkflowNote.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { openApp } from './app-store.mjs';
 import { workflowParts } from './workflow-parts.mjs';
@@ -422,7 +423,10 @@ test('a line for a step is sent only while that step can take it, also when it w
     ['running', { status: 'cancelled' }, false], ['running', { from: { sessionId: 'build' } }, false],
   ]) {
     const { store, sent } = await connected(true, { ...task, steps: steps(state), ...more });
-    assert.equal(await store.queueStepMessage('h1', 't', 'build', 'Check'), taken, state + JSON.stringify(more));
+    store.workflowNote('h1', 't').write('Check');
+    const went = await store.sendWorkflowNote('h1', 't', 'build').catch(error => error);
+    assert.equal(went === 'build', taken, state + JSON.stringify(more));
+    assert.equal(went instanceof WorkflowStepOver, !taken);
     assert.deepEqual(sent.filter(({ request }) => request.method === 'sessions.queue')
       .map(({ request }) => request.params.sessionId), taken ? ['build'] : []);
     // What the computer said meanwhile is on the page.

@@ -2829,8 +2829,10 @@ export class LiveSessions {
   cancelTask(taskId: string): LiveSessionRequest {
     return this.request('tasks.cancel', { taskId: identifier(taskId) });
   }
-  addTaskNote(taskId: string, noteText: string): LiveSessionRequest {
-    return this.request('tasks.note', { taskId: identifier(taskId), text: noteText });
+  addTaskNote(taskId: string, noteText: string, requestId?: string): LiveSessionRequest {
+    const params: WireObject = { taskId: identifier(taskId), text: noteText };
+    if (requestId !== undefined) params.requestId = requestId;
+    return this.request('tasks.note', params);
   }
   pinTaskStep(taskId: string, stepId: string, pick: StepPick | null): LiveSessionRequest {
     return this.request('tasks.pin', {
