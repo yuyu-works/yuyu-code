@@ -733,6 +733,7 @@ fun OverviewScreen(
                         }
 
                         OverviewTab.PANORAMA -> OverviewPanoramaView(
+                            app = app,
                             isWide = isWide,
                             scopedHosts = scopedHostPairs,
                             effectiveHostFilter = effectiveHostFilter,
