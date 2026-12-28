@@ -82,11 +82,17 @@ struct AnswerTitle: View {
 /// Answers side by side, or one under the other where their words would not fit.
 struct AnswerRow<Content: View>: View {
   @ViewBuilder let content: Content
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: 10) { content }
-      VStack(spacing: 8) { content }
+    if typeSize.isAccessibilitySize {
+      // The combined width can fit even when the longer answer overflows its half.
+      AnswerPairLayout(horizontalSpacing: 10, mainFirstWhenStacked: false) { content }
+    } else {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) { content }
+        VStack(spacing: 8) { content }
+      }
     }
   }
 }

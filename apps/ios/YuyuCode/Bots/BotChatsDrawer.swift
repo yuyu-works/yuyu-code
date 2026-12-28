@@ -238,6 +238,7 @@ struct BotChatsDrawer: View {
         let count = tab == .chats ? chats : tab == .dispatched ? work : archived
         Text(count, format: .number).fontWeight(.regular).foregroundStyle(Palette.ink3).monospacedDigit()
       }
+      .font(Typography.scaled(14, .medium, relativeTo: .subheadline, maximumPointSize: 18))
       .lineLimit(1).minimumScaleFactor(0.7).accessibilityElement(children: .combine)
     }
     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 10).plainRow()

@@ -777,11 +777,16 @@ final class AppModel {
   private func followAccount() {
     followAccountTask?.cancel()
     let statuses = account.statuses()
+    let initialAccountId = account.signedInId.value
     followAccountTask = Task { [weak self] in
       var signedIn: Bool?
-      var accountId = self?.account.signedInId.value
+      var accountId = initialAccountId
       for await status in statuses {
         guard let self, !Task.isCancelled else { return }
+        let id = status.account?.profile.id
+        if status != .signingIn, accountId != nil, id != accountId {
+          NotificationsModel.shared.clearSubscriptionAlerts()
+        }
         pairingLinks.accountChanged()
         teams.follow(status)
         let now = status.account != nil
@@ -790,7 +795,6 @@ final class AppModel {
         await account.regions.setActive(now && account.relayOn && relayAllowed)
         if signedIn == false && now { allHosts.forEach { host in Task { await host.remote?.retry() } } }
         // Hosts of another account than this one end their connections; the others are tried again.
-        let id = status.account?.profile.id
         if status != .signingIn && id != accountId {
           for host in allHosts { host.isolateHeldShares(for: id) }
           // What was queued while signed out waits for a computer this iPhone keeps after signing in.
@@ -2396,6 +2400,9 @@ final class AppModel {
   /// as on first launch.
   func remove(_ host: HostModel) {
     if isSample { return turnDown() }
+    if let signer = knownHosts.hosts.first(where: { $0.id == host.id })?.signingId {
+      NotificationsModel.shared.clearSubscriptionAlerts(signedBy: signer)
+    }
     // Retire the stored pairing before waiting for notification deregistration.
     if host.remote != nil {
       do {

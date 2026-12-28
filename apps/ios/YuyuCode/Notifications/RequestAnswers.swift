@@ -474,8 +474,52 @@ extension NotificationsModel {
     return true
   }
 
+  private func openSubscription(_ notice: PushNotice) async {
+    guard YuyuBrand.SUBSCRIPTION_DATES else { return }
+    let tap = SubscriptionAlertTap()
+    subscriptionTap = tap
+    defer { if subscriptionTap === tap { subscriptionTap = nil } }
+    let app = await attachedApp()
+    guard let host = host(signedAs: notice.host) else { return }
+    let owner = app.account.pairingAccount
+    let store = app.knownHosts
+    let destination = await tap.destination(
+      for: notice, store: store, owner: owner,
+      observeNavigation: {
+        _ = app.section
+        _ = app.paths
+        _ = app.selection
+        _ = app.hostFilter
+        _ = app.newSession
+        _ = app.pairing
+        _ = app.remoteDesktop
+        _ = app.teams.shown
+        _ = app.teams.flow
+      }
+    ) { timeout in
+      try await BackgroundResponder.withHostClient(signingHostId: notice.host, app: app, timeout: timeout) {
+        client, _, checkHost in
+        let profiles = try await SubscriptionAlertTap.profiles(from: client)
+        try await checkHost()
+        return profiles
+      }
+    }
+    guard app.knownHosts === store, app.account.pairingAccount === owner, owner.isCurrent,
+      self.host(signedAs: notice.host) === host
+    else { return }
+    switch destination {
+    case .agent(let hostId, let agentId):
+      app.popToRoot()
+      app.open(.manage(hostId, .agent(agentId)))
+    case .usage(let hostId):
+      app.openExternalUsage(hostId: hostId)
+    case nil: break
+    }
+  }
+
   /// 打开通知对应的目标页面：按会话归属合成返回栈，套餐限额与例行任务暂停切至对应 Tab。
   func open(_ notice: PushNotice) async {
+    if notice.kind == .subscriptionExpiry { return await openSubscription(notice) }
     let app = await attachedApp()
     guard let host = host(signedAs: notice.host) else { return }
     switch notice.kind {
@@ -485,15 +529,6 @@ extension NotificationsModel {
     case .deviceJoined:
       app.popToRoot()
       return app.open(.host(host.id))
-    case .subscriptionExpiry:
-      guard YuyuBrand.SUBSCRIPTION_DATES else { return }
-      if let id = notice.agentId {
-        app.popToRoot()
-        app.open(.manage(host.id, .agent(id)))
-      } else {
-        app.openExternalUsage(hostId: host.id)
-      }
-      return
     case .planLimit:
       app.openExternalUsage(hostId: host.id)
       return
