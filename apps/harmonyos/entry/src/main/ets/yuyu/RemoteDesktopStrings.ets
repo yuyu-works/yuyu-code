@@ -204,7 +204,7 @@ const ZH_DESKTOP: DesktopStrings = {
   unsupported: '请先在电脑上更新 %s，再使用远程桌面。',
   install: '请在电脑的设置中安装远程桌面插件，再到「远程访问」中开启远程桌面。',
   enable: '请在电脑的「设置 › 远程访问」中开启远程桌面。',
-  permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖），然后重试。',
+  permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），然后重试。',
   checking: '正在检查电脑设置…',
   opening: '正在连接…',
   reconnecting: '正在重连…',
