@@ -14,6 +14,7 @@ import {
 } from '../process-tree'
 import { findWindowsExecutable } from './executable'
 import {
+  type GitConfigFs,
   hardenGitExec,
   isGitExecutable,
   NETWORK_GIT_SUBCOMMANDS,
@@ -163,6 +164,8 @@ export interface CreateExecOptions {
   control?: ProcessControl
   /** Replaces child_process.execFile, for tests. */
   runFile?: ExecFileFn
+  /** A simulated process runner uses only the filesystem supplied alongside it. */
+  gitConfigFs?: GitConfigFs
   /** 子进程并发信号量上限，默认 8；传 <= 0 时自动回退默认值。 */
   maxConcurrency?: number
   /** Waited for before a command that reaches the network, so it gets the environment of now. */
@@ -217,17 +220,21 @@ export function createExec(
     platform = process.platform,
     find = findWindowsExecutable,
     control = processControl(platform as Platform),
-    runFile = (command, args, opts, callback) => execFile(command, args, opts, callback),
+    runFile: customRunner,
     maxConcurrency,
+    gitConfigFs,
     ready,
   }: CreateExecOptions = {},
 ): ExecRunner {
+  const runFile: ExecFileFn =
+    customRunner ?? ((command, args, opts, callback) => execFile(command, args, opts, callback))
   const explicitLimit =
     typeof maxConcurrency === 'number' && Number.isFinite(maxConcurrency) && maxConcurrency >= 1
       ? Math.trunc(maxConcurrency)
       : null
   const children = new Set<ChildProcess>()
   const resolved = new Map<string, string>()
+  const shutdown = new AbortController()
   let stopped = false
   let stopping: Promise<void> | null = null
 
@@ -364,7 +371,6 @@ export function createExec(
   // On Windows the command is found here, because CreateProcess looks in the working
   // directory first and the working directory is a repository we do not trust.
   async function commandPath(file: string, env: NodeJS.ProcessEnv): Promise<string | null> {
-    if (platform !== 'win32') return file
     const key = `${file}\0${env.PATH ?? env.Path ?? ''}`
     const known = resolved.get(key)
     if (known !== undefined) return known
@@ -381,7 +387,7 @@ export function createExec(
     if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready()
     const startedAt = Date.now()
     const baseEnv = { ...getEnv(), ...CHILD_ENV, ...options.env }
-    const command = await commandPath(file, baseEnv)
+    const command = platform === 'win32' ? await commandPath(file, baseEnv) : file
     if (command === null) return failed('not-found', `${file} was not found on PATH`)
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
@@ -397,6 +403,18 @@ export function createExec(
         : poolKind === 'status'
           ? options.timeoutMs * STATUS_QUEUE_TIMEOUT_MULTIPLIER
           : options.timeoutMs)
+    // A slow volume should not occupy a child-process slot while we inspect its config.
+    const { args: execArgs, env } = isGitExecutable(file)
+      ? await hardenGitExec(args, baseEnv, options.cwd, {
+          timeoutMs: separateQueueTimeout
+            ? options.timeoutMs
+            : startedAt + options.timeoutMs - Date.now(),
+          signal: options.signal
+            ? AbortSignal.any([options.signal, shutdown.signal])
+            : shutdown.signal,
+          disk: gitConfigFs ?? (customRunner ? null : undefined),
+        })
+      : { args, env: baseEnv }
     const queueDeadline = (separateQueueTimeout ? Date.now() : startedAt) + queueTimeoutMs
     const pool = pools[poolKind]
     const priority: ExecPriority = options.priority ?? 'normal'
@@ -406,9 +424,6 @@ export function createExec(
     try {
       if (stopped) return failed('killed', 'The git service was disposed')
       if (options.signal?.aborted) return failed('killed', 'The command was aborted')
-      const { args: execArgs, env } = isGitExecutable(file)
-        ? hardenGitExec(args, baseEnv, options.cwd)
-        : { args, env: baseEnv }
       let execTimeoutMs: number
       if (separateQueueTimeout) {
         execTimeoutMs = options.timeoutMs
@@ -586,6 +601,7 @@ export function createExec(
     exec,
     killAll() {
       stopped = true
+      shutdown.abort()
       for (const pool of allPools) {
         for (const waiter of pool.waiters.splice(0)) {
           waiter.cancel(failed('killed', 'The git service was disposed'))

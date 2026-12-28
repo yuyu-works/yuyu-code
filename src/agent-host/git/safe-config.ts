@@ -1,5 +1,6 @@
 // Limit background Git reads without changing writes, transports, signing or content filters.
-import { readFileSync, statSync } from 'node:fs'
+import type { Stats } from 'node:fs'
+import * as fs from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 
@@ -225,26 +226,48 @@ export function appendGitConfig(
   return next
 }
 
+export interface GitConfigFs {
+  stat(
+    file: string,
+  ): Promise<Pick<Stats, 'isDirectory' | 'isFile' | 'size' | 'ino' | 'mtimeMs' | 'ctimeMs'>>
+  readFile(file: string, encoding: 'utf8'): Promise<string>
+}
+
+const MAX_WAIT_MS = 1000
+const BACKOFF_MS = 30_000
 type MonitorSetting = { include: string } | { program: boolean }
 const cache = new Map<string, { signature: string; settings: MonitorSetting[] }>()
 
+type Listener<T> = (result: T) => void
+const directories = new Map<string, Set<Listener<string | null>>>()
+const monitors = new Map<string, Set<Listener<boolean>>>()
+const retryAt = new Map<string, number>()
+const linkedDirs = new Map<string, string>()
+
+function remember<T>(map: Map<string, T>, key: string, value: T): void {
+  if (map.size >= MAX_CACHE_ENTRIES && !map.has(key)) map.delete(map.keys().next().value!)
+  map.set(key, value)
+}
+
 export function clearSafeGitConfigCache(): void {
   cache.clear()
+  directories.clear()
+  monitors.clear()
+  retryAt.clear()
+  linkedDirs.clear()
 }
 
 /** Parse only local monitor settings and includes, in the order Git reads them. */
-function monitorSettings(file: string): MonitorSetting[] {
+async function monitorSettings(file: string, disk: GitConfigFs): Promise<MonitorSetting[]> {
   const settings: MonitorSetting[] = []
   try {
-    const info = statSync(file)
+    const info = await disk.stat(file)
     if (!info.isFile() || info.size > MAX_CONFIG_BYTES) return settings
     const signature = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':')
     const cached = cache.get(file)
     if (cached?.signature === signature) return cached.settings
     let section = ''
-    for (let line of readFileSync(file, 'utf8')
-      .replace(/\\\r?\n/g, '')
-      .split(/\r?\n/)) {
+    for (let line of (await disk.readFile(file, 'utf8')).replace(/\\\r?\n/g, '').split(/\r?\n/)) {
       line = line.trimStart()
       if (line.startsWith('[')) {
         const header = /^\[\s*([\w-]+)(?:\s+"(?:[^"\\]|\\.)*")?\s*\]/.exec(line)
@@ -276,65 +299,150 @@ function monitorSettings(file: string): MonitorSetting[] {
         })
       }
     }
-    if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!)
-    cache.set(file, { signature, settings })
+    remember(cache, file, { signature, settings })
   } catch {
     // Missing local config leaves global settings in effect.
   }
   return settings
 }
 
-function readPointer(file: string): string | undefined {
+async function readPointer(file: string, disk: GitConfigFs): Promise<string | undefined> {
   try {
-    const stat = statSync(file)
-    if (stat.isFile() && stat.size <= 4096) return readFileSync(file, 'utf8').trim()
+    const stat = await disk.stat(file)
+    if (stat.isFile() && stat.size <= 4096) return (await disk.readFile(file, 'utf8')).trim()
   } catch {
     // Most repositories have no commondir.
   }
   return undefined
 }
 
-function findGitDir(cwd: string | undefined): string | undefined {
-  if (!cwd) return undefined
+async function findGitDir(cwd: string, disk: GitConfigFs): Promise<string | null> {
   let dir = path.resolve(cwd)
   while (true) {
     const marker = path.join(dir, '.git')
     try {
-      if (statSync(marker).isDirectory()) return marker
-      const target = /^gitdir:\s*(.+)$/.exec(readPointer(marker) ?? '')?.[1]
+      if ((await disk.stat(marker)).isDirectory()) return marker
+      const target = /^gitdir:\s*(.+)$/.exec((await readPointer(marker, disk)) ?? '')?.[1]
       if (target) return path.resolve(dir, target)
     } catch {
       // Git also accepts a working directory below the repository root.
     }
     const parent = path.dirname(dir)
-    if (parent === dir) return undefined
+    if (parent === dir) return null
     dir = parent
   }
 }
 
-function localMonitorProgram(parsed: ParsedGitInvocation): boolean {
-  const gitDir = parsed.explicitGitDir ?? findGitDir(parsed.effectiveCwd)
-  if (!gitDir) return false
-  const common = readPointer(path.join(gitDir, 'commondir'))
+async function localMonitorProgram(gitDir: string, disk: GitConfigFs): Promise<boolean> {
+  const common = await readPointer(path.join(gitDir, 'commondir'), disk)
   let program = false
   let remaining = MAX_CONFIG_FILES
-  function visit(file: string, depth: number): void {
+  async function visit(file: string, depth: number): Promise<void> {
     if (depth > MAX_INCLUDE_DEPTH || remaining-- <= 0) return
-    for (const setting of monitorSettings(file)) {
-      if ('include' in setting) visit(setting.include, depth + 1)
+    for (const setting of await monitorSettings(file, disk)) {
+      if ('include' in setting) await visit(setting.include, depth + 1)
       else program = setting.program
     }
   }
-  visit(path.resolve(gitDir, common || '.', 'config'), 0)
-  visit(path.join(gitDir, 'config.worktree'), 0)
+  await visit(path.resolve(gitDir, common || '.', 'config'), 0)
+  await visit(path.join(gitDir, 'config.worktree'), 0)
   return program
 }
 
-export function hardenGitExec(
+interface ConfigWait {
+  timeoutMs?: number
+  signal?: AbortSignal
+  disk?: GitConfigFs | null
+}
+
+// Share the underlying I/O, but release each caller on its own deadline or abort.
+// A disconnected disk may never answer, so do not retain timed-out waiters.
+function sharedRead<T>(
+  pending: Map<string, Set<Listener<T>>>,
+  key: string,
+  load: () => Promise<T>,
+  missing: T,
+  deadline: number,
+  signal?: AbortSignal,
+): Promise<T | undefined> {
+  const now = Date.now()
+  if (signal?.aborted || (retryAt.get(key) ?? 0) > now || deadline <= now) {
+    return Promise.resolve(undefined)
+  }
+  const waiting = pending.get(key) ?? new Set<Listener<T>>()
+  if (!pending.has(key)) {
+    if (pending.size >= MAX_CACHE_ENTRIES) return Promise.resolve(undefined)
+    pending.set(key, waiting)
+    const complete = (value: T) => {
+      if (pending.get(key) === waiting) pending.delete(key)
+      for (const done of waiting) done(value)
+    }
+    void load().then(complete, () => complete(missing))
+  }
+  return new Promise((resolve) => {
+    const done = (value?: T) => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      waiting.delete(done)
+      resolve(value)
+    }
+    const abort = () => done()
+    const timer = setTimeout(() => {
+      remember(retryAt, key, Date.now() + BACKOFF_MS)
+      done()
+    }, deadline - now)
+    waiting.add(done)
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
+async function disableMonitor(parsed: ParsedGitInvocation, wait: ConfigWait): Promise<boolean> {
+  const { effectiveCwd: cwd, explicitGitDir } = parsed
+  if (wait.disk === null) return false
+  const disk = wait.disk ?? fs
+  const deadline = Date.now() + Math.min(MAX_WAIT_MS, wait.timeoutMs ?? MAX_WAIT_MS)
+  let gitDir = explicitGitDir
+  if (!gitDir) {
+    if (!cwd) return false
+    const marker = path.resolve(cwd, '.git')
+    // Reuse a worktree pointer only during a pending check or its backoff.
+    const known = linkedDirs.get(marker) ?? marker
+    if ((retryAt.get(known) ?? 0) > Date.now()) return true
+    if (monitors.has(known)) gitDir = known
+    else {
+      linkedDirs.delete(marker)
+      const directory = await sharedRead(
+        directories,
+        marker,
+        () => findGitDir(cwd, disk),
+        null,
+        deadline,
+        wait.signal,
+      )
+      if (directory === null) return false
+      if (directory === undefined) return true
+      if (directory !== marker) remember(linkedDirs, marker, directory)
+      gitDir = directory
+    }
+  }
+  return (
+    (await sharedRead(
+      monitors,
+      gitDir,
+      () => localMonitorProgram(gitDir, disk),
+      false,
+      deadline,
+      wait.signal,
+    )) ?? true
+  )
+}
+
+export async function hardenGitExec(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   cwd: string | undefined,
-): { args: readonly string[]; env: NodeJS.ProcessEnv } {
+  wait: ConfigWait = {},
+): Promise<{ args: readonly string[]; env: NodeJS.ProcessEnv }> {
   const parsed = parseGitInvocation(args, cwd, env)
   if (!isRead(args, parsed)) return { args, env }
   const overrides: Array<[string, string]> = [
@@ -345,7 +453,7 @@ export function hardenGitExec(
     ['gc.auto', '0'],
     ['maintenance.auto', 'false'],
   ]
-  if (localMonitorProgram(parsed)) overrides.push(['core.fsmonitor', 'false'])
+  if (await disableMonitor(parsed, wait)) overrides.push(['core.fsmonitor', 'false'])
   return {
     args: withSafeDiffArgs(args, parsed),
     env: appendGitConfig({ ...env, GIT_PAGER: 'cat' }, overrides),

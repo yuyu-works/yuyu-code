@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ChildProcess } from 'node:child_process'
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { devNull, tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { blobSide } from './details'
 import { createExec } from './exec'
 import {
@@ -397,17 +397,17 @@ describe('Git workbench configuration', () => {
   it('keeps boolean fsmonitor settings and disables local monitor programs for reads', async () => {
     const cwd = await makeTempDir('yuyu-monitor-')
     repository(cwd)
-    const env = (args: string[]) => hardenGitExec(args, CLEAN_ENV, cwd).env
+    const env = async (args: string[]) => (await hardenGitExec(args, CLEAN_ENV, cwd)).env
     for (const setting of ['true', 'false', '1', '0', 'on', 'off', 'yes', 'no']) {
       gitSync(cwd, 'config', 'core.fsmonitor', setting)
-      expect(Object.values(env(['status']))).not.toContain('core.fsmonitor')
+      expect(Object.values(await env(['status']))).not.toContain('core.fsmonitor')
     }
     gitSync(cwd, 'config', '--unset', 'core.fsmonitor')
     const global = path.join(cwd, 'global')
     gitSync(cwd, 'config', '--file', global, 'core.fsmonitor', './global-monitor')
     expect(
       Object.values(
-        hardenGitExec(['status'], { ...CLEAN_ENV, GIT_CONFIG_GLOBAL: global }, cwd).env,
+        (await hardenGitExec(['status'], { ...CLEAN_ENV, GIT_CONFIG_GLOBAL: global }, cwd)).env,
       ),
     ).not.toContain('core.fsmonitor')
     gitSync(cwd, 'config', 'include.path', 'monitor.inc')
@@ -418,16 +418,16 @@ describe('Git workbench configuration', () => {
       ['stash', 'list'],
       ['worktree', 'list'],
     ]) {
-      const overrides = env(args)
+      const overrides = await env(args)
       expect(overrides.GIT_PAGER).toBe('cat')
       expect(Object.values(overrides)).toContain('core.hooksPath')
       expect(Object.values(overrides)).toContain('core.fsmonitor')
     }
     await writeFile(path.join(cwd, '.git', 'monitor.inc'), '[core] fsmonitor = true\n')
-    expect(Object.values(env(['status']))).not.toContain('core.fsmonitor')
+    expect(Object.values(await env(['status']))).not.toContain('core.fsmonitor')
     gitSync(cwd, 'config', 'extensions.worktreeConfig', 'true')
     gitSync(cwd, 'config', '--worktree', 'core.fsmonitor', './worktree-monitor')
-    expect(Object.values(env(['status']))).toContain('core.fsmonitor')
+    expect(Object.values(await env(['status']))).toContain('core.fsmonitor')
     for (const command of [
       'add',
       'commit',
@@ -442,7 +442,136 @@ describe('Git workbench configuration', () => {
       'credential',
       'custom',
     ]) {
-      expect(env(command.split(' '))).toEqual(CLEAN_ENV)
+      expect(await env(command.split(' '))).toEqual(CLEAN_ENV)
     }
+  })
+})
+
+describe('slow Git configuration', () => {
+  function harness(linked = false) {
+    vi.useFakeTimers()
+    const stalled = path.resolve('/stalled')
+    const fast = path.resolve('/fast')
+    const marker = path.join(stalled, '.git')
+    const gitDir = linked ? path.resolve('/main/.git/worktrees/linked') : marker
+    const calls: Array<{ cwd?: string; env: NodeJS.ProcessEnv }> = []
+    let finish!: (text: string) => void
+    const pending = new Promise<string>((resolve) => {
+      finish = resolve
+    })
+    const stat = vi.fn(async (file: string) => {
+      const isDirectory = file.endsWith('.git') && !(linked && file === marker)
+      if (!isDirectory && file !== marker && file !== path.join(gitDir, 'config'))
+        throw new Error('Missing')
+      return {
+        isDirectory: () => isDirectory,
+        isFile: () => !isDirectory,
+        size: 24,
+        ino: 1,
+        mtimeMs: 2,
+        ctimeMs: 3,
+      }
+    })
+    const readFile = vi.fn((file: string) =>
+      file === marker ? Promise.resolve(`gitdir: ${gitDir}`) : pending,
+    )
+    const runner = createExec(() => ({}), {
+      platform: 'darwin',
+      gitConfigFs: { stat, readFile },
+      runFile: (_file, _args, options, reply) => {
+        calls.push({ cwd: options.cwd, env: options.env })
+        queueMicrotask(() => reply(null, '', ''))
+        return {} as ChildProcess
+      },
+    })
+    cleanups.push(() => runner.killAll())
+    const run = (command: string, cwd = stalled, signal?: AbortSignal, timeoutMs = 5000) =>
+      runner.exec('git', [command], { cwd, timeoutMs, signal })
+    return { runner, stalled, fast, gitDir, calls, stat, readFile, finish, run }
+  }
+
+  afterEach(() => vi.useRealTimers())
+
+  it('shares a stalled read, lets other repositories through and backs off for 30 seconds', async () => {
+    const h = harness()
+    const first = h.run('status')
+    const second = h.run('status')
+    await vi.advanceTimersByTimeAsync(0)
+    const other = h.run('status', h.fast)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(h.calls.map((call) => call.cwd)).toEqual([h.fast])
+    expect(h.readFile).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(h.calls).toHaveLength(3)
+    for (const result of await Promise.all([first, second, other])) expect(result.code).toBe(0)
+    for (const { env } of h.calls.slice(1)) {
+      const key = Object.keys(env).find((key) => env[key] === 'core.fsmonitor')
+      expect(env[key!.replace('KEY', 'VALUE')]).toBe('false')
+    }
+    const again = h.run('diff')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.calls).toHaveLength(4)
+    expect((await again).code).toBe(0)
+    h.finish('[core] fsmonitor = true')
+    await vi.advanceTimersByTimeAsync(29999)
+    await h.run('status')
+    expect(Object.values(h.calls.at(-1)!.env)).toContain('core.fsmonitor')
+    await vi.advanceTimersByTimeAsync(1)
+    await h.run('status')
+    expect(Object.values(h.calls.at(-1)!.env)).not.toContain('core.fsmonitor')
+    expect(h.readFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('never probes the disk for writes, transports, signing or unknown commands', async () => {
+    const h = harness()
+    const first = h.run('status')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.readFile).toHaveBeenCalledTimes(1)
+    h.stat.mockClear()
+    for (const command of ['commit', 'fetch', 'add', 'tag', 'custom']) {
+      expect((await h.run(command)).code).toBe(0)
+    }
+    expect(h.stat).not.toHaveBeenCalled()
+    expect(h.calls).toHaveLength(5)
+    await vi.advanceTimersByTimeAsync(1000)
+    await first
+  })
+
+  it('shares the worktree pointer during a read and avoids it during backoff', async () => {
+    const h = harness(true)
+    const first = h.run('status')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.readFile).toHaveBeenCalledTimes(2)
+    h.stat.mockClear()
+    const second = h.run('diff')
+    await vi.advanceTimersByTimeAsync(1000)
+    await Promise.all([first, second])
+    await h.run('status')
+    expect(h.readFile).toHaveBeenCalledTimes(2)
+    expect(h.stat).not.toHaveBeenCalled()
+  })
+
+  it('stops waiting on cancellation or shutdown without spawning Git', async () => {
+    const h = harness()
+    const abort = new AbortController()
+    const a = h.run('status', h.stalled, abort.signal)
+    const b = h.run('diff')
+    await vi.advanceTimersByTimeAsync(0)
+    abort.abort()
+    expect((await a).failure).toBe('killed')
+    await h.runner.killAll()
+    expect((await b).failure).toBe('killed')
+    expect(h.calls).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('caps the configuration wait at the command budget', async () => {
+    const h = harness()
+    const short = h.run('status', h.stalled, undefined, 75)
+    await vi.advanceTimersByTimeAsync(74)
+    expect(h.calls).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(h.calls).toHaveLength(1)
+    expect((await short).code).toBe(0)
   })
 })
