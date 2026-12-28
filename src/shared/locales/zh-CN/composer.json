@@ -10,7 +10,7 @@
       "limitExtraUsage": "{{limit}}限额已用完 · 正在用额外用量",
       "ask": "回复…",
       "editWorkflow": "告诉 {{agent}} 要怎么改这个工作流…",
-      "taskRunning": "接着聊，不影响需求",
+      "taskRunning": "接着聊，不影响工作流",
       "denied": "说说改用什么做法",
       "runningQueue": "排队一条消息 · Esc 停止",
       "runningTouch": "排队一条消息",
