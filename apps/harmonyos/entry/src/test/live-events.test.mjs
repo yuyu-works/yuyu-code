@@ -53,6 +53,7 @@ const EVENTS = {
   'plugins.changed': {},
   'agent.options': { options: { agentId: 'codex', config: [] } },
   'agent.status': { status: { id: 'codex', name: 'Codex', state: 'ready' } },
+  'agent.removed': { agentId: 'codex' },
   'agents.signInLink': { agentId: 'codex', url: 'https://auth.openai.com/codex/device', signInId: 's1', deviceCode: 'ABCD-1234' },
   'environment.changed': { environment: {} },
   'memory.changed': {},
