@@ -144,8 +144,13 @@ export class FakeAppServer {
   request(method: string, params: unknown): { id: number; answer: Promise<unknown> } {
     const id = this.requestIds++
     const answer = new Promise<unknown>((resolve) => this.answers.set(id, resolve))
-    void this.writer.write({ id, method, params })
+    this.sendRequest(id, method, params)
     return { id, answer }
+  }
+
+  /** Delivers a server request again without replacing the listener for its answer. */
+  sendRequest(id: number | string, method: string, params: unknown): void {
+    void this.writer.write({ id, method, params })
   }
 
   nextTurnId(): string {

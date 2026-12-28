@@ -59,6 +59,8 @@ public struct NoiseChannel: Sendable {
   private var keySince: Date
   private var partial: (kind: UInt8, body: Data)?
   private var ended = false
+  /// True only for a fragmented message large enough to fill a normal frame.
+  private(set) var longPart = false
 
   /// - Parameters:
   ///   - rekeyBytes: bytes a sending key carries before it changes, 1 GiB unless a test lowers it.
@@ -154,6 +156,7 @@ public struct NoiseChannel: Sendable {
     guard joined.kind == kind else { throw Failure.kindChanged }
     guard joined.body.count + end - Self.header <= Self.maxMessage else { throw Failure.tooLong }
     joined.body += frame[Self.header..<end]
+    longPart = (partial != nil || flags & Self.moreFlag != 0) && joined.body.count >= Self.maxPayload - 4
     if flags & Self.moreFlag != 0 {
       partial = joined
       return nil

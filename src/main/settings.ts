@@ -31,6 +31,7 @@ import {
   type JsonFileFlushOptions,
 } from './json-file'
 import { createLogger } from './log'
+import { t } from './i18n'
 import { noteUnread } from './unread-files'
 import {
   directListenFile,
@@ -246,6 +247,8 @@ export class SettingsStore {
   private readonly listeners = new Set<SettingsListener>()
   private listenWriter: JsonFileWriter | null
   private retrying: Promise<boolean> | null = null
+  private projectWrites = Promise.resolve()
+  private saveRevision = 0
 
   /**
    * `unset` has the synced settings whose value here is a default nobody chose. The file leaves
@@ -684,6 +687,9 @@ export class SettingsStore {
    */
   update(patch: unknown, options: MergeOptions = {}): SettingsFile {
     const checked = validateSettingsPatch(patch)
+    if (checked.marketplace?.mcpProjects) {
+      throw new SettingsError('Project scope edits need write confirmation')
+    }
     const merged = mergeSettings(this.current, checked, options)
     let edited = false
     if (this.recovery) {
@@ -716,6 +722,40 @@ export class SettingsStore {
     const next = this.replace(withDirectPort(merged, randomDirectPort))
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next
+  }
+
+  /** Serialize scope edits only. Other settings still take effect immediately. */
+  saveMcpProjects(patch: unknown, publish: (apply: () => void) => void): Promise<SettingsFile> {
+    const checked = validateSettingsPatch(patch)
+    if (!checked.marketplace?.mcpProjects) throw new SettingsError('Expected a project scope')
+    const result = this.projectWrites.then(async () => {
+      if (this.readOnly) throw new SettingsError(t('settings.mcpProjectsReadOnly'))
+      for (;;) {
+        const next = mergeSettings(this.current, checked)
+        const changed = changedSections(this.current, next)
+        this.save(next)
+        const revision = this.saveRevision
+        if (!(await this.flushWritten())) {
+          // The writer retries failures. Replace the rejected snapshot before a retry can land.
+          this.save()
+          throw new Error(t('settings.mcpProjectsSaveFailed'))
+        }
+        // A regular edit superseded this snapshot. Recheck the server against the latest file.
+        if (revision !== this.saveRevision) continue
+        if (changed.size > 0) {
+          publish(() => {
+            this.current = next
+            this.tell(next, changed)
+          })
+        }
+        return this.current
+      }
+    })
+    this.projectWrites = result.then(
+      () => {},
+      () => {},
+    )
+    return result
   }
 
   /** The user of this computer lets the keys in a server's settings go to what it is now. */
@@ -906,8 +946,9 @@ export class SettingsStore {
     }
   }
 
-  private save(): void {
-    const file = stamped(this.path, without(this.current, this.unset))
+  private save(snapshot = this.current): void {
+    this.saveRevision++
+    const file = stamped(this.path, without(snapshot, this.unset))
     const choices = this.syncChoices()
     const recovering = this.recovery !== undefined
     this.writer?.schedule(file, () =>

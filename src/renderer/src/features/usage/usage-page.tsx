@@ -48,6 +48,7 @@ import {
 import { currenciesOf, partsIn, unpricedTokensOf } from '@shared/usage-currency'
 import { usageLogHarnesses } from '@shared/usage-merge'
 import { countedSpan } from '@shared/plan-quota'
+import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -166,6 +167,7 @@ import {
   type QuotaAccount,
 } from './quota-windows'
 import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
+import { SubscriptionEdits } from './use-subscription-edit'
 import { usageAgentName } from './series'
 import { dayText, momentText, useRangeText } from './text'
 import { TimeOfDay } from './time-of-day'
@@ -579,7 +581,11 @@ function Page() {
           aria-labelledby={view === 'usage' ? usageTabId : quotaTabId}
           className="k-u__content"
         >
-          {panelBody}
+          {SUBSCRIPTION_ACCOUNTS ? (
+            <SubscriptionEdits key={quota.scope}>{panelBody}</SubscriptionEdits>
+          ) : (
+            panelBody
+          )}
         </div>
       </div>
     </div>

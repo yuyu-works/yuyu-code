@@ -66,9 +66,9 @@ import {
 } from '../components/ArtifactNativeViewers';
 import {
   ArtifactCommentsSheet,
-  ArtifactShareSheet,
   ArtifactVersionsSheet,
 } from '../components/ArtifactSheets';
+import { ShareSheetHost } from '../yuyu/share/ShareSheet';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
 import { BotJobSheet } from '../components/PersonalAgentSheets';
@@ -337,6 +337,18 @@ export struct ArtifactViewerPage {
       this.store.hostSupportsPersonalAgent(this.art.hostId);
   }
 
+  private showSharePill(): boolean {
+    return !this.loading && this.errorText.length === 0 && !this.inTrash &&
+      this.store.isHostCloudEnabled(this.art.hostId) &&
+      (this.resolvedKind() === 'page' || this.resolvedKind() === 'document');
+  }
+
+  /** What the floating buttons take at the bottom, with the gap over them. A document leaves its own. */
+  private floatingRoom(): number {
+    if (this.showPersonalAgentActionBar()) return 66;
+    return this.showSharePill() ? 62 : 0;
+  }
+
   private sendBackContent(): SendBackContent {
     const shown: BotDeliverableArtifact = {
       kind: 'artifact',
@@ -452,8 +464,8 @@ export struct ArtifactViewerPage {
   }
 
   private accessIcon(access: string): string {
-    if (access === 'private') return 'user';
-    if (access === 'code') return 'lock';
+    if (access === 'private') return 'lock';
+    if (access === 'code') return 'key';
     return 'globe';
   }
 
@@ -939,21 +951,6 @@ export struct ArtifactViewerPage {
   }
 
   @Builder
-  private ShareSheetBuilder() {
-    ArtifactShareSheet({
-      store: this.store,
-      art: this.art,
-      headVersion: this.headVersion,
-      palette: this.palette,
-      language: this.language,
-      onClose: (): void => {
-        this.shareOpen = false;
-        void this.refreshPublished();
-      },
-    });
-  }
-
-  @Builder
   private RenameModal() {
     Stack({ alignContent: Alignment.Center }) {
       Scrim({ tint: this.palette.scrim, onBack: (): void => { this.renaming = false; } });
@@ -1238,7 +1235,10 @@ export struct ArtifactViewerPage {
             language: this.language,
             initialPlace: this.initialPlace,
             onSourceOffline: (): void => { this.sourceOffline = true; },
-          });
+          })
+            .width('100%').height('100%')
+            .padding({ bottom: this.floatingRoom() })
+            .backgroundColor(this.palette.desk);
         } else if (this.resolvedKind() === 'sheet') {
           ArtifactSheetViewer({
             store: this.store,
@@ -1249,7 +1249,10 @@ export struct ArtifactViewerPage {
             isDark: this.isDark,
             initialPlace: this.initialPlace,
             onSourceOffline: (): void => { this.sourceOffline = true; },
-          });
+          })
+            .width('100%').height('100%')
+            .padding({ bottom: this.floatingRoom() })
+            .backgroundColor(this.palette.desk);
         } else if (this.resolvedKind() === 'canvas') {
           ArtifactCanvasViewer({
             store: this.store,
@@ -1261,33 +1264,40 @@ export struct ArtifactViewerPage {
             isDark: this.isDark,
             initialPlace: this.initialPlace,
             onSourceOffline: (): void => { this.sourceOffline = true; },
-          });
-        } else {
-          Web({ src: `${this.homeUrl}?r=${this.reloadTick}`, controller: this.controller, incognitoMode: true })
+          })
             .width('100%').height('100%')
-            .javaScriptAccess(true)
-            .javaScriptOnDocumentStart([{ script: NO_PEERS_SCRIPT, scriptRules: ['*'] }])
-            .fileAccess(false)
-            .geolocationAccess(false)
-            .databaseAccess(false)
-            .domStorageAccess(false)
-            .multiWindowAccess(false)
-            .blockNetwork(!this.allowCdns)
-            .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
-              const reqUrl = event.data.getRequestUrl();
-              if (reqUrl.split('?')[0] === this.homeUrl || this.fileForUrl(reqUrl) !== undefined) return false;
-              if (event.data.isMainFrame() && /^https?:\/\//i.test(reqUrl)) {
-                this.blockedUrl = reqUrl;
-                return true;
-              }
-              return event.data.isMainFrame();
-            })
-            .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse => this.interceptPageRequest(event.request.getRequestUrl().split('?')[0]))
-            .onPageEnd((event: OnPageEndEvent): void => {
-              if (event.url.split('?')[0] === this.homeUrl && !this.isRemoteProxiedDeliverable()) {
-                this.attachRuntimePort();
-              }
-            });
+            .padding({ bottom: this.floatingRoom() })
+            .backgroundColor(this.palette.desk);
+        } else {
+          Column() {
+            Web({ src: `${this.homeUrl}?r=${this.reloadTick}`, controller: this.controller, incognitoMode: true })
+              .width('100%').height('100%')
+              .javaScriptAccess(true)
+              .javaScriptOnDocumentStart([{ script: NO_PEERS_SCRIPT, scriptRules: ['*'] }])
+              .fileAccess(false)
+              .geolocationAccess(false)
+              .databaseAccess(false)
+              .domStorageAccess(false)
+              .multiWindowAccess(false)
+              .blockNetwork(!this.allowCdns)
+              .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
+                const reqUrl = event.data.getRequestUrl();
+                if (reqUrl.split('?')[0] === this.homeUrl || this.fileForUrl(reqUrl) !== undefined) return false;
+                if (event.data.isMainFrame() && /^https?:\/\//i.test(reqUrl)) {
+                  this.blockedUrl = reqUrl;
+                  return true;
+                }
+                return event.data.isMainFrame();
+              })
+              .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse => this.interceptPageRequest(event.request.getRequestUrl().split('?')[0]))
+              .onPageEnd((event: OnPageEndEvent): void => {
+                if (event.url.split('?')[0] === this.homeUrl && !this.isRemoteProxiedDeliverable()) {
+                  this.attachRuntimePort();
+                }
+              });
+          }
+          .width('100%').height('100%')
+          .padding({ bottom: this.floatingRoom() });
         }
 
         // With a personal assistant these take the pill's place, and publishing stays in the menu.
@@ -1335,9 +1345,7 @@ export struct ArtifactViewerPage {
           }
           .margin({ bottom: 14, left: 12, right: 12 })
           .justifyContent(FlexAlign.Center);
-        } else if (!this.loading && this.errorText.length === 0 && !this.inTrash &&
-          this.store.isHostCloudEnabled(this.art.hostId) &&
-          (this.resolvedKind() === 'page' || this.resolvedKind() === 'document')) {
+        } else if (this.showSharePill()) {
           Row({ space: 6 }) {
             if (this.publishedEntry !== undefined) {
               YuyuIcon({ icon: this.accessIcon(this.publishedEntry.access), iconSize: 14, tint: this.palette.ink });
@@ -1372,7 +1380,9 @@ export struct ArtifactViewerPage {
       }
       Column().width(0).height(0).bindSheet($$this.commentsOpen, this.CommentsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.versionsOpen, this.VersionsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
-      Column().width(0).height(0).bindSheet($$this.shareOpen, this.ShareSheetBuilder, { height: SheetSize.LARGE, showClose: false });
+      ShareSheetHost({ store: this.store, visible: $shareOpen, art: this.art, headVersion: this.headVersion,
+        shownVersion: this.shownVersion, palette: this.palette, dark: this.isDark, language: this.language,
+        onClosed: (): void => { void this.refreshPublished(); } });
       Column().width(0).height(0).bindSheet($$this.sendBackOpen, this.SendBackSheetBuilder, {
         detents: [SheetSize.MEDIUM, SheetSize.LARGE],
         dragBar: true,

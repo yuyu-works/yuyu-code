@@ -108,6 +108,7 @@ export const INTEGRATION_TESTS = [
  */
 export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/acp/agy-shell-variables.test.ts',
+  'src/agent-host/agent-manager/limits-logging.test.ts',
   'src/agent-host/bots/bot-chats.test.ts',
   'src/agent-host/bots/bots.test.ts',
   'src/agent-host/bots/webhooks.test.ts',
@@ -205,6 +206,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/remote-host/client-resume-expiry.test.ts',
   'src/remote-host/index.test.ts',
   'src/remote-host/main-relay-video.test.ts',
+  'src/remote-host/notifications-quota.test.ts',
   // Rapid allocations repeatedly collect the whole heap, including prior files' modules on shared threads.
   'src/remote-host/rd-media/line.test.ts',
   'src/remote-host/rd-relay-regions.test.ts',

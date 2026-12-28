@@ -79,6 +79,7 @@ export class PluginChannels {
    * answer that request. `full` is all of what a finished Routine run said, its secrets masked.
    */
   notice(message: Notice, facts?: RequestFacts | null, full?: string): void {
+    if (message.kind === 'subscription-expiry') return
     const kind = attentionReminder(message) ? 'permission' : noticeKindOf(message.kind)
     const asked =
       facts && message.kind === 'permission' && message.request?.allow && message.request.deny
