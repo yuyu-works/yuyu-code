@@ -4,6 +4,8 @@ import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Patch, PendingPermission, ToolEntry } from '@shared/thread'
 import { commandPreview } from '../attention'
 import { riskyRequest, type Shell } from '../command-safety'
+import { notFound } from '../errors'
+import { t } from '../i18n'
 import { executionFields } from '../session-updates'
 import type { Live, PendingRequest } from './live'
 
@@ -55,11 +57,14 @@ export function previewForTitle(live: Live, patch: Patch): Patch {
 export function currentCommand(live: Live, pending: PendingRequest): boolean {
   if (!pending.command) return true
   const tool = live.thread.byId[pending.toolEntryId]
-  return (
-    tool?.kind === 'tool' &&
-    tool.permission?.requestId === pending.requestId &&
-    !commandChanged(pending, tool)
-  )
+  // Until replay finishes, an absent or unrelated historical row says nothing about a live id.
+  if (tool?.kind !== 'tool' || tool.permission?.requestId !== pending.requestId)
+    return live.replaying && live.permissions.get(pending.requestId) === pending
+  if (!commandChanged(pending, tool)) return true
+  // requestGone would withdraw the row. Keep it for reconciliation so another tap cannot
+  // bypass the check and the changed command gets a fresh id when replay finishes.
+  if (live.replaying) throw notFound(t('session.waiting.permission.gone'))
+  return false
 }
 
 export function commandChanged(pending: PendingRequest, tool: ToolEntry): boolean {

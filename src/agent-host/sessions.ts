@@ -40332,8 +40332,10 @@ export class SessionManager {
   ): void {
     const { requestId, toolEntryId, questions } = pending
     const entry = live.thread.byId[toolEntryId]
-    const tool = entry?.kind === 'tool' ? entry : undefined
-    if (!tool?.permission || tool.permission.requestId !== requestId) return
+    const tool =
+      entry?.kind === 'tool' && entry.permission?.requestId === requestId ? entry : undefined
+    // A new request can precede its row during replay. Never borrow details from a historical row.
+    if (!tool && (!live.replaying || live.permissions.get(requestId) !== pending)) return
     if (live.record.origin === 'bot_work') {
       // Track the request before broadcasting the waiting state.
       this.askInBotChat(live, requestId, tool, botMcpTool)
@@ -40344,7 +40346,7 @@ export class SessionManager {
       this.deps.routine?.current?.waiting(
         live.id,
         true,
-        questions?.length || pending.command
+        questions?.length || pending.command || !tool
           ? requestText(tool, workDir(live.record), questions)
           : displayToolTitle(tool.title, currentLocale()),
       )
@@ -40358,7 +40360,7 @@ export class SessionManager {
         live.id,
         'permission',
         this.titleOf(live),
-        ...permissionNotice(tool, tool.permission, folder),
+        ...permissionNotice(tool, tool?.permission ?? pending, folder),
       )
     }
   }
