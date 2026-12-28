@@ -770,7 +770,7 @@ const api: YuyuApi = {
   },
   computer: {
     status: () => invoke('computer:status'),
-    requestPermission: (kind) => invoke('computer:request-permission', kind),
+    requestPermission: (kind, both = false) => invoke('computer:request-permission', kind, both),
     appIcon: (path) => invoke('computer:app-icon', path),
   },
   fileAccess: {

@@ -31,6 +31,7 @@ internal fun nodeSubtitle(node: HomeNode, asks: List<WaitingRequestEntry>, now: 
         node = node,
         waiting = asks.size,
         request = asks.firstHeadline(),
+        decides = asks.firstDecides(),
     ).subtitle(now)
 }
 

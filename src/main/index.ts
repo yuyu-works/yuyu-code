@@ -294,6 +294,7 @@ import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized } from './market-api'
 import { guardedMarketCall } from './yuyu/market'
 import { computerModelForRun, readComputerModel as readSystemComputerModel } from './system-model'
+import { permissionHandlers } from './mac-permission-panel'
 import { ComputerOverlay } from './computer-overlay'
 import { computerAppIcon, computerUseStatus, serveComputerCapture } from './computer-use'
 import { devicePlatformForRun, systemReleaseForRun } from './system-name'
@@ -1633,21 +1634,19 @@ async function start(): Promise<void> {
   let screenLocked = false
   let lockedAt = 0
   let suspended = false
+  const permissions = permissionHandlers(settings, () => remoteDesktopRef)
   const remoteDesktop = new RemoteDesktopHostService({
     supported: remoteDesktopSupported,
     platform: process.platform,
     getSettings: () => settledRemoteDesktop(settings.get()),
     revokeComputerLive: (reason) => hostRef.current?.revokeComputerLive(reason),
-    hasAccessibility: () => systemPreferences.isTrustedAccessibilityClient(false),
-    hasScreenRecording: () => systemPreferences.getMediaAccessStatus('screen') === 'granted',
+    ...permissions,
     getComputerUseEnabled: () => settings.get().computerUse.enabled,
     getAllowRemoteAgentAutomation: () => settings.get().computerUse.allowRemoteAgentAutomation,
     getHostName: () => settings.get().remote.name?.trim() || hostname(),
     program: remoteDesktopProgram,
     getComputerHold: () => computerHold,
-    pauseComputerUse: (sessionId) => {
-      agentHost.computerControl(sessionId, 'take-over')
-    },
+    pauseComputerUse: (sessionId) => agentHost.computerControl(sessionId, 'take-over'),
     onIndicatorChange: (indicator) => computerOverlay.setRemoteDesktop(indicator),
     onPointerInput: (event, onPrimaryDisplay) =>
       computerOverlay.remotePointerInput(event, onPrimaryDisplay),
@@ -3693,7 +3692,7 @@ async function start(): Promise<void> {
   const areaCapture = new AreaCapture({
     platform: process.platform,
     tempDir: app.getPath('temp'),
-    mayRecordScreen: () => systemPreferences.getMediaAccessStatus('screen') === 'granted',
+    mayRecordScreen: permissions.hasScreenRecording,
     onResult: () => {
       if (isAppQuitting()) return
       if (isAppHidden()) app.show()

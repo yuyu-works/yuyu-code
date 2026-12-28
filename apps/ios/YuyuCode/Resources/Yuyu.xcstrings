@@ -45,6 +45,1191 @@
         }
       }
     },
+    "Original conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原会话"
+          }
+        }
+      }
+    },
+    "Workflow": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流"
+          }
+        }
+      }
+    },
+    "Stop this workflow?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止这个工作流？"
+          }
+        }
+      }
+    },
+    "Stop workflow": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止工作流"
+          }
+        }
+      }
+    },
+    "Restore": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取出来"
+          }
+        }
+      }
+    },
+    "Original conversation deleted": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原会话已经删了"
+          }
+        }
+      }
+    },
+    "No source recorded": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有来源记录"
+          }
+        }
+      }
+    },
+    "Use the results of “%@” to list what still needs checking.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "根据「%@」的结果，先列出还要确认的事。"
+          }
+        }
+      }
+    },
+    "Started by mistake? Stop": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按错了，停下"
+          }
+        }
+      }
+    },
+    "Stop…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停下…"
+          }
+        }
+      }
+    },
+    "Completed %lld steps.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 %lld 步。"
+          }
+        }
+      }
+    },
+    "View result": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看结果"
+          }
+        }
+      }
+    },
+    "What should I check next?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接下来还要确认什么？"
+          }
+        }
+      }
+    },
+    "Continue chatting": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接着聊"
+          }
+        }
+      }
+    },
+    "Open record": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开记录"
+          }
+        }
+      }
+    },
+    "Start again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新开始"
+          }
+        }
+      }
+    },
+    "Handed to workflow": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交给工作流"
+          }
+        }
+      }
+    },
+    "Workflow returned": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流交回了"
+          }
+        }
+      }
+    },
+    "Workflow ended early": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流提前结束"
+          }
+        }
+      }
+    },
+    "Workflow stopped": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流停下了"
+          }
+        }
+      }
+    },
+    "Got it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "知道了"
+          }
+        }
+      }
+    },
+    "Stopped at step %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停在第 %lld 步"
+          }
+        }
+      }
+    },
+    "Only sent to “%@”, never to the original conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只发给「%@」，不会发到原会话"
+          }
+        }
+      }
+    },
+    "Conversation and workflow": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原会话和工作流"
+          }
+        }
+      }
+    },
+    "Workflow %lld/%lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流 %1$lld/%2$lld"
+          }
+        }
+      }
+    },
+    "Before it went offline: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线前：%@"
+          }
+        }
+      }
+    },
+    "Stopped before it was done": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没做完就停了"
+          }
+        }
+      }
+    },
+    "Just started": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚开始"
+          }
+        }
+      }
+    },
+    "Version %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 版"
+          }
+        }
+      }
+    },
+    "The original conversation is archived": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原会话已归档"
+          }
+        }
+      }
+    },
+    "Nothing is lost. Restore it to keep chatting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容一条没少。取出来就能接着聊。"
+          }
+        }
+      }
+    },
+    "Nothing is lost. Restore it to keep chatting and to get the result there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容一条没少。取出来就能接着聊，结果也会交回去。"
+          }
+        }
+      }
+    },
+    "%@ is offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 离线"
+          }
+        }
+      }
+    },
+    "This is how it was when the computer disconnected. It goes on once it is back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先看断开前的样子。连上以后照常走。"
+          }
+        }
+      }
+    },
+    "The conversation and the workflow are both on that computer. This is how they were when it disconnected; they go on once it is back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原会话和工作流都在那台电脑上，先看断开前的样子。连上以后照常走。"
+          }
+        }
+      }
+    },
+    "The original conversation was deleted": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原会话已经删了"
+          }
+        }
+      }
+    },
+    "It can’t be recovered, but everything the workflow made is still here. Take it into a new conversation.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不回来了，工作流做好的东西都还在。可以带着它们新开一个会话。"
+          }
+        }
+      }
+    },
+    "It can’t be recovered, and this workflow made nothing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不回来了，这个工作流也没有做出东西。"
+          }
+        }
+      }
+    },
+    "No record of where it started": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没记下从哪个会话开始"
+          }
+        }
+      }
+    },
+    "This workflow is older than that record. A conversation with a similar name proves nothing, so none is guessed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个工作流太早，那时还没有记。名字像的会话不算，不替你猜。"
+          }
+        }
+      }
+    },
+    "Couldn’t check the original conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法确认原会话的状态"
+          }
+        }
+      }
+    },
+    "Start a conversation with the results": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "带着东西新开会话"
+          }
+        }
+      }
+    },
+    "Workflow done": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流做完了"
+          }
+        }
+      }
+    },
+    "Restore this conversation to get the result": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取出来就交回这里"
+          }
+        }
+      }
+    },
+    "Was at %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线前 %@"
+          }
+        }
+      }
+    },
+    "Stopped right away. Nothing was made.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚开始就停了，没有留下东西"
+          }
+        }
+      }
+    },
+    "Everything made is kept, and you can keep chatting here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做好的都留着，这个会话照常聊。"
+          }
+        }
+      }
+    },
+    "Stopped at step %lld, “%@”": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停在第 %1$lld 步「%2$@」"
+          }
+        }
+      }
+    },
+    "Took %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用了 %@"
+          }
+        }
+      }
+    },
+    "Nothing else starts until you say so": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有自动往下做，等你说"
+          }
+        }
+      }
+    },
+    "Keep it running": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接着做"
+          }
+        }
+      }
+    },
+    "Just go back": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不停，只回去聊"
+          }
+        }
+      }
+    },
+    "“%@” stops here. Nothing has been made yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」会停在这里，还没有做好的东西。"
+          }
+        }
+      }
+    },
+    "“%@” stops here. Everything made so far is kept.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」会停在这里，做好的都留着。"
+          }
+        }
+      }
+    },
+    "The original conversation is not affected; you go back to it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原会话不受影响，停完就回到那里。"
+          }
+        }
+      }
+    },
+    "Go on with what was made": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "带着做好的东西接着做"
+          }
+        }
+      }
+    },
+    "Written, not sent yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写好了，还没发"
+          }
+        }
+      }
+    },
+    "Keep chatting; the workflow is not affected": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接着聊，不影响工作流"
+          }
+        }
+      }
+    },
+    "It runs on its own and takes about %@. This conversation stays here, and you can keep chatting any time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另起一个工作流，大约 %@。这个会话留在原处，随时接着聊。"
+          }
+        }
+      }
+    },
+    "It runs on its own. This conversation stays here, and you can keep chatting any time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另起一个工作流。这个会话留在原处，随时接着聊。"
+          }
+        }
+      }
+    },
+    "Change it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改一下"
+          }
+        }
+      }
+    },
+    "Don’t save": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不要"
+          }
+        }
+      }
+    },
+    "Save it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存起来"
+          }
+        }
+      }
+    },
+    "Archived. You can only read it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已归档，只能看"
+          }
+        }
+      }
+    },
+    "Offline. You can keep chatting once it is back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线，连上以后才能接着聊"
+          }
+        }
+      }
+    },
+    "Agent picked for it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动选智能体"
+          }
+        }
+      }
+    },
+    "Progress unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进度看不到"
+          }
+        }
+      }
+    },
+    "Progress unknown for now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进度暂时看不到"
+          }
+        }
+      }
+    },
+    "Stopped here": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停在这里"
+          }
+        }
+      }
+    },
+    "Not started yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没开始"
+          }
+        }
+      }
+    },
+    "Not started": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没开始"
+          }
+        }
+      }
+    },
+    "Shows more of this step": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开这一步"
+          }
+        }
+      }
+    },
+    "Changes so far": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做到一半的改动"
+          }
+        }
+      }
+    },
+    "See this step’s conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看这一步的对话"
+          }
+        }
+      }
+    },
+    "Working before it went offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线前在做"
+          }
+        }
+      }
+    },
+    "Working on": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在做"
+          }
+        }
+      }
+    },
+    "Stopped at": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停在"
+          }
+        }
+      }
+    },
+    "Ended early at": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提前结束在"
+          }
+        }
+      }
+    },
+    "everything made is kept": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做好的都留着"
+          }
+        }
+      }
+    },
+    "Done, took": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做完了，用了"
+          }
+        }
+      }
+    },
+    "All done": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做完了"
+          }
+        }
+      }
+    },
+    "back in the original conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已经交回原会话"
+          }
+        }
+      }
+    },
+    "the result stays here for now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果先留在这里"
+          }
+        }
+      }
+    },
+    "From %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %@ 开始"
+          }
+        }
+      }
+    },
+    "From %@ · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %1$@ 开始 · %2$@"
+          }
+        }
+      }
+    },
+    "Add to “%@”…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "给「%@」补一句…"
+          }
+        }
+      }
+    },
+    "That step just ended, so this was not sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这一步刚结束，这句话没有发出去"
+          }
+        }
+      }
+    },
+    "Add to this step and the ones after…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "给这一步和后面的步骤补一句…"
+          }
+        }
+      }
+    },
+    "starts it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发起"
+          }
+        }
+      }
+    },
+    "gets the result": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做完交回"
+          }
+        }
+      }
+    },
+    "got the result": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收到结果"
+          }
+        }
+      }
+    },
+    "Ended early": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提前结束"
+          }
+        }
+      }
+    },
+    "This workflow is gone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个工作流不在了"
+          }
+        }
+      }
+    },
+    "Couldn’t open this workflow": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打不开这个工作流"
+          }
+        }
+      }
+    },
+    "What it made": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做好的东西"
+          }
+        }
+      }
+    },
+    "Needs your decision": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你决定"
+          }
+        }
+      }
+    },
+    "Start a workflow?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要不要另起工作流"
+          }
+        }
+      }
+    },
+    "Workflow returned a result": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流交回了结果"
+          }
+        }
+      }
+    },
+    "Stopped and finished workflows": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停掉和做完的工作流"
+          }
+        }
+      }
+    },
+    "Stopped and finished workflows, %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停掉和做完的工作流，%lld 个"
+          }
+        }
+      }
+    },
+    "“%@” is back in its own place.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」回到自己的位置。"
+          }
+        }
+      }
+    },
+    "Their conversations are back in their own places.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原来的会话回到自己的位置。"
+          }
+        }
+      }
+    },
+    "%lld stopped workflows moved to the record.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停掉的 %lld 个旧工作流收进了记录。"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld stopped workflow moved to the record."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld stopped workflows moved to the record."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Connecting (bar)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting"
+          }
+        }
+      }
+    },
+    "Workflow tab, stopped": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流 停了"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Workflow, stopped"
+          }
+        }
+      }
+    },
     "1 background task": {
       "extractionState": "manual",
       "localizations": {
@@ -1206,17 +2391,6 @@
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "Not reached": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "还没到"
           }
         }
       }

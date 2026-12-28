@@ -36,7 +36,7 @@ private val shortChoices = listOf(1, 2, 3)
 internal data class HomeListLimits(val max: Int, val short: Int)
 
 @Composable
-private fun homePreferences(): SharedPreferences =
+internal fun homePreferences(): SharedPreferences =
     LocalContext.current.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
 
 /** Keep a visible tablet sidebar in sync with Appearance, including after a settings reset. */

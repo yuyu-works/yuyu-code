@@ -25,7 +25,7 @@ enum HomeRowEnd: Equatable {
     if node.needsYou { return .waits }
     if let task = node.task, task.status == .running {
       if task.error { return .failed(false) }
-      let step = task.at.map { "\($0)/\(task.steps.count)" }
+      let step = task.at.map { _ in "\(task.workflowStepAt)/\(task.steps.count)" }
       if node.overviewRunning == true { return .runs(live: node.host.state.isConnected, step: step) }
       return .time(step ?? "")
     }

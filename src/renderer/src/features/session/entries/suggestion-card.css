@@ -1,0 +1,285 @@
+/* The workflow an agent suggests, on the same card as the one that takes its place once it runs
+   (workflow-return-card.css): the Approval Card with its padding, its rules and its buttons set to
+   that card's. Doubled classes outrank the style block it injects after these sheets. */
+
+.ks-thread .ui-apc.ks-suggest.ks-suggest {
+  font-size: var(--text-control);
+  line-height: var(--text-control--line-height);
+  color: var(--thread-ink);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__label {
+  padding: 0 2px 8px;
+  font-size: var(--text-hint);
+  line-height: var(--text-hint--line-height);
+  color: var(--thread-muted);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__card {
+  padding: 0;
+  border-radius: calc(var(--radius) * 7 / 3);
+  background: var(--thread-card);
+  box-shadow: var(--thread-card-shadow);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__head {
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__icon {
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 4 / 3);
+  color: var(--thread-ink);
+  background: var(--bg-subtle);
+  box-shadow: none;
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__titles {
+  padding: 0;
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__title {
+  font-size: var(--text-control);
+  font-weight: var(--weight-medium);
+  line-height: var(--text-control--line-height);
+  color: var(--thread-ink);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__desc {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__preview {
+  display: block;
+  max-height: none;
+  margin: 0;
+  padding: 2px 12px 0;
+  overflow: visible;
+  border: 0;
+}
+
+/* What it needs, then what to do: the change at the left, the two ways to go on at the right. */
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__foot {
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border: 0;
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__note {
+  flex: 1 0 100%;
+  padding: 0 2px;
+  font-size: var(--text-hint);
+  line-height: var(--text-hint--line-height);
+  color: var(--thread-muted);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__actions {
+  flex: 1;
+  gap: 8px;
+  margin: 0;
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__btn {
+  gap: 6px;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 11px;
+  border-radius: var(--button-radius-sm);
+  font-size: var(--text-control);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__btn--ghost {
+  margin-right: auto;
+  margin-left: -2px;
+  padding: 0 9px;
+  color: var(--button-ghost-fg);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__btn--ghost:hover,
+.ks-thread .ui-apc.ks-suggest.ks-suggest--editing .ui-apc__btn--ghost {
+  color: var(--thread-ink);
+  background: var(--button-ghost-hover-bg);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__btn--quiet {
+  color: var(--button-outline-fg);
+  background: var(--button-outline-bg);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__btn--quiet:not(:focus-visible) {
+  box-shadow: var(--button-outline-ring);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__btn--quiet:hover {
+  background: var(--bg-subtle);
+}
+.ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__kbd {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  font-weight: 400;
+  color: inherit;
+  background: none;
+  opacity: 0.8;
+}
+@container (max-width: 400px) {
+  .ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__btn {
+    height: auto;
+    padding: 5px 10px;
+  }
+  .ks-thread .ui-apc.ks-suggest.ks-suggest .ui-apc__btn--ghost {
+    margin: 0;
+  }
+}
+
+/* The body: the steps, what it costs and where it works, and what is still missing. */
+.k-sgb > * + * {
+  margin-top: 12px;
+}
+.k-sgb__tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 2px;
+}
+.k-sgb__tools:empty {
+  display: none;
+}
+.ks-suggest__editing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px;
+  font-size: var(--text-hint);
+  line-height: var(--text-hint--line-height);
+  color: var(--thread-quiet);
+}
+.k-sgf {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  padding: 0 2px;
+  font-size: var(--text-hint);
+  line-height: var(--text-hint--line-height);
+  color: var(--thread-quiet);
+}
+.k-sgf__item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.k-sgf__item > :first-child {
+  flex: none;
+  color: var(--thread-muted);
+}
+.k-sgf__item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One that can be changed looks like the others until it is pointed at: its ground reaches into the
+   gaps beside it, where its arrow shows. */
+.k-sgf__pick {
+  isolation: isolate;
+  cursor: pointer;
+}
+.k-sgf__pick::before {
+  position: absolute;
+  inset: -3px -6px;
+  z-index: -1;
+  content: '';
+  border-radius: var(--radius);
+}
+.k-sgf__pick:has(.k-sgf__caret)::before {
+  right: -16px;
+}
+.k-sgf__pick:is(:hover, :focus-visible, [data-popup-open]):not(:disabled)::before {
+  background: var(--thread-hover);
+}
+.k-sgf__pick:focus-visible {
+  outline: none;
+}
+.k-sgf__pick:focus-visible::before {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+}
+.k-sgf__pick:disabled {
+  cursor: default;
+}
+.k-sgf__pick[data-warn],
+.k-sgf__pick[data-warn] > :first-child {
+  color: var(--warning);
+}
+.k-sgf__caret {
+  position: absolute;
+  right: -12px;
+  color: var(--thread-muted);
+  opacity: 0;
+}
+.k-sgf__pick:is(:hover, :focus-visible, [data-popup-open], [data-warn]):not(:disabled)
+  > .k-sgf__caret {
+  opacity: 1;
+}
+
+/* Behind the card's button. */
+.k-sgm.k-sgm {
+  gap: 0;
+  width: calc(320px * var(--ui-scale));
+  max-width: var(--available-width);
+  max-height: var(--available-height);
+  padding: 6px;
+  overflow-y: auto;
+  border-radius: var(--radius-card);
+  font-size: var(--text-control);
+  line-height: var(--text-control--line-height);
+}
+.k-sgm > section {
+  padding: 5px 8px 11px;
+}
+.k-sgm > section + section {
+  padding-top: 10px;
+}
+.k-sgm > * + * {
+  border-top: var(--border-width) solid var(--thread-line);
+}
+.k-sgm > :last-child {
+  padding-top: 5px;
+}
+.k-sgm h6 {
+  margin-bottom: 6px;
+  font-size: var(--text-hint);
+  font-weight: var(--weight-medium);
+  line-height: var(--text-hint--line-height);
+  color: var(--thread-muted);
+}
+.k-sgm__picks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.k-sgm p {
+  text-wrap: pretty;
+}
+.k-sgm dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 6px 0;
+}
+.k-sgm :is(dt, dl + p) {
+  color: var(--thread-muted);
+}
+.k-sgm__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: calc(30px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  text-align: left;
+  cursor: pointer;
+}
+.k-sgm__row > :first-child {
+  flex: none;
+  color: var(--thread-muted);
+}
+.k-sgm__row:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: calc(var(--border-width-focus) * -1);
+}

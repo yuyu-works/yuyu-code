@@ -1127,6 +1127,13 @@ import { EmptyRetry } from './sessions/empty-retry'
 import { PluginRequests } from './sessions/plugin-requests'
 import { denialAnswer, requestFacts, type RequestFacts } from './plugin-runtime/hooks'
 import { PlanNotes, unfinishedPlan } from './sessions/plan-notes'
+import {
+  promptWithReturns,
+  returnsAnswered,
+  returnsReached,
+  returnsTakenBack,
+  steerWithReturns,
+} from './sessions/workflow-returns'
 import { ToolReminders } from './sessions/tool-reminders'
 import { PluginSteering } from './sessions/plugin-steering'
 import { FollowedBrowser } from './sessions/followed-browser'
@@ -1146,7 +1153,9 @@ import {
   steerRequeueContent,
   notQueued,
   HELD_UNQUEUED_TTL_MS,
-  type QueueAnchor,
+  queueAnchor,
+  queueWithUndo,
+  rollbackQueueMove,
   restoreQueueIndex,
   promptAttachmentIds,
   queuedAttachments,
@@ -1317,44 +1326,6 @@ function reopenedWorkScope(record: SessionRecord): PermissionScope | null {
     !record.bot?.homeHostId &&
     !record.permissionPolicy
   return asksUser ? null : (record.botWorkScope ?? null)
-}
-
-function queueAnchor(queue: readonly QueuedPrompt[], index: number): QueueAnchor {
-  return { index, beforeId: queue[index + 1]?.id ?? null, afterId: queue[index - 1]?.id ?? null }
-}
-
-/** Include the Undo slot when comparing orders, without publishing or persisting the held prompt. */
-function queueWithUndo(
-  queue: readonly QueuedPrompt[],
-  held: HeldUnqueuedPrompt | undefined,
-): readonly QueuedPrompt[] {
-  if (!held) return queue
-  const order = [...queue]
-  order.splice(restoreQueueIndex(queue, held), 0, held.item)
-  return order
-}
-
-function rollbackQueueMove(
-  original: readonly QueuedPrompt[],
-  queue: readonly QueuedPrompt[],
-  held: HeldUnqueuedPrompt | undefined,
-): QueuedPrompt[] {
-  // Undo may have replaced an object or changed which ID is held during the write.
-  // Reorder surviving IDs only, keeping new arrivals in their current slots.
-  const current = queueWithUndo(queue, held)
-  const byId = new Map(current.map((item) => [item.id, item]))
-  const surviving = original.filter((item) => byId.has(item.id))
-  const originalIds = new Set(surviving.map((item) => item.id))
-  let index = 0
-  const restored = current.map((item) =>
-    originalIds.has(item.id) ? byId.get(surviving[index++]!.id)! : item,
-  )
-  if (held) {
-    const slot = restored.indexOf(held.item)
-    Object.assign(held, queueAnchor(restored, slot))
-    restored.splice(slot, 1)
-  }
-  return restored
 }
 
 type CreateParams = Parameters<SessionManager['create']>[0]
@@ -5603,15 +5574,12 @@ export class SessionManager {
     return this.requestCards.settingsRecorded(sessionId, items)
   }
 
-  /**
-   * A task this session's suggestion card started ended: what it delivered goes at the end of
-   * the conversation, which is read back from storage if it is not open, without its agent.
-   */
   taskDelivered(
     sessionId: string,
     delivery: Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'>,
+    report?: string,
   ): Promise<void> {
-    return this.requestCards.taskDelivered(sessionId, delivery)
+    return this.requestCards.taskDelivered(sessionId, delivery, report)
   }
 
   /** The delivery of a task in the conversation it started from, for Save and Publish. */
@@ -9084,6 +9052,7 @@ export class SessionManager {
       'botTurnRestore',
       'continued',
       'queue',
+      'workflowReturns',
       'rewound',
       'noRewind',
       'noForkRewind',
@@ -9224,6 +9193,7 @@ export class SessionManager {
       'botTurnRestore',
       'continued',
       'queue',
+      'workflowReturns',
       'rewound',
       'noRewind',
       'noForkRewind',
@@ -30121,11 +30091,14 @@ export class SessionManager {
         steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
       }
       steerWire = this.withChannelBlocks(steerWire, item.channel)
+      const returns = steerWithReturns(live, steerWire, item, opensWithSlash(resolved.wire))
       const requeueContent = steerRequeueContent(resolved.shown)
-      const outcome = await live.connection.steer(
-        live.record.acpSessionId,
-        steerWire,
-        steerOptions(requeueContent, isAutomatic(item)),
+      const outcome = await returns.during(
+        live.connection.steer(
+          live.record.acpSessionId,
+          returns.wire,
+          steerOptions(requeueContent, isAutomatic(item)),
+        ),
       )
       if (outcome === 'promptRequired') return queueAtFront()
       this.outsideTurns.joined(live, item)
@@ -30146,6 +30119,7 @@ export class SessionManager {
         ...(item.channel ? { channel: item.channel } : {}),
       }
       this.emit(live, [{ op: 'entry.add', entry }])
+      returns.joined(entry.id)
       this.keepOrigin(live, entry)
       this.commitAttachments(live, resolved)
       if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
@@ -30723,13 +30697,16 @@ export class SessionManager {
         const added = this.pluginMessages.fitting(steerWire, offered?.attached ?? [])
         if (added) steerWire = [...steerWire, ...added.blocks]
         steerWire = this.withChannelBlocks(steerWire, item.channel)
+        const returns = steerWithReturns(live, steerWire, item, opensWithSlash(resolved.wire))
         const requeueContent = steerRequeueContent(resolved.shown)
         let outcome
         try {
-          outcome = await live.connection.steer(
-            live.record.acpSessionId,
-            steerWire,
-            steerOptions(requeueContent, isAutomatic(item) && !byUser),
+          outcome = await returns.during(
+            live.connection.steer(
+              live.record.acpSessionId,
+              returns.wire,
+              steerOptions(requeueContent, isAutomatic(item) && !byUser),
+            ),
           )
         } catch (error) {
           throw agentError(error)
@@ -30760,6 +30737,7 @@ export class SessionManager {
           ...(added ? { attached: added.attached } : {}),
         }
         this.emit(live, [{ op: 'entry.add', entry: steered }])
+        returns.joined(steered.id)
         this.keepOrigin(live, steered)
         this.commitAttachments(live, resolved)
         if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
@@ -31861,6 +31839,7 @@ export class SessionManager {
         delete record.turnRole
         delete record.botTurnRestore
         delete record.queue
+        delete record.workflowReturns
         delete record.rewound
         delete record.noForkRewind
         delete record.carried
@@ -32205,6 +32184,7 @@ export class SessionManager {
       'botTurnRestore',
       'continued',
       'queue',
+      'workflowReturns',
       'rewound',
       'noRewind',
       'noForkRewind',
@@ -32353,6 +32333,7 @@ export class SessionManager {
         'botTurnRestore',
         'continued',
         'queue',
+        'workflowReturns',
         'rewound',
         'noRewind',
         'noForkRewind',
@@ -32635,6 +32616,7 @@ export class SessionManager {
   ): boolean {
     if (!turn || turn.ended || live.turn !== turn) return false
     this.runningTurns.given(turn)
+    if (returnsReached(live.record, turn.entryId)) this.persist(live)
     turn.lastActivityAt = this.now()
     if (options?.step === 'output') turn.lastOutputAt = turn.lastActivityAt
     else if (options?.step !== null) turn.lastOutputAt = null
@@ -33290,8 +33272,15 @@ export class SessionManager {
         if (live.record.origin === 'bot_work') {
           this.deps.onBotWorkActivity?.(live.id, 'activity')
         }
-        const entryId = turn.entryId
+        const { entryId } = turn
+        const { acpSessionId } = live.record
+        if (!slash && !turn.interSession) {
+          const full = promptWithReturns(live.record, wire, opening, turn.source)
+          if (full !== wire) this.persist(live)
+          wire = full
+        }
         const sent = (ref: string): void => {
+          if (returnsReached(live.record, entryId, acpSessionId)) this.persist(live)
           if (entryId && live.thread.byId[entryId]?.kind === 'user') {
             this.emit(live, [{ op: 'entry.update', id: entryId, changes: { agentRef: ref } }])
           }
@@ -33452,6 +33441,9 @@ export class SessionManager {
           result = outcome.result
         } else {
           result = await sending
+        }
+        if (result.stopReason !== 'cancelled') {
+          if (returnsReached(live.record, entryId, acpSessionId)) this.persist(live)
         }
         this.disarmSilentStallTimer(turn)
         if (turn.ended || live.turn !== turn) return
@@ -34940,6 +34932,7 @@ export class SessionManager {
     turn.ended = true
     if (first) this.homeGrant.reset(live.id)
     if (first) this.noteFailedPrompt(live, turn)
+    if (stopReason && stopReason !== 'cancelled') returnsAnswered(live.record, turn.entryId)
     // After the caller sets the session's status, which the plugins read with the summary.
     if (first && this.deps.plugins?.wants('session.turnEnded')) {
       const durationMs = Math.max(0, this.now() - turn.startedAt)
@@ -37921,6 +37914,7 @@ export class SessionManager {
       delete record.memorySentTo
       delete record.memorySentAt
     }
+    returnsTakenBack(record, aside, { from, to: cut.sessionId })
     if (cut.sessionId !== from) {
       if (from !== '') this.keepReplacedUpstreamSent(live)
       await this.letGo(live)
@@ -47407,10 +47401,6 @@ export class SessionManager {
     await this.deliverReport(params.originSessionId, text, from)
   }
 
-  /**
-   * Delivers a finished workflow task's final step outcomes and replies back to the originating
-   * session over the independent inter-session report channel.
-   */
   async deliverWorkflowReport(sessionId: string, text: string, from: FromSession): Promise<void> {
     await this.deliverReport(sessionId, text, from)
   }
@@ -47425,10 +47415,6 @@ export class SessionManager {
     return this.deliverReport(sessionId, text, from, undefined, source)
   }
 
-  /**
-   * Shows a Bot's report in the session's thread without waking its agent, as when reports there
-   * are paused: the user still sees how the work they handed out ended.
-   */
   async showBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {
     await this.putReport(sessionId, (live) => {
       const entry: ThreadEntry = {
@@ -47912,6 +47898,7 @@ export class SessionManager {
     this.pluginSessions.keep(record.id, this.lastSummaries.has(record.id))
     delete record.archivedAt
     record.unarchivedAt = this.now()
+    await this.requestCards.restoreDeliveries(record)
     this.syncRecordWaitingDecision(record)
     this.syncSessionBusy(record.id)
     this.takeBackSubSessions(record)

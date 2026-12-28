@@ -1881,10 +1881,10 @@
     "agentTurnedOff": "{{agent}} 已停用",
     "openAgent": "打开智能体",
     "botMovedComposer": "这个 Bot 已移到另一台电脑。这段对话留在这里，只能查看。",
-    "archivedComposer": "这个会话已归档，不能再发消息。",
+    "archivedComposer": "已归档，只能看",
     "leftBotChatComposer": "「{{bot}}」已搬到 {{host}}，这个对话只能看，不能接着发。",
     "archivedProjectComposer": "此会话所属的项目（{{project}}）已归档，不能再发消息。",
-    "restore": "恢复",
+    "restore": "取出来",
     "restoreProject": "恢复项目",
     "openAgents": "打开智能体设置",
     "announceApproval": "{{agent}} 需要你的授权",
@@ -2257,7 +2257,8 @@
   "host": {
     "away": "{{name}} 没有连上",
     "awayBody": "{{state}}。它回来后，这里的会话会自动接上。",
-    "awayComposer": "{{name}} 没有连上：{{state}}。它回来后才能接着发消息。"
+    "awayComposer": "{{name}} 没有连上：{{state}}。它回来后才能接着发消息。",
+    "awayComposerPlain": "{{name}} 离线，连上以后才能接着聊"
   },
   "question": {
     "asksYou": "等你回答",
@@ -2576,7 +2577,6 @@
     },
     "card": {
       "label": "{{agent}} 的建议",
-      "labelWaiting": "{{agent}} 的建议 · 等你处理",
       "labelSave": "{{agent}} 写的工作流 · 等你处理",
       "title": "我打算这样做",
       "saveTitle": "存一个新工作流「{{name}}」",
@@ -2619,6 +2619,7 @@
         "firstSee": "先给你看",
         "see": "给你看",
         "other": "换一个智能体",
+        "auto": "自动选智能体",
         "uses": "用 {{tools}}"
       },
       "tip": {
@@ -2660,6 +2661,7 @@
       "edit": "改一下",
       "editingHint": "在下方输入框告诉 {{agent}} 要怎么改。",
       "cancelEdit": "取消",
+      "settingsChanged_other": "执行设置改了 {{count}} 项",
       "details": "详情",
       "source": {
         "library": "用你装的「{{name}}」工作流",
@@ -2784,7 +2786,8 @@
       "save": "存为我的工作流",
       "saved": "已在我的工作流中",
       "publish": "发布到市场",
-      "publishAsked": "{{agent}} 正在先把它改成通用版本，发布前会在卡片里等你确认。"
+      "publishAsked": "{{agent}} 正在先把它改成通用版本，发布前会在卡片里等你确认。",
+      "more": "更多"
     }
   },
   "marketPublish": {
