@@ -13627,7 +13627,10 @@ export class AgentHost {
         await this.tasks.delete(taskId)
         this.projects.refreshActivity()
       },
-      'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),
+      'tasks.note': ({ taskId, text, requestId }) => {
+        const send = () => this.tasks.note(taskId, text)
+        return sessions.sends.onceFor(taskId, requestId, send, () => this.tasks.get(taskId))
+      },
       'tasks.pin': ({ taskId, stepId, pick }) => this.tasks.pinStep(taskId, stepId, pick),
       'tasks.update': async ({ taskId, ...change }) => {
         const view = await this.tasks.update(taskId, change)
