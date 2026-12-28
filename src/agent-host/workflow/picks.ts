@@ -833,8 +833,7 @@ export function checkPick(
         line('review', false, detail)
       }
     } else {
-      // When there is no alternative, accept a proposal so advance() can ask the user.
-      // The proposal alone may never authorize starting the shared review.
+      // Outside a locked pool, share the model only when there is no other usable choice.
       const others = agents.some(
         (candidate) =>
           allowed(candidate) &&
@@ -852,10 +851,10 @@ export function checkPick(
               ),
           ),
       )
-      reviewShared = task.allowSharedReviewSteps?.includes(step.id) === true
+      reviewShared = !others
       line(
         'review',
-        reviewShared || !others,
+        reviewShared,
         `${agent.name} with ${resolved.model ?? 'its default model'} did the step this one reviews; ` +
           'pick another agent, or another model when no other agent is allowed.',
       )

@@ -4010,7 +4010,7 @@ describe('Workflow v2 P0: Follow session default, custom models and deadlock rec
     expect(joinRound?.reasonKind).toMatch(/^review_(agent|model)$/)
     expect(joinRound?.reasonParams?.agent).toBeTruthy()
 
-    // 仅有一个可用模型时先阻断，用户明确批准后保留原因。
+    // With only one usable model, continue the review and explain why.
     const hSingle = await harness({
       workflows: { parallel: PARALLEL },
       useRealDefault: true,
@@ -4041,9 +4041,6 @@ describe('Workflow v2 P0: Follow session default, custom models and deadlock rec
       note: 'be',
       artifactId: null,
     })
-    await hSingle.settle()
-    expect(hSingle.engine.get(taskSingle.id).waiting[0]?.blocked?.kind).toBe('pool_conflict')
-    await hSingle.engine.allowSharedReview(taskSingle.id, 'join')
     await hSingle.settle()
     const singleJoin = hSingle.engine.get(taskSingle.id).rounds.find((r) => r.stepId === 'join')
     expect(singleJoin?.by).toEqual({
@@ -14451,7 +14448,7 @@ steps:
     h.engine.close()
   })
 
-  it('requires explicit sharing and retains localized reasons when no other model exists in scope', async () => {
+  it('keeps the same model without pausing and writes localized reasons when no other model exists in scope', async () => {
     const h = await harness({
       workflows: { rev: REVIEW_FLOW },
       agents: [
@@ -14463,7 +14460,7 @@ steps:
     h.library.setSettings({ autoPick: { glm: false } })
 
     try {
-      // English: no other allowed Auto agent exists -> block until the user approves sharing.
+      // English: no other allowed Auto agent exists.
       setLocale('en')
       const enTask = await h.engine.start({
         projectPath: '/repo',
@@ -14476,16 +14473,11 @@ steps:
       await h.engine.report(h.sessionOf(enTask.id, 'build'), doneReport)
       await h.settle()
 
-      expect(h.engine.get(enTask.id).waiting[0]?.blocked).toMatchObject({
-        kind: 'pool_conflict',
-        conflict: 'review',
-      })
-      await h.engine.allowSharedReview(enTask.id, 'review')
-      await h.settle()
       const enView = h.engine.get(enTask.id)
       expect(enView.waiting).toHaveLength(0)
       const enReview = enView.rounds.find((r) => r.stepId === 'review')
       expect(enReview?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
+      expect(enReview?.reasonKind).toBe('review_only')
       expect(enReview?.reason).toContain('No other usable model')
 
       // Chinese: same scenario under zh-CN locale writes a Chinese explanation.
@@ -14501,19 +14493,14 @@ steps:
       await h.engine.report(h.sessionOf(zhTask.id, 'build'), doneReport)
       await h.settle()
 
-      expect(h.engine.get(zhTask.id).waiting[0]?.blocked).toMatchObject({
-        kind: 'pool_conflict',
-        conflict: 'review',
-      })
-      await h.engine.allowSharedReview(zhTask.id, 'review')
-      await h.settle()
       const zhView = h.engine.get(zhTask.id)
       expect(zhView.waiting).toHaveLength(0)
       const zhReview = zhView.rounds.find((r) => r.stepId === 'review')
       expect(zhReview?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
+      expect(zhReview?.reasonKind).toBe('review_only')
       expect(zhReview?.reason).toContain('同一模型审查')
 
-      // Pool scope with no other usable model (e.g. single-model task pool) also needs approval.
+      // Pool scope with no other usable model (e.g. single-model task pool) still needs approval.
       const poolTask = await h.engine.start({
         projectPath: '/repo',
         workflowId: h.workflowIds.rev!,
@@ -14666,7 +14653,7 @@ steps:
       effort: null,
     })
 
-    // 2. Auto mode where the only other agent is excluded: a proposed pick still needs approval.
+    // 2. Auto mode where the only other agent is excluded: accept the only usable model.
     h.library.setSettings({ autoPick: { glm: false, deepseek: false } })
     const soloAutoTask = await h.engine.start({
       projectPath: '/repo',
@@ -14683,8 +14670,12 @@ steps:
     ])
     expect(pickedSame.accepted).toBe(true)
     await h.settle()
-    expect(h.engine.get(soloAutoTask.id).waiting[0]?.blocked?.kind).toBe('pool_conflict')
-    expect(h.engine.get(soloAutoTask.id).rounds.some((r) => r.stepId === 'review')).toBe(false)
+    expect(h.store.get(soloAutoTask.id)?.rounds[0]?.reviewShared).toBe(true)
+    expect(h.engine.get(soloAutoTask.id).rounds.find((r) => r.stepId === 'review')?.by).toEqual({
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
 
     // 3. Auto mode structured-report autoPickLocal skips excluded glm and explains when keeping same model.
     const hStructured = await harness({
@@ -14710,11 +14701,6 @@ steps:
       structuredReport: true,
       output: '```kettu-step-report\n{"outcome":"Done","note":"Built"}\n```',
     })
-    await hStructured.settle()
-    expect(hStructured.engine.get(structuredTask.id).waiting[0]?.blocked?.kind).toBe(
-      'pool_conflict',
-    )
-    await hStructured.engine.allowSharedReview(structuredTask.id, 'review')
     await hStructured.settle()
     const structuredReview = hStructured.engine
       .get(structuredTask.id)
