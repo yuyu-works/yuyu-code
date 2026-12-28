@@ -307,9 +307,10 @@ export function buildOverlayInstallScript(): string {
           opacity: 1;
           box-shadow: inset 0 0 0 2px #0284c7, inset 0 0 18px rgba(2, 132, 199, 0.18);
         }
+        /* No glow: the page is the user's again, and the agent stands still. */
         .edge[data-kind="asks"] {
           opacity: 1;
-          box-shadow: inset 0 0 0 2.5px #d97706, inset 0 0 20px rgba(217, 119, 6, 0.22);
+          box-shadow: inset 0 0 0 2px #fa5615;
         }
         .shield {
           position: fixed; inset: 0; z-index: 2;
@@ -364,16 +365,16 @@ export function buildOverlayInstallScript(): string {
         .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
         .dot[data-kind="agent"] { background: #f2581b; box-shadow: 0 0 8px rgba(242, 88, 27, 0.85); }
         .dot[data-kind="you"] { background: #38bdf8; }
-        .dot[data-kind="asks"] { background: #f59e0b; }
+        .dot[data-kind="asks"] { background: #fa6e28; }
         .text { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         button {
           all: unset; cursor: pointer; font-size: 12px; font-weight: 500;
           padding: 5px 10px; border-radius: 999px; line-height: 1; flex: none;
           transition: background 140ms ease;
         }
-        button:focus-visible { outline: 2px solid #f2581b; outline-offset: 2px; }
-        .btn-primary { background: #f2581b; color: #fff; }
-        .btn-primary:hover { background: #ea580c; }
+        button:focus-visible { outline: 2px solid #5b9aff; outline-offset: 2px; }
+        .btn-primary { background: rgba(91, 154, 255, 0.3); color: #a3c6ff; }
+        .btn-primary:hover { background: rgba(91, 154, 255, 0.36); }
         .btn-ghost { background: rgba(255, 255, 255, 0.14); color: #f8fafc; }
         .btn-ghost:hover { background: rgba(255, 255, 255, 0.22); }
       \`;

@@ -1,6 +1,6 @@
 # Colors
 
-What each color says in the desktop app and in the iOS, Android and HarmonyOS apps. A color says the same thing on every page and in every app. In short: blue is what the user operates, orange is an agent at work.
+What each color says in the desktop app, in the iOS, Android and HarmonyOS apps and in the browser extension. A color says the same thing on every page and in every app. In short: blue is what the user operates, orange is an agent at work.
 
 | Color  | Says                                                                                                                                | Never                                   |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
@@ -12,8 +12,6 @@ What each color says in the desktop app and in the iOS, Android and HarmonyOS ap
 | Gray   | Everything else, finished steps included                                                                                            |                                         |
 
 Marks keep their own colors: the app's icon and its fish, the menu bar icon, each agent's and each vendor's logo. A launch screen takes the fish's blue. The shadow under the app's icon is a plain dark one, since the user can choose another icon.
-
-The browser extension is released on its own and still differs: its buttons are orange, and what waits for the user is amber (#2145).
 
 ## Tokens
 
@@ -27,6 +25,8 @@ The browser extension is released on its own and still differs: its buttons are 
 | Gray   | `--text-secondary`, `--text-tertiary`, `--info`, `--thread-rail`                         | `ink2`, `ink3`, `info`, `subtle`, `threadRail`                  |
 
 `--send` and `fox` are for graphics, such as dots and rings. Text in orange takes `--attention` or `att`, which is dark enough to read. An installed theme may choose other hues; it never moves a token to another meaning.
+
+The browser extension cannot read the desktop's tokens. Its popup, its hint on the page and its badge (`popup.css`, `overlay-script.ts` and `tab-control.ts` in `apps/browser-extension/src`) repeat their values, so change them together with a token.
 
 ## Easy to get wrong
 
@@ -60,7 +60,7 @@ Purple is no state. It stays where it comes from somewhere else: GitHub's merged
 
 ## The check
 
-`node tools/lint/color-roles.mjs`, a part of `pnpm lint`, reads the styles and the code of the four apps, and the two pages the desktop app draws in a browser: the hint while an agent uses it and the page after a sign-in. It refuses a token that left its hue, and a color whose condition, case, name or label says something else, such as `running ? colors.control : colors.ink3`. A tone counts as the color it is drawn in: `<Badge variant="success">` around "Running" is refused too, and so are `Pill("Running", tone: .ok)` in Swift, `t("Running") to "ok"` in Kotlin and `loading && <TurnDots />`. What fills a button is refused in orange, yellow or purple whatever state the button stands under; the check sees it in a stylesheet, in SwiftUI's `tint` and in ArkUI's `backgroundColor`. In the iOS and HarmonyOS apps it also refuses `primaryInk` on `control`. The check does not follow a color through a parameter or a variable, so read this page before choosing one there.
+`node tools/lint/color-roles.mjs`, a part of `pnpm lint`, reads the styles and the code of the four apps, the browser extension's popup and hint, and the two pages the desktop app draws in a browser: the hint while an agent uses it and the page after a sign-in. It refuses a token that left its hue, and a color whose condition, case, name or label says something else, such as `running ? colors.control : colors.ink3`. A tone counts as the color it is drawn in: `<Badge variant="success">` around "Running" is refused too, and so are `Pill("Running", tone: .ok)` in Swift, `t("Running") to "ok"` in Kotlin and `loading && <TurnDots />`. What fills a button is refused in orange, yellow or purple whatever state the button stands under; the check sees it in a stylesheet, in SwiftUI's `tint` and in ArkUI's `backgroundColor`. In a stylesheet the ring around what the keyboard is at is refused in those colors and in green. In the iOS and HarmonyOS apps it also refuses `primaryInk` on `control`. The check does not follow a color through a parameter or a variable, so read this page before choosing one there.
 
 Where a place has a reason to differ, write it in a comment on the line, above it, or above the rule in a stylesheet:
 

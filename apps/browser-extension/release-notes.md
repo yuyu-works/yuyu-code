@@ -1,11 +1,9 @@
 ## What changed
 
-- **Update notice**: the popup says when a newer version of the extension is out.
-- **Tabs**: browser tabs are matched to their CDP targets.
-- **Control**: the extension reports a tab that two channels control at once.
+- **Connection**: the link to the desktop app no longer drops while the browser sits idle, and a broken one is back within seconds.
+- **Colors**: buttons are blue, and what waits for you is orange, the same as in the apps.
 
 ## 中文
 
-- **更新提示**：扩展有新版本时，弹窗里会提示。
-- **标签页**：浏览器标签页和 CDP 目标能对上号。
-- **接管**：发现同一个标签页被两条通道同时控制时会上报。
+- **连接**：浏览器闲着时，和桌面端的连接不再断开；断了也会在几秒内连回来。
+- **颜色**：按钮改成蓝色，等你操作的提示改成橙色，和桌面端、手机端一致。
