@@ -2812,7 +2812,11 @@ class SessionModel(
         }
         val status = cur.sessionView?.status ?: cur.summary?.status
         val startup = status == SessionStatus.FAILED || status == SessionStatus.AUTH_REQUIRED
-        if (failure != cur.retryFailure || (!startup && cur.summary?.supportsTargetedRetry != false && failure == null)) {
+        val limited = cur.summary?.lastTurn?.reason == LastTurn.Reason.LIMIT &&
+            (status == SessionStatus.READY || status == SessionStatus.CLOSED)
+        if (failure != cur.retryFailure ||
+            (!startup && !limited && cur.summary?.supportsTargetedRetry != false && failure == null)
+        ) {
             reloadSnapshot()
             return
         }

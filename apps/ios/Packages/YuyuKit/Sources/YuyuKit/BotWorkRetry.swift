@@ -11,6 +11,9 @@ public enum RetryTarget: Equatable, Sendable {
       self = .untargeted
     } else if let summary, summary.supportsTargetedRetry != true {
       self = .untargeted
+    } else if notice == nil, summary?.lastTurn?.reason == .limit, status == .ready || status == .closed {
+      // A background wakeup or a dismissed card can leave just the limit to continue.
+      self = .untargeted
     } else if let notice, let last = summary?.lastTurn, last.reason == .failed || last.reason == .limit {
       if let id = notice.retryTurnId, !id.isEmpty {
         self = .failure(noticeId: notice.id, turnId: id)

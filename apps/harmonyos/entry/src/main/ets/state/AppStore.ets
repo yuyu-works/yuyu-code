@@ -304,6 +304,7 @@ import {
   RetrySwitchAgentParams,
   RetryTarget,
   isRetryBlockedByLegacyPausedQueue,
+  resolveNoticeCardActionsMap,
   parseHomeProjectLayout,
   parseHomeProjectSort,
   parseHomeProjectStyle,
@@ -11246,7 +11247,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const summary = this.activeSessionId === id ? this.activeSummary : this.findSession(id);
     const status = this.activeSessionId === id ? this.activeThread.status ?? summary?.status : summary?.status;
     const startup = status === 'failed' || status === 'auth_required';
-    if (failure === undefined && !startup && (summary === undefined || summary.supportsTargetedRetry === true)) {
+    const limited = summary?.lastTurn?.reason === 'limit' && (status === 'ready' || status === 'closed');
+    if ((limited || failure !== undefined) && summary?.supportsTargetedRetry === true && this.activeSessionId === id) {
+      const thread = this.activeThread;
+      const actions = resolveNoticeCardActionsMap({
+        entries: thread.entries, hasOlder: thread.older !== undefined, status, origin: thread.origin,
+        online: true, summary, activeAgentId: thread.agentId,
+      });
+      const current = actions[Object.keys(actions)[0]]?.failure;
+      // With no card on either side, the host can continue a limit-stopped background turn.
+      if (current?.noticeId !== failure?.noticeId || current?.turnId !== failure?.turnId) {
+        this.requestResync(id);
+        return false;
+      }
+    } else if (failure === undefined && !startup && (summary === undefined || summary.supportsTargetedRetry === true)) {
       this.requestResync(id);
       return false;
     }

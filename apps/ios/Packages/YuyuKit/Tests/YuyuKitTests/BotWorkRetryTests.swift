@@ -142,6 +142,46 @@ extension BotWorkRetryTests {
       ], errors: error.map { ["sessions.retry": $0] } ?? [:])
   }
 
+  @Test(arguments: ["empty", "wakeup", "dismissed"])
+  func limitBackupRetriesOnceWithoutAnActionableNotice(_ kind: String) async throws {
+    var work = try summary()
+    work.origin = .user
+    work.supportsTargetedRetry = true
+    var entry = notice
+    if kind == "dismissed" { entry["dismissed"] = true }
+    if kind == "wakeup" { entry["cause"] = nil }
+    let page = try thread(kind == "empty" ? [] : [entry])
+    let card = page.retryableNotice(allowLatePlan: true)
+    #expect(card == nil)
+    let failure = RetryTarget(notice: card, summary: work, status: .closed)
+    let host = CallRecorder(["sessions.retry": "started"])
+    let accepted = try await HostClient(channel: host).retry("work", switchingTo: "backup", failure: failure)
+    #expect(accepted)
+    #expect(host.requests.count == 1)
+    #expect(host.last?.params == ["sessionId": "work", "switchAgent": ["agentId": "backup", "provider": nil]])
+    work.lastTurn?.reason = .failed
+    #expect(RetryTarget(notice: card, summary: work, status: .closed) == .stale)
+  }
+
+  @Test @MainActor func limitBackupRejectsAReplacedNotice() async throws {
+    var work = try summary()
+    work.supportsTargetedRetry = true
+    var card = notice
+    card["retryTurnId"] = "first"
+    let original = try #require(
+      BotWorkRetry(thread: thread([card]), summary: work, seq: 3, connection: 1, generation: 2))
+    card["retryTurnId"] = "second"
+    let host = try executionHost(work, entries: [card])
+    let chosen = try #require(target(try other.decode()))
+    do {
+      try await original.submit(using: HostClient(channel: host), target: chosen) { true }
+      Issue.record("Expected a stale retry")
+    } catch {
+      #expect(error as? BotWorkRetry.Failure == .changed)
+    }
+    #expect(!host.requests.contains { $0.method == "sessions.retry" })
+  }
+
   @Test func userRetryKeepsItsTargetAcrossLatePlansAndRepeatedTaps() async throws {
     var work = try summary("failed")
     work.origin = .user

@@ -252,6 +252,63 @@ test('a second tap is ignored while a retry is pending on the session page', asy
   assert.equal(page.noticeActionBusy, false);
 });
 
+for (const scenario of ['empty', 'wakeup', 'dismissed', 'replaced', 'new failure', 'ordinary failure']) {
+  test(`limit backup retry with ${scenario}`, async () => {
+    const notice = {
+      kind: 'notice', id: 'n', severity: 'error', title: 'Stopped',
+      cause: scenario === 'wakeup' ? undefined : 'turn_failed',
+      dismissed: scenario === 'dismissed', retryTurnId: 'first',
+    };
+    const entries = [{ kind: 'user', id: 'q', content: [{ type: 'text', text: 'Question' }] }];
+    if (scenario !== 'empty' && scenario !== 'ordinary failure') entries.push(notice);
+    const { summary, thread } = openSessionFromWire(makeWire(), {
+      summary: {
+        id: 's', agentId: 'codex', projectPath: '/repo', status: 'ready', updatedAt: NOW,
+        supportsTargetedRetry: true,
+        lastTurn: { reason: scenario === 'ordinary failure' ? 'failed' : 'limit', endedAt: NOW },
+      },
+      entries,
+    });
+    const { store, calls, answers } = openApp();
+    const current = store.qualifySession('h1', summary);
+    store.sessions = [current];
+    store.activeSessionId = store.readySession = current.id;
+    store.activeSummary = current;
+    store.activeThread = { ...thread, sessionId: current.id };
+    store.loadSession = async () => {};
+    answers['sessions.retry'] = { result: 'started' };
+    const { SessionDetailPage } = load('pages/SessionDetailPage.ets', {
+      resolveBackupRetryExecution, resolveNoticeCardActionsMap,
+    });
+    const page = Object.create(SessionDetailPage.struct.prototype);
+    page.store = store;
+    page.sessionId = current.id;
+    page.strings = { language: 'en' };
+    page.activeHostVersion = () => 'dev';
+    page.resolvedAgentId = () => 'codex';
+    const clicked = page.currentFailure();
+    const replaced = scenario === 'replaced' || scenario === 'new failure';
+    if (replaced) {
+      assert.deepEqual(clicked, { noticeId: 'n', turnId: 'first' });
+      store.activeThread.entries.at(-1).retryTurnId = 'second';
+      if (scenario === 'new failure') {
+        store.activeSummary = { ...current, lastTurn: { reason: 'failed', endedAt: NOW + 1 } };
+      }
+    } else {
+      assert.equal(clicked, undefined);
+    }
+    await page.handleRetryWithBackup({ agentId: 'backup', options: {} }, clicked);
+    const sent = calls.filter(call => call.method === 'sessions.retry');
+    if (replaced || scenario === 'ordinary failure') {
+      assert.equal(sent.length, 0);
+    } else {
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].params.switchAgent.agentId, 'backup');
+      assert.equal('failure' in sent[0].params, false);
+    }
+  });
+}
+
 test('a retry after a late plan keeps the displayed failure through a switch and refreshes a stale card', async () => {
   const wire = makeWire();
   const { summary, thread } = openSessionFromWire(wire, {

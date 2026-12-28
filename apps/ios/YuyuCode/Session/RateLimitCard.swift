@@ -213,6 +213,10 @@ struct RateLimitCard: View {
         if let backup {
           let failure = model.retryTarget
           Button {
+            guard failure == model.retryTarget else {
+              model.resync()
+              return
+            }
             model.retry(failure, switchingTo: backup.agentId, options: backup.options, official: true)
           } label: {
             Label {

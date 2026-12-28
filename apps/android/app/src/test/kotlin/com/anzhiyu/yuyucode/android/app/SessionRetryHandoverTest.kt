@@ -47,18 +47,19 @@ class SessionRetryHandoverTest {
         ),
     )
 
-    private fun channel(origin: SessionOrigin, failed: Boolean): FixtureChannel {
+    private fun channel(origin: SessionOrigin, failed: Boolean, notice: String): FixtureChannel {
         val view = SessionView(
             id = "s", agentId = "claude-code", projectPath = "/work", status = SessionStatus.READY, origin = origin,
         )
         val snapshot = buildJsonObject {
             put("session", YuyuJson.encodeToJsonElement(view))
             put("entries", buildJsonArray {
-                if (failed) {
+                if (failed && notice != "empty") {
                     add(buildJsonObject {
                         put("kind", "notice")
                         put("id", "notice-a")
-                        put("cause", "turn_failed")
+                        if (notice != "wakeup") put("cause", "turn_failed")
+                        if (notice == "dismissed") put("dismissed", true)
                         put("retryTurnId", "turn-a")
                         put("title", "Failed")
                         put("severity", "error")
@@ -86,9 +87,11 @@ class SessionRetryHandoverTest {
         origin: SessionOrigin = SessionOrigin.USER,
         mayHandOver: Boolean = false,
         targeted: Boolean? = null,
+        reason: String = "failed",
+        notice: String = "active",
         block: suspend (SessionModel, FixtureChannel) -> Unit,
     ) = runBlocking {
-        val channel = channel(origin, targeted != null)
+        val channel = channel(origin, targeted != null, notice)
         val host = HostModel(
             knownHost = KnownHost(name = "Mac", publicKey = ByteArray(32) { 7 }),
             channel = channel,
@@ -105,7 +108,7 @@ class SessionRetryHandoverTest {
                 (YuyuJson.encodeToJsonElement(summary) as JsonObject).forEach { (key, value) -> put(key, value) }
                 if (targeted != null) {
                     put("lastTurn", buildJsonObject {
-                        put("reason", "failed")
+                        put("reason", reason)
                         put("endedAt", 123)
                     })
                     if (targeted) put("supportsTargetedRetry", true)
@@ -114,11 +117,45 @@ class SessionRetryHandoverTest {
             host.holdPrepared(YuyuJson.decodeFromJsonElement<SessionSummary>(raw), key = "test")
             val session = host.sessionModel("s")
             session.open()
-            if (targeted != null) withTimeout(5_000) { session.state.first { it.entries.isNotEmpty() } }
+            if (targeted != null) withTimeout(5_000) { session.state.first { it.thread != null } }
             block(session, channel)
         } finally {
             host.stop()
         }
+    }
+
+    private fun retryLimit(notice: String) = withSession(
+        targeted = true, reason = "limit", notice = notice,
+    ) { session, channel ->
+        session.retryTurn(RetrySwitchAgent("codex"), session.state.value.retryFailure)
+        val sent = channel.retries().single()
+        assertEquals("codex", sent.obj("switchAgent")?.str("agentId"))
+        assertNull(sent["failure"])
+    }
+
+    @Test
+    fun `limit backup retries without a notice`() = retryLimit("empty")
+
+    @Test
+    fun `limit backup retries a wakeup without a notice cause`() = retryLimit("wakeup")
+
+    @Test
+    fun `limit backup retries after dismissal`() = retryLimit("dismissed")
+
+    @Test
+    fun `limit backup does not resend a replaced notice`() = withSession(
+        targeted = true, reason = "limit",
+    ) { session, channel ->
+        session.retryTurn(RetrySwitchAgent("codex"), RetryTarget("notice-a", "old-turn"))
+        assertTrue(channel.retries().isEmpty())
+    }
+
+    @Test
+    fun `ordinary failure without a notice stays blocked`() = withSession(
+        targeted = true, notice = "empty",
+    ) { session, channel ->
+        session.retryTurn(RetrySwitchAgent("codex"))
+        assertTrue(channel.retries().isEmpty())
     }
 
     @Test
