@@ -277,6 +277,8 @@ export interface ComposerProps {
   sessionId: string
   agentName: string
   mustSwitch?: boolean
+  /** What the empty box says in its own place, such as the workflow step it writes to. */
+  line?: string
   /** Active Swarm worker metadata when composing direct messages to a Swarm sub-session. */
   swarmWorker?: SwarmMemberInfo
   /** State row passed into the composer's top tray. */
@@ -983,6 +985,7 @@ function ComposerInner({
   session,
   agentName: ownName,
   mustSwitch = false,
+  line,
   swarmWorker,
   trayState,
   trayAgentId,
@@ -3010,7 +3013,7 @@ function ComposerInner({
   const idleLine = swarmWorker
     ? tSession('swarm.workerBar.placeholder', { name: swarmWorker.name })
     : !isBotMain
-      ? t('prompt.placeholder.ask')
+      ? (line ?? t('prompt.placeholder.ask'))
       : ownBot && botChat && !isBotDefaultChat(ownBot, botChat)
         ? tBots(botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn', {
             title: botChat.title || sessionTitle(session),
@@ -3043,7 +3046,8 @@ function ComposerInner({
               : !activeRunning && rejected
                 ? t('prompt.placeholder.denied')
                 : activeRunning
-                  ? t(
+                  ? (line ??
+                    t(
                       steerDefault
                         ? phone || !effectiveEscapeCancels
                           ? 'prompt.placeholder.runningSteerTouch'
@@ -3051,7 +3055,7 @@ function ComposerInner({
                         : phone || !effectiveEscapeCancels
                           ? 'prompt.placeholder.runningTouch'
                           : 'prompt.placeholder.runningQueue',
-                    )
+                    ))
                   : taskRunning
                     ? t('prompt.placeholder.taskRunning')
                     : idleLine

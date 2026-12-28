@@ -128,6 +128,7 @@ export function formatWorkflowCompletionReport(
   view: TaskView,
   finalSteps: readonly FinalStepOutcome[],
   maxReplyChars = MAX_WORKFLOW_REPORT_REPLY_CHARS,
+  passive = false,
 ): string {
   const statusLabel = view.status === 'done' ? 'completed' : view.status
   const ranSteps = new Set(
@@ -214,9 +215,10 @@ export function formatWorkflowCompletionReport(
   lines.push(
     `Inspect full step metadata and active/queued tasks with get_task(task_id: "${view.id}") or list_tasks().`,
   )
-  lines.push(
-    'Summarize the final workflow outcome and key findings directly for the user to close the loop.',
-  )
+  if (!passive)
+    lines.push(
+      'Summarize the final workflow outcome and key findings directly for the user to close the loop.',
+    )
   return lines.join('\n')
 }
 

@@ -2241,6 +2241,8 @@ export interface TaskDeliveryEntry {
   /** The steps that ran, and how long the task took from its start. */
   steps: number
   durationMs: number
+  conclusion?: string
+  heldForUser?: boolean
   deliverables: TaskDeliverable[]
   written: { agentId: AgentId } | null
   publishAsked?: number
@@ -5239,6 +5241,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.status === 'done' || value.status === 'dropped' || value.status === 'cancelled') &&
         typeof value.steps === 'number' &&
         typeof value.durationMs === 'number' &&
+        (value.conclusion === undefined || typeof value.conclusion === 'string') &&
+        (value.heldForUser === undefined || typeof value.heldForUser === 'boolean') &&
         isListOf(value.deliverables, isTaskDeliverable) &&
         (value.written === null || (isRecord(value.written) && isAgentId(value.written.agentId))) &&
         (value.publishAsked === undefined || typeof value.publishAsked === 'number') &&

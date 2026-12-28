@@ -2115,7 +2115,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toEqual({ kind: 'group', key: 'no-project' })
     })
 
-    it('keeps the tab stop on a task or step row that matches the filter through its origin (#8467)', async () => {
+    it('filters a workflow independently of its running source (#8467)', async () => {
       const { sidebarTabStop, visibleOrder } = await import('./sessions')
       const project: Project = {
         path: '/repo/alpha',
@@ -2190,7 +2190,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const byId = { origin: session('origin', { status: 'running', phase: 'working', ...pins }) }
         const tasks = {
           newer: task('newer', { pinnedAt }),
-          // Started from the same session earlier, so it did not take the session's row.
           older: task('older', { pinnedAt, createdAt: 150 }),
         }
         const view = (id: string, filter: 'running' | 'unread') => ({
@@ -2205,13 +2204,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const stop = (id: string, filter: 'running' | 'unread' = 'running') =>
           sidebarTabStop(view(id, filter), byId, [project], tasks)
 
-        expect(visibleOrder(view('newer', 'running'), byId, [project], tasks)).toEqual([
-          'newer',
-          'origin',
-          'newer-step',
-        ])
-        expect(stop('newer')).toEqual({ kind: 'session', id: 'newer' })
-        expect(stop('newer-step')).toEqual({ kind: 'session', id: 'newer-step' })
+        expect(visibleOrder(view('newer', 'running'), byId, [project], tasks)).toEqual(['origin'])
+        expect(stop('newer')).not.toEqual({ kind: 'session', id: 'newer' })
+        expect(stop('newer-step')).not.toEqual({ kind: 'session', id: 'newer-step' })
         expect(stop('older')).not.toEqual({ kind: 'session', id: 'older' })
         expect(stop('older-step')).not.toEqual({ kind: 'session', id: 'older-step' })
         expect(stop('newer', 'unread')).toBeNull()
@@ -30827,7 +30822,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const tasksMod = await import('./tasks')
       const { usePanoramaLiveJobs } = await import('@renderer/features/overview/use-overview')
       const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
-      const { CancelTaskDialog } = await import('@renderer/features/tasks/task-menu')
+      const { CancelTaskDialog } = await import('@renderer/features/tasks/cancel-task-dialog')
       const alertDialogMod = await import('@renderer/components/ui/alert-dialog')
 
       const makeWorkflowTaskView = (
@@ -39721,6 +39716,21 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(Object.keys(summaries)).toEqual(['t2', 't3'])
       expect(Object.keys(views)).toEqual(['t2', 't3'])
       expect(hosts).toEqual({ t2: hostId, t3: 'host-b' })
+    })
+
+    it('retains the offline snapshot until reconnect or removal', async () => {
+      const { tasksHostClosed, useTasksStore } = await import('./tasks')
+      const task = taskView('t1', 'snapshot', 100)
+      useTasksStore.getState().receive(task, 'host-a')
+      tasksHostClosed('host-a', true)
+      expect(useTasksStore.getState().views.t1).toBe(task)
+      const { load, answer } = await pendingList('host-a')
+      answer([taskView('t1', 'updated', 200)])
+      await load
+      expect(useTasksStore.getState().views.t1).toBeUndefined()
+      expect(useTasksStore.getState().summaries.t1?.title).toBe('updated')
+      tasksHostClosed('host-a')
+      expect(useTasksStore.getState().summaries.t1).toBeUndefined()
     })
 
     it('does not bring back a task whose host disconnected while the action ran', async () => {

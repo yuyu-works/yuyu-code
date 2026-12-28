@@ -65,12 +65,14 @@ export interface FlowLayout {
   nodes: NodeBox[]
   ends: EndBox[]
   edges: FlowEdge[]
+  /** Where the conversation it came from is drawn, by its middle and top: over it and, once done, under. */
+  source?: { at: 'start' | 'end'; x: number; y: number }[]
 }
 
 const endKey = (end: TaskEnd) => `end:${end}`
 
 /** The row of each step: one below the lowest step an arrow forward comes from. */
-function rowsOf(workflow: Workflow): Map<string, number> {
+export function rowsOf(workflow: Workflow): Map<string, number> {
   const rows = new Map<string, number>()
   // Forward arrows only go to later steps, so one pass in order settles every row.
   workflow.steps.forEach((step, i) => {
@@ -314,6 +316,58 @@ export function layoutFlow(
   }
 }
 
+/**
+ * The layout with the conversation it came from at both ends: a pill of `height` over the first
+ * step, `gap` away from it, and one in place of the end it reaches when it is done.
+ */
+export function betweenSource(
+  layout: FlowLayout,
+  m: FlowMetrics,
+  height: number,
+  gap: number,
+): FlowLayout {
+  const down = height + gap
+  const lift = m.rowGap - gap
+  const move = ([x, y]: Point): Point => [x, y + down]
+  const first = layout.nodes[0]!
+  const x = first.x + m.nodeW / 2
+  const done = layout.ends.find((end) => end.end === 'done')
+  const endTop = done ? done.y - m.endSize / 2 + down - lift : 0
+  const dropped = layout.ends.filter((end) => end.end !== 'done')
+  const edges = layout.edges.map((edge): FlowEdge => {
+    const points = edge.points.map(move)
+    if (edge.to === endKey('done')) points[points.length - 1]![1] = endTop
+    return { ...edge, points, label: move(edge.label) }
+  })
+  return {
+    width: layout.width,
+    height: done && !dropped.length ? endTop + height : layout.height + down,
+    nodes: layout.nodes.map((node) => ({ ...node, y: node.y + down })),
+    ends: dropped.map((end) => ({ ...end, y: end.y + down })),
+    edges: [
+      {
+        id: 'source',
+        from: 'source:start',
+        outcomes: [],
+        to: first.id,
+        back: false,
+        points: [
+          [x, height],
+          [x, down],
+        ],
+        label: [x, height],
+        align: 'center',
+        join: false,
+      },
+      ...edges.map((edge) => (edge.to === endKey('done') ? { ...edge, to: 'source:end' } : edge)),
+    ],
+    source: [
+      { at: 'start', x, y: 0 },
+      ...(done ? [{ at: 'end' as const, x: done.x, y: endTop }] : []),
+    ],
+  }
+}
+
 /** Straight runs with rounded bends, as the tree lines of a thread's work are drawn. */
 export function pathOf(points: Point[], radius = 8): string {
   let d = `M${points[0]![0]} ${points[0]![1]}`
@@ -363,14 +417,16 @@ export function laneMiddle(points: Point[]): Point {
   return [(best[0][0] + best[1][0]) / 2, (best[0][1] + best[1][1]) / 2]
 }
 
-/** An arrow into a join stops short of its dot, which sits where the arrows meet. */
-export function intoJoin(points: Point[]): { points: Point[]; dot: Point } {
+/** A line that ends `by` before its end, going the way its last run goes. */
+export function stopShort(points: Point[], by: number): Point[] {
   const last = points.at(-1)!
   const before = points.at(-2)!
   const dx = Math.sign(last[0] - before[0])
   const dy = Math.sign(last[1] - before[1])
-  return {
-    points: [...points.slice(0, -1), [last[0] - dx * 7, last[1] - dy * 7]],
-    dot: [last[0] - dx * 4, last[1] - dy * 4],
-  }
+  return [...points.slice(0, -1), [last[0] - dx * by, last[1] - dy * by]]
+}
+
+/** An arrow into a join stops short of its dot, which sits where the arrows meet. */
+export function intoJoin(points: Point[]): { points: Point[]; dot: Point } {
+  return { points: stopShort(points, 7), dot: stopShort(points, 4).at(-1)! }
 }
