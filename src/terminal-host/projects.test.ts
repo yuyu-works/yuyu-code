@@ -66,6 +66,34 @@ describe('ProjectRegistry (#12388)', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.each([true, false])(
+    'accepts late paths only while the same list is active (%s)',
+    async (keep) => {
+      vi.useFakeTimers()
+      const registry = new ProjectRegistry('linux', async (path) => {
+        if (path.startsWith('/drive')) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 4_000))
+        }
+        return path
+      })
+      registry.set(['/drive'])
+      const opening = registry.match('/drive')
+      await vi.advanceTimersByTimeAsync(3_001)
+      expect(await registry.match('/unknown')).toBeNull()
+      if (!keep) registry.set(['/other'])
+      await vi.advanceTimersByTimeAsync(999)
+      const project = await opening
+      if (!keep) {
+        expect(project).toBeNull()
+        return
+      }
+      expect(project).toEqual({ projectPath: '/drive', cwd: '/drive' })
+      const folder = registry.folderIn(project!, '/drive/work')
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(await folder).toBe('/drive/work')
+    },
+  )
+
   it('stays responsive across repeated set() calls and ignores late rejections after timeout', async () => {
     const rejectLate: Array<(error: Error) => void> = []
     const canonicalize: Canonicalize = (target) => {

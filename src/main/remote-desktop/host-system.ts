@@ -219,20 +219,31 @@ export interface ResolveHostScreenLockedDeps {
   getSystemIdleState?: (idleThreshold: number) => 'active' | 'idle' | 'locked' | 'unknown'
 }
 
+const lockProbes = new WeakMap<
+  () => Promise<boolean | null>,
+  { at: number; result: Promise<boolean | null> }
+>()
+
 /** Resolves whether the local host session is locked across macOS, Windows, and Linux. */
 export async function resolveHostScreenLocked(
   deps: ResolveHostScreenLockedDeps = {},
 ): Promise<boolean | null> {
   const platform = deps.platform ?? process.platform
   if (platform === 'darwin') return (deps.isMacScreenLocked ?? isMacScreenLocked)()
-  if (platform === 'win32') {
-    const direct = await (deps.isWindowsScreenLocked ?? isWindowsScreenLocked)()
-    if (direct !== null) return direct
-  }
   const getIdleState =
     deps.getSystemIdleState ?? ((threshold: number) => powerMonitor.getSystemIdleState(threshold))
   const state = getIdleState(1)
-  return state === 'unknown' ? null : state === 'locked'
+  if (platform !== 'win32' || state !== 'locked') {
+    return state === 'unknown' ? null : state === 'locked'
+  }
+  const probe = deps.isWindowsScreenLocked ?? isWindowsScreenLocked
+  const now = performance.now()
+  let latest = lockProbes.get(probe)
+  if (!latest || now - latest.at >= 15_000) {
+    latest = { at: now, result: probe() }
+    lockProbes.set(probe, latest)
+  }
+  return (await latest.result) ?? true
 }
 
 export const hostSystem = {

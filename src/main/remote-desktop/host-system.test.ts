@@ -83,6 +83,24 @@ describe('Windows direct desktop/session screen lock probe (#11632)', () => {
     await expect(isWindowsScreenLocked({ execFile: failingExec })).resolves.toBeNull()
   })
 
+  it('skips the probe while unlocked and reuses it for fifteen seconds while locked', async () => {
+    vi.useFakeTimers()
+    const probe = vi.fn(async () => true)
+    const options = { platform: 'win32' as const, isWindowsScreenLocked: probe }
+    expect(await resolveHostScreenLocked({ ...options, getSystemIdleState: () => 'active' })).toBe(
+      false,
+    )
+    expect(probe).not.toHaveBeenCalled()
+    const check = () => resolveHostScreenLocked({ ...options, getSystemIdleState: () => 'locked' })
+    expect(await Promise.all([check(), check()])).toEqual([true, true])
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(await check()).toBe(true)
+    expect(probe).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await check()).toBe(true)
+    expect(probe).toHaveBeenCalledTimes(2)
+  })
+
   it('trusts the direct Windows probe over stale powerMonitor.getSystemIdleState after Modern Standby wake', async () => {
     const getSystemIdleState = vi.fn(() => 'locked' as const)
     const directUnlocked = vi.fn(async () => false)
@@ -95,9 +113,9 @@ describe('Windows direct desktop/session screen lock probe (#11632)', () => {
       }),
     ).resolves.toBe(false)
     expect(directUnlocked).toHaveBeenCalledTimes(1)
-    expect(getSystemIdleState).not.toHaveBeenCalled()
+    expect(getSystemIdleState).toHaveBeenCalledWith(1)
 
-    // Falls back to powerMonitor.getSystemIdleState only when the direct probe returns null.
+    // A failed probe leaves the reported lock in effect.
     await expect(
       resolveHostScreenLocked({
         platform: 'win32',

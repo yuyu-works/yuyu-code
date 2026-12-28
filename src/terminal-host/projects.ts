@@ -61,17 +61,24 @@ export class ProjectRegistry {
     })
   }
 
-  private canonicalizeBounded(target: string): Promise<string | null> {
+  private canonicalizeBounded(
+    target: string,
+    onLate?: (path: string) => void,
+    fallbackMs = DEFAULT_CANONICALIZE_TIMEOUT_MS,
+  ): Promise<string | null> {
     const timeoutMs =
       this.canonicalizeTimeoutMs !== undefined &&
       Number.isFinite(this.canonicalizeTimeoutMs) &&
       this.canonicalizeTimeoutMs > 0
         ? this.canonicalizeTimeoutMs
-        : DEFAULT_CANONICALIZE_TIMEOUT_MS
+        : fallbackMs
     return new Promise<string | null>((resolve) => {
       let settled = false
       const finish = (value: string | null): void => {
-        if (settled) return
+        if (settled) {
+          if (value !== null) onLate?.(value)
+          return
+        }
         settled = true
         clearTimeout(timer)
         resolve(value)
@@ -108,22 +115,28 @@ export class ProjectRegistry {
       pending: paths.length,
       waiters: new Set(),
     }
+    const previous = this.snapshot
     this.snapshot = snapshot
+    for (const wake of previous.waiters) wake()
+    previous.waiters.clear()
     const notify = (): void => {
       const current = [...snapshot.waiters]
       snapshot.waiters.clear()
       for (const wake of current) wake()
     }
     for (const [index, projectPath] of paths.entries()) {
-      void this.canonicalizeBounded(resolve(projectPath)).then((cwd) => {
-        if (cwd !== null) {
-          const key = pathKey(cwd, this.platform)
-          const prevIndex = snapshot.byCanonicalIndex.get(key)
-          if (prevIndex === undefined || index > prevIndex) {
-            snapshot.byCanonicalIndex.set(key, index)
-            snapshot.byCanonical.set(key, { projectPath, cwd })
-          }
+      const register = (cwd: string): void => {
+        if (this.snapshot !== snapshot) return
+        const key = pathKey(cwd, this.platform)
+        const prevIndex = snapshot.byCanonicalIndex.get(key)
+        if (prevIndex === undefined || index > prevIndex) {
+          snapshot.byCanonicalIndex.set(key, index)
+          snapshot.byCanonical.set(key, { projectPath, cwd })
+          notify()
         }
+      }
+      void this.canonicalizeBounded(resolve(projectPath), register).then((cwd) => {
+        if (cwd !== null) register(cwd)
         snapshot.pending--
         notify()
       })
@@ -149,7 +162,7 @@ export class ProjectRegistry {
     const isAbsolute = this.platform === 'win32' ? win32.isAbsolute : posix.isAbsolute
     if (!isAbsolute(path)) return null
     const resolve = this.platform === 'win32' ? win32.resolve : posix.resolve
-    const canonical = await this.canonicalizeBounded(resolve(path))
+    const canonical = await this.canonicalizeBounded(resolve(path), undefined, 10_000)
     if (canonical === null) return null
     const key = pathKey(canonical, this.platform)
     const snapshot = this.snapshot
@@ -170,7 +183,11 @@ export class ProjectRegistry {
    */
   async folderIn(project: ProjectMatch, folder: string): Promise<string | null> {
     const paths = this.platform === 'win32' ? win32 : posix
-    const canonical = await this.canonicalizeBounded(paths.resolve(project.cwd, folder))
+    const canonical = await this.canonicalizeBounded(
+      paths.resolve(project.cwd, folder),
+      undefined,
+      10_000,
+    )
     if (canonical === null) return null
     const top = pathKey(project.cwd, this.platform)
     const key = pathKey(canonical, this.platform)
