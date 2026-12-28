@@ -50,11 +50,11 @@ function sample() {
       if (b.width < 500 || b.height < 360) continue
       if (!main || b.width*b.height > rect(main).width*rect(main).height) main = row
     }
-    if (!main) return {visibility:auth ? 'sheet' : front === settings ? 'unknown' : 'hidden'}
+    if (!main) return {visibility:auth ? 'sheet' : !front || front === settings ? 'unknown' : 'hidden'}
     number = value(main,'Number')
   }
   const bounds = rect(main)
-  const result = {bounds,number,visibility: auth ? 'sheet' : 'front'}
+  const result = {bounds,number,visibility: auth ? 'sheet' : front === settings ? 'front' : 'unknown'}
   if (!value(main,'IsOnscreen') || (front && front !== settings && !auth)) {
     result.visibility='hidden'
     return result
