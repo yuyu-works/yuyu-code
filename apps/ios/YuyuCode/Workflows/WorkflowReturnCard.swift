@@ -87,10 +87,11 @@ struct WorkflowReturn {
     delivered = true
   }
 
-  /// It was stopped before anything came of it. One that ran for longer may have changed files
-  /// without handing anything in.
+  /// False when it was stopped before anything came of it. One that ran for longer, or nobody
+  /// knows how long, may have changed files without handing anything in.
   var left: Bool {
-    !(standing == .stopped && reached <= 1 && outputs?.isEmpty == true && (took ?? 0) < 120_000)
+    guard standing == .stopped, reached <= 1, outputs?.isEmpty == true, let took else { return true }
+    return took >= 120_000
   }
 }
 

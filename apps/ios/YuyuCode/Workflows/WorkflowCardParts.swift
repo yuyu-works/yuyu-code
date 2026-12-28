@@ -107,6 +107,7 @@ struct WorkflowCard<Mark: View, End: View, Content: View>: View {
   private var words: some View {
     VStack(alignment: .leading, spacing: 1) {
       title.threadFont(16, .semibold, relativeTo: .callout).foregroundStyle(Palette.ink).lines(20, of: 16)
+        .lineLimit(type.isAccessibilitySize ? 3 : max(2, lines))
         .accessibilityAddTraits(.isHeader)
       detail?.threadFont(13.5, relativeTo: .footnote).foregroundStyle(Palette.ink3).lines(18, of: 13.5)
     }
