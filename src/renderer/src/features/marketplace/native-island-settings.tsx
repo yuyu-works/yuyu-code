@@ -7,6 +7,7 @@ import {
   LaptopIcon,
   Notification01Icon,
   RefreshIcon,
+  Shield01Icon,
   Timer01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -19,13 +20,11 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { MarketStatus } from './market-ui'
 import { Line, LinesShelf } from './plugin-lines'
 
-type Field = 'islandStyle' | 'updates' | 'planLimits'
+type Field = 'islandStyle' | 'islandAllow' | 'updates' | 'planLimits'
 
 export function IslandSettings({ installed }: { installed: boolean }) {
   const { t } = useTranslation('marketplace')
-  const style = useSettingsStore((s) => s.settings.notifications.islandStyle)
-  const updates = useSettingsStore((s) => s.settings.notifications.updates)
-  const planLimits = useSettingsStore((s) => s.settings.notifications.planLimits)
+  const notifications = useSettingsStore((s) => s.settings.notifications)
   const [saving, setSaving] = useState<Field | null>(null)
 
   const change = async (field: Field, value: IslandStyle | boolean): Promise<void> => {
@@ -40,10 +39,13 @@ export function IslandSettings({ installed }: { installed: boolean }) {
       setSaving(null)
     }
   }
-  const alerts = (field: 'updates' | 'planLimits', key: 'updateAlerts' | 'quotaAlerts') => (
+  const toggle = (
+    field: Exclude<Field, 'islandStyle'>,
+    key: 'allowRequests' | 'updateAlerts' | 'quotaAlerts',
+  ) => (
     <SettingSwitch
       label={t(`nativePlugins.islandSettings.${key}`)}
-      checked={field === 'updates' ? updates : planLimits}
+      checked={notifications[field]}
       disabled={!installed || saving === field}
       onChange={(next) => void change(field, next)}
     />
@@ -59,7 +61,7 @@ export function IslandSettings({ installed }: { installed: boolean }) {
             variant="tray"
             size="sm"
             aria-label={t('nativePlugins.islandSettings.cutoutStyle')}
-            value={style}
+            value={notifications.islandStyle}
             onChange={(next: IslandStyle) => void change('islandStyle', next)}
             options={(['auto', 'notch', 'pill'] as const).map((value) => ({
               value,
@@ -68,6 +70,12 @@ export function IslandSettings({ installed }: { installed: boolean }) {
             }))}
           />
         }
+      />
+      <Line
+        icon={Shield01Icon}
+        title={t('nativePlugins.islandSettings.allowRequests')}
+        note={t('nativePlugins.islandSettings.allowRequestsDesc')}
+        end={toggle('islandAllow', 'allowRequests')}
       />
       <Line
         icon={Notification01Icon}
@@ -93,13 +101,13 @@ export function IslandSettings({ installed }: { installed: boolean }) {
         icon={RefreshIcon}
         title={t('nativePlugins.islandSettings.updateAlerts')}
         note={t('nativePlugins.islandSettings.updateAlertsDesc')}
-        end={alerts('updates', 'updateAlerts')}
+        end={toggle('updates', 'updateAlerts')}
       />
       <Line
         icon={Alert02Icon}
         title={t('nativePlugins.islandSettings.quotaAlerts')}
         note={t('nativePlugins.islandSettings.quotaAlertsDesc')}
-        end={alerts('planLimits', 'quotaAlerts')}
+        end={toggle('planLimits', 'quotaAlerts')}
       />
       <Line
         icon={Timer01Icon}

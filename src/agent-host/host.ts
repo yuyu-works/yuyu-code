@@ -3144,7 +3144,7 @@ export class AgentHost {
       replyCards: () =>
         MARKETPLACE_CARDS
           ? this.replyCards.told(this.settings.replyCards)
-          : { mode: 'off', offers: [] },
+          : { mode: this.settings.replyCards ?? 'auto', offers: [] },
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
@@ -6894,6 +6894,9 @@ export class AgentHost {
     // Revoke access before any unrelated asynchronous settings work.
     if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
       this.computer?.settingsChanged()
+    }
+    if ((previous.replyCards ?? 'auto') !== (next.replyCards ?? 'auto')) {
+      this.sessions.replyCardsChanged()
     }
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()

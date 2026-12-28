@@ -48,6 +48,7 @@ const json = (value: unknown, status = 200, headers: Record<string, string> = {}
 const MCP = 'https://mcp.example.com/mcp'
 const AS = 'https://auth.example.com'
 const PRM = 'https://mcp.example.com/.well-known/oauth-protected-resource/mcp'
+const GITHUB_MCP_CLIENT_ID = 'Ov23liOzMpOSO578D4Ps'
 
 function authorizationServer(
   options: {
@@ -177,7 +178,7 @@ describe('detectSignIn', () => {
     const { fetcher: own } = fakeFetch({ [`POST ${github}`]: unauthorized })
     expect(await detectSignIn(github, {}, own)).toEqual({ flow: 'device' })
 
-    // A server elsewhere that names GitHub as its authorization server never gets Kettu's app.
+    // A server elsewhere that names GitHub as its authorization server never gets our app.
     const { fetcher, calls } = fakeFetch({
       [`POST ${MCP}`]: () =>
         new Response('', {
@@ -209,7 +210,7 @@ describe('detectSignIn', () => {
 })
 
 describe('browserLogin', () => {
-  it('discovers, registers Kettu, and exchanges the code with PKCE for the resource', async () => {
+  it('registers Yuyu Code and exchanges the code with PKCE for the resource', async () => {
     const { fetcher, seen } = authorizationServer()
     const asked = await probe(MCP, {}, fetcher)
     if (asked.kind !== 'oauth') throw new Error('expected a sign-in')
@@ -591,7 +592,7 @@ describe('renew', () => {
       account: 'octocat',
       issuer: 'https://github.com/login/oauth',
       resource: 'https://api.githubcopilot.com/mcp/',
-      client: { client_id: 'Ov23liLvsqnYGSdgcs3U' },
+      client: { client_id: GITHUB_MCP_CLIENT_ID },
       tokens: { access: 'ghu_old', refresh: 'ghr_old', type: 'Bearer', expiresAt: 10 },
     }
     const { fetcher } = fakeFetch({
@@ -713,7 +714,7 @@ describe('renew', () => {
       account: 'octocat',
       issuer: 'https://github.com/login/oauth',
       resource: githubUrl,
-      client: { client_id: 'Ov23liLvsqnYGSdgcs3U' },
+      client: { client_id: GITHUB_MCP_CLIENT_ID },
       tokens: { access: 'ghu_old', refresh: 'ghr_old', type: 'Bearer', expiresAt: now - 1_000 },
     }
     service.load({ 'github-mcp': JSON.stringify(initial) })
@@ -796,20 +797,40 @@ describe('deviceLogin', () => {
       expiresAt: 1_000 + 900_000,
     })
     const started = calls.find((call) => call.url === 'https://github.com/login/device/code')!
-    expect(new URLSearchParams(started.body).get('client_id')).toBe('Ov23liLvsqnYGSdgcs3U')
+    expect(new URLSearchParams(started.body).get('client_id')).toBe(GITHUB_MCP_CLIENT_ID)
     expect(new URLSearchParams(started.body).get('scope')).toBe('repo read:org')
     const sign = await login.done
     expect(waits).toEqual([5_000, 5_000, 10_000])
+    expect(polls.every((poll) => poll.get('client_id') === GITHUB_MCP_CLIENT_ID)).toBe(true)
     expect(polls[0]!.get('grant_type')).toBe('urn:ietf:params:oauth:grant-type:device_code')
     expect(sign).toMatchObject({
       kind: 'device',
       account: 'octocat',
       issuer: 'https://github.com/login/oauth',
-      client: { client_id: 'Ov23liLvsqnYGSdgcs3U' },
+      client: { client_id: GITHUB_MCP_CLIENT_ID },
       tokens: { access: 'gho_token', type: 'bearer' },
     })
-    // GitHub's tokens of this app do not expire.
     expect(sign.tokens).not.toHaveProperty('expiresAt')
+  })
+
+  it('renews an expiring GitHub device token with the same public client', async () => {
+    const { fetcher, polls } = github([
+      { access_token: 'gho_token', refresh_token: 'r1', token_type: 'bearer', expires_in: 3600 },
+      { access_token: 'next', refresh_token: 'r2', token_type: 'bearer', expires_in: 3600 },
+    ])
+    const login = await deviceLogin({
+      url: GITHUB_MCP,
+      fetch: fetcher,
+      now: () => 0,
+      sleep: async () => {},
+    })
+    const sign = await login.done
+    expect(sign.tokens).toMatchObject({ refresh: 'r1', expiresAt: 3600_000 })
+    const renewed = await renew(sign, fetcher, () => 3600_000)
+    expect(polls[1]!.get('grant_type')).toBe('refresh_token')
+    expect(polls[1]!.get('client_id')).toBe(GITHUB_MCP_CLIENT_ID)
+    expect(polls[1]!.has('client_secret')).toBe(false)
+    expect(renewed.tokens).toMatchObject({ access: 'next', refresh: 'r2' })
   })
 
   it('ends on an expired code, a denial, or a cancel', async () => {
@@ -1085,7 +1106,7 @@ describe('deviceLogin', () => {
     expect(changed.mock.calls).toEqual([[server.id, { state: 'disconnected' }]])
   })
 
-  it('refuses a service Kettu has no app with', async () => {
+  it('refuses a service with no registered app', async () => {
     const { fetcher } = fakeFetch({
       [`GET ${PRM}`]: () => json({ resource: MCP, authorization_servers: [AS] }),
     })
@@ -1104,7 +1125,7 @@ describe('parseSignIn', () => {
       kind: 'device',
       account: 'octocat',
       issuer: 'https://github.com/login/oauth',
-      client: { client_id: 'Ov23liLvsqnYGSdgcs3U' },
+      client: { client_id: 'previous-device-client' },
       tokens: { access: 'gho_token', type: 'bearer' },
     }
     expect(parseSignIn(JSON.stringify(sign))).toEqual(sign)

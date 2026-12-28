@@ -151,6 +151,7 @@
       "active": "Kettu 未能关闭它。它结束后，画面会自动出现。"
     },
     "closed": {
+      "user_disconnected": "你断开了远程桌面。",
       "host_disconnected": "宿主机已断开远程桌面连接。",
       "kicked_by_owner": "宿主机所有者已终止本次连接。",
       "plugin_stopped": "宿主机上的远程桌面辅助进程已停止。",
