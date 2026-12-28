@@ -136,7 +136,7 @@
   "src/daemon/daemon.test.ts": 3,
   "src/daemon/forked-host.test.ts": 2,
   "src/daemon/host-pool.test.ts": 5,
-  "src/daemon/logs.test.ts": 3,
+  "src/daemon/logs.test.ts": 2,
   "src/daemon/package-download.test.ts": 1,
   "src/daemon/remote-updater.test.ts": 3,
   "src/daemon/run-signals.test.ts": 4,
