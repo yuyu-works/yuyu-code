@@ -4106,7 +4106,7 @@
       },
       "privacy": {
         "name": "Privacy screen",
-        "description": "Covers this computer's screen with a picture while it's being controlled. People nearby can't see what's on it; your devices still can.",
+        "description": "Covers this computer's screen with a picture while it's being controlled remotely. People nearby can't see what's on it; your devices still can.",
         "clock": "Clock",
         "black": "Black",
         "picture": "Your picture",
