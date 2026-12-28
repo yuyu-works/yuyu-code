@@ -105,7 +105,6 @@ import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@rendere
 import { botHost, errorMessage, host } from '@renderer/lib/host'
 import { hostWords, waitingWords } from '@renderer/lib/host-words'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
-import { i18n } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'

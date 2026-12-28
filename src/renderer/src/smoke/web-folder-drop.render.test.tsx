@@ -273,6 +273,7 @@ describe('web folder drop rejection (#11989)', () => {
       <TooltipProvider>
         <BotProfileColumn
           bot={bot}
+          scene={null}
           hostName="This computer"
           offlineHost={null}
           floating={false}
