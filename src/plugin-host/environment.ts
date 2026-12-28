@@ -599,9 +599,8 @@ export class PluginEnvironment {
     }
     disposeHandle(boot)
     disposeHandle(native)
-    const context = vm
     await environment.inTurn(() => {
-      const failed = environment.enter(limits.callMs, () => context.evalCode(source, 'plugin.js'))
+      const failed = environment.enter(limits.callMs, () => vm.evalCode(source, 'plugin.js'))
       if (failed === null) return
       const crashed = environment.disposed
       // Still in the same turn, so that none of the calls the script made is started.
