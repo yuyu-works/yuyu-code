@@ -1044,7 +1044,7 @@ function StepActionComposer({
                 )}
               </span>
               <span className="kettu-tray__group ml-auto">
-                <span className="truncate px-1.5 text-hint text-(--shell-faint)">
+                <span className="truncate px-1.5 text-hint text-(--shell-muted)">
                   {isSelectedRunningLocal
                     ? t(task.from === null ? 'return.stepOnlyPlain' : 'return.stepOnly', {
                         step: stepLabel,

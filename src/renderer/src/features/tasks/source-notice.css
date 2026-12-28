@@ -70,9 +70,12 @@
   color: var(--thread-ink);
 }
 .k-wfl > p {
-  max-width: calc(300px * var(--ui-scale));
+  max-width: calc(380px * var(--ui-scale));
   margin-bottom: 18px;
   line-height: calc(21px * var(--ui-scale));
   text-wrap: balance;
   color: var(--thread-quiet);
+}
+.k-wfl > p > span {
+  display: block;
 }

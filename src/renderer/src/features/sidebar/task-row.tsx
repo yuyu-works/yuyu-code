@@ -283,7 +283,7 @@ export const TaskRow = memo(function TaskRow({
   const [fresh] = useState(() => Date.now() - task.createdAt < FRESH_MS)
   const mark = (
     <span className={cn('ui-as-chat-row__logo relative', fresh && 'kettu-ring-in')}>
-      <TaskRing task={task} />
+      <TaskRing task={task} className={away ? 'opacity-45' : undefined} />
     </span>
   )
 

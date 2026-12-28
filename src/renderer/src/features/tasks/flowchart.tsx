@@ -121,9 +121,8 @@ const PILL_H = 30
 const PILL_GAP = 28
 /** The chart is shown at 100% when it fits, and shrunk no further than this to fit. */
 const MIN_FIT = 0.72
-/** Room kept around the chart when it is placed, and above it when the pane has more. */
+/** Room kept around the chart when it is placed. */
 const MARGIN = 24
-const TOP = 28
 const MINUTE = 60_000
 
 interface StepFacts {
@@ -188,7 +187,7 @@ function whoLine(
         : t('flow.picksAtStart')
   const parts = [who]
   if (facts.remoteHost) parts.push(facts.remoteHost)
-  if (facts.reviews.length > 0) parts.push(t('session:workflow.card.node.other'))
+  if (facts.reviews.length > 0 && !facts.pick) parts.push(t('session:workflow.card.node.other'))
   return parts.join(t('separator'))
 }
 
@@ -226,8 +225,8 @@ function waitsOn(view: TaskView, stepId: string): string[] {
 
 /**
  * Where the vertical chart sits in a pane of `size`: at 100% when it fits, else shrunk to fit down
- * to MIN_FIT; its steps centered, the lanes beside them where there is room, and vertically focused
- * on `focusY` (the active step).
+ * to MIN_FIT; its steps centered, the lanes beside them where there is room, and where it is too
+ * tall, vertically focused on `focusY` (the active step).
  */
 function placement(
   layout: FlowLayout,
@@ -253,7 +252,7 @@ function placement(
       : Math.max(MARGIN, Math.min(spare, size.width / 2 - ((left + right) / 2) * zoom))
   const y =
     height <= size.height - MARGIN * 2
-      ? Math.min(TOP, (size.height - height) / 2)
+      ? (size.height - height) / 2
       : Math.min(MARGIN, Math.max(size.height - MARGIN - height, size.height / 2 - focusY * zoom))
   return { x, y, zoom }
 }

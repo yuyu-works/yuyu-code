@@ -120,7 +120,11 @@ function DocumentRow({
       {...place}
       icon={<Glyph icon={summary ? KIND_ICON[artifactKind(summary)] : File01Icon} />}
       title={item.title}
-      detail={t('deliverables.version', { version: item.version })}
+      detail={
+        place.look === 'list' && item.version === 1
+          ? null
+          : t('deliverables.version', { version: item.version })
+      }
       open={() => {
         if (artifactStanding(useArtifactsStore.getState(), item.artifactId) === 'hidden') return
         openArtifactTab(place.panel, item.artifactId, { preview: true })

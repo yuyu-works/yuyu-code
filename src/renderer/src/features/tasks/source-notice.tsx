@@ -197,6 +197,8 @@ export function SourceNotice({ task, view, source }: Props) {
   return lack && <Notice {...lack} />
 }
 
+const SENTENCE_END = /(?<=\u3002)|(?<=\.)\s+/
+
 /** In place of a conversation that is gone: what became of it, and how to go on without it. */
 export function LostSource({ task, view, source }: Props) {
   const lack = useLack(task, view, source, true)
@@ -207,7 +209,11 @@ export function LostSource({ task, view, source }: Props) {
         <Glyph icon={lack.icon} size={22} />
       </span>
       <h2>{lack.title}</h2>
-      <p>{lack.body}</p>
+      <p>
+        {lack.body?.split(SENTENCE_END).map((sentence) => (
+          <span key={sentence}>{sentence}</span>
+        ))}
+      </p>
       {lack.action}
     </div>
   )
