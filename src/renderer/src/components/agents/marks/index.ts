@@ -24,6 +24,7 @@ import * as dimcode from './dimcode'
 import * as dirac from './dirac'
 import * as doubao from './doubao'
 import * as droid from './droid'
+import * as external from './external'
 import * as fakeAgent from './fake-agent'
 import * as fastAgent from './fast-agent'
 import * as gemini from './gemini'
@@ -125,5 +126,6 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   doubao,
   openclaw,
   plugin,
+  external,
   'fake-agent': fakeAgent,
 }

@@ -27,7 +27,7 @@ import {
 } from '@shared/bot-memory-draft'
 import { guardBotMemoryMutation, switchBotLayerToBuiltinOnHost } from '@shared/bot-memory-access'
 import { defaultBotMemoryDocMode, type BotMemoryDocViewMode } from '@shared/bot-open-targets'
-import { botRequestSourceChat, type BotView } from '@shared/bots'
+import { botChatOfSession, botRequestSourceChat, type BotView } from '@shared/bots'
 import {
   MEMORY_BODY_CHARS,
   MEMORY_DESCRIPTION_CHARS,
@@ -73,7 +73,7 @@ import {
 } from '@renderer/features/settings/memory-providers'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
-import { hostAt } from '@renderer/lib/host'
+import { hostAt, hostOfSessionKey, rawSessionId, sessionKeyForHost } from '@renderer/lib/host'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { isMod, modLabel } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -537,14 +537,35 @@ export function BotMemoryDocPage({
     }
   }
 
-  const sourceSessionId = entry?.source.sessionId ?? null
+  const rawSourceSessionId = entry?.source.sessionId ?? null
+  const { sourceSessionId, matchedSourceRequest } = useMemo(() => {
+    const homeKey = sessionKeyForHost(rawSourceSessionId, home)
+    if (!rawSourceSessionId || !homeKey || botChatOfSession(bot, homeKey)) {
+      return { sourceSessionId: homeKey }
+    }
+    // Older memories carry bare work session IDs. Never guess between hosts with the same ID.
+    const scoped = hostOfSessionKey(rawSourceSessionId) !== null
+    const matches = botRequests.filter(
+      (item) =>
+        item.sessionId !== null &&
+        (scoped
+          ? item.sessionId === rawSourceSessionId
+          : rawSessionId(item.sessionId) === rawSourceSessionId),
+    )
+    const request = matches[0]
+    if (request && matches.some((item) => item.sessionId !== request.sessionId)) {
+      return { sourceSessionId: null }
+    }
+    return { sourceSessionId: request?.sessionId ?? homeKey, matchedSourceRequest: request }
+  }, [bot, botRequests, home, rawSourceSessionId])
+  const sourceHost = sourceSessionId ? hostOfSessionKey(sourceSessionId) : null
   const sourceSummary = useSessionsStore((s) =>
     sourceSessionId ? s.byId[sourceSessionId] : undefined,
   )
   useEffect(() => {
     if (!canAccessHost || !sourceSessionId || sourceSummary) return
-    void hydrateSessionSummary(sourceSessionId, home)
-  }, [canAccessHost, sourceSessionId, sourceSummary, home])
+    void hydrateSessionSummary(sourceSessionId, sourceHost)
+  }, [canAccessHost, sourceSessionId, sourceSummary, sourceHost])
   const sourceChat = useBotChatOfSession(bot, sourceSessionId)
   const sourceLabel = useMemo(() => {
     if (!sourceSessionId) return null
@@ -553,15 +574,19 @@ export function BotMemoryDocPage({
         sourceChat.title || (sourceChat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
       )
     }
-    const req = botRequests.find((item) => item.sessionId === sourceSessionId)
-    if (req) {
-      if (req.source.kind === 'channel' && req.source.channelTitle) return req.source.channelTitle
-      const owner = botRequestSourceChat(bot, req)
+    if (matchedSourceRequest) {
+      if (
+        matchedSourceRequest.source.kind === 'channel' &&
+        matchedSourceRequest.source.channelTitle
+      ) {
+        return matchedSourceRequest.source.channelTitle
+      }
+      const owner = botRequestSourceChat(bot, matchedSourceRequest)
       if (owner)
         return owner.title || (owner.kind === 'main' ? t('chats.main') : t('chats.untitled'))
     }
     return sourceSummary?.title ?? null
-  }, [bot, botRequests, sourceChat, sourceSessionId, sourceSummary, t])
+  }, [bot, matchedSourceRequest, sourceChat, sourceSessionId, sourceSummary, t])
 
   const openSource = () => {
     if (!sourceSessionId) return

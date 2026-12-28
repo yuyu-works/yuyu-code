@@ -28,6 +28,7 @@ import { latestActivityOf } from '@shared/session-pin'
 import type { AgentId } from '@shared/thread'
 import type { StepState, TaskSummary } from '@shared/workflow'
 import { joinBackground, type Background } from '@renderer/features/sidebar/row-status'
+import { hostOfSessionKey } from '@shared/session-keys'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { subagentsForRow, type SessionNode } from '@renderer/stores/sessions'
 
@@ -340,7 +341,7 @@ export function overviewRows(
       state,
       node,
       projectPath: node.summary.projectPath,
-      hostId: hostOfPath(node.summary.projectPath),
+      hostId: hostOfSessionKey(node.summary.id) ?? hostOfPath(node.summary.projectPath),
       updatedAt: node.summary.updatedAt,
     })
   }
@@ -366,7 +367,7 @@ export function overviewRows(
       state,
       node,
       projectPath: node.summary.projectPath,
-      hostId: hostOfPath(node.summary.projectPath),
+      hostId: hostOfSessionKey(node.summary.id) ?? hostOfPath(node.summary.projectPath),
       updatedAt: node.summary.updatedAt,
     })
   }
@@ -395,7 +396,7 @@ export function overviewRows(
         : null
       const projectPath = summary?.projectPath ?? routine.projectPath ?? ''
       const hostId =
-        (summary ? hostOfPath(summary.projectPath) : null) ??
+        (summary ? (hostOfSessionKey(summary.id) ?? hostOfPath(summary.projectPath)) : null) ??
         (routine.projectPath ? hostOfPath(routine.projectPath) : null) ??
         options?.routineHostOf?.(routine.id) ??
         null
@@ -433,7 +434,7 @@ export function overviewRows(
         state: 'running',
         node,
         projectPath: summary.projectPath,
-        hostId: hostOfPath(summary.projectPath),
+        hostId: hostOfSessionKey(summary.id) ?? hostOfPath(summary.projectPath),
         updatedAt: summary.updatedAt,
       })
       seenSessionIds.add(summary.id)
@@ -470,7 +471,7 @@ export function recentOverviewRows(
       state: 'recent',
       node,
       projectPath: candidate.summary.projectPath,
-      hostId: hostOfPath(candidate.summary.projectPath),
+      hostId: hostOfSessionKey(candidate.summary.id) ?? hostOfPath(candidate.summary.projectPath),
       updatedAt: candidate.summary.updatedAt,
     }
   })

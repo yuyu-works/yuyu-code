@@ -7,6 +7,7 @@ import {
   cutToolOutput,
   type BackgroundTaskView,
   type PlanItem,
+  type PromptCache,
   type SlashCommand,
   type ToolEntry,
   type UserContent,
@@ -20,7 +21,9 @@ import { yuyuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { agentEntryBefore } from '../artifacts/entries'
 import { t } from '../i18n'
+import { ClaudeScheduledTracker } from './scheduled'
 import { isSleepToolName } from '../interruptible-wait'
+import { cacheTtlOfUsage } from '../prompt-cache'
 import {
   appendContent,
   attachmentCount,
@@ -32,6 +35,7 @@ import {
 } from '../replayed-content'
 import {
   addEntry,
+  closeThoughts,
   commandDescription,
   commandInputOf,
   compactionEntryId,
@@ -40,6 +44,7 @@ import {
   findToolEntryId,
   firstUserMessage,
   isPreambleSummaryTitle,
+  lastEntry,
   messageEntryId,
   rateLimitEffects,
   rawInputText,
@@ -81,6 +86,7 @@ import { workflowToolStructured } from '../workflow/tools'
 import { backgroundKind, readsOutput } from './background-kind'
 import type { ResolvedContextWindow } from './compact-window'
 import { claudeModelName } from './model-rows'
+import { refusalDetails, refusalReasons } from './refusal'
 import { ThinkingTokens } from './thinking-tokens'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'
 
@@ -283,35 +289,6 @@ interface StreamLane {
   streamed: Set<'agent' | 'thought'>
 }
 
-/** Why safeguards refused, in Kettu's words, then in the API's when it explains itself. */
-function refusalReasons(message: Readonly<Record<string, unknown>>): string[] {
-  const explanation = nonEmptyString(message.api_refusal_explanation)?.trim()
-  return [refusalReason(message.api_refusal_category), ...(explanation ? [explanation] : [])]
-}
-
-/** The API may name categories added after this version, or none. */
-function refusalReason(category: unknown): string {
-  switch (category) {
-    case 'cyber':
-      return t('claude.refusal.reason.cyber')
-    case 'cryptanalysis':
-      return t('claude.refusal.reason.cryptanalysis')
-    case 'bio':
-      return t('claude.refusal.reason.bio')
-    case 'frontier_llm':
-      return t('claude.refusal.reason.frontierLlm')
-    case 'reasoning_extraction':
-      return t('claude.refusal.reason.reasoningExtraction')
-    default:
-      return t('claude.refusal.reason.other')
-  }
-}
-
-function refusalDetails(reasons: readonly string[], text: string | null): string {
-  const said = text?.trim()
-  return [...reasons, ...(said ? [said] : [])].join('\n\n')
-}
-
 /** One open session's mapping state, across its turns. */
 export class ClaudeMapper {
   /** The API message each lane streams now; the main thread's lane is ''. */
@@ -327,6 +304,7 @@ export class ClaudeMapper {
   private readonly parents = new Map<string, string>()
   private readonly tasks = new Map<string, Task>()
   private readonly taskInputs = new Map<string, Record<string, unknown>>()
+  readonly scheduled = new ClaudeScheduledTracker()
   /** The commands and monitors the agent left running and those that ended since, oldest first. */
   private readonly background = new Map<string, BackgroundTaskView>()
   /**
@@ -604,11 +582,12 @@ export class ClaudeMapper {
   }
 
   /**
-   * Ends the message's reply once a block of it ends: blocks stream one at a time, so its text is
-   * whole even when the turn goes on with nothing that shows in the thread.
+   * Ends the message's reply or thought once a block of it ends: blocks stream one at a time, so
+   * its text is whole even when the turn goes on with nothing that shows in the thread.
    */
   private written(ctx: MapperContext, state: StreamLane): MapperOutput {
     const out = output()
+    closeThoughts(ctx, out)
     const id =
       state.messageId !== null
         ? findMessageEntryId(ctx, 'agent', state.messageId)
@@ -698,9 +677,17 @@ export class ClaudeMapper {
     const existing = ctx.thread.byId[id]
     if (existing?.kind === kind) {
       out.patches.push({ op: 'entry.appendText', id, text: toLf(value) })
-      // A later text block of a message carries on its reply.
-      if (existing.kind === 'agent' && !existing.streaming && !ctx.replaying) {
+      // A later text block of a message carries on its reply; a thinking block right after another
+      // carries on the thought and accumulates its duration.
+      if (
+        !existing.streaming &&
+        !ctx.replaying &&
+        (existing.kind === 'agent' || lastEntry(ctx.thread)?.id === id)
+      ) {
         out.patches.push({ op: 'entry.update', id, changes: { streaming: true } })
+        if (existing.kind === 'thought') {
+          ctx.scope.thoughts.set(id, ctx.now - (existing.durationMs ?? 0))
+        }
       }
       return out
     }
@@ -756,30 +743,34 @@ export class ClaudeMapper {
     const anonymousState = laneState?.messageId === null ? laneState : undefined
     const messageId = rawMessageId ?? nonEmptyString(message.uuid)
     const deliveries: Delivery[] = []
+    let consumedText = false
+    let consumedThought = false
     for (const block of blocksOf(message.message.content)) {
       if (block.type === 'text') {
         const value = (block as { text?: unknown }).text
+        if (typeof value !== 'string' || value === '') continue
         if (
-          typeof value !== 'string' ||
-          value === '' ||
-          (!replaying &&
+          !replaying &&
+          (consumedText ||
             (rawMessageId !== null
               ? this.streamed.delete(`${rawMessageId}:agent`)
               : (anonymousState?.streamed.delete('agent') ?? false)))
         ) {
+          consumedText = true
           continue
         }
         deliveries.push({ sessionId, map: (ctx) => this.chunk(ctx, 'agent', messageId, value) })
       } else if (block.type === 'thinking') {
         const value = (block as { thinking?: unknown }).thinking
+        if (typeof value !== 'string' || value === '') continue
         if (
-          typeof value !== 'string' ||
-          value === '' ||
-          (!replaying &&
+          !replaying &&
+          (consumedThought ||
             (rawMessageId !== null
               ? this.streamed.delete(`${rawMessageId}:thought`)
               : (anonymousState?.streamed.delete('thought') ?? false)))
         ) {
+          consumedThought = true
           continue
         }
         deliveries.push({ sessionId, map: (ctx) => this.chunk(ctx, 'thought', messageId, value) })
@@ -800,9 +791,18 @@ export class ClaudeMapper {
           : null
       if (!isMain && model) this.subagentModels.set(sessionId, model)
       const window = model ? this.windowOf(model, isMain) : null
-      deliveries.push({ sessionId, map: (ctx) => this.contextUsed(ctx, usage, window) })
       if (isMain) {
+        deliveries.push({ sessionId, map: (ctx) => this.contextUsed(ctx, usage, window) })
         deliveries.push({ sessionId, map: (ctx) => this.lastRequestInput(ctx, usage) })
+      } else {
+        deliveries.push({
+          sessionId,
+          map: (ctx) => {
+            const ttl = cacheTtlOfUsage(usage) ?? ctx.thread.session.usage?.cache?.ttl ?? null
+            const out = this.contextUsed(ctx, usage, window, { lastRequestAt: ctx.now, ttl })
+            return { ...out, effects: [...out.effects, { kind: 'subagentRequest' }] }
+          },
+        })
       }
     }
     return deliveries
@@ -931,6 +931,7 @@ export class ClaudeMapper {
     ctx: MapperContext,
     usage: NonNullable<AssistantMessage['message']['usage']>,
     window: ResolvedContextWindow | null = null,
+    cache: PromptCache | undefined = ctx.thread.session.usage?.cache,
   ): MapperOutput {
     const out = output()
     const previous = ctx.thread.session.usage
@@ -943,7 +944,8 @@ export class ClaudeMapper {
     if (
       previous?.used === used &&
       previous.size === size &&
-      previous.autoCompactWindow === autoCompactWindow
+      previous.autoCompactWindow === autoCompactWindow &&
+      previous.cache === cache
     ) {
       return out
     }
@@ -956,7 +958,7 @@ export class ClaudeMapper {
           ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
           cost: previous?.cost ?? null,
           tokens: previous?.tokens ?? null,
-          ...(previous?.cache ? { cache: previous.cache } : {}),
+          ...(cache ? { cache } : {}),
         },
       },
     })
@@ -981,18 +983,19 @@ export class ClaudeMapper {
     sessionId: string,
     complete: boolean,
     asked = false,
+    preview = false,
   ): MapperOutput {
     const out = output()
     const { name } = block
-    this.tools.set(block.id, { name, input: block.input, sessionId })
+    if (!preview) this.tools.set(block.id, { name, input: block.input, sessionId })
     // The host wrote the plan or the report from the call itself; a call that waits for an answer keeps its row.
     if (isClaudeRowlessCall(name) && !asked) return out
     if (name === 'TodoWrite') {
-      if (complete) this.todoPlan(ctx, out, block.input)
+      if (complete && !preview) this.todoPlan(ctx, out, block.input)
       return out
     }
     if (PLAN_TOOLS.has(name)) {
-      if (complete) this.taskInputs.set(block.id, inputOf(block.input))
+      if (complete && !preview) this.taskInputs.set(block.id, inputOf(block.input))
       return out
     }
     // A subagent shows as a session of its own, unless the call needs an answer first.
@@ -1014,7 +1017,7 @@ export class ClaudeMapper {
     const description = complete ? commandDescription(block.input) : undefined
     if (existing?.kind === 'tool') {
       if (!complete) return out
-      if (existing.status === 'pending' || existing.status === 'in_progress') {
+      if (!preview && (existing.status === 'pending' || existing.status === 'in_progress')) {
         this.noteBackgroundStart(ctx, out, block)
       }
       const changes = {
@@ -1032,7 +1035,7 @@ export class ClaudeMapper {
       out.patches.push({ op: 'entry.update', id, changes })
       return out
     }
-    if (complete) this.noteBackgroundStart(ctx, out, block)
+    if (complete && !preview) this.noteBackgroundStart(ctx, out, block)
     const entry: ToolEntry = {
       kind: 'tool',
       id,
@@ -1068,8 +1071,13 @@ export class ClaudeMapper {
   }
 
   /** The tool entry a permission request belongs to, added first if the thread has none. */
-  permissionTool(ctx: MapperContext, block: ToolUseBlock, sessionId: string): MapperOutput {
-    return this.toolUse(ctx, block, sessionId, true, true)
+  permissionTool(
+    ctx: MapperContext,
+    block: ToolUseBlock,
+    sessionId: string,
+    options?: { preview?: boolean },
+  ): MapperOutput {
+    return this.toolUse(ctx, block, sessionId, true, true, options?.preview === true)
   }
 
   /** Moves a tool call to `status`, as a permission or Claude Code's progress tells. */
@@ -1196,6 +1204,7 @@ export class ClaudeMapper {
       return out
     }
     const existingId = findActiveToolEntryId(ctx, block.tool_use_id)
+    this.scheduled.applyBlock(ctx, out, block, tool, structured, existingId, this.background)
     if (!ctx.replaying && isSleepToolName(name)) {
       const waitId =
         existingId ?? findToolEntryId(ctx, block.tool_use_id) ?? `t:${block.tool_use_id}`
@@ -2266,7 +2275,7 @@ export class ClaudeMapper {
   }
 
   /** The list as the host shows it: every running task and the latest ones that ended. */
-  private backgroundDelivery(): Delivery[] {
+  backgroundDelivery(): Delivery[] {
     // Tasks that ended in the same millisecond drop the one that started first.
     const ended = [...this.background.values()]
       .map((task, index) => ({ task, index }))
@@ -2276,7 +2285,7 @@ export class ClaudeMapper {
       this.background.delete(task.id)
       this.inferredEnded.delete(task.id)
     }
-    const tasks = [...this.background.values()].map((task) => ({ ...task }))
+    const tasks = this.scheduled.mergeTasks(this.background)
     return [
       {
         sessionId: this.sessionId,
@@ -2306,7 +2315,8 @@ export class ClaudeMapper {
           },
         ]
       : []
-    if (this.background.size === 0) return work
+    const hadScheduled = this.scheduled.clear()
+    if (this.background.size === 0 && !hadScheduled) return work
     this.background.clear()
     return [...this.backgroundDelivery(), ...work]
   }

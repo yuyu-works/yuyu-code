@@ -15,6 +15,7 @@ import { Pill, SettingSwitch } from './controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { SyncDialogsHost } from './sync-dialogs'
 import {
+  SyncActionError,
   SyncAutoTrustHandoffRow,
   SyncBackendRow,
   SyncExecutableGateRow,
@@ -344,12 +345,15 @@ export function useSyncSection(visible: boolean): SectionDef {
       setting: item.setting,
       group: coreGroup,
       render: () => (
-        <SettingSwitch
-          label={t(`sync.core.${item.i18nKey}.name`)}
-          checked={state?.coreDomains[item.key] ?? item.key !== 'secrets'}
-          disabled={busy === `domain:${item.key}`}
-          onChange={(next) => void setDomainEnabled(item.key, next).catch(() => {})}
-        />
+        <>
+          <SyncActionError target={`domain:${item.key}`} />
+          <SettingSwitch
+            label={t(`sync.core.${item.i18nKey}.name`)}
+            checked={state?.coreDomains[item.key] ?? item.key !== 'secrets'}
+            disabled={busy === `domain:${item.key}`}
+            onChange={(next) => void setDomainEnabled(item.key, next).catch(() => {})}
+          />
+        </>
       ),
     })),
     ...OPTIONAL_DOMAIN_LIST.flatMap((item): RowDef[] => {
@@ -358,12 +362,15 @@ export function useSyncSection(visible: boolean): SectionDef {
         setting: item.setting,
         group: optionalGroup,
         render: () => (
-          <SettingSwitch
-            label={t(`sync.optional.${item.i18nKey}.name`)}
-            checked={state?.optionalDomains[item.key] ?? false}
-            disabled={busy === `domain:${item.key}`}
-            onChange={(next) => void setDomainEnabled(item.key, next).catch(() => {})}
-          />
+          <>
+            <SyncActionError target={`domain:${item.key}`} />
+            <SettingSwitch
+              label={t(`sync.optional.${item.i18nKey}.name`)}
+              checked={state?.optionalDomains[item.key] ?? false}
+              disabled={busy === `domain:${item.key}`}
+              onChange={(next) => void setDomainEnabled(item.key, next).catch(() => {})}
+            />
+          </>
         ),
       }
       if (item.key !== 'botPersonas' || !(state?.optionalDomains.botPersonas ?? false)) {
@@ -376,12 +383,15 @@ export function useSyncSection(visible: boolean): SectionDef {
           setting: 'sync.bot-personas-backup-only',
           group: optionalGroup,
           render: () => (
-            <SettingSwitch
-              label={t('sync.optional.botPersonasBackupOnly.name')}
-              checked={state?.botPersonasBackupOnly ?? false}
-              disabled={busy === 'bot-personas-backup-only'}
-              onChange={(next) => void setBotPersonasBackupOnly(next).catch(() => {})}
-            />
+            <>
+              <SyncActionError target="bot-personas-backup-only" />
+              <SettingSwitch
+                label={t('sync.optional.botPersonasBackupOnly.name')}
+                checked={state?.botPersonasBackupOnly ?? false}
+                disabled={busy === 'bot-personas-backup-only'}
+                onChange={(next) => void setBotPersonasBackupOnly(next).catch(() => {})}
+              />
+            </>
           ),
         },
       ]

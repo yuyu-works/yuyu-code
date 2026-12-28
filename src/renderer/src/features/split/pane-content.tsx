@@ -1,8 +1,9 @@
 import { memo } from 'react'
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { NewSessionView } from '@renderer/features/session/new-session'
 import { PendingSessionView } from '@renderer/features/session/pending-session'
 import { ColumnScroller, HostAway, ThreadSkeleton } from '@renderer/features/session/session-states'
-import { SessionView } from '@renderer/features/session/session-view'
 import { ClosePaneButton } from '@renderer/features/shell/header-tools'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -14,6 +15,11 @@ import { useViewStore } from '@renderer/stores/view'
 import { findPane } from './layout'
 import { newSessionFolder, newSessionProject } from './new-session-project'
 import { usePane } from './pane-context'
+
+// A new session does not need the existing thread's composer, queue or work controls.
+const SessionView = lazySoon(() =>
+  import('@renderer/features/session/session-view').then((m) => ({ default: m.SessionView })),
+)
 
 /** What a pane shows: a session, a session being created, or New session. */
 export const PaneContent = memo(function PaneContent({ paneId }: { paneId: string }) {
@@ -30,7 +36,11 @@ export const PaneContent = memo(function PaneContent({ paneId }: { paneId: strin
   if (view.kind === 'session') {
     const hostId = hostOfPath(view.projectPath)
     if (!listed && hostId !== null) return <WaitingForHost hostId={hostId} />
-    return <SessionView key={`${paneId}:${view.sessionId}`} sessionId={view.sessionId} />
+    return (
+      <PartBoundary fallback={<ThreadSkeleton />}>
+        <SessionView key={`${paneId}:${view.sessionId}`} sessionId={view.sessionId} />
+      </PartBoundary>
+    )
   }
   const project = newSessionProject(view, selected, projects ?? [])
   const folder = newSessionFolder(view, selected, project)

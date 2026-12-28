@@ -11,6 +11,7 @@ import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { fitChangedChips, type ChipFit, type ChipRowMetrics } from '@shared/artifact-change-chips'
 import {
+  artifactModifiedAt,
   THUMBNAIL_HEIGHT,
   THUMBNAIL_WIDTH,
   type ArtifactSummary,
@@ -29,6 +30,10 @@ import {
 } from '@renderer/features/artifacts/thumbnails'
 import { useInView } from '@renderer/features/artifacts/use-in-view'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import {
+  resolveSessionSidePanel,
+  useSessionSidePanel,
+} from '@renderer/features/shell/session-side-panel'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
 import { artifactRefOf, botHost, hintArtifactHost, host, sessionHost } from '@renderer/lib/host'
@@ -48,7 +53,6 @@ import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   artifactShown,
-  hasSessionSidePanel,
   MAIN_ARTIFACT_PANEL,
   openArtifact,
   openArtifactTab,
@@ -220,7 +224,10 @@ function EntryCard({
       s.deleted?.find((a) => a.id === entry.artifactId) ??
       null,
   )
-  const pressed = useViewStore((s) => artifactShown(s, sessionId, entry.artifactId))
+  const targetPanel = useSessionSidePanel(sessionId)
+  const pressed = useViewStore((s) =>
+    targetPanel ? artifactShown(s, targetPanel, entry.artifactId) : false,
+  )
   const inView = useInView(card)
   const accessible = standing === 'live' || standing === 'deleted'
   const versions = useVersions(
@@ -258,9 +265,10 @@ function EntryCard({
   // right-side Artifact Viewer drawer, while other Bot chats open full-page.
   const open = () => {
     if (!accessible) return
-    if (hasSessionSidePanel(sessionId)) {
-      landArtifact(sessionId, entry.artifactId, source, { range })
-      openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+    const panel = resolveSessionSidePanel(sessionId)
+    if (panel) {
+      landArtifact(panel, entry.artifactId, source, { range })
+      openArtifactTab(panel, entry.artifactId, PREVIEW)
     } else if (ownerIsPersonal && ownerBotId) {
       openBotArtifactPreview({
         botId: ownerBotId,
@@ -298,7 +306,8 @@ function EntryCard({
       // A double click keeps the tab the first click opened.
       onDoubleClick={() => {
         if (!accessible) return
-        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, entry.artifactId)
+        const panel = resolveSessionSidePanel(sessionId)
+        if (panel) openArtifactTab(panel, entry.artifactId)
         else openArtifact(entry.artifactId)
       }}
     >
@@ -316,7 +325,7 @@ function EntryCard({
         what={what}
         at={
           version?.createdAt ??
-          (summary && summary.version === entry.version ? summary.updatedAt : null)
+          (summary && summary.version === entry.version ? artifactModifiedAt(summary) : null)
         }
         note={update ? version?.note : null}
         changes={
@@ -329,13 +338,14 @@ function EntryCard({
               inView={inView}
               ringed={walkAt}
               onFrame={(frame) => {
-                if (hasSessionSidePanel(sessionId)) {
-                  landArtifact(sessionId, entry.artifactId, source, {
+                const panel = resolveSessionSidePanel(sessionId)
+                if (panel) {
+                  landArtifact(panel, entry.artifactId, source, {
                     range,
                     place: { kind: 'frame', id: frame.id },
                     open: true,
                   })
-                  openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+                  openArtifactTab(panel, entry.artifactId, PREVIEW)
                 } else {
                   landArtifact(MAIN_ARTIFACT_PANEL, entry.artifactId, source, {
                     range,
@@ -353,9 +363,10 @@ function EntryCard({
         onOpen={open}
         menu={{
           onOpen: () => {
-            if (hasSessionSidePanel(sessionId)) {
-              landArtifact(sessionId, entry.artifactId, source, { range })
-              openArtifactTab(sessionId, entry.artifactId)
+            const panel = resolveSessionSidePanel(sessionId)
+            if (panel) {
+              landArtifact(panel, entry.artifactId, source, { range })
+              openArtifactTab(panel, entry.artifactId)
             } else {
               landArtifact(MAIN_ARTIFACT_PANEL, entry.artifactId, source, { range })
               openArtifact(entry.artifactId)

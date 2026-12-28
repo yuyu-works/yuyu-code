@@ -1,15 +1,14 @@
-// The card the owner answers before work from outside that may only read is handed to another Bot.
+// The owner confirms handing off read-only work from outside.
 
+import { HANDOFF_REASON_CHARS } from '@shared/bot-handoff-ask'
 import type { Bot } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { cutText } from '@shared/whole-text'
 import type { BotHandoffParams, BotTargetAccessCardDraft } from './manager-deps'
 
-const REASON_CHARS = 500
-
 /** The ask from `from` to hand `bot` a job, with all of what it would be given. */
 export function handoffCard(
-  from: Bot,
+  from: Pick<Bot, 'id' | 'name' | 'handle'>,
   bot: Bot,
   params: Pick<BotHandoffParams, 'title' | 'text' | 'contextSummary'>,
   platform: Platform,
@@ -41,8 +40,14 @@ export function handoffCard(
     requestedProjectName: null,
     availableProjects: [],
     existingProjects: [],
-    reason: cutText(text, REASON_CHARS),
+    reason: cutText(text, HANDOFF_REASON_CHARS),
     level: 'read',
-    handoff: { botId: bot.id, name: bot.name, handle: bot.handle, text },
+    handoff: {
+      botId: bot.id,
+      name: bot.name,
+      handle: bot.handle,
+      text,
+      textLength: text.length,
+    },
   }
 }

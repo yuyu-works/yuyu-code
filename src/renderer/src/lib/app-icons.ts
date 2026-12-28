@@ -16,7 +16,7 @@ import yuyuUrl from '@renderer/assets/yuyu-icon.svg'
 import { DEFAULT_SETTINGS, normalizeAppIcon, type AppIcon } from '@shared/settings'
 
 /** Vector preview URL for each selectable desktop app icon. */
-export const APP_ICON_URLS: Readonly<Record<AppIcon, string>> = {
+export const APP_ICON_URLS: Readonly<Partial<Record<AppIcon, string>>> = {
   kettu: yuyuUrl,
   ink: inkUrl,
   paper: paperUrl,
@@ -37,10 +37,10 @@ export const APP_ICON_URLS: Readonly<Record<AppIcon, string>> = {
 /** Resolves an icon id (or legacy `'default'`) to its preview URL, falling back to `kettu`. */
 export function appIconUrl(icon: AppIcon | string | null | undefined): string {
   const normalized = normalizeAppIcon(icon) ?? DEFAULT_SETTINGS.appearance.appIcon
-  return APP_ICON_URLS[normalized]
+  return APP_ICON_URLS[normalized] ?? yuyuUrl
 }
 
 /** Whether the app bundle's icon can follow the choice: only another icon than its own is written. */
 export function syncsBundleIcon(icon: AppIcon | string | null | undefined): boolean {
-  return (normalizeAppIcon(icon) ?? DEFAULT_SETTINGS.appearance.appIcon) !== 'kettu'
+  return appIconUrl(icon) !== yuyuUrl
 }

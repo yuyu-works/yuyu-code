@@ -1,0 +1,80 @@
+import type { PortChannel } from '@shared/port-channel'
+import type {
+  RemoteDesktopCodec,
+  RemoteDesktopHostToPluginControl,
+  RemoteDesktopMode,
+  RemoteDesktopQuality,
+  RemoteDesktopVideoPacket,
+  RemoteDesktopVideoStreamDecoder,
+} from '@shared/remote-desktop'
+import type { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
+import type { RemoteDesktopCaller } from './host-service'
+import type { DataLaneOutputSink } from './lane-port'
+import type { RemoteDesktopPluginViewerStreams } from './plugin-bridge'
+
+export interface ClientPortEntry {
+  readonly port: PortChannel
+  readonly caller: RemoteDesktopCaller
+  readonly viewerIds: Set<string>
+}
+
+export interface ViewerRecord {
+  readonly viewerId: string
+  readonly caller: RemoteDesktopCaller
+  /** The viewer this one said it takes the place of, as the device named it. */
+  readonly replaces: string | null
+  /** Opening took control from another viewer, whose own end no longer locks the screen. */
+  readonly tookControl: boolean
+  readonly portEntry: ClientPortEntry | null
+  readonly pluginStreams: RemoteDesktopPluginViewerStreams
+  readonly videoDecoder: RemoteDesktopVideoStreamDecoder
+  mode: RemoteDesktopMode
+  quality: RemoteDesktopQuality
+  codec: RemoteDesktopCodec
+  displayIndex: number
+  mapPrimaryModifier: boolean
+  /** The viewer chose `mapPrimaryModifier` itself, so the computer's setting does not replace it. */
+  readonly ownModifierMap: boolean
+  readonly cursorImages: boolean
+  /** Whether it can take part in sharing the clipboard. */
+  clipboard: boolean
+  paused: boolean
+  width: number
+  height: number
+  hardwareEncoder: boolean
+  /** Optional raw binary Data Lane stream attached for zero-base64 `rd/video` delivery. */
+  dataLaneVideo: (DataLaneOutputSink & { controlId?: symbol }) | null
+  /** Optional raw binary Data Lane stream attached for `rd/control` delivery. */
+  dataLaneControl:
+    (DataLaneOutputSink & { id: symbol; input: InputGate; cursors?: CursorCopies }) | null
+  /** Unacknowledged RPC frame sequence numbers (bounded only by runaway safety net). */
+  inFlightSeqs: number[]
+  /** Set once on extreme runaway RPC backlog so deltas drop cleanly until the next IDR arrives. */
+  waitingForKeyframe: boolean
+  /** Packet-boundary framing cursor for zero-copy raw binary Data Lane `rd/video` streaming. */
+  dataLanePacketRemaining: number
+  dataLaneSkippingPacket: boolean
+  dataLaneHeaderPending: Uint8Array
+  dataLaneConfigPending: { buf: Uint8Array; filled: number } | null
+  dataLaneWaitingForKeyframe: boolean
+  /** True when the active Data Lane video sink needs a `config` before the next `key` frame. */
+  dataLaneNeedsConfig: boolean
+  /** Latest `avcC` config packet cached for fallback replay before recovery keyframes. */
+  lastConfigPacket: RemoteDesktopVideoPacket | null
+  /** True until the viewer acks a frame at or after `lastConfigPacket.seq`, or on keyframe request. */
+  needsConfigReplay: boolean
+  /** Avoids emitting a duplicate `config` when the previous RPC packet was already `config`. */
+  lastDeliveredWasConfig: boolean
+  /** Start after the RPC reply or the standalone video lane acknowledgement. */
+  pendingStart: Extract<RemoteDesktopHostToPluginControl, { type: 'session.start' }> | null
+  /** Key codes sent by this viewer with no matching key-up yet. */
+  readonly pressedKeys: Set<string>
+  inputGeneration: number
+  /** Active FIFO barrier while a control write waits on an async precondition (wake / handoff). */
+  controlWriteBarrier: Promise<void> | null
+  /** In-flight plugin control writes awaited before closing the plugin stream. */
+  readonly pendingControlWrites: Set<Promise<void>>
+  /** True from a `no_active_display` notice until a display is back. */
+  noActiveDisplayNotified?: boolean
+  closing: boolean
+}

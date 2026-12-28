@@ -7,6 +7,9 @@ import { useTranslation } from 'react-i18next'
 import { botGroupKey, type BotGroupRow } from '@shared/bot-groups'
 import type { ProjectDropPlan } from '@shared/project-groups'
 import { reorderGlobalBotOrder, type GlobalSidebarBotEntry } from '@shared/sidebar-bots'
+import { mergePinnedOrder, seedPinnedBotIds } from '@shared/sidebar-pin-model'
+import { toast } from '@renderer/components/ui/toast'
+import { errorMessage, hostOfBotKey } from '@renderer/lib/host'
 import {
   DropdownMenuItem,
   DropdownMenuSub,
@@ -19,8 +22,16 @@ import { useBotOpenWork } from '@renderer/features/bots/use-bot-open-work'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { moveBotToGroup, reorderBotGroups, useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { setBotOrder } from '@renderer/stores/bot-order'
+import { resolveHostLabel } from '@renderer/stores/hosts'
+import { hostSupportsSidebarPins, noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { hostGroup } from '@renderer/stores/sessions'
-import { openBot, openBotEditor, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import {
+  openBot,
+  openBotEditor,
+  setHidePausedBots,
+  THIS_COMPUTER,
+  useViewStore,
+} from '@renderer/stores/view'
 import {
   dissolveBotGroup,
   openNewBotGroup,
@@ -41,6 +52,7 @@ import { GroupSection } from './group-section'
 import { GroupedRows } from './grouped-rows'
 import { HostPickerMenuItem, NewBotHostPickerButton } from './new-bot-button'
 import { useOpenWorkMark } from './open-work-mark'
+import { runPinBotGroup } from './pin-actions'
 import { RowHostName } from './row-host-name'
 import { MenuWhat } from './sidebar-menu-parts'
 import { SortableGroup, SortableList } from './sortable-list'
@@ -62,29 +74,30 @@ function saveBotOrder(
   from: number,
   to: number,
   pinnedCount: number,
+  seedOrder?: readonly string[],
 ): void {
-  if (from < 0 || to < 0 || from === to) return
-  if (from < pinnedCount || to < pinnedCount) return
+  if (from < pinnedCount || to < pinnedCount || from === to) return
+  const moved = entries[from]
+  if (!moved || !entries[to]) return
   const shown = entries.map((entry) => entry.bot.id)
+  const { botOrder, globalBotOrder } = useViewStore.getState()
+  const key = moved.hostId ?? THIS_COMPUTER
   if (!merged) {
-    const order = [...shown]
-    const [moved] = order.splice(from, 1)
-    if (!moved) return
-    order.splice(to, 0, moved)
-    setBotOrder(hostId, order)
+    setBotOrder(hostId, reorderGlobalBotOrder(botOrder[key] ?? [], shown, from, to, seedOrder))
     return
   }
-  useViewStore.setState((s) => ({
-    globalBotOrder: reorderGlobalBotOrder(s.globalBotOrder, shown, from, to),
-  }))
-  const next = [...entries]
-  const [moved] = next.splice(from, 1)
-  if (!moved) return
-  next.splice(to, 0, moved)
-  const own = (list: readonly GlobalSidebarBotEntry[]) =>
-    list.filter((entry) => entry.hostId === moved.hostId).map((entry) => entry.bot.id)
-  const order = own(next)
-  if (order.join() !== own(entries).join()) setBotOrder(moved.hostId, order)
+  useViewStore.setState({
+    globalBotOrder: reorderGlobalBotOrder(globalBotOrder, shown, from, to, seedOrder),
+  })
+  const own = entries.filter((entry) => entry.hostId === moved.hostId)
+  const before = own.findIndex((entry) => entry.bot.id === moved.bot.id)
+  const after = entries
+    .slice(0, from < to ? to + 1 : to)
+    .filter((entry) => entry !== moved && entry.hostId === moved.hostId).length
+  if (before === after) return
+  const ids = own.map((entry) => entry.bot.id)
+  const seed = seedOrder?.filter((id) => hostOfBotKey(id) === moved.hostId)
+  setBotOrder(moved.hostId, reorderGlobalBotOrder(botOrder[key] ?? [], ids, before, after, seed))
 }
 
 /** Keeps where the merged list's groups were dragged, those of computers not shown last. */
@@ -99,12 +112,24 @@ function saveGroupOrder(rows: readonly BotGroupRow[], ids: readonly string[]): v
 
 export function SidebarBotList({
   entries,
+  hostPinnedEntries = [],
+  allOrderIds,
+  hiddenPausedCount = 0,
+  hiddenPausedHoldsCurrent = false,
   hosts,
   away,
   merged = false,
   renderRow,
 }: {
   entries: readonly GlobalSidebarBotEntry[]
+  /** Computer-pinned Bots (By computer arrangement) rendered above the host's Bot groups. */
+  hostPinnedEntries?: readonly GlobalSidebarBotEntry[]
+  /** Full unhidden Bot order for preserving hidden paused Bots' slots during drag reorder. */
+  allOrderIds?: readonly string[]
+  /** Number of paused Bots currently hidden by the "Hide paused Bots" option. */
+  hiddenPausedCount?: number
+  /** True when the currently open Bot is among the hidden paused Bots. */
+  hiddenPausedHoldsCurrent?: boolean
   /** The computers listed; just the one without `merged`. */
   hosts: readonly (string | null)[]
   /** Those of them that are offline. */
@@ -112,8 +137,10 @@ export function SidebarBotList({
   merged?: boolean
   renderRow: RenderBotRow
 }) {
-  const rows = useBotGroupRows(hosts, merged)
-  const scope = useMemo(() => ({ rows, merged }), [rows, merged])
+  const { t } = useTranslation('bots')
+  const allRows = useBotGroupRows(hosts, merged)
+  const rows = useMemo(() => allRows.filter((row) => row.pinnedAt == null), [allRows])
+  const scope = useMemo(() => ({ rows: allRows, merged }), [allRows, merged])
   const hostId = hosts[0] ?? null
   const personalBotId = usePersonalBotId(hostId)
   const personalBotIds = usePersonalBotIds(hosts)
@@ -133,13 +160,49 @@ export function SidebarBotList({
     [entries, pinnedIds],
   )
   const movable = entries.length > 1 && (merged || !entries[0]?.away)
-
+  const localPinnedBotOrder = useProjectsStore(
+    (s) => s.noProjects[noProjectKey(null)]?.pinnedBotOrder,
+  )
+  const handleHostPinnedBotMove = useCallback(
+    (from: number, to: number) => {
+      const shown = hostPinnedEntries.map((entry) => entry.bot.id)
+      const allPinnedBotIds = seedPinnedBotIds(useBotGroupsStore.getState().byHost)
+      const next = mergePinnedOrder(localPinnedBotOrder, shown, from, to, allPinnedBotIds)
+      if (!next) return
+      useProjectsStore
+        .getState()
+        .setPinnedBotOrder(next)
+        .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+    },
+    [hostPinnedEntries, localPinnedBotOrder],
+  )
   return (
     <BotGroupScopeContext value={scope}>
       <div className="kettu-bot-list">
+        {hostPinnedEntries.length > 0 && (
+          <SortableList
+            className="kettu-bot-rows"
+            dragPinKind="bot"
+            onMove={handleHostPinnedBotMove}
+            onPress={(id) => openBot(id)}
+          >
+            {hostPinnedEntries.map((entry, index) => (
+              <SortableGroup
+                key={entry.bot.id}
+                id={entry.bot.id}
+                index={index}
+                disabled={entry.away}
+                host={merged ? hostGroup(entry.hostId) : undefined}
+              >
+                {(handleRef) => renderRow(entry, handleRef)}
+              </SortableGroup>
+            ))}
+          </SortableList>
+        )}
         {rows.length > 0 ? (
           <GroupedBots
             entries={entries}
+            allOrderIds={allOrderIds}
             rows={rows}
             hosts={hosts}
             away={away}
@@ -149,23 +212,45 @@ export function SidebarBotList({
             renderRow={renderRow}
           />
         ) : (
-          <SortableList
-            className="kettu-bot-rows"
-            onMove={(from, to) => saveBotOrder(hostId, merged, entries, from, to, pinnedCount)}
-            onPress={(id) => openBot(id)}
+          entries.length > 0 && (
+            <SortableList
+              className="kettu-bot-rows"
+              dragPinKind="bot"
+              onMove={(from, to) =>
+                saveBotOrder(hostId, merged, entries, from, to, pinnedCount, allOrderIds)
+              }
+              onPress={(id) => openBot(id)}
+            >
+              {entries.map((entry, index) => (
+                <SortableGroup
+                  key={entry.bot.id}
+                  id={entry.bot.id}
+                  index={index}
+                  disabled={!movable || pinnedIds.has(entry.bot.id)}
+                  host={merged ? hostGroup(entry.hostId) : undefined}
+                >
+                  {(handleRef) => renderRow(entry, handleRef)}
+                </SortableGroup>
+              ))}
+            </SortableList>
+          )
+        )}
+        {hiddenPausedCount > 0 && (
+          <button
+            type="button"
+            data-sidebar-row=""
+            data-hidden-paused-bots=""
+            data-holds-current={hiddenPausedHoldsCurrent || undefined}
+            tabIndex={-1}
+            title={t('sidebar.showPaused')}
+            aria-label={`${t('sidebar.hiddenPaused', { count: hiddenPausedCount })} · ${t('sidebar.showPaused')}`}
+            onClick={() => setHidePausedBots(false)}
+            className="kettu-bot-hidden-paused"
           >
-            {entries.map((entry, index) => (
-              <SortableGroup
-                key={entry.bot.id}
-                id={entry.bot.id}
-                index={index}
-                disabled={!movable || pinnedIds.has(entry.bot.id)}
-                host={merged ? hostGroup(entry.hostId) : undefined}
-              >
-                {(handleRef) => renderRow(entry, handleRef)}
-              </SortableGroup>
-            ))}
-          </SortableList>
+            <span className="truncate">
+              {t('sidebar.hiddenPaused', { count: hiddenPausedCount })}
+            </span>
+          </button>
         )}
       </div>
     </BotGroupScopeContext>
@@ -174,6 +259,7 @@ export function SidebarBotList({
 
 function GroupedBots({
   entries,
+  allOrderIds,
   rows,
   hosts,
   away,
@@ -183,6 +269,7 @@ function GroupedBots({
   renderRow,
 }: {
   entries: readonly GlobalSidebarBotEntry[]
+  allOrderIds?: readonly string[]
   rows: readonly BotGroupRow[]
   hosts: readonly (string | null)[]
   away: readonly string[]
@@ -227,12 +314,12 @@ function GroupedBots({
       const shown = items.map(({ path: id }) => id)
       const rest = shown.filter((id) => id !== path)
       const to = before === null ? rest.length : rest.indexOf(before)
-      saveBotOrder(hostId, merged, entries, shown.indexOf(path), to, pinnedCount)
+      saveBotOrder(hostId, merged, entries, shown.indexOf(path), to, pinnedCount, allOrderIds)
       if (groupId === (item.groupId ?? null)) return
       const row = rows.find(({ id }) => id === groupId) ?? null
       moveBotToGroup(item.entry.hostId, path, row).catch(warnOf)
     },
-    [entries, hostId, items, merged, pinnedCount, pinnedIds, rows],
+    [allOrderIds, entries, hostId, items, merged, pinnedCount, pinnedIds, rows],
   )
 
   const reorderGroups = useCallback(
@@ -255,6 +342,7 @@ function GroupedBots({
       groups={rows}
       canDragItems={draggable}
       canDragGroups={draggable}
+      dragPinKind="bot"
       rowSelector=".kettu-bot-row"
       allowDrop={allowDrop}
       onMoveItem={moveBot}
@@ -295,9 +383,14 @@ function BotGroupSection({
   drag: GroupSectionDrag
   renderItem: (item: BotItem, handleRef: (element: Element | null) => void) => ReactNode
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'sidebar'])
   const open = useViewStore(
     (s) => !row.parts.some((part) => s.collapsedProjects[botGroupKey(part)]),
+  )
+  const noProjects = useProjectsStore((s) => s.noProjects)
+  const canPinGroup = row.parts.some((part) => hostSupportsSidebarPins(noProjects, part.hostId))
+  const firstUnsupportedHost = row.parts.find(
+    (part) => !hostSupportsSidebarPins(noProjects, part.hostId),
   )
   const entries = useMemo(() => items.map((item) => item.entry), [items])
   const workBot = useOpenWorkMark((s) =>
@@ -322,6 +415,16 @@ function BotGroupSection({
       busy={adding}
       holdsShown={holdsShown}
       drag={drag}
+      pinned={row.pinnedAt != null}
+      pinDisabled={!canPinGroup}
+      pinDisabledReason={
+        !canPinGroup && firstUnsupportedHost
+          ? t('sidebar:pinned.updateHostFirst', {
+              name: resolveHostLabel(firstUnsupportedHost.hostId),
+            })
+          : undefined
+      }
+      onTogglePin={() => void runPinBotGroup(row, row.pinnedAt == null)}
       what={<MenuWhat name={row.name} hostId={partHosts[0] ?? null} hostIds={partHosts} />}
       hostName={
         merged && partHosts.length > 1 ? null : <RowHostName hostId={partHosts[0] ?? null} />

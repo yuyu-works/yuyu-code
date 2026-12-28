@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -19,13 +20,22 @@ const (
 	maxRequestBodyBytes  = 64 * 1024 * 1024
 	maxErrorBodyBytes    = 32 * 1024
 	maxSSELineBytes      = 16 * 1024 * 1024
+	maxSSEFrameBytes     = 64 * 1024 * 1024
 	defaultCountEstimate = int64(1)
 )
 
 type bridgeServer struct {
-	store      *LeaseStore
-	transports *transportPool
-	writer     *controlWriter
+	store            *LeaseStore
+	transports       *transportPool
+	writer           *controlWriter
+	maxSSEFrameBytes int
+}
+
+func (s *bridgeServer) sseFrameLimit() int {
+	if s.maxSSEFrameBytes > 0 {
+		return s.maxSSEFrameBytes
+	}
+	return maxSSEFrameBytes
 }
 
 func newBridgeServer(store *LeaseStore, transports *transportPool, writer *controlWriter) *bridgeServer {
@@ -182,6 +192,15 @@ func (s *bridgeServer) reportConversionError(lease *Lease, status int, stage, de
 	})
 }
 
+// A client error wraps the request URL, which can carry provider credentials.
+func doUpstream(client *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := client.Do(req)
+	if errors.Is(err, errUpstreamRedirect) {
+		return nil, errUpstreamRedirect
+	}
+	return resp, err
+}
+
 func (s *bridgeServer) handleModels(w http.ResponseWriter, r *http.Request, lease *Lease) {
 	targetURL := upstreamModelsURL(lease.UpstreamURL, lease.UpstreamProtocol)
 	client, err := s.transports.Client(s.store.EffectiveProxy(lease))
@@ -195,7 +214,7 @@ func (s *bridgeServer) handleModels(w http.ResponseWriter, r *http.Request, leas
 		return
 	}
 	applyUpstreamAuthAndHeaders(upReq, lease)
-	upResp, err := client.Do(upReq)
+	upResp, err := doUpstream(client, upReq)
 	if err != nil {
 		writeProtocolError(w, lease.AgentProtocol, http.StatusBadGateway, "api_error", redactSecrets(err.Error(), lease))
 		return
@@ -297,7 +316,7 @@ func (s *bridgeServer) handleInference(w http.ResponseWriter, r *http.Request, l
 	}
 	applyUpstreamAuthAndHeaders(upReq, lease)
 
-	upResp, err := client.Do(upReq)
+	upResp, err := doUpstream(client, upReq)
 	if err != nil {
 		detail := redactSecrets(err.Error(), lease)
 		writeProtocolError(w, agentProtocol, http.StatusBadGateway, "api_error", detail)
@@ -415,7 +434,9 @@ func (s *bridgeServer) handleStreamResponse(
 	scanner := bufio.NewScanner(upResp.Body)
 	scanner.Buffer(make([]byte, 64*1024), maxSSELineBytes)
 
-	var frameData [][]byte
+	var frameData []byte
+	hasFrameData := false
+	frameLimit := s.sseFrameLimit()
 	var currentEvent string
 	seenDone := false
 	seenFinish := false
@@ -465,13 +486,14 @@ func (s *bridgeServer) handleStreamResponse(
 	}
 
 	processFrame := func() bool {
-		if len(frameData) == 0 {
+		if !hasFrameData {
 			currentEvent = ""
 			return false
 		}
-		payload := bytes.Join(frameData, []byte("\n"))
+		payload := frameData
 		eventName := currentEvent
-		frameData = frameData[:0]
+		frameData = nil
+		hasFrameData = false
 		currentEvent = ""
 
 		if bytes.Equal(payload, []byte("[DONE]")) {
@@ -534,7 +556,22 @@ func (s *bridgeServer) handleStreamResponse(
 		}
 		if bytes.HasPrefix(line, []byte("data:")) {
 			val := bytes.TrimSpace(line[len("data:"):])
-			frameData = append(frameData, bytes.Clone(val))
+			need := len(val)
+			if hasFrameData {
+				need++
+			}
+			if need > frameLimit-len(frameData) {
+				frameData = nil
+				hasFrameData = false
+				_ = upResp.Body.Close()
+				failStream("stream", "Upstream SSE event exceeded maximum size")
+				return
+			}
+			if hasFrameData {
+				frameData = append(frameData, '\n')
+			}
+			frameData = append(frameData, val...)
+			hasFrameData = true
 			continue
 		}
 		if bytes.HasPrefix(line, []byte("id:")) || bytes.HasPrefix(line, []byte("retry:")) {
@@ -552,7 +589,7 @@ func (s *bridgeServer) handleStreamResponse(
 		return
 	}
 
-	if len(frameData) > 0 {
+	if hasFrameData {
 		if processFrame() {
 			return
 		}
@@ -622,7 +659,7 @@ func (s *bridgeServer) handleCountTokens(w http.ResponseWriter, r *http.Request,
 			if upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, countURL, bytes.NewReader(payload)); err == nil {
 				upReq.Header.Set("Content-Type", "application/json")
 				applyUpstreamAuthAndHeaders(upReq, lease)
-				if upResp, err := client.Do(upReq); err == nil {
+				if upResp, err := doUpstream(client, upReq); err == nil {
 					body, readErr := io.ReadAll(io.LimitReader(upResp.Body, 1024*1024))
 					_ = upResp.Body.Close()
 					if readErr == nil && upResp.StatusCode >= 200 && upResp.StatusCode < 300 {
@@ -640,6 +677,9 @@ func (s *bridgeServer) handleCountTokens(w http.ResponseWriter, r *http.Request,
 						return
 					}
 					// 404 / 405 / 501 or other unsupported responses fall through to local estimate.
+				} else if errors.Is(err, errUpstreamRedirect) {
+					writeProtocolError(w, pathProtocol, http.StatusBadGateway, "api_error", errUpstreamRedirect.Error())
+					return
 				}
 			}
 		}

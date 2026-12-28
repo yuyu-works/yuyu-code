@@ -19,6 +19,7 @@ import { Trans } from '@renderer/components/trans'
 import { botOpeningPrompt } from '@shared/bot-prompts'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
+import { splitLeadingThinking } from '@shared/leading-thinking'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
   entryTextLineage,
@@ -46,6 +47,7 @@ import { Themed } from '@renderer/features/theme-components/themed'
 import { PANEL } from './helpers'
 import { localizeThreadNotice } from '@renderer/lib/turn-failure'
 import { cn } from '@renderer/lib/utils'
+import { SideRead } from '@renderer/features/side-window/side-thread'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -69,6 +71,7 @@ import {
   ProtocolConversionFailedActions,
   RecoveredTurnFailedNotice,
 } from './failed-turn'
+import { ExternalAnswerThere, ExternalProactive, ExternalSaid } from './external-marks'
 import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
 import { WorkflowApprovedNotice } from './workflow-approved-notice'
@@ -76,6 +79,7 @@ import { splitLinks } from './text-links'
 import { AttachedNote } from './attached-note'
 import { RewrittenNote } from './plugin-marks'
 import { ChannelSource } from './channel-source'
+import { CommentBatchCard } from './comment-batch-card'
 import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
@@ -162,7 +166,12 @@ export const UserEntry = memo(function UserEntry({
   if (report?.handoff) {
     return (
       <div className={cn('flex flex-col', animation)}>
-        <HandoffResultCard sessionId={sessionId} entryId={entryId} handoff={report.handoff} />
+        <HandoffResultCard
+          sessionId={sessionId}
+          entryId={entryId}
+          handoff={report.handoff}
+          at={entry.at}
+        />
         {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
       </div>
     )
@@ -197,13 +206,17 @@ export const UserEntry = memo(function UserEntry({
         }
       : null
   const externalInput = Boolean(entry.from || entry.kettu || fallbackBot || opening)
-  const channel = entry.channel && (
+  const channel = entry.channel ? (
     <ChannelSource sessionId={sessionId} channel={entry.channel} at={entry.at} />
+  ) : (
+    <ExternalSaid entry={entry} />
   )
   const sent = attachments.length > 0 && (
     <SentAttachments sessionId={sessionId} entryId={entryId} attachments={attachments} />
   )
-  const words = runNotice ? (
+  const words = entry.commentBatch ? (
+    <CommentBatchCard sessionId={sessionId} batch={entry.commentBatch} />
+  ) : runNotice ? (
     <ReplyRunChip terminalId={runNotice.terminalId} command={runNotice.command} />
   ) : (
     <UserContentView content={rest} sessionId={sessionId} entryId={entryId} />
@@ -219,7 +232,7 @@ export const UserEntry = memo(function UserEntry({
       >
         <UserContentView content={opening.content} sessionId={sessionId} entryId={entryId} />
       </FromBotCard>
-    ) : entry.from ? (
+    ) : entry.from && !entry.from.job ? (
       // A prompt sent by another session's agent or Bot: right-aligned quoted card with sender header.
       <FromSessionCard from={entry.from} sessionId={sessionId}>
         <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
@@ -266,6 +279,7 @@ export const UserEntry = memo(function UserEntry({
   )
   const own = (
     <div data-kettu-slot="message-user" className={cn('ks-user', animation)}>
+      {entry.read && <SideRead read={entry.read} />}
       {channel}
       {sent && <div className="flex w-full justify-end pb-1">{sent}</div>}
       {/* A message of attachments alone has no bubble. */}
@@ -338,6 +352,8 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   const themed = useThemeComponent('thread.reply')
   const entry = useEntry(sessionId, entryId, 'agent')
   const animation = useEntryAnimation(sessionId, entryId)
+  const thoughtExpand = useSettingsStore((s) => s.settings.thread.thoughtExpand)
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
   const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) === entryId)
   // A reply shown already written never shows its label, so only one written while shown has the
   // dots, for the label to fade out when it is done.
@@ -360,6 +376,30 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
       </Alert>
     )
   }
+  // Legacy threads recorded before host-side splitting may still store a leading
+  // `<thinking>...</thinking>` block or placeholder in agent markdown. Apply the same rule at
+  // display time without rewriting saved history.
+  const leadingSplit = !entry.streaming ? splitLeadingThinking(entry.markdown) : null
+  const leadingThought = leadingSplit?.thought ?? null
+  const bodyMarkdown = leadingSplit ? leadingSplit.body : entry.markdown
+  const hasBody = bodyMarkdown !== '' || entry.attachments.length > 0 || Boolean(entry.proactive)
+  if (leadingThought === null && !hasBody) return null
+  const thoughtView =
+    leadingThought !== null ? (
+      <ThoughtSummaryView
+        sessionId={sessionId}
+        entryId={entryId}
+        markdown={leadingThought}
+        streaming={false}
+        textLineage={entryTextLineage(entry)}
+        maxHeight={90}
+        defaultOpen={thoughtExpand === 'expanded'}
+        resetKey={thoughtExpand}
+        forceOpenNonce={revealNonce}
+        className={hasBody ? undefined : animation}
+      />
+    ) : null
+  if (!hasBody) return thoughtView
   const writingLabel = t('thread.phase.writing', { count: 1 })
   const own = {
     'data-kettu-slot': 'message-agent',
@@ -369,6 +409,9 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   }
   const message = (
     <>
+      {entry.proactive && (
+        <ExternalProactive sessionId={sessionId} entryId={entryId} at={entry.at} />
+      )}
       <AIAnswer
         sources={NO_SOURCES}
         answer=""
@@ -384,7 +427,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
           <EntryIdContext value={entryId}>
             <ReplyContext value={sessionId}>
               <Markdown
-                markdown={entry.markdown}
+                markdown={bodyMarkdown}
                 streaming={entry.streaming}
                 textLineage={entryTextLineage(entry)}
                 bareJson
@@ -429,8 +472,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
       {message}
     </div>
   )
-  if (!themed) return drawn
-  return (
+  const reply = themed ? (
     <ThemedReply
       of={themed}
       sessionId={sessionId}
@@ -440,6 +482,15 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
       root={{ ...own, className: animation }}
       fallback={drawn}
     />
+  ) : (
+    drawn
+  )
+  if (!thoughtView) return reply
+  return (
+    <div className={cn('flex min-w-0 flex-col gap-2', animation)}>
+      {thoughtView}
+      {reply}
+    </div>
   )
 })
 
@@ -611,6 +662,10 @@ export const NoticeEntry = memo(function NoticeEntry({
       />
     )
   }
+  if (entry.answerThere) {
+    const { provider } = entry.answerThere
+    return <ExternalAnswerThere title={entry.title} provider={provider} className={animation} />
+  }
   const glyph = NOTICE_ICON[entry.severity]
   return (
     <Alert
@@ -717,7 +772,7 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
         {/* One element in every state, so the wording swaps in place when the compaction ends. */}
         <CollapsibleTrigger
           disabled={!expandable}
-          className="group/compaction inline-flex h-7 flex-none items-center gap-1.5 rounded-full px-2.5 outline-none transition-colors duration-(--duration-fast) disabled:cursor-default enabled:pr-2 enabled:hover:bg-hover enabled:hover:text-foreground enabled:focus-visible:bg-hover enabled:focus-visible:text-foreground"
+          className="group/compaction inline-flex h-7 min-w-0 flex-initial items-center gap-1.5 rounded-full px-2.5 outline-none transition-colors duration-(--duration-fast) disabled:cursor-default enabled:pr-2 enabled:hover:bg-hover enabled:hover:text-foreground enabled:focus-visible:bg-hover enabled:focus-visible:text-foreground"
         >
           {label}
           {expandable && (
@@ -725,7 +780,7 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
               icon={ArrowRight01Icon}
               strokeWidth={1.9}
               aria-hidden
-              className="size-3 transition-transform duration-(--duration-fast) group-data-panel-open/compaction:rotate-90"
+              className="size-3 shrink-0 transition-transform duration-(--duration-fast) group-data-panel-open/compaction:rotate-90"
             />
           )}
         </CollapsibleTrigger>

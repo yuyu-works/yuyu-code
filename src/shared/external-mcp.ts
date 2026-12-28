@@ -62,6 +62,8 @@ export interface ExternalMcpStatus {
   toolCount: number
   /** 当前活跃的外部连接数（含 stdio 桥接与有状态 HTTP 会话）。 */
   activeConnections: number
+  /** True when settings were saved while the agent host was not ready yet and will apply on startup. */
+  pending?: boolean
 }
 
 /** Whether the caller is external, including the local CLI. */

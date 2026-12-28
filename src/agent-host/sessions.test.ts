@@ -50,7 +50,7 @@ import type { AgentManager } from './agents'
 import type { AgentRuntime, AgentSessionHooks } from './agent-manager/deps'
 import { writeAgyTokenFile } from './antigravity-token'
 import { Attachments } from './attachments'
-import { CLAUDE_CODE, DEEPSEEK } from './catalog'
+import { buildCatalog, CLAUDE_CODE, DEEPSEEK, modelCatalogScopeOf } from './catalog'
 import { ZCODE } from './agents/zcode'
 import { claudeSdkDriver } from './claude/driver'
 import type { PreToolUseHookInput, SdkMessage } from './claude/sdk'
@@ -172,6 +172,8 @@ afterEach(async () => {
 
 const log = () => {}
 
+const BUILTIN_CATALOG_BY_ID = new Map(buildCatalog(null).map((def) => [def.id, def]))
+
 /** A manager over real index files in `dir`, with no agent, git or thread store behind it. */
 function manager(
   projects: Partial<Projects> = {},
@@ -255,6 +257,8 @@ function manager(
       status: () => ({ capabilities: null }),
       whileOpening: (_agentId: string, start: Promise<unknown>) => start,
       runtime: () => null,
+      modelCatalogScope: (agentId: AgentId) =>
+        modelCatalogScopeOf(BUILTIN_CATALOG_BY_ID.get(harnessOf(agentId))),
       ...extra.agents,
     } as unknown as AgentManager,
     projects: (projects instanceof Projects
@@ -1470,24 +1474,42 @@ describe('archiving a session without its sub-sessions', () => {
     expect(savedProj?.pinnedAt).toBeUndefined()
     expect(savedProj?.pinScope).toBeUndefined()
 
-    // Scratch sessions normalize project pin requests to global pin.
+    // Scratch (No project) user sessions can be pinned inside No project or globally in sidebar.
     reloaded.pin('scratch', true, 'project')
     expect(reloaded.summary('scratch')).toMatchObject({
       pinnedAt: expect.any(Number),
-      pinScope: 'global',
+      pinScope: 'project',
     })
     await reloaded.flush()
-    expect(
-      (await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope,
-    ).toBeUndefined()
+    expect((await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope).toBe(
+      'project',
+    )
 
-    // Archiving a project-pinned session clears both pinnedAt and pinScope.
-    reloaded.pin('proj', true, 'project')
-    await reloaded.archive('proj')
-    expect(reloaded.summary('proj').pinnedAt).toBeNull()
-    expect(reloaded.sessionInfo('proj')).toMatchObject({ archived: true, pinned: false })
-    expect(reloaded.summary('proj').pinScope).toBeUndefined()
+    reloaded.pin('scratch', true, 'sidebar')
+    expect(reloaded.summary('scratch')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'sidebar',
+    })
     await reloaded.flush()
+    expect((await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope).toBe(
+      'sidebar',
+    )
+
+    // Reloading preserves sidebar pinScope, and archiving clears both pinnedAt and pinScope.
+    const { sessions: reloaded2 } = manager()
+    await reloaded2.load()
+    expect(reloaded2.summary('scratch')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'sidebar',
+    })
+
+    // Archiving a project-pinned or sidebar-pinned session clears both pinnedAt and pinScope.
+    reloaded2.pin('proj', true, 'sidebar')
+    await reloaded2.archive('proj')
+    expect(reloaded2.summary('proj').pinnedAt).toBeNull()
+    expect(reloaded2.sessionInfo('proj')).toMatchObject({ archived: true, pinned: false })
+    expect(reloaded2.summary('proj').pinScope).toBeUndefined()
+    await reloaded2.flush()
     const archivedProj = (await index())?.sessions.find((item) => item.id === 'proj')
     expect(archivedProj?.pinnedAt).toBeUndefined()
     expect(archivedProj?.pinScope).toBeUndefined()
@@ -28465,6 +28487,227 @@ describe('sendNow fallback on promptRequired and released cache TTL persistence'
     }
   })
 
+  it('falls back to cancelling and sending once when sessions.steer gets promptRequired mid-turn (#11276)', async () => {
+    const repo = path.join(dir, 'repo-steer-prompt-required')
+    await mkdir(repo, { recursive: true })
+    let resolvePrompt:
+      ((value: { stopReason: 'cancelled' | 'end_turn'; tokens: null; models: [] }) => void) | null =
+      null
+    const finishPrompt = (stopReason: 'cancelled' | 'end_turn'): void => {
+      resolvePrompt?.({ stopReason, tokens: null, models: [] })
+    }
+    const prompts: string[] = []
+    let steerCalls = 0
+    let cancelCalls = 0
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-steer-pr-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        if (prompts.length === 1) {
+          return new Promise((resolve) => {
+            resolvePrompt = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      collect: async () => [],
+      steer: async () => {
+        steerCalls++
+        return 'promptRequired' as const
+      },
+      cancel: async () => {
+        cancelCalls++
+        finishPrompt('cancelled')
+      },
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Grok',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions } = manager({}, { agents })
+    try {
+      const created = await sessions.create({ agentId: 'grok', projectPath: repo })
+      await sessions.open(created.id)
+      void sessions.prompt(created.id, [{ type: 'text', text: 'first turn' }])
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn']))
+
+      const queued = await sessions.queue(created.id, [{ type: 'text', text: 'send immediately' }])
+      expect(queued.itemId).not.toBeNull()
+      await sessions.steer(created.id, queued.itemId!)
+
+      expect(steerCalls).toBe(1)
+      expect(cancelCalls).toBe(1)
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn', 'send immediately']))
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      expect((await sessions.open(created.id)).session.queue).toEqual([])
+      expect(prompts).toHaveLength(2)
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('defers sessions.steer while the active turn has not dispatched its prompt yet (#11276)', async () => {
+    const repo = path.join(dir, 'repo-steer-before-dispatch')
+    await mkdir(repo, { recursive: true })
+    let releasePrep!: () => void
+    const prepReady = new Promise<Buffer>((resolve) => {
+      releasePrep = () => resolve(Buffer.from('hello'))
+    })
+    let resolvePrompt:
+      ((value: { stopReason: 'cancelled' | 'end_turn'; tokens: null; models: [] }) => void) | null =
+      null
+    const finishPrompt = (stopReason: 'cancelled' | 'end_turn'): void => {
+      resolvePrompt?.({ stopReason, tokens: null, models: [] })
+    }
+    const prompts: string[] = []
+    const steers: string[] = []
+    let cancelCalls = 0
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-steer-defer-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        return new Promise((resolve) => {
+          resolvePrompt = resolve
+        })
+      },
+      collect: async () => [],
+      steer: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        steers.push(blocks.map((b) => b.text ?? '').join(''))
+        return 'injected' as const
+      },
+      cancel: async () => {
+        cancelCalls++
+        finishPrompt('cancelled')
+      },
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Grok',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const att = {
+      id: 'att-defer-1',
+      name: 'note.txt',
+      mimeType: 'text/plain',
+      size: 5,
+      type: 'text' as const,
+      hash: 'hash-att-defer-1',
+      uri: null,
+      sent: null,
+      thumb: null,
+      blob: null,
+    }
+    const attachments = {
+      sent: { use: () => {}, sessionsRemoved: async () => {} },
+      get: () => att,
+      view: () => att,
+      bytes: async () => prepReady,
+      release: async () => {},
+      flush: async () => {},
+    }
+
+    const { sessions } = manager({}, { agents, attachments: attachments as never })
+    try {
+      const created = await sessions.create({ agentId: 'grok', projectPath: repo })
+      // Start Turn 1 while runTurn awaits attachment resolution (promptDispatched === false).
+      await sessions.queue(created.id, [
+        { type: 'text', text: 'first turn' },
+        { type: 'ref', ref: { kind: 'attachment', attachment: att } },
+      ])
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('running'))
+      expect(prompts).toEqual([])
+
+      const queued = await sessions.queue(created.id, [{ type: 'text', text: 'early follow-up' }])
+      expect(queued.itemId).not.toBeNull()
+      await sessions.steer(created.id, queued.itemId!)
+      // Must defer instead of aborting Turn 1 before prompt dispatch.
+      expect(cancelCalls).toBe(0)
+      expect(steers).toEqual([])
+
+      releasePrep()
+      await vi.waitFor(() => expect(prompts.length).toBe(1))
+      await vi.waitFor(() => expect(steers).toEqual(['early follow-up']))
+      expect(cancelCalls).toBe(0)
+      finishPrompt('end_turn')
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      expect((await sessions.open(created.id)).session.queue).toEqual([])
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
   it('delivers messages sent after a stop when an earlier steer never answered (#8585)', async () => {
     const repo = path.join(dir, 'repo-stopped-steer')
     await mkdir(repo, { recursive: true })
@@ -32715,6 +32958,38 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
     expect(prompts).toEqual([])
   })
 
+  it('keeps a stopped first prompt paused on reopen after idle release', async () => {
+    const { sessions, create, fail, closedSessions, prompt, prompts } = await worktreeSession({
+      critical: true,
+    })
+    const { id } = await create()
+    const { live } = sessions as unknown as { live: Map<string, unknown> }
+    fail()
+    await vi.waitFor(() => expect(live.has(id)).toBe(false))
+    expect(sessions.summary(id).status).toBe('closed')
+    expect(closedSessions).toEqual(['acp-wt-fail'])
+
+    expect((await sessions.stopFromTool(id, false, { keepOwnQueued: true })).clearedQueue).toBe(0)
+    sessions.skipWorktreeSetup(id)
+    const reopened = await sessions.open(id)
+    await vi.waitFor(() => expect(live.has(id)).toBe(false))
+    expect(prompts).toEqual([])
+    const users = reopened.entries.filter((entry) => entry.kind === 'user')
+    expect(users).toHaveLength(1)
+    expect(reopened.session.queuePaused).toBe(true)
+    expect(reopened.session.queue).toMatchObject([{ content: prompt, unsentEntry: users[0].id }])
+
+    await sessions.resumeQueue(id, { byUser: true })
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(live.has(id)).toBe(false))
+    expect(closedSessions).toHaveLength(2)
+    const after = await sessions.open(id)
+    expect(after.session.queue).toEqual([])
+    const sent = after.entries.filter((entry) => entry.kind === 'user')
+    expect(sent.map((entry) => entry.id)).toEqual([users[0].id])
+    expect(prompts).toEqual([first])
+  })
+
   it('clears a stored first prompt on stop before setup is skipped', async () => {
     const { sessions, create, fail, createManager, prompts } = await worktreeSession()
     const { id } = await create()
@@ -36917,7 +37192,7 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
                 : limit,
             )
           },
-          noteCodexLimitRejected: (_agentId: string, now?: number) => {
+          noteLimitRejected: (_agentId: string, now?: number) => {
             const at = now ?? clock
             limitRejectedCalls.push(at)
             agentLimits = agentLimits.map((limit) => {
@@ -54804,8 +55079,7 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
       agentId: 'claude-code',
       acpSessionId: 'acp-b-archived',
       projectPath: projectBPath,
-      projectOwner: projectAPath,
-      title: 'B archived with stale owner',
+      title: 'B archived',
       createdAt: 13,
       updatedAt: 950,
       archivedAt: 960,
@@ -54816,8 +55090,27 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
       branch: null,
     }
 
+    // The old index inferred A for an archived session in B's own primary folder.
+    const stale: SessionRecord = {
+      ...sessionBArchived,
+      id: 'sess-b-legacy',
+      acpSessionId: 'acp-b-legacy',
+      projectOwner: projectAPath,
+    }
+    // A newer session deliberately started from A can use the exact same folder.
+    const shared: SessionRecord = {
+      ...sessionB,
+      id: 'sess-a-shared',
+      acpSessionId: 'acp-a-shared',
+      updatedAt: 150,
+      projectOwner: projectAPath,
+      projectOwnerChosen: true,
+    }
     const store = sessionsFile(dir, log)
-    store.save({ version: 1, sessions: [sessionA, sessionAExtra, sessionB, sessionBArchived] })
+    store.save({
+      version: 1,
+      sessions: [sessionA, sessionAExtra, sessionB, sessionBArchived, stale, shared],
+    })
     await store.flush()
 
     const endedBatches: string[][] = []
@@ -54840,12 +55133,12 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
     expect(snapshot.byProject.get(projectAPath)).toBe(200)
     expect(snapshot.byProject.get(projectBPath)).toBe(950)
     const stats = sessions.archivedStats()
-    expect(stats.byProject[projectBPath]).toBe(1)
+    expect(stats.byProject[projectBPath]).toBe(2)
     expect(stats.byProject[projectAPath]).toBeUndefined()
 
     // Archiving Project A only ends Project A's sessions and never touches Project B's.
     await sessions.archiveProject(projectAPath, recordA.folders)
-    expect(endedBatches.flat().sort()).toEqual(['sess-a-extra', 'sess-a-primary'])
+    expect(endedBatches.flat().sort()).toEqual(['sess-a-extra', 'sess-a-primary', 'sess-a-shared'])
 
     // Removing Project A removes ONLY Project A's sessions and preserves Project B's sessions.
     await sessions.removeProject(projectAPath, recordA.folders)
@@ -54853,7 +55146,9 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
     expect(sessions.has('sess-a-extra')).toBe(false)
     expect(sessions.has('sess-b-primary')).toBe(true)
     expect(sessions.has('sess-b-archived')).toBe(true)
-    expect(removedThreadIds.sort()).toEqual(['sess-a-extra', 'sess-a-primary'])
+    expect(sessions.has('sess-b-legacy')).toBe(true)
+    expect(sessions.has('sess-a-shared')).toBe(false)
+    expect(removedThreadIds.sort()).toEqual(['sess-a-extra', 'sess-a-primary', 'sess-a-shared'])
   })
 })
 

@@ -544,6 +544,7 @@ export class RequestCards {
       decision: 'confirm' | 'later'
       visibility?: PublishVisibility
       notes?: string
+      fixes?: string[]
       handle?: string
       listing?: PublishListingText
     },
@@ -585,6 +586,7 @@ export class RequestCards {
             decision: 'confirm',
             visibility: given.visibility ?? null,
             notes,
+            ...(given.fixes ? { fixes: given.fixes } : {}),
             ...(given.listing ? { listing: given.listing } : {}),
           },
       device,

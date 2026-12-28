@@ -2,7 +2,7 @@
 // the work's worktree and session, and a restart.
 
 import { interruptedRoutineId } from '@shared/bot-work-source'
-import type { Bot, BotRequest } from '@shared/bots'
+import { isUnseenBotFailure, type Bot, type BotRequest } from '@shared/bots'
 
 export interface UnseenFailuresHost {
   bots: ReadonlyMap<string, Bot>
@@ -16,9 +16,7 @@ export interface UnseenFailuresHost {
 }
 
 /** Whether `request` failed, still counts as the result of its task, and was not seen yet. */
-export function isUnseenFailure(request: BotRequest): boolean {
-  return request.status === 'failed' && request.failureSeen === false && !request.supersededBy
-}
+export const isUnseenFailure = isUnseenBotFailure
 
 export class UnseenFailures {
   constructor(private readonly host: UnseenFailuresHost) {}

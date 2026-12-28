@@ -20,16 +20,38 @@ import { otherAccount } from '@shared/remote/device'
 import {
   supportsBackgroundActivity,
   supportsRichLiveActivity,
+  supportsRunningRowsActivity,
   type DevicePush,
   type LiveActivityPlan,
+  type LiveActivityRunningRow,
   type LiveQuickOptions,
   type NotificationChoices,
   type PushActions,
   type PushEvent,
   type PushPrimaryDeliverable,
   type PushTarget,
+  type PushFollowTarget,
+  type StoredFollowEnd,
 } from '@shared/remote/push'
 import { LIMIT_ACTIVITY_MS, LimitActivityScope } from '@shared/remote/limit-activity'
+import {
+  FOLLOW_DONE_END_MS,
+  FollowTracker,
+  buildRunningRows,
+  followEndKey,
+  followTagSubject,
+  followUpdateKey,
+  type FollowActivityPayload,
+  type FollowPushJob,
+} from './follow-activity'
+
+export {
+  FOLLOW_DONE_END_MS,
+  followEndKey,
+  followTagSubject,
+  followUpdateKey,
+  type FollowActivityPayload,
+}
 
 /** Multi-state semantic payload sent to mobile Live Activities and Lock Screen banners. */
 export type LiveActivityPayload = NotificationTemplates &
@@ -69,6 +91,8 @@ export type LiveActivityPayload = NotificationTemplates &
         phase?: string
         activityKind?: string
         runningCount?: number
+        rows?: LiveActivityRunningRow[]
+        rowCount?: number
         plan?: LiveActivityPlan
         project?: string
       }
@@ -147,28 +171,30 @@ export interface Attention extends NotificationTemplates {
 }
 
 /** A push for the sender to seal, sign and send. */
-export type PushJob = {
-  deviceId: string
-  /** What the notification's tag is made of: a session's id, `routines:<agent>` or `activity`. */
-  subject: string
-} & (
-  | (NotificationTemplates & {
-      type: 'alert'
-      event: PushEvent
-      title: string
-      body: string
-      occurredAt?: number
-    })
-  | { type: 'background'; event: PushEvent }
-  | {
-      type: 'activity'
-      action: 'start' | 'update' | 'end'
-      count: number
-      sessionId: string | null
-      title: string | null
-      payload?: LiveActivityPayload
-    }
-)
+export type PushJob =
+  | ({
+      deviceId: string
+      /** What the notification's tag is made of: a session's id, `routines:<agent>` or `activity`. */
+      subject: string
+    } & (
+      | (NotificationTemplates & {
+          type: 'alert'
+          event: PushEvent
+          title: string
+          body: string
+          occurredAt?: number
+        })
+      | { type: 'background'; event: PushEvent }
+      | {
+          type: 'activity'
+          action: 'start' | 'update' | 'end'
+          count: number
+          sessionId: string | null
+          title: string | null
+          payload?: LiveActivityPayload
+        }
+    ))
+  | FollowPushJob
 
 interface ExpiryRecipient {
   host: string | null
@@ -210,9 +236,15 @@ export interface NotifierOptions {
   foreground?(deviceId: string): boolean
   /** Sessions the device last showed in front (retained while backgrounded) to prefer on its Live Activity. */
   focusedSessions?(deviceId: string): readonly string[]
-  send(job: PushJob): void
+  send(job: PushJob): unknown
   /** Cancels a queued or retrying push for the same device and key. */
   cancel?(deviceId: string, key: string): void
+  /** Persists that a followed card was observed working so restart after stop updates and ends it. */
+  setFollowActive?(deviceId: string, entry: PushFollowTarget): void
+  /** Persists a followed card's post-completion end deadline with the device for restart survival. */
+  setFollowEnd?(deviceId: string, entry: StoredFollowEnd): void
+  /** Clears a persisted post-completion end deadline when work resumes or the card ends. */
+  clearFollowEnd?(deviceId: string, token: string): void
   /** How long a device's notifications of one subject wait to merge into one. */
   mergeMs?: number
   /**
@@ -227,6 +259,9 @@ export interface NotifierOptions {
 
 /** The subject of the Live Activity's tag. */
 export const ACTIVITY_SUBJECT = 'activity'
+
+/** Sender cancellation key for an automatic Live Activity `end` push (scoped to one token). */
+export const activityEndKey = (token: string): string => `activity-end:${token}`
 
 /** The subject of the notice of a device of the account that asks to be added. */
 export const DEVICE_REQUEST_SUBJECT = 'device-request'
@@ -289,6 +324,7 @@ function activityUrgentKey(payload: LiveActivityPayload): string {
     project: payload.project ?? null,
     runningCount: payload.runningCount ?? null,
     plan: payload.plan ?? null,
+    ...(payload.rows ? { rows: payload.rows, rowCount: payload.rowCount ?? null } : {}),
   })
 }
 
@@ -497,6 +533,7 @@ export class Notifier {
   private readonly noticed = new Map<string, Set<string>>()
   /** Latest host session, error, completion, and limit snapshot driving Live Activities. */
   private hostActivity: HostActivitySnapshot | null = null
+  private readonly follows: FollowTracker
   private readonly receipts: ExpiryReceipts
   private expiry?: Attention
   private readonly expiryJobs = new Map<string, Map<string, ExpiryDelivery>>()
@@ -511,6 +548,27 @@ export class Notifier {
     this.runningUpdateMinIntervalMs =
       options.runningUpdateMinIntervalMs ?? RUNNING_UPDATE_MIN_INTERVAL_MS
     this.now = options.now ?? (() => Date.now())
+    this.follows = new FollowTracker({
+      devices: () => this.options.devices(),
+      ...(this.options.foreground ? { foreground: (id) => this.options.foreground!(id) } : {}),
+      send: (job) => this.options.send(job),
+      ...(this.options.cancel ? { cancel: (id, key) => this.options.cancel!(id, key) } : {}),
+      ...(this.options.setFollowActive
+        ? { setFollowActive: (id, entry) => this.options.setFollowActive!(id, entry) }
+        : {}),
+      ...(this.options.setFollowEnd
+        ? { setFollowEnd: (id, entry) => this.options.setFollowEnd!(id, entry) }
+        : {}),
+      ...(this.options.clearFollowEnd
+        ? { clearFollowEnd: (id, token) => this.options.clearFollowEnd!(id, token) }
+        : {}),
+      waiting: () => this.waiting,
+      waitingAttention: (sessionId) =>
+        this.latestOpenRequest(sessionId)?.attention ?? this.open.get(sessionId)?.attention,
+      mergeMs: this.mergeMs,
+      runningUpdateMinIntervalMs: this.runningUpdateMinIntervalMs,
+      now: () => this.now(),
+    })
   }
 
   /** Something needs the user. */
@@ -655,6 +713,7 @@ export class Notifier {
         !job.subject.startsWith('subscription:') ||
         isDeepStrictEqual(this.expiryRecipient(device), this.expiryWithdrawals.get(job))
       )
+    if (job.type === 'follow') return this.follows.isJobValid(job)
     if (job.type === 'activity' && job.action === 'end') return true
     const { choices } = device.push
     if (job.type === 'alert') {
@@ -709,6 +768,7 @@ export class Notifier {
       if (!supportsV2) return false
       if (job.payload.kind !== 'error' && !allowRich) return false
     }
+    const hasFollows = Boolean(device.push.target?.activity?.follows?.length)
     const focusedSessions = this.options.focusedSessions?.(job.deviceId) ?? []
     const recipient = this.limitRecipient(device, 'activity')
     const current = this.pickActivityPayload(
@@ -718,6 +778,7 @@ export class Notifier {
       supportsV2,
       focusedSessions,
       supportsBackgroundActivity(device.push),
+      supportsRunningRowsActivity(device.push) && !hasFollows,
     )
     if (!current) return false
     if (job.payload?.kind === 'limit') {
@@ -793,9 +854,15 @@ export class Notifier {
     this.activitiesChanged()
   }
 
+  /** Clears tracked follow state after a previously deferred `end` push is queued or discarded. */
+  followEndSettled(deviceId: string, token: string): void {
+    this.follows.endSettled(deviceId, token)
+  }
+
   /** Syncs device Live Activities when the host's running, error, ended, or limit snapshot changes. */
   setActivity(activity: HostActivitySnapshot): void {
     this.hostActivity = this.limitScope.apply(activity, limitOwner(this.options))
+    this.follows.setActivity(this.hostActivity)
     this.scheduleActivityExpiry()
     this.activitiesChanged()
   }
@@ -810,8 +877,10 @@ export class Notifier {
     if (timer) clearTimeout(timer)
     this.activityTimers.delete(deviceId)
     this.clearActivityThrottle(deviceId)
+    this.follows.forget(deviceId)
+    const prefix = `${deviceId}\n`
     for (const [key, queued] of this.queued) {
-      if (key.startsWith(`${deviceId}\n`)) {
+      if (key.startsWith(prefix)) {
         clearTimeout(queued.timer)
         this.queued.delete(key)
       }
@@ -827,6 +896,7 @@ export class Notifier {
     this.activityTimers.clear()
     for (const timer of this.activityThrottleTimers.values()) clearTimeout(timer)
     this.activityThrottleTimers.clear()
+    this.follows.stop()
     this.clearActivityExpiry()
   }
 
@@ -1192,15 +1262,18 @@ export class Notifier {
 
   /** Each device's Live Activity catches up after a moment, so a burst sends one update. */
   private activitiesChanged(): void {
-    for (const device of this.options.devices()) {
-      this.clearActivityThrottle(device.id)
-      if (this.activityTimers.has(device.id)) continue
+    const deviceIds = new Set<string>(this.follows.trackedDeviceIds())
+    for (const device of this.options.devices()) deviceIds.add(device.id)
+    for (const deviceId of deviceIds) {
+      this.clearActivityThrottle(deviceId)
+      if (this.activityTimers.has(deviceId)) continue
       const timer = setTimeout(() => {
-        this.activityTimers.delete(device.id)
-        this.updateActivity(device.id)
+        this.activityTimers.delete(deviceId)
+        this.updateActivity(deviceId)
+        this.follows.updateDevice(deviceId)
       }, this.mergeMs)
       timer.unref?.()
-      this.activityTimers.set(device.id, timer)
+      this.activityTimers.set(deviceId, timer)
     }
   }
 
@@ -1211,6 +1284,7 @@ export class Notifier {
     supportsV2 = allowRich,
     focusedSessions: readonly string[] = [],
     knowsBackground = false,
+    allowRunningRows = false,
   ): LiveActivityPayload | null {
     const snap = this.hostActivity
     const now = this.now()
@@ -1304,6 +1378,10 @@ export class Notifier {
         activeRunning.find((item) => item.parentId != null && focused.has(item.parentId)) ??
         activeRunning.find((item) => !item.parentId) ??
         activeRunning[0]!
+      const grouped =
+        allowRunningRows && activeRunning.length > 1
+          ? buildRunningRows(activeRunning, snap, focused)
+          : null
       return {
         kind: 'running',
         sessionId: top.sessionId,
@@ -1316,6 +1394,7 @@ export class Notifier {
         ...(top.activityKind ? { activityKind: top.activityKind } : {}),
         ...(top.plan ? { plan: top.plan } : {}),
         ...(top.project ? { project: top.project } : {}),
+        ...(grouped ? { rows: grouped.rows, rowCount: grouped.rowCount } : {}),
       }
     }
 
@@ -1399,6 +1478,7 @@ export class Notifier {
     // D1: `onlyAway` blocks remote push-to-start while the user is at the desktop, but does not
     // forcibly end an already-active Live Activity with an update token started from the phone.
     const canKeepWhenHeld = Boolean(tokens?.update)
+    const hasFollows = Boolean(tokens?.follows?.length)
     const focusedSessions = this.options.focusedSessions?.(deviceId) ?? []
     const recipient = device && this.limitRecipient(device, 'activity')
     const rawPayload =
@@ -1410,6 +1490,7 @@ export class Notifier {
             supportsV2,
             focusedSessions,
             Boolean(device && supportsBackgroundActivity(device.push)),
+            Boolean(device && supportsRunningRowsActivity(device.push) && !hasFollows),
           )
         : null
     const payload = rawPayload
@@ -1455,6 +1536,9 @@ export class Notifier {
     })
 
     if (payload) {
+      if (tokens?.update) {
+        this.options.cancel?.(deviceId, activityEndKey(tokens.update))
+      }
       const fingerprint = JSON.stringify(payload)
       const urgentKey = activityUrgentKey(payload)
       if (!hasLiveActivity) {
