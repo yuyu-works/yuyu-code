@@ -328,6 +328,7 @@ export function resetFirstStart(
   delete live.rememberedModeKeys
   delete live.inheritedModeKeys
   delete live.skipRememberKeys
+  delete live.startRoleSuggestions
   delete live.externalConfigChanged
   delete live.explicitStartCategories
   live.sessionAlwaysAllow = false
