@@ -507,14 +507,29 @@ describe('RoutineTools directApply vs Strict permissions', () => {
     expect(fullUpdate.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
     expect(full.asks).toHaveLength(0)
     const botFull = makeRoutine({
+      projectPath: null,
       botId: opsBot.id,
       botFullAccess: true,
       scope: { level: 'commands', web: false },
     })
-    const bot = makeHarness({ rank: 3, tier: 'ask', sessionBot: opsBot.id, initial: [botFull] })
+    const bot = makeHarness({
+      rank: 3,
+      tier: 'ask',
+      sessionProject: null,
+      sessionBot: opsBot.id,
+      initial: [botFull],
+    })
+    await bot.tools.call(bot.caller, UPDATE_ROUTINE, { routine: botFull.id, name: 'Status' })
+    expect(bot.store.get(botFull.id)?.name).toBe('Status')
+    expect(bot.asks).toHaveLength(0)
     await bot.tools.call(bot.caller, RUN_ROUTINE, { routine: botFull.id })
     await bot.tools.call(bot.caller, UPDATE_ROUTINE, { routine: botFull.id, prompt: 'New task' })
-    expect(bot.asks.map((ask) => ask.action)).toEqual(['run', 'update'])
+    await bot.tools.call(bot.caller, UPDATE_ROUTINE, {
+      routine: botFull.id,
+      name: 'New',
+      prompt: 'New task',
+    })
+    expect(bot.asks.map((ask) => ask.action)).toEqual(['run', 'update', 'update'])
     expect(bot.runs).toEqual([])
     expect(bot.store.get(botFull.id)?.botFullAccess).toBe(true)
 

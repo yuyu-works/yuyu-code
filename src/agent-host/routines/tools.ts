@@ -1639,6 +1639,15 @@ export class RoutineTools {
       enabled,
     }
     const after = this.cardOf(afterRoutine, bots)
+    // The Bot's display name for a Routine never enters the run prompt. Renaming
+    // its own projectless Routine leaves every execution setting untouched.
+    const renameOnly =
+      !caller.external &&
+      view.projectPath === null &&
+      typeof view.botId === 'string' &&
+      view.botId === this.deps.sessionBot?.(caller.sessionId) &&
+      changes.name !== undefined &&
+      Object.keys(changes).length === 1
     return {
       ask: {
         action: 'update',
@@ -1648,7 +1657,7 @@ export class RoutineTools {
         sessions: null,
         ...heldAsk(view, by),
       },
-      targets: [privilegeTargetOf(view), privilegeTargetOf(afterRoutine)],
+      targets: renameOnly ? [] : [privilegeTargetOf(view), privilegeTargetOf(afterRoutine)],
       apply: async () => {
         const next = await this.deps.update(view.id, changes, by)
         const changed = Object.keys(changes)
