@@ -14,6 +14,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -167,6 +168,67 @@ class RemoteChannelReconnectTest {
         }
     }
 
+    private suspend fun nextRequest(socket: Transport, peer: NoiseChannel): JsonObject {
+        while (true) {
+            val frame = (peer.open(socket.receive()) as? NoiseChannel.Message.Json)?.value as? JsonObject ?: continue
+            if (frame.str("type") == "request") return frame
+            if (frame.str("type") == "ping") sendJson(socket, peer, pongMessage())
+        }
+    }
+
+    @Test
+    fun `a resumed connection must advertise sidebar pins before replaying a session pin`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses), client = testClient, deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        try {
+            withTimeout(10_000L) {
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(addresses = addresses))
+                channel.computerLiveConnection.first { it != null }
+                val capability = async { channel.request("projects.noProject", jsonObj()) }
+                val probe = nextRequest(before, initial)
+                sendJson(before, initial, jsonObj(
+                    "type" to "response", "id" to probe.int("id")!!, "result" to jsonObj("sidebarPins" to true),
+                ))
+                capability.await()
+                assertTrue(channel.supportsSidebarPins)
+                val pending = async {
+                    runCatching { channel.request("sessions.pin", jsonObj("sessionId" to "s", "pinned" to true, "scope" to "sidebar")) }
+                }
+                val pin = nextRequest(before, initial)
+                assertEquals("sidebar", pin.obj("params")?.str("scope"))
+                before.close()
+                val resumed = acceptHostHandshake(after, hostKey)
+                resumed.open(after.receive())
+                sendJson(after, resumed, welcomeJson(resumedRequest = probe.int("id"), addresses = addresses))
+                val compatible = async {
+                    channel.request("sessions.pin", jsonObj("sessionId" to "s2", "pinned" to true, "scope" to "project"))
+                }
+                val next = nextRequest(after, resumed)
+                assertEquals("project", next.obj("params")?.str("scope"))
+                assertFalse(channel.supportsSidebarPins)
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to next.int("id")!!, "result" to true))
+                compatible.await()
+                assertTrue(pending.await().exceptionOrNull() is HostRpcException)
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
+        }
+    }
+
     @Test
     fun retryReplayKeepsTheDisplayedFailure(): Unit = runBlocking {
         val hostKey = NoiseKeyPair.generate()
@@ -180,13 +242,6 @@ class RemoteChannelReconnectTest {
             timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
             connect = { if (attempts.incrementAndGet() == 1) first else second },
         )
-        suspend fun nextRequest(socket: Transport, peer: NoiseChannel): JsonObject {
-            while (true) {
-                val frame = (peer.open(socket.receive()) as? NoiseChannel.Message.Json)?.value as? JsonObject ?: continue
-                if (frame.str("type") == "request") return frame
-                if (frame.str("type") == "ping") sendJson(socket, peer, pongMessage())
-            }
-        }
         try {
             withTimeout(10_000L) {
                 channel.start()
@@ -1764,13 +1819,17 @@ class RemoteChannelReconnectTest {
                 cMem
             },
         )
+        val subscribed = CompletableDeferred<Unit>()
         val stateCollector = launch(Dispatchers.Default) {
-            channel.messages.collect { msg ->
-                if (msg is ChannelMessage.State) statesSeen.add(msg.state)
-            }
+            channel.messages
+                .onStart { subscribed.complete(Unit) }
+                .collect { msg ->
+                    if (msg is ChannelMessage.State) statesSeen.add(msg.state)
+                }
         }
 
         try {
+            withTimeout(5_000L) { subscribed.await() }
             channel.start()
             withTimeout(10_000L) { channel.connectionState.first { it is ConnectionState.Online } }
             assertEquals(1, connectionCount.get())

@@ -93,14 +93,15 @@ class LiveUpdatesControllerTest {
                 progressBar.segments,
             )
 
-            // Without a plan, single running session yields the capsule chip to native Chronometer.
+            // Without a plan, single running session omits the progress bar and yields the capsule chip to native Chronometer.
             val noPlan = reducer.reduce(
                 sessions = listOf(snapshot(sessionId = "s-2", title = "Audit logs", plan = null)),
                 appInForeground = false,
                 showLockScreenDetails = true,
                 nowMs = 6_000L,
             )
-            assertEquals(LiveActiveNotificationStyle.PROGRESS, resolveLiveActiveNotificationStyle(noPlan))
+            assertEquals(LiveActiveNotificationStyle.BIG_TEXT, resolveLiveActiveNotificationStyle(noPlan))
+            assertNull(resolveLiveProgressBarSpec(noPlan))
             assertNull(buildLiveShortCriticalChip(noPlan, nowMs = 6_000L))
             assertEquals(LiveNotificationActionsSpec.None, resolveLiveNotificationActions(noPlan))
         }
@@ -702,7 +703,7 @@ class LiveUpdatesControllerTest {
             assertEquals("Step 6/6 · Summarize results", content.body)
         }
 
-        // 6/6 finished while still RUNNING (wrapping up) -> chip yields to Chronometer and body falls back cleanly.
+        // 6/6 finished while still RUNNING (wrapping up) -> omits progress bar, yields chip to Chronometer, and falls back cleanly.
         val wrappedRunning = reducer.reduce(
             sessions = listOf(
                 snapshot(
@@ -718,7 +719,8 @@ class LiveUpdatesControllerTest {
             nowMs = 10_000L,
         )
         assertNull(resolveLiveActivePlanStep(wrappedRunning.leadPlan, wrappedRunning.leadPlanItems))
-        assertEquals(LiveProgressBarSpec.Indeterminate, resolveLiveProgressBarSpec(wrappedRunning))
+        assertNull(resolveLiveProgressBarSpec(wrappedRunning))
+        assertEquals(LiveActiveNotificationStyle.BIG_TEXT, resolveLiveActiveNotificationStyle(wrappedRunning))
         withLocale("en") {
             val content = buildLiveUpdateContent(wrappedRunning, nowMs = 10_000L)
             assertNull(content.chipText)
@@ -873,5 +875,177 @@ class LiveUpdatesControllerTest {
         assertFalse(actions.allowOnceEnabled)
         assertTrue(actions.openActionEnabled)
         assertEquals("", actions.requestId)
+    }
+
+    @Test
+    fun `progress bar is omitted whenever there is no displayable step progress and restores when steps return`() {
+        val reducer = LiveUpdateReducer()
+
+        // 1. Running with no plan -> BigTextStyle, no progress bar.
+        val noPlan = reducer.reduce(
+            sessions = listOf(snapshot(sessionId = "s-cycle", title = "Run migration", plan = null)),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 1_000L,
+        )
+        assertNull(resolveLiveProgressBarSpec(noPlan))
+        assertEquals(LiveActiveNotificationStyle.BIG_TEXT, resolveLiveActiveNotificationStyle(noPlan))
+
+        // 2. Gains multi-step plan -> switches to ProgressStyle with segmented bar.
+        val withPlan = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-cycle",
+                    title = "Run migration",
+                    plan = PlanProgress(
+                        done = 1,
+                        total = 3,
+                        current = PlanProgress.Step(index = 1, text = "Apply schema"),
+                    ),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 2_000L,
+        )
+        assertTrue(resolveLiveProgressBarSpec(withPlan) is LiveProgressBarSpec.Segmented)
+        assertEquals(LiveActiveNotificationStyle.PROGRESS, resolveLiveActiveNotificationStyle(withPlan))
+
+        // 3. Plan disappears while still running -> drops back to BigTextStyle with no progress bar.
+        val lostPlan = reducer.reduce(
+            sessions = listOf(snapshot(sessionId = "s-cycle", title = "Run migration", plan = null)),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 3_000L,
+        )
+        assertNull(resolveLiveProgressBarSpec(lostPlan))
+        assertEquals(LiveActiveNotificationStyle.BIG_TEXT, resolveLiveActiveNotificationStyle(lostPlan))
+
+        // 4. Plan returns -> restores ProgressStyle with segmented bar.
+        val regainedPlan = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-cycle",
+                    title = "Run migration",
+                    plan = PlanProgress(
+                        done = 0,
+                        total = 4,
+                        current = PlanProgress.Step(index = 0, text = "Verify rows"),
+                    ),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 4_000L,
+        )
+        assertTrue(resolveLiveProgressBarSpec(regainedPlan) is LiveProgressBarSpec.Segmented)
+        assertEquals(LiveActiveNotificationStyle.PROGRESS, resolveLiveActiveNotificationStyle(regainedPlan))
+
+        // 5. All steps completed while still wrapping up -> no progress bar.
+        val allDoneRunning = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-cycle",
+                    title = "Run migration",
+                    plan = PlanProgress(done = 4, total = 4),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 5_000L,
+        )
+        assertNull(resolveLiveProgressBarSpec(allDoneRunning))
+        assertEquals(LiveActiveNotificationStyle.BIG_TEXT, resolveLiveActiveNotificationStyle(allDoneRunning))
+
+        // 6. Redacted session with a plan -> no progress bar.
+        val redactedWithPlan = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-cycle",
+                    title = "Run migration",
+                    plan = PlanProgress(done = 1, total = 4),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = false,
+            nowMs = 6_000L,
+        )
+        assertNull(resolveLiveProgressBarSpec(redactedWithPlan))
+        assertEquals(LiveActiveNotificationStyle.BIG_TEXT, resolveLiveActiveNotificationStyle(redactedWithPlan))
+
+        // 7. Single-step plan -> no segmented/continuous progress bar.
+        val oneStep = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-one",
+                    title = "Quick check",
+                    plan = PlanProgress(done = 0, total = 1),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 7_000L,
+        )
+        assertNull(resolveLiveProgressBarSpec(oneStep))
+        assertEquals(LiveActiveNotificationStyle.BIG_TEXT, resolveLiveActiveNotificationStyle(oneStep))
+
+        // 8. Large multi-step plan (> 12 steps) -> Continuous progress bar.
+        val manySteps = reducer.reduce(
+            sessions = listOf(
+                snapshot(
+                    sessionId = "s-many",
+                    title = "Batch migrate",
+                    plan = PlanProgress(done = 3, total = 15),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 8_000L,
+        )
+        assertEquals(LiveProgressBarSpec.Continuous(total = 15, done = 3), resolveLiveProgressBarSpec(manySteps))
+        assertEquals(LiveActiveNotificationStyle.PROGRESS, resolveLiveActiveNotificationStyle(manySteps))
+
+        // 9. Single WAITING without Allow once: omits bar when no plan, keeps bar when step plan exists.
+        val waitingNoPlan = LiveUpdateState(
+            phase = LiveUpdatePhase.WAITING,
+            leadHostId = "h1",
+            leadSessionId = "s-wait",
+            leadTitle = "Clean workspace",
+            leadDenyRequestId = "req-1",
+            leadApprovalIsDestructive = true,
+            waitingSessionCount = 1,
+            waitingRequestCount = 1,
+            totalActiveCount = 1,
+        )
+        assertNull(resolveLiveProgressBarSpec(waitingNoPlan))
+        assertEquals(LiveActiveNotificationStyle.BIG_TEXT, resolveLiveActiveNotificationStyle(waitingNoPlan))
+
+        val waitingWithPlan = waitingNoPlan.copy(leadPlan = PlanProgress(done = 1, total = 3))
+        assertTrue(resolveLiveProgressBarSpec(waitingWithPlan) is LiveProgressBarSpec.Segmented)
+        assertEquals(LiveActiveNotificationStyle.PROGRESS, resolveLiveActiveNotificationStyle(waitingWithPlan))
+
+        // 10. Terminal DONE omits progress bar when no step plan or redacted, keeps FullSuccess for completed plan.
+        val doneNoPlan = LiveUpdateState(phase = LiveUpdatePhase.DONE, leadTitle = "Quick question")
+        assertNull(resolveTerminalProgressBarSpec(doneNoPlan))
+
+        val doneWithPlanRedacted = LiveUpdateState(
+            phase = LiveUpdatePhase.DONE,
+            leadTitle = "Run migration",
+            leadPlan = PlanProgress(done = 4, total = 4),
+            redacted = true,
+        )
+        assertNull(resolveTerminalProgressBarSpec(doneWithPlanRedacted))
+
+        val doneWithPlan = doneWithPlanRedacted.copy(redacted = false)
+        assertEquals(LiveTerminalBarSpec.FullSuccess, resolveTerminalProgressBarSpec(doneWithPlan))
+
+        // 11. Terminal ERROR (including limit reached) has no step progress, so no progress bar.
+        val limitError = LiveUpdateState(
+            phase = LiveUpdatePhase.ERROR,
+            leadTitle = "Run migration",
+            limitLabel = "5-hour",
+            limitResetsAtMs = 99_000L,
+        )
+        assertNull(resolveTerminalProgressBarSpec(limitError))
     }
 }

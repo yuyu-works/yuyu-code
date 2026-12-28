@@ -16,17 +16,20 @@ import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.modelOrigin
 import com.anzhiyu.yuyucode.android.ui.composer.formatModelAccessibilityLabel
-import com.anzhiyu.yuyucode.android.ui.composer.splitModelChoice
+import com.anzhiyu.yuyucode.android.ui.home.normalizeProjectPathKey
 import com.anzhiyu.yuyucode.kit.client.setSessionProvider
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.ActiveSpeed
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.RoleSuggests
 import com.anzhiyu.yuyucode.kit.model.YuyuCommand
+import com.anzhiyu.yuyucode.kit.model.ModelOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
 import com.anzhiyu.yuyucode.kit.model.SessionProviderView
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
@@ -34,7 +37,9 @@ import com.anzhiyu.yuyucode.kit.model.SlashCommand
 import com.anzhiyu.yuyucode.kit.model.activeSpeed
 import com.anzhiyu.yuyucode.kit.model.applyConfigOptionPick
 import com.anzhiyu.yuyucode.kit.model.harnessOf
+import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.mergedWithFileCommands
+import com.anzhiyu.yuyucode.kit.model.modelName
 import com.anzhiyu.yuyucode.kit.model.onOwnAccount
 import com.anzhiyu.yuyucode.kit.model.orderStartOptionIds
 import com.anzhiyu.yuyucode.kit.model.resolveCrossSpeedPick
@@ -63,7 +68,8 @@ internal fun newSessionStartKey(
  *   update immediately after model switches and host model-list refreshes.
  * - Falls back to cached [agentOptions] (`startConfig`) before the prepared session responds or
  *   when offline / talking to an older host without `sessions.prepare`.
- * - While [provider] serves the model, the level is the one its model offers, at the value picked;
+ * - While [provider] serves the model, the levels are the ones the prepared session reported on it, or
+ *   until it has, the ones the provider's model offers, at the value picked;
  *   back on the agent's own account, the models have the agent's own names.
  */
 internal fun resolveNewSessionOptions(
@@ -100,6 +106,7 @@ internal fun resolveNewSessionOptions(
         record = providers.firstOrNull { it.id == provider?.providerId },
         levels = known?.levels,
         picks = picks,
+        reportedOn = prepared?.provider.takeIf { liveConfig != null },
     )
 }
 
@@ -314,7 +321,7 @@ internal fun resolveNewSessionComposerPills(
         val modelName = modelOption?.let { opt ->
             val curVal = (opt.value as? ConfigValue.Text)?.value
             val choice = opt.choices?.firstOrNull { it.value == curVal }
-            if (choice != null) splitModelChoice(choice).first else opt.valueName
+            choice?.modelName?.short ?: opt.valueName
         }?.takeIf { it.isNotBlank() }
             ?: agentName?.takeIf { it.isNotBlank() }
             ?: agentId?.takeIf { it.isNotBlank() }
@@ -339,6 +346,153 @@ internal fun resolveNewSessionComposerPills(
         model = modelPill,
         modelSheetOptions = nonModeOptions,
     )
+}
+
+/** Resolved model, provider, speed, and effort presentation shared by New Session and entry bars. */
+internal data class NewSessionModelDisplay(
+    val agentId: String,
+    val modelName: String,
+    val origin: ModelOrigin?,
+    val activeSpeed: ActiveSpeed?,
+    val effortLabel: String?,
+    val ultracodeOn: Boolean,
+    val hasResolvedModel: Boolean,
+    val compactLabel: String,
+)
+
+/**
+ * Resolves the displayed model, provider origin, speed, and effort for [agentId] on [hostState]
+ * from [options] and [provider]. Shared between the New Session composer pill and the Project page
+ * New Session entry bar so both surfaces agree before and after opening New Session.
+ */
+internal fun resolveNewSessionModelDisplay(
+    hostState: HostUiState?,
+    agentId: String,
+    options: List<ConfigOption>,
+    provider: SessionProviderView?,
+    pillsState: NewSessionComposerPillsState = resolveNewSessionComposerPills(
+        options = options,
+        agentId = agentId,
+        agentName = hostState?.agents?.firstOrNull { it.id == agentId }?.name,
+    ),
+    noSourcesLabel: String = YuyuStrings.t("No sources"),
+): NewSessionModelDisplay {
+    val agentName = hostState?.agents?.firstOrNull { it.id == agentId }?.name?.takeIf { it.isNotBlank() }
+    val agentFallbackName = agentName ?: agentId
+    val agentOfficialDisabled = hostState?.isOfficialDisabled(agentId) == true
+    val activeProvRecord = provider?.let { ap ->
+        hostState?.providers?.firstOrNull { it.id == ap.providerId }
+    }
+    val activeProvModel = provider?.let { ap ->
+        AgentProviderRouting.displayModelName(
+            ap.model,
+            activeProvRecord?.models?.firstOrNull { it.id == ap.model }?.name,
+        )
+    }
+    val modelOrigin = if (provider == null && agentOfficialDisabled) {
+        null
+    } else {
+        hostState?.modelOrigin(
+            agentId = agentId,
+            provider = provider,
+            options = pillsState.modelSheetOptions,
+        )
+    }
+    val modelOption = options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+    val resolvedOptionModelName = modelOption?.let { opt ->
+        val curVal = (opt.value as? ConfigValue.Text)?.value
+        val choice = opt.choices?.firstOrNull { it.value == curVal }
+        choice?.modelName?.short ?: opt.valueName
+    }?.takeIf { it.isNotBlank() }
+
+    val hasResolvedModel = activeProvModel != null || agentOfficialDisabled || resolvedOptionModelName != null
+    val displayModelName = when {
+        activeProvModel != null -> activeProvModel
+        agentOfficialDisabled -> noSourcesLabel
+        resolvedOptionModelName != null -> resolvedOptionModelName
+        else -> agentFallbackName
+    }
+    val effectiveSpeed = if (provider != null || agentOfficialDisabled) null else pillsState.model?.activeSpeed
+    val effectiveEffortLabel = if (agentOfficialDisabled && provider == null) null else pillsState.model?.effortLabel
+    val effectiveUltracodeOn = if (agentOfficialDisabled && provider == null) false else pillsState.model?.ultracodeOn == true
+
+    val compactLabel = if (!hasResolvedModel) {
+        agentFallbackName
+    } else {
+        val suffix = when {
+            effectiveUltracodeOn -> "Ultracode"
+            !effectiveEffortLabel.isNullOrBlank() -> effectiveEffortLabel
+            else -> null
+        }
+        if (suffix != null) "$displayModelName $suffix" else displayModelName
+    }
+    return NewSessionModelDisplay(
+        agentId = agentId,
+        modelName = displayModelName,
+        origin = modelOrigin,
+        activeSpeed = effectiveSpeed,
+        effortLabel = effectiveEffortLabel,
+        ultracodeOn = effectiveUltracodeOn,
+        hasResolvedModel = hasResolvedModel,
+        compactLabel = compactLabel,
+    )
+}
+
+/** True when [prepared] is a live prepared session targeting ([agentId], [projectPath]). */
+private fun matchesPreparedTarget(
+    prepared: SessionSummary?,
+    agentId: String,
+    projectPath: String?,
+): Boolean {
+    if (prepared == null || prepared.prepared == null || prepared.agentId != agentId) return false
+    return if (projectPath == null) {
+        prepared.scratch
+    } else {
+        !prepared.scratch && normalizeProjectPathKey(prepared.projectPath) == normalizeProjectPathKey(projectPath)
+    }
+}
+
+/**
+ * Resolves the `(agentId, label)` badge for the Project page's floating New Session entry bar
+ * using the same agent, provider, option, and model-display rules as [NewSessionScreen].
+ * Falls back to the agent's own name whenever the model cannot be resolved yet.
+ */
+internal fun resolveNewSessionEntryBadge(
+    hostState: HostUiState,
+    projectPath: String?,
+    noSourcesLabel: String = YuyuStrings.t("No sources"),
+): Pair<String, String>? {
+    val agents = hostState.agents.menuAgents()
+    val pickedId = resolveNewSessionAgentId(
+        usableAgents = agents,
+        configuredDefaultAgentId = hostState.defaultAgentId,
+        disabledAgentIds = hostState.disabledAgentIds,
+    ) ?: return null
+    val provider = newSessionProvider(draft = null, host = hostState, agentId = pickedId)
+    val expectedKey = newSessionStartKey(
+        hostId = hostState.id,
+        agentId = pickedId,
+        projectPath = projectPath,
+    )
+    val preparedForKey = expectedKey.takeIf { matchesPreparedTarget(hostState.prepared, pickedId, projectPath) }
+    val options = resolveNewSessionOptions(
+        prepared = hostState.prepared,
+        preparedForKey = preparedForKey,
+        expectedKey = expectedKey,
+        agentId = pickedId,
+        agentOptions = hostState.agentOptions,
+        picks = emptyMap(),
+        provider = provider,
+        providers = hostState.providers,
+    )
+    val display = resolveNewSessionModelDisplay(
+        hostState = hostState,
+        agentId = pickedId,
+        options = options,
+        provider = provider,
+        noSourcesLabel = noSourcesLabel,
+    )
+    return pickedId to display.compactLabel
 }
 
 /** Observable state of the New Session prepared-session coordinator. */

@@ -465,7 +465,8 @@ import {
   DEFAULT_WORK_STALL_NOTICE_MS,
 } from './manager-timings'
 import { BotQueueDrainer, queuedBotIds } from './queue-drainer'
-import { ROLE_STAT_GUARD_MS, sameRoleStat, roleConflictError } from './role-files'
+import { RoleTurns } from './role-turns'
+import { freshRole, roleConflictError } from './role-files'
 import { SignedWebhookDedup } from './webhook-dedup'
 import {
   type RedirectedChatNote,
@@ -634,6 +635,7 @@ type Asker = Pick<BotRequestSource, 'access' | 'role' | 'askedIn'>
 
 export class BotManager {
   private readonly storage: ManagedBotStorage
+  readonly roleTurns: RoleTurns
   readonly channels: BotChannelManager
   private readonly channelInbound: ChannelInbound
   /** Sends the results of Routines to the chats their owner picked. */
@@ -1086,6 +1088,18 @@ export class BotManager {
       ...(deps.records ? { records: deps.records } : {}),
       now: () => this.now(),
     })
+    this.roleTurns = new RoleTurns({
+      deps,
+      reviews: this.storage.reviews,
+      settings: this.storage.settingsFiles,
+      bots: this.bots,
+      chat: (id) => this.botIdOfChat(id),
+      origin: (id) => this.originOf(id),
+      changed: async (bot, role) => {
+        this.applyExternalRoleSnapshot(bot.id, role)
+        await this.emitBotChanged(bot)
+      },
+    })
     this.tempRounds = new TempRounds({
       storage: this.storage,
       platform: deps.platform,
@@ -1348,6 +1362,7 @@ export class BotManager {
 
   private async loadInternal(options?: { deferChannelSync?: boolean }): Promise<void> {
     if (this.loaded || this.disposed) return
+    await this.storage.settingsFiles.recover()
     const [storedBots, storedRequests, handoffLedger, runtime, order] = await Promise.all([
       this.storage.loadAllBots(),
       this.storage.requests.load(),
@@ -1844,6 +1859,7 @@ export class BotManager {
 
   private async doDispose(): Promise<void> {
     this.disposed = true
+    const reviews = this.roleTurns.dispose()
     this.webhookSessions.reserved.clear()
     const olderCalls = this.webhookCalls.forOlder()
     if (this.loaded) {
@@ -1944,6 +1960,7 @@ export class BotManager {
       HANDOVER_END_MS,
     )
     await Promise.all([
+      reviews,
       this.drainWrites(),
       handedOver.then(() => this.drainWrites()),
       this.channels.dispose(),
@@ -2189,17 +2206,8 @@ export class BotManager {
     options?: { forceRead?: boolean },
   ): Promise<BotRoleSnapshot> {
     const cached = this.roles.get(botId)
-    if (cached && !options?.forceRead) {
-      const inClockGuard =
-        cached.mtimeMs !== null && Math.abs(Date.now() - cached.mtimeMs) < ROLE_STAT_GUARD_MS
-      if (!inClockGuard) {
-        const diskStat = await this.storage.statRole(botId)
-        if (sameRoleStat(cached, diskStat)) {
-          return cached
-        }
-      }
-    }
-    const fresh = await this.storage.readRole(botId)
+    const fresh = await freshRole(this.storage, botId, options?.forceRead ? undefined : cached)
+    if (fresh === cached) return cached
     // Losing the entire Bot folder is different from deliberately removing just ROLE.md.
     // Keep the live role until sync can put the missing Bot back.
     if (
@@ -4420,6 +4428,22 @@ export class BotManager {
     this.memoryProposals.removeWhere(({ sessionId }) => gone(sessionId))
   }
 
+  async answerRoleProposal(id: string, proposalId: string, accept: boolean): Promise<void> {
+    await this.load()
+    if (!this.bots.has(id)) throw roleConflictError()
+    try {
+      await this.writeBot(id, async () => {
+        const role = await this.storage.reviews.answer(id, proposalId, accept)
+        this.applyExternalRoleSnapshot(id, role)
+        const bot = this.bots.get(id)
+        if (accept && bot) await this.storage.saveBotConfig(bot)
+      })
+    } finally {
+      const latest = this.bots.get(id)
+      if (latest) await this.emitBotChanged(latest, { refreshRole: true })
+    }
+  }
+
   async answerMemoryProposal(...args: Parameters<BotMemoryProposals['answer']>): Promise<void> {
     await this.load()
     await this.memoryProposals.answer(...args)
@@ -4796,6 +4820,8 @@ export class BotManager {
     const grantAsks = this.deps.sessions.pendingTargetAsks?.(latestBot.id) ?? []
     needsYouCount += grantAsks.filter((ask) => !openSessions.has(ask.sessionId)).length
     for (const { sessionId } of [...channelReplies, ...grantAsks]) neededChats.add(sessionId)
+    const roleProposal = this.storage.reviews.proposal(bot.id)
+    if (roleProposal) needsYouCount++
     const { routing: storedRouting, ...baseBot } = latestBot
     const viewRouting = this.personalAgentV1
       ? isBotPrivate(latestBot)
@@ -4812,6 +4838,7 @@ export class BotManager {
       channelReplies,
       grantAsks,
       ...legacyView(latestBot),
+      ...(roleProposal && { roleProposal }),
       roleMarkdown: roleSnapshot?.markdown ?? '',
       roleHash: roleSnapshot?.hash ?? hashRoleMarkdown(''),
       status: computeBotStatus(latestBot, { needsYouCount, activeCount, mainRunning }),
@@ -7207,6 +7234,8 @@ export class BotManager {
     }
     this.resetUnattendedRounds(botId, 'delete')
     this.unattendedLimitNoticed.delete(botId)
+    await this.storage.settingsFiles.forget(botId)
+    await this.storage.reviews.remove(botId)
     this.memoryProposals.delete(botId)
     this.invalidateMainSessionOpening(botId)
     await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
@@ -17959,6 +17988,7 @@ export class BotManager {
   /** Settles active requests as failed if a local work session disappears mid-run, and drops already-ended records. */
   async onLocalSessionRemoved(sessionId: string): Promise<void> {
     if (!this.loaded || this.disposed) return
+    void this.roleTurns.finish(sessionId).catch((error) => this.deps.log('warn', String(error)))
     this.memoryProposals.drop(sessionId)
     const affected = [...this.requests.values()].filter(
       (r) =>
@@ -17998,6 +18028,10 @@ export class BotManager {
     worker?: BotWorker
   }): Promise<void> {
     if (!this.loaded) return
+    // Only prompt dispatch waits for the baseline. Apply summaries in arrival order.
+    if (!this.disposed) {
+      void this.roleTurns.update(update)?.catch((error) => this.deps.log('warn', String(error)))
+    }
     if (this.awayWorkOf(update.sessionId)) await this.recallWorkOf(update.sessionId)
     const mainBotId = this.botIdOfMainSession(update.sessionId)
     const chatBotId = mainBotId ? null : this.botIdOfChat(update.sessionId)

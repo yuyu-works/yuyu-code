@@ -365,7 +365,7 @@ class BotPersonalAgentLogicTest {
             isOnline = isOnline,
             isViewingBotMainChat = true,
             bot = bot("b-finance", "Finance"),
-            matchedRequest = null,
+            ask = null,
             isLoading = true,
             fetchError = null,
             interruptedRequestId = interruptedRequestId,
@@ -596,6 +596,10 @@ class BotPersonalAgentLogicTest {
         assertEquals(ArtifactExportFormat.WORD, deliverablePrimaryExportFormat("document"))
         assertEquals(ArtifactExportFormat.POWERPOINT, deliverablePrimaryExportFormat("slides"))
         assertEquals(ArtifactExportFormat.PDF, deliverablePrimaryExportFormat("page"))
+        assertEquals(ArtifactKind.DIAGRAM, deliverableArtifactKind("diagram"))
+        assertEquals(ArtifactKind.UNKNOWN, deliverableArtifactKind("future"))
+        assertNull(deliverablePrimaryExportFormat("diagram"))
+        assertNull(deliverablePrimaryExportFormat("future"))
 
         assertTrue(ArtifactExportFormat.PDF in forwardFormatsForKind(ArtifactKind.DOCUMENT))
         assertTrue(ArtifactExportFormat.PDF in forwardFormatsForKind(ArtifactKind.SLIDES))

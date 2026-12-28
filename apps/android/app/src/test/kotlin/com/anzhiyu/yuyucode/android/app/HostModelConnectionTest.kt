@@ -24,8 +24,10 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.HostAppIssue
 import com.anzhiyu.yuyucode.kit.remote.ClientInfo
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.DirectAddress
@@ -109,6 +111,39 @@ class HostModelConnectionTest {
         main.catchUp { computer.listsRead.get() >= 1 }
 
         assertConnected(host, refreshes = 1)
+    }
+
+    @Test
+    fun `app issues follow the connection even when the model starts late`(): Unit = runBlocking {
+        suspend fun report(issue: String?) {
+            computer.reportAppIssue(issue)
+            // The reply follows the event on the same wire, even while the main thread is busy.
+            withTimeout(5_000L) { channel.request("probe") }
+        }
+
+        channel.start()
+        computer.answering.complete(Unit)
+        awaitWelcome(1)
+        report("suspended")
+        val host = model()
+        main.catchUp { computer.listsRead.get() >= 1 }
+        assertConnected(host, refreshes = 1)
+        assertEquals(HostAppIssue.SUSPENDED, host.state.value.appIssue)
+
+        report("unresponsive")
+        main.catchUp()
+        assertEquals(HostAppIssue.UNRESPONSIVE, host.state.value.appIssue)
+        report(null)
+        main.catchUp()
+        assertNull(host.state.value.appIssue)
+
+        // Let the old issue and a fresh connection queue up together.
+        report("suspended")
+        computer.drop()
+        awaitWelcome(2)
+        main.catchUp { computer.listsRead.get() >= 2 }
+        assertConnected(host, refreshes = 2)
+        assertNull(host.state.value.appIssue)
     }
 
     @Test
@@ -244,6 +279,10 @@ class HostModelConnectionTest {
         private var tell: (JsonObject) -> Unit = {}
 
         fun renameItself(name: String) = tell(jsonObj("type" to "host.renamed", "name" to name))
+
+        fun reportAppIssue(issue: String?) = tell(
+            jsonObj("type" to "event", "event" to jsonObjNullable("type" to "host.app", "issue" to issue)),
+        )
 
         fun channel() = RemoteChannel(
             host = KnownHost(

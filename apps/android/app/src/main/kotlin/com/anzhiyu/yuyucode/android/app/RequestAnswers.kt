@@ -4,7 +4,6 @@ import com.anzhiyu.yuyucode.android.system.ApprovalGate
 import com.anzhiyu.yuyucode.android.system.loadedPermissions
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
-import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import kotlinx.coroutines.CancellationException
@@ -127,6 +126,7 @@ private fun ToolEntry.approvalSubject() = copy(
 
 private fun ThreadRequest.approvalSubject(): ThreadRequest? = when (this) {
     is ThreadRequest.BotChange -> copy(entry = entry.copy(after = null))
+    is ThreadRequest.BotTargetAccess -> takeIf { entry.handoff != null }
     is ThreadRequest.Permission -> copy(tool = tool.approvalSubject())
     is ThreadRequest.PlanApproval -> copy(tool = tool.approvalSubject())
     is ThreadRequest.Elicitation -> copy(tool = tool.approvalSubject())
@@ -388,7 +388,7 @@ class RequestAnswerer(
         onAnswered = onAnswered,
     )
 
-    /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. */
+    /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. [onGone] takes the place of [gone]. */
     fun send(
         sessionId: String,
         requestId: String,
@@ -402,11 +402,15 @@ class RequestAnswerer(
         onRestrictedFailure: (() -> Unit)? = null,
         onAccepted: () -> Unit = {},
         onFailed: (String) -> Unit = {},
+        onGone: () -> Unit = { gone(sessionId) },
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
         beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
+        if (skipVerification && allows && request is ThreadRequest.BotTargetAccess && request.entry.handoff != null) {
+            return false
+        }
         val key = sessionId to requestId
         if (!sending.add(key)) return false
         val checkAllow = allows && !skipVerification
@@ -435,12 +439,15 @@ class RequestAnswerer(
                         is ThreadRequest.BotWorkRequest -> item.entry.toolKind == ToolEntry.Kind.EXECUTE || item.entry.commandInput != null
                         else -> false
                     }
-                    val mustMatch = waited || batchAllow
+                    val mustMatch = waited || batchAllow || subject is ThreadRequest.BotTargetAccess
                     if (mustMatch || subject is ThreadRequest.Permission || subject is ThreadRequest.BotWorkRequest) {
                         // A read or search can gain commandInput when its working directory changes.
                         val current = currentRequest(sessionId, requestId)
                         val compare = mustMatch || isCommand(subject) || isCommand(current)
                         if (compare && current?.approvalSubject() != subject) return true
+                    }
+                    if (subject is ThreadRequest.BotTargetAccess) {
+                        return (payload["handoff"] as? HandoffReview)?.payloadFor(subject.entry) != payload
                     }
                     val change = (subject as? ThreadRequest.BotChange)?.entry ?: return false
                     if (change.increasedSshGrants().isEmpty()) return false
@@ -453,7 +460,7 @@ class RequestAnswerer(
                 val changed = changedWhileWaiting()
                 if (beforeSend?.invoke() == false || changed) {
                     // A side chat can still show a card fetched outside the main session cache.
-                    if (beforeSend != null || request is ThreadRequest.BotWorkRequest ||
+                    if (beforeSend != null || subject is ThreadRequest.BotTargetAccess || request is ThreadRequest.BotWorkRequest ||
                         (!batchAllow && request is ThreadRequest.Permission)
                     ) {
                         val words = YuyuStrings.t("Couldn't send your answer")
@@ -471,10 +478,10 @@ class RequestAnswerer(
                 } catch (e: Throwable) {
                     // Answered first on another device, or ended: nothing waits for this answer any more.
                     if (e is HostRpcException && e.code == "not_found") {
-                        gone(sessionId)
+                        onGone()
                         return@launch
                     }
-                    if (e is HostRpcException && e.code == "restricted") {
+                    if (e is HostRpcException && e.code == "restricted" && subject !is ThreadRequest.BotTargetAccess) {
                         if (fallbackOnRestricted != null) {
                             try {
                                 if (changedWhileWaiting() || beforeSend?.invoke() == false) {
@@ -495,7 +502,7 @@ class RequestAnswerer(
                                 throw fe
                             } catch (fe: Throwable) {
                                 if (fe is HostRpcException && fe.code == "not_found") {
-                                    gone(sessionId)
+                                    onGone()
                                     return@launch
                                 }
                                 onRestrictedFailure?.invoke()
@@ -508,7 +515,19 @@ class RequestAnswerer(
                             onRestrictedFailure?.invoke()
                         }
                     }
-                    val words = failureWords(e, computerName())
+                    val handoffError = if (subject is ThreadRequest.BotTargetAccess) e as? HostRpcException else null
+                    val words = when {
+                        // isOfficialRelayRestricted also matches the bare code used for handoffs.
+                        handoffError?.code == "restricted" && !handoffError.officialRelayRestricted -> {
+                            val failed = YuyuStrings.t("Failed to hand off to Bot")
+                            if (YuyuStrings.isChinese()) "$failed。请重新核对任务全文。"
+                            else "$failed. Check the full task description again."
+                        }
+                        handoffError?.code == "invalid_params" &&
+                            handoffError.hostMessage == "Select at least one project when authorizing selected_projects" ->
+                            YuyuStrings.t("The computer can't do this yet. Update Kettu on it, then try again.")
+                        else -> failureWords(e, computerName())
+                    }
                     edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
                     onFailed(words)
                     return@launch
@@ -684,21 +703,35 @@ internal fun answerCall(
     }
     is ThreadRequest.BotTargetAccess -> {
         val targetDecision = BotTargetAccessDecision.fromRaw(decision) ?: BotTargetAccessDecision.DECLINE
-        val projectMode = payload["projectMode"] as? BotHostProjectMode
-        val projectPaths = (payload["projectPaths"] as? List<*>)?.filterIsInstance<String>()
-        val level = payload["level"] as? BotGrantLevel
-        val registerProject = payload["registerProject"] as? Boolean
-        ({ client ->
-            client.answerBotTargetAccess(
-                sessionId = sessionId,
-                entryId = request.entry.id,
-                decision = targetDecision,
-                projectMode = projectMode,
-                projectPaths = projectPaths,
-                level = level,
-                registerProject = registerProject,
-            )
-        })
+        val review = payload["handoff"] as? HandoffReview
+        when {
+            targetDecision == BotTargetAccessDecision.DECLINE -> ({ client ->
+                client.answerBotTargetAccess(sessionId, request.entry.id, targetDecision)
+            })
+            request.entry.handoff != null && (targetDecision != BotTargetAccessDecision.ALLOW_ONCE ||
+                payload != review?.payloadFor(request.entry)) -> null
+            request.entry.handoff == null && "handoff" in payload -> null
+            request.entry.handoff == null && payload["projectMode"] == BotHostProjectMode.SELECTED_PROJECTS &&
+                (payload["projectPaths"] as? List<*>)?.any { it is String && it.isNotBlank() } != true -> null
+            else -> {
+                val projectMode = payload["projectMode"] as? BotHostProjectMode
+                val projectPaths = (payload["projectPaths"] as? List<*>)?.filterIsInstance<String>()
+                val level = payload["level"] as? BotGrantLevel
+                val registerProject = payload["registerProject"] as? Boolean
+                ({ client ->
+                    client.answerBotTargetAccess(
+                        sessionId = sessionId,
+                        entryId = request.entry.id,
+                        decision = targetDecision,
+                        projectMode = projectMode,
+                        projectPaths = projectPaths,
+                        level = level,
+                        registerProject = registerProject,
+                        handoffFullTextShown = review?.fullTextShown == true,
+                    )
+                })
+            }
+        }
     }
     is ThreadRequest.BotSshAccess -> {
         val sshDecision = BotSshAccessDecision.fromRaw(decision) ?: BotSshAccessDecision.DECLINE
@@ -936,10 +969,8 @@ internal fun failureWords(error: Throwable, computer: String): String {
             YuyuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", computer)
         error.code == "busy" && (error.message.isBlank() || error.message.equals("busy", ignoreCase = true)) ->
             YuyuStrings.tf("%@ is busy with this right now. Try again in a moment.", computer)
-        error.code == "restricted" && error.isOfficialRelayRestricted && !YuyuBrand.PRO_RELAY ->
-            YuyuServiceText.desktopRestriction(YuyuStrings.isChinese())
         error.code == "restricted" && error.isOfficialRelayRestricted ->
-            YuyuStrings.t("Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.")
+            YuyuServiceText.desktopRestriction(chinese = YuyuStrings.isChinese())
         error.message.isNotBlank() -> error.message
         else -> YuyuStrings.t("Something went wrong on this phone. Try again.")
     }

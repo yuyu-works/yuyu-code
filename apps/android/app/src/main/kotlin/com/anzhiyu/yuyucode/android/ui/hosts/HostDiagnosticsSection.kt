@@ -55,6 +55,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.kit.client.clearVerboseRecords
 import com.anzhiyu.yuyucode.kit.client.restartNormally
@@ -88,6 +89,8 @@ internal fun HostDiagnosticsSection(
     onDiagnosticsUpdated: (HostDiagnosticsStatus) -> Unit,
     onError: (String) -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    isOnline: Boolean = host.isOnline,
+    isCurrentHost: () -> Boolean = { true },
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
@@ -139,43 +142,55 @@ internal fun HostDiagnosticsSection(
                     needsDivider = true
                     RecordStepsBlock(
                         recording = diagnostics.recording,
-                        nowMs = nowMs.toDouble(),
+                        nowMs = hostUi.hostNow(nowMs),
                         busy = recordingBusy,
-                        online = host.isOnline,
+                        online = isOnline,
                         onStart = {
-                            if (recordingBusy) return@RecordStepsBlock
+                            if (recordingBusy || !isOnline) return@RecordStepsBlock
+                            val targetHost = host
                             recordingBusy = true
                             scope.launch {
                                 runCatching {
-                                    val updated = host.client.startDiagnosticsRecording()
+                                    val updated = targetHost.client.startDiagnosticsRecording()
+                                    if (!isCurrentHost()) return@runCatching
                                     onDiagnosticsUpdated(updated)
-                                    host.applyDiagnosticsStatus(updated)
-                                }.onFailure { onError(it.message ?: YuyuStrings.t("Could not start recording")) }
-                                recordingBusy = false
+                                    targetHost.applyDiagnosticsStatus(updated)
+                                }.onFailure {
+                                    if (isCurrentHost()) {
+                                        onError(it.message ?: YuyuStrings.t("Could not start recording"))
+                                    }
+                                }
+                                if (isCurrentHost()) recordingBusy = false
                             }
                         },
                         onStopAndReport = {
-                            if (recordingBusy) return@RecordStepsBlock
+                            if (recordingBusy || !isOnline) return@RecordStepsBlock
+                            val targetHost = host
                             recordingBusy = true
                             scope.launch {
                                 runCatching {
-                                    val result = host.client.stopDiagnosticsRecording()
+                                    val result = targetHost.client.stopDiagnosticsRecording()
+                                    if (!isCurrentHost()) return@runCatching
                                     val updatedStatus = diagnostics.copy(recording = null)
                                     onDiagnosticsUpdated(updatedStatus)
-                                    host.applyDiagnosticsStatus(updatedStatus)
+                                    targetHost.applyDiagnosticsStatus(updatedStatus)
                                     val span = result.span
                                     if (span != null) {
                                         onNavigate(
                                             AppRoute.HostManage(
-                                                hostId = host.id,
+                                                hostId = targetHost.id,
                                                 page = HostManagePage.ReportProblem,
                                                 recordedFrom = span.from,
                                                 recordedTo = span.to,
                                             ),
                                         )
                                     }
-                                }.onFailure { onError(it.message ?: YuyuStrings.t("Could not stop recording")) }
-                                recordingBusy = false
+                                }.onFailure {
+                                    if (isCurrentHost()) {
+                                        onError(it.message ?: YuyuStrings.t("Could not stop recording"))
+                                    }
+                                }
+                                if (isCurrentHost()) recordingBusy = false
                             }
                         },
                     )
@@ -191,13 +206,50 @@ internal fun HostDiagnosticsSection(
                 val rawDiagSettings = settings.diagnostics ?: HostSettings.Diagnostics()
                 val effectiveVerboseUntil = verboseOverlay.effectiveOver(rawDiagSettings.verboseUntil)
                 val diagSettings = rawDiagSettings.copy(verboseUntil = effectiveVerboseUntil)
-                val verboseOn = diagSettings.isVerboseActive(nowMs.toDouble())
-                val hoursLeft = diagSettings.verboseHoursLeft(nowMs.toDouble())
+                val verboseOn = diagSettings.isVerboseActive(hostUi.hostNow(nowMs))
+                val hoursLeft = diagSettings.verboseHoursLeft(hostUi.hostNow(nowMs))
                 val canClearVerbose = diagnostics?.canClearVerbose == true
+
+                val onToggleVerbose: (Boolean) -> Unit = { enable ->
+                    if (isOnline) {
+                        val targetHost = host
+                        val until = if (enable) {
+                            floor(hostUi.hostNow()) + HostSettings.Diagnostics.VERBOSE_DURATION_MS
+                        } else {
+                            null
+                        }
+                        val (nextOverlay, token) = verboseOverlay.begin("verboseUntil") { until }
+                        verboseOverlay = nextOverlay
+                        scope.launch {
+                            verboseMutex.withLock {
+                                runCatching {
+                                    val updated = targetHost.client.updateHostSettings(HostSettingsPatch().verboseUntil(until))
+                                    if (!isCurrentHost()) return@runCatching
+                                    verboseOverlay = verboseOverlay.commit(
+                                        key = "verboseUntil",
+                                        token = token,
+                                        updatedServerValue = updated.diagnostics?.verboseUntil,
+                                    )
+                                    onSettingsUpdated(updated)
+                                }.onFailure { err ->
+                                    if (!isCurrentHost()) return@onFailure
+                                    verboseOverlay = verboseOverlay.rollback("verboseUntil", token)
+                                    onError(err.message ?: YuyuStrings.t("Could not save setting"))
+                                }
+                            }
+                        }
+                    }
+                }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = verboseOn,
+                                enabled = isOnline,
+                                onCheckedChange = onToggleVerbose,
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -217,32 +269,9 @@ internal fun HostDiagnosticsSection(
                         }
                         YuyuSwitch(
                             checked = verboseOn,
-                            enabled = host.isOnline,
-                            onCheckedChange = { enable ->
-                                val until = if (enable) {
-                                    floor(System.currentTimeMillis().toDouble()) + HostSettings.Diagnostics.VERBOSE_DURATION_MS
-                                } else {
-                                    null
-                                }
-                                val (nextOverlay, token) = verboseOverlay.begin("verboseUntil") { until }
-                                verboseOverlay = nextOverlay
-                                scope.launch {
-                                    verboseMutex.withLock {
-                                        runCatching {
-                                            val updated = host.client.updateHostSettings(HostSettingsPatch().verboseUntil(until))
-                                            verboseOverlay = verboseOverlay.commit(
-                                                key = "verboseUntil",
-                                                token = token,
-                                                updatedServerValue = updated.diagnostics?.verboseUntil,
-                                            )
-                                            onSettingsUpdated(updated)
-                                        }.onFailure { err ->
-                                            verboseOverlay = verboseOverlay.rollback("verboseUntil", token)
-                                            onError(err.message ?: YuyuStrings.t("Could not save setting"))
-                                        }
-                                    }
-                                }
-                            },
+                            enabled = isOnline,
+                            onCheckedChange = onToggleVerbose,
+                            decorative = true,
                         )
                     }
 
@@ -257,7 +286,7 @@ internal fun HostDiagnosticsSection(
                             text = if (clearingVerbose) YuyuStrings.t("Deleting…") else YuyuStrings.t("Delete records"),
                             style = YuyuButtonStyle.Subtle,
                             compact = true,
-                            enabled = host.isOnline && !clearingVerbose && !verboseOverlay.hasPending,
+                            enabled = isOnline && !clearingVerbose && !verboseOverlay.hasPending,
                             onClick = { confirmClearVerbose = true },
                         )
                     }
@@ -284,7 +313,7 @@ internal fun HostDiagnosticsSection(
                 HostNavRow(
                     title = YuyuStrings.t("Report a problem"),
                     icon = YuyuIcon.Bug,
-                    enabled = host.isOnline,
+                    enabled = isOnline,
                     onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.ReportProblem)) },
                 )
             }
@@ -346,7 +375,7 @@ internal fun HostDiagnosticsSection(
                                     text = if (restarting) YuyuStrings.t("Restarting…") else YuyuStrings.t("Restart normally"),
                                     style = YuyuButtonStyle.Subtle,
                                     compact = true,
-                                    enabled = !restarting && host.isOnline,
+                                    enabled = !restarting && isOnline,
                                     onClick = { confirmRestartNormal = true },
                                 )
                             }
@@ -431,13 +460,21 @@ internal fun HostDiagnosticsSection(
                 TextButton(
                     onClick = {
                         confirmClearVerbose = false
+                        if (!isOnline) return@TextButton
+                        val targetHost = host
                         clearingVerbose = true
                         scope.launch {
                             runCatching {
-                                host.client.clearVerboseRecords()
-                                app.showToast(YuyuStrings.t("Detailed records deleted"))
-                            }.onFailure { onError(it.message ?: YuyuStrings.t("Could not delete records")) }
-                            clearingVerbose = false
+                                targetHost.client.clearVerboseRecords()
+                                if (isCurrentHost()) {
+                                    app.showToast(YuyuStrings.t("Detailed records deleted"))
+                                }
+                            }.onFailure {
+                                if (isCurrentHost()) {
+                                    onError(it.message ?: YuyuStrings.t("Could not delete records"))
+                                }
+                            }
+                            if (isCurrentHost()) clearingVerbose = false
                         }
                     },
                 ) { Text(YuyuStrings.t("Delete"), color = colors.dangerStrong) }
@@ -466,13 +503,22 @@ internal fun HostDiagnosticsSection(
                 TextButton(
                     onClick = {
                         confirmRestartNormal = false
+                        if (!isOnline) return@TextButton
+                        val targetHost = host
+                        val targetName = hostUi.name
                         restarting = true
                         scope.launch {
                             runCatching {
-                                host.client.restartNormally()
-                                app.showToast(YuyuStrings.tf("Restarting %@ normally…", hostUi.name))
-                            }.onFailure { onError(it.message ?: YuyuStrings.t("Could not restart")) }
-                            restarting = false
+                                targetHost.client.restartNormally()
+                                if (isCurrentHost()) {
+                                    app.showToast(YuyuStrings.tf("Restarting %@ normally…", targetName))
+                                }
+                            }.onFailure {
+                                if (isCurrentHost()) {
+                                    onError(it.message ?: YuyuStrings.t("Could not restart"))
+                                }
+                            }
+                            if (isCurrentHost()) restarting = false
                         }
                     },
                 ) { Text(YuyuStrings.t("Restart normally"), color = colors.control) }
@@ -535,7 +581,7 @@ internal fun HostDiagnosticsBanners(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = recording.elapsedText(nowMs.toDouble()),
+                        text = recording.elapsedText(hostUi.hostNow(nowMs)),
                         style = YuyuType.code.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.dangerStrong,
                     )

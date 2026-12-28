@@ -2461,6 +2461,8 @@
         "notch": "刘海",
         "pill": "药丸"
       },
+      "allowRequests": "在灵动岛直接允许请求",
+      "allowRequestsDesc": "关闭后仍可在灵动岛拒绝请求，允许时需打开 Kettu。",
       "replaceNotifications": "运行中自动替代系统通知",
       "replaceNotificationsDesc": "灵动岛运行时不再重复弹出 macOS 系统通知横幅；关闭或卸载后自动恢复系统通知。",
       "remoteHosts": "包含已配对的远程主机",

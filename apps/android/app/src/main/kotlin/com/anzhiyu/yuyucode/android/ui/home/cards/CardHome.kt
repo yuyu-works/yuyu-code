@@ -45,6 +45,7 @@ import com.anzhiyu.yuyucode.kit.model.HOME_BOTS_FOLD_KEY
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.kit.model.HomeTreeProjectMeta
+import com.anzhiyu.yuyucode.kit.model.PinPlace
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.resolveHomeTreeExpanded
@@ -58,6 +59,10 @@ internal class CardHomeActions(
     val moveBot: (String, String) -> Unit,
     val moveProject: (HostModel?, Boolean, Boolean, Int, Int, List<String>, List<String>) -> Unit,
     val peek: (HomeBotItem) -> Unit,
+    val showComputerPlace: Boolean,
+    val pinSession: (HostModel, SessionSummary, PinPlace?) -> Unit,
+    val openPinSession: (HostModel, SessionSummary) -> Unit,
+    val openPinTask: (HostModel, TaskSummary) -> Unit,
     val cleanup: () -> Unit,
     val archived: () -> Unit,
     val rename: (HostModel, SessionSummary) -> Unit,

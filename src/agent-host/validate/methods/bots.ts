@@ -1002,6 +1002,14 @@ export function botsValidators(
       }
     },
     'bots.memoryProposals': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.answerRoleProposal': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        proposalId: string(o, 'proposalId', ID_CHARS),
+        accept: flag(o, 'accept'),
+      }
+    },
     'bots.answerMemoryProposal': (params) => {
       const o = fields(params)
       return {

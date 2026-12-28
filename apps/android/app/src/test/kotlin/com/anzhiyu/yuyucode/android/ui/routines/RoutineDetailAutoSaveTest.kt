@@ -776,4 +776,89 @@ class RoutineDetailAutoSaveTest {
             host.stop()
         }
     }
+
+    @Test
+    fun `updateSchedule validates Once expiry in host time zone rather than phone system time zone`() = runTest {
+        val prevTz = java.util.TimeZone.getDefault()
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val channel = FakeRoutineChannel(sampleRoutine()) { _, _, changes, current ->
+            applyJsonChanges(current, changes)
+        }
+        val host = testHost(channel, dispatcher)
+        val pageScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val coordinator = RoutineDetailAutoSaveCoordinator(
+                host = host,
+                routineId = "rt-1",
+                uiScope = pageScope,
+            )
+            coordinator.onRoutineSnapshot(sampleRoutine(), forceSyncForm = true)
+
+            // 2026-12-26T02:00:00Z == 10:00 Shanghai (phone) == 03:00 Berlin (host).
+            // 09:00 is past in Shanghai but 6 hours in the future in Berlin, so it must save.
+            val nowMs = java.time.Instant.parse("2026-12-26T02:00:00Z").toEpochMilli().toDouble()
+            coordinator.updateSchedule(
+                schedule = Schedule.Once("2026-12-26T09:00"),
+                nowMs = nowMs,
+                zoneId = java.time.ZoneId.of("Europe/Berlin"),
+            )
+            advanceUntilIdle()
+            assertEquals(1, channel.recordedUpdates.size, "Valid host-timezone Once schedule must auto-save")
+
+            // 02:30 is past in Berlin (03:00) even though it would be future in America/New_York (21:00 prev day).
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/New_York"))
+            coordinator.updateSchedule(
+                schedule = Schedule.Once("2026-12-26T02:30"),
+                nowMs = nowMs,
+                zoneId = java.time.ZoneId.of("Europe/Berlin"),
+            )
+            advanceUntilIdle()
+            assertEquals(1, channel.recordedUpdates.size, "Past host-timezone Once schedule must be rejected")
+        } finally {
+            pageScope.cancel()
+            host.stop()
+            java.util.TimeZone.setDefault(prevTz)
+        }
+    }
+
+    @Test
+    fun `scheduleZoneFootnote honestly distinguishes schedule, host, and phone fallback zones in EN and ZH`() {
+        val scheduleZone = com.anzhiyu.yuyucode.kit.model.ResolvedScheduleZone(
+            zoneId = java.time.ZoneId.of("America/New_York"),
+            source = com.anzhiyu.yuyucode.kit.model.ScheduleZoneSource.SCHEDULE,
+        )
+        val hostZone = com.anzhiyu.yuyucode.kit.model.ResolvedScheduleZone(
+            zoneId = java.time.ZoneId.of("Europe/Berlin"),
+            source = com.anzhiyu.yuyucode.kit.model.ScheduleZoneSource.HOST,
+        )
+        val fallbackZone = com.anzhiyu.yuyucode.kit.model.ResolvedScheduleZone(
+            zoneId = java.time.ZoneId.of("Asia/Tokyo"),
+            source = com.anzhiyu.yuyucode.kit.model.ScheduleZoneSource.PHONE_FALLBACK,
+        )
+
+        YuyuStrings.currentLocale = "en"
+        assertEquals("In America/New_York time zone.", scheduleZoneFootnote("Studio", scheduleZone))
+        assertEquals("In Studio’s time zone (Europe/Berlin).", scheduleZoneFootnote("Studio", hostZone))
+        assertEquals(
+            "Preview uses this phone's time zone (Asia/Tokyo); Studio didn't report its time zone.",
+            scheduleZoneFootnote("Studio", fallbackZone),
+        )
+        assertEquals(
+            "Preview uses this phone's time zone (Asia/Tokyo).",
+            scheduleZoneFootnote(null, fallbackZone),
+        )
+
+        YuyuStrings.currentLocale = "zh-Hans"
+        assertEquals("按 America/New_York 时区。", scheduleZoneFootnote("Studio", scheduleZone))
+        assertEquals("按 Studio 的时区（Europe/Berlin）。", scheduleZoneFootnote("Studio", hostZone))
+        assertEquals(
+            "预览与校验按此手机时区（Asia/Tokyo）计算；Studio 未上报时区。",
+            scheduleZoneFootnote("Studio", fallbackZone),
+        )
+        assertEquals(
+            "预览与校验按此手机时区（Asia/Tokyo）计算。",
+            scheduleZoneFootnote(null, fallbackZone),
+        )
+    }
 }

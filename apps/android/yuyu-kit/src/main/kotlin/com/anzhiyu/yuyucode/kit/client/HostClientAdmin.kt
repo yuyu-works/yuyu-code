@@ -629,6 +629,29 @@ suspend fun HostClient.uninstallHarness(agentId: String, removeProgram: Boolean)
         put("removeProgram", removeProgram)
     })
 
+/**
+ * Uninstalls a harness on the host in the same 3-step sequence as desktop and iOS:
+ * 1. `agents.uninstall` to remove files managed by Yuyu Code (and optionally run the CLI uninstaller).
+ * 2. `settings.removeAgent(..., trash = false)` for every registered agent on this harness.
+ * 3. `settings.update` with `agents.<harnessId> = { uninstalled: true, enabled: false }`.
+ */
+suspend fun HostClient.uninstallHarnessAndUpdateSettings(
+    harnessId: String,
+    agents: List<AgentStatus>,
+    removeProgram: Boolean,
+): HarnessUninstall {
+    val result = uninstallHarness(harnessId, removeProgram = removeProgram)
+    val registeredIds = agents
+        .filter { it.harnessKey == harnessId && it.registered != false }
+        .map { it.id }
+        .distinct()
+    for (id in registeredIds) {
+        removeAgent(id, trash = false)
+    }
+    updateHostSettings(HostSettingsPatch().uninstalled(harnessId))
+    return result
+}
+
 suspend fun HostClient.retryAgent(agentId: String) {
     send("agents.retry", buildJsonObject { put("agentId", agentId) })
 }

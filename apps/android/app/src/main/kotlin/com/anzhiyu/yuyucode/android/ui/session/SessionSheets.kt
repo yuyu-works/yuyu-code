@@ -87,8 +87,12 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.resolveExportFileInDir
+import com.anzhiyu.yuyucode.android.ui.common.sanitizeExportFileName
+import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.turnsText
 import com.anzhiyu.yuyucode.kit.client.branches
@@ -103,6 +107,7 @@ import com.anzhiyu.yuyucode.kit.model.ForkWorktreeMode
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
 import com.anzhiyu.yuyucode.kit.model.OutlineEntry
 import com.anzhiyu.yuyucode.kit.model.RemoteDelegationRecord
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.SessionBranchNode
 import com.anzhiyu.yuyucode.kit.model.SessionBranchesResult
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
@@ -195,7 +200,8 @@ internal fun SessionOutlineSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 440.dp),
+                        .heightIn(max = 440.dp)
+                        .sheetProtectedBody(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     itemsIndexed(filtered, key = { _, pair -> pair.second.entryId }) { _, (number, entry) ->
@@ -394,6 +400,7 @@ internal fun SessionBranchesSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 420.dp)
+                            .sheetProtectedBody()
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -551,7 +558,7 @@ internal fun buildSessionExportMarkdown(
                 }
             }
             is ThreadEntry.Agent -> {
-                val text = entry.entry.markdown.trim()
+                val text = ReplyCard.plain(entry.entry.markdown).trim()
                 if (text.isNotEmpty()) {
                     append("## ").append(agentName).append("\n\n").append(text).append("\n\n")
                 }
@@ -632,6 +639,13 @@ internal fun buildSessionExportJson(
     return ExportPrettyJson.encodeToString(JsonObject.serializer(), doc) + "\n"
 }
 
+internal fun buildSessionExportFilename(title: String, format: SessionExportFormat): String =
+    sanitizeExportFileName(
+        rawName = title,
+        extension = format.ext,
+        defaultStem = "conversation",
+    )
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SessionExportSheet(
@@ -658,12 +672,7 @@ internal fun SessionExportSheet(
         }
     }
     val safeFilename = remember(title, format) {
-        val base = title.ifBlank { "conversation" }
-            .replace(Regex("""[^\w\-. ]+"""), "_")
-            .trim()
-            .take(48)
-            .ifBlank { "conversation" }
-        "$base.${format.ext}"
+        buildSessionExportFilename(title, format)
     }
 
     val saveLauncher = rememberLauncherForActivityResult(
@@ -788,8 +797,15 @@ internal fun SessionExportSheet(
 
 private suspend fun shareTextFile(context: Context, filename: String, mimeType: String, content: String) {
     val file = withContext(Dispatchers.IO) {
-        val dir = File(context.serverCacheDir, "shared-exports").apply { mkdirs() }
-        File(dir, filename).apply { writeText(content, Charsets.UTF_8) }
+        val dir = File(context.serverCacheDir, "shared-exports")
+        val ext = filename.substringAfterLast('.', "").ifBlank { "txt" }
+        val safeName = sanitizeExportFileName(
+            rawName = filename,
+            extension = ext,
+            defaultStem = "conversation",
+            lastSegmentOnly = true,
+        )
+        resolveExportFileInDir(dir, safeName).apply { writeText(content, Charsets.UTF_8) }
     }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val intent = Intent(Intent.ACTION_SEND).apply {
@@ -1395,6 +1411,10 @@ internal fun SessionDelegateSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = separateWorktree,
+                                    onCheckedChange = { separateWorktree = it },
+                                )
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1414,6 +1434,7 @@ internal fun SessionDelegateSheet(
                             YuyuSwitch(
                                 checked = separateWorktree,
                                 onCheckedChange = { separateWorktree = it },
+                                decorative = true,
                             )
                         }
                     }
@@ -1429,6 +1450,10 @@ internal fun SessionDelegateSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = includeContext,
+                                onCheckedChange = { includeContext = it },
+                            )
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1448,6 +1473,7 @@ internal fun SessionDelegateSheet(
                         YuyuSwitch(
                             checked = includeContext,
                             onCheckedChange = { includeContext = it },
+                            decorative = true,
                         )
                     }
                     if (includeContext) {
@@ -1496,13 +1522,14 @@ private fun buildCarriedContext(
     val title = summary?.title?.takeIf { it.isNotBlank() }
         ?: sessionView?.title?.takeIf { it.isNotBlank() }
         ?: "this session"
-    val recent = entries.asReversed().mapNotNull { entry ->
+    val recent = entries.asReversed().asSequence().mapNotNull { entry ->
         when (entry) {
             is ThreadEntry.User -> entry.entry.content.plainText().trim().takeIf { it.isNotEmpty() }?.let { "User: ${it.take(280)}" }
-            is ThreadEntry.Agent -> entry.entry.markdown.trim().takeIf { it.isNotEmpty() }?.let { "Assistant: ${it.take(360)}" }
+            is ThreadEntry.Agent -> ReplyCard.plain(entry.entry.markdown).trim()
+                .takeIf { it.isNotEmpty() }?.let { "Assistant: ${it.take(360)}" }
             else -> null
         }
-    }.take(4).asReversed()
+    }.take(4).toList().asReversed()
     return buildString {
         append("Continue the work from session \"$title\".")
         if (recent.isNotEmpty()) {

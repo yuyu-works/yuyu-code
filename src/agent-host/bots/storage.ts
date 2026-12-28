@@ -1,6 +1,7 @@
 // Local persistence for Bots: each Bot gets its own folder (bot.json, ROLE.md, avatar and
 // empty isolated workspace); its chats, requests and webhook calls live in the Bots' database.
 
+import { BotSettingsFiles } from './settings-files'
 import messages from '@shared/message-templates.json'
 import { createHash } from 'node:crypto'
 import { constants as fsConstants, type Dirent, type Stats } from 'node:fs'
@@ -1735,6 +1736,7 @@ interface WorkspaceBytesInFlightEntry {
 
 /** File-backed storage for Bot configs, ROLE.md files, avatars, and dispatch ledger. */
 export class BotStorage {
+  readonly settingsFiles: BotSettingsFiles
   readonly botsRoot: string
   readonly requestsFile: string
   readonly handoffsFile: string
@@ -1758,6 +1760,7 @@ export class BotStorage {
     private readonly log: LogFn,
     options?: BotStorageOptions,
   ) {
+    this.settingsFiles = new BotSettingsFiles(userDataPath)
     this.botsRoot = path.join(userDataPath, 'bots')
     this.requestsFile = path.join(userDataPath, 'state', 'bots-requests.json')
     this.handoffsFile = path.join(userDataPath, 'state', 'bots-handoffs.json')
@@ -1881,7 +1884,11 @@ export class BotStorage {
   }
 
   /** 从磁盘读取 ROLE.md 最新内容、stat 指纹与 SHA-256 哈希快照。 */
-  async readRole(botId: string): Promise<BotRoleSnapshot> {
+  readRole(botId: string): Promise<BotRoleSnapshot> {
+    return this.readRoleFile(botId)
+  }
+
+  protected async readRoleFile(botId: string): Promise<BotRoleSnapshot> {
     // 先 stat 再 readFile：即便期间发生并发修改，旧 stat 也只会触发下次重读，绝不会漏检新内容。
     const fileStat = await this.statRole(botId)
     const checkedAt = Date.now()
@@ -2535,7 +2542,7 @@ export class BotStorage {
     // The database first, so a chat is never in neither.
     const unsaved = await this.records.saveList('chat', bot.id, chatEntries(bot))
     const contents = `${JSON.stringify(storedBot(bot, recentChats, unsaved), null, 2)}\n`
-    await writeFileAtomic(path.join(dir, 'bot.json'), contents, undefined, commit)
+    await this.settingsFiles.write(bot.id, contents, commit)
     const index = this.unreadableBotIds.indexOf(bot.id)
     if (index !== -1) this.unreadableBotIds.splice(index, 1)
   }
@@ -2553,7 +2560,7 @@ export class BotStorage {
     await mkdir(dir, { recursive: true })
     const normalized = roleMarkdown.slice(0, BOT_ROLE_CHARS)
     if (options?.expectedHash !== undefined) {
-      const disk = await this.readRole(botId)
+      const disk = await this.readRoleFile(botId)
       if (disk.hash !== options.expectedHash) {
         this.log(
           'warn',
@@ -2882,8 +2889,8 @@ export class BotStorage {
   }
 
   async saveRuntime(state: BotRuntimeState): Promise<void> {
-    await writeFileAtomic(
-      this.runtimeFile,
+    await this.settingsFiles.write(
+      'bots-runtime',
       `${JSON.stringify({ version: 1, ...state }, null, 2)}\n`,
     )
   }

@@ -129,7 +129,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
     clearTimeout(this.lockTimer)
     this.locking = false
     this.reclaiming = true
-    this.lock(true)
+    void this.lock(true)
   }
 
   get supported() {
@@ -143,7 +143,11 @@ export class PrivacyCover<V extends PrivacyViewer> {
   }
 
   /** Called after changing the entire set, including both sides of a handover. */
-  sync(reason: 'owner' | 'abort' | 'stop' | 'change' = 'change', leaving?: V) {
+  sync(
+    reason: 'owner' | 'abort' | 'stop' | 'change' = 'change',
+    leaving?: V,
+    released?: Promise<void>,
+  ) {
     const channel = this.host?.channel()
     if (!channel || !this.host) return
     const viewers = this.host.viewers()
@@ -200,8 +204,9 @@ export class PrivacyCover<V extends PrivacyViewer> {
         const newlyHeld = this.target === 'show'
         this.target = 'hold'
         clearTimeout(this.retry)
-        if (this.locked) void this.checkLock()
-        else if (reason === 'owner' || (newlyHeld && settings.autoLockOnDisconnect)) this.lock()
+        if (this.locked) void this.checkLock(released)
+        else if (reason === 'owner' || (newlyHeld && settings.autoLockOnDisconnect))
+          void this.lock(false, released)
       }
     }
     this.publish()
@@ -336,7 +341,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
         this.target = 'hold'
         this.publish()
         if (this.locked) void this.checkLock()
-        else this.lock()
+        else void this.lock()
       })
       this.detach = () => {
         offInput()
@@ -351,7 +356,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
     if (this.stopping) return
     if (this.mayBeCovered && ok) this.hadCover = true
     if (!this.mayBeCovered && this.target === 'hold') {
-      if (this.hadCover) this.lock(true)
+      if (this.hadCover) void this.lock(true)
       this.release()
       return
     }
@@ -484,7 +489,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
     this.reset()
     if (!lock) return
     if (this.locked) this.terminateWithdrawn()
-    else this.lock(true)
+    else void this.lock(true)
   }
 
   private terminateWithdrawn() {
@@ -516,23 +521,28 @@ export class PrivacyCover<V extends PrivacyViewer> {
     else this.clearLock()
   }
 
-  private async checkLock() {
+  private async checkLock(released?: Promise<void>) {
     const attempt = ++this.lockAttempt
     const locked = await this.host?.ask().catch(() => null)
     if (attempt !== this.lockAttempt || this.target !== 'hold' || this.stopping) return
     if (locked ?? this.locked) this.confirmLock()
     else {
       this.locked = false
-      this.lock()
+      void this.lock(false, released)
     }
   }
 
-  private lock(force = false) {
+  private async lock(force = false, released?: Promise<void>) {
     const host = this.host
     if (!host || this.locking || (!force && Date.now() < this.lockRetryAt)) return
     this.lockRetryAt = Date.now() + 5000
     const attempt = ++this.lockAttempt
     this.locking = true
+    if (released) {
+      // Keep the cover in place, but let a new controller cancel this attempt.
+      await released
+      if (attempt !== this.lockAttempt || !this.locking || this.stopping) return
+    }
     const failed = () => {
       if (!this.locking || attempt !== this.lockAttempt) return
       clearTimeout(this.lockTimer)

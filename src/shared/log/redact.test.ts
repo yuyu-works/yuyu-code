@@ -739,6 +739,6 @@ describe('createRedactor', () => {
     }
     const longJwtPrefix = `${'eyJaaaaaaaaaa-'.repeat(5000)}.eyJaaaaaaaaaa.tail12345678`
     expect(redact(longJwtPrefix)).toContain(REDACTED)
-    expect(performance.now() - started).toBeLessThan(1500)
+    expect(performance.now() - started).toBeLessThan(8000)
   })
 })

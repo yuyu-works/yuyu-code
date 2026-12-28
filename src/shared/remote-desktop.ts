@@ -6,6 +6,7 @@ import type {
   RemoteDesktopPrivacyNoticeCode,
   RemoteDesktopSetPrivacy,
 } from './remote-desktop-privacy'
+import type { RemoteDesktopNoticeCode } from './remote-desktop-notices'
 import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
@@ -142,44 +143,13 @@ export const REMOTE_DESKTOP_CURSOR_SHAPES = [
 ] as const
 export type RemoteDesktopCursorShape = (typeof REMOTE_DESKTOP_CURSOR_SHAPES)[number]
 
-export const REMOTE_DESKTOP_NOTICE_CODES = [
-  'uipi_blocked',
-  'uipi_cleared',
-  'permission_lost',
-  'encoder_fallback',
-  'display_asleep',
-  'no_active_display',
-  'screen_saver_view_only',
-  'screen_saver_protected',
-  'screen_saver_active',
-  'screen_saver_cleared',
-  'screen_locked',
-  'screen_unlocked',
-] as const
-export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
-
-/** The notices that only end earlier ones, and which ones they end. */
-const REMOTE_DESKTOP_NOTICE_ENDS: Partial<
-  Record<RemoteDesktopNoticeCode, readonly RemoteDesktopNoticeCode[]>
-> = {
-  uipi_cleared: ['uipi_blocked'],
-  screen_saver_cleared: ['screen_saver_view_only', 'screen_saver_protected', 'screen_saver_active'],
-  screen_unlocked: ['screen_locked'],
-}
-
-/**
- * The notice a viewer shows after `next` arrives. A code this version does not know, from a newer
- * host, leaves the shown one alone.
- */
-export function remoteDesktopNoticeAfter<T extends { code: RemoteDesktopNoticeCode }>(
-  shown: T | null,
-  next: T,
-): T | null {
-  if (!isRemoteDesktopNoticeCode(next.code)) return shown
-  const ends = REMOTE_DESKTOP_NOTICE_ENDS[next.code]
-  if (!ends) return next
-  return shown && ends.includes(shown.code) ? null : shown
-}
+export {
+  REMOTE_DESKTOP_NOTICE_CODES,
+  REMOTE_DESKTOP_PICTURELESS_NOTICES,
+  isRemoteDesktopNoticeCode,
+  remoteDesktopNoticeAfter,
+  type RemoteDesktopNoticeCode,
+} from './remote-desktop-notices'
 
 export const REMOTE_DESKTOP_CLOSE_REASONS = [
   'host_disconnected',
@@ -240,6 +210,8 @@ export interface RemoteDesktopPermissions {
   screenRecording: boolean
   accessibility: boolean
 }
+
+export { RemoteDesktopPictureTarget } from './remote-desktop-picture'
 
 export interface RemoteDesktopDisplay {
   id: number
@@ -962,12 +934,6 @@ export function isRemoteDesktopPermissionKind(
 export function isRemoteDesktopCursorShape(value: unknown): value is RemoteDesktopCursorShape {
   return (
     typeof value === 'string' && (REMOTE_DESKTOP_CURSOR_SHAPES as readonly string[]).includes(value)
-  )
-}
-
-export function isRemoteDesktopNoticeCode(value: unknown): value is RemoteDesktopNoticeCode {
-  return (
-    typeof value === 'string' && (REMOTE_DESKTOP_NOTICE_CODES as readonly string[]).includes(value)
   )
 }
 

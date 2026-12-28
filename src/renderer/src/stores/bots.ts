@@ -750,6 +750,21 @@ function seenFrom(home: string | null, request: BotRequest): BotRequest {
   return scopeBotRequestForWindow(home, request, connectsTo)
 }
 
+// An action answer can overtake queued pushes. A full list starts a new baseline.
+function olderRequest(known: BotRequest | undefined, incoming: BotRequest): boolean {
+  return known !== undefined && known.updatedAt > incoming.updatedAt
+}
+
+function applyRequestBatch(state: BotsStore, home: string | null, requests: BotRequest[]) {
+  const requestsById = { ...state.requestsById }
+  for (const req of requests) {
+    if (!ownsBotOnHost(req.botId, home, state.homes) || olderRequest(requestsById[req.id], req))
+      continue
+    requestsById[req.id] = seenFrom(home, req)
+  }
+  return { requestsById, syncedAt: { ...state.syncedAt, [home ?? '']: Date.now() } }
+}
+
 function scopeReassignRef(
   hostId: string | null,
   ref: BotReassignRef | undefined,
@@ -1860,20 +1875,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const home = get().homes[botId] ?? botHost(botId)
     const res = await hostAt(home, 'bots.archiveRequests', { requestIds: [...requestIds] })
     const scoped = res.requests.map((req) => scopeBotRequest(home, req))
-    if (scoped.length > 0) {
-      set((state) => {
-        const requestsById = { ...state.requestsById }
-        for (const req of scoped) {
-          if (!ownsBotOnHost(req.botId, home, state.homes)) continue
-          const seen = seenFrom(home, req)
-          requestsById[seen.id] = seen
-        }
-        return {
-          requestsById,
-          syncedAt: { ...state.syncedAt, [home ?? '']: Date.now() },
-        }
-      })
-    }
+    if (scoped.length > 0) set((state) => applyRequestBatch(state, home, scoped))
     return scoped
   },
 
@@ -1882,20 +1884,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const home = get().homes[botId] ?? botHost(botId)
     const res = await hostAt(home, 'bots.cleanupRequests', { requestIds: [...requestIds] })
     const scoped = res.requests.map((req) => scopeBotRequest(home, req))
-    if (scoped.length > 0) {
-      set((state) => {
-        const requestsById = { ...state.requestsById }
-        for (const req of scoped) {
-          if (!ownsBotOnHost(req.botId, home, state.homes)) continue
-          const seen = seenFrom(home, req)
-          requestsById[seen.id] = seen
-        }
-        return {
-          requestsById,
-          syncedAt: { ...state.syncedAt, [home ?? '']: Date.now() },
-        }
-      })
-    }
+    if (scoped.length > 0) set((state) => applyRequestBatch(state, home, scoped))
     return scoped
   },
 
@@ -1904,20 +1893,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const home = get().homes[botId] ?? botHost(botId)
     const res = await hostAt(home, 'bots.unarchiveRequests', { requestIds: [...requestIds] })
     const scoped = res.requests.map((req) => scopeBotRequest(home, req))
-    if (scoped.length > 0) {
-      set((state) => {
-        const requestsById = { ...state.requestsById }
-        for (const req of scoped) {
-          if (!ownsBotOnHost(req.botId, home, state.homes)) continue
-          const seen = seenFrom(home, req)
-          requestsById[seen.id] = seen
-        }
-        return {
-          requestsById,
-          syncedAt: { ...state.syncedAt, [home ?? '']: Date.now() },
-        }
-      })
-    }
+    if (scoped.length > 0) set((state) => applyRequestBatch(state, home, scoped))
     return scoped
   },
 
@@ -2355,6 +2331,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     if (embedded !== null && embedded !== resolvedHost) return
     const request = scopeBotRequest(resolvedHost, rawRequest)
     if (!ownsBotOnHost(request.botId, resolvedHost, get().homes)) return
+    if (olderRequest(get().requestsById[request.id], request)) return
     learnBotRequestHost(request.id, resolvedHost)
     const seen = seenFrom(resolvedHost, request)
     set((state) => ({
@@ -2373,7 +2350,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       const requestsById = { ...state.requestsById }
       for (const request of seen) {
         const known = requestsById[request.id]
-        if (!known || known.updatedAt <= request.updatedAt) requestsById[request.id] = request
+        if (!olderRequest(known, request)) requestsById[request.id] = request
       }
       const from = state.olderRequests[botId]
       if (!end || !from || compareBotCursors(from, end.from) !== 0) return { requestsById }

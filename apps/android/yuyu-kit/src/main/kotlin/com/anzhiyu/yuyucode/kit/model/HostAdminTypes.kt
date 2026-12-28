@@ -18,6 +18,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -1203,11 +1204,25 @@ data class DiscoveryConfirm(
     val expiresAt: Double,
     /** Whether the asking device's user has confirmed the 6-digit code. */
     val deviceConfirmed: Boolean,
+    /**
+     * How long it had left when the host sent it, in milliseconds, for a reader whose clock is not
+     * the host's; null from a host that does not say.
+     */
+    val remainingMs: Double? = null,
     /** Exchange transcript used to derive a multi-host group code; null if omitted. */
     val transcript: DiscoveryTranscript? = null,
     /** Multi-host batch metadata when the asking device connects to multiple hosts at once. */
     val group: PairGroup? = null,
 ) {
+    /**
+     * When it ends on this phone's clock, in milliseconds, for a request that came at [arrivedMs]:
+     * from the time it had left, or by the host's own time when the host does not say.
+     */
+    fun endsAt(arrivedMs: Long): Double {
+        val left = remainingMs ?: return expiresAt
+        return arrivedMs + minOf(left, maxOf(0.0, expiresAt - startedAt))
+    }
+
     companion object {
         private fun isSixAsciiDigits(text: String): Boolean =
             text.length == 6 && text.all { it in '0'..'9' }
@@ -1226,6 +1241,10 @@ data class DiscoveryConfirm(
                 startedAt = startedAt,
                 expiresAt = expiresAt,
                 deviceConfirmed = obj.bool("deviceConfirmed") ?: false,
+                remainingMs = (obj["remainingMs"] as? JsonPrimitive)
+                    ?.takeUnless { it.isString }
+                    ?.doubleOrNull
+                    ?.takeIf { it.isFinite() && it >= 0.0 },
                 transcript = DiscoveryTranscript.fromJson(obj["transcript"]),
                 group = PairGroup.fromJson(obj["group"]),
             )

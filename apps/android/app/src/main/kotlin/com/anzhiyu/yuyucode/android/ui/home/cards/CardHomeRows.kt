@@ -193,7 +193,8 @@ internal data class CardHomeSection(
     val bot: HomeBotItem? = null,
     val project: HomeProject? = null,
     val dispatched: List<CardHomeRow> = emptyList(),
-    val count: Int = rows.sumOf { it.batch.size.coerceAtLeast(1) } + (project?.nodes?.count { it.pinnedAt != null } ?: 0),
+    val count: Int = rows.sumOf { it.batch.size.coerceAtLeast(1) },
+    val pinnedBot: Boolean = false,
 ) {
     val running = rows.sumOf { it.running } + dispatched.sumOf { it.running }
     val waiting = rows.sumOf { it.waiting } + dispatched.sumOf { it.waiting }
@@ -261,10 +262,17 @@ internal fun cardHomeRows(
     val questions = Questions(needs)
     val dispatch = CardHomeDispatch(snapshot, bots, questions)
     val pinned = mutableListOf<CardHomeRow>()
+    // The list snapshot already lifted these rows out of their projects. Use the cached
+    // source projects for card counts and shortcuts, including a fully pinned No project.
+    val withPins = if (snapshot.liftedNodeKeys.isEmpty()) emptyMap() else snapshot.groups
+        .flatMap { HomeProject.rowsForHost(it.host, it.hostState) }
+        .filter { project -> project.nodes.any { it.stableListKey in snapshot.liftedNodeKeys } }
+        .associateBy { it.id }
     val hiddenWithWork = snapshot.allFlatEditableItems.filter { it.id in dispatch.byProject && it.nodes.isEmpty() }
-    val projects = (snapshot.allDisplayedItems + hiddenWithWork).distinctBy { it.id }.map { item ->
-        val roots = dispatch.projectNodes(item)
-        val project = if (roots === item.nodes) item else item.copy(nodes = roots)
+    val projects = (snapshot.allDisplayedItems + hiddenWithWork + withPins.values).distinctBy { it.id }.map { item ->
+        val source = withPins[item.id] ?: item
+        val roots = dispatch.projectNodes(source)
+        val project = if (roots === source.nodes) source else source.copy(nodes = roots)
         val rows = project.orderedTreeNodes.mapNotNull { node ->
             val asks = questions.forNode(node)
             val row = CardHomeRow(
@@ -274,7 +282,7 @@ internal fun cardHomeRows(
                     else AppRoute.Session(SessionRef(project.host.id, node.parentId)),
                 waiting = asks.size, request = asks.firstHeadline(), decides = asks.firstDecides(),
             )
-            if (node.pinnedAt == null) row else {
+            if (node.stableListKey !in snapshot.liftedNodeKeys) row else {
                 pinned.add(row)
                 null
             }
@@ -284,10 +292,14 @@ internal fun cardHomeRows(
             items = rows + work, by = project.currentSessionSort, order = project.project?.sessionOrder,
             unlisted = ProjectSessionOrder.Unlisted.TOP,
         )
-        CardHomeSection(homeProjectFoldKey(project.host.id, project.project?.path), project.host, entries, project = project)
+        CardHomeSection(
+            homeProjectFoldKey(project.host.id, project.project?.path), project.host, entries, project = project,
+            count = project.nodes.size + work.sumOf { it.batch.size.coerceAtLeast(1) },
+        )
     }
     // DeviceCache has already applied BotChatsOrder. Use that snapshot for both marks and chat names.
     val sessions = snapshot.groups.associate { it.id to it.hostState.sessions.associateBy { session -> session.id } }
+    val unpinned = snapshot.unpinnedBots.mapTo(HashSet()) { it.key }
     val botSections = bots.distinctBy { it.key }.map { item ->
         val bot = item.bot
         val main = bot.defaultChat?.id
@@ -314,6 +326,7 @@ internal fun cardHomeRows(
         rows.filter { it.node.pinnedAt != null }.forEach { pinned.add(it.copy(key = "pinned:${it.key}")) }
         CardHomeSection(
             "card-bot:${item.key}", item.host, rows, bot = item,
+            pinnedBot = item.key !in unpinned,
             dispatched = dispatch.byBot[item.key].orEmpty().sortedByDescending { it.node.updatedAt },
         )
     }

@@ -1,19 +1,19 @@
 package com.anzhiyu.yuyucode.android.ui.live
 
-import android.content.ContentValues
+import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.view.Surface
 import android.view.TextureView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -21,16 +21,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -69,19 +68,22 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -95,7 +97,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.fragment.app.FragmentActivity
-import com.anzhiyu.yuyucode.android.app.serverCacheDir
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -111,6 +115,9 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.android.system.AppLockFailure
+import com.anzhiyu.yuyucode.android.system.BiometricHelper
+import com.anzhiyu.yuyucode.android.system.openDeviceSecuritySettings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
@@ -125,7 +132,9 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.devices.DeviceVideoDecoder
+import com.anzhiyu.yuyucode.android.ui.main.LocalTerminalHardwareTypingState
 import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
@@ -133,6 +142,7 @@ import com.anzhiyu.yuyucode.android.ui.terminal.TERMINAL_CTRL_C
 import com.anzhiyu.yuyucode.android.ui.terminal.TERMINAL_ENTER
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalCanvasView
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalGridSize
+import com.anzhiyu.yuyucode.android.ui.terminal.TerminalHardwareKeyController
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalHiddenImeField
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalImeInputController
 import com.anzhiyu.yuyucode.android.ui.terminal.applyStickyModifiers
@@ -157,7 +167,6 @@ import com.anzhiyu.yuyucode.kit.model.TerminalInfo
 import com.anzhiyu.yuyucode.kit.terminal.TerminalEmulator
 import com.anzhiyu.yuyucode.kit.terminal.TerminalStreamCoordinator
 import com.anzhiyu.yuyucode.kit.terminal.TerminalSurfaceTracker
-import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -213,8 +222,10 @@ fun SurfacesPanelScreen(
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val density = LocalDensity.current
-    val imeOpen = WindowInsets.ime.getBottom(density) > 0
+    val focusManager = LocalFocusManager.current
+    val rootView = LocalView.current
+    val terminalHardwareTypingState = LocalTerminalHardwareTypingState.current
+    val imeOpen by rememberImeVisibleState()
     val scope = rememberCoroutineScope()
 
     val hostUi by host.state.collectAsState()
@@ -236,9 +247,49 @@ fun SurfacesPanelScreen(
     var activeTab by remember(host.id, sessionRef.sessionId, initialTerminalId) { mutableStateOf<ActiveSurfaceTab?>(null) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
+    var pendingLegacyScreenshot by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val pending = pendingLegacyScreenshot
+        pendingLegacyScreenshot = null
+        if (!granted) {
+            app.showToast(YuyuStrings.t("Storage permission denied. Screenshot not saved."))
+            return@rememberLauncherForActivityResult
+        }
+        if (pending != null) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    saveDeviceScreenshotToGallery(context, pending.first, pending.second)
+                }
+                when (result) {
+                    ScreenshotSaveResult.Saved -> app.showToast(YuyuStrings.t("Screenshot saved to Photos"))
+                    ScreenshotSaveResult.NeedsLegacyStoragePermission ->
+                        app.showToast(YuyuStrings.t("Storage permission denied. Screenshot not saved."))
+                    is ScreenshotSaveResult.Failed ->
+                        app.showToast(result.message.ifBlank { YuyuStrings.t("Screenshot failed") })
+                }
+            }
+        }
+    }
 
     // ---- Terminal state ----
     var terminalLocked by remember { mutableStateOf(app.lock.isTerminalLocked()) }
+    var terminalLockFailure by remember { mutableStateOf<AppLockFailure?>(null) }
+    val terminalLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(terminalLifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) terminalLocked = app.lock.isTerminalLocked()
+            if (event == Lifecycle.Event.ON_RESUME &&
+                terminalLockFailure?.needsDeviceSetup == true &&
+                BiometricHelper.isAvailable(context)
+            ) {
+                terminalLockFailure = null
+            }
+        }
+        terminalLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { terminalLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val terminalSurface = remember(host.id, projectPath) { TerminalSurfaceTracker() }
     val termTabsState = terminalSurface.tabs
     var terminals by remember(host.id, projectPath) { mutableStateOf<List<TerminalInfo>>(emptyList()) }
@@ -255,6 +306,10 @@ fun SurfacesPanelScreen(
     var renamingTerminal by remember { mutableStateOf<TerminalInfo?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     val terminalFocusRequester = remember { FocusRequester() }
+    val terminalHardwareFocusRequester = remember { FocusRequester() }
+    var terminalImeFocused by remember { mutableStateOf(false) }
+    var terminalHardwareFocused by remember { mutableStateOf(false) }
+    val hardwareKeyController = remember { TerminalHardwareKeyController() }
 
     // ---- Device state ----
     var allDevices by remember(host.id) { mutableStateOf<List<MobileDevice>>(emptyList()) }
@@ -658,9 +713,41 @@ fun SurfacesPanelScreen(
         keyboardController?.show()
     }
 
-    fun sendTerminalBytes(raw: String) {
+    fun dismissTerminalImeFocus(canTypeNow: Boolean) {
+        if (canTypeNow) {
+            // Move focus off the hidden text field to the non-IME terminal viewport so switching
+            // terminals does not restart an IME session while hardware keyboards keep typing.
+            val moved = runCatching {
+                terminalHardwareFocusRequester.requestFocus()
+                true
+            }.getOrDefault(false)
+            if (!moved && terminalImeFocused) {
+                focusManager.clearFocus()
+            }
+        } else if (terminalImeFocused) {
+            focusManager.clearFocus()
+        }
+    }
+
+    fun hideTerminalKeyboard(canTypeNow: Boolean) {
+        keyboardController?.hide()
+        if (terminalImeFocused) {
+            dismissTerminalImeFocus(canTypeNow)
+        }
+    }
+
+    fun canSendTerminalInput(term: TerminalInfo): Boolean {
+        if (app.lock.isTerminalLocked()) terminalLocked = true
+        if (terminalLocked || app.lock.locked.value || app.hostById(host.id) !== host) return false
+        if ((activeTab as? ActiveSurfaceTab.Terminal)?.id != term.id || term.id in termTabsState.stale) return false
+        val current = termTabsState.terminals.firstOrNull { it.id == term.id } ?: return false
+        return current.createdAt == term.createdAt && current.exitCode == null && current.control !is SurfaceControl.Agent
+    }
+
+    fun sendTerminalInput(raw: String, immediate: Boolean) {
         val term = activeTerminal ?: return
-        val transformed = applyStickyModifiers(
+        if (!canSendTerminalInput(term)) return
+        val bytes = if (immediate) raw else applyStickyModifiers(
             input = raw,
             ctrl = ctrlSticky,
             alt = altSticky,
@@ -672,31 +759,19 @@ fun SurfacesPanelScreen(
         scope.launch {
             if (terminalSurface.portEnded) {
                 reopenTerminalsIfNeeded()
-                if (term.id in termTabsState.stale) return@launch
+                if (terminalSurface.portEnded || !canSendTerminalInput(term)) return@launch
                 attachTerminal(term.id)
-                if (term.id in termTabsState.stale) return@launch
             }
-            runCatching { host.terminals.input(term.id, transformed) }
+            // Ownership, the selected tab and the lock may all change while reconnecting.
+            if (terminalSurface.portEnded || !canSendTerminalInput(term)) return@launch
+            runCatching { host.terminals.input(term.id, bytes) }
                 .onFailure { handleTerminalRpcFailure(it) }
         }
     }
 
-    fun sendTerminalRawImmediate(raw: String) {
-        val term = activeTerminal ?: return
-        ctrlSticky = false
-        shiftSticky = false
-        altSticky = false
-        scope.launch {
-            if (terminalSurface.portEnded) {
-                reopenTerminalsIfNeeded()
-                if (term.id in termTabsState.stale) return@launch
-                attachTerminal(term.id)
-                if (term.id in termTabsState.stale) return@launch
-            }
-            runCatching { host.terminals.input(term.id, raw) }
-                .onFailure { handleTerminalRpcFailure(it) }
-        }
-    }
+    fun sendTerminalBytes(raw: String) = sendTerminalInput(raw, immediate = false)
+
+    fun sendTerminalRawImmediate(raw: String) = sendTerminalInput(raw, immediate = true)
 
     fun enqueueDeviceInput(devId: String, input: MobileDeviceInput) {
         inputQueue.add(input)
@@ -724,220 +799,179 @@ fun SurfacesPanelScreen(
 
     AllowLandscapeEffect(enabled = activeDevice != null)
 
-    val addSurfaceDropdownMenu: @Composable () -> Unit = {
-        DropdownMenu(
-            expanded = addMenuOpen,
-            onDismissRequest = { addMenuOpen = false },
-            modifier = Modifier.background(colors.card),
+    val activeTerminalCanType = activeTerminal != null &&
+        !terminalLocked &&
+        terminalControlState(activeTerminal) != SurfaceControlState.AGENT &&
+        activeTerminal.id !in staleTerminalIds &&
+        activeTerminal.exitCode == null
+
+    // Dismissing the soft keyboard with Back or the system IME button must also clear focus from
+    // the hidden input field, matching the toolbar hide button.
+    var wasImeOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(imeOpen) {
+        if (wasImeOpen && !imeOpen && terminalImeFocused) {
+            dismissTerminalImeFocus(activeTerminalCanType)
+        }
+        wasImeOpen = imeOpen
+    }
+
+    // Keep the non-IME terminal viewport focused when no text editor has focus so hardware
+    // keyboards can type immediately without popping up the soft keyboard.
+    LaunchedEffect(
+        activeTerminalId,
+        activeTerminalCanType,
+        embedded,
+        renamingTerminal != null,
+        addMenuOpen,
+        moreMenuOpen,
+    ) {
+        hardwareKeyController.reset()
+        if (activeTerminalCanType &&
+            !terminalImeFocused &&
+            !terminalHardwareFocused &&
+            renamingTerminal == null &&
+            !addMenuOpen &&
+            !moreMenuOpen
         ) {
-            DropdownMenuItem(
-                text = { Text(YuyuStrings.t("New terminal"), style = YuyuType.body, color = colors.ink) },
-                leadingIcon = { YuyuIconView(icon = YuyuIcon.Terminal, size = 16.dp, tint = colors.iconInk) },
-                onClick = {
-                    addMenuOpen = false
-                    scope.launch {
-                        runCatching {
-                            reopenTerminalsIfNeeded()
-                            val g = viewportGridSize
-                            val created = host.terminals.create(
-                                projectPath = projectPath,
-                                cols = g?.cols ?: TerminalEmulator.DEFAULT_COLS,
-                                rows = g?.rows ?: TerminalEmulator.DEFAULT_ROWS,
-                                sessionId = sessionRef.sessionId,
-                            )
-                            termTabsState.upsert(created)
-                            publishTerminals()
-                            activeTab = ActiveSurfaceTab.Terminal(created.id)
-                        }.onFailure { err ->
-                            handleTerminalRpcFailure(err)
-                            app.showToast(err.message ?: YuyuStrings.t("Couldn't open terminal"))
-                        }
-                    }
-                },
-            )
-            if (allDevices.isNotEmpty()) {
-                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                Text(
-                    text = YuyuStrings.tf("Devices on %@", hostUi.name),
-                    style = YuyuType.tag,
-                    color = colors.ink3,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                )
-                allDevices.forEach { dev ->
-                    val openedHere = dev.sessionId == sessionRef.sessionId
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(dev.name, style = YuyuType.body, color = colors.ink, maxLines = 1)
-                                val meta = listOfNotNull(
-                                    dev.osVersion,
-                                    if (openedHere) YuyuStrings.t("Open") else dev.state.name.lowercase(),
-                                ).joinToString(" · ")
-                                Text(meta, style = YuyuType.tag, color = colors.ink3)
-                            }
-                        },
-                        leadingIcon = {
-                            YuyuIconView(
-                                icon = if (dev.kind == MobileDevice.Kind.PHYSICAL) YuyuIcon.Phone else YuyuIcon.Devices,
-                                size = 16.dp,
-                                tint = if (openedHere) colors.control else colors.iconInk,
-                            )
-                        },
-                        onClick = {
-                            addMenuOpen = false
-                            scope.launch {
-                                if (openedHere) {
-                                    activeTab = ActiveSurfaceTab.Device(dev.id)
-                                } else {
-                                    runCatching {
-                                        val opened = host.devices.open(dev.id, sessionRef.sessionId)
-                                        allDevices = host.devices.list()
-                                        activeTab = ActiveSurfaceTab.Device(opened.id)
-                                    }.onFailure { err ->
-                                        app.showToast(err.message ?: YuyuStrings.t("Couldn't open device"))
-                                    }
-                                }
-                            }
-                        },
-                    )
-                }
+            val otherEditorFocused = rootView.rootView.findFocus()?.onCheckIsTextEditor() == true
+            if (!embedded || !otherEditorFocused) {
+                runCatching { terminalHardwareFocusRequester.requestFocus() }
             }
         }
     }
 
-    val moreSurfaceDropdownMenu: @Composable () -> Unit = {
-        DropdownMenu(
-            expanded = moreMenuOpen,
-            onDismissRequest = { moreMenuOpen = false },
-            modifier = Modifier.background(colors.card),
-        ) {
-            if (activeTerminal != null) {
-                val term = activeTerminal
-                DropdownMenuItem(
-                    text = { Text(YuyuStrings.t("Rename"), style = YuyuType.body, color = colors.ink) },
-                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Rename, size = 16.dp, tint = colors.iconInk) },
-                    onClick = {
-                        moreMenuOpen = false
-                        renamingTerminal = term
-                        renameDraft = term.givenName.orEmpty()
-                    },
-                )
-                if (term.agentAllowed == true) {
-                    DropdownMenuItem(
-                        text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.warning) },
-                        leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.warning) },
-                        onClick = {
-                            moreMenuOpen = false
-                            scope.launch {
-                                runCatching { host.client.revokeTerminalAccess(sessionRef.sessionId, term.id) }
-                            }
-                        },
-                    )
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                DropdownMenuItem(
-                    text = { Text(YuyuStrings.t("Close terminal"), style = YuyuType.body, color = colors.dangerStrong) },
-                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Close, size = 16.dp, tint = colors.dangerStrong) },
-                    onClick = {
-                        moreMenuOpen = false
-                        closeTerminal(term, selectFallback = true)
-                    },
-                )
-            } else if (activeDevice != null) {
-                val dev = activeDevice
-                DropdownMenuItem(
-                    text = { Text(YuyuStrings.t("Screenshot"), style = YuyuType.body, color = colors.ink) },
-                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Screenshot, size = 16.dp, tint = colors.iconInk) },
-                    onClick = {
-                        moreMenuOpen = false
-                        scope.launch {
-                            runCatching {
-                                val png = host.devices.screenshot(dev.id, sessionRef.sessionId)
-                                saveDeviceScreenshot(context, dev.name, png)
-                                app.showToast(YuyuStrings.t("Screenshot saved"))
-                            }.onFailure { err ->
-                                app.showToast(err.message ?: YuyuStrings.t("Screenshot failed"))
-                            }
-                        }
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(YuyuStrings.t("Type on the device"), style = YuyuType.body, color = colors.ink) },
-                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Keyboard, size = 16.dp, tint = colors.iconInk) },
-                    onClick = {
-                        moreMenuOpen = false
-                        showDeviceTypeBar = !showDeviceTypeBar
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(YuyuStrings.t("Hardware keys"), style = YuyuType.body, color = colors.ink) },
-                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Command, size = 16.dp, tint = colors.iconInk) },
-                    onClick = {
-                        moreMenuOpen = false
-                        showHardwareKeysSheet = true
-                    },
-                )
-                if (dev.isVirtual) {
-                    val nextDark = deviceAppearance != "dark"
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (nextDark) YuyuStrings.t("Dark appearance") else YuyuStrings.t("Light appearance"),
-                                style = YuyuType.body,
-                                color = colors.ink,
-                            )
-                        },
-                        leadingIcon = {
-                            YuyuIconView(
-                                icon = if (nextDark) YuyuIcon.Moon else YuyuIcon.Sun,
-                                size = 16.dp,
-                                tint = colors.iconInk,
-                            )
-                        },
-                        onClick = {
-                            moreMenuOpen = false
-                            scope.launch {
-                                runCatching {
-                                    host.devices.setAppearance(dev.id, sessionRef.sessionId, dark = nextDark)
-                                    deviceAppearance = if (nextDark) "dark" else "light"
-                                }
-                            }
-                        },
-                    )
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                DropdownMenuItem(
-                    text = { Text(YuyuStrings.t("Disconnect"), style = YuyuType.body, color = colors.ink) },
-                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Unlink, size = 16.dp, tint = colors.iconInk) },
-                    onClick = {
-                        moreMenuOpen = false
-                        scope.launch {
-                            runCatching {
-                                host.devices.close(dev.id, sessionRef.sessionId, shutdown = false)
-                                allDevices = host.devices.list()
-                                activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
-                            }
-                        }
-                    },
-                )
-                if (dev.isVirtual) {
-                    DropdownMenuItem(
-                        text = { Text(YuyuStrings.t("Shut down"), style = YuyuType.body, color = colors.dangerStrong) },
-                        leadingIcon = { YuyuIconView(icon = YuyuIcon.Power, size = 16.dp, tint = colors.dangerStrong) },
-                        onClick = {
-                            moreMenuOpen = false
-                            scope.launch {
-                                runCatching {
-                                    host.devices.close(dev.id, sessionRef.sessionId, shutdown = true)
-                                    allDevices = host.devices.list()
-                                    activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
-                                }
-                            }
-                        },
-                    )
-                }
-            }
+    val hardwareTypingActive = activeTerminalCanType && terminalHardwareFocused && !terminalImeFocused
+    DisposableEffect(terminalHardwareTypingState, hardwareTypingActive) {
+        terminalHardwareTypingState?.set(hardwareTypingActive)
+        onDispose {
+            terminalHardwareTypingState?.set(false)
         }
+    }
+
+    val addSurfaceDropdownMenu: @Composable () -> Unit = {
+        SurfacesAddDropdownMenu(
+            expanded = addMenuOpen,
+            hostName = hostUi.name,
+            allDevices = allDevices,
+            sessionId = sessionRef.sessionId,
+            onDismiss = { addMenuOpen = false },
+            onNewTerminal = {
+                addMenuOpen = false
+                scope.launch {
+                    runCatching {
+                        reopenTerminalsIfNeeded()
+                        val g = viewportGridSize
+                        val created = host.terminals.create(
+                            projectPath = projectPath,
+                            cols = g?.cols ?: TerminalEmulator.DEFAULT_COLS,
+                            rows = g?.rows ?: TerminalEmulator.DEFAULT_ROWS,
+                            sessionId = sessionRef.sessionId,
+                        )
+                        termTabsState.upsert(created)
+                        publishTerminals()
+                        activeTab = ActiveSurfaceTab.Terminal(created.id)
+                    }.onFailure { err ->
+                        handleTerminalRpcFailure(err)
+                        app.showToast(err.message ?: YuyuStrings.t("Couldn't open terminal"))
+                    }
+                }
+            },
+            onSelectDevice = { dev, openedHere ->
+                addMenuOpen = false
+                scope.launch {
+                    if (openedHere) {
+                        activeTab = ActiveSurfaceTab.Device(dev.id)
+                    } else {
+                        runCatching {
+                            val opened = host.devices.open(dev.id, sessionRef.sessionId)
+                            allDevices = host.devices.list()
+                            activeTab = ActiveSurfaceTab.Device(opened.id)
+                        }.onFailure { err ->
+                            app.showToast(err.message ?: YuyuStrings.t("Couldn't open device"))
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    val moreSurfaceDropdownMenu: @Composable () -> Unit = {
+        SurfacesMoreDropdownMenu(
+            expanded = moreMenuOpen,
+            activeTerminal = activeTerminal,
+            activeDevice = activeDevice,
+            agentName = agentName,
+            deviceAppearance = deviceAppearance,
+            onDismiss = { moreMenuOpen = false },
+            onRenameTerminal = { term ->
+                moreMenuOpen = false
+                renamingTerminal = term
+                renameDraft = term.givenName.orEmpty()
+            },
+            onRevokeTerminalAgent = { term ->
+                moreMenuOpen = false
+                scope.launch {
+                    runCatching { host.client.revokeTerminalAccess(sessionRef.sessionId, term.id) }
+                }
+            },
+            onCloseTerminal = { term ->
+                moreMenuOpen = false
+                closeTerminal(term, selectFallback = true)
+            },
+            onScreenshotDevice = { dev ->
+                moreMenuOpen = false
+                scope.launch {
+                    runCatching {
+                        val png = host.devices.screenshot(dev.id, sessionRef.sessionId)
+                        withContext(Dispatchers.IO) {
+                            saveDeviceScreenshotToGallery(context, dev.name, png)
+                        } to png
+                    }.onSuccess { (result, png) ->
+                        when (result) {
+                            ScreenshotSaveResult.Saved -> {
+                                app.showToast(YuyuStrings.t("Screenshot saved to Photos"))
+                            }
+                            ScreenshotSaveResult.NeedsLegacyStoragePermission -> {
+                                pendingLegacyScreenshot = dev.name to png
+                                legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            }
+                            is ScreenshotSaveResult.Failed -> {
+                                app.showToast(result.message.ifBlank { YuyuStrings.t("Screenshot failed") })
+                            }
+                        }
+                    }.onFailure { err ->
+                        app.showToast(err.message ?: YuyuStrings.t("Screenshot failed"))
+                    }
+                }
+            },
+            onToggleDeviceTypeBar = {
+                moreMenuOpen = false
+                showDeviceTypeBar = !showDeviceTypeBar
+            },
+            onOpenHardwareKeys = {
+                moreMenuOpen = false
+                showHardwareKeysSheet = true
+            },
+            onToggleDeviceAppearance = { dev, nextDark ->
+                moreMenuOpen = false
+                scope.launch {
+                    runCatching {
+                        host.devices.setAppearance(dev.id, sessionRef.sessionId, dark = nextDark)
+                        deviceAppearance = if (nextDark) "dark" else "light"
+                    }
+                }
+            },
+            onCloseDevice = { dev, shutdown ->
+                moreMenuOpen = false
+                scope.launch {
+                    runCatching {
+                        host.devices.close(dev.id, sessionRef.sessionId, shutdown = shutdown)
+                        allDevices = host.devices.list()
+                        activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
+                    }
+                }
+            },
+        )
     }
 
     val addMenuState = rememberUpdatedState(addSurfaceDropdownMenu)
@@ -1078,634 +1112,142 @@ fun SurfacesPanelScreen(
                 val term = activeTerminal
                 val control = terminalControlState(term)
                 val isStale = term.id in staleTerminalIds || term.exitCode != null
-                val heldByAgent = control == SurfaceControlState.AGENT
-                val canType = !terminalLocked && !heldByAgent && !isStale
-                val terminalImeController = remember(term.id) { TerminalImeInputController() }
-                var imeClearEpoch by remember(term.id) { mutableIntStateOf(0) }
-
-                // Optional "Started by <Agent>" strip or password Ask banner
-                if (term.waiting == "password") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.paneAsks.copy(alpha = 0.14f))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        TurnDots(size = 13.dp, color = colors.paneAsks)
-                        Text(
-                            text = YuyuStrings.t("Waiting for a password in this terminal"),
-                            style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                            color = colors.paneAsksInk,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                } else if (term.owner != null && control == SurfaceControlState.IDLE) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.subtle)
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = YuyuStrings.tf("Started by %@", agentName),
-                            style = YuyuType.tag,
-                            color = colors.ink3,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (term.busy) {
-                            Text(
-                                text = YuyuStrings.t("Stop"),
-                                style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.dangerStrong,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { sendTerminalBytes("\u0003") }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-
-                // Terminal canvas viewport
-                val effectiveTermBg = if (colors.hasCustomTerminalColors) colors.terminalBg else LiveTermBg
-                val effectiveTermFg = if (colors.hasCustomTerminalColors) colors.terminalFg else LiveTermFg
-                val effectiveTermCursor = if (colors.hasCustomTerminalColors) colors.terminalCursor else null
-                val themeCodeTypeface = LocalActiveThemeFonts.current.codeTypeface
-                val ansiRemap = remember(colors.hasCustomTerminalColors, colors.terminalAnsi) {
-                    if (!colors.hasCustomTerminalColors || colors.terminalAnsi.size < 16) {
-                        emptyMap()
-                    } else {
-                        val defaults = TerminalEmulator.ANSI_STD_COLORS.toList() + TerminalEmulator.ANSI_BRIGHT_COLORS.toList()
-                        buildMap(16) {
-                            defaults.forEachIndexed { idx, defaultArgb ->
-                                val customArgb = colors.terminalAnsi[idx].toArgb()
-                                if (customArgb != defaultArgb) put(defaultArgb, customArgb)
-                            }
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .background(effectiveTermBg)
-                        .clickable(enabled = !terminalLocked) {
-                            if (heldByAgent) {
-                                showTapGuard = true
-                            } else if (!isStale) {
-                                showTerminalKeyboard()
-                            }
-                        },
-                ) {
-                    val rev = screenRevisions[term.id] ?: 0
-                    val offset = scrollOffsets[term.id] ?: 0
-                    val snapshot = remember(term.id, rev, offset) {
-                        coordinatorOf(term.id).emulator.snapshot(offset)
-                    }
-                    TerminalCanvasView(
-                        snapshot = snapshot,
-                        fontSizeSp = 12,
-                        defaultBg = effectiveTermBg,
-                        defaultFg = effectiveTermFg,
-                        caretBg = effectiveTermCursor,
-                        ansiRemap = ansiRemap,
-                        customTypeface = themeCodeTypeface,
-                        scrollOffset = offset,
-                        onScrollOffsetChange = { next -> scrollOffsets[term.id] = next },
-                        onTap = {
-                            if (!terminalLocked) {
-                                if (heldByAgent) {
-                                    showTapGuard = true
-                                } else if (!isStale) {
-                                    showTerminalKeyboard()
-                                }
-                            }
-                        },
-                        onGridSizeChanged = { cols, rows ->
-                            val next = TerminalGridSize(cols, rows)
-                            if (viewportGridSize != next) {
-                                viewportGridSize = next
-                                val coord = coordinatorOf(term.id)
-                                coord.resizeLocal(cols, rows)
-                                resizeJob?.cancel()
-                                resizeJob = scope.launch {
-                                    delay(TerminalStreamCoordinator.RESIZE_DEBOUNCE_MS)
-                                    if (term.id !in termTabsState.stale && !terminalSurface.portEnded && coord.needsRemoteResize(cols, rows)) {
-                                        coord.markRemoteResizeSent(cols, rows)
-                                        runCatching { host.terminals.resize(term.id, cols, rows) }
-                                            .onFailure { err ->
-                                                coord.invalidateRemoteResize(cols, rows)
-                                                handleTerminalRpcFailure(err)
-                                            }
-                                    }
-                                }
-                            }
-                        },
-                        onCopyVisibleText = { text ->
-                            clipboard.setText(AnnotatedString(text))
-                            app.showToast(YuyuStrings.t("Copied"))
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(if (terminalLocked) Modifier.blur(12.dp) else Modifier),
-                    )
-
-                    // Invisible direct keyboard receiver (replaces legacy bottom command bar!)
-                    if (canType) {
-                        TerminalHiddenImeField(
-                            controller = terminalImeController,
-                            focusRequester = terminalFocusRequester,
-                            hasStickyModifier = ctrlSticky || shiftSticky || altSticky,
-                            clearEpoch = imeClearEpoch,
-                            onSendBytes = { bytes -> sendTerminalBytes(bytes) },
-                        )
-                    }
-
-                    // Exited / disconnected banner with Restart
-                    if (isStale && !terminalLocked) {
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(12.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(LiveTermSurface)
-                                .border(0.5.dp, LiveTermLine, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = term.exitCode?.let { YuyuStrings.tf("Process exited (%lld)", it) }
-                                    ?: YuyuStrings.t("Terminal disconnected"),
-                                style = YuyuType.facts,
-                                color = LiveTermMuted,
-                                modifier = Modifier.weight(1f),
-                            )
-                            YuyuButton(
-                                text = YuyuStrings.t("Restart"),
-                                icon = YuyuIcon.Refresh,
-                                compact = true,
-                                onClick = {
-                                    scope.launch {
-                                        runCatching {
-                                            reopenTerminalsIfNeeded()
-                                            if (term.id in termTabsState.stale) {
-                                                val g = viewportGridSize
-                                                val created = host.terminals.create(
-                                                    projectPath = term.projectPath.ifEmpty { projectPath },
-                                                    cols = g?.cols ?: TerminalEmulator.DEFAULT_COLS,
-                                                    rows = g?.rows ?: TerminalEmulator.DEFAULT_ROWS,
-                                                    sessionId = term.sessionId ?: sessionRef.sessionId,
-                                                )
-                                                flushJobs.remove(term.id)?.cancel()
-                                                terminalSurface.remove(term.id)
-                                                screenRevisions.remove(term.id)
-                                                scrollOffsets.remove(term.id)
-                                                termTabsState.upsert(created)
-                                                publishTerminals()
-                                                activeTab = ActiveSurfaceTab.Terminal(created.id)
-                                            } else {
-                                                val restarted = host.terminals.restart(term.id)
-                                                termTabsState.upsert(restarted)
-                                                publishTerminals()
-                                                attachTerminal(restarted.id, forceReattach = true)
-                                            }
-                                        }.onFailure { err ->
+                SurfacesTerminalPane(
+                    term = term,
+                    control = control,
+                    isStale = isStale,
+                    terminalLocked = terminalLocked,
+                    terminalLockFailure = terminalLockFailure,
+                    agentName = agentName,
+                    imeOpen = imeOpen,
+                    showTapGuard = showTapGuard,
+                    ctrlSticky = ctrlSticky,
+                    shiftSticky = shiftSticky,
+                    altSticky = altSticky,
+                    terminalImeFocused = terminalImeFocused,
+                    screenRevision = screenRevisions[term.id] ?: 0,
+                    scrollOffset = scrollOffsets[term.id] ?: 0,
+                    terminalFocusRequester = terminalFocusRequester,
+                    terminalHardwareFocusRequester = terminalHardwareFocusRequester,
+                    hardwareKeyController = hardwareKeyController,
+                    coordinatorOf = ::coordinatorOf,
+                    onScrollOffsetChange = { next -> scrollOffsets[term.id] = next },
+                    onShowTapGuard = { showTapGuard = true },
+                    onShowTerminalKeyboard = ::showTerminalKeyboard,
+                    onHideTerminalKeyboard = ::hideTerminalKeyboard,
+                    onTerminalImeFocusedChange = { terminalImeFocused = it },
+                    onTerminalHardwareFocusedChange = { terminalHardwareFocused = it },
+                    onToggleCtrl = { ctrlSticky = !ctrlSticky },
+                    onToggleShift = { shiftSticky = !shiftSticky },
+                    onToggleAlt = { altSticky = !altSticky },
+                    onSendBytes = ::sendTerminalBytes,
+                    onSendRawImmediate = ::sendTerminalRawImmediate,
+                    onGridSizeChanged = { cols, rows ->
+                        val next = TerminalGridSize(cols, rows)
+                        if (viewportGridSize != next) {
+                            viewportGridSize = next
+                            val coord = coordinatorOf(term.id)
+                            coord.resizeLocal(cols, rows)
+                            resizeJob?.cancel()
+                            resizeJob = scope.launch {
+                                delay(TerminalStreamCoordinator.RESIZE_DEBOUNCE_MS)
+                                if (term.id !in termTabsState.stale && !terminalSurface.portEnded && coord.needsRemoteResize(cols, rows)) {
+                                    coord.markRemoteResizeSent(cols, rows)
+                                    runCatching { host.terminals.resize(term.id, cols, rows) }
+                                        .onFailure { err ->
+                                            coord.invalidateRemoteResize(cols, rows)
                                             handleTerminalRpcFailure(err)
-                                            app.showToast(err.message ?: YuyuStrings.t("Restart failed"))
                                         }
-                                    }
-                                },
-                            )
-                        }
-                    }
-
-                    SurfaceTapGuardBubble(
-                        visible = showTapGuard,
-                        message = YuyuStrings.t("Take over to type in this terminal yourself"),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp),
-                    )
-
-                    // Biometric 5-min security lock overlay
-                    if (terminalLocked) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.62f))
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            YuyuCard(modifier = Modifier.fillMaxWidth()) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.controlTint),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        YuyuIconView(icon = YuyuIcon.Lock, size = 24.dp, tint = colors.control)
-                                    }
-                                    Text(text = YuyuStrings.t("Terminal is locked"), style = YuyuType.navTitle, color = colors.ink)
-                                    Text(
-                                        text = YuyuStrings.t("Verify your identity to view and type in your computer's terminal."),
-                                        style = YuyuType.facts,
-                                        color = colors.ink3,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                    YuyuButton(
-                                        text = YuyuStrings.t("Unlock terminal"),
-                                        icon = YuyuIcon.Fingerprint,
-                                        onClick = {
-                                            val act = context.findHostActivity()
-                                            if (act != null) {
-                                                app.lock.unlockTerminal(act, YuyuStrings.t("Unlock terminal")) {
-                                                    terminalLocked = false
-                                                }
-                                            } else {
-                                                terminalLocked = false
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
                                 }
                             }
                         }
-                    }
-                }
-
-                // Single compact dark auxiliary keybar:
-                // [⌨] | esc · tab · ^C · ctrl · shift · alt · ← · ↓ · ↑ · → · ↵
-                if (canType) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(LiveTermSurface)
-                            .border(0.5.dp, LiveTermLine)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CompactTermIconKey(
-                            icon = YuyuIcon.Keyboard,
-                            contentDescription = if (imeOpen) YuyuStrings.t("Hide keyboard") else YuyuStrings.t("Show keyboard"),
-                            active = imeOpen,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (imeOpen) {
-                                    keyboardController?.hide()
+                    },
+                    onCopyVisibleText = { text ->
+                        clipboard.setText(AnnotatedString(text))
+                        app.showToast(YuyuStrings.t("Copied"))
+                    },
+                    onRestart = {
+                        scope.launch {
+                            runCatching {
+                                reopenTerminalsIfNeeded()
+                                if (term.id in termTabsState.stale) {
+                                    val g = viewportGridSize
+                                    val created = host.terminals.create(
+                                        projectPath = term.projectPath.ifEmpty { projectPath },
+                                        cols = g?.cols ?: TerminalEmulator.DEFAULT_COLS,
+                                        rows = g?.rows ?: TerminalEmulator.DEFAULT_ROWS,
+                                        sessionId = term.sessionId ?: sessionRef.sessionId,
+                                    )
+                                    flushJobs.remove(term.id)?.cancel()
+                                    terminalSurface.remove(term.id)
+                                    screenRevisions.remove(term.id)
+                                    scrollOffsets.remove(term.id)
+                                    termTabsState.upsert(created)
+                                    publishTerminals()
+                                    activeTab = ActiveSurfaceTab.Terminal(created.id)
                                 } else {
-                                    showTerminalKeyboard()
+                                    val restarted = host.terminals.restart(term.id)
+                                    termTabsState.upsert(restarted)
+                                    publishTerminals()
+                                    attachTerminal(restarted.id, forceReattach = true)
                                 }
-                            },
-                        )
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 6.dp)
-                                .width(1.dp)
-                                .height(18.dp)
-                                .background(LiveTermLine),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val arrow: (Char) -> String = { dir -> coordinatorOf(term.id).encodeArrowKey(dir) }
-                            CompactTermKey("esc") {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                terminalImeController.onExternalKeySent()
-                                sendTerminalBytes("\u001B")
+                            }.onFailure { err ->
+                                handleTerminalRpcFailure(err)
+                                app.showToast(err.message ?: YuyuStrings.t("Restart failed"))
                             }
-                            CompactTermKey("tab") {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                terminalImeController.onExternalKeySent()
-                                sendTerminalBytes("\t")
-                            }
-                            CompactTermKey("^C") {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                terminalImeController.reset()
-                                imeClearEpoch++
-                                sendTerminalRawImmediate(TERMINAL_CTRL_C)
-                            }
-                            CompactTermKey("ctrl", active = ctrlSticky) { ctrlSticky = !ctrlSticky }
-                            CompactTermKey("shift", active = shiftSticky) { shiftSticky = !shiftSticky }
-                            CompactTermKey("alt", active = altSticky) { altSticky = !altSticky }
-                            CompactTermKey("←") { terminalImeController.onExternalKeySent(); sendTerminalBytes(arrow('D')) }
-                            CompactTermKey("↓") { terminalImeController.onExternalKeySent(); sendTerminalBytes(arrow('B')) }
-                            CompactTermKey("↑") { terminalImeController.onExternalKeySent(); sendTerminalBytes(arrow('A')) }
-                            CompactTermKey("→") { terminalImeController.onExternalKeySent(); sendTerminalBytes(arrow('C')) }
-                            CompactTermKey("↵") { terminalImeController.onExternalKeySent(); sendTerminalBytes(TERMINAL_ENTER) }
                         }
-                    }
-                }
-
-                // Bottom operator card when agent controls or user took over
-                if (!terminalLocked) {
-                    SurfaceOperatorCard(
-                        control = control,
-                        title = when (control) {
-                            SurfaceControlState.AGENT -> YuyuStrings.tf("%@ is using this terminal", agentName)
-                            SurfaceControlState.ASKS -> YuyuStrings.tf("%@ needs input in this terminal", agentName)
-                            SurfaceControlState.YOU -> YuyuStrings.t("You're using this terminal")
-                            SurfaceControlState.IDLE -> ""
-                        },
-                        subtitle = when (control) {
-                            SurfaceControlState.AGENT -> YuyuStrings.t("Take over to type in it yourself")
-                            SurfaceControlState.ASKS -> YuyuStrings.t("Type what it asked for in the terminal")
-                            SurfaceControlState.YOU -> YuyuStrings.t("Tap Hand back when you're done")
-                            SurfaceControlState.IDLE -> ""
-                        },
-                        onStop = {
-                            sendTerminalBytes("\u0003")
-                            session.stopTurn()
-                        },
-                        onTakeOver = {
-                            scope.launch {
-                                runCatching { host.terminals.takeOver(term.id) }
-                                    .onFailure { err -> app.showToast(err.message ?: YuyuStrings.t("Take over failed")) }
+                    },
+                    onUnlock = {
+                        context.findHostActivity()?.let { act ->
+                            app.lock.unlockTerminal(
+                                activity = act,
+                                title = YuyuStrings.t("Unlock terminal"),
+                                onFailure = { terminalLockFailure = it },
+                            ) {
+                                terminalLockFailure = null
+                                terminalLocked = false
                             }
-                        },
-                        onHandBack = {
-                            scope.launch {
-                                runCatching { host.terminals.handBack(term.id) }
-                                    .onFailure { err -> app.showToast(err.message ?: YuyuStrings.t("Hand back failed")) }
-                            }
-                        },
-                    )
-                }
+                        }
+                    },
+                    onOpenSecuritySettings = { openDeviceSecuritySettings(context) },
+                    onStop = {
+                        sendTerminalBytes("\u0003")
+                        session.stopTurn()
+                    },
+                    onTakeOver = {
+                        scope.launch {
+                            runCatching { host.terminals.takeOver(term.id) }
+                                .onFailure { err -> app.showToast(err.message ?: YuyuStrings.t("Take over failed")) }
+                        }
+                    },
+                    onHandBack = {
+                        scope.launch {
+                            runCatching { host.terminals.handBack(term.id) }
+                                .onFailure { err -> app.showToast(err.message ?: YuyuStrings.t("Hand back failed")) }
+                        }
+                    },
+                )
             }
             activeDevice != null -> {
                 val dev = activeDevice
-                val control = deviceControlState(dev)
-                val agentControls = control == SurfaceControlState.AGENT
-                val aspect = remember(deviceScreen, deviceBitmap) {
-                    resolveDeviceSurfaceAspect(
-                        screenWidth = deviceScreen?.width ?: 0,
-                        screenHeight = deviceScreen?.height ?: 0,
-                        fallbackWidth = deviceBitmap?.width ?: 0,
-                        fallbackHeight = deviceBitmap?.height ?: 0,
-                    )
-                }
-
-                // Optional setup checklist for physical devices with unresolved problems
-                if (dev.problems.isNotEmpty()) {
-                    DeviceSetupChecklistCard(
-                        device = dev,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-
-                // Live Device screen stage on diagonal tray + outer control halo
-                SurfaceDiagonalTray(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val containerW = if (constraints.hasBoundedWidth) constraints.maxWidth.toFloat() else maxWidth.value
-                        val containerH = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else maxHeight.value
-                        val fit = computeDeviceSurfaceFit(
-                            containerWidth = containerW,
-                            containerHeight = containerH,
-                            streamAspect = aspect,
-                        )
-                        val fitModifier = if (fit.matchHeightConstraintsFirst) {
-                            Modifier
-                                .fillMaxHeight()
-                                .aspectRatio(fit.aspect, matchHeightConstraintsFirst = true)
-                        } else {
-                            Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(fit.aspect, matchHeightConstraintsFirst = false)
-                        }
-                        SurfaceOuterHalo(
-                            control = control,
-                            cornerRadius = 22.dp,
-                            modifier = fitModifier
-                                .onSizeChanged { deviceSurfaceSize = it }
-                                .pointerInput(dev.id, agentControls) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown()
-                                        if (agentControls) {
-                                            showTapGuard = true
-                                            return@awaitEachGesture
-                                        }
-                                        val startSize = if (size.width > 0 && size.height > 0) size else deviceSurfaceSize
-                                        val beginTouch = mapDeviceSurfaceTouch(
-                                            positionX = down.position.x,
-                                            positionY = down.position.y,
-                                            surfaceWidth = startSize.width,
-                                            surfaceHeight = startSize.height,
-                                        ) ?: return@awaitEachGesture
-                                        enqueueDeviceInput(
-                                            dev.id,
-                                            MobileDeviceInput.Touch(
-                                                MobileDeviceInput.TouchPhase.BEGIN,
-                                                beginTouch.x,
-                                                beginTouch.y,
-                                                finger = 0,
-                                            ),
-                                        )
-                                        var lastTouch = beginTouch
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val change = event.changes.firstOrNull() ?: break
-                                            val activeSize = if (size.width > 0 && size.height > 0) size else deviceSurfaceSize
-                                            val currentTouch = mapDeviceSurfaceTouch(
-                                                positionX = change.position.x,
-                                                positionY = change.position.y,
-                                                surfaceWidth = activeSize.width,
-                                                surfaceHeight = activeSize.height,
-                                            )
-                                            if (currentTouch != null) {
-                                                lastTouch = currentTouch
-                                            }
-                                            if (change.pressed) {
-                                                if (currentTouch != null) {
-                                                    enqueueDeviceInput(
-                                                        dev.id,
-                                                        MobileDeviceInput.Touch(
-                                                            MobileDeviceInput.TouchPhase.MOVE,
-                                                            currentTouch.x,
-                                                            currentTouch.y,
-                                                            finger = 0,
-                                                        ),
-                                                    )
-                                                }
-                                            } else {
-                                                enqueueDeviceInput(
-                                                    dev.id,
-                                                    MobileDeviceInput.Touch(
-                                                        MobileDeviceInput.TouchPhase.END,
-                                                        lastTouch.x,
-                                                        lastTouch.y,
-                                                        finger = 0,
-                                                    ),
-                                                )
-                                                break
-                                            }
-                                        }
-                                    }
-                                },
-                        ) {
-                            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                                // Hardware-decoded MediaCodec TextureView
-                                AndroidView(
-                                    factory = { ctx ->
-                                        TextureView(ctx).apply {
-                                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                                private var attachedSurface: Surface? = null
-                                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                                    val s = Surface(st)
-                                                    attachedSurface = s
-                                                    videoDecoder.attachSurface(s, width, height)
-                                                }
-                                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                                    videoDecoder.updateScreenHint(width, height)
-                                                }
-                                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                                    videoDecoder.attachSurface(null, 0, 0)
-                                                    attachedSurface?.release()
-                                                    attachedSurface = null
-                                                    return true
-                                                }
-                                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                // Fallback PNG screenshot bitmap while hardware stream initializes
-                                if (!hardwareReady && deviceBitmap != null) {
-                                    Image(
-                                        bitmap = deviceBitmap!!,
-                                        contentDescription = dev.name,
-                                        contentScale = ContentScale.FillBounds,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                                if (!hardwareReady && deviceBitmap == null) {
-                                    Column(
-                                        modifier = Modifier.align(Alignment.Center).padding(16.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        if (deviceStreamError != null) {
-                                            YuyuIconView(icon = YuyuIcon.Alert, size = 24.dp, tint = colors.dangerStrong)
-                                            Text(
-                                                text = deviceStreamError.orEmpty(),
-                                                style = YuyuType.tag,
-                                                color = Color.White,
-                                                textAlign = TextAlign.Center,
-                                            )
-                                        } else {
-                                            TurnDots(size = 18.dp, color = colors.paneAgent, animated = true)
-                                            Text(
-                                                text = YuyuStrings.t("Connecting to screen…"),
-                                                style = YuyuType.tag,
-                                                color = Color.White.copy(alpha = 0.8f),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        SurfaceTapGuardBubble(
-                            visible = showTapGuard,
-                            message = YuyuStrings.t("Take over to tap and swipe here yourself"),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 10.dp),
-                        )
-                    }
-                }
-
-                // Inline IME typing bar when "Type on the device" is enabled
-                if (showDeviceTypeBar) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.card)
-                            .border(0.5.dp, colors.line)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.subtle)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                        ) {
-                            if (deviceTypeDraft.isEmpty()) {
-                                Text(YuyuStrings.t("Type on the device…"), style = YuyuType.body, color = colors.faint)
-                            }
-                            BasicTextField(
-                                value = deviceTypeDraft,
-                                onValueChange = { deviceTypeDraft = it },
-                                singleLine = true,
-                                textStyle = YuyuType.body.copy(color = colors.ink),
-                                cursorBrush = SolidColor(colors.control),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(
-                                    onSend = {
-                                        val txt = deviceTypeDraft
-                                        if (txt.isNotEmpty()) {
-                                            enqueueDeviceInput(dev.id, MobileDeviceInput.Text(txt))
-                                            deviceTypeDraft = ""
-                                        }
-                                    },
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        YuyuButton(
-                            text = YuyuStrings.t("Send"),
-                            compact = true,
-                            enabled = deviceTypeDraft.isNotEmpty(),
-                            onClick = {
-                                val txt = deviceTypeDraft
-                                enqueueDeviceInput(dev.id, MobileDeviceInput.Text(txt))
-                                deviceTypeDraft = ""
-                            },
-                        )
-                    }
-                }
-
-                // Bottom operator card with separated Stop + Take over / Hand back
-                SurfaceOperatorCard(
-                    control = control,
-                    title = if (control == SurfaceControlState.YOU) {
-                        YuyuStrings.tf("You're using %@", dev.name)
-                    } else {
-                        YuyuStrings.tf("%@ is using %@", dev.operatedBy?.agentName ?: agentName, dev.name)
-                    },
-                    subtitle = if (control == SurfaceControlState.YOU) {
-                        YuyuStrings.t("Tap Hand back when you're done")
-                    } else {
-                        YuyuStrings.t("Take over to tap and swipe on it yourself")
-                    },
-                    busy = deviceActionBusy,
+                SurfacesDevicePane(
+                    dev = dev,
+                    control = deviceControlState(dev),
+                    agentName = agentName,
+                    deviceScreen = deviceScreen,
+                    deviceBitmap = deviceBitmap,
+                    hardwareReady = hardwareReady,
+                    deviceStreamError = deviceStreamError,
+                    deviceSurfaceSize = deviceSurfaceSize,
+                    showTapGuard = showTapGuard,
+                    showDeviceTypeBar = showDeviceTypeBar,
+                    deviceTypeDraft = deviceTypeDraft,
+                    deviceActionBusy = deviceActionBusy,
+                    videoDecoder = videoDecoder,
+                    onSurfaceSizeChanged = { deviceSurfaceSize = it },
+                    onShowTapGuard = { showTapGuard = true },
+                    onEnqueueInput = ::enqueueDeviceInput,
+                    onDeviceTypeDraftChange = { deviceTypeDraft = it },
                     onStop = {
                         deviceActionBusy = true
                         scope.launch {
@@ -1739,91 +1281,30 @@ fun SurfacesPanelScreen(
                 )
             }
             else -> {
-                // Empty state: no terminals or devices open yet
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(28.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(colors.card)
-                                .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            YuyuIconView(
-                                icon = if (initialFocus == SurfaceInitialFocus.Device) YuyuIcon.Devices else YuyuIcon.Terminal,
-                                size = 26.dp,
-                                tint = colors.ink2,
-                            )
-                        }
-                        Text(
-                            text = if (initialFocus == SurfaceInitialFocus.Device) {
-                                YuyuStrings.t("No device open")
-                            } else {
-                                YuyuStrings.t("No terminal open")
-                            },
-                            style = YuyuType.navTitle,
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = if (initialFocus == SurfaceInitialFocus.Device) {
-                                YuyuStrings.t("Open a terminal or pick a simulator, emulator, or phone from +.")
-                            } else {
-                                YuyuStrings.t(
-                                    "A command you run or put in the terminal from a reply opens here. " +
-                                        "You can also open a terminal yourself.",
+                SurfacesEmptyPane(
+                    initialFocus = initialFocus,
+                    hasDevices = allDevices.isNotEmpty(),
+                    onNewTerminal = {
+                        scope.launch {
+                            runCatching {
+                                reopenTerminalsIfNeeded()
+                                val created = host.terminals.create(
+                                    projectPath = projectPath,
+                                    cols = TerminalEmulator.DEFAULT_COLS,
+                                    rows = TerminalEmulator.DEFAULT_ROWS,
+                                    sessionId = sessionRef.sessionId,
                                 )
-                            },
-                            style = YuyuType.facts,
-                            color = colors.ink3,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            YuyuButton(
-                                text = YuyuStrings.t("New terminal"),
-                                icon = YuyuIcon.Terminal,
-                                style = YuyuButtonStyle.Primary,
-                                onClick = {
-                                    scope.launch {
-                                        runCatching {
-                                            reopenTerminalsIfNeeded()
-                                            val created = host.terminals.create(
-                                                projectPath = projectPath,
-                                                cols = TerminalEmulator.DEFAULT_COLS,
-                                                rows = TerminalEmulator.DEFAULT_ROWS,
-                                                sessionId = sessionRef.sessionId,
-                                            )
-                                            termTabsState.upsert(created)
-                                            publishTerminals()
-                                            activeTab = ActiveSurfaceTab.Terminal(created.id)
-                                        }.onFailure { err ->
-                                            handleTerminalRpcFailure(err)
-                                            app.showToast(err.message ?: YuyuStrings.t("Couldn't open terminal"))
-                                        }
-                                    }
-                                },
-                            )
-                            if (allDevices.isNotEmpty()) {
-                                YuyuButton(
-                                    text = YuyuStrings.t("Open a device"),
-                                    icon = YuyuIcon.Devices,
-                                    style = YuyuButtonStyle.Subtle,
-                                    onClick = { addMenuOpen = true },
-                                )
+                                termTabsState.upsert(created)
+                                publishTerminals()
+                                activeTab = ActiveSurfaceTab.Terminal(created.id)
+                            }.onFailure { err ->
+                                handleTerminalRpcFailure(err)
+                                app.showToast(err.message ?: YuyuStrings.t("Couldn't open terminal"))
                             }
                         }
-                    }
-                }
+                    },
+                    onOpenDeviceMenu = { addMenuOpen = true },
+                )
             }
         }
     }
@@ -1885,6 +1366,901 @@ fun SurfacesPanelScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun SurfacesAddDropdownMenu(
+    expanded: Boolean,
+    hostName: String,
+    allDevices: List<MobileDevice>,
+    sessionId: String,
+    onDismiss: () -> Unit,
+    onNewTerminal: () -> Unit,
+    onSelectDevice: (MobileDevice, Boolean) -> Unit,
+) {
+    val colors = Palette.colors
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.background(colors.card),
+    ) {
+        DropdownMenuItem(
+            text = { Text(YuyuStrings.t("New terminal"), style = YuyuType.body, color = colors.ink) },
+            leadingIcon = { YuyuIconView(icon = YuyuIcon.Terminal, size = 16.dp, tint = colors.iconInk) },
+            onClick = onNewTerminal,
+        )
+        if (allDevices.isNotEmpty()) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+            Text(
+                text = YuyuStrings.tf("Devices on %@", hostName),
+                style = YuyuType.tag,
+                color = colors.ink3,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+            allDevices.forEach { dev ->
+                val openedHere = dev.sessionId == sessionId
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(dev.name, style = YuyuType.body, color = colors.ink, maxLines = 1)
+                            val meta = listOfNotNull(
+                                dev.osVersion,
+                                if (openedHere) YuyuStrings.t("Open") else dev.state.name.lowercase(),
+                            ).joinToString(" · ")
+                            Text(meta, style = YuyuType.tag, color = colors.ink3)
+                        }
+                    },
+                    leadingIcon = {
+                        YuyuIconView(
+                            icon = if (dev.kind == MobileDevice.Kind.PHYSICAL) YuyuIcon.Phone else YuyuIcon.Devices,
+                            size = 16.dp,
+                            tint = if (openedHere) colors.control else colors.iconInk,
+                        )
+                    },
+                    onClick = { onSelectDevice(dev, openedHere) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SurfacesMoreDropdownMenu(
+    expanded: Boolean,
+    activeTerminal: TerminalInfo?,
+    activeDevice: MobileDevice?,
+    agentName: String,
+    deviceAppearance: String?,
+    onDismiss: () -> Unit,
+    onRenameTerminal: (TerminalInfo) -> Unit,
+    onRevokeTerminalAgent: (TerminalInfo) -> Unit,
+    onCloseTerminal: (TerminalInfo) -> Unit,
+    onScreenshotDevice: (MobileDevice) -> Unit,
+    onToggleDeviceTypeBar: () -> Unit,
+    onOpenHardwareKeys: () -> Unit,
+    onToggleDeviceAppearance: (MobileDevice, Boolean) -> Unit,
+    onCloseDevice: (MobileDevice, Boolean) -> Unit,
+) {
+    val colors = Palette.colors
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.background(colors.card),
+    ) {
+        if (activeTerminal != null) {
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Rename"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Rename, size = 16.dp, tint = colors.iconInk) },
+                onClick = { onRenameTerminal(activeTerminal) },
+            )
+            if (activeTerminal.agentAllowed == true) {
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.warning) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.warning) },
+                    onClick = { onRevokeTerminalAgent(activeTerminal) },
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Close terminal"), style = YuyuType.body, color = colors.dangerStrong) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Close, size = 16.dp, tint = colors.dangerStrong) },
+                onClick = { onCloseTerminal(activeTerminal) },
+            )
+        } else if (activeDevice != null) {
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Screenshot"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Screenshot, size = 16.dp, tint = colors.iconInk) },
+                onClick = { onScreenshotDevice(activeDevice) },
+            )
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Type on the device"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Keyboard, size = 16.dp, tint = colors.iconInk) },
+                onClick = onToggleDeviceTypeBar,
+            )
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Hardware keys"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Command, size = 16.dp, tint = colors.iconInk) },
+                onClick = onOpenHardwareKeys,
+            )
+            if (activeDevice.isVirtual) {
+                val nextDark = deviceAppearance != "dark"
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (nextDark) YuyuStrings.t("Dark appearance") else YuyuStrings.t("Light appearance"),
+                            style = YuyuType.body,
+                            color = colors.ink,
+                        )
+                    },
+                    leadingIcon = {
+                        YuyuIconView(
+                            icon = if (nextDark) YuyuIcon.Moon else YuyuIcon.Sun,
+                            size = 16.dp,
+                            tint = colors.iconInk,
+                        )
+                    },
+                    onClick = { onToggleDeviceAppearance(activeDevice, nextDark) },
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Disconnect"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Unlink, size = 16.dp, tint = colors.iconInk) },
+                onClick = { onCloseDevice(activeDevice, false) },
+            )
+            if (activeDevice.isVirtual) {
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.t("Shut down"), style = YuyuType.body, color = colors.dangerStrong) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Power, size = 16.dp, tint = colors.dangerStrong) },
+                    onClick = { onCloseDevice(activeDevice, true) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.SurfacesTerminalPane(
+    term: TerminalInfo,
+    control: SurfaceControlState,
+    isStale: Boolean,
+    terminalLocked: Boolean,
+    terminalLockFailure: AppLockFailure?,
+    agentName: String,
+    imeOpen: Boolean,
+    showTapGuard: Boolean,
+    ctrlSticky: Boolean,
+    shiftSticky: Boolean,
+    altSticky: Boolean,
+    terminalImeFocused: Boolean,
+    screenRevision: Int,
+    scrollOffset: Int,
+    terminalFocusRequester: FocusRequester,
+    terminalHardwareFocusRequester: FocusRequester,
+    hardwareKeyController: TerminalHardwareKeyController,
+    coordinatorOf: (String) -> TerminalStreamCoordinator,
+    onScrollOffsetChange: (Int) -> Unit,
+    onShowTapGuard: () -> Unit,
+    onShowTerminalKeyboard: () -> Unit,
+    onHideTerminalKeyboard: (Boolean) -> Unit,
+    onTerminalImeFocusedChange: (Boolean) -> Unit,
+    onTerminalHardwareFocusedChange: (Boolean) -> Unit,
+    onToggleCtrl: () -> Unit,
+    onToggleShift: () -> Unit,
+    onToggleAlt: () -> Unit,
+    onSendBytes: (String) -> Unit,
+    onSendRawImmediate: (String) -> Unit,
+    onGridSizeChanged: (Int, Int) -> Unit,
+    onCopyVisibleText: (String) -> Unit,
+    onRestart: () -> Unit,
+    onUnlock: () -> Unit,
+    onOpenSecuritySettings: () -> Unit,
+    onStop: () -> Unit,
+    onTakeOver: () -> Unit,
+    onHandBack: () -> Unit,
+) {
+    val colors = Palette.colors
+    val haptic = LocalHapticFeedback.current
+    val heldByAgent = control == SurfaceControlState.AGENT
+    val canType = !terminalLocked && !heldByAgent && !isStale
+    val terminalImeController = remember(term.id) { TerminalImeInputController() }
+    var imeClearEpoch by remember(term.id) { mutableIntStateOf(0) }
+
+    // Optional "Started by <Agent>" strip or password Ask banner
+    if (term.waiting == "password") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.paneAsks.copy(alpha = 0.14f))
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TurnDots(size = 13.dp, color = colors.paneAsks)
+            Text(
+                text = YuyuStrings.t("Waiting for a password in this terminal"),
+                style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                color = colors.paneAsksInk,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    } else if (term.owner != null && control == SurfaceControlState.IDLE) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.subtle)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = YuyuStrings.tf("Started by %@", agentName),
+                style = YuyuType.tag,
+                color = colors.ink3,
+                modifier = Modifier.weight(1f),
+            )
+            if (term.busy && canType) {
+                Text(
+                    text = YuyuStrings.t("Stop"),
+                    style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.dangerStrong,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onSendBytes("\u0003") }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+
+    // Terminal canvas viewport
+    val effectiveTermBg = if (colors.hasCustomTerminalColors) colors.terminalBg else LiveTermBg
+    val effectiveTermFg = if (colors.hasCustomTerminalColors) colors.terminalFg else LiveTermFg
+    val effectiveTermCursor = if (colors.hasCustomTerminalColors) colors.terminalCursor else null
+    val themeCodeTypeface = LocalActiveThemeFonts.current.codeTypeface
+    val ansiRemap = remember(colors.hasCustomTerminalColors, colors.terminalAnsi) {
+        if (!colors.hasCustomTerminalColors || colors.terminalAnsi.size < 16) {
+            emptyMap()
+        } else {
+            val defaults = TerminalEmulator.ANSI_STD_COLORS.toList() + TerminalEmulator.ANSI_BRIGHT_COLORS.toList()
+            buildMap(16) {
+                defaults.forEachIndexed { idx, defaultArgb ->
+                    val customArgb = colors.terminalAnsi[idx].toArgb()
+                    if (customArgb != defaultArgb) put(defaultArgb, customArgb)
+                }
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .background(effectiveTermBg)
+            .clickable(enabled = !terminalLocked) {
+                if (heldByAgent) {
+                    onShowTapGuard()
+                } else if (!isStale) {
+                    onShowTerminalKeyboard()
+                }
+            },
+    ) {
+        val snapshot = remember(term.id, screenRevision, scrollOffset) {
+            coordinatorOf(term.id).emulator.snapshot(scrollOffset)
+        }
+        TerminalCanvasView(
+            snapshot = snapshot,
+            fontSizeSp = 12,
+            defaultBg = effectiveTermBg,
+            defaultFg = effectiveTermFg,
+            caretBg = effectiveTermCursor,
+            ansiRemap = ansiRemap,
+            customTypeface = themeCodeTypeface,
+            scrollOffset = scrollOffset,
+            onScrollOffsetChange = onScrollOffsetChange,
+            onTap = {
+                if (!terminalLocked) {
+                    if (heldByAgent) {
+                        onShowTapGuard()
+                    } else if (!isStale) {
+                        onShowTerminalKeyboard()
+                    }
+                }
+            },
+            onGridSizeChanged = onGridSizeChanged,
+            onCopyVisibleText = onCopyVisibleText,
+            modifier = Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent { keyEvent ->
+                    if (!canType || terminalImeFocused) {
+                        return@onPreviewKeyEvent false
+                    }
+                    val result = hardwareKeyController.onKeyEvent(
+                        native = keyEvent.nativeKeyEvent,
+                        encodeArrowKey = { dir -> coordinatorOf(term.id).encodeArrowKey(dir) },
+                    )
+                    if (result.consumed) {
+                        result.bytesToSend?.let { bytes ->
+                            terminalImeController.onExternalKeySent()
+                            if (result.rawImmediate) {
+                                onSendRawImmediate(bytes)
+                            } else {
+                                onSendBytes(bytes)
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .focusRequester(terminalHardwareFocusRequester)
+                .onFocusChanged {
+                    onTerminalHardwareFocusedChange(it.isFocused)
+                    if (!it.isFocused) hardwareKeyController.reset()
+                }
+                .focusable(enabled = canType)
+                .then(if (terminalLocked) Modifier.blur(12.dp) else Modifier),
+        )
+
+        // Invisible direct keyboard receiver (replaces legacy bottom command bar!)
+        if (canType) {
+            TerminalHiddenImeField(
+                controller = terminalImeController,
+                focusRequester = terminalFocusRequester,
+                hasStickyModifier = ctrlSticky || shiftSticky || altSticky,
+                clearEpoch = imeClearEpoch,
+                onSendBytes = onSendBytes,
+                onFocusChanged = onTerminalImeFocusedChange,
+            )
+        }
+
+        // Exited / disconnected banner with Restart
+        if (isStale && !terminalLocked) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(12.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(LiveTermSurface)
+                    .border(0.5.dp, LiveTermLine, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = term.exitCode?.let { YuyuStrings.tf("Process exited (%lld)", it) }
+                        ?: YuyuStrings.t("Terminal disconnected"),
+                    style = YuyuType.facts,
+                    color = LiveTermMuted,
+                    modifier = Modifier.weight(1f),
+                )
+                YuyuButton(
+                    text = YuyuStrings.t("Restart"),
+                    icon = YuyuIcon.Refresh,
+                    compact = true,
+                    onClick = onRestart,
+                )
+            }
+        }
+
+        SurfaceTapGuardBubble(
+            visible = showTapGuard,
+            message = YuyuStrings.t("Take over to type in this terminal yourself"),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp),
+        )
+
+        // Biometric 5-min security lock overlay
+        if (terminalLocked) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                YuyuCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(colors.controlTint),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            YuyuIconView(icon = YuyuIcon.Lock, size = 24.dp, tint = colors.control)
+                        }
+                        Text(text = YuyuStrings.t("Terminal is locked"), style = YuyuType.navTitle, color = colors.ink)
+                        Text(
+                            text = YuyuStrings.t("Verify your identity to view and type in your computer's terminal."),
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                            textAlign = TextAlign.Center,
+                        )
+                        terminalLockFailure?.let { failure ->
+                            Text(
+                                text = failure.message,
+                                style = YuyuType.facts,
+                                color = colors.dangerStrong,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (failure.needsDeviceSetup) {
+                                YuyuButton(
+                                    text = YuyuStrings.t("Open security settings"),
+                                    icon = YuyuIcon.External,
+                                    style = YuyuButtonStyle.Subtle,
+                                    compact = true,
+                                    onClick = onOpenSecuritySettings,
+                                )
+                            }
+                        }
+                        YuyuButton(
+                            text = YuyuStrings.t("Unlock terminal"),
+                            icon = YuyuIcon.Fingerprint,
+                            onClick = onUnlock,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Single compact dark auxiliary keybar:
+    // [⌨] | esc · tab · ^C · ctrl · shift · alt · ← · ↓ · ↑ · → · ↵
+    if (canType) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(LiveTermSurface)
+                .border(0.5.dp, LiveTermLine)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CompactTermIconKey(
+                icon = YuyuIcon.Keyboard,
+                contentDescription = if (imeOpen) YuyuStrings.t("Hide keyboard") else YuyuStrings.t("Show keyboard"),
+                active = imeOpen,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (imeOpen) {
+                        onHideTerminalKeyboard(canType)
+                    } else {
+                        onShowTerminalKeyboard()
+                    }
+                },
+            )
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 6.dp)
+                    .width(1.dp)
+                    .height(18.dp)
+                    .background(LiveTermLine),
+            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val arrow: (Char) -> String = { dir -> coordinatorOf(term.id).encodeArrowKey(dir) }
+                CompactTermKey("esc") {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    terminalImeController.onExternalKeySent()
+                    onSendBytes("\u001B")
+                }
+                CompactTermKey("tab") {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    terminalImeController.onExternalKeySent()
+                    onSendBytes("\t")
+                }
+                CompactTermKey("^C") {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    terminalImeController.reset()
+                    imeClearEpoch++
+                    onSendRawImmediate(TERMINAL_CTRL_C)
+                }
+                CompactTermKey("ctrl", active = ctrlSticky, onClick = onToggleCtrl)
+                CompactTermKey("shift", active = shiftSticky, onClick = onToggleShift)
+                CompactTermKey("alt", active = altSticky, onClick = onToggleAlt)
+                CompactTermKey("←") { terminalImeController.onExternalKeySent(); onSendBytes(arrow('D')) }
+                CompactTermKey("↓") { terminalImeController.onExternalKeySent(); onSendBytes(arrow('B')) }
+                CompactTermKey("↑") { terminalImeController.onExternalKeySent(); onSendBytes(arrow('A')) }
+                CompactTermKey("→") { terminalImeController.onExternalKeySent(); onSendBytes(arrow('C')) }
+                CompactTermKey("↵") { terminalImeController.onExternalKeySent(); onSendBytes(TERMINAL_ENTER) }
+            }
+        }
+    }
+
+    // Bottom operator card when agent controls or user took over
+    if (!terminalLocked) {
+        SurfaceOperatorCard(
+            control = control,
+            title = when (control) {
+                SurfaceControlState.AGENT -> YuyuStrings.tf("%@ is using this terminal", agentName)
+                SurfaceControlState.ASKS -> YuyuStrings.tf("%@ needs input in this terminal", agentName)
+                SurfaceControlState.YOU -> YuyuStrings.t("You're using this terminal")
+                SurfaceControlState.IDLE -> ""
+            },
+            subtitle = when (control) {
+                SurfaceControlState.AGENT -> YuyuStrings.t("Take over to type in it yourself")
+                SurfaceControlState.ASKS -> YuyuStrings.t("Type what it asked for in the terminal")
+                SurfaceControlState.YOU -> YuyuStrings.t("Tap Hand back when you're done")
+                SurfaceControlState.IDLE -> ""
+            },
+            onStop = onStop,
+            onTakeOver = onTakeOver,
+            onHandBack = onHandBack,
+        )
+    }
+}
+
+@Composable
+private fun ColumnScope.SurfacesDevicePane(
+    dev: MobileDevice,
+    control: SurfaceControlState,
+    agentName: String,
+    deviceScreen: MobileDeviceScreen?,
+    deviceBitmap: ImageBitmap?,
+    hardwareReady: Boolean,
+    deviceStreamError: String?,
+    deviceSurfaceSize: IntSize,
+    showTapGuard: Boolean,
+    showDeviceTypeBar: Boolean,
+    deviceTypeDraft: String,
+    deviceActionBusy: Boolean,
+    videoDecoder: DeviceVideoDecoder,
+    onSurfaceSizeChanged: (IntSize) -> Unit,
+    onShowTapGuard: () -> Unit,
+    onEnqueueInput: (String, MobileDeviceInput) -> Unit,
+    onDeviceTypeDraftChange: (String) -> Unit,
+    onStop: () -> Unit,
+    onTakeOver: () -> Unit,
+    onHandBack: () -> Unit,
+) {
+    val colors = Palette.colors
+    val agentControls = control == SurfaceControlState.AGENT
+    val aspect = remember(deviceScreen, deviceBitmap) {
+        resolveDeviceSurfaceAspect(
+            screenWidth = deviceScreen?.width ?: 0,
+            screenHeight = deviceScreen?.height ?: 0,
+            fallbackWidth = deviceBitmap?.width ?: 0,
+            fallbackHeight = deviceBitmap?.height ?: 0,
+        )
+    }
+
+    // Optional setup checklist for physical devices with unresolved problems
+    if (dev.problems.isNotEmpty()) {
+        DeviceSetupChecklistCard(
+            device = dev,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+
+    // Live Device screen stage on diagonal tray + outer control halo
+    SurfaceDiagonalTray(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth(),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val containerW = if (constraints.hasBoundedWidth) constraints.maxWidth.toFloat() else maxWidth.value
+            val containerH = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else maxHeight.value
+            val fit = computeDeviceSurfaceFit(
+                containerWidth = containerW,
+                containerHeight = containerH,
+                streamAspect = aspect,
+            )
+            val fitModifier = if (fit.matchHeightConstraintsFirst) {
+                Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(fit.aspect, matchHeightConstraintsFirst = true)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(fit.aspect, matchHeightConstraintsFirst = false)
+            }
+            SurfaceOuterHalo(
+                control = control,
+                cornerRadius = 22.dp,
+                modifier = fitModifier
+                    .onSizeChanged(onSurfaceSizeChanged)
+                    .pointerInput(dev.id, agentControls) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            if (agentControls) {
+                                onShowTapGuard()
+                                return@awaitEachGesture
+                            }
+                            val startSize = if (size.width > 0 && size.height > 0) size else deviceSurfaceSize
+                            val beginTouch = mapDeviceSurfaceTouch(
+                                positionX = down.position.x,
+                                positionY = down.position.y,
+                                surfaceWidth = startSize.width,
+                                surfaceHeight = startSize.height,
+                            ) ?: return@awaitEachGesture
+                            onEnqueueInput(
+                                dev.id,
+                                MobileDeviceInput.Touch(
+                                    MobileDeviceInput.TouchPhase.BEGIN,
+                                    beginTouch.x,
+                                    beginTouch.y,
+                                    finger = 0,
+                                ),
+                            )
+                            var lastTouch = beginTouch
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull() ?: break
+                                val activeSize = if (size.width > 0 && size.height > 0) size else deviceSurfaceSize
+                                val currentTouch = mapDeviceSurfaceTouch(
+                                    positionX = change.position.x,
+                                    positionY = change.position.y,
+                                    surfaceWidth = activeSize.width,
+                                    surfaceHeight = activeSize.height,
+                                )
+                                if (currentTouch != null) {
+                                    lastTouch = currentTouch
+                                }
+                                if (change.pressed) {
+                                    if (currentTouch != null) {
+                                        onEnqueueInput(
+                                            dev.id,
+                                            MobileDeviceInput.Touch(
+                                                MobileDeviceInput.TouchPhase.MOVE,
+                                                currentTouch.x,
+                                                currentTouch.y,
+                                                finger = 0,
+                                            ),
+                                        )
+                                    }
+                                } else {
+                                    onEnqueueInput(
+                                        dev.id,
+                                        MobileDeviceInput.Touch(
+                                            MobileDeviceInput.TouchPhase.END,
+                                            lastTouch.x,
+                                            lastTouch.y,
+                                            finger = 0,
+                                        ),
+                                    )
+                                    break
+                                }
+                            }
+                        }
+                    },
+            ) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                    // Hardware-decoded MediaCodec TextureView
+                    AndroidView(
+                        factory = { ctx ->
+                            TextureView(ctx).apply {
+                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    private var attachedSurface: Surface? = null
+                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                        val s = Surface(st)
+                                        attachedSurface = s
+                                        videoDecoder.attachSurface(s, width, height)
+                                    }
+                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                        videoDecoder.updateScreenHint(width, height)
+                                    }
+                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                        videoDecoder.attachSurface(null, 0, 0)
+                                        attachedSurface?.release()
+                                        attachedSurface = null
+                                        return true
+                                    }
+                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    // Fallback PNG screenshot bitmap while hardware stream initializes
+                    if (!hardwareReady && deviceBitmap != null) {
+                        Image(
+                            bitmap = deviceBitmap,
+                            contentDescription = dev.name,
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    if (!hardwareReady && deviceBitmap == null) {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center).padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (deviceStreamError != null) {
+                                YuyuIconView(icon = YuyuIcon.Alert, size = 24.dp, tint = colors.dangerStrong)
+                                Text(
+                                    text = deviceStreamError,
+                                    style = YuyuType.tag,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center,
+                                )
+                            } else {
+                                TurnDots(size = 18.dp, color = colors.paneAgent, animated = true)
+                                Text(
+                                    text = YuyuStrings.t("Connecting to screen…"),
+                                    style = YuyuType.tag,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            SurfaceTapGuardBubble(
+                visible = showTapGuard,
+                message = YuyuStrings.t("Take over to tap and swipe here yourself"),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 10.dp),
+            )
+        }
+    }
+
+    // Inline IME typing bar when "Type on the device" is enabled
+    if (showDeviceTypeBar) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.card)
+                .border(0.5.dp, colors.line)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.subtle)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                if (deviceTypeDraft.isEmpty()) {
+                    Text(YuyuStrings.t("Type on the device…"), style = YuyuType.body, color = colors.faint)
+                }
+                BasicTextField(
+                    value = deviceTypeDraft,
+                    onValueChange = onDeviceTypeDraftChange,
+                    singleLine = true,
+                    textStyle = YuyuType.body.copy(color = colors.ink),
+                    cursorBrush = SolidColor(colors.control),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            val txt = deviceTypeDraft
+                            if (txt.isNotEmpty()) {
+                                onEnqueueInput(dev.id, MobileDeviceInput.Text(txt))
+                                onDeviceTypeDraftChange("")
+                            }
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            YuyuButton(
+                text = YuyuStrings.t("Send"),
+                compact = true,
+                enabled = deviceTypeDraft.isNotEmpty(),
+                onClick = {
+                    val txt = deviceTypeDraft
+                    onEnqueueInput(dev.id, MobileDeviceInput.Text(txt))
+                    onDeviceTypeDraftChange("")
+                },
+            )
+        }
+    }
+
+    // Bottom operator card with separated Stop + Take over / Hand back
+    SurfaceOperatorCard(
+        control = control,
+        title = if (control == SurfaceControlState.YOU) {
+            YuyuStrings.tf("You're using %@", dev.name)
+        } else {
+            YuyuStrings.tf("%@ is using %@", dev.operatedBy?.agentName ?: agentName, dev.name)
+        },
+        subtitle = if (control == SurfaceControlState.YOU) {
+            YuyuStrings.t("Tap Hand back when you're done")
+        } else {
+            YuyuStrings.t("Take over to tap and swipe on it yourself")
+        },
+        busy = deviceActionBusy,
+        onStop = onStop,
+        onTakeOver = onTakeOver,
+        onHandBack = onHandBack,
+    )
+}
+
+@Composable
+private fun ColumnScope.SurfacesEmptyPane(
+    initialFocus: SurfaceInitialFocus,
+    hasDevices: Boolean,
+    onNewTerminal: () -> Unit,
+    onOpenDeviceMenu: () -> Unit,
+) {
+    val colors = Palette.colors
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .padding(28.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.card)
+                    .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                YuyuIconView(
+                    icon = if (initialFocus == SurfaceInitialFocus.Device) YuyuIcon.Devices else YuyuIcon.Terminal,
+                    size = 26.dp,
+                    tint = colors.ink2,
+                )
+            }
+            Text(
+                text = if (initialFocus == SurfaceInitialFocus.Device) {
+                    YuyuStrings.t("No device open")
+                } else {
+                    YuyuStrings.t("No terminal open")
+                },
+                style = YuyuType.navTitle,
+                color = colors.ink,
+            )
+            Text(
+                text = if (initialFocus == SurfaceInitialFocus.Device) {
+                    YuyuStrings.t("Open a terminal or pick a simulator, emulator, or phone from +.")
+                } else {
+                    YuyuStrings.t(
+                        "A command you run or put in the terminal from a reply opens here. " +
+                            "You can also open a terminal yourself.",
+                    )
+                },
+                style = YuyuType.facts,
+                color = colors.ink3,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                YuyuButton(
+                    text = YuyuStrings.t("New terminal"),
+                    icon = YuyuIcon.Terminal,
+                    style = YuyuButtonStyle.Primary,
+                    onClick = onNewTerminal,
+                )
+                if (hasDevices) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Open a device"),
+                        icon = YuyuIcon.Devices,
+                        style = YuyuButtonStyle.Subtle,
+                        onClick = onOpenDeviceMenu,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2045,26 +2421,6 @@ private fun deviceProblemDescription(problem: MobileDeviceProblem): String = whe
     MobileDeviceProblem.UI_AUTOMATION_OFF -> YuyuStrings.t("Enable UI Automation in Developer Settings")
     MobileDeviceProblem.USB_DEBUGGING_UNAUTHORIZED -> YuyuStrings.t("Allow USB debugging on the Android phone")
     MobileDeviceProblem.OFFLINE -> YuyuStrings.t("Reconnect the device to the computer")
-}
-
-private fun saveDeviceScreenshot(context: Context, deviceName: String, pngBytes: ByteArray) {
-    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-    val safeName = deviceName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-    val filename = "yuyu-${safeName}-$stamp.png"
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/${YuyuBrand.NAME}")
-        }
-        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        if (uri != null) {
-            context.contentResolver.openOutputStream(uri)?.use { it.write(pngBytes) }
-            return
-        }
-    }
-    val outFile = File(context.serverCacheDir, filename)
-    outFile.writeBytes(pngBytes)
 }
 
 private fun Context.findHostActivity(): FragmentActivity? {

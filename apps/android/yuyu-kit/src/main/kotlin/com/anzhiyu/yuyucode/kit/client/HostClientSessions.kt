@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -234,6 +235,17 @@ suspend fun HostClient.resumeInterrupted(sessionId: String): Boolean = try {
     if (e.isMethodUnavailable) false else throw e
 }
 
+/** Dismisses the interrupted-by-restart banner on a session (`sessions.dismissInterrupted`). */
+suspend fun HostClient.dismissInterrupted(sessionId: String): Boolean = try {
+    channel.request(
+        "sessions.dismissInterrupted",
+        buildJsonObject { put("sessionId", sessionId) },
+    )
+    true
+} catch (e: HostRpcException) {
+    if (e.isMethodUnavailable) false else throw e
+}
+
 /** Reads `lastTurn.continuesAt` for a rate-limited session directly from `sessions.list` JSON. */
 suspend fun HostClient.sessionContinuesAt(sessionId: String): Double? {
     val raw = channel.request("sessions.list") as? JsonArray ?: return null
@@ -441,6 +453,7 @@ suspend fun HostClient.answerBotTargetAccess(
     projectPaths: List<String>? = null,
     level: BotGrantLevel? = null,
     registerProject: Boolean? = null,
+    handoffFullTextShown: Boolean = false,
 ) {
     send(
         "sessions.answerBotTargetAccess",
@@ -455,7 +468,13 @@ suspend fun HostClient.answerBotTargetAccess(
             if (level != null) put("level", level.rawValue)
             if (registerProject == true) put("registerProject", true)
             if (decision != BotTargetAccessDecision.DECLINE) {
-                put("shown", JsonArray(listOf(JsonPrimitive("handoff"))))
+                put("shown", buildJsonArray {
+                    add(JsonPrimitive("handoff"))
+                    if (handoffFullTextShown && decision == BotTargetAccessDecision.ALLOW_ONCE &&
+                        projectMode == BotHostProjectMode.SELECTED_PROJECTS && projectPaths?.isEmpty() == true &&
+                        level == BotGrantLevel.READ && registerProject != true
+                    ) add(JsonPrimitive("handoffFullText"))
+                })
             }
         },
     )

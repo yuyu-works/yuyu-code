@@ -1,4 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.bots
+import com.anzhiyu.yuyucode.android.ui.common.ModelMenuText
+import com.anzhiyu.yuyucode.android.ui.common.ModelWithOrigin
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -55,6 +57,9 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.sshTargets
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.ModelLabel
+import com.anzhiyu.yuyucode.android.app.modelLabel
+import com.anzhiyu.yuyucode.android.app.selectableModels
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -300,7 +305,7 @@ fun NewBotScreen(
         hostState?.agentOptions?.firstOrNull { it.agentId == agentId }
     }
     val modelChoices = remember(hostState?.agentOptions, hostState?.providers, hostState?.agentProviders, agentId) {
-        hostState?.selectableModelChoices(agentId).orEmpty()
+        hostState?.selectableModels(agentId).orEmpty()
     }
 
     Column(
@@ -605,9 +610,8 @@ fun NewBotScreen(
 
                     // Model row
                     Box {
-                        val modelDisplay = hostState?.formatModelChoiceLabel(agentId, model)
-                            ?: AgentProviderRouting.formatModelChoiceLabel(model)
-                            ?: YuyuStrings.t("Agent default")
+                        val modelDisplay = hostState?.modelLabel(agentId, model)
+                            ?: ModelLabel(null, AgentProviderRouting.formatModelChoiceLabel(model) ?: YuyuStrings.t("Agent default"))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -618,12 +622,12 @@ fun NewBotScreen(
                         ) {
                             Text(text = YuyuStrings.t("Model"), style = YuyuType.facts, color = colors.ink3)
                             Spacer(Modifier.weight(1f))
-                            Text(
-                                text = modelDisplay,
-                                style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            ModelWithOrigin(
+                                origin = modelDisplay.origin,
+                                name = modelDisplay.name,
+                                nameStyle = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                                quietStyle = YuyuType.facts,
+                                quietColor = colors.ink3,
                             )
                             if (modelChoices.isNotEmpty()) {
                                 YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
@@ -647,7 +651,7 @@ fun NewBotScreen(
                             )
                             modelChoices.forEach { ch ->
                                 DropdownMenuItem(
-                                    text = { Text(ch.name, style = YuyuType.facts, color = colors.ink) },
+                                    text = { ModelMenuText(ch) },
                                     trailingIcon = if (ch.value == model) {
                                         { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                                     } else null,

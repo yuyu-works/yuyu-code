@@ -226,6 +226,8 @@ export class SessionWorkOrigins {
       if (setOrigin(record, 'received', received)) lowered = true
       told = this.host.deps.botWorkReceived?.(record.id, record.bot, received)
     }
+    const review = this.host.deps.reviewBotRole?.(record.id, record.workOrigin)
+    if (review) told = Promise.all([told, review]).then(() => {})
     if (lowered || told) this.saveOrigin(live, record, lowered, told)
     return holds
   }

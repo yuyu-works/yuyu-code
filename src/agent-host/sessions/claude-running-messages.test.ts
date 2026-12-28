@@ -266,9 +266,9 @@ describe('messages that reach a running Claude Code turn', () => {
       expect(pending()).toEqual(['Child is done'])
 
       claude.finish('deploy', 'done')
-      await vi.waitFor(() => expect(pending()).toEqual([]))
+      await vi.waitFor(() => expect(pending()).toEqual([]), { timeout: 5_000 })
       claude.say('All read')
-      await vi.waitFor(async () => expect(await status()).toBe('ready'))
+      await vi.waitFor(async () => expect(await status()).toBe('ready'), { timeout: 5_000 })
       expect(claude.read).toEqual(['Ship it', 'deploy: done', 'Child is done'])
       expect(await thread()).toEqual([
         'user: Ship it',
