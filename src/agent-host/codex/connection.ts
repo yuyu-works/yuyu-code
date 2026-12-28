@@ -126,6 +126,7 @@ import {
   findModel,
   initialServiceTier,
   isStandardTier,
+  launchEffortLevels,
   MODE_ID,
   MODEL_ID,
   modeFromCodexConfig,
@@ -167,6 +168,7 @@ import {
   type CodexConfigWarningContext,
 } from './config-warning'
 import { readCodexGeneratedImage } from './generated-image'
+import { itemStarts, streamLost } from './lost-stream'
 import {
   childThreads,
   childTurnEffect,
@@ -1968,7 +1970,7 @@ export class CodexConnection implements AgentConnection {
         isCustomModelProvider(
           response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
         ),
-      options.providerLaunch?.effortLevels,
+      launchEffortLevels(options.providerLaunch, await this.listModels()),
     )
     const automatic = options.initialServiceTier === undefined
     if (codexProvider && automatic && serviceTier !== STANDARD_SERVICE_TIER) {
@@ -2090,7 +2092,7 @@ export class CodexConnection implements AgentConnection {
         isCustomModelProvider(
           response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
         ),
-      options.providerLaunch?.effortLevels,
+      launchEffortLevels(options.providerLaunch, await this.listModels()),
     )
     if (codexProvider) {
       record.settings.inheritedServiceTier =
@@ -2534,7 +2536,7 @@ export class CodexConnection implements AgentConnection {
     const targetModel = overrideModel ?? baseSettings?.model ?? effectiveResponse.model
     const customEffortLevels =
       options.providerLaunch?.effortLevels !== undefined
-        ? options.providerLaunch.effortLevels
+        ? launchEffortLevels(options.providerLaunch, await this.listModels())
         : !codexProvider &&
             isCustom &&
             sameCustomProvider &&
@@ -3763,6 +3765,8 @@ export class CodexConnection implements AgentConnection {
   private toTarget(threadId: string, target: SessionTarget, { method, params }: Delivery): void {
     const record = this.thread(threadId)
     const p = (params ?? {}) as Record<string, unknown>
+    const flush = (): void => this.flushCodexSuggestionBoundary(threadId, target, true)
+    if (method === 'item/started') itemStarts(record.mapper, p, target, flush)
     if (method === 'item/agentMessage/delta') {
       const itemId = typeof p.itemId === 'string' ? p.itemId : null
       const delta = typeof p.delta === 'string' ? p.delta : ''
@@ -4440,7 +4444,10 @@ export class CodexConnection implements AgentConnection {
     }
     running.error = null
     const target = this.targets.get(threadId)
-    target?.apply({ patches: [], effects: [streamRetryEffect(error, target.context().now)] })
+    if (!target) return
+    const flush = (): void => this.flushCodexSuggestionBoundary(threadId, target, true)
+    streamLost(this.thread(threadId).mapper, running.id, target, flush)
+    target.apply({ patches: [], effects: [streamRetryEffect(error, target.context().now)] })
   }
 
   /**

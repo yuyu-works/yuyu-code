@@ -42,6 +42,7 @@ import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { useSideChat } from '@renderer/features/side-window/side-context'
 import { useLoadedSides } from '@renderer/features/side-window/use-sides'
+import { EachVisit } from '@renderer/features/split/each-visit'
 import { PaneContext, usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { BotWorkRetryActions } from './bot-work-retry-actions'
@@ -883,19 +884,21 @@ function SessionBody({
                           {hasCustomComposer ? (
                             composer
                           ) : (
-                            <Composer
-                              key={sessionId}
-                              sessionId={sessionId}
-                              agentName={name}
-                              mustSwitch={agentRemoved || agentOff}
-                              line={composerLine}
-                              swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
-                              trayState={stateRow}
-                              trayAgentId={summary.agentId}
-                              trayHostId={hostId}
-                              trayShowComputer={computer}
-                              trayShowBackground={!showFloatingBoard && !swarmDirect}
-                            />
+                            <EachVisit>
+                              <Composer
+                                key={sessionId}
+                                sessionId={sessionId}
+                                agentName={name}
+                                mustSwitch={agentRemoved || agentOff}
+                                line={composerLine}
+                                swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
+                                trayState={stateRow}
+                                trayAgentId={summary.agentId}
+                                trayHostId={hostId}
+                                trayShowComputer={computer}
+                                trayShowBackground={!showFloatingBoard && !swarmDirect}
+                              />
+                            </EachVisit>
                           )}
                         </div>
                       ) : (
@@ -927,7 +930,9 @@ function SessionBody({
             />
           )}
         </AnimatePresence>
-        <Announcer summary={summary} name={name} />
+        <EachVisit>
+          <Announcer summary={summary} name={name} />
+        </EachVisit>
         <PausedTitle pause={waitingPause.keys} />
         {sides && <SideChats sessionId={sessionId} connected={!away} />}
       </div>

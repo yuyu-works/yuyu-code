@@ -1079,7 +1079,7 @@ export class Projects {
    * open instead, unless `asNew`, since the folder may be where theirs went. `within` names the
    * project to open when several have the folder, by its own.
    */
-  async add(value: string, options?: OpenOptions): Promise<Project> {
+  async add(value: string, options?: OpenOptions & { drivePath?: string }): Promise<Project> {
     let trimmedName: string | undefined
     if (options?.name !== undefined) {
       trimmedName = options.name.trim()
@@ -1089,7 +1089,9 @@ export class Projects {
     }
     const canonical = await this.resolveDirectory(value)
     const mappedRoot =
-      this.deps.platform === 'win32' ? deriveMappedDriveRoot(value, canonical) : null
+      this.deps.platform === 'win32'
+        ? deriveMappedDriveRoot(options?.drivePath ?? value, canonical)
+        : null
     // One at a time for a folder, so the next finds the project this one makes.
     const record = await this.adding.run(this.key(canonical), () =>
       this.openOrCreate(canonical, trimmedName, mappedRoot, options),
@@ -1239,22 +1241,17 @@ export class Projects {
 
   /** The stored project for a primary path that may no longer exist, matched without realpath. */
   matchPrimary(value: string): ProjectRecord {
-    if (!isAbsolutePath(value, this.deps.platform)) {
-      throw invalidParams('path must be an absolute path')
-    }
-    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
-    const record = this.findPrimary(api.resolve(value))
-    if (!record) throw missingProject(value)
-    return record
+    return this.match(value, true)
   }
 
   /** The stored project for a path (primary or additional) that may no longer exist. */
-  match(value: string): ProjectRecord {
+  match(value: string, primaryOnly = false): ProjectRecord {
     if (!isAbsolutePath(value, this.deps.platform)) {
       throw invalidParams('path must be an absolute path')
     }
     const api = this.deps.platform === 'win32' ? path.win32 : path.posix
-    const record = this.find(api.resolve(value))
+    const resolved = api.resolve(value)
+    const record = primaryOnly ? this.findPrimary(resolved) : this.find(resolved)
     if (!record) throw missingProject(value)
     return record
   }

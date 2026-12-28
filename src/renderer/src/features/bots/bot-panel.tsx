@@ -95,6 +95,7 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { droppedFiles } from '@renderer/features/files/upload'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -104,6 +105,7 @@ import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@rendere
 import { botHost, errorMessage, host } from '@renderer/lib/host'
 import { hostWords, waitingWords } from '@renderer/lib/host-words'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -518,7 +520,12 @@ export const BotProfileColumn = memo(function BotProfileColumn({
     if (view !== 'space') return
     event.preventDefault()
     setDragOver(false)
-    const files = [...event.dataTransfer.files].filter((file) => file.size > 0 || file.type)
+    const incoming = droppedFiles(event.dataTransfer)
+    const hasFolders = incoming.some((item) => item.folder)
+    const files = incoming.filter((item) => !item.folder).map((item) => item.file)
+    if (hasFolders) {
+      toast(i18n.t('files:upload.noFolders'), undefined, { tone: 'warning' })
+    }
     if (files.length === 0) return
     let added = 0
     for (const file of files) {

@@ -1,3 +1,4 @@
+import * as mappedPaths from './mapped-paths'
 import { mapConfig, mapSessionUpdate } from './acp/mapper'
 import { execFileSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -20,6 +21,7 @@ import { PassThrough } from 'node:stream'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
+import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
 import { botSessionTitle, DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
 import { FailedTurnRetry } from '@shared/continue-turn'
 import type { ContextBreakdown, ContextReport } from '@shared/context'
@@ -184,6 +186,7 @@ function manager(
     file?: SessionManagerDeps['file']
     userDataPath?: string
     platform?: Platform
+    mappedDriveResolver?: mappedPaths.MappedDriveResolver
     appVersion?: string
     hostId?: string
     agents?: Record<string, unknown>
@@ -247,6 +250,7 @@ function manager(
   const rootDir = extra.dataDir ?? dir
   const deps = {
     platform: extra.platform ?? 'darwin',
+    mappedDriveResolver: extra.mappedDriveResolver,
     ...(extra.appVersion !== undefined ? { appVersion: extra.appVersion } : {}),
     ...(extra.hostId ? { hostId: extra.hostId } : {}),
     agents: {
@@ -6338,13 +6342,18 @@ describe('agent-given session titles', () => {
 })
 
 describe('agent-started turns and empty turn_end deduplication', () => {
-  async function claudeSetup(options?: { wakeupHandoffMs?: number }) {
+  async function claudeSetup(
+    options?: { wakeupHandoffMs?: number },
+    host?: { platform: Platform; projects: Projects; resolver: mappedPaths.MappedDriveResolver },
+  ) {
     const sdkDir = await mkdtemp(path.join(dir, 'claude-sdk-turn-end-'))
     const entry = path.join(sdkDir, 'sdk.mjs')
     await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
     const sdk = new FakeClaudeSdk()
+    const spawned: (string | undefined)[] = []
     const connection = claudeSdkDriver(async () => sdk, options).connect({
       def: CLAUDE_CODE,
+      platform: host?.platform,
       hooks: {
         traffic: () => {},
         account: () => {},
@@ -6360,7 +6369,10 @@ describe('agent-started turns and empty turn_end deduplication', () => {
       },
       env: { PATH: '/usr/bin', HOME: dir },
       claudeSettingsDir: path.join(sdkDir, 'settings'),
-      spawn: () => new FakeChild() as never,
+      spawn: ({ cwd }) => {
+        spawned.push(cwd)
+        return new FakeChild() as never
+      },
     })
     const init = await connection.initialize('1.0.0')
     const runtime = { agentId: 'claude-code' as const, kettu: false, init, connection }
@@ -6374,10 +6386,131 @@ describe('agent-started turns and empty turn_end deduplication', () => {
       runtime: () => runtime,
       ensureReady: async () => runtime,
     }
-    const { sessions } = manager({}, { agents })
+    const { sessions } = manager(host?.projects, {
+      agents,
+      platform: host?.platform,
+      mappedDriveResolver: host?.resolver,
+    })
     await sessions.load()
-    return { sdk, connection, sessions }
+    return { sdk, connection, sessions, spawned }
   }
+
+  const unc = '\\\\server\\share\\repo'
+  async function mappedClaude(share = 'share') {
+    const projects = new Projects({
+      file: projectsFile(dir, log),
+      platform: 'win32',
+      realpath: async (folder) =>
+        folder.replace(/^[YZ]:\\/i, '\\\\?\\UNC\\server\\' + share + '\\'),
+      isDirectory: async () => true,
+    })
+    await projects.load()
+    const resolver = new mappedPaths.MappedDriveResolver({
+      platform: 'win32',
+      realpath: (value) => projects.resolveDirectory(value),
+    })
+    const check = vi
+      .spyOn(mappedPaths, 'recheckLaunchCwd')
+      .mockImplementation(
+        async (cwd, canonical) => (await resolver.resolveExistingLaunchCwd(cwd, canonical)).cwd,
+      )
+    cleanups.push(() => {
+      check.mockRestore()
+    })
+    const host = await claudeSetup(undefined, { platform: 'win32', projects, resolver })
+    cleanups.push(() => {
+      host.connection.close()
+      projects.dispose()
+    })
+    return { ...host, projects }
+  }
+
+  it('starts Claude Code on the mapped drive while keeping the UNC project identity (#11463)', async () => {
+    const { sdk, sessions, spawned, projects } = await mappedClaude()
+    const id = await sessions.startFromTool(EXTERNAL_MCP_STARTER, {
+      agentId: 'claude-code',
+      projectPath: 'Z:/work/../repo/',
+      prompt: 'Read your project instructions',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    expect(sessions.summary(id).projectPath).toBe(unc)
+    await projects.add(unc)
+    expect(projects.list().map((project) => project.path)).toEqual([unc])
+    expect(spawned[0]).toBe('Z:\\repo')
+    expect(sdk.queries[0]?.options.cwd).toBe('Z:\\repo')
+    await sessions.flush()
+    await projects.flush()
+    expect((await sessionsFile(dir, log).load()).sessions[0]).toMatchObject({
+      projectPath: unc,
+      launchCwd: 'Z:\\repo',
+    })
+    expect((await projectsFile(dir, log).load()).projects[0]).toMatchObject({
+      path: unc,
+      mappedPath: 'Z:\\repo',
+    })
+  })
+
+  it('keeps the mapped drive of a prepared session and its children after reopening the share', async () => {
+    const { sessions, spawned, projects } = await mappedClaude()
+    const { path: projectPath } = await projects.add('Z:\\repo', { own: true })
+    await projects.flush()
+    await projects.load()
+    const params = { projectPath, agentId: 'claude-code' as const }
+    const prepared = await sessions.prepare(params, 'window')
+    const parent = await sessions.create({ ...params, preparedId: prepared.id }, 'window')
+    expect(parent.id).toBe(prepared.id)
+    expect(spawned[0]).toBe('Z:\\repo')
+    await projects.add('Y:\\repo', { own: true })
+    const child = await sessions.startFromTool(parent.id, {
+      prompt: 'Check the project',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(sessions.summary(child).status).toBe('ready'))
+    expect(spawned[1]).toBe('Z:\\repo')
+    await sessions.create(params)
+    expect(spawned[2]).toBe('Y:\\repo')
+    expect(projects.known()).toHaveLength(1)
+    await sessions.create({
+      ...params,
+      existingWorktree: { path: dir, branch: 'feature', base: 'main', baseOid: 'a'.repeat(40) },
+    })
+    expect(spawned[3]).toBe(dir)
+  })
+
+  it.each([
+    ['share', 'Z:\\repo'],
+    ['other', unc],
+  ])('rechecks the mapped drive when resuming with Z: mapped to %s', async (share, expected) => {
+    const first = await mappedClaude()
+    const parent = await first.sessions.create({ agentId: 'claude-code', projectPath: 'C:\\local' })
+    const id = await first.sessions.startFromTool(parent.id, {
+      projectPath: 'Z:\\repo',
+      prompt: 'Check the project',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(first.sessions.summary(id).status).toBe('ready'))
+    expect(first.spawned.slice(0, 2)).toEqual(['C:\\local', 'Z:\\repo'])
+    const sessionId = first.sessions.summary(id).acpSessionId!
+    await first.sessions.flush()
+    first.connection.close()
+    const next = await mappedClaude(share)
+    next.sdk.history.set(sessionId, [
+      {
+        type: 'user',
+        uuid: 'u1',
+        session_id: sessionId,
+        parent_tool_use_id: null,
+        message: { content: 'Check the project' },
+      },
+    ])
+    await next.sessions.open(id)
+    expect(next.spawned[0]).toBe(expected)
+    expect(next.sdk.last.options.resume).toBe(sessionId)
+  })
 
   function fakeAgentHarness() {
     const targets = new Map<string, SessionTarget>()

@@ -260,7 +260,11 @@ import {
   type ModeRank,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
+import {
+  decodeProviderModelChoice,
+  moveProviderRefs,
+  type ProviderMoved,
+} from '@shared/agent-providers'
 import type { PortErrorCode } from '@shared/port-rpc'
 import { NEAR_PERCENT } from '@shared/plan-limits'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
@@ -7077,13 +7081,13 @@ export class BotManager {
     return { status: 'created' }
   }
 
-  /** Points Bots and the starts of their chats at a provider's new id. */
-  async moveProvider(fromId: string, toId: string): Promise<void> {
+  /** Points Bots and the starts of their chats at the new ids of a provider and its models. */
+  async moveProvider({ fromId, toId, models }: ProviderMoved): Promise<void> {
     await this.load()
     for (const botId of [...this.bots.keys()]) {
       const bot = this.bots.get(botId)
       if (!bot) continue
-      const next = moveProviderRefs(bot, fromId, toId)
+      const next = moveProviderRefs(bot, fromId, toId, models)
       if (next === bot) continue
       this.bots.set(bot.id, next)
       await this.persistBot(bot.id)
