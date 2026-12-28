@@ -3079,12 +3079,15 @@ export struct SessionDetailPage {
                 continuesAt: this.effectiveLimitContinuesAt(),
                 canSwitchAgent: this.switchAgentChoices().targets.length > 0,
                 backup: this.limitBackup(),
+                failure: this.currentFailure(),
                 retrying: this.noticeActionBusy,
                 palette: this.palette,
                 lang: this.strings.language,
                 textSizeIndex: this.store.textSizeIndex,
                 onSwitchAgent: (): void => this.openSwitchAgentPicker('limit_card'),
-                onRetryWithBackup: (backup: LimitBackupAccount): void => { void this.handleRetryWithBackup(backup, this.currentFailure()); },
+                onRetryWithBackup: (backup: LimitBackupAccount, failure?: RetryTarget): void => {
+                  void this.handleRetryWithBackup(backup, failure);
+                },
                 onViewUsage: (): void => this.onOpenUsage(this.resolvedHostId()),
                 onContinueCancelled: (): void => { this.continueCancelledLocally = true; },
               });
