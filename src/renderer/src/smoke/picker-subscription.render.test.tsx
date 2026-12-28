@@ -75,6 +75,39 @@ describe('New session subscription picker', () => {
     expect(tag('2026-02-05')).toBeNull()
   })
 
+  it.each([
+    ['en', 'Stopped', 'Expected to end today', 'Ends in 1 day'],
+    ['zh-CN', '已停', '约在今天到期', '1 天后到期'],
+  ] as const)('uses the account list labels in %s', async (language, stop, estimated, exact) => {
+    await applyLanguage(language)
+    const tag = (subscription: AgentStatus['subscription']) =>
+      pickerSubscriptionTag(
+        profile('claude-code', { subscription }),
+        now,
+        i18n.getFixedT(language, 'agents'),
+      )
+    expect(tag(stopped)).toMatchObject({ subscription: 'stopped', text: stop })
+    expect(tag({ renews: false, date: { day: '2026-01-28', source: 'estimated' } })).toMatchObject({
+      subscription: 'soon',
+      text: estimated,
+    })
+    expect(tag({ renews: false, date: { day: '2026-01-29', source: 'exact' } })).toMatchObject({
+      subscription: 'soon',
+      text: exact,
+    })
+  })
+
+  it('rejects an invalid day even when it would roll over into the next week', () => {
+    const subscription = { renews: false, date: { day: '2026-01-32', source: 'user' } } as const
+    expect(
+      pickerSubscriptionTag(
+        profile('claude-code', { subscription }),
+        now,
+        i18n.getFixedT('en', 'agents'),
+      ),
+    ).toBeNull()
+  })
+
   it('offers only distinct, usable accounts of the same harness', () => {
     const source = profile('claude-code', { subscription: stopped })
     const spare = profile('claude-code~spare')

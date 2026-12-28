@@ -10,13 +10,6 @@
     "failed": "失败"
   },
   "pickerSubscription": {
-    "stopped": "已停",
-    "today": "今天到期",
-    "tomorrow": "明天到期",
-    "days": "{{count}} 天后到期",
-    "aboutToday": "约今天到期",
-    "aboutTomorrow": "约明天到期",
-    "aboutDays": "约 {{count}} 天后到期",
     "title": "这个订阅停了",
     "seenToday": "今天 {{time}}",
     "seenYesterday": "昨天 {{time}}",
@@ -56,6 +49,14 @@
       "choose": "选择可执行文件…",
       "useFound": "改用 PATH 中的"
     }
+  },
+  "subscriptionState": {
+    "stopped": "已停",
+    "since": "{{date}}停的",
+    "ends_zero": "今天到期",
+    "ends_other": "{{count}} 天后到期",
+    "estimated_zero": "约在今天到期",
+    "estimated_other": "约 {{count}} 天后到期"
   },
   "copy": {
     "chosen": "你选的程序",

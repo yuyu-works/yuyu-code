@@ -2,20 +2,20 @@ import type { TFunction } from 'i18next'
 import { useLayoutEffect, useRef, type FocusEvent } from 'react'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import { resolveAgentDefaultProviderView, type AgentProvidersConfig } from '@shared/agent-providers'
-import { endsSoon } from '@shared/agent-subscription'
+import { endsSoon, isCalendarDay } from '@shared/agent-subscription'
 import { planAccountKeys } from '@shared/plan-accounts'
 import { holdingLimit, limitsHoldingModel } from '@shared/plan-limits'
 import type { ModelProvider } from '@shared/providers'
 import { localDay } from '@shared/remote/relay-report'
 import { tightestLimit } from '@shared/session-groups'
-import { eligibleForExpiry } from '@shared/subscription-expiry'
+import { eligibleForExpiry, type ExpiryEvent } from '@shared/subscription-expiry'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { daysBefore } from '@renderer/lib/format'
 import { newestLimits, type PlanReading } from '@renderer/lib/plan-readings'
 import type { AgentTag } from './agent-tag'
 import { agentNeed } from './start-options'
 
-export type PickerTag = AgentTag & { subscription?: 'stopped' | 'soon' }
+export type PickerTag = AgentTag & { subscription?: ExpiryEvent['level'] }
 
 /** Keep Escape on the picker when a live stop removes the focused list. */
 export function useStoppedListFocus(stopped: boolean, focusRail: () => void) {
@@ -55,22 +55,20 @@ export function pickerSubscriptionTag(
     return {
       ...base,
       subscription: 'stopped',
-      text: t('pickerSubscription.stopped'),
+      text: t('subscriptionState.stopped'),
       tone: 'danger',
     }
   }
   if (status.credentialExpired || status.signIn === 'required') return null
   const { date } = plan
-  if (!date || !endsSoon(plan, localDay(now)) || agentNeed(status)) return null
+  if (!date || !isCalendarDay(date.day) || !endsSoon(plan, localDay(now)) || agentNeed(status))
+    return null
   // The host sends a calendar day. Parsing midnight UTC would move it back a day west of UTC.
   const count = daysBefore(now, Date.parse(`${date.day}T12:00:00`))
-  const estimated = date.source === 'estimated'
   const text =
-    count === 0
-      ? t(estimated ? 'pickerSubscription.aboutToday' : 'pickerSubscription.today')
-      : count === 1
-        ? t(estimated ? 'pickerSubscription.aboutTomorrow' : 'pickerSubscription.tomorrow')
-        : t(estimated ? 'pickerSubscription.aboutDays' : 'pickerSubscription.days', { count })
+    date.source === 'estimated'
+      ? t('subscriptionState.estimated', { count })
+      : t('subscriptionState.ends', { count })
   return { ...base, subscription: 'soon', text, tone: 'attention' }
 }
 
