@@ -1991,6 +1991,7 @@ class HostModel(
                 )
             }
             updateTrackerState { it.connectionChanged(connected = false, nowMs = nowMs()) }
+            app?.subscriptionAlerts?.disconnected(id)
             app?.onHostDisconnectedForPairing(id)
             if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
                 app?.onHostNeedsOfflineAutoHeal(this)
@@ -2494,7 +2495,11 @@ class HostModel(
                     if (hostLoad != null) {
                         recordLoad(hostLoad)
                     }
-                    HostAttention.fromEvent(parsed.json)?.let { app?.onAttention(this@HostModel, it) }
+                    if (parsed.type == "attention") {
+                        val session = HostAttention.fromEvent(parsed.json)
+                        if (session != null) app?.onAttention(this@HostModel, session)
+                        else app?.onSubscriptionAttention(this@HostModel, parsed.json)
+                    }
                     val adminEvent = (parsed.json as? JsonObject)?.let { HostAdminEvent.fromJson(it) }
                     when (adminEvent) {
                         is HostAdminEvent.UpdatesChanged -> applyUpdateStatus(adminEvent.status)
@@ -3599,6 +3604,15 @@ class HostModel(
             if (request == null) {
                 onAccepted()
                 app?.onRequestGone(this@HostModel, sessionId)
+                return@launch
+            }
+            val hasContext = when (request) {
+                is ThreadRequest.Permission -> request.tool.commandInput != null
+                is ThreadRequest.BotWorkRequest -> request.entry.commandInput != null
+                else -> false
+            }
+            if (allow && hasContext) {
+                onNotSent(YuyuStrings.t("Open Kettu to allow this request."))
                 return@launch
             }
             val decision = if (allow) "allow_once" else "reject_once"
@@ -5939,6 +5953,7 @@ class HostModel(
     }
 
     fun stop() {
+        app?.subscriptionAlerts?.disconnected(id)
         app?.onHostDisconnectedForPairing(id)
         refreshResetGeneration.incrementAndGet()
         sessionsSyncEpoch.incrementAndGet()

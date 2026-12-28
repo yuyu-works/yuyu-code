@@ -144,7 +144,7 @@ export function buildAgentDisplayRows(
       enabled: r.enabled,
       installed,
       busy,
-      canInstall: r.installMethods.length > 0 || !r.custom,
+      canInstall: r.manualSetup === undefined && (r.installMethods.length > 0 || !r.custom),
     });
   }
 

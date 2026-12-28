@@ -1131,6 +1131,7 @@ data class SessionSummary(
     val interrupted: SessionInterrupted? = null,
     /** Older hosts ignore switchAgent on Bot retries. Require explicit support from this session's host. */
     val canRetryBotWorkWithAgent: Boolean = false,
+    val supportsTargetedRetry: Boolean = false,
     val botWorkBackup: BotWorkBackup? = null,
     /**
      * True while the running turn only waits on background work. Every other phase reads as false,

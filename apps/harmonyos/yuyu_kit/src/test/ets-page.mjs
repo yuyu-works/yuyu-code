@@ -79,7 +79,7 @@ const forEach = (site) => (list, item, key = (value, index) => `${index}__${JSON
 };
 
 /** A name ArkUI brings: a component when called, a set of constants when read. */
-const builtIn = (name) => new Proxy(function () {}, {
+const builtIn = (name) => name === 'BuildProfile' ? { DEBUG: false } : new Proxy(function () {}, {
   apply: (_, __, args) => add(name, args),
   construct: () => ({}),
   get: (_, key) => `${name}.${String(key)}`,

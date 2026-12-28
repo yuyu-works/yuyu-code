@@ -6,6 +6,11 @@ import { harnessOf, type AgentId } from './agents'
 
 export type OwnServerRoute = 'http' | 'bridge'
 
+export function rejectsSessionMcp(agentId: AgentId): boolean {
+  const harness = harnessOf(agentId)
+  return harness === 'openclaw' || harness === 'profer'
+}
+
 /**
  * Null when nothing reaches it. `bridge` says whether this build has the bridge and the agent's
  * process has not refused it; whether the user has the server on for the agent is not asked here.
@@ -16,7 +21,7 @@ export function ownServerRoute(
   bridge: boolean,
 ): OwnServerRoute | null {
   // It refuses a session that names any server.
-  if (harnessOf(agentId) === 'openclaw') return null
+  if (rejectsSessionMcp(agentId)) return null
   if (takes.mcpHttp) return 'http'
   return takes.mcpStdio && bridge ? 'bridge' : null
 }

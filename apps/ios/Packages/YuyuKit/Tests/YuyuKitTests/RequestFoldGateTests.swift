@@ -113,6 +113,7 @@ import Testing
   @Test func allSevenFoldAndTruncationSurfacesWireFoldGateAndNoSilentCuts() throws {
     // 1. Multi-file / clipped diff in RequestCard & RequestCards & RequestDock.
     let requestCard = try read("YuyuCode/Requests/RequestCard.swift")
+    #expect(requestCard.contains("guard !askWhole, subject.reviewText != nil || !diffs.isEmpty"))
     #expect(requestCard.contains("AskedSubject.isDiffWhole("))
     #expect(requestCard.contains("AskedSpot(requestId: tool.permission?.requestId, whole: diffWhole)"))
     #expect(!requestCard.contains("case .permission(let tool) where tool.firstDiff == nil:"))
@@ -121,6 +122,7 @@ import Testing
     #expect(requestCard.contains("BotChangeDock(entry: e, host: host)"))
 
     let requestCards = try read("YuyuCode/Session/RequestCards.swift")
+    #expect(requestCards.contains("guard !askWhole, subject.reviewText != nil || !diffs.isEmpty"))
     #expect(!requestCards.contains("guard tool.firstDiff == nil else { return false }"))
     #expect(requestCards.contains("RequestFoldGate()"))
 

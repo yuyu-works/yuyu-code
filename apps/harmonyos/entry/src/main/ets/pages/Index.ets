@@ -3599,7 +3599,7 @@ struct Index {
       .height('100%')
       .backgroundColor(this.palette().app);
     } else if (route.kind === 'routine_detail') {
-      if (BuildProfile.DEBUG === true &&
+      if (BuildProfile.DEBUG &&
         routineCardsEnabled(AppStorage.get<string>('kettu_demo_launch'))) {
         YuyuRoutineCardPage({
           store: this.store,

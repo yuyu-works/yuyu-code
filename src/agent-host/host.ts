@@ -325,7 +325,7 @@ import {
 import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound, personalAgentV1DisabledError } from './errors'
-import { currentLocale, setLocale, t, tSettings, tSettingsEnglish } from './i18n'
+import { currentLocale, setLocale, t, tCatalog, tSettings, tSettingsEnglish } from './i18n'
 import { answerFileList, FilesService } from './files'
 import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
@@ -4296,6 +4296,7 @@ export class AgentHost {
               : record && this.sendsEveryTool(record) // yuyu
                 ? 'lean'
                 : this.agents.toolListing(agentId)
+          if (harnessOf(agentId) === 'profer') return tCatalog('yuyu:agent.proferCapabilities')
           if (harnessOf(agentId) === 'openclaw') return t('agent.openclawCapabilities')
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
@@ -12668,7 +12669,7 @@ export class AgentHost {
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           ...(beforeOffset !== undefined ? { beforeOffset } : {}),
         }),
-      'sessions.retry': async ({ sessionId, switchAgent, startOver }, { portId }) => {
+      'sessions.retry': async ({ sessionId, switchAgent, startOver, failure }, { portId }) => {
         if (sessions.isBotWork(sessionId)) {
           if (this.retryingBotWork.has(sessionId))
             throw new HostError('busy', t('session.botWork.readOnly'))
@@ -12681,9 +12682,12 @@ export class AgentHost {
             const rearm = home ? await this.rearmRemoteWork(home, sessionId, attempt) : null
             try {
               const started = await this.userSends.run(sessionId, () =>
-                sessions.retryBotWork(sessionId, portId, switchAgent),
+                sessions.retryBotWork(sessionId, portId, switchAgent, failure),
               )
-              if (!started) await rearm?.rollback()
+              if (!started) {
+                await rearm?.rollback()
+                return 'skipped' as const
+              }
             } catch (error) {
               await rearm?.rollback()
               throw error
@@ -12695,7 +12699,7 @@ export class AgentHost {
         }
         sessions.assertUserWritable(sessionId)
         if (startOver) return sessions.startOver(sessionId, portId)
-        return sessions.retry(sessionId, portId, switchAgent)
+        return sessions.retry(sessionId, portId, switchAgent, failure)
       },
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
       'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {
