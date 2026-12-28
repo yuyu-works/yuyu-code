@@ -1466,7 +1466,9 @@ export async function handleBotRemoteCall(params: {
           ok: false,
           code: 'offline',
           message: `Host ${call.hostId} is offline.`,
-          ...(call.kind === 'send_session' ? { unsent: true as const } : {}),
+          ...(call.kind === 'send_session' || call.kind === 'move_bot'
+            ? { unsent: true as const }
+            : {}),
         }
       }
     }

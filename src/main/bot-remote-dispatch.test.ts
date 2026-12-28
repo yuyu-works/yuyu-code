@@ -2038,6 +2038,19 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(callHost.mock.calls.map(([, method]) => method)).toEqual(['sessions.toolSend'])
   })
 
+  it('marks a Bot move as unsent when its destination is offline before dispatch', async () => {
+    const callHost = vi.fn()
+    const answer = await handleBotRemoteCall({
+      call: { kind: 'move_bot', hostId: OFFLINE_HOST_ID, bundle: sampleMoveBundle },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(answer).toMatchObject({ ok: false, code: 'offline', unsent: true })
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
   it('目标主机离线时返回 offline，并准确映射纯对象 PortError 避免出现 [object Object] 或误报离线', async () => {
     const callHost = vi.fn()
     const offline = await handleBotRemoteCall({
