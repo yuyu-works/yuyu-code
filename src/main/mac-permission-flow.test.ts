@@ -53,7 +53,8 @@ describe('Mac permission sequence', () => {
     expect(flow.tick(1850, 'front', { ...missing, [screen]: true })).toBe('open')
     expect(flow.state).toMatchObject({ stage: 'guide', permission: control, index: 2 })
     flow.observe(granted, 2000)
-    expect(flow.tick(3500, 'front')).toBe('wait')
+    expect(flow.tick(3500, 'front')).toBe('check')
+    expect(flow.tick(3500, 'front', granted)).toBe('wait')
     expect(flow.state?.stage).toBe('done')
     expect(flow.tick(5400, 'front')).toBe('return')
   })
@@ -61,14 +62,14 @@ describe('Mac permission sequence', () => {
     const flow = new PermissionFlow(control, true, missing, 0)
     flow.observe(granted, 100)
     expect(flow.state?.next).toBeUndefined()
-    flow.tick(1600, 'front')
+    flow.tick(1600, 'front', granted)
     expect(flow.tick(3500, 'hidden')).toBe('close')
   })
   it('requires a fresh answer for both permissions before showing all allowed', () => {
     const flow = new PermissionFlow(screen, true, { [screen]: true }, 0)
     flow.observe({ [control]: true }, 100)
-    expect(flow.state?.stage).toBe('guide')
-    flow.observe({ [screen]: false, [control]: true }, 200)
+    expect(flow.state?.stage).toBe('granted')
+    flow.tick(1600, 'hidden', { [screen]: false, [control]: true })
     expect(flow.state).toMatchObject({ stage: 'granted', next: screen, count: 2 })
     expect(flow.tick(1700, 'front', { [control]: true, [screen]: false })).toBe('open')
     flow.observe(granted, 1800)
@@ -105,4 +106,57 @@ it('accepts IPC only from the live permission page main frame', () => {
   expect(ownsPermissionFrame(null, event, page)).toBe(false)
   frame.url = 'main'
   expect(ownsPermissionFrame(owner, event, page)).toBe(false)
+})
+
+describe('final permission checks', () => {
+  it.each([true, false])('checks again and stays on a revoked current item (both=%s)', (both) => {
+    const flow = new PermissionFlow(screen, both, missing, 0)
+    flow.observe(granted, 0)
+    expect(flow.tick(1500, 'front')).toBe('check')
+    expect(flow.tick(1500, 'front', missing)).toBe('wait')
+    expect(flow.state).toMatchObject({ stage: 'guide', permission: screen })
+    flow.observe(granted, 2000)
+    flow.tick(3500, 'front', granted)
+    expect(flow.state?.stage).toBe('done')
+  })
+
+  it.each([true, false])('retries unknown grants three times (both=%s)', (both) => {
+    const flow = new PermissionFlow(screen, both, missing, 0)
+    flow.observe(granted, 0)
+    const partial = both ? { [screen]: true } : {}
+    for (const now of [1500, 3000]) {
+      expect(flow.tick(now, 'front', partial)).toBe('wait')
+      expect(flow.state?.stage).toBe('granted')
+      expect(flow.tick(now + 1499, 'front')).toBe('wait')
+    }
+    expect(flow.tick(4500, 'front', partial)).toBe('close')
+    expect(flow.state).toBeNull()
+  })
+
+  it('waits for Settings and checks again on return before changing pages', () => {
+    const flow = new PermissionFlow(screen, true, missing, 0)
+    flow.observe({ [screen]: true }, 0)
+    expect(flow.tick(1500, 'unknown', { [screen]: true })).toBe('wait')
+    expect(flow.tick(3000, 'sheet')).toBe('wait')
+    expect(flow.tick(4500, 'front')).toBe('check')
+    expect(flow.tick(4600, 'front', missing)).toBe('wait')
+    expect(flow.state?.permission).toBe(screen)
+    flow.observe({ [screen]: true }, 5000)
+    expect(flow.tick(6500, 'front', { [screen]: true })).toBe('open')
+  })
+
+  it('abandons an automatic page change after five seconds without placement', () => {
+    const flow = new PermissionFlow(screen, true, missing, 0)
+    flow.observe({ [screen]: true }, 0)
+    expect(flow.tick(1500, 'unknown')).toBe('wait')
+    expect(flow.tick(6499, 'unknown')).toBe('wait')
+    expect(flow.tick(6500, 'unknown')).toBe('close')
+  })
+
+  it('treats a stale front sample as unknown on return', () => {
+    const flow = new PermissionFlow(control, false, missing, 0)
+    flow.observe(granted, 0)
+    flow.tick(1500, 'front', granted)
+    expect(flow.tick(3400, 'front', undefined, 2300)).toBe('close')
+  })
 })

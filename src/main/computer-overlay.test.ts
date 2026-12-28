@@ -81,7 +81,9 @@ const mocks = vi.hoisted(() => {
 
   return {
     appEmitter,
-    open: vi.fn(async () => {}),
+    open: vi.fn<
+      (kind: string, options: { active: () => boolean; checked?: boolean }) => Promise<void>
+    >(async () => {}),
     drag: vi.fn(async () => true),
     stop: vi.fn(),
     recording: vi.fn(async () => false),
@@ -173,7 +175,7 @@ vi.mock('./window', () => ({
 
 vi.mock('./computer-use', () => ({
   requestComputerPermission: mocks.open,
-  probeScreenRecording: mocks.recording,
+  screenRecording: { fresh: mocks.recording },
   mayRecordScreen: vi.fn(),
 }))
 vi.mock('./file-access', () => ({ startYuyuAppDrag: mocks.drag }))
@@ -242,7 +244,9 @@ describe('ComputerOverlay', () => {
   })
 
   describe('permission panel boundary', () => {
+    let settings = structuredClone(DEFAULT_SETTINGS)
     beforeEach(() => {
+      settings = structuredClone(DEFAULT_SETTINGS)
       vi.useFakeTimers()
       vi.stubGlobal(
         'process',
@@ -252,7 +256,7 @@ describe('ComputerOverlay', () => {
         }),
       )
       mocks.monitor.mockReturnValue(mocks.stop)
-      permissionHandlers({ get: () => DEFAULT_SETTINGS } as never, () => null)
+      permissionHandlers({ get: () => settings } as never, () => null)
     })
     afterEach(() => {
       mocks.appEmitter.emit('will-quit')
@@ -288,7 +292,10 @@ describe('ComputerOverlay', () => {
       expect(mocks.open).not.toHaveBeenCalled()
       mocks.ipcEmitter.emit(PANEL.height, owner, 100)
       await ready
-      expect(mocks.open).toHaveBeenCalledWith('screen-recording', { direct: true })
+      expect(mocks.open).toHaveBeenCalledWith(
+        'screen-recording',
+        expect.objectContaining({ direct: true }),
+      )
       await requestMacPermission(request)
       expect(mocks.createdWindows).toHaveLength(1)
       expect(win.showInactive).toHaveBeenCalledOnce()
@@ -316,7 +323,10 @@ describe('ComputerOverlay', () => {
       const win = mocks.createdWindows[0]!
       mocks.ipcEmitter.emit(PANEL.height, makeEvent(win), 100)
       await ready
-      expect(mocks.open).toHaveBeenCalledWith('screen-recording', { direct: false })
+      expect(mocks.open).toHaveBeenCalledWith(
+        'screen-recording',
+        expect.objectContaining({ direct: false }),
+      )
       const [sample] = mocks.monitor.mock.calls[0]!
       sample({ visibility: 'hidden' })
       expect(win.visible).toBe(false)
@@ -334,11 +344,66 @@ describe('ComputerOverlay', () => {
       expect(vi.getTimerCount()).toBe(0)
     })
 
+    it.each(['close', 'replace', 'quit'])(
+      'cancels a pending system request on %s',
+      async (action) => {
+        vi.stubGlobal(
+          'process',
+          Object.create(process, { getSystemVersion: { value: () => '27.3' } }),
+        )
+        const answer = Promise.withResolvers<void>()
+        const opened = vi.fn()
+        mocks.open.mockImplementationOnce(async (_, options) => {
+          await answer.promise
+          if (options.active()) opened()
+        })
+        const ready = requestMacPermission({ permission: 'screen-recording', both: false })
+        const win = mocks.createdWindows[0]!
+        mocks.ipcEmitter.emit(PANEL.height, makeEvent(win), 100)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(mocks.open.mock.calls[0]?.[1].checked).toBe(false)
+        if (action === 'close') mocks.ipcEmitter.emit(PANEL.close, makeEvent(win))
+        if (action === 'replace')
+          await requestMacPermission({ permission: 'accessibility', both: false })
+        if (action === 'quit') mocks.appEmitter.emit('will-quit')
+        answer.resolve()
+        await ready
+        expect(opened).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each([
+      [true, true],
+      [true, false],
+      [false, true],
+    ])('checks both remote switches before promising control (%s, %s)', async (remote, desktop) => {
+      settings.remote.enabled = remote
+      settings.remoteDesktop.enabled = desktop
+      mocks.trusted.mockReturnValue(true)
+      const ready = requestMacPermission({
+        permission: 'screen-recording',
+        both: true,
+        remote: vi.fn(),
+      })
+      const win = mocks.createdWindows[0]!
+      mocks.ipcEmitter.emit(PANEL.height, makeEvent(win), 100)
+      await ready
+      mocks.recording.mockResolvedValue(true)
+      await vi.advanceTimersByTimeAsync(3400)
+      expect(win.webContents.send).toHaveBeenLastCalledWith(
+        PANEL.state,
+        expect.objectContaining({ stage: 'done', remoteDesktop: remote && desktop }),
+      )
+    })
+
     it('keeps the original prompt when the panel cannot render', async () => {
       const pending = requestMacPermission({ permission: 'accessibility', both: false })
       await vi.advanceTimersByTimeAsync(5001)
       await pending
-      expect(mocks.open).toHaveBeenCalledWith('accessibility', { direct: false })
+      expect(mocks.open).toHaveBeenCalledWith(
+        'accessibility',
+        expect.objectContaining({ direct: false }),
+      )
       expect(mocks.createdWindows[0]!.destroyed).toBe(true)
       expect(mocks.monitor).not.toHaveBeenCalled()
     })
@@ -611,7 +676,9 @@ describe('ComputerOverlay', () => {
   })
 
   describe('remote pointer input over the label (#6119)', () => {
+    let settings = structuredClone(DEFAULT_SETTINGS)
     beforeEach(() => {
+      settings = structuredClone(DEFAULT_SETTINGS)
       vi.useFakeTimers()
     })
     afterEach(() => {

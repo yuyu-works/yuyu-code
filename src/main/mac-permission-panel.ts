@@ -34,7 +34,7 @@ import { loadRenderer, rendererPage } from './renderer'
 import { createOverlayWindow, currentWindow } from './window'
 
 const log = createLogger('mac-permission-panel')
-type RemoteRequest = (kind: RemoteDesktopPermissionKind) => Promise<void>
+type RemoteRequest = (kind: RemoteDesktopPermissionKind, active?: () => boolean) => Promise<void>
 interface Request {
   permission: MacPermission
   both: boolean
@@ -43,6 +43,8 @@ interface Request {
 }
 
 let panel: PermissionPanel | undefined
+let fallback: Request | undefined
+let canControl = () => false
 let reduceMotion = () => false
 let refreshScreen: () => Promise<void>
 
@@ -50,6 +52,10 @@ export function permissionHandlers(
   settings: SettingsStore,
   desktop: () => RemoteDesktopHostService | null,
 ) {
+  canControl = () => {
+    const file = settings.get()
+    return file.remote.enabled && file.remoteDesktop.enabled
+  }
   configurePermissionPanel(
     () => settings.get().appearance.reduceMotion === 'always',
     async () => desktop()?.screenPermissionGranted(),
@@ -65,7 +71,10 @@ function configurePermissionPanel(reduced: () => boolean, refresh: () => Promise
   if (process.platform !== 'darwin') return
   reduceMotion = reduced
   refreshScreen = refresh
-  app.on('will-quit', () => panel?.close())
+  app.on('will-quit', () => {
+    fallback = undefined
+    panel?.close()
+  })
   const own = (event: IpcMainEvent | IpcMainInvokeEvent) =>
     ownsPermissionFrame(panel?.contents() ?? null, event, rendererPage)
   ipcMain.on(channels.close, (event) => {
@@ -104,13 +113,19 @@ async function openPane(
   request: Request,
   kind: MacPermission,
   direct: boolean,
+  current: () => boolean,
   grants?: Grants,
 ): Promise<void> {
-  if (request.enabled?.() === false) return
+  const active = () => current() && request.enabled?.() !== false
+  if (!active()) return
   if (kind === 'full-disk-access') return openFullDiskAccessSettings()
   if (request.remote && !direct)
-    return request.remote(kind === 'screen-recording' ? 'screenRecording' : 'accessibility')
-  return requestComputerPermission(kind, { direct, ...(grants && { checked: grants[kind] }) })
+    return request.remote(kind === 'screen-recording' ? 'screenRecording' : 'accessibility', active)
+  return requestComputerPermission(kind, {
+    direct,
+    active,
+    ...(grants && { checked: grants[kind] }),
+  })
 }
 
 async function check(request: Request): Promise<Grants> {
@@ -120,7 +135,10 @@ async function check(request: Request): Promise<Grants> {
       if (kind === 'screen-recording') grants[kind] = await screenRecording.fresh()
       else if (kind === 'accessibility')
         grants[kind] = systemPreferences.isTrustedAccessibilityClient(false)
-      else grants[kind] = (await fullDiskAccessStatus()) === 'granted'
+      else {
+        const status = await fullDiskAccessStatus()
+        if (status !== 'unknown') grants[kind] = status === 'granted'
+      }
     } catch {
       // No answer. Leave this step pending.
     }
@@ -128,13 +146,23 @@ async function check(request: Request): Promise<Grants> {
   return grants
 }
 
+async function withoutPanel(request: Request): Promise<void> {
+  fallback = request
+  try {
+    await openPane(request, request.permission, false, () => fallback === request)
+  } finally {
+    if (fallback === request) fallback = undefined
+  }
+}
+
 export async function requestMacPermission(request: Request): Promise<void> {
   if (process.platform !== 'darwin') return
+  fallback = undefined
   try {
     panel ??= new PermissionPanel()
   } catch (error) {
     log.error('Could not create the permission panel', error)
-    return openPane(request, request.permission, false)
+    return withoutPanel(request)
   }
   return panel.start(request)
 }
@@ -150,6 +178,7 @@ class PermissionPanel {
   private request?: Request
   private flow?: PermissionFlow
   private target: BrowserWindow | null = null
+  private sampledAt = 0
   private settings: SettingsWindow = { visibility: 'unknown' }
   private stopWatch?: () => void
   private timer?: ReturnType<typeof setInterval>
@@ -252,8 +281,9 @@ class PermissionPanel {
       Boolean(this.request?.remote) === Boolean(request.remote) &&
       this.flow?.repeat(request.permission, request.both, Date.now())
     ) {
-      if (this.flow.state?.stage === 'guide' && !this.opening)
-        await openPane(request, this.flow.state.permission, true)
+      const current = this.request
+      if (this.flow.state?.stage === 'guide' && !this.opening && current)
+        await openPane(current, this.flow.state.permission, true, () => this.request === current)
       return
     }
     this.target = currentWindow()
@@ -268,12 +298,13 @@ class PermissionPanel {
       if (this.request !== request) return
       this.close()
       log.error('Permission panel unavailable', error)
-      return openPane(request, request.permission, false)
+      return withoutPanel(request)
     }
     if (this.request !== request) return
+    if (request.enabled?.() === false) return this.close()
     if (grants['screen-recording']) this.refreshRecording()
     this.flow = new PermissionFlow(request.permission, request.both, grants, Date.now())
-    if (!this.flow.state || request.enabled?.() === false) return this.close()
+    if (!this.flow.state) return this.close()
     this.stopWatch ??= watchSettings(
       (snapshot) => {
         if (snapshot.released || snapshot.visibility === 'unknown') this.dragEnd?.()
@@ -283,6 +314,7 @@ class PermissionPanel {
           JSON.stringify(snapshot.bounds) !== JSON.stringify(this.settings.bounds)
         )
           this.flow?.touch(Date.now())
+        this.sampledAt = Date.now()
         this.settings = snapshot
         this.position()
       },
@@ -298,7 +330,13 @@ class PermissionPanel {
     if (!state) return
     this.opening = true
     try {
-      await openPane(request, state.permission, macPermissionFlow(this.version) === 'drag', grants)
+      await openPane(
+        request,
+        state.permission,
+        macPermissionFlow(this.version) === 'drag',
+        () => this.request === request,
+        grants,
+      )
       if (this.request !== request) return
       this.opening = false
       this.lastCheck = 0
@@ -316,7 +354,7 @@ class PermissionPanel {
     if (!flow || !request) return
     if (request.enabled?.() === false) return this.close()
     const now = Date.now()
-    const action = flow.tick(now, this.settings.visibility, fresh)
+    const action = flow.tick(now, this.settings.visibility, fresh, this.sampledAt)
     if (action === 'close' || action === 'return') {
       this.close()
       if (
@@ -347,6 +385,7 @@ class PermissionPanel {
     void check(request)
       .then((grants) => {
         if (this.flow !== flow) return
+        if (request.enabled?.() === false) return this.close()
         const before = flow.state
         const screenPending =
           before?.next === 'screen-recording' ||
@@ -384,7 +423,7 @@ class PermissionPanel {
       version: this.version,
       dark: nativeTheme.shouldUseDarkColors,
       reduceMotion: reduceMotion(),
-      remoteDesktop: !!request.remote,
+      remoteDesktop: !!request.remote && canControl(),
     }
     const key = JSON.stringify(state)
     if (key === this.lastDraw) return

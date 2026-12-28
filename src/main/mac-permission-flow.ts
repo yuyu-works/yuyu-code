@@ -73,6 +73,9 @@ export class PermissionFlow {
   state: PermissionProgress | null
   private deadline = 0
   private changeAt = 0
+  private unknownSince?: number
+  private misses = 0
+  private confirmed = new Set<MacPermission>()
 
   constructor(
     private first: MacPermission,
@@ -80,7 +83,9 @@ export class PermissionFlow {
     grants: Grants,
     now: number,
   ) {
-    const pending = requestedPermissions(first, both).filter((kind) => grants[kind] !== true)
+    const required = requestedPermissions(first, both)
+    for (const kind of required) if (grants[kind]) this.confirmed.add(kind)
+    const pending = required.filter((kind) => !this.confirmed.has(kind))
     this.state = pending.length
       ? {
           stage: 'guide',
@@ -106,21 +111,27 @@ export class PermissionFlow {
   observe(grants: Grants, now: number): void {
     const state = this.state
     if (!state || state.stage !== 'guide') return
-    if (state.next && grants[state.next] === true) {
-      state.next = undefined
-      state.count = state.index
-    }
+    this.updateOther(state, grants)
     if (grants[state.permission] !== true) return
-    const other = requestedPermissions(state.permission, this.both)[1]
-    if (other && !state.next && grants[other] !== true) {
-      if (grants[other] === undefined) return
-      state.next = other
-      state.index = 1
-      state.count = 2
-    }
+    this.confirmed.add(state.permission)
     this.touch(now)
     state.stage = 'granted'
     this.changeAt = now + 1500
+  }
+
+  private updateOther(state: PermissionProgress, grants: Grants): MacPermission | undefined {
+    const other = requestedPermissions(state.permission, this.both)[1]
+    if (!other) return
+    if (grants[other]) this.confirmed.add(other)
+    if (grants[other] === false || !this.confirmed.has(other)) {
+      state.next = other
+      state.index = 1
+      state.count = 2
+    } else if (state.next) {
+      state.next = undefined
+      state.count = state.index
+    }
+    return other
   }
 
   close(): void {
@@ -131,6 +142,7 @@ export class PermissionFlow {
     now: number,
     visibility: SettingsVisibility,
     grants?: Grants,
+    sampledAt = now,
   ): 'wait' | 'close' | 'check' | 'open' | 'return' {
     const state = this.state
     if (!state || visibility === 'closed' || now >= this.deadline) {
@@ -138,28 +150,48 @@ export class PermissionFlow {
       return 'close'
     }
     if (state.stage === 'guide' || now < this.changeAt) return 'wait'
+    if (visibility === 'front' && now - sampledAt > 1000) visibility = 'unknown'
     if (state.stage === 'done') {
       this.close()
       return visibility === 'front' ? 'return' : 'close'
     }
-    if (state.next) {
-      if (visibility === 'hidden' || visibility === 'sheet') return 'wait'
-      // The user may have handled the second request while the panel was hidden.
-      if (!grants) return 'check'
-      if (grants[state.next] !== true) {
-        this.state = { stage: 'guide', permission: state.next, index: 2, count: 2 }
-        return 'open'
-      }
-      if (grants[state.permission] === undefined) return 'wait'
-      state.next = undefined
-      if (!grants[state.permission]) {
+    if (visibility !== 'unknown') this.unknownSince = undefined
+    if (grants) {
+      const other = this.updateOther(state, grants)
+      const current = grants[state.permission]
+      const unknown = current === undefined || (other && grants[other] === undefined)
+      if (current === false || state.next || !unknown) this.misses = 0
+      if (current === false) {
+        this.unknownSince = undefined
         state.stage = 'guide'
-        state.count = 1
-        return 'open'
+        return 'wait'
+      }
+      if (!state.next) {
+        if (unknown) {
+          if (++this.misses >= 3) {
+            this.close()
+            return 'close'
+          }
+          this.changeAt = now + 1500
+        } else {
+          state.stage = 'done'
+          this.changeAt = now + 1900
+        }
+        return 'wait'
       }
     }
-    state.stage = 'done'
-    this.changeAt = now + 1900
-    return 'wait'
+    if (state.next && visibility !== 'front') {
+      if (visibility === 'unknown') {
+        this.unknownSince ??= now
+        if (now - this.unknownSince >= 5000) {
+          this.close()
+          return 'close'
+        }
+      }
+      return 'wait'
+    }
+    if (!grants || !state.next) return 'check'
+    this.state = { stage: 'guide', permission: state.next, index: 2, count: 2 }
+    return 'open'
   }
 }
