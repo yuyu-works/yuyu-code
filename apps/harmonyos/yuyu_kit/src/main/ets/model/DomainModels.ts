@@ -507,6 +507,8 @@ export interface PermissionRequest {
   titleMessage?: HostMessage;
   /** The command exactly as the computer sent it; undefined when it sent none. */
   command?: string;
+  /** Additional execution input, such as a directory or environment, beyond the displayed command. */
+  commandInput?: string;
   filePath?: string;
   /** Every path of the call. */
   locationPaths?: string[];
@@ -524,6 +526,7 @@ export interface PermissionRequest {
   risky?: boolean;
   reason?: string;
   texts?: RequestText[];
+  hasOtherContent?: boolean;
   diff?: DiffFile;
   diffs?: DiffFile[];
   toolOutput?: string;

@@ -91,13 +91,19 @@ public struct QuestionDraftState: Equatable, Sendable {
     choices[target] = set
   }
 
-  /// 更新某道题的自定义回答文本；单选模式下输入非空白内容会清空已有选项。
+  /// Choosing Other replaces a single choice even before the user types an answer.
+  public mutating func chooseOther(at question: Int? = nil) {
+    let target = question ?? current
+    guard questions.indices.contains(target), !questions[target].multiSelect else { return }
+    choices[target] = nil
+  }
+
   public mutating func setText(_ text: String, at question: Int? = nil) {
     let target = question ?? current
     guard questions.indices.contains(target) else { return }
     texts[target] = text
-    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !questions[target].multiSelect {
-      choices[target] = []
+    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      chooseOther(at: target)
     }
   }
 

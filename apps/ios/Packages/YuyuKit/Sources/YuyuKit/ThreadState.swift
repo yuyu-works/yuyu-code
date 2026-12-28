@@ -142,6 +142,7 @@ public struct ThreadState: Sendable {
   public enum BotWorkFailure: Equatable, Sendable {
     case notice(String)
     case startup
+    case summary
   }
 
   /// Only the current, unrecovered failure is actionable. Match the host's retryable notice
@@ -149,29 +150,50 @@ public struct ThreadState: Sendable {
   public func botWorkFailure(_ summary: SessionSummary?) -> BotWorkFailure? {
     guard session.origin == .botWork, let summary, summary.id == session.id, summary.origin == .botWork,
       summary.agentId == session.agentId, summary.canRetryBotWorkWithAgent == true,
-      summary.archivedAt == nil, session.heldOutside != true, summary.worktree?.isUnreadable != true,
+      session.projectPath == summary.projectPath, session.updatedAt == summary.updatedAt,
+      summary.archivedAt == nil, !summary.missing, summary.prepared == nil, summary.interrupted == nil,
+      summary.permissionCount == 0, (summary.directPermissionCount ?? 0) == 0, summary.attention != .permission,
+      session.heldOutside != true, session.waitingBackground != true, session.queue.isEmpty || session.queuePaused,
+      session.turnStartedAt == nil, summary.turnStartedAt == nil, summary.workPending != true,
       !session.status.isRunning, session.status != .starting, !summary.status.isRunning, summary.status != .starting
     else { return nil }
+    if let tree = summary.worktree, !["ready", "gone"].contains(tree.state) || tree.path.isEmpty || tree.isUnreadable {
+      return nil
+    }
+    if let last = summary.lastTurn {
+      guard last.reason == .failed || last.reason == .limit,
+        (summary.botDeliveryAt ?? 0) < last.endedAt, (summary.botResumedAt ?? 0) <= last.endedAt
+      else { return nil }
+    }
     let startup = session.status == .failed || session.status == .authRequired
     for id in order.reversed() {
       switch byId[id] {
       case .git: continue
       case .notice(let notice):
-        if raw[id]?["dismissed"]?.boolValue == true { continue }
+        if raw[id]?["dismissed"]?.boolValue == true {
+          if notice.cause != nil || notice.severity == .error { return nil }
+          continue
+        }
         switch notice.cause {
-        case "turn_failed", "out_of_credit", "protocol_conversion_failed": return .notice(id)
+        case "turn_failed", "out_of_credit", "protocol_conversion_failed":
+          if let expected = summary.lastTurn?.switchAgentNoticeId, expected != id { return nil }
+          return .notice(id)
         case "agent_stopped":
           // An unexpected process exit is distinct from a turn the user cancelled.
           let reason = summary.lastTurn?.reason
           return reason == .failed || reason == .limit ? .notice(id) : nil
         default:
-          if startup && notice.severity == .error { return .notice(id) }
+          if notice.severity == .error { return startup ? .notice(id) : nil }
         }
-      case .turnEnd(let turn) where turn.stopReason == .cancelled: return nil
-      default: return startup ? .startup : nil
+      case .user where startup && session.error != nil: return .startup
+      default: return nil
       }
     }
-    return startup ? .startup : nil
+    if startup { return .startup }
+    // Only an empty tail or bookkeeping can stand in for a paged-out failure. A new prompt,
+    // output, a turn end or an unrecognized entry above always vetoes an old summary.
+    return summary.lastTurn != nil && session.status == summary.status && summary.worktree?.state != "gone"
+      ? .summary : nil
   }
 
   /// Whether the thread ends on a failed turn the host can run again. As there, a dismissed notice,

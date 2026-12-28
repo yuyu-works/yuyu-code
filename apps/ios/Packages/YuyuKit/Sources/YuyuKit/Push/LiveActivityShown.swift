@@ -1,5 +1,13 @@
 import Foundation
 
+extension SessionsSnapshot {
+  /// The unfiltered Overview counts work across computers, including Bots. Its rows are capped.
+  public func liveActivityRunningCount(for hostId: String) -> Int? {
+    guard running > 0, hostNames?[hostId] != nil else { return nil }
+    return running
+  }
+}
+
 /// What the Live Activity shows of a state its host sealed: the requests that wait, which always
 /// come first, else the running session the device follows, its ended turn, with or without tasks
 /// left in the background, a used-up limit, a
@@ -26,6 +34,18 @@ public struct LiveActivityShown: Hashable, Sendable {
   public var facts = ActivityFacts()
   /// The newest request as its notification would carry it, when the host sent its answers.
   public var answer: PushNotice?
+
+  public static let activeStaleHorizon: TimeInterval = 30 * 60
+
+  /// A pushed update names one computer's session. Keep its details, but show the same
+  /// total as the local activity even after the computer takes over in the background.
+  public mutating func applyOverview(_ overview: SessionsSnapshot?, hostId: String, now: Date = .now) {
+    guard kind == .running, let overview, let syncedAt = overview.syncedAt,
+      (0..<Self.activeStaleHorizon).contains(now.timeIntervalSince1970 - syncedAt / 1000),
+      let count = overview.liveActivityRunningCount(for: hostId)
+    else { return }
+    facts.runningCount = count
+  }
 
   /// What a state shows: nil content is one that did not open with this device's key or whose
   /// local snapshot was unavailable, mapped to a neutral `.unavailable` state rather than claiming
@@ -87,7 +107,8 @@ public struct LiveActivityShown: Hashable, Sendable {
       title = content.title
       facts = content.facts
       // Older hosts send the raw tool title here. A command or file detail is already display text.
-      text = facts.activityKind == nil || facts.activityKind == "other"
+      text =
+        facts.activityKind == nil || facts.activityKind == "other"
         ? content.body.map { SessionActivity.displayTitle($0) } : content.body
       sessionId = content.sessionId
     case .turnEnded:

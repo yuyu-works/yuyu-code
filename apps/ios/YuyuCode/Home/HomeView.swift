@@ -38,10 +38,20 @@ struct HomeView: View {
 
   var body: some View {
     let (app, hosts, botOrder) = (app, hosts, botOrder)
+    @Bindable var model = app
     let companyHome = app.showsCompanyHome
     let limits = HomeLimits(maximum: maximum, short: short)
-    let content = board.content(HomeBoard.Key(app, hosts: hosts, botOrder: botOrder, limits: limits)) { previous in
-      HomeContent.build(app, hosts: hosts, botOrder: botOrder, limits: limits, previous: previous)
+    let canSwitch = UIDevice.current.userInterfaceIdiom == .pad && !companyHome && !app.hosts.isEmpty
+    let key = HomeBoard.Key(
+      app, hosts: hosts, botOrder: botOrder, limits: limits, activity: canSwitch && app.showHomeActivity)
+    let content = board.content(key) { previous in
+      if key.activity {
+        let live = RunningNowItem.items(in: app)
+        return HomeContent(
+          runningCount: live.count { $0.group == .running },
+          activity: HomeActivity(app, hosts: hosts, live: live))
+      }
+      return HomeContent.build(app, hosts: hosts, botOrder: botOrder, limits: limits, previous: previous)
     }
     let open = HomeTreeExpansion.resolve(
       projects: content.allProjects.map(\.treeMeta), savedFolds: app.folds.savedStates)
@@ -77,8 +87,14 @@ struct HomeView: View {
     .tabTopBar(
       search: companyHome ? .hidden : .app,
       home: companyHome || !app.hosts.isEmpty || (app.teamInstancesEnabled && !app.teams.all.isEmpty),
-      running: companyHome || app.hosts.isEmpty ? nil : content.runningCount
+      running: companyHome || app.hosts.isEmpty ? nil : content.runningCount,
+      activity: canSwitch ? $model.showHomeActivity : nil
     )
+    .onChange(of: key.activity) {
+      dragging = nil
+      movingComputer = false
+      board.setMoving(false)
+    }
     .onChange(of: app.hostFilter) { dragging = nil }
     .onAppear {
       onScreen = true
@@ -158,6 +174,8 @@ struct HomeView: View {
         ForEach(hosts) { HomeMissedComputer(host: $0, first: $0.id == hosts.first?.id) }
       } else if opening == .deviceOffline {
         EmptyView()
+      } else if let activity = content.activity {
+        activityRows(activity)
       } else if content.isEmpty && app.homeOnly == .all {
         fresh
       } else {
@@ -191,6 +209,7 @@ struct HomeView: View {
     .contentMargins(.top, 0, for: .scrollContent)
     .contentMargins(.bottom, 24, for: .scrollContent)
     .onScrollPhaseChange { _, phase in board.setMoving(phase != .idle) }
+    .id(content.activity != nil)
   }
 
   /// Resolve the window image once for the list, using the same conditions as ThemeBackgroundLayer.
@@ -270,6 +289,44 @@ struct HomeView: View {
   }
 
   // MARK: The list
+
+  @ViewBuilder private func activityRows(_ activity: HomeActivity) -> some View {
+    HStack(spacing: 6) {
+      Text("Activity").font(Typography.scaled(17, .semibold, relativeTo: .body))
+      Text(verbatim: String(activity.count)).monospacedDigit().foregroundStyle(Palette.ink3)
+      Spacer(minLength: 0)
+    }
+    .foregroundStyle(Palette.ink)
+    .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+    .homeRow().plainRow()
+    if activity.count == 0 {
+      HomeNotice(
+        icon: .activity, text: Text("Nothing here right now"),
+        button: (Text("Projects"), { app.showHomeActivity = false })
+      ).plainRow()
+    }
+    ForEach(activity.groups) { group in
+      Section {
+        ForEach(group.rows) { row in
+          HomeActivityRow(row: row, showComputer: hosts.count > 1, selected: isOpen(row.node))
+            .homeListRow()
+        }
+      } header: {
+        header {
+          HStack(spacing: 6) {
+            group.id.title
+            Text(verbatim: String(group.rows.count)).monospacedDigit()
+            Spacer(minLength: 0)
+          }
+          .font(Typography.scaled(14, .medium, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink2)
+          .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+          .homeRow(HomeSize.part)
+        }
+      }
+      .listSectionSeparator(.hidden)
+    }
+  }
 
   @ViewBuilder private func pinned(_ nodes: [HomeNode]) -> some View {
     if !nodes.isEmpty {

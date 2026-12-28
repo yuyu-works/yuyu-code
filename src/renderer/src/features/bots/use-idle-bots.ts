@@ -2,9 +2,10 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { botLastWorkAt, isBotIdleEligible, type BotChannelView, type BotView } from '@shared/bots'
+import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import type { Routine } from '@shared/routines'
 import { useBotsStore } from '@renderer/stores/bots'
-import { isAway, useHostsStore } from '@renderer/stores/hosts'
+import { isHostOnline, useHostsStore } from '@renderer/stores/hosts'
 import { routinesRead, useRoutinesStore } from '@renderer/stores/routines'
 import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
@@ -33,7 +34,7 @@ export function selectIdleBots(params: {
   }
   const eligible: BotView[] = []
   for (const bot of Object.values(bots)) {
-    const home = homes[bot.id] ?? null
+    const home = homes[bot.id] ?? hostOfScopedBotId(bot.id)
     if (!isHostOnline(home) || !isHostRoutinesReady(home)) continue
     if (
       isBotIdleEligible(bot, {
@@ -70,7 +71,9 @@ export function useIdleBots(): BotView[] {
   return useMemo(() => {
     if (!loaded) return []
     const onlineHosts = new Set<string>(
-      (hostsStatus?.hosts ?? []).filter((host) => !isAway(host.connection)).map((host) => host.id),
+      (hostsStatus?.hosts ?? [])
+        .filter((host) => isHostOnline(host.connection))
+        .map((host) => host.id),
     )
     return selectIdleBots({
       bots,

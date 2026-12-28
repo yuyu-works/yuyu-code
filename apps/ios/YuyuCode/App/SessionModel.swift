@@ -2473,16 +2473,16 @@ final class SessionModel {
     }
   }
 
-  private(set) var retrying = false
+  private var retryState = SessionRetryState()
+  var retrying: Bool { retryState.retrying }
 
   /// Runs the failed turn again, on the agent picked to take over next if there is one, as the
   /// desktop's Retry does.
   func retry() {
-    guard !retrying else { return }
-    retrying = true
+    guard origin != .botWork, retryState.begin() else { return }
     let next = picked
     run {
-      defer { self.retrying = false }
+      defer { self.retryState.finish() }
       guard let next else { return try await self.host.client.retry(self.id) }
       try await self.host.client.retry(
         self.id, switchingTo: next.agentId, options: next.options, summarize: next.summarize, provider: next.provider)
@@ -2491,19 +2491,26 @@ final class SessionModel {
 
   /// Hands the failed or limit-stopped turn to another agent, which runs it again at once.
   func retry(switchingTo agentId: String, options: [String: ConfigValue] = [:], official: Bool = false) {
-    guard !retrying, let agent = host.agents.first(where: { $0.id == agentId }),
-      let provider = botWorkProvider(for: agent, official: official)
+    guard origin != .botWork, let agent = host.agents.first(where: { $0.id == agentId }),
+      let provider = botWorkProvider(for: agent, official: official), retryState.begin()
     else { return }
-    retrying = true
     run {
-      defer { self.retrying = false }
+      defer { self.retryState.finish() }
       try await self.host.client.retry(self.id, switchingTo: agentId, options: options, provider: provider)
     }
   }
 
-  var botWorkFailure: ThreadState.BotWorkFailure? {
-    guard origin == .botWork, host.state.isConnected, host.cachedAt == nil, cachedAt == nil else { return nil }
-    return thread?.botWorkFailure(summary)
+  var botWorkFailure: ThreadState.BotWorkFailure? { botWorkRetry?.failure }
+
+  var botWorkRetry: BotWorkRetry? {
+    guard origin == .botWork, host.state.isConnected, host.cachedAt == nil, cachedAt == nil,
+      !retryingSnapshot, !needsRead, !awaitingSnapshot, !gap.pending, switchingTo == nil,
+      let thread, let summary, summary.canRetryBotWorkWithAgent == true,
+      let retry = BotWorkRetry(
+        thread: thread, summary: summary, seq: seq, connection: host.welcomeGeneration, generation: threadGeneration),
+      !retryState.alreadySubmitted(retry), canResumeBotWork(summary)
+    else { return nil }
+    return retry
   }
 
   /// Re-check the execution host's menu and route when a selection is made.
@@ -2512,20 +2519,6 @@ final class SessionModel {
     return agent.botWorkRetryProvider(
       custom: official ? nil : host.defaultProviderView(for: agent.id),
       officialDisabled: host.isOfficialDisabled(for: agent.id))
-  }
-
-  var botWorkBackup: BotWorkBackup? {
-    guard let backup = summary?.botWorkBackup, let agent = host.agents.first(where: { $0.id == backup.agentId }),
-      botWorkProvider(for: agent, official: true) != nil
-    else { return nil }
-    let model = host.agentOptions.first { $0.agentId == agent.id }?.config.first { $0.category == .model }
-    var selected = model
-    if let value = backup.options[model?.id ?? "model"], case .string(let id) = value {
-      selected = ConfigOption.modelOption(model, value: id)
-    }
-    let now = Date.now.timeIntervalSince1970 * 1000
-    let exhausted = host.planLimits(of: agent).holding(selected).contains { $0.isReached(now: now) }
-    return exhausted ? nil : backup
   }
 
   /// The account the plan-limit card offers to run the stopped turn on. Not offered on a host whose
@@ -2544,10 +2537,23 @@ final class SessionModel {
       now: Date.now.timeIntervalSince1970 * 1000)
   }
 
-  func retryBotWork(_ failure: ThreadState.BotWorkFailure, with agentId: String, backup: BotWorkBackup? = nil) {
-    guard botWorkFailure == failure else { return }
-    if let backup, backup != botWorkBackup || backup.agentId != agentId { return }
-    retry(switchingTo: agentId, options: backup?.options ?? [:], official: backup != nil)
+  func retryBotWork(_ retry: BotWorkRetry, with target: BotWorkRetry.Target? = nil) {
+    guard retryState.begin() else { return }
+    actionFailure = nil
+    Task { [self, host] in
+      do {
+        try await retry.submit(using: host.client, target: target) {
+          self.applyHeldBatches()
+          guard host.screens.isOnScreen(self.id), retry.matches(self.botWorkRetry) else { return false }
+          guard let target else { return true }
+          return self.botWorkTargets.contains(target)
+        }
+        retryState.finish(accepted: retry)
+      } catch {
+        retryState.finish()
+        showBotWorkRetryError(error)
+      }
+    }
   }
 
   /// Picks up a turn the agent's exit cut short: "Continue" through the queue, as the desktop's
