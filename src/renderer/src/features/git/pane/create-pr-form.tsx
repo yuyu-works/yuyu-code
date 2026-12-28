@@ -322,7 +322,7 @@ function CreatePullRequestForm({
       }
       const partialFiles = collectPartialFileCommits(projectPath, check.paths)
       if (partialFiles.length && !canScopeGitWrite(projectPath)) {
-        throw new Error(i18n.t('shell:surfaces.list.off.webComputer'))
+        throw new Error(i18n.t('tasks:hostTooOld'))
       }
       const written = await host('git.commitMessage', {
         projectPath,

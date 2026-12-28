@@ -28,7 +28,13 @@ export function safeAgentName(name: string, id?: string): string | undefined {
 }
 
 function headline({ name, soon }: ExpiryItem): MessageTemplate {
-  const agent = name ?? template('attention.expiry.generic')
+  const agent = !name
+    ? template('attention.expiry.generic')
+    : soon && soon.days > 1 && soon.date.source !== 'estimated'
+      ? name
+      : /[a-z0-9]$/i.test(name)
+        ? template('attention.expiry.spacedName', { name })
+        : name
   if (!soon) return template('attention.expiry.stopped', { agent })
   const estimated = soon.date.source === 'estimated'
   if (!soon.days)

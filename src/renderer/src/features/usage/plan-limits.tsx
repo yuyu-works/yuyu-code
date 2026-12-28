@@ -54,6 +54,7 @@ import {
   limitLength,
   longAgo,
   monthDayTime,
+  subscriptionSeenAt,
   planBalance,
   shortAgo,
 } from '@renderer/lib/format'
@@ -1195,7 +1196,9 @@ function QuotaAccountCard({
       ? card.places.map((place) => `${hostName(place.hostId)} · ${place.agentName}`).join('\n')
       : undefined
   const staleAge =
-    !failed && card.readAt !== null && now - card.readAt > STALE ? shortAgo(card.readAt, now) : null
+    !failed && card.readAt !== null && now - card.readAt > STALE
+      ? (SUBSCRIPTION_ACCOUNTS ? longAgo : shortAgo)(card.readAt, now)
+      : null
   const canJumpUsage =
     (SUBSCRIPTION_ACCOUNTS || !reading) && !away && !card.externalSource && card.places.length > 0
 
@@ -1377,10 +1380,9 @@ function QuotaAccountCard({
                   )}
                 </span>
                 {detected && (
-                  <small>{t('subscription.detected', { time: monthDayTime(detected.at) })}</small>
-                )}
-                {!failed && !footNote && card.readAt !== null && (
-                  <small>{t('limits.lastRead', { ago: longAgo(card.readAt, now) })}</small>
+                  <small>
+                    {t('subscription.detected', { time: subscriptionSeenAt(detected.at, now) })}
+                  </small>
                 )}
               </>
             ) : reading ? (
@@ -1394,6 +1396,7 @@ function QuotaAccountCard({
             ) : (
               (windows.length > 0 || unmeasured.length > 0) && (
                 <PlanWindows
+                  hideFirstAll
                   model={model}
                   now={now}
                   dragging={dragging}
@@ -1421,7 +1424,7 @@ function QuotaAccountCard({
               external={!!card.externalSource}
               action={
                 failed && !blocked && !away ? (
-                  <button type="button" className="k-u-qbtn" onClick={onRetry}>
+                  <button type="button" className="k-u-qbtn k-u-qbtn--lg" onClick={onRetry}>
                     {t('error.retry')}
                   </button>
                 ) : undefined

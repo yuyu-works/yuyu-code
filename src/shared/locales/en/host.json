@@ -560,7 +560,8 @@
       "pair": "{{first}}. {{second}}.",
       "more": "{{first}}. {{count}} more accounts need your attention.",
       "privateTitle": "Subscription expiry",
-      "privateBody": "A subscription needs your attention."
+      "privateBody": "A subscription needs your attention.",
+      "spacedName": "{{name}}"
     },
     "browserOrigin": "Wants to open {{site}}",
     "deviceAccess": "Wants to use {{device}}",

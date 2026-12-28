@@ -183,7 +183,7 @@ export class SessionPermissionScope {
   /**
    * Resolves the automatic `allow_once` answer for a workflow step (or policy-governed unranked
    * sub/remote session) according to its unified `WorkflowPermissionMode`:
-   * - `full-access`: the caller has already handled direct owner requests.
+   * - `full-access`: only an active routine can use its explicit policy here.
    * - `auto`: auto-approves non-risky in-workspace edits, commands and web fetches only when the
    *   harness is unranked or clamped below rank 3; native rank-3 harnesses keep their own boundary.
    * - `accept-edits`: auto-approves non-risky in-workspace reads/edits only when the harness is
@@ -191,13 +191,12 @@ export class SessionPermissionScope {
    * - `ask`: never auto-approves; always prompts the user.
    * - `null` (legacy task without a policy): falls back to non-risky in-workspace `STEP_SCOPE`.
    */
-  stepAnswer(live: Live, request: PermissionRequest): string | null {
+  stepAnswer(live: Live, request: PermissionRequest, fullAccessRoutine: boolean): string | null {
     if (
       request.plan !== undefined ||
       request.elicitation ||
       request.questions ||
       request.nonBlocking ||
-      request.mustAsk ||
       request.askedByPlugin
     ) {
       return null
@@ -210,7 +209,11 @@ export class SessionPermissionScope {
       config: live.thread.session.config,
       policy,
     })
-    if (level === 'full-access' || level === 'ask') return null
+    if (level === 'full-access') {
+      if (!fullAccessRoutine) return null
+      return request.options.find((option) => option.kind === 'allow_once')?.id ?? null
+    }
+    if (request.mustAsk || level === 'ask') return null
     if (entry?.kind !== 'tool') return null
     const heuristicRisky = riskyRequest(entry.toolKind, entry.rawInput, request.shell)
     if (request.risk === 'destructive' || request.risk === 'risky' || heuristicRisky) {

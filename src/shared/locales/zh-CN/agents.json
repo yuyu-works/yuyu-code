@@ -52,7 +52,8 @@
     "none": "这个智能体没有其他可用账号。",
     "used": "{{window}}已用 {{percent}}%",
     "left": "{{window}}剩余 {{percent}}%",
-    "use": "用它"
+    "use": "用它",
+    "seenOn": "{{date}} {{time}}"
   },
   "problem": {
     "notInstalled": "未安装",

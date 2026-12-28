@@ -2932,22 +2932,6 @@ export class TaskEngine implements TaskSessionHooks {
         waiting.blocked = who.blocked
         continue
       }
-      // A stored or agent-proposed pick cannot authorize sharing the reviewed model.
-      if (
-        who.pickedBy.kind !== 'task_pin' &&
-        who.pickedBy.kind !== 'workflow_pin' &&
-        collidesWithReviewed(task, step, who.by, agents)
-      ) {
-        const done = reviewed(task, step)
-        waiting.blocked = {
-          kind: 'pool_conflict',
-          conflict: 'review',
-          agentId: who.by.agentId,
-          model: who.by.model,
-          reviewedSteps: done.map((item) => item.stepId),
-        }
-        continue
-      }
       const blocked = blockedFor(
         agents.find((a) => a.id === who.by.agentId),
         who.by,
@@ -6655,8 +6639,7 @@ export class TaskEngine implements TaskSessionHooks {
           reason: input.reason.trim().slice(0, 300) || null,
           roundId: round.id,
         }
-        if (reviewShared && task.allowSharedReviewSteps?.includes(step.id))
-          round.reviewShared = true
+        if (reviewShared) round.reviewShared = true
         round.picks.made.push(step.id)
       }
       const refused = checks.some((c) => c.lines.some((l) => !l.ok))

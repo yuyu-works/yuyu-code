@@ -13,18 +13,23 @@
   color: var(--fill-ink);
 }
 .k-sub-date b[data-tone] {
-  padding: 0 7px;
+  padding: 0 8px;
+  line-height: calc(20px * var(--ui-scale));
   border-radius: 999px;
   font-size: calc(12px * var(--ui-scale));
-  font-weight: var(--weight-medium);
+  font-weight: 500;
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
-.k-sub-date b[data-tone='bad'],
-.k-sub-error {
-  color: var(--plan-bad-text);
+.k-sub-date b[data-tone='bad'] {
+  background: color-mix(in srgb, currentColor 11%, transparent);
 }
-.k-sub-date b[data-tone='warn'] {
-  color: var(--plan-warn-text);
+.k-sub-date b[data-tone='bad'],
+.k-sub-date small[data-error],
+.k-sub-error {
+  color: var(--danger);
+}
+.k-sub-date b[data-tone='attention'] {
+  color: var(--attention);
 }
 .k-sub-date small,
 .k-sub-switch small,
@@ -34,6 +39,13 @@
   font-size: calc(12px * var(--ui-scale));
   line-height: 1.45;
   text-wrap: pretty;
+}
+.k-sub-date small {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .k-sub-date:hover b:not([data-tone]),
 .k-sub-date .k-sub-fill {
@@ -64,15 +76,19 @@
   color: var(--fill-ink);
 }
 .k-sub-pop.k-sub-pop {
-  width: fit-content;
+  width: calc(276px * var(--ui-scale));
   max-width: min(94vw, calc(340px * var(--ui-scale)));
   max-height: min(85vh, var(--available-height));
   overflow: auto;
   padding: 6px;
   font-size: calc(13px * var(--ui-scale));
 }
-.k-sub-options {
-  width: min(80vw, calc(264px * var(--ui-scale)));
+.k-sub-pop.k-sub-pop:has(.k-sub-calendar) {
+  width: fit-content;
+}
+.k-sub-pop .k-sub-error {
+  contain: inline-size;
+  overflow-wrap: anywhere;
 }
 .k-sub-options header,
 .k-sub-switch,

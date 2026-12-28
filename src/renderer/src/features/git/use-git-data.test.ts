@@ -263,6 +263,23 @@ vi.mock('zustand', async () => {
   }
 })
 
+const targetHost = vi.hoisted(() => ({
+  id: '0123456789abcdef0123456789abcdef',
+  version: undefined as string | undefined,
+}))
+vi.mock('@renderer/lib/platform', () => ({
+  get isWeb() {
+    return window.kettu.client === 'web'
+  },
+}))
+vi.mock('@renderer/stores/hosts', () => ({
+  useHostsStore: { getState: () => ({ status: { hosts: [targetHost] } }) },
+}))
+vi.mock('@renderer/stores/web-host', () => ({
+  useWebHostStore: { getState: () => ({ host: targetHost }) },
+}))
+vi.mock('@renderer/components/ui/toast', () => ({ toast: vi.fn() }))
+
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params?: unknown) => hostMock(method, params),
   hostAt: vi.fn(() => new Promise(() => {})),
@@ -330,6 +347,8 @@ import {
   usePullRequestDraft,
   type PullRequestGuideLock,
 } from './pane/pr-draft'
+import { performBranchSwitch } from './switcher/switcher-actions'
+import { canScopeGitWrite } from './sync'
 import { guideCommits, NO_PROGRESS, runPrGuide, type PrGuideProgress } from './pane/pr-guide'
 import {
   changesRepoKey,
@@ -1648,9 +1667,10 @@ describe('the steps from the default branch to a pull request (#10169)', () => {
       vi.stubGlobal('window', { kettu: { client: 'web' } })
       expect(await run(['secret.txt'])).toMatchObject({ kind: 'failed', step: 'commit' })
       expect(writes).toEqual([])
-      vi.stubGlobal('window', { kettu: { client: 'desktop' } })
+      targetHost.version = '0.2.18'
       expect(await run(['secret.txt'])).toMatchObject({ kind: 'done' })
     } finally {
+      targetHost.version = undefined
       vi.unstubAllGlobals()
     }
     expect(sentPartial).toEqual([
@@ -1665,6 +1685,104 @@ describe('the steps from the default branch to a pull request (#10169)', () => {
       ],
     ])
     expect(collectPartialFileCommits(repo, ['app.txt'])).toEqual([])
+  })
+})
+
+describe('branch switch host compatibility', () => {
+  const paired = onHost(targetHost.id, '/repo')
+  const branch = 'topic'
+
+  afterEach(() => {
+    targetHost.version = undefined
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['local', '/repo', 'desktop', undefined, true],
+    ['paired', paired, 'desktop', '0.2.18', true],
+    ['older', paired, 'desktop', '0.2.17', false],
+    ['unknown', paired, 'desktop', undefined, false],
+    ['web', '/repo', 'web', '0.2.18', true],
+    ['older web', '/repo', 'web', '0.2.17', false],
+    ['unknown web', '/repo', 'web', undefined, false],
+  ] as const)(
+    'stashes and reports a failed switch on %s',
+    async (_, projectPath, client, version, scoped) => {
+      vi.stubGlobal('window', { kettu: { client } })
+      targetHost.version = version
+      expect(canScopeGitWrite(projectPath)).toBe(scoped)
+      const status = makeStatus(projectPath)
+      const stashRef = scoped ? 'stash@{2}' : 'stash@{0}'
+      for (const create of [false, true]) {
+        const target = { branch, create, ...(create ? { bringChanges: false } : {}) }
+        const options = { stashFirst: !create, includeUntracked: true }
+        for (const fail of [false, true]) {
+          hostMock.mockReset().mockImplementation(async (method) => {
+            if (method === 'git.switchBranch' && fail) {
+              const detail = 'Switch failed'
+              if (!scoped) throw new Error(detail)
+              throw {
+                data: { reason: 'stashedThenFailed', branch, stashRef, stashOid: null, detail },
+              }
+            }
+            return { status, log: '' }
+          })
+          const outcome = await performBranchSwitch(status, target, options)
+          const fields = create ? { bringChanges: false } : { stash: true }
+          const basic = { projectPath, branch, create }
+          expect(hostMock.mock.calls).toEqual(
+            scoped
+              ? [['git.switchBranch', { ...basic, ...fields, includeUntracked: true }]]
+              : [
+                  ['git.stashPush', { projectPath, includeUntracked: true }],
+                  ['git.switchBranch', basic],
+                ],
+          )
+          expect(outcome).toEqual(
+            fail
+              ? { kind: 'stashedThenFailed', branch, stashRef, detail: 'Switch failed' }
+              : { kind: 'switched', branch, created: create, stashed: true },
+          )
+        }
+      }
+    },
+  )
+
+  it('forwards tracking details to a supported host', async () => {
+    targetHost.version = '0.2.18'
+    const status = makeStatus(paired)
+    hostMock.mockReset().mockResolvedValue({ status, log: '' })
+    const target = { branch, create: true, remote: 'origin', remoteBranch: 'feature' }
+    expect(await performBranchSwitch(status, target)).toMatchObject({ kind: 'switched' })
+    expect(hostMock.mock.calls).toEqual([['git.switchBranch', { projectPath: paired, ...target }]])
+  })
+
+  it('leaves changes untouched when an older host cannot branch from history', async () => {
+    targetHost.version = '0.2.17'
+    hostMock.mockReset()
+    const target = { branch, create: true, from: 'a'.repeat(40), bringChanges: false }
+    expect(await performBranchSwitch(makeStatus(paired), target)).toEqual({
+      kind: 'failed',
+      detail: 'tasks:hostTooOld',
+    })
+    expect(hostMock).not.toHaveBeenCalled()
+  })
+
+  it('stops before switching if the stash fails or tracking needs a newer host', async () => {
+    const status = makeStatus(paired)
+    const target = { branch, create: false }
+    hostMock.mockReset().mockRejectedValue(new Error('Cannot stash'))
+    expect(await performBranchSwitch(status, target, { stashFirst: true })).toEqual({
+      kind: 'failed',
+      detail: 'Cannot stash',
+    })
+    expect(hostMock.mock.calls).toEqual([['git.stashPush', { projectPath: paired }]])
+    hostMock.mockClear()
+    expect(await performBranchSwitch(status, { ...target, remote: 'origin' })).toEqual({
+      kind: 'failed',
+      detail: 'tasks:hostTooOld',
+    })
+    expect(hostMock).not.toHaveBeenCalled()
   })
 })
 

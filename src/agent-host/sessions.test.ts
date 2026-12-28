@@ -21067,7 +21067,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
             })
           ).sessionId
         }
-        await checkAgyApproval(fx, caller, 'ask')
+        await checkAgyApproval(fx, caller, origin === 'routine' ? 'allow' : 'ask')
         if (origin !== 'task') await sshCommand(sessions)(caller, 'deny')
         await vi.waitFor(() => expect(sessions.summary(caller).status).toBe('ready'))
         fx.holdPrompt()
@@ -35268,7 +35268,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
     }
   })
 
-  it('allows reads but asks for unscoped tools in a Pi full-access routine', async () => {
+  it('allows reads and plain tools in a Pi full-access routine', async () => {
     const f = await createRoutinePermFixture()
     try {
       const fullPi = await f.sessions.createRun({
@@ -35289,20 +35289,13 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
         ),
       ).toEqual({ optionId: 'allow-once' })
       expect(f.waitingEvents).toEqual([])
-      const pending = piTarget.requestPermission(
-        f.makeToolReq('t-pi-full-other', 'other', []),
-        new AbortController().signal,
-      )
-      await vi.waitFor(() =>
-        expect(f.waitingEvents).toContainEqual({ sessionId: fullPi.id, waiting: true }),
-      )
-      const snap = await f.sessions.snapshot(fullPi.id)
-      const entry = snap?.entries.find((e) => e.id === 't-pi-full-other')
-      if (entry?.kind !== 'tool' || !entry.permission) {
-        throw new Error('Expected an unscoped Pi routine tool approval')
-      }
-      await f.sessions.respond(fullPi.id, entry.permission.requestId, { optionId: 'reject' })
-      expect(await pending).toEqual({ optionId: 'reject' })
+      expect(
+        await piTarget.requestPermission(
+          f.makeToolReq('t-pi-full-other', 'other', []),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+      expect(f.waitingEvents).toEqual([])
     } finally {
       await f.cleanup()
     }

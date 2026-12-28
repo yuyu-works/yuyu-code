@@ -521,3 +521,31 @@ describe('settings subscription', () => {
     expect(writes.empty).toBe(true)
   })
 })
+
+it('retains the latest offline change until an explicit retry for the same owner', async () => {
+  const writes = new SubscriptionWrites()
+  const sent: unknown[] = []
+  let online = false
+  const io = {
+    enabled: true,
+    current: () => true,
+    online: (id: string | null) => !id || online,
+    read: async (target: PlanTarget) => target.agent,
+    write: async (id: string | null, value: unknown) => {
+      sent.push([id, value])
+    },
+  }
+  const all = subscriptionTargets(anchor, [hosts[0]!, hosts[5]!], () => true)
+  const first = writes.apply(anchor, all, io, { day: today })
+  expect(writes.get(anchor)).toMatchObject({ busy: true, saving: { day: today } })
+  await first
+  expect(sent).toHaveLength(1)
+  expect(writes.get(anchor).failed).toEqual([{ target: all[1], change: { day: today } }])
+  await writes.apply(anchor, all, io, { day: null })
+  expect(writes.get({ ...anchor, agent: other }).failed).toEqual([])
+  online = true
+  expect(sent).toHaveLength(2)
+  await writes.apply(anchor, all, io)
+  expect(sent[2]).toEqual(['offline', { agentId: local.id, day: null }])
+  expect(writes.empty).toBe(true)
+})

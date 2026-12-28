@@ -383,7 +383,11 @@ function AgentPageBody({ status, view }: { status: AgentStatus; view?: AgentPlan
     !providerMode &&
     (r.kind === 'sign-in' || choosingCodex || expired) &&
     (status.authMethods.length > 0 || isAntigravity || status.credentialExpired || expired) && (
-      <div className={inlineSignIn && detail?.subscription.stopped ? 'k-row' : undefined}>
+      <div
+        className={
+          inlineSignIn && detail?.subscription.stopped ? 'k-row k-detail-stopped-login' : undefined
+        }
+      >
         <SignInNotice
           expiredDetail={expired}
           status={status}

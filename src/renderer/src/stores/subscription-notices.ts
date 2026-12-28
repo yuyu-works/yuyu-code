@@ -8,6 +8,7 @@ import {
   subscriptionReminders,
   type SubscriptionReminder,
 } from '@shared/subscription-reminders'
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, removeKey, writeJson } from '@renderer/lib/storage'
 import { useClock } from '@renderer/lib/use-now'
@@ -15,7 +16,6 @@ import { useAgentProvidersStore, withOfficialDisabledAgents } from './agent-prov
 import { agentsOn, listedAgents, useAgentsStore } from './agents'
 import { useWindowHosts } from './window-host'
 
-const SUBSCRIPTION_NOTICES = false
 const enabled = SUBSCRIPTION_NOTICES && !isWeb
 const KEY = 'kettu.subscription-dismissed'
 const EMPTY: SubscriptionReminder[] = []

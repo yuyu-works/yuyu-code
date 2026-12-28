@@ -73,55 +73,121 @@ export function SubscriptionSource({
     : source
 }
 
-function DateCell({ plan, today }: { plan: AccountPlan; today: string }) {
+type Edit = ReturnType<typeof useSubscriptionEdit>
+
+export function SubscriptionErrors({ edit, disabled }: { edit: Edit; disabled: boolean }) {
   const { t } = useTranslation('usage')
+  const name = useHostName()
+  if (!edit.failedHosts.length && !edit.unavailable) return null
+  const names = (ids: (string | null)[]) => ids.map(name).join(t('subscription.hostSeparator'))
+  const messages = [
+    edit.connected.length > 0 && t('subscription.failed', { hosts: names(edit.connected) }),
+    edit.disconnected.length > 0 &&
+      t('subscription.disconnected', { hosts: names(edit.disconnected) }),
+    edit.unavailable && t('subscription.unavailable'),
+  ].filter(Boolean)
+  return (
+    <div role="alert" className="k-sub-error">
+      {messages.join(currentLocale() === 'zh-CN' ? '' : ' ')}
+      <button
+        type="button"
+        className="k-u-qfoot__link"
+        disabled={disabled || (!edit.unavailable && !edit.connected.length)}
+        onClick={() => (edit.unavailable ? edit.change(edit.unavailable) : edit.retry())}
+      >
+        {t('error.retry')}
+      </button>
+      <button
+        type="button"
+        className="k-u-qfoot__link"
+        disabled={edit.busy}
+        onClick={() => edit.dismiss(edit.unavailable ? 'unavailable' : 'failed')}
+      >
+        {t('banner.dismiss')}
+      </button>
+    </div>
+  )
+}
+
+function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edit: Edit }) {
+  const { t } = useTranslation('usage')
+  const name = useHostName()
   const { subscription, attention } = plan
+  const { failedHosts, busy, saving } = edit
+  const status = busy
+    ? t('subscription.saving')
+    : failedHosts.length === 1
+      ? t('subscription.notSaved', { host: name(failedHosts[0]!) })
+      : failedHosts.length
+        ? t('subscription.notSavedCount', { count: failedHosts.length })
+        : undefined
+  const line = (text: string | null) => (
+    <small
+      aria-live="polite"
+      title={status ?? text ?? undefined}
+      data-error={(!busy && edit.connected.length > 0) || undefined}
+    >
+      {status ?? text}
+    </small>
+  )
   if (subscription?.stopped)
     return (
       <>
         <b data-tone="bad">{t('subscription.stopped')}</b>
-        <small>{t('subscription.stoppedOn', { date: monthDay(subscription.stopped.at) })}</small>
+        {line(t('subscription.stoppedOn', { date: monthDay(subscription.stopped.at) }))}
       </>
     )
   if (attention === 'login')
     return (
       <>
-        <b data-tone="warn">{t('subscription.loginLabel')}</b>
-        <small>{t('subscription.loginDate')}</small>
+        <b data-tone="attention">{t('subscription.loginLabel')}</b>
+        {line(t('subscription.loginDate'))}
       </>
     )
   if (!subscription) return null
+  if (saving?.day)
+    return (
+      <>
+        <b>
+          <SubscriptionDateText
+            subscription={{ ...subscription, date: { day: saving.day, source: 'user' } }}
+            today={today}
+          />
+        </b>
+        {line(null)}
+      </>
+    )
   const { date } = subscription
   if (!date)
     return (
       <>
         <b className="k-sub-fill">{t('subscription.fill')}</b>
-        <small>{t('subscription.missing')}</small>
+        {line(t('subscription.missing'))}
       </>
     )
   const count = Math.round((atNoon(date.day) - atNoon(today)) / 86_400_000)
   const soon = attention === 'soon'
   const day = monthDay(atNoon(date.day))
-  const detail = soon
-    ? date.source === 'estimated'
-      ? t('subscription.estimate', { date: day })
-      : day
-    : count > 0
-      ? t('subscription.left', { count })
-      : count === 0
-        ? t('subscription.renewsToday')
-        : date.source !== 'user'
-          ? t('subscription.unchecked')
-          : null
   const source =
     date.source === 'user'
       ? t('subscription.manual')
       : date.asOf
         ? t('subscription.asOf', { date: monthDay(atNoon(date.asOf)) })
         : null
+  const detail = soon
+    ? date.source === 'estimated'
+      ? t('subscription.estimate', { date: day })
+      : day
+    : count > 0
+      ? t(source ? 'subscription.leftShort' : 'subscription.left', { count })
+      : count === 0
+        ? t('subscription.renewsToday')
+        : date.source !== 'user'
+          ? t('subscription.unchecked')
+          : null
   return (
     <>
-      <b data-tone={soon ? 'warn' : undefined}>
+      <b data-tone={soon ? 'attention' : undefined}>
         {soon ? (
           count === 0 ? (
             t('subscription.today')
@@ -132,7 +198,14 @@ function DateCell({ plan, today }: { plan: AccountPlan; today: string }) {
           <SubscriptionDateText subscription={subscription} today={today} />
         )}
       </b>
-      <small>{[detail, source].filter(Boolean).join(' · ')}</small>
+      {line(
+        detail && source
+          ? t('subscription.sourceLine', {
+              detail,
+              source: source[0]!.toLowerCase() + source.slice(1),
+            })
+          : (detail ?? source),
+      )}
     </>
   )
 }
@@ -252,7 +325,7 @@ export function SubscriptionLink({
       target="_blank"
       rel="noreferrer"
       title={harness === 'codex' ? t('subscription.chatgptBilling') : undefined}
-      className={primary ? 'k-u-qbtn' : 'k-sub-item'}
+      className={primary ? 'k-u-qbtn k-u-qbtn--lg' : 'k-sub-item'}
     >
       <Icon icon={ArrowUpRight01Icon} size={14} />
       {t(primary ? 'subscription.renew' : 'subscription.manage')}
@@ -307,7 +380,6 @@ export function SubscriptionControls({
   const disabled = away || edit.busy || recheck === 'reading'
   const canEdit =
     subscription && plan?.attention !== 'login' && canEditSubscription(plan.target.agent)
-  const failed = edit.failed.map(({ target }) => hostName(target.hostId))
   const showDate = plan && (subscription || plan.attention)
   return (
     <Popover
@@ -319,7 +391,7 @@ export function SubscriptionControls({
     >
       {showDate ? (
         <PopoverTrigger id={dateId} className="k-sub-date k-num">
-          <DateCell plan={plan} today={today} />
+          <DateCell edit={edit} plan={plan} today={today} />
         </PopoverTrigger>
       ) : (
         <span aria-hidden />
@@ -327,7 +399,12 @@ export function SubscriptionControls({
       <div className="k-sub-actions">
         {action ??
           (plan?.attention === 'login' ? (
-            <button type="button" className="k-u-qbtn" disabled={away} onClick={onSettings}>
+            <button
+              type="button"
+              className="k-u-qbtn k-u-qbtn--lg"
+              disabled={away}
+              onClick={onSettings}
+            >
               {t('subscription.signIn')}
             </button>
           ) : (
@@ -342,6 +419,12 @@ export function SubscriptionControls({
         </PopoverTrigger>
       </div>
       <PopoverContent ref={popup} align="end" className="k-sub-pop" aria-label={name}>
+        {recheck === 'failed' && plan && (
+          <div role="alert" className="k-sub-error">
+            {t('subscription.recheckFailed', { hosts: hostName(plan.target.hostId) })}
+          </div>
+        )}
+        <SubscriptionErrors edit={edit} disabled={disabled || !canEdit} />
         {editing && canEdit ? (
           <SubscriptionCalendar
             today={today}
@@ -444,53 +527,6 @@ export function SubscriptionControls({
               {t(external ? 'quota.external.manage' : 'subscription.settings')}
             </button>
           </GlideList>
-        )}
-        {recheck === 'failed' && plan && (
-          <div role="alert" className="k-sub-error">
-            {t('subscription.recheckFailed', { hosts: hostName(plan.target.hostId) })}
-          </div>
-        )}
-        {edit.unavailable && (
-          <div role="alert" className="k-sub-error">
-            {t('subscription.unavailable')}
-            <button
-              type="button"
-              className="k-u-qfoot__link"
-              disabled={disabled || !canEdit}
-              onClick={() => edit.unavailable && edit.change(edit.unavailable)}
-            >
-              {t('error.retry')}
-            </button>
-            <button
-              type="button"
-              className="k-u-qfoot__link"
-              disabled={edit.busy}
-              onClick={() => edit.dismiss('unavailable')}
-            >
-              {t('banner.dismiss')}
-            </button>
-          </div>
-        )}
-        {failed.length > 0 && (
-          <div role="alert" className="k-sub-error">
-            {t('subscription.failed', { hosts: [...new Set(failed)].join(', ') })}
-            <button
-              type="button"
-              className="k-u-qfoot__link"
-              disabled={disabled || !canEdit}
-              onClick={edit.retry}
-            >
-              {t('error.retry')}
-            </button>
-            <button
-              type="button"
-              className="k-u-qfoot__link"
-              disabled={edit.busy}
-              onClick={() => edit.dismiss('failed')}
-            >
-              {t('banner.dismiss')}
-            </button>
-          </div>
         )}
       </PopoverContent>
     </Popover>
