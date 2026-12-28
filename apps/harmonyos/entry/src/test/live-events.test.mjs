@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { sameHostAccount } from '../main/ets/state/AgentSettingsModel.ts';
 import { executeRoutineFullAccessGrant } from '../main/ets/state/RoutineProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
@@ -55,6 +56,7 @@ const EVENTS = {
   'plugins.changed': {},
   'agent.options': { options: { agentId: 'codex', config: [] } },
   'agent.status': { status: { id: 'codex', name: 'Codex', state: 'ready' } },
+  'agent.removed': { agentId: 'codex' },
   'agents.signInLink': { agentId: 'codex', url: 'https://auth.openai.com/codex/device', signInId: 's1', deviceCode: 'ABCD-1234' },
   'environment.changed': { environment: {} },
   'memory.changed': {},
@@ -174,7 +176,7 @@ function storeClass() {
   const source = stripTypeScriptTypes(storeSource.replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const deps = {
-    ...kit, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     allowsNotificationKind, SUBSCRIPTION_DATES,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},

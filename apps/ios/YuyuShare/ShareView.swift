@@ -510,17 +510,24 @@ private struct PlaceRow: View {
           icon: place.project.icon, size: 24, fallback: .folder(repo: place.project.isRepository),
           defaultIconTint: Palette.iconInk, dynamicType: false)
       }
-      if chosen, let agents = place.host.agents, agents.count > 1, let picked = model.agentId(on: place.host) {
+      if chosen, let agents = place.host.agents, agents.count > 1 {
+        let picked = model.agentId(on: place.host)
         Menu {
-          Picker(
-            "Agent",
-            selection: Binding(get: { picked }, set: { model.agents[place.host.id] = $0 })
-          ) {
-            ForEach(agents) { Text(verbatim: $0.name).tag($0.id) }
+          ForEach(agents) { agent in
+            Button {
+              model.agents[place.host.id] = agent.id
+            } label: {
+              Text(verbatim: agent.name)
+              if agent.id == picked { Image(icon: .check) }
+            }
           }
         } label: {
           HStack(spacing: 4) {
-            AgentMark(picked, size: 17)
+            if let picked {
+              AgentMark(picked, size: 17)
+            } else {
+              Image(icon: .bot).font(.system(size: 17))
+            }
             Image(icon: .upDown).font(.system(size: 14)).foregroundStyle(Palette.ink3)
           }
           .padding(.horizontal, 10)
@@ -528,7 +535,7 @@ private struct PlaceRow: View {
           .contentShape(Rectangle())
         }
         .accessibilityLabel(Text("Agent"))
-        .accessibilityValue(Text(verbatim: agents.first { $0.id == picked }?.name ?? picked))
+        .accessibilityValue(Text(verbatim: agents.first { $0.id == picked }?.name ?? ""))
       }
     }
   }

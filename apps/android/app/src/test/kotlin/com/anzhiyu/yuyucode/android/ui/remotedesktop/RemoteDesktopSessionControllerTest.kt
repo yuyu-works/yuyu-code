@@ -49,6 +49,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPrivacy
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSessionStats
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
@@ -646,6 +647,113 @@ class RemoteDesktopSessionControllerTest {
             assertEquals(JsonPrimitive(false), asked?.get("mapPrimaryModifier"))
         } finally {
             rpc.tearDown()
+        }
+    }
+
+    private fun FakeBinarySession.privacyReady() =
+        sampleSessionReady(viewerId, capabilities = listOf("privacy.screen"))
+
+    private fun FakeBinarySession.privacyRequests() =
+        sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.SessionSetPrivacy>().map { it.on }
+
+    private fun FakeBinarySession.reportPrivacy(state: RemoteDesktopPrivacy.State, removable: Boolean) {
+        emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.PrivacyChanged(state, removable)))
+    }
+
+    @Test
+    fun `privacy waits five seconds and accepts both late and timely replies`() = runTest {
+        val h = createHarness()
+        val state = h.controller.uiState
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = session.privacyReady())
+            h.controller.pictureCame()
+            val off = state.value.privacy
+            assertTrue(off.enabled && !off.selected)
+            h.controller.togglePrivacy()
+            runCurrent()
+            assertEquals(listOf(true), session.privacyRequests())
+            assertTrue(state.value.privacy.selected && !state.value.privacy.enabled)
+            advanceTimeBy(4_900)
+            runCurrent()
+            assertTrue(state.value.privacy.selected && !state.value.privacy.enabled)
+            advanceTimeBy(100)
+            runCurrent()
+            assertEquals(off, state.value.privacy)
+            assertEquals(listOf(true), session.privacyRequests())
+
+            session.reportPrivacy(RemoteDesktopPrivacy.State.ON, true)
+            runCurrent()
+            assertTrue(state.value.privacy.selected && state.value.privacy.enabled)
+            h.controller.togglePrivacy()
+            advanceTimeBy(1_000)
+            session.reportPrivacy(RemoteDesktopPrivacy.State.OFF, false)
+            runCurrent()
+            assertEquals(off, state.value.privacy)
+
+            // The previous deadline must not settle a newer request.
+            h.controller.togglePrivacy()
+            advanceTimeBy(4_100)
+            runCurrent()
+            assertTrue(state.value.privacy.selected && !state.value.privacy.enabled)
+            assertEquals(listOf(true, false, true), session.privacyRequests())
+            advanceTimeBy(900)
+            runCurrent()
+            assertEquals(off, state.value.privacy)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `a new route reports privacy before video without replaying the old request`() = runTest {
+        val h = createHarness()
+        val state = h.controller.uiState
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            val first = sessions.single()
+            bringToLive(first, RemoteDesktopRouteKind.DIRECT, ready = first.privacyReady())
+            h.controller.pictureCame()
+            h.controller.togglePrivacy()
+            advanceTimeBy(1_000)
+            assertTrue(state.value.privacy.selected && !state.value.privacy.enabled)
+            assertEquals(listOf(true), first.privacyRequests())
+            first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            assertTrue(first.isClosed)
+            assertTrue(state.value.privacy.visible && !state.value.privacy.enabled && !state.value.privacy.selected)
+            assertEquals(2, sessions.size)
+
+            val second = sessions.last()
+            second.emit(RemoteDesktopBinaryInbound.Control(second.privacyReady()))
+            second.reportPrivacy(RemoteDesktopPrivacy.State.FAILED, false)
+            runCurrent()
+            assertEquals(second.viewerId, state.value.viewerId)
+            assertTrue(state.value.reconnecting)
+            assertTrue(state.value.privacy.warns && state.value.privacy.enabled)
+            assertTrue(second.privacyRequests().isEmpty())
+            second.emit(
+                RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, RemoteDesktopRouteKind.P2P),
+            )
+            runCurrent()
+            h.controller.pictureCame()
+            assertEquals(RemoteDesktopRouteKind.P2P, state.value.routeKind)
+            assertFalse(state.value.reconnecting)
+            assertTrue(state.value.privacy.warns)
+            assertTrue(second.privacyRequests().isEmpty())
+
+            // Only this explicit retry may travel on the new route.
+            h.controller.togglePrivacy()
+            advanceTimeBy(4_100)
+            runCurrent()
+            assertEquals(listOf(true), second.privacyRequests())
+            assertTrue(state.value.privacy.warns && state.value.privacy.selected && !state.value.privacy.enabled)
+        } finally {
+            h.tearDown()
         }
     }
 

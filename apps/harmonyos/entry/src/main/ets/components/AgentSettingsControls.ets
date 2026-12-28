@@ -4,7 +4,7 @@
 // - AddAgentSheet: adds an agent to a harness that takes several
 
 import { showAppAlert } from '../state/AppAlert';
-import type { RichAgentStatus, SessionSummary } from '@yuyu/kit';
+import type { RichAgentStatus } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import {
   ADDABLE_HARNESSES, compactLabel, compactRows, compactSteps, parseCompactInput,
@@ -40,6 +40,7 @@ export struct AgentSwitch {
   }
 
   aboutToAppear(): void {
+    this.closed = false;
     this.reset();
   }
 
@@ -47,42 +48,42 @@ export struct AgentSwitch {
     this.shown = this.on;
   }
 
-  private runningCount(): number {
-    return this.store.sessions.filter((session: SessionSummary): boolean =>
-      session.hostId === this.hostId && session.agentId === this.agentId && this.store.running(session.id)).length;
+  private label(): string {
+    const account = this.store.hostRichAgentsByHost[this.hostId]?.find((a: RichAgentStatus): boolean => a.id === this.agentId);
+    return [this.agentName, account?.account?.email ?? '', this.agentId].filter((s: string): boolean => !!s).join(' · ');
   }
 
   private choose(on: boolean): void {
-    if (on === this.on || this.saving) return;
-    const running = on ? 0 : this.runningCount();
-    if (running === 0) {
-      void this.save(on);
+    this.reset();
+    if (on === this.on || this.saving || !this.usable) return;
+    const hostId = this.hostId;
+    const agentId = this.agentId;
+    const current = this.store.hostAccountGuard(hostId, agentId, (): boolean =>
+      !this.closed && this.hostId === hostId && this.agentId === agentId && this.on !== on);
+    if (!current()) return;
+    if (on) {
+      void this.save(true, current);
       return;
     }
     const copy = yuyuAgentText(this.language);
-    const hostId = this.hostId;
-    const agentId = this.agentId;
     showAppAlert(this.getUIContext(), {
-      title: copy.turnOffTitle.replace('{name}', this.agentName),
-      message: copy.turnOffMessage.replace('{count}', `${running}`),
+      title: copy.turnOffTitle.replace('{name}', this.label()),
+      message: copy.turnOffMessage.replace('{host}', this.store.hostById(hostId)?.name ?? hostId),
       cancel: (): void => this.reset(),
       primaryButton: { value: hostAdminStrings(this.language).cancel, action: (): void => this.reset() },
       secondaryButton: {
         value: copy.turnOff,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.save(false, hostId, agentId); },
+        action: (): void => { void this.save(false, current); },
       },
-    }, (): boolean => !this.closed && this.hostId === hostId && this.agentId === agentId && this.on,
-      (): void => {
-        this.reset();
-        if (this.runningCount() > 0) this.choose(false);
-      });
+    }, current, (): void => this.reset());
   }
 
-  private async save(on: boolean, hostId: string = this.hostId, agentId: string = this.agentId): Promise<void> {
+  private async save(on: boolean, current: () => boolean): Promise<void> {
+    if (!current() || this.saving) return;
     this.saving = true;
     try {
-      await this.store.setHostAgentEnabled(hostId, agentId, on);
+      await this.store.setHostAgentEnabled(this.hostId, this.agentId, on, current);
     } catch (err) {
       showAppToast(rpcFailureWords(err, this.language, yuyuAgentText(this.language).changeFailed));
     } finally {
@@ -94,7 +95,10 @@ export struct AgentSwitch {
   build() {
     Toggle({ type: ToggleType.Switch, isOn: $$this.shown })
       .selectedColor(this.palette.switchOn)
-      .enabled(this.usable && !this.saving)
+      .accessibilityText(hostAdminStrings(this.language).agentEnabledLabel + ' ' + this.label())
+      .enabled(this.usable && !this.saving && this.store.hostSettingsByHost[this.hostId]?.disabledAgents !== undefined &&
+        this.store.hostRichAgentsByHost[this.hostId]?.some((a: RichAgentStatus): boolean =>
+          a.id === this.agentId && a.registered !== false) === true)
       .onChange((on: boolean): void => this.choose(on));
   }
 }

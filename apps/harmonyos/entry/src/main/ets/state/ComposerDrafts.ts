@@ -21,6 +21,10 @@ export interface DraftWorktree {
 export interface DraftOptions {
   hostId?: string;
   agentId?: string;
+  /** The host's opaque workspace hash, never a profile or email. */
+  accountId?: string;
+  /** An attempted workflow retains its login for retries without becoming a manual choice. */
+  automaticAgent?: boolean;
   projectPath?: string;
   noProject?: boolean;
   /** Option values by id, as New session sends them. */
@@ -229,6 +233,7 @@ function savedOptions(value: unknown): DraftOptions | undefined {
   const options: DraftOptions = {
     hostId: savedString(value.hostId),
     agentId: savedString(value.agentId),
+    accountId: savedString(value.accountId),
     projectPath: savedString(value.projectPath),
     model: savedString(value.model),
     effort: savedString(value.effort),
@@ -237,6 +242,7 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     workflowId: savedString(value.workflowId),
   };
   if (value.pace === 'quick' || value.pace === 'balanced' || value.pace === 'thorough') options.pace = value.pace;
+  if (value.automaticAgent === true) options.automaticAgent = true;
   if (value.noProject === true) options.noProject = true;
   if (value.summarize === true) options.summarize = true;
   if (isObject(value.picks)) {
@@ -388,6 +394,9 @@ function mergeEdits(saved: SessionDraft, edits: SessionDraft): SessionDraft {
   const original = saved.attachments ?? [];
   const restoreHost = original.length > 0 && !!saved.attachmentHost && !!edits.options?.hostId &&
     saved.attachmentHost !== edits.options.hostId;
+  // Choices made before the first read succeeded cannot authorize a different login
+  // or a broader permission mode for the recovered message.
+  const restoreAccount = !boxIsEmpty(saved) && !!saved.options?.hostId && !!saved.options.agentId;
   return withSessionChanges(saved, {
     text: [edits.text, saved.text].filter(Boolean).join('\n\n'),
     attachments: files.concat(original.filter((file: AttachmentRecord): boolean =>
@@ -399,7 +408,7 @@ function mergeEdits(saved: SessionDraft, edits: SessionDraft): SessionDraft {
     pending: edits.pending ?? saved.pending,
     switchTo: edits.switchTo ?? saved.switchTo,
     options: restoreHost ? withSessionChanges(saved.options ?? {}, { hostId: saved.attachmentHost }) :
-      edits.options ?? saved.options,
+      restoreAccount ? saved.options : edits.options ?? saved.options,
   });
 }
 

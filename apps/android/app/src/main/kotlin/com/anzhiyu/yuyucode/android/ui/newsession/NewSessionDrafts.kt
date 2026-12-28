@@ -94,9 +94,11 @@ internal class NewSessionDrafts(
         }
     }
 
-    /** Empties a draft once its session or task has started. */
-    suspend fun sent(id: String) {
-        controllers[id]?.let { controller -> controller.markSent(controller.state.value.items.mapTo(HashSet()) { it.id }) }
+    /** Retire only the submitted version, before releasing files can suspend and let a new edit in. */
+    suspend fun sent(id: String, submitted: NewSessionDraft? = store.read(id), clearEditor: () -> Unit = {}) {
+        if (store.read(id) !== submitted) return
+        clearEditor()
         store.edit(id) { NewSessionDraft(id = id) }
+        controllers[id]?.let { controller -> controller.markSent(controller.state.value.items.mapTo(HashSet()) { it.id }) }
     }
 }

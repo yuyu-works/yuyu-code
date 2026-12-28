@@ -357,6 +357,8 @@ export interface PendingSystemShare {
   projectPath: string;
   /** The agent chosen on this computer. Older shares defer to the draft. */
   agentId?: string;
+  /** Local choice metadata, never part of the shared payload. */
+  agentAccountId?: string;
 }
 
 export interface ShareArrival {

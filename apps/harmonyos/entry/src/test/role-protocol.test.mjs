@@ -85,7 +85,9 @@ function roleStart(levels = ['low', 'medium']) {
     ...kit, ...roles, ...selection, attachmentsReady: () => true, emptyRelaySnapshot: () => ({ rows: [] }),
     ...load('theme/HomeNewSessionStrings.ets'),
   });
+  app.store.receiveUpdate('h1', { agents: [{ id: 'codex' }], richAgents: [{ id: 'codex', account: { id: 'login' } }] });
   const page = Object.assign(new NewSessionPage.struct(), {
+    agents: app.store.hostAgentsByHost.h1, optionsReady: true,
     store: app.store, hosts: app.store.hosts, hostId: 'h1', agentId: 'codex', prompt: 'go',
     projects: [{ path: '/p' }], projectPath: '/p', preparedId: 'warm', visible: true,
     loading: false, onCreated() {}, canPickWorktree: () => false,
@@ -140,6 +142,25 @@ for (const remove of ['clear', 'uninstall']) {
     assert.deepEqual(params.options, { engine: 'a', depth: 'medium' });
   });
 }
+
+test('a login change while applying manual effort blocks adoption of the old account', async () => {
+  const { app, page } = roleStart();
+  page.chooseAgent('codex');
+  page.chooseRole({ ...user, suggests: { model: 'b', effort: 'high' } });
+  await page.pick('depth', 'medium');
+  page.chooseRole(null);
+  const gate = Promise.withResolvers();
+  app.answers['sessions.setConfigOption'] = gate.promise;
+  const sending = page.start();
+  await new Promise(setImmediate);
+  assert.equal(app.calls.at(-1).method, 'sessions.setConfigOption');
+  app.store.receiveUpdate('h1', { richAgentChanged: { id: 'codex', account: { id: 'other' } } });
+  gate.resolve({});
+  await sending;
+  assert.equal(app.calls.some(c => c.method === 'sessions.create'), false);
+  assert.equal(page.accountUnavailable(), true);
+  assert.equal(page.prompt, 'go');
+});
 
 test('a restored role draft still syncs manual effort before adoption after clearing the role', async () => {
   const first = roleStart().page;
