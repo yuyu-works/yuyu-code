@@ -13,6 +13,7 @@ import type { AgentId, ConfigOption } from '@shared/thread'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
 import {
   defaultUses,
+  nameParts,
   resolveProviderModelName,
   type ModelRead,
 } from '@renderer/features/session/composer/model-list'
@@ -158,7 +159,7 @@ export function resolveTriggerModelName(
   }
   return (
     (ownRead?.isDefault ? defaultUses(ownRead, allModels) : null) ??
-    ownRead?.name ??
+    (ownRead && nameParts(ownRead).name) ??
     (savedModel?.trim() || null) ??
     agentDisplayName ??
     agentId

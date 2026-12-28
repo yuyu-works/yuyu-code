@@ -98,7 +98,7 @@ final class SuggestionCards {
       case .event(let json):
         if let card = YuyuKit.WorkflowSuggestion(event: json), card.sessionId == sessionId {
           receive(card)
-        } else if let change = MarketConnectionChange(event: json) {
+        } else if let change = MarketConnectionChange(event: json), change.updatesConnection {
           connections[change.serverId] = change.connection
         } else if json["type"]?.stringValue == "settings.changed",
           let settings = try? (json["settings"]?["marketplace"] ?? .null).decode(as: MarketSettings.self)

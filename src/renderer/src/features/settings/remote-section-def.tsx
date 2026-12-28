@@ -246,6 +246,7 @@ export function useRemoteSection(): SectionDef {
             item: {
               name: t('remote.relay.overrides.name'),
               description: t('remote.relay.overrides.dialogDescription'),
+              keywords: t('remote.relay.overrides.keywords'),
             },
             group: relayGroup,
             here: true,

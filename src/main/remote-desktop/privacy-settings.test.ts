@@ -1,4 +1,14 @@
 import { expect, it, vi } from 'vitest'
+import {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  RemoteDesktopControlDecoder,
+  encodeRemoteDesktopControlMessage,
+  type RemoteDesktopPluginToHostControl,
+} from '@shared/remote-desktop'
+import { RemoteDesktopHostService, type RemoteDesktopLanePortMessage } from './host-service'
+import type { RemoteDesktopPluginBridge, CoverRequest } from './plugin-bridge'
+import { viewerCapabilities } from './lane-port'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { CATALOG, present } from '@shared/settings-catalog'
 import {
@@ -59,3 +69,129 @@ it.each(['darwin', 'win32', 'linux'] as const)('gates the privacy switch on %s',
   expect(visible()).toBe(platform !== 'linux')
   expect(entry).toMatchObject({ kind: 'switch', access: 'ask', plugins: 'closed' })
 })
+
+vi.mock('./privacy-picture-system', () => ({
+  localPictures: () => ({ locale: 'en', hint: 'preview', current: async () => null }),
+}))
+
+it.each([true, false])(
+  'only offers privacy over the control lane when enabled (%s)',
+  async (enabled) => {
+    gate.on = enabled
+    const state = {
+      version: '1',
+      capabilities: ['privacy.screen'],
+      hardwareEncoder: true,
+      permissions: { screenRecording: true, accessibility: true },
+      displays: [
+        { id: 1, index: 0, name: 'Screen', width: 800, height: 600, scaleFactor: 1, primary: true },
+      ],
+    }
+    const set = vi.fn(async ({ on }: CoverRequest) => ({
+      ok: true,
+      displays: on ? [1] : [],
+      inputBlocked: on,
+      imageFailed: false,
+    }))
+    const none = () => () => {}
+    let emit: (msg: RemoteDesktopPluginToHostControl) => void = () => {}
+    const bridge: RemoteDesktopPluginBridge = {
+      state,
+      runState: { state: 'running' },
+      cover: { set, terminate: vi.fn(), onState: none, onLocalInput: none },
+      onStateChange: none,
+      onRunStateChange: none,
+      ensureStarted: async () => state,
+      probe: async () => state,
+      requestPermission: async () => state,
+      openViewerStreams: async () => ({
+        onControl: (listener) => {
+          emit = listener
+          return () => {}
+        },
+        onClose: none,
+        onVideoBytes: none,
+        sendControl: async () => {},
+        close: async () => {},
+      }),
+      disconnectAll: async () => {},
+      stop: async () => {},
+    }
+    const lockScreen = vi.fn(async () => true)
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      program: '/fake',
+      bridge,
+      lockScreen,
+      getSettings: () => ({
+        ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+        enabled: true,
+        privacyScreen: true,
+        autoLockOnDisconnect: false,
+      }),
+    })
+    const decoder = new RemoteDesktopControlDecoder()
+    const messages: unknown[] = []
+    let receive: (m: RemoteDesktopLanePortMessage) => void = () => {}
+    try {
+      service.connectDataLanePort(
+        { deviceId: 'laptop', deviceName: 'Laptop', via: 'direct', role: 'owner' },
+        REMOTE_DESKTOP_CONTROL_CHANNEL,
+        { viewerId: 'one', mode: 'control' },
+        {
+          send: (m) => {
+            if (m.type === 'lane.data') {
+              const d = decoder.push(m.data)
+              if (d.ok) messages.push(...d.messages)
+            }
+          },
+          onMessage: (fn) => {
+            receive = fn
+          },
+          onClose: () => {},
+          close: () => {},
+        },
+      )
+      await vi.waitFor(() => expect(messages.length).toBeGreaterThan(0))
+      emit({
+        type: 'session.ready',
+        viewerId: 'one',
+        displays: state.displays,
+        activeDisplayIndex: 0,
+        codec: 'h264',
+        hardware: true,
+        width: 800,
+        height: 600,
+      })
+      const ready = expect.objectContaining({
+        type: 'session.ready',
+        capabilities: enabled ? ['privacy.screen'] : [],
+      })
+      const on = { type: 'privacy.changed', state: 'on', removable: true }
+      expect(messages).toEqual(enabled ? [ready, on, ready, on] : [ready, ready])
+      expect(viewerCapabilities(state.capabilities)).toEqual([])
+      expect(
+        viewerCapabilities(state.capabilities, { close: () => {}, write: async () => {} }),
+      ).toEqual([])
+      receive({
+        type: 'lane.data',
+        data: encodeRemoteDesktopControlMessage({ type: 'session.setPrivacy', on: false }),
+      })
+      if (enabled) {
+        await vi.waitFor(() => expect(messages.at(-1)).toEqual({ ...on, state: 'off' }))
+        expect(set.mock.calls.map(([r]) => r.on)).toEqual([true, false])
+        await service.demoteActiveControllerToReadOnly()
+        receive({
+          type: 'lane.data',
+          data: encodeRemoteDesktopControlMessage({ type: 'session.setPrivacy', on: true }),
+        })
+        expect(messages.at(-1)).toEqual({ ...on, state: 'off', removable: false })
+        expect(set).toHaveBeenCalledTimes(2)
+      } else expect(set).not.toHaveBeenCalled()
+      expect(lockScreen).not.toHaveBeenCalled()
+    } finally {
+      await service.dispose()
+    }
+  },
+)

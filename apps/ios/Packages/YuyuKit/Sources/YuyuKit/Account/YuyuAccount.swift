@@ -918,10 +918,28 @@ public actor YuyuAccount {
     return try await authorized { try await service.relayToken($0, remoteDesktop: remoteDesktop) }
   }
 
+  private var reportSupport: PairingAccount?
+
+  public func supportsReportAssistant(owner: PairingAccount) async -> Bool {
+    guard owner === pairingAccount, owner.isCurrent, service.canAskReportAssistant,
+      policy().allowsProblemReportUpload
+    else { return false }
+    let service = service
+    let readPolicy = policy
+    let supported = try? await authorized { token in
+      guard owner.isCurrent, readPolicy().allowsProblemReportUpload, !Task.isCancelled else { return false }
+      return await service.supportsReportAssistant(token)
+    }
+    guard owner === pairingAccount, owner.isCurrent else { return false }
+    reportSupport = supported == true && readPolicy().allowsProblemReportUpload ? owner : nil
+    return reportSupport === owner
+  }
+
   /// Sends a problem report of this device with the account; its id. Throws `AccountNotSignedIn`
   /// while signed out, and what the service answered otherwise.
   public func submitReport(
-    bundle: Data, description: String, version: String, platform: String, owner: PairingAccount? = nil
+    bundle: Data, description: String, version: String, platform: String, owner: PairingAccount? = nil,
+    assistantConsent: Bool = false, submissionID: UUID? = nil
   ) async throws -> String {
     let owner = owner ?? pairingAccount
     guard owner === pairingAccount, owner.isCurrent else { throw AccountNotSignedIn() }
@@ -933,14 +951,19 @@ public actor YuyuAccount {
         url: service.base.appending(path: "api/v1/reports"))
     }
     let service = service
-    return try await authorized(retryUnauthorized: true) {
+    let id = reportSupport === owner ? submissionID ?? UUID() : nil
+    guard !assistantConsent || id != nil else { throw AccountNotSignedIn() }
+    let receipt = try await authorized(retryUnauthorized: true) {
       // Refreshing a token or retrying a refusal can outlive the reviewed account or policy.
       guard owner.isCurrent, readPolicy().allowsProblemReportUpload, !Task.isCancelled else {
         throw CancellationError()
       }
       return try await service.submitReport(
-        $0, bundle: bundle, description: description, version: version, platform: platform)
+        $0, bundle: bundle, description: description, version: version, platform: platform,
+        assistantConsent: assistantConsent, submissionID: id)
     }
+    guard owner === pairingAccount, owner.isCurrent else { throw AccountNotSignedIn() }
+    return receipt
   }
 
   /// Runs a request with the access token, once more with a new one when the service refused it.

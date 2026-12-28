@@ -31,6 +31,26 @@ import {
 
 const services: ArtifactService[] = []
 
+it('does not hand a session card draft to a plugin even when cards are on', async () => {
+  const call = vi.fn()
+  const service = new ArtifactService({
+    log: () => {},
+    plan: {},
+    sessions: {},
+    cards: { on: () => true, call },
+  } as unknown as ArtifactServiceDeps)
+  services.push(service)
+  expect(service.toolsForPlugins().map((tool) => tool.name)).not.toContain('save_card')
+  const result = await service.callForPlugin(
+    { sessionId: 's1', project: '/work' },
+    'save_card',
+    {},
+    new AbortController().signal,
+  )
+  expect(result.isError).toBe(true)
+  expect(call).not.toHaveBeenCalled()
+})
+
 async function started(): Promise<ArtifactService> {
   const deps = { log: () => {}, plan: {}, sessions: {} } as unknown as ArtifactServiceDeps
   const service = new ArtifactService(deps)
@@ -169,6 +189,8 @@ describe('the servers a session attaches with', () => {
       'render_ui',
       // Decision cards always wait for the user's explicit choice in Kettu.
       'request_decision',
+      // This only saves a local draft. Keeping it takes the user's choice.
+      'save_card',
       // Non-blocking inbox messages never pause the turn or execute side effects.
       'post_inbox',
       // File access requests wait for the user's explicit choice in Kettu.

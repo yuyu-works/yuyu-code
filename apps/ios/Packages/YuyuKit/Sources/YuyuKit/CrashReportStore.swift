@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 
@@ -12,6 +13,7 @@ public final class ReportNotes {
     let revision = UUID()
   }
   private var entries: [Entry] = []
+  fileprivate var unconfirmed: Set<String> = []
   private var ended = false
   public var isCurrent: Bool { !ended && owner.isCurrent }
 
@@ -26,6 +28,7 @@ public final class ReportNotes {
   public func end() {
     ended = true
     entries.removeAll()
+    unconfirmed.removeAll()
   }
 
   public subscript(id: String) -> String {
@@ -73,7 +76,13 @@ public final class CrashReportStore {
     }
   }
 
+  private struct Submission: Codable, Equatable {
+    var id = UUID()
+    var textHash: Data?
+  }
+
   private struct Journal: Codable {
+    var submissions: [String: Submission]?
     var active: Mark?
     var interruptions: [Interruption] = []
     var seen: Set<String> = []
@@ -117,17 +126,36 @@ public final class CrashReportStore {
   }
 
   public struct Review: Sendable {
+    public let submissionID: UUID?
     public let files: [URL]
     public let description: String
     public let isCurrent: @MainActor @Sendable () -> Bool
+    let draftID: String?
+    let notes: ReportNotes?
     let sent: @MainActor @Sendable () -> Void
+
+    @MainActor public var needsFeedbackCheck: Bool {
+      guard let draftID else { return false }
+      return notes?.unconfirmed.contains(draftID) == true
+    }
+
+    @MainActor public func confirmMissing() {
+      guard isCurrent(), let draftID else { return }
+      notes?.unconfirmed.remove(draftID)
+    }
 
     @MainActor
     public func submit(_ upload: @MainActor () async throws -> String) async throws -> String {
       guard isCurrent() else { throw AccountNotSignedIn() }
-      let receipt = try await upload()
-      sent()
-      return receipt
+      guard !needsFeedbackCheck else { throw ReportUnconfirmed() }
+      do {
+        let receipt = try await upload()
+        sent()
+        return receipt
+      } catch let error as ReportUnconfirmed {
+        if let draftID, let notes, notes.isCurrent { notes.unconfirmed.insert(draftID) }
+        throw error
+      }
     }
 
     public func writeDescription(to folder: URL) throws {
@@ -268,7 +296,22 @@ public final class CrashReportStore {
       guard let id else { return true }
       return self.draft(id: id) != nil && notes?.revision(for: id) == revision
     }
-    return Review(files: selected, description: description, isCurrent: isCurrent) { [self] in
+    let submissionID = id.flatMap { id -> UUID? in
+      guard var submission = journal.submissions?[id] else { return nil }
+      let hash = Data(SHA256.hash(data: Data(description.utf8)))
+      if submission.textHash != hash {
+        if submission.textHash != nil { submission.id = UUID() }
+        submission.textHash = hash
+        journal.submissions?[id] = submission
+        save()
+      }
+      return submission.id
+    }
+    return Review(
+      submissionID: submissionID, files: selected, description: description, isCurrent: isCurrent, draftID: id,
+      notes: notes
+    ) {
+      [self] in
       guard isCurrent() else { return }
       if let id { notes?[id] = "" }
       sent(id: id, reviewed: reviewed, files: selected)
@@ -279,6 +322,7 @@ public final class CrashReportStore {
 
   private func sent(id: String?, reviewed: [String], files selected: [URL]) {
     guard id != nil || !selected.isEmpty else { return }
+    if let id { journal.submissions?.removeValue(forKey: id) }
     if let id, let index = journal.interruptions.firstIndex(where: { $0.id == id }) {
       journal.interruptions[index].sent = true
     }
@@ -347,7 +391,13 @@ public final class CrashReportStore {
     }
     let pending = drafts
     journal.seen.formIntersection(pending.map(\.id) + journal.interruptions.map(\.id))
-    if before != journal.interruptions.count { save() }
+    // The journal keeps one number per pending draft, never the note or the choice.
+    var submissions: [String: Submission] = [:]
+    for draft in pending { submissions[draft.id] = journal.submissions?[draft.id] ?? Submission() }
+    if before != journal.interruptions.count || submissions != journal.submissions {
+      journal.submissions = submissions
+      save()
+    }
     if let showing, pending.contains(where: { $0.id == showing }) { return }
     showing =
       pending.first { item in

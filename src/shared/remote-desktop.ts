@@ -280,6 +280,9 @@ export interface RemoteDesktopAgentOperator {
 
 /** State shown in the host's non-dismissible top-of-screen Remote Desktop indicator pill. */
 export interface RemoteDesktopIndicatorState {
+  covered?: boolean
+  lockFailed?: boolean
+  reveal?: number
   mode: RemoteDesktopMode
   deviceId?: string
   deviceName: string
@@ -584,7 +587,7 @@ export interface RemoteDesktopRemoteContract {
   'remoteDesktop.close': { params: { viewerId: string }; result: { ok: true } }
   'remoteDesktop.takeOver': {
     params: { viewerId: string }
-    result: { mode: 'control'; activeController: RemoteDesktopControllerInfo }
+    result: { mode: RemoteDesktopMode; activeController: RemoteDesktopControllerInfo | null }
   }
   'remoteDesktop.setMode': {
     params: { viewerId: string; mode: RemoteDesktopMode }

@@ -20,8 +20,10 @@ import {
   LISTING_LINE_CHARS,
   LISTING_NAME_CHARS,
   PUBLISH_VISIBILITIES,
+  PUBLISH_FIXES_MAX,
   VERSION,
   lineLength,
+  publishFixesOf,
   type ListingChange,
   type ListingLocales,
   type ListingTextWrite,
@@ -362,7 +364,14 @@ function slotSubject(value: unknown, platform: Platform): PluginSlotSubject {
       if (typeof text !== 'string' || text.length > PLUGIN_SLOT_LIMITS.text) {
         throw invalidParams(`text must be text of at most ${PLUGIN_SLOT_LIMITS.text} characters`)
       }
-      return { kind: 'draft', text, ...(o.cut === true ? { cut: true } : {}) }
+      const projectPath =
+        o.projectPath === undefined ? undefined : absolutePath(o, 'projectPath', platform)
+      return {
+        kind: 'draft',
+        text,
+        ...(o.cut === true ? { cut: true } : {}),
+        ...(projectPath === undefined ? {} : { projectPath }),
+      }
     }
     case 'artifact':
     case 'session':
@@ -410,8 +419,21 @@ function slotEntry(params: unknown): { pluginId: string; entryId: string; sessio
 }
 
 export function pluginSlotRun(params: unknown, platform: Platform): HostParams<'plugins.slotRun'> {
-  const subject = slotSubject(fields(params).subject, platform)
-  return { ...slotEntry(params), subject, ...asker(params) }
+  const o = fields(params)
+  const entry = slotEntry(params)
+  const subject = slotSubject(o.subject, platform)
+  if (subject.kind === 'draft' && subject.projectPath !== undefined) {
+    const draft = fields(o.subject)
+    if (
+      entry.sessionId !== undefined ||
+      o.hostId !== undefined ||
+      draft.hostId !== undefined ||
+      draft.sessionId !== undefined
+    ) {
+      throw invalidParams('A draft project must be chosen locally for a new session')
+    }
+  }
+  return { ...entry, subject, ...asker(params) }
 }
 
 export function pluginSlotItems(params: unknown): HostParams<'plugins.slotItems'> {
@@ -814,6 +836,16 @@ function listingExtras(o: Fields): {
     out.license = o.license
   }
   return out
+}
+
+/** The feedback a version settles, as a publish names it: every id one the service could give. */
+export function publishFixes(o: Record<string, unknown>): { fixes?: string[] } {
+  if (o.fixes === undefined) return {}
+  const fixes = publishFixesOf(o.fixes)
+  if (!fixes || fixes.length !== (o.fixes as unknown[]).length) {
+    throw invalidParams(`fixes must be at most ${PUBLISH_FIXES_MAX} ids of feedback, each once`)
+  }
+  return { fixes }
 }
 
 /**

@@ -1,5 +1,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { ComputerOverlayApi, ComputerOverlayState } from '@shared/computer-overlay'
+import { stopShortcutText } from '@shared/computer-use'
+import { applyOverlayLanguage } from '@renderer/components/control/overlay-i18n'
+import { FloatingLabel } from '@renderer/features/computer-overlay/floating-label'
 import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { useRemoteDesktopRows } from '@renderer/features/remote-desktop/settings-rows'
@@ -120,3 +124,51 @@ it('hides the whole row when the helper reports no support', async () => {
   const { view } = await mount({ supported: false })
   expect(view.container.childElementCount).toBe(0)
 })
+
+it.each([
+  ['en', "Couldn't lock the screen, so the privacy screen stays on", 'Remove privacy screen'],
+  ['zh-CN', '没能锁上屏幕，隐私屏先留着', '撤掉隐私屏'],
+] as const)(
+  'keeps the local privacy recovery action visible in %s',
+  async (locale, message, action) => {
+    await applyOverlayLanguage(locale)
+    vi.useFakeTimers()
+    try {
+      const api = {
+        platform: 'darwin',
+        act: vi.fn(),
+        resize: vi.fn(),
+      } as unknown as ComputerOverlayApi
+      const state: ComputerOverlayState = {
+        agentId: '',
+        agentName: '',
+        app: null,
+        appIcon: null,
+        control: 'you',
+        act: null,
+        frame: null,
+        remoteDesktop: {
+          mode: 'view',
+          viewerCount: 0,
+          deviceName: '',
+          covered: true,
+          lockFailed: true,
+        },
+      }
+      const view = render(<FloatingLabel api={api} state={state} />)
+      expect(screen.getByText(message)).toBeTruthy()
+      expect(screen.getAllByRole('button')).toHaveLength(1)
+      const button = screen.getByRole('button')
+      expect(button.textContent).toContain(action)
+      expect(button.querySelector('kbd')?.textContent).toBe(stopShortcutText('', 'darwin'))
+      await act(() => vi.advanceTimersByTimeAsync(10000))
+      expect(screen.getByRole('button')).toBe(button)
+      fireEvent.pointerLeave(view.container.firstElementChild!)
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      fireEvent.click(screen.getByRole('button'))
+      expect(api.act).toHaveBeenCalledWith('rd-disconnect')
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)

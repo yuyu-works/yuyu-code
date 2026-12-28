@@ -15,7 +15,11 @@ import {
   Shield01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { DetectedSource, MigrationPlanPreview } from '@shared/migration-contract'
+import {
+  MIGRATION_MAX_WORKSPACE_FILES,
+  type DetectedSource,
+  type MigrationPlanPreview,
+} from '@shared/migration-contract'
 import { WORKBENCH_MIGRATION } from '@shared/yuyu/features'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
@@ -28,7 +32,7 @@ import { SettingsDialogContent } from '@renderer/features/settings/settings-dial
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
 import { storageBytes } from '@renderer/lib/format'
 import { glideRef } from '@renderer/lib/row-glide'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { botKey, errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -54,6 +58,7 @@ import {
   resolvePreviewBotAvatar,
   secretMemoryLabels,
   skippedItemsForBot,
+  skippedWorkspaceFileLabels,
   type BotAccessChoice,
   type ImportBotCandidate,
 } from './import-bot-model'
@@ -350,6 +355,18 @@ export function ImportBotDialog({
 
   const secretFiles = useMemo(() => secretMemoryLabels(activeSkipped), [activeSkipped])
 
+  const skippedWorkspaceFiles = useMemo(
+    () => skippedWorkspaceFileLabels(activeSkipped),
+    [activeSkipped],
+  )
+
+  const workspaceTotalCount = activeCandidate?.bot.workspaceFileCount ?? 0
+  const workspaceOverLimit = workspaceTotalCount > MIGRATION_MAX_WORKSPACE_FILES
+  const workspaceSkippedCount = Math.max(
+    skippedWorkspaceFiles.length,
+    Math.max(0, workspaceTotalCount - MIGRATION_MAX_WORKSPACE_FILES),
+  )
+
   const hasCredentialSkips = useMemo(
     () => activeSkipped.some((item) => item.category === 'credential'),
     [activeSkipped],
@@ -396,7 +413,7 @@ export function ImportBotDialog({
       }
       await useBotsStore.getState().load(hostId)
       if (result.createdBotIds?.[0]) {
-        openBot(result.createdBotIds[0])
+        openBot(botKey(hostId, result.createdBotIds[0]))
       }
       toast(t('bots:importDialog.importedToast', { name: proposedIdentity.name }))
       onClose()
@@ -694,25 +711,39 @@ export function ImportBotDialog({
 
                     <div className="k-bi-kv-row">
                       <span className="k-bi-kv-row__key">
-                        {(activeCandidate.bot.workspaceFileCount ?? 0) > 0
+                        {workspaceTotalCount > 0
                           ? t('bots:importDialog.rowWorkspaceFiles')
                           : t('bots:importDialog.rowSkills')}
                       </span>
                       <span className="k-bi-kv-row__val">
-                        {(activeCandidate.bot.workspaceFileCount ?? 0) > 0
-                          ? (activeCandidate.bot.workspaceMarkdownCount ?? 0) ===
-                            activeCandidate.bot.workspaceFileCount
-                            ? t('bots:importDialog.workspaceMarkdownCount', {
-                                count: activeCandidate.bot.workspaceFileCount,
-                              })
-                            : t('bots:importDialog.workspaceFilesCount', {
-                                count: activeCandidate.bot.workspaceFileCount,
-                              })
-                          : activeCandidate.bot.skillRefs.length > 0
-                            ? t('bots:importDialog.skillHintsCount', {
-                                count: activeCandidate.bot.skillRefs.length,
-                              })
-                            : t('bots:importDialog.none')}
+                        {workspaceTotalCount > 0 ? (
+                          workspaceOverLimit ? (
+                            <span className="k-bi-pill-warn">
+                              {t('bots:importDialog.workspaceFilesCapped', {
+                                imported: Math.min(
+                                  workspaceTotalCount,
+                                  MIGRATION_MAX_WORKSPACE_FILES,
+                                ),
+                                total: workspaceTotalCount,
+                              })}
+                            </span>
+                          ) : (activeCandidate.bot.workspaceMarkdownCount ?? 0) ===
+                            workspaceTotalCount ? (
+                            t('bots:importDialog.workspaceMarkdownCount', {
+                              count: workspaceTotalCount,
+                            })
+                          ) : (
+                            t('bots:importDialog.workspaceFilesCount', {
+                              count: workspaceTotalCount,
+                            })
+                          )
+                        ) : activeCandidate.bot.skillRefs.length > 0 ? (
+                          t('bots:importDialog.skillHintsCount', {
+                            count: activeCandidate.bot.skillRefs.length,
+                          })
+                        ) : (
+                          t('bots:importDialog.none')
+                        )}
                       </span>
                     </div>
 
@@ -821,6 +852,40 @@ export function ImportBotDialog({
                     )}
                   </div>
                 </section>
+
+                {workspaceSkippedCount > 0 && (
+                  <Notice variant="warning" title={t('bots:importDialog.workspaceOverflowTitle')}>
+                    {workspaceOverLimit
+                      ? skippedWorkspaceFiles.length > 3
+                        ? t('bots:importDialog.workspaceOverflowBodyMore', {
+                            max: MIGRATION_MAX_WORKSPACE_FILES,
+                            count: workspaceSkippedCount,
+                            files: skippedWorkspaceFiles.slice(0, 3).join(', '),
+                            more: workspaceSkippedCount - 3,
+                          })
+                        : skippedWorkspaceFiles.length > 0
+                          ? t('bots:importDialog.workspaceOverflowBody', {
+                              max: MIGRATION_MAX_WORKSPACE_FILES,
+                              count: workspaceSkippedCount,
+                              files: skippedWorkspaceFiles.join(', '),
+                            })
+                          : t('bots:importDialog.workspaceOverflowUnknown', {
+                              max: MIGRATION_MAX_WORKSPACE_FILES,
+                              total: workspaceTotalCount,
+                              count: workspaceSkippedCount,
+                            })
+                      : skippedWorkspaceFiles.length > 3
+                        ? t('bots:importDialog.workspaceSkippedBodyMore', {
+                            count: workspaceSkippedCount,
+                            files: skippedWorkspaceFiles.slice(0, 3).join(', '),
+                            more: workspaceSkippedCount - 3,
+                          })
+                        : t('bots:importDialog.workspaceSkippedBody', {
+                            count: workspaceSkippedCount,
+                            files: skippedWorkspaceFiles.join(', '),
+                          })}
+                  </Notice>
+                )}
 
                 {/* Group 3: Safety note */}
                 <div className="k-bi-safety" role="note">

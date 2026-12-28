@@ -5,7 +5,6 @@ import { isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import type { SettingFacts, SettingsCallAnswer } from '@shared/host-control'
 import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
-import { PRIVACY_SCREEN } from '@shared/yuyu/features'
 import { t } from './i18n'
 import type { MarketKeys } from './market-keys'
 import type { SettingsStore } from './settings'
@@ -121,19 +120,17 @@ export async function answerSettingsCall(
   } else if (call.kind === 'change') {
     const plugins = call.plugins === true
     try {
-      const rd = isRecord(call.patch) ? call.patch.remoteDesktop : undefined
+      const { patch } = call
       const check = () => {
-        if (call.remote !== true || !isRecord(rd)) return
-        if (rd.privacyScreen === false && owner.settings.get().remoteDesktop.privacyScreen)
-          throw new Error(t('hostAdmin.privacyLocalOnly'))
-        if (!PRIVACY_SCREEN && ('privacyScreen' in rd || 'privacyLook' in rd))
-          throw new Error(t('hostAdmin.privacyUnavailable'))
+        if (call.remote === true && isRecord(patch)) {
+          assertRemoteSettingsPatchAllowed(owner.settings.get(), patch, t)
+        }
       }
       check()
-      await owner.beforeChange?.(call.patch, { plugins })
+      await owner.beforeChange?.(patch, { plugins })
       await applySettingsChange(
         owner.settings,
-        call.patch,
+        patch,
         {
           plugins,
           copies: call.copies === true,
@@ -156,4 +153,16 @@ export async function answerSettingsCall(
     result: { file: owner.settings.get(), desktop: owner.desktop, facts },
     ...(addedAgentId !== undefined ? { addedAgentId } : {}),
   }
+}
+
+export function writesHostSettings(method: string): boolean {
+  return (
+    (method.startsWith('settings.') && method !== 'settings.get') ||
+    method === 'remote.useOwnRelay' ||
+    method === 'remote.addOwnRelay' ||
+    method === 'remote.updateOwnRelay' ||
+    method === 'remote.removeOwnRelay' ||
+    method === 'remote.reorderRelays' ||
+    method === 'remote.setRelayMode'
+  )
 }

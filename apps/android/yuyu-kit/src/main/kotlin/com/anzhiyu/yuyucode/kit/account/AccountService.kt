@@ -15,7 +15,9 @@ import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
@@ -44,7 +46,16 @@ data class AccountHttpRequest(
     val timeoutMs: Long? = null,
     /** Optional leaf certificate SPKI SHA-256 base64url pin for bare-IP regional relays. */
     val pin: String? = null,
+    val oneShot: Boolean = false,
 )
+
+// An upload can have been accepted even if OkHttp receives a retryable response.
+private class OneShotBody(private val body: RequestBody) : RequestBody() {
+    override fun isOneShot() = true
+    override fun contentType() = body.contentType()
+    override fun contentLength() = body.contentLength()
+    override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+}
 
 /** 账号服务 HTTP 响应抽象。 */
 data class AccountHttpResponse(
@@ -467,6 +478,30 @@ class AccountService(
         )
     }
 
+    internal val canAskReportAssistant: Boolean
+        get() = !isSelfHosted && normalizedBase == PRODUCTION_URL
+
+    suspend fun supportsReportAssistant(accessToken: String): Boolean {
+        if (!canAskReportAssistant) return false
+        val path = "/api/v1/reports/capabilities"
+        return try {
+            val response = send(
+                AccountHttpRequest(
+                    url = "$normalizedBase$path",
+                    headers = mapOf("Authorization" to "Bearer $accessToken", "Cache-Control" to "no-store"),
+                    timeoutMs = 5_000L,
+                ),
+                path = path,
+                expectedStatus = 200,
+            )
+            response.str("assistantConsent") == "v1"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
      * 提交本设备问题诊断报告（`POST /api/v1/reports`，RFC 7578 `multipart/form-data`）。
      * 返回格式为 `KR-XXXXXX` 的报告编号。
@@ -478,11 +513,22 @@ class AccountService(
         version: String,
         platform: String,
         language: String? = null,
+        assistantConsent: Boolean = false,
+        submissionId: UUID? = null,
     ): String {
         val boundary = "kettu-${UUID.randomUUID()}"
+        val optedIn = assistantConsent && canAskReportAssistant
         val multipartBody = buildMultipart(
             boundary = boundary,
-            fields = listOf("description" to description, "version" to version, "platform" to platform),
+            fields = buildList {
+                add("description" to description)
+                add("version" to version)
+                add("platform" to platform)
+                if (canAskReportAssistant && (submissionId != null || optedIn)) {
+                    add("submissionId" to (submissionId ?: UUID.randomUUID()).toString())
+                }
+                if (optedIn) add("assistantConsent" to "v1")
+            },
             fileFieldName = "bundle",
             fileName = "report.zip",
             fileContentType = "application/zip",
@@ -493,22 +539,26 @@ class AccountService(
             put("Content-Type", "multipart/form-data; boundary=$boundary")
             language?.trim()?.takeIf { it.isNotEmpty() }?.let { put("Accept-Language", it) }
         }
-        val body = send(
-            AccountHttpRequest(
-                url = "$normalizedBase/api/v1/reports",
-                method = "POST",
-                headers = reportHeaders,
-                body = multipartBody,
-                contentType = "multipart/form-data; boundary=$boundary",
-                timeoutMs = REPORT_UPLOAD_TIMEOUT_MS,
-            ),
-            path = "/api/v1/reports",
+        val request = AccountHttpRequest(
+            url = "$normalizedBase/api/v1/reports",
+            method = "POST",
+            headers = reportHeaders,
+            body = multipartBody,
+            contentType = "multipart/form-data; boundary=$boundary",
+            timeoutMs = REPORT_UPLOAD_TIMEOUT_MS,
+            oneShot = true,
         )
-        val id = body.str("id")
-        if (id == null || !REPORT_ID_REGEX.matches(id)) {
-            throw unexpected("/api/v1/reports")
+        try {
+            val id = send(request, path = "/api/v1/reports").str("id")
+            if (id == null || !REPORT_ID_REGEX.matches(id)) throw unexpected("/api/v1/reports")
+            return id
+        } catch (e: AccountNetworkException) {
+            if (optedIn) throw ReportUnconfirmedException()
+            throw e
+        } catch (e: AccountServiceException) {
+            if (optedIn && (e.status !in 400..499 || e.status == 408)) throw ReportUnconfirmedException()
+            throw e
         }
-        return id
     }
 
     private suspend fun tokenRequest(fields: Map<String, String>): TokenSet {
@@ -815,6 +865,7 @@ class AccountService(
                 builder.header(k, v)
             }
             val body = req.body?.toRequestBody(req.contentType?.toMediaTypeOrNull())
+                ?.let { if (req.oneShot) OneShotBody(it) else it }
             when (req.method.uppercase()) {
                 "GET" -> builder.get()
                 "DELETE" -> if (body != null) builder.delete(body) else builder.delete()

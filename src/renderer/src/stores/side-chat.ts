@@ -4,7 +4,7 @@ import { SIDE_IMAGE_LIMIT, SIDE_QUOTE_CHARS } from '@shared/attachments'
 import type { AgentId, SideChatImage, SideChatQueuedItem, SideChatView } from '@shared/thread'
 import type { SideChatAskResult, SideChatImageInput } from '@shared/agent-host'
 import { PrepareImageError, prepareImage } from '@renderer/features/session/composer/image-work'
-import { leaveThread, sideChatPlace } from '@renderer/features/session/reading-position'
+import { leaveThread } from '@renderer/features/session/reading-position'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { sendOnce } from '@renderer/lib/send-once'
@@ -14,9 +14,9 @@ import {
   type DraftAttachmentError,
   type GeneratedAttachmentName,
 } from '@renderer/stores/attachments'
-import { useThreadsStore } from '@renderer/stores/threads'
+import { sideChatPlace, useThreadsStore } from '@renderer/stores/threads'
 import { pageIsKept } from '@renderer/stores/kept-page'
-import { closeSidePanel, toggleSideChat, useViewStore } from '@renderer/stores/view'
+import { setSideWindow, sideWindowOf, useSideWindow } from './sides'
 
 /** An image staged in a session's side-chat input before it is sent. */
 export interface SideDraftImage {
@@ -192,28 +192,13 @@ export function captureSideDraft(sessionId: string): {
   const state = useSideChatStore.getState()
   const draft = state.drafts[sessionId] ?? EMPTY
   const version = state.draftVersions[sessionId] ?? INITIAL_DRAFT_VERSION
-  const images: SideChatImageInput[] = []
-  const imageKeys: string[] = []
-  for (const img of draft.images) {
-    if (img.status !== 'ready' || !img.mimeType) continue
-    if (img.data !== null) {
-      images.push({
-        mimeType: img.mimeType,
-        data: img.data,
-        name: img.name,
-        thumb: img.thumb,
-      })
-      imageKeys.push(img.key)
-    } else if (img.blob !== null) {
-      images.push({
-        blob: img.blob,
-        mimeType: img.mimeType,
-        name: img.name,
-        thumb: img.thumb,
-      })
-      imageKeys.push(img.key)
-    }
-  }
+  const images = sideImageInputs(draft.images)
+  const imageKeys = draft.images
+    .filter(
+      (image) =>
+        image.status === 'ready' && image.mimeType && (image.data !== null || image.blob !== null),
+    )
+    .map((image) => image.key)
   return {
     draft,
     images,
@@ -523,7 +508,7 @@ export function removeSideImage(sessionId: string, key: string): void {
 }
 
 /** The queued question's quote ahead of the draft's, a blank line between; equal ones once. */
-function joinSideQuotes(queued: string | null, draft: string | null): string | null {
+export function joinSideQuotes(queued: string | null, draft: string | null): string | null {
   if (!queued || !draft || queued === draft) return queued || draft
   return `${queued}\n\n${draft}`
 }
@@ -645,7 +630,7 @@ export function storedImageInputs(
 
 /** Selects a session's side chat tab with the focus in its input, a passage quoted when given. */
 export function openSideChat(sessionId: string, quote?: string): void {
-  toggleSideChat(sessionId, true)
+  setSideWindow(sessionId, { open: true })
   useSideChatStore.setState((s) => {
     const focus = { ...s.focus, [sessionId]: (s.focus[sessionId] ?? 0) + 1 }
     if (quote === undefined) return { focus }
@@ -683,8 +668,8 @@ export function takeSideChatFocus(sessionId: string): boolean {
  * when the focus is already in it.
  */
 export function toggleSideChatFocus(sessionId: string, focused: boolean): void {
-  const open = useViewStore.getState().sidePane[sessionId] === 'sideChat'
-  if (open && focused) closeSidePanel(sessionId)
+  const open = sideWindowOf(sessionId).open
+  if (open && focused) setSideWindow(sessionId, { open: false })
   else openSideChat(sessionId)
 }
 
@@ -707,7 +692,7 @@ export function useSideChatNews(sessionId: string | null): boolean {
   const key = sessionId ?? ''
   const latest = useThreadsStore((s) => latestAnswerEnd(s.replicas[key]?.state?.session.sideChat))
   const seen = useSideChatStore((s) => s.seen[key])
-  const open = useViewStore((s) => s.sidePane[key] === 'sideChat')
+  const open = useSideWindow(key, (window) => window.open)
   useEffect(() => {
     if (key !== '' && (open || seen === undefined) && seen !== latest) {
       useSideChatStore.setState((s) => ({ seen: { ...s.seen, [key]: latest } }))

@@ -32,7 +32,7 @@ import { agentsOn, listedAgents, useAgentsStore, usePlanReadings } from '@render
 import { useConnectionStore } from '@renderer/stores/connection'
 import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSignInNotice } from '@renderer/stores/sign-in-notice'
 import { dismissSubscriptions, useSubscriptionNotices } from '@renderer/stores/subscription-notices'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -93,13 +93,19 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
 
   const offlineHostsWithWork = useMemo(() => {
     const awayRemotes = remotes.filter(
-      (h) => isAway(h.connection) && matchesOverviewHostFilter(h.id, hostFilter),
+      (h) =>
+        isAway(h.connection) &&
+        !(
+          h.connection.state === 'offline' &&
+          (h.connection.disconnected || h.connection.wslPaused || h.connection.sshPaused)
+        ) &&
+        matchesOverviewHostFilter(h.id, hostFilter),
     )
     if (awayRemotes.length === 0) return []
     const busyHostIds = new Set<string>()
     for (const session of Object.values(sessionsById)) {
       if (session.archivedAt !== null) continue
-      const hid = hostOfPath(session.projectPath)
+      const hid = hostOfSession(session)
       if (!hid) continue
       if (
         userWaitingCount(session) > 0 ||

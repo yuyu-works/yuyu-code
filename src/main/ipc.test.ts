@@ -161,6 +161,36 @@ function watch(contents: FakeContents, onRestored?: () => void): void {
   })
 }
 
+it('validates report offers and forwards only the choice made for each submission', async () => {
+  const contents = new FakeContents()
+  watch(contents)
+  const event = eventFrom(contents)
+  const reportAssistantOffer = vi.fn(async () => 'offer-1')
+  const submit = vi.fn(async () => ({ ok: false, reason: 'failed', notSent: true }))
+  registerIpcHandlers({
+    account: { reportAssistantOffer },
+    reports: { submit },
+  } as unknown as Parameters<typeof registerIpcHandlers>[0])
+  const offer = ipcHandlers.get('report:assistant-offer')!
+  const send = ipcHandlers.get('report:submit')!
+
+  await expect(offer(event, 42)).resolves.toBeNull()
+  expect(reportAssistantOffer).not.toHaveBeenCalled()
+  await expect(offer(event, 'account-1')).resolves.toBe('offer-1')
+  expect(reportAssistantOffer).toHaveBeenCalledWith('account-1')
+
+  await expect(send({ ...event, senderFrame: null }, 'a', 'offer-1')).rejects.toThrow('untrusted')
+  await expect(send(event, 'a')).rejects.toThrow('argument')
+  await expect(send(event, 'a', true)).rejects.toThrow('Invalid report offer')
+  expect(submit).not.toHaveBeenCalled()
+  await expect(send(event, 'a', 'offer-1')).resolves.toMatchObject({ notSent: true })
+  await send(event, 'b', null)
+  expect(submit.mock.calls).toEqual([
+    ['a', 'offer-1'],
+    ['b', null],
+  ])
+})
+
 describe.each(['local', 'paired', 'session'])(
   'MCP project scope edits through %s settings',
   (route) => {
@@ -1340,6 +1370,7 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(contents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'app:set-git-menu')).toBe(false)
   })
 
   it('window:color-mode 与 app:quit-shortcut 仅允许主窗口发送，拒绝托盘面板与覆盖层页面', () => {
@@ -1347,6 +1378,7 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(mainContents), 'window:color-mode')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:quit-shortcut')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:set-unsaved-guards')).toBe(true)
+    expect(mayUse(eventFrom(mainContents), 'app:set-git-menu')).toBe(true)
 
     const panelContents = new FakeContents()
     const panelWindow = {}
@@ -1355,12 +1387,14 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(panelContents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(panelContents), 'app:set-git-menu')).toBe(false)
 
     const overlayContents = new FakeContents()
     markOverlay(overlayContents as unknown as WebContents)
     expect(mayUse(eventFrom(overlayContents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(overlayContents), 'app:set-git-menu')).toBe(false)
   })
 
   it('validates unsavedGuardNames payloads and rejects malformed or oversized arrays', () => {
@@ -1850,5 +1884,45 @@ describe('chooseProgramDialogOptions (#7495)', () => {
       expect(opts.filters).toBeUndefined()
       expect(opts.properties).toEqual(['openFile', 'dontAddToRecent'])
     }
+  })
+})
+
+describe('restart IPC boundaries', () => {
+  it('allows tray:restart only from the tray panel and keeps app:restart restricted to main windows', () => {
+    const panelContents = new FakeContents()
+    panelContents.mainFrame.url = 'http://localhost:5173/tray.html'
+    const panelWindow = {}
+    windows.set(panelContents, panelWindow)
+    markPanel(panelWindow as unknown as Electron.BrowserWindow)
+
+    const otherContents = new FakeContents()
+    otherContents.id = 2
+
+    expect(mayUse(eventFrom(panelContents), 'tray:restart')).toBe(true)
+    expect(mayUse(eventFrom(panelContents), 'app:restart')).toBe(false)
+    expect(mayUse(eventFrom(otherContents), 'app:restart')).toBe(true)
+
+    const restart = vi.fn()
+    registerTrayIpc(
+      {
+        owns: (sender: unknown) => sender === panelContents,
+        open: vi.fn(),
+        restart,
+        quit: vi.fn(),
+        hide: vi.fn(),
+        resize: vi.fn(),
+        switchTile: vi.fn(),
+        saveWidgets: vi.fn(),
+        limitsDue: vi.fn(() => []),
+      } as unknown as Parameters<typeof registerTrayIpc>[0],
+      { snapshot: vi.fn(() => []) } as unknown as Parameters<typeof registerTrayIpc>[1],
+    )
+
+    const trayRestartListener = ipcListeners.get('tray:restart')
+    expect(trayRestartListener).toBeTypeOf('function')
+    trayRestartListener?.(eventFrom(otherContents))
+    expect(restart).not.toHaveBeenCalled()
+    trayRestartListener?.(eventFrom(panelContents))
+    expect(restart).toHaveBeenCalledTimes(1)
   })
 })

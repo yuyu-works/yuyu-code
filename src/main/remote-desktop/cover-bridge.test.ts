@@ -13,7 +13,7 @@ import { LocalRemoteDesktopPluginBridge } from './plugin-bridge'
 const state = { ok: true, displays: [1, 5], inputBlocked: true }
 const result = { type: 'rd.cover.result', ...state, imageFailed: false }
 
-async function setup(supported = true) {
+async function setup(supported = true, quitDelay = 0) {
   const socketDir = await mkdtemp(join(tmpdir(), 'rd-'))
   const written: { type: string; id: number }[] = []
   let stdout: (chunk: Uint8Array) => void = () => {}
@@ -27,8 +27,10 @@ async function setup(supported = true) {
       const msg = JSON.parse(line)
       if (msg.type === 'kettu.handshake')
         send({ type: 'rd.ready', capabilities: supported ? ['screen.cover', 'input.clicks'] : [] })
-      else if (msg.type === 'quit') exit(0, null)
-      else written.push(msg)
+      else if (msg.type === 'quit') {
+        if (quitDelay) setTimeout(() => exit(0, null), quitDelay)
+        else exit(0, null)
+      } else written.push(msg)
     },
     onStdout(fn) {
       stdout = fn
@@ -193,4 +195,79 @@ it.each(['stop', 'crash'])('clears cover and all waiting requests on %s', async 
   expect(bridge.cover).toBeUndefined()
   await expect(cover.set({ on: false })).rejects.toThrow()
   expect(written).toHaveLength(2)
+})
+
+it.each([
+  ['covered', 5000, false],
+  ['covered', 15000, true],
+  ['released', 5000, true],
+  ['idle', 5000, true],
+] as const)('allows the helper to lock on quit when %s (%i ms)', async (mode, delay, killed) => {
+  const { bridge, send, written, kill } = await setup(true, delay)
+  vi.useFakeTimers()
+  try {
+    const cover = bridge.cover!
+    if (mode !== 'idle') {
+      const on = cover.set({ on: true, lockIfHostGone: true })
+      send({ ...result, id: written[0]!.id })
+      await on
+      if (mode === 'released') {
+        const off = cover.set({ on: false })
+        send({ ...result, id: written[1]!.id, displays: [], inputBlocked: false })
+        await off
+      }
+    }
+    const stop = bridge.stop()
+    await vi.advanceTimersByTimeAsync(mode === 'covered' ? 11999 : 999)
+    expect(kill).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(kill).toHaveBeenCalledTimes(killed ? 1 : 0)
+    await stop
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['stop', 'exit', 'withdrawn'] as const)('identifies cover loss on %s', async (reason) => {
+  const { bridge, send, crash } = await setup()
+  const cover = bridge.cover!
+  const ended = vi.fn()
+  cover.onState(() => ended(cover.ended))
+  if (reason === 'stop') await bridge.stop()
+  else if (reason === 'exit') crash()
+  else send({ type: 'rd.ready' })
+  expect(ended).toHaveBeenCalledWith(reason)
+})
+
+it.each([
+  ['partial cover', { ...result, ok: false, displays: [1] }],
+  ['blocked input alone', { ...result, ok: false, displays: [] }],
+  ['pending cover', null],
+  ['timed out cover', null],
+  ['cover following a late release', null],
+] as const)('allows twelve seconds to lock on quit with a %s', async (mode, reply) => {
+  const { bridge, send, written, kill } = await setup(true, 15000)
+  vi.useFakeTimers()
+  try {
+    const previous =
+      mode === 'cover following a late release' ? bridge.cover!.set({ on: false }) : null
+    const on = bridge.cover!.set({ on: true, lockIfHostGone: true }).catch(() => null)
+    if (previous) {
+      send({ ...result, id: written[0]!.id, displays: [], inputBlocked: false })
+      await previous
+    }
+    if (mode === 'timed out cover') await vi.advanceTimersByTimeAsync(10000)
+    if (reply) {
+      send({ ...reply, id: written[0]!.id })
+      await on
+    }
+    const stop = bridge.stop()
+    await vi.advanceTimersByTimeAsync(11999)
+    expect(kill).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(kill).toHaveBeenCalledOnce()
+    await Promise.all([on, stop])
+  } finally {
+    vi.useRealTimers()
+  }
 })

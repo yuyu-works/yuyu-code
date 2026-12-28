@@ -166,11 +166,11 @@ function isUnused(item: SyncedItem, names: readonly string[]): boolean {
  * The item as each earlier version that knows less of it keeps it, the earliest version last. What
  * the user chose in the fields above is a change, so there is none without it.
  */
-export function earlierForms(value: unknown): unknown[] {
+export function earlierForms(value: unknown, includeChosen = false): unknown[] {
   const forms: unknown[] = []
   let form = value as SyncedItem
   for (const names of laterFieldsOf(value)) {
-    if (CHOSEN_KINDS.has(kindOf(value)) && !isUnused(form, names)) break
+    if (!includeChosen && CHOSEN_KINDS.has(kindOf(value)) && !isUnused(form, names)) break
     const before = without(form, names)
     if (before !== form) forms.push(before)
     form = before
@@ -594,18 +594,34 @@ export function mergeCollectionItem<T = unknown>(
     }
   }
 
-  // They differ only in what an earlier version leaves out: nothing for the user to choose between.
-  if (
-    l.value !== null &&
-    r.value !== null &&
-    !hasRivalFields(l.value, r.value) &&
-    computeSyncChecksum(withoutLaterFields(l.value)) ===
-      computeSyncChecksum(withoutLaterFields(r.value))
-  ) {
-    return {
-      winner: 'remote',
-      record: { ...structuredClone(r), baseChecksum: r.checksum },
-      conflict: null,
+  // One side is an earlier-version form of the other (it only omits fields added later):
+  // keep whichever side carries the newer fields, and fall through to conflict handling
+  // when both sides hold distinct edits to newer fields.
+  if (l.value !== null && r.value !== null) {
+    const localChecksum = l.checksum ?? computeSyncChecksum(l.value)
+    const remoteChecksum = r.checksum ?? computeSyncChecksum(r.value)
+    const remoteIsEarlierForm = earlierForms(l.value, true).some(
+      (form) => computeSyncChecksum(form) === remoteChecksum,
+    )
+    const localIsEarlierForm = earlierForms(r.value, true).some(
+      (form) => computeSyncChecksum(form) === localChecksum,
+    )
+    if (remoteIsEarlierForm && !localIsEarlierForm) {
+      return {
+        winner: 'local',
+        record: {
+          ...structuredClone(l),
+          lamport: Math.max(l.lamport, r.lamport) + 1,
+        },
+        conflict: null,
+      }
+    }
+    if (localIsEarlierForm && !remoteIsEarlierForm) {
+      return {
+        winner: 'remote',
+        record: { ...structuredClone(r), baseChecksum: r.checksum },
+        conflict: null,
+      }
     }
   }
 
