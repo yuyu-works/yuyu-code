@@ -39381,12 +39381,15 @@ export class SessionManager {
     return !live.routineUserTakenOver
   }
 
-  /** Whether a standalone full-access routine currently permits outside reads/searches. */
-  private routineAllowsOutsideReads(live: Live): boolean {
+  /** An unranked routine can start in the harness default with an explicit Full access policy. */
+  private routineFullAccess(live: Live): boolean {
     return (
       this.routineRunActive(live) &&
-      !live.record.bot &&
-      live.record.permissionPolicy?.level === 'full-access'
+      live.record.permissionPolicy?.level === 'full-access' &&
+      !leavingFullAccess(live) &&
+      (isRanked(harnessOf(live.record.agentId))
+        ? this.surfaceAccessOf(live.id).fullAccess
+        : !this.policyReplacedByMode(live.id))
     )
   }
 
@@ -39874,20 +39877,26 @@ export class SessionManager {
         : undefined
     // Scoped sessions (a Routine's unattended run and background continuations, a Bot's sessions,
     // a task's) answer within their scope; anything outside it waits for the user.
+    const held = this.outsideTurns.isHeld(live)
+    const heldRoutine = held && live.record.origin === 'routine'
     const scopeActive =
       !blockedByPath &&
       live.routineScope !== null &&
       (live.record.origin !== 'routine' || this.routineRunActive(live))
     const routineNeedsUser =
       live.record.origin === 'routine' &&
-      live.record.bot !== undefined &&
-      (risky || !fullAccessHolds(live.record.received))
+      (held ||
+        request.mustAsk ||
+        request.risk === 'destructive' ||
+        (live.record.bot !== undefined && (risky || !fullAccessHolds(live.record.received))))
+    const fullAccessRoutine = !routineNeedsUser && this.routineFullAccess(live)
+    const allowOutsideReads = fullAccessRoutine && !live.record.bot
     if (scopeActive && !routineNeedsUser && !workDecision?.requiresUser) {
       const optionId = this.permissionScope.routineAnswer(
         live,
         live.routineScope!,
         request,
-        this.routineAllowsOutsideReads(live),
+        allowOutsideReads,
       )
       if (optionId !== null) {
         // A Bot's sessions, and its turn in one of the user's own, run within the Bot's level;
@@ -39916,15 +39925,16 @@ export class SessionManager {
     // outside reads under full-access throughout the unattended run and background continuations.
     if (
       this.routineRunActive(live) &&
+      !routineNeedsUser &&
       !live.record.bot &&
       live.routineScope === null &&
-      (this.routineAllowsOutsideReads(live) || live.routineReadRoots.length > 0)
+      (allowOutsideReads || live.routineReadRoots.length > 0)
     ) {
       const optionId = this.permissionScope.routineAnswer(
         live,
         { level: 'read', web: false },
         request,
-        this.routineAllowsOutsideReads(live),
+        allowOutsideReads,
       )
       if (optionId !== null) {
         this.emit(live, [
@@ -39946,6 +39956,7 @@ export class SessionManager {
     // 绝不绕过工作区内部原有的敏感文件或用户 ask 规则。
     if (
       !blockedByPath &&
+      !heldRoutine &&
       live.record.bot &&
       live.routineScope === null &&
       !workDecision?.requiresUser &&
@@ -40019,10 +40030,7 @@ export class SessionManager {
         }
       }
     }
-    // Workflow step sessions (and policy-governed unranked sub/remote sessions) apply their
-    // unified permission level before prompting the user.
     const policyForGate = live.taskPermission ?? live.record.permissionPolicy ?? null
-    const held = this.outsideTurns.isHeld(live)
     const hasPolicyGate =
       !blockedByPath &&
       !held &&
@@ -40030,8 +40038,10 @@ export class SessionManager {
       !request.askedByPlugin &&
       live.routineScope === null &&
       !this.autoFixSessions.has(live.id) &&
-      (live.record.origin === 'task' ||
-        ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
+      (fullAccessRoutine ||
+        live.record.origin === 'task' ||
+        (live.record.origin !== 'routine' &&
+          (live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
           !isRanked(harnessOf(live.record.agentId)) &&
           policyForGate?.level != null &&
           !this.policyReplacedByMode(live.id)))
@@ -40048,6 +40058,7 @@ export class SessionManager {
                 optionId,
                 kind: 'allow_once',
                 ...(live.record.origin === 'task' ? { by: 'task' as const } : {}),
+                ...(fullAccessRoutine ? { by: 'routine' as const } : {}),
               },
             },
           },
@@ -40070,7 +40081,7 @@ export class SessionManager {
     // across open/new sessions and agent switches. Elicitations, opaque code-exec, and destructive
     // requests are never auto-approved.
     const botMcpTool =
-      isBotSession && isPlainToolGate && !request.mustAsk
+      isBotSession && isPlainToolGate && !request.mustAsk && !heldRoutine
         ? resolveBotMcpToolTarget({
             ...(request.mcpTool !== undefined ? { mcpTool: request.mcpTool } : {}),
             ...(gateEntry?.kind === 'tool'
@@ -40128,22 +40139,15 @@ export class SessionManager {
           gateEntry?.kind === 'tool' &&
           riskyRequest(gateEntry.toolKind, gateEntry.rawInput, request.shell)
         ))
-    const fullAccessRoutineAutoAllow =
-      live.record.origin === 'routine' &&
-      live.record.bot !== undefined &&
-      this.routineRunActive(live) &&
-      live.record.permissionPolicy?.level === 'full-access' &&
-      this.surfaceAccessOf(live.id).fullAccess
     // Pi also stores this flag for Full access. In delegated work that flag alone is not a grant.
     if (
       !blockedByPath &&
       !held &&
       !routineNeedsUser &&
       !request.askedByPlugin &&
-      (fullAccessRoutineAutoAllow ||
-        (!request.mustAsk &&
-          live.sessionAlwaysAllow &&
-          (workDecision?.reason === 'other' || !this.surfaceAccessOf(live.id).fullAccess))) &&
+      !request.mustAsk &&
+      live.sessionAlwaysAllow &&
+      (workDecision?.reason === 'other' || !this.surfaceAccessOf(live.id).fullAccess) &&
       !workDecision?.requiresUser &&
       live.routineScope === null &&
       (live.record.origin === 'task' ||
