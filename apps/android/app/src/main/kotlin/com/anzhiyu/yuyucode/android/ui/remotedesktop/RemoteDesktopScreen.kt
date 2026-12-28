@@ -582,6 +582,7 @@ fun RemoteDesktopScreen(
                 )
             }
             Banners(
+                hostName = hostUi.name,
                 session = session,
                 hintsShown = !toastShown,
                 hints = listOfNotNull(
@@ -699,6 +700,7 @@ fun RemoteDesktopScreen(
                             it()
                         }
                     },
+                    onTogglePrivacy = controller::togglePrivacy,
                     onToggleViewOnly = {
                         val watching = session.mode == RemoteDesktopMode.VIEW
                         if (watching && otherController != null && !localTouchLocked) {
@@ -994,6 +996,7 @@ private fun VoiceCard(
  */
 @Composable
 private fun Banners(
+    hostName: String,
     session: RemoteDesktopSessionUiState,
     hintsShown: Boolean,
     hints: List<String>,
@@ -1042,6 +1045,13 @@ private fun Banners(
                     "%@ is using Computer Use on this computer. Taking control will pause the agent.",
                     agent.agentName.ifBlank { "Agent" },
                 ),
+            )
+        }
+
+        if (session.privacy.warns) {
+            AmberBanner(
+                icon = YuyuIcon.Alert,
+                text = YuyuStrings.tf("Couldn’t cover %@’s screen. People nearby can still see it.", hostName),
             )
         }
 

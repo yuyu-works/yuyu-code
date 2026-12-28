@@ -123,6 +123,7 @@ internal class RemoteDesktopPanelActions(
     /** Null where the device turns freely and needs no button for it. */
     val onRotate: (() -> Unit)?,
     val onToggleViewOnly: () -> Unit,
+    val onTogglePrivacy: () -> Unit,
     val onTakeOver: () -> Unit,
     val onVoice: () -> Unit,
     val onFitScreen: () -> Unit,
@@ -324,6 +325,17 @@ private fun PanelContent(
                 onClick = actions.onToggleViewOnly,
             ),
         )
+        if (session.privacy.visible) {
+            add(
+                PanelTile(
+                    icon = YuyuIcon.PrivacyScreen,
+                    label = YuyuStrings.t("Privacy screen"),
+                    on = session.privacy.selected,
+                    enabled = session.privacy.enabled,
+                    onClick = actions.onTogglePrivacy,
+                ),
+            )
+        }
         add(
             PanelTile(
                 icon = YuyuIcon.Mic,
