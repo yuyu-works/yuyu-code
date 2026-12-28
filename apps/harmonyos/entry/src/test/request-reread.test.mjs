@@ -1,3 +1,4 @@
+import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
@@ -12,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
-import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import * as swarm from '../main/ets/state/SwarmProtocol.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
@@ -27,7 +28,7 @@ const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppS
 const deps = {
   LiveHost: { pairingKey: id => id }, accountSession: { state: { status: 'signedOut' } },
   i18n: { System: { getSystemLanguage: () => 'en' } },
-  effectiveAppLanguageTag, formatRequestAnswerError, ...kit, ...sends, normalizeLoadedDraft, SessionSendCoordinator, currentHostStorageScope: () => 'official',
+  yuyuSecurityText, HostRequestNotStarted, isUnsentHostRequest, effectiveAppLanguageTag, formatRequestAnswerError, ...kit, ...sends, normalizeLoadedDraft, SessionSendCoordinator, currentHostStorageScope: () => 'official',
     securityLock: { isLocked: false, snapshot: () => ({ confirmFullAccess: true }) },
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) }, ...swarm, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
   buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,

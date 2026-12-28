@@ -1,5 +1,5 @@
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
-import { effectiveAppLanguageTag } from '../main/ets/state/LanguagePreferenceSync.ts';
+import { appStoreFallbackError, effectiveAppLanguageTag } from '../main/ets/state/LanguagePreferenceSync.ts';
 import { notificationPermissionOption } from '../main/ets/state/NotificationActions.ts';
 import * as swarm from '../main/ets/state/SwarmProtocol.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
@@ -48,7 +48,7 @@ function loadAppStoreClass() {
     .replace(/^import[\s\S]*?;\r?\n/gm, '')
     .replace(/^export /gm, '');
   const deps = {
-    effectiveAppLanguageTag, ...requestFeedback, ...swarm, ...kit, ...sends, normalizeLoadedDraft, SessionSendCoordinator, currentHostStorageScope: () => 'official',
+    appStoreFallbackError, effectiveAppLanguageTag, ...requestFeedback, ...swarm, ...kit, ...sends, normalizeLoadedDraft, SessionSendCoordinator, currentHostStorageScope: () => 'official',
     securityLock: { isLocked: false, snapshot: () => ({ confirmFullAccess: true }) },
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
     ...drafts,
