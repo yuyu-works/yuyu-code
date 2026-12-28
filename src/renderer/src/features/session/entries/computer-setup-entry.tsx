@@ -247,7 +247,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
           { hint: 'allowed' },
         )
       } else {
-        await window.kettu.computer.requestPermission(step)
+        await window.kettu.computer.requestPermission(step, true)
         setAsked((was) => new Set(was).add(step))
       }
     } catch (caught) {

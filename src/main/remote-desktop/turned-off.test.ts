@@ -7,7 +7,11 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_REMOTE_DESKTOP_SETTINGS } from '@shared/remote-desktop'
 import type { ManagedNativeProcess } from '../native-plugins/host'
-import { RemoteDesktopHostService, type RemoteDesktopCaller } from './host-service'
+import {
+  RemoteDesktopHostService,
+  type RemoteDesktopCaller,
+  type RemoteDesktopHostServiceDeps,
+} from './host-service'
 import { PluginStreamBus } from '../../remote-host/plugin-stream-bus'
 import { LocalRemoteDesktopPluginBridge } from './plugin-bridge'
 
@@ -58,7 +62,10 @@ function fakeProgram(received: string[]): ManagedNativeProcess {
   }
 }
 
-async function setUp(enabled = true) {
+async function setUp(
+  enabled = true,
+  guidePermission?: RemoteDesktopHostServiceDeps['guidePermission'],
+) {
   const socketDir = await mkdtemp(join(tmpdir(), 'kettu-rd-off-'))
   cleanups.push(() => rm(socketDir, { recursive: true, force: true }))
   const settings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }
@@ -89,6 +96,7 @@ async function setUp(enabled = true) {
     platform: 'darwin',
     getSettings: () => settings,
     program: BINARY,
+    guidePermission,
     bridge,
   })
   cleanups.push(async () => {
@@ -99,6 +107,25 @@ async function setUp(enabled = true) {
 }
 
 describe('permissions while Remote Desktop is off', () => {
+  it('lets the local guide skip a prompt and refreshes the helper after a screen grant', async () => {
+    const guide = vi.fn(async () => {})
+    const h = await setUp(true, guide)
+    await h.service.handleRequest(LOCAL, PROBE, {})
+    await h.service.handleRequest(LOCAL, REQUEST, permission)
+    expect(guide).toHaveBeenCalledOnce()
+    expect(h.received).not.toContain('rd.requestPermission')
+    await h.service.screenPermissionGranted()
+    expect(h.spawnProcess).toHaveBeenCalledTimes(2)
+    expect(h.received.slice(-3)).toEqual(['quit', 'kettu.handshake', 'rd.probe'])
+    h.settings.enabled = false
+    await h.service.screenPermissionGranted()
+    await expect(h.service.handleRequest(LOCAL, REQUEST, permission)).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(guide).toHaveBeenCalledOnce()
+    expect(h.spawnProcess).toHaveBeenCalledTimes(2)
+  })
+
   it('checks without starting the program', async () => {
     const h = await setUp(false)
     expect(await h.service.handleRequest(LOCAL, PROBE, {})).toEqual(h.service.getStatus())

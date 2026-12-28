@@ -77,6 +77,7 @@ import {
   type RemoteDesktopOpenParams,
   type RemoteDesktopOpenResult,
   type RemoteDesktopPointerEvent,
+  type RemoteDesktopPermissionKind,
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
   type RemoteDesktopTransportHint,
@@ -136,7 +137,12 @@ export interface RemoteDesktopHostServiceDeps {
   /** Reads the live `settings.computerUse.enabled` switch (defaults to true when omitted). */
   getComputerUseEnabled?: () => boolean
   hasAccessibility?(): boolean
-  hasScreenRecording?(): boolean
+  hasScreenRecording?(): boolean | Promise<boolean>
+  guidePermission?(
+    first: RemoteDesktopPermissionKind,
+    request: (kind: RemoteDesktopPermissionKind) => Promise<void>,
+    enabled: () => boolean,
+  ): Promise<void>
   revokeComputerLive?(reason: ComputerLiveReason): void
   /** Reads the independent local-only `settings.computerUse.allowRemoteAgentAutomation` switch. */
   getAllowRemoteAgentAutomation?: () => boolean
@@ -567,7 +573,7 @@ export class RemoteDesktopHostService {
     if (!this.deps.program) return 'remote_disabled'
     if (this.deps.getComputerUseEnabled?.() === false) return 'disabled'
     if (this.deps.isScreenLocked && (await this.screenLock.ask()) !== false) return 'locked'
-    if (this.platform === 'darwin' && this.deps.hasScreenRecording?.() === false)
+    if (this.platform === 'darwin' && (await this.deps.hasScreenRecording?.()) === false)
       return 'screen_recording'
     return null
   }
@@ -2382,26 +2388,42 @@ export class RemoteDesktopHostService {
   private async handleRequestPermission(
     permission: 'screenRecording' | 'accessibility',
   ): Promise<RemoteDesktopHostStatus> {
-    if (!this.deps.supported) {
-      throw new PortRequestError({
-        code: 'unsupported',
-        message: 'Remote Desktop is not supported on this host',
-        data: desktopReason('rd_host_unsupported', 'host_unsupported'),
-      })
+    const program = this.requireProgram('unsupported')
+    const ask = async (kind: RemoteDesktopPermissionKind): Promise<void> => {
+      await this.ensurePluginStarted(program)
+      this.pluginState = await this.bridge.requestPermission(kind)
+      this.hasProbedState = true
+      this.broadcastStatus()
     }
-    const { program } = this.deps
-    if (!program) {
-      throw new PortRequestError({
-        code: 'unavailable',
-        message: NO_PROGRAM_MESSAGE,
-        data: desktopReason('rd_not_installed', 'plugin_not_installed'),
-      })
-    }
-    await this.ensurePluginStarted(program)
-    this.pluginState = await this.bridge.requestPermission(permission)
-    this.hasProbedState = true
-    this.broadcastStatus()
+    this.assertTurnedOn()
+    if (this.platform === 'darwin' && this.deps.guidePermission) {
+      await this.deps.guidePermission(permission, ask, () => !this.disposed && this.isTurnedOn())
+    } else await ask(permission)
     return this.getStatus()
+  }
+
+  private restarting?: Promise<void>
+
+  /** A helper started before the grant can keep reporting the old value indefinitely. */
+  async screenPermissionGranted(): Promise<void> {
+    if (
+      this.platform !== 'darwin' ||
+      this.disposed ||
+      !this.isTurnedOn() ||
+      !this.deps.program ||
+      this.restarting ||
+      this.viewers.size ||
+      this.openingViewers ||
+      this.pluginState.permissions.screenRecording
+    )
+      return
+    this.restarting = this.bridge.stop()
+    try {
+      await this.restarting
+    } finally {
+      this.restarting = undefined
+    }
+    if (!this.disposed) await this.handleProbePermissions()
   }
 
   private async handleOpen(
@@ -3324,10 +3346,10 @@ export class RemoteDesktopHostService {
     }
   }
 
-  private assertHostReadyForStreaming(): string {
+  private requireProgram(code: 'unsupported' | 'unavailable'): string {
     if (!this.deps.supported) {
       throw new PortRequestError({
-        code: 'unavailable',
+        code,
         message: 'Remote Desktop is not supported on this host',
         data: desktopReason('rd_host_unsupported', 'host_unsupported'),
       })
@@ -3339,6 +3361,11 @@ export class RemoteDesktopHostService {
         data: desktopReason('rd_not_installed', 'plugin_not_installed'),
       })
     }
+    return this.deps.program
+  }
+
+  private assertHostReadyForStreaming(): string {
+    const program = this.requireProgram('unavailable')
     if (!this.isTurnedOn()) {
       throw new PortRequestError({
         code: 'forbidden',
@@ -3346,7 +3373,7 @@ export class RemoteDesktopHostService {
         data: desktopReason('rd_disabled', 'host_disabled'),
       })
     }
-    return this.deps.program
+    return program
   }
 
   private requireOwnedViewer(caller: RemoteDesktopCaller, viewerId: string): ViewerRecord {
@@ -3423,6 +3450,7 @@ export class RemoteDesktopHostService {
   /** The only way to the program: it starts, and is used, only while Remote Desktop is on. */
   private async ensurePluginStarted(program: string): Promise<RemoteDesktopPluginState> {
     const epoch = this.probeEpoch
+    if (this.restarting) await this.restarting
     const assertTurnedOn = (): void => this.assertTurnedOn()
     assertTurnedOn()
     const state = await this.bridge.ensureStarted(program, assertTurnedOn)

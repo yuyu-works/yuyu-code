@@ -1,4 +1,14 @@
 {
+  "macPanel": {
+    "opening": "Opening System Settings…",
+    "granted": "{{permission}} allowed",
+    "next": "Next up, {{permission}}",
+    "done": "All permissions granted",
+    "remote": "Paired devices can now control this computer remotely.",
+    "disk": "Full Disk Access",
+    "close": "Close",
+    "drag": "Drag {{name}}"
+  },
   "macGuide": {
     "drag": "Drag {{name}} into the list above.",
     "dragInline": "Drag {{name}} into the list in System Settings.",

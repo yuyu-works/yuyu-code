@@ -95,8 +95,32 @@ function normalizeScreenRecording(
   return status === 'restricted' ? 'denied' : 'unknown'
 }
 
-function screenRecording(): ComputerPermission {
-  return normalizeScreenRecording(systemPreferences.getMediaAccessStatus('screen'))
+// A running process may keep the preflight answer from before the grant.
+export async function probeScreenRecording(): Promise<boolean | undefined> {
+  if (process.platform !== 'darwin') return undefined
+  try {
+    const { stdout } = await execFileAsync(
+      '/usr/bin/osascript',
+      [
+        '-l',
+        'JavaScript',
+        '-e',
+        "ObjC.import('CoreGraphics'); ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]); $.CGPreflightScreenCaptureAccess() ? 'yes' : 'no'",
+      ],
+      { timeout: 2500, encoding: 'utf8' },
+    )
+    const answer = stdout.trim()
+    return answer === 'yes' ? true : answer === 'no' ? false : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function mayRecordScreen(): Promise<boolean> {
+  return (
+    systemPreferences.getMediaAccessStatus('screen') === 'granted' ||
+    (await probeScreenRecording()) === true
+  )
 }
 
 function sessionType(): ComputerUseStatus['sessionType'] {
@@ -110,12 +134,13 @@ function sessionType(): ComputerUseStatus['sessionType'] {
 export async function computerUseStatus(): Promise<ComputerUseStatus> {
   const mac = process.platform === 'darwin'
   const linux = process.platform === 'linux'
-  const [driver, fullDiskAccess] = await Promise.all([
+  const [driver, fullDiskAccess, screen] = await Promise.all([
     access(computerDriverPath(), constants.X_OK).then(
       () => true,
       () => false,
     ),
     mac ? probeFullDiskAccess().catch(() => 'unknown' as const) : Promise.resolve(null),
+    mac ? probeScreenRecording() : undefined,
   ])
   return {
     driver,
@@ -125,7 +150,13 @@ export async function computerUseStatus(): Promise<ComputerUseStatus> {
         ? 'granted'
         : 'not-determined'
       : null,
-    screenRecording: mac ? screenRecording() : null,
+    screenRecording: mac
+      ? screen === undefined
+        ? 'unknown'
+        : screen
+          ? 'granted'
+          : 'denied'
+      : null,
     fullDiskAccess,
     sessionType: linux ? sessionType() : null,
     desktop: linux ? (process.env.XDG_CURRENT_DESKTOP ?? null) : null,
@@ -133,6 +164,7 @@ export async function computerUseStatus(): Promise<ComputerUseStatus> {
 }
 
 export interface ComputerPermissionDeps {
+  direct?: boolean
   platform?: NodeJS.Platform
   isTrustedAccessibilityClient?: (prompt: boolean) => boolean
   getScreenAccessStatus?: () => ReturnType<typeof systemPreferences.getMediaAccessStatus>
@@ -151,6 +183,7 @@ export async function requestComputerPermission(
   const platform = deps.platform ?? process.platform
   if (platform !== 'darwin') return
   const openExternal = deps.openExternal ?? ((url: string) => shell.openExternal(url))
+  if (deps.direct) return openExternal(PRIVACY_PANES[kind])
   if (kind === 'accessibility') {
     const isTrusted =
       deps.isTrustedAccessibilityClient ??

@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events'
 import type { Rectangle } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { COMPUTER_OVERLAY_CHANNELS as CHANNELS } from '@shared/computer-overlay'
+import {
+  COMPUTER_OVERLAY_CHANNELS as CHANNELS,
+  PERMISSION_CHANNELS as PANEL,
+} from '@shared/computer-overlay'
 import type { ComputerHold } from '@shared/computer-use'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 
@@ -78,6 +81,12 @@ const mocks = vi.hoisted(() => {
 
   return {
     appEmitter,
+    open: vi.fn(async () => {}),
+    drag: vi.fn(async () => true),
+    stop: vi.fn(),
+    recording: vi.fn(async () => false),
+    trusted: vi.fn(() => false),
+    monitor: vi.fn(),
     ipcEmitter,
     shortcuts,
     createdWindows,
@@ -126,6 +135,8 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('electron', () => ({
   app: mocks.appEmitter,
+  nativeTheme: { shouldUseDarkColors: false },
+  systemPreferences: { isTrustedAccessibilityClient: mocks.trusted },
   BrowserWindow: FakeBrowserWindow,
   globalShortcut: mocks.globalShortcut,
   ipcMain: {
@@ -156,9 +167,19 @@ vi.mock('./renderer', () => ({
 
 vi.mock('./window', () => ({
   appFocused: () => mocks.focused,
+  currentWindow: () => null,
   createOverlayWindow: (...args: unknown[]) => mocks.createOverlayWindow(...args),
 }))
 
+vi.mock('./computer-use', () => ({
+  requestComputerPermission: mocks.open,
+  probeScreenRecording: mocks.recording,
+  mayRecordScreen: vi.fn(),
+}))
+vi.mock('./file-access', () => ({ startYuyuAppDrag: mocks.drag }))
+vi.mock('./mac-settings-watch', () => ({ watchSettings: mocks.monitor }))
+vi.mock('./i18n', () => ({ locale: () => 'en' }))
+const { permissionHandlers, requestMacPermission } = await import('./mac-permission-panel')
 const { ComputerOverlay, LABEL_TOP, REMOTE_POINTER_PASS_MS } = await import('./computer-overlay')
 
 function makeHold(): ComputerHold {
@@ -217,6 +238,117 @@ describe('ComputerOverlay', () => {
       const win = new FakeBrowserWindow(!mocks.omitContentProtection)
       mocks.createdWindows.push(win)
       return win
+    })
+  })
+
+  describe('permission panel boundary', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.stubGlobal(
+        'process',
+        Object.create(process, {
+          platform: { value: 'darwin' },
+          getSystemVersion: { value: () => '27.2' },
+        }),
+      )
+      mocks.monitor.mockReturnValue(mocks.stop)
+      permissionHandlers({ get: () => DEFAULT_SETTINGS } as never, () => null)
+    })
+    afterEach(() => {
+      mocks.appEmitter.emit('will-quit')
+      mocks.trusted.mockReset()
+      mocks.recording.mockReset()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    })
+
+    it('rejects other windows and frames for every action, including before the first height', async () => {
+      const request = { permission: 'screen-recording', both: true } as const
+      const ready = requestMacPermission(request)
+      const win = mocks.createdWindows[0]!
+      win.webContents.mainFrame.url = 'http://localhost:5173/computer-overlay.html#permission'
+      await vi.advanceTimersByTimeAsync(0)
+      expect(win.webContents.send).toHaveBeenCalledWith(
+        PANEL.state,
+        expect.objectContaining({ stage: 'opening' }),
+      )
+      const owner = makeEvent(win)
+      const drag = mocks.ipcHandlers.get(PANEL.drag)!
+      for (const invalid of [
+        makeEvent(new FakeBrowserWindow()),
+        { ...owner, senderFrame: { ...owner.senderFrame } },
+      ]) {
+        mocks.ipcEmitter.emit(PANEL.height, invalid, 100)
+        mocks.ipcEmitter.emit(PANEL.close, invalid)
+        expect(await drag(invalid)).toBe(false)
+      }
+      mocks.ipcEmitter.emit(PANEL.height, owner, Infinity)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(win.destroyed).toBe(false)
+      expect(mocks.open).not.toHaveBeenCalled()
+      mocks.ipcEmitter.emit(PANEL.height, owner, 100)
+      await ready
+      expect(mocks.open).toHaveBeenCalledWith('screen-recording', { direct: true })
+      await requestMacPermission(request)
+      expect(mocks.createdWindows).toHaveLength(1)
+      expect(win.showInactive).toHaveBeenCalledOnce()
+      const dragging = drag(owner)
+      await vi.advanceTimersByTimeAsync(0)
+      const [sample, held] = mocks.monitor.mock.calls[0]!
+      expect(held()).toBe(true)
+      sample({ visibility: 'front', released: true })
+      expect(await dragging).toBe(true)
+      expect(held()).toBe(false)
+      expect(mocks.drag).toHaveBeenCalledWith(win.webContents)
+      mocks.ipcEmitter.emit(PANEL.close, owner)
+      expect(mocks.stop).toHaveBeenCalledOnce()
+      expect(win.destroyed).toBe(true)
+      expect(await drag(owner)).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('requests on newer systems and skips a second pane granted while away', async () => {
+      vi.stubGlobal(
+        'process',
+        Object.create(process, { getSystemVersion: { value: () => '27.3' } }),
+      )
+      const ready = requestMacPermission({ permission: 'screen-recording', both: true })
+      const win = mocks.createdWindows[0]!
+      mocks.ipcEmitter.emit(PANEL.height, makeEvent(win), 100)
+      await ready
+      expect(mocks.open).toHaveBeenCalledWith('screen-recording', { direct: false })
+      const [sample] = mocks.monitor.mock.calls[0]!
+      sample({ visibility: 'hidden' })
+      expect(win.visible).toBe(false)
+      mocks.recording.mockResolvedValue(true)
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(mocks.open).toHaveBeenCalledOnce()
+      mocks.trusted.mockReturnValue(true)
+      sample({ visibility: 'front' })
+      expect(win.visible).toBe(true)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(mocks.open).toHaveBeenCalledOnce()
+      expect(mocks.trusted).toHaveBeenCalledWith(false)
+      mocks.appEmitter.emit('will-quit')
+      expect(mocks.stop).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('keeps the original prompt when the panel cannot render', async () => {
+      const pending = requestMacPermission({ permission: 'accessibility', both: false })
+      await vi.advanceTimersByTimeAsync(5001)
+      await pending
+      expect(mocks.open).toHaveBeenCalledWith('accessibility', { direct: false })
+      expect(mocks.createdWindows[0]!.destroyed).toBe(true)
+      expect(mocks.monitor).not.toHaveBeenCalled()
+    })
+
+    it.each(['win32', 'linux'])('creates no window or probe on %s', async (platform) => {
+      vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }))
+      await requestMacPermission({ permission: 'screen-recording', both: true })
+      expect(mocks.createdWindows).toHaveLength(0)
+      expect(mocks.recording).not.toHaveBeenCalled()
+      expect(mocks.monitor).not.toHaveBeenCalled()
     })
   })
 

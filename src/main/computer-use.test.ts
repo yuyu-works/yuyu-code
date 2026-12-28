@@ -39,6 +39,19 @@ describe('requestComputerPermission', () => {
     electronMock.systemPreferences.isTrustedAccessibilityClient.mockReturnValue(false)
   })
 
+  it('opens a drag target without first raising a system prompt', async () => {
+    await requestComputerPermission('screen-recording', { platform: 'darwin', direct: true })
+    await requestComputerPermission('accessibility', { platform: 'darwin', direct: true })
+    expect(electronMock.desktopCapturer.getSources).not.toHaveBeenCalled()
+    expect(electronMock.systemPreferences.isTrustedAccessibilityClient).not.toHaveBeenCalledWith(
+      true,
+    )
+    expect(electronMock.shell.openExternal.mock.calls).toEqual([
+      [SCREEN_CAPTURE_PANE],
+      [ACCESSIBILITY_PANE],
+    ])
+  })
+
   it('triggers desktopCapturer before opening System Settings when macOS screen status is denied', async () => {
     const order: string[] = []
     electronMock.systemPreferences.getMediaAccessStatus.mockReturnValue('denied')

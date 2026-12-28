@@ -1,4 +1,14 @@
 {
+  "macPanel": {
+    "opening": "正在打开系统设置…",
+    "granted": "{{permission}}已允许",
+    "next": "接着是{{permission}}",
+    "done": "都允许了",
+    "remote": "配对过的设备现在可以远程控制这台电脑。",
+    "disk": "完全磁盘访问权限",
+    "close": "关闭",
+    "drag": "拖动{{name}}"
+  },
   "macGuide": {
     "drag": "把{{name}} 拖进上面的列表",
     "dragInline": "把{{name}} 拖进系统设置里的列表。",

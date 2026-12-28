@@ -634,6 +634,7 @@ describe('locale catalogs (en vs zh-CN)', () => {
       'control:label.remoteDesktop.tuckedControlling',
       'remoteDesktop:hub.local.allow',
       'settings:remote.remoteDesktop.name',
+      'yuyu:macPanel.remote',
     ])
     const NON_APP_SETTINGS_PREFIXES = new Set([
       // macOS System Settings › Privacy & Security paths, not Yuyu Code settings.

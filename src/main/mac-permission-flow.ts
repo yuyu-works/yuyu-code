@@ -1,0 +1,165 @@
+import type { PermissionProgress } from '@shared/computer-overlay'
+import type { MacPermission } from '@shared/yuyu/mac-permissions'
+
+export interface Bounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+function overlaps(a: Bounds, b: Bounds): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+export function dockPermission(
+  work: Bounds,
+  settings: Bounds | null,
+  height: number,
+  sheet?: Bounds,
+): Bounds {
+  const width = Math.min(484, work.width - 16)
+  const left = work.x + 8,
+    right = work.x + work.width - width - 8
+  const top = work.y + 8,
+    bottom = work.y + work.height - height - 8
+  const clampX = (x: number) => Math.max(left, Math.min(right, Math.round(x)))
+  const clampY = (y: number) => Math.max(top, Math.min(bottom, Math.round(y)))
+  const x = clampX(
+    settings
+      ? settings.x + Math.min(244, Math.max(0, settings.width - width - 12))
+      : work.x + (work.width - width) / 2,
+  )
+  const edge = settings ? settings.y + settings.height : bottom - 10
+  const y = clampY(edge + 10 <= bottom ? edge + 10 : edge - 40 - height)
+  const panel = { x, y, width, height }
+  if (!sheet || !overlaps(panel, sheet)) return panel
+  return (
+    [
+      { ...panel, y: clampY(sheet.y + sheet.height + 10) },
+      { ...panel, y: clampY(sheet.y - height - 10) },
+      { ...panel, x: clampX(sheet.x + sheet.width + 10) },
+      { ...panel, x: clampX(sheet.x - width - 10) },
+    ].find((rect) => !overlaps(rect, sheet)) ?? panel
+  )
+}
+
+type Frame = { url: string }
+export function ownsPermissionFrame(
+  owner: { mainFrame: Frame } | null,
+  event: { sender: object; senderFrame: Frame | null },
+  page: (url: string) => string | null,
+): boolean {
+  const frame = event.senderFrame
+  return (
+    owner !== null &&
+    event.sender === owner &&
+    frame !== null &&
+    frame === owner.mainFrame &&
+    page(frame.url) === 'computer-overlay'
+  )
+}
+
+export type SettingsVisibility = 'front' | 'sheet' | 'hidden' | 'closed' | 'unknown'
+export type Grants = Partial<Record<MacPermission, boolean>>
+
+export function requestedPermissions(first: MacPermission, both: boolean): MacPermission[] {
+  if (!both || first === 'full-disk-access') return [first]
+  return [first, first === 'accessibility' ? 'screen-recording' : 'accessibility']
+}
+
+/** All times come from the caller. A missing answer never counts as a grant. */
+export class PermissionFlow {
+  state: PermissionProgress | null
+  private deadline = 0
+  private changeAt = 0
+
+  constructor(
+    private first: MacPermission,
+    private both: boolean,
+    grants: Grants,
+    now: number,
+  ) {
+    const pending = requestedPermissions(first, both).filter((kind) => grants[kind] !== true)
+    this.state = pending.length
+      ? {
+          stage: 'guide',
+          permission: pending[0]!,
+          next: pending[1],
+          index: 1,
+          count: pending.length,
+        }
+      : null
+    this.touch(now)
+  }
+
+  touch(now: number): void {
+    this.deadline = now + 600_000
+  }
+
+  repeat(first: MacPermission, both: boolean, now: number): boolean {
+    if (!this.state || this.first !== first || this.both !== both) return false
+    this.touch(now)
+    return true
+  }
+
+  observe(grants: Grants, now: number): void {
+    const state = this.state
+    if (!state || state.stage !== 'guide') return
+    if (state.next && grants[state.next] === true) {
+      state.next = undefined
+      state.count = state.index
+    }
+    if (grants[state.permission] !== true) return
+    const other = requestedPermissions(state.permission, this.both)[1]
+    if (other && !state.next && grants[other] !== true) {
+      if (grants[other] === undefined) return
+      state.next = other
+      state.index = 1
+      state.count = 2
+    }
+    this.touch(now)
+    state.stage = 'granted'
+    this.changeAt = now + 1500
+  }
+
+  close(): void {
+    this.state = null
+  }
+
+  tick(
+    now: number,
+    visibility: SettingsVisibility,
+    grants?: Grants,
+  ): 'wait' | 'close' | 'check' | 'open' | 'return' {
+    const state = this.state
+    if (!state || visibility === 'closed' || now >= this.deadline) {
+      this.close()
+      return 'close'
+    }
+    if (state.stage === 'guide' || now < this.changeAt) return 'wait'
+    if (state.stage === 'done') {
+      this.close()
+      return visibility === 'front' ? 'return' : 'close'
+    }
+    if (state.next) {
+      if (visibility === 'hidden' || visibility === 'sheet') return 'wait'
+      // The user may have handled the second request while the panel was hidden.
+      if (!grants) return 'check'
+      if (grants[state.next] !== true) {
+        this.state = { stage: 'guide', permission: state.next, index: 2, count: 2 }
+        return 'open'
+      }
+      if (grants[state.permission] === undefined) return 'wait'
+      state.next = undefined
+      if (!grants[state.permission]) {
+        state.stage = 'guide'
+        state.count = 1
+        return 'open'
+      }
+    }
+    state.stage = 'done'
+    this.changeAt = now + 1900
+    return 'wait'
+  }
+}
