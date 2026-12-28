@@ -523,6 +523,140 @@ it.each([true, false])(
   },
 )
 
+const silent = () =>
+  new Promise<CoverResult>((_, reject) => setTimeout(() => reject(new Error('no reply')), 10_000))
+
+it.each(['clock', 'black', 'picture'] as const)(
+  'locks an unattended computer once the helper stops answering behind the %s',
+  async (look) => {
+    const { a, cover, set, channel, settings, leave, lock } = setup()
+    settings.privacyLook = look
+    await cover.open(a)
+    leave()
+    set.mockImplementation(silent)
+    await tick(5000)
+    expect(lock).not.toHaveBeenCalled()
+    await tick(66_000)
+    expect(lock).toHaveBeenCalledOnce()
+    await tick(8000)
+    expect(channel.terminate).toHaveBeenCalledOnce()
+  },
+)
+
+it('locks if the helper had already stopped answering when the controller left', async () => {
+  const { a, cover, set, channel, settings, leave, lock } = setup()
+  settings.privacyLook = 'black'
+  await cover.open(a)
+  cover.ready(a)
+  set.mockImplementation(silent)
+  cover.refresh()
+  await tick(10_000)
+  expect(a.reports.at(-1)?.state).toBe('failed')
+  leave()
+  await tick()
+  expect(lock).toHaveBeenCalledOnce()
+  await tick(8000)
+  expect(channel.terminate).toHaveBeenCalledOnce()
+})
+
+it('keeps checking an answering helper without locking', async () => {
+  const { a, cover, commands, settings, leave, lock } = setup()
+  settings.privacyLook = 'black'
+  await cover.open(a)
+  leave()
+  await tick(59_999)
+  expect(commands()).toEqual([true])
+  await tick(120_001)
+  expect(commands()).toEqual([true, true, true, true])
+  expect(lock).not.toHaveBeenCalled()
+})
+
+it.each([true, false])(
+  'offers to remove the cover after three failed locks without local input (answering %s)',
+  async (answers) => {
+    const { a, cover, set, leave, lock, commands } = setup()
+    lock.mockResolvedValue(false)
+    await cover.open(a)
+    if (!answers) set.mockImplementation(silent)
+    leave('owner')
+    await tick(9999)
+    expect(cover.lockFailed).toBe(false)
+    await tick(1)
+    expect(cover.lockFailed).toBe(true)
+    await tick(300_000)
+    expect(lock).toHaveBeenCalledTimes(3)
+    expect(commands()).not.toContain(false)
+    cover.reclaim()
+    await tick(10_000)
+    expect(lock).toHaveBeenCalledTimes(4)
+    expect(commands().at(-1)).toBe(false)
+  },
+)
+
+it('still locks if the privacy screen is turned off during key release', async () => {
+  const { a, cover, live, lock, settings, commands } = setup()
+  settings.autoLockOnDisconnect = true
+  await cover.open(a)
+  live.length = 0
+  cover.sync('change', undefined, new Promise(() => {}))
+  await tick()
+  expect(lock).not.toHaveBeenCalled()
+  settings.privacyScreen = false
+  cover.settingsChanged()
+  await tick()
+  expect(lock).toHaveBeenCalledOnce()
+  expect(commands()).toEqual([true, false])
+})
+
+it('uses the minute tick alone to check a held clock cover', async () => {
+  const { a, cover, commands, leave, lock } = setup()
+  await cover.open(a)
+  const timers = vi.getTimerCount()
+  leave()
+  expect(vi.getTimerCount()).toBe(timers)
+  await tick(121_000)
+  expect(commands()).toEqual([true, true, true, true])
+  expect(lock).not.toHaveBeenCalled()
+})
+
+it('stops checking a held black cover when a controller returns', async () => {
+  const { a, cover, live, commands, settings, leave, lock } = setup()
+  settings.privacyLook = 'black'
+  await cover.open(a)
+  leave()
+  await tick(59_999)
+  live.push(a)
+  await cover.open(a)
+  await tick(60_000)
+  expect(commands()).toEqual([true])
+  expect(lock).not.toHaveBeenCalled()
+})
+
+it('cancels a scheduled lock retry when the helper is stopping', async () => {
+  const { a, cover, leave, lock } = setup()
+  lock.mockResolvedValue(false)
+  await cover.open(a)
+  leave('owner')
+  await tick()
+  leave('stop')
+  await tick(10_000)
+  expect(lock).toHaveBeenCalledOnce()
+})
+
+it('keeps the five second lock retry delay across partial cover reports', async () => {
+  const { a, cover, leave, state, lock } = setup()
+  lock.mockResolvedValue(false)
+  await cover.open(a)
+  leave()
+  state({ ...ok, ok: false })
+  await tick(100)
+  state({ ...ok, ok: false })
+  await tick(4899)
+  expect(lock).toHaveBeenCalledOnce()
+  await tick(1)
+  expect(lock).toHaveBeenCalledTimes(2)
+})
+
 it('keeps a failed cover retry on a five second interval and reports success', async () => {
   const { a, cover, commands, set } = setup()
   set.mockResolvedValueOnce({ ...off, ok: false })

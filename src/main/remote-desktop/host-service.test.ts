@@ -6211,6 +6211,7 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
       privacyLook: 'black',
     }
     const bridge = new MockPluginBridge()
+    const onIndicatorChange = vi.fn()
     const service = new RemoteDesktopHostService({
       supported: true,
       platform: 'darwin',
@@ -6218,6 +6219,7 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
       program: '/fake/bin',
       lockScreen,
       bridge,
+      onIndicatorChange,
     })
     onTestFinished(async () => {
       vi.useRealTimers()
@@ -6272,7 +6274,9 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
     return {
       service,
       bridge,
+      settings,
       lockScreen,
+      onIndicatorChange,
       connect,
       set,
       result,
@@ -6442,13 +6446,10 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
       await vi.advanceTimersByTimeAsync(0)
       h.move()
     } else a.close()
-    await vi.advanceTimersByTimeAsync(5000)
-    h.move()
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(9999)
     expect(h.lockScreen).toHaveBeenCalledTimes(2)
     expect(h.service.getIndicatorState()).toBeNull()
-    h.move()
-    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1)
     expect(h.service.getIndicatorState()).toMatchObject({
       mode: 'view',
       covered: true,
@@ -6485,14 +6486,128 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
   it('keeps the privacy cover indefinitely and still retries on input', async () => {
     const { service, lockScreen, commands, move } = await failedLocks()
     await vi.advanceTimersByTimeAsync(86400000)
-    expect(commands()).toEqual([true])
+    expect(commands()).not.toContain(false)
     expect(lockScreen).toHaveBeenCalledTimes(3)
     expect(service.getIndicatorState()?.lockFailed).toBe(true)
     lockScreen.mockResolvedValueOnce(true)
     move()
     await vi.advanceTimersByTimeAsync(0)
-    expect(commands()).toEqual([true, false])
+    expect(commands().at(-1)).toBe(false)
     expect(service.getIndicatorState()).toBeNull()
+  })
+
+  it.each(['quit', 'turned off'])(
+    'locks before it stops a helper that covers the screen (%s)',
+    async (how) => {
+      const { service, bridge, settings, lockScreen, connect } = privacyHost()
+      settings.autoLockOnDisconnect = false
+      connect('first')
+      await vi.advanceTimersByTimeAsync(0)
+      const locked = Promise.withResolvers<boolean>()
+      lockScreen.mockReturnValueOnce(locked.promise)
+      if (how === 'quit') void service.dispose()
+      else {
+        settings.enabled = false
+        service.onSettingsChanged(settings)
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(lockScreen).toHaveBeenCalledOnce()
+      expect(bridge.stopCalls).toBe(0)
+      locked.resolve(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(bridge.stopCalls).toBe(1)
+      expect(lockScreen).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('waits for an in-flight disconnect lock before stopping the helper', async () => {
+    const { service, bridge, lockScreen, connect } = privacyHost()
+    const a = connect('first')
+    await vi.advanceTimersByTimeAsync(0)
+    const locked = Promise.withResolvers<boolean>()
+    lockScreen.mockReturnValueOnce(locked.promise)
+    a.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lockScreen).toHaveBeenCalledOnce()
+    const stopped = service.dispose()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bridge.stopCalls).toBe(0)
+    locked.resolve(true)
+    await stopped
+    expect(bridge.stopCalls).toBe(1)
+    expect(lockScreen).toHaveBeenCalledOnce()
+  })
+
+  it('does not lock twice when quitting during removal after a confirmed lock', async () => {
+    const { service, lockScreen, connect, set, result, commands } = privacyHost()
+    const a = connect('first')
+    await vi.advanceTimersByTimeAsync(0)
+    const removed = Promise.withResolvers<CoverResult>()
+    set.mockReturnValueOnce(removed.promise)
+    a.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(commands()).toEqual([true, false])
+    await service.dispose()
+    removed.resolve(result(false))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lockScreen).toHaveBeenCalledOnce()
+  })
+
+  it('locks on quit while the helper has not confirmed a requested removal', async () => {
+    const { service, settings, lockScreen, connect, set, result, commands } = privacyHost()
+    settings.autoLockOnDisconnect = false
+    const a = connect('first')
+    await vi.advanceTimersByTimeAsync(0)
+    const removed = Promise.withResolvers<CoverResult>()
+    set.mockReturnValueOnce(removed.promise)
+    a.request(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(commands()).toEqual([true, false])
+    await service.dispose()
+    removed.resolve(result(false))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lockScreen).toHaveBeenCalledOnce()
+  })
+
+  it('shares the lock when quitting while Remote Desktop is turning off', async () => {
+    const { service, settings, bridge, lockScreen, connect } = privacyHost()
+    connect('first')
+    await vi.advanceTimersByTimeAsync(0)
+    const locked = Promise.withResolvers<boolean>()
+    lockScreen.mockReturnValueOnce(locked.promise)
+    settings.enabled = false
+    service.onSettingsChanged(settings)
+    await vi.advanceTimersByTimeAsync(0)
+    const stopped = service.dispose()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bridge.stopCalls).toBe(0)
+    locked.resolve(true)
+    await stopped
+    expect(lockScreen).toHaveBeenCalledOnce()
+  })
+
+  it('does not lock when it stops without a cover', async () => {
+    const { service, settings, lockScreen, connect } = privacyHost(false)
+    settings.autoLockOnDisconnect = false
+    connect('first')
+    await vi.advanceTimersByTimeAsync(0)
+    await service.dispose()
+    expect(lockScreen).not.toHaveBeenCalled()
+  })
+
+  it('reports a cover that outlasts the indicator and lets the owner lock it', async () => {
+    const { service, settings, lockScreen, onIndicatorChange, connect } = privacyHost()
+    settings.autoLockOnDisconnect = false
+    const a = connect('first')
+    await vi.advanceTimersByTimeAsync(0)
+    a.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onIndicatorChange).toHaveBeenLastCalledWith(null, true)
+    expect(lockScreen).not.toHaveBeenCalled()
+    await service.disconnectByOwner()
+    expect(lockScreen).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onIndicatorChange).toHaveBeenLastCalledWith(null, false)
   })
 
   it('resets privacy cover lock failures when another controller arrives', async () => {

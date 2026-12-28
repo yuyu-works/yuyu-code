@@ -92,6 +92,8 @@ export function fillsScreen(bounds: Rectangle, area: Rectangle): boolean {
 export class ComputerOverlay {
   private hold: ComputerHold | null = null
   private remoteDesktop: RemoteDesktopIndicatorState | null = null
+  /** A privacy cover can outlast the indicator. The stop shortcut has to work until it is gone. */
+  private covered = false
   private frame: ComputerFrame | null = null
   private label: Page | null = null
   private light: Page | null = null
@@ -133,7 +135,10 @@ export class ComputerOverlay {
     screen.on?.('display-metrics-changed', () => {
       if (this.remoteDesktop?.covered) this.placeLabel()
     })
-    app.on('will-quit', () => this.end())
+    app.on('will-quit', () => {
+      this.covered = false
+      this.end()
+    })
   }
 
   /** The host's hold changed: what the pages draw follows it. */
@@ -185,14 +190,17 @@ export class ComputerOverlay {
   }
 
   /** Updates the non-dismissible top-of-screen indicator pill for active Remote Desktop viewers. */
-  setRemoteDesktop(indicator: RemoteDesktopIndicatorState | null): void {
-    const wasCovered = this.remoteDesktop?.covered
+  setRemoteDesktop(
+    indicator: RemoteDesktopIndicatorState | null,
+    covered = Boolean(indicator?.covered),
+  ): void {
+    const raised = this.remoteDesktop?.covered
+    const wasCovered = this.covered
     this.remoteDesktop = indicator
-    if (wasCovered && !indicator?.covered) {
-      this.deps.privacyPass?.({ passRects: [], passKeys: [] })
-      if (this.label && !this.label.window.isDestroyed())
-        this.label.window.setAlwaysOnTop(true, 'floating')
-    }
+    this.covered = covered
+    if (wasCovered && !covered) this.deps.privacyPass?.({ passRects: [], passKeys: [] })
+    if (raised && !indicator?.covered && this.label && !this.label.window.isDestroyed())
+      this.label.window.setAlwaysOnTop(true, 'floating')
     if (!indicator) {
       this.endLabelPass()
       this.labelTucked = false
@@ -221,7 +229,7 @@ export class ComputerOverlay {
   }
 
   private reportPrivacy() {
-    if (!this.remoteDesktop?.covered || !this.deps.privacyPass) return
+    if (!this.covered || !this.deps.privacyPass) return
     const passKeys = [this.shortcut, this.extraShortcut].flatMap((shortcut) => {
       if (!shortcut) return []
       const key = acceleratorKey(shortcut, process.platform)
@@ -229,7 +237,7 @@ export class ComputerOverlay {
       return key ? [key] : []
     })
     const passRects: Rectangle[] = []
-    const win = this.label?.window
+    const win = this.remoteDesktop?.covered ? this.label?.window : null
     if (win && !win.isDestroyed() && win.isVisible()) {
       const bounds = win.getBounds()
       try {
@@ -331,7 +339,7 @@ export class ComputerOverlay {
     if (page && !page.window.isDestroyed() && page.window.isVisible()) page.window.hide()
   }
 
-  /** Everything goes with the hold: the windows, the following and the shortcut. */
+  /** A privacy cover may still need the stop shortcut after the windows close. */
   private end(): void {
     this.hold = null
     this.remoteDesktop = null
@@ -679,15 +687,16 @@ export class ComputerOverlay {
     }
   }
 
-  /** The stop shortcut, registered while a session holds the computer or a Remote Desktop viewer is connected. */
+  /**
+   * The stop shortcut, registered while a session holds the computer, a Remote Desktop viewer is
+   * connected or a privacy cover is on.
+   */
   private syncShortcut(): void {
     const shortcut = this.deps.settings().computerUse.stopShortcut
-    const active = Boolean(this.hold || this.remoteDesktop)
-    const wanted = active ? stopAccelerator(shortcut, process.platform) : null
+    const remote = this.remoteDesktop || this.covered
+    const wanted = this.hold || remote ? stopAccelerator(shortcut, process.platform) : null
     const secondary =
-      this.remoteDesktop && wanted !== 'CommandOrControl+Alt+Shift+.'
-        ? 'CommandOrControl+Alt+Shift+.'
-        : null
+      remote && wanted !== 'CommandOrControl+Alt+Shift+.' ? 'CommandOrControl+Alt+Shift+.' : null
 
     if (wanted !== this.shortcut) {
       if (this.shortcut) globalShortcut.unregister(this.shortcut)
@@ -721,7 +730,7 @@ export class ComputerOverlay {
   }
 
   private stopFromShortcut(): void {
-    if (this.remoteDesktop) {
+    if (this.remoteDesktop || this.covered) {
       this.deps.remoteDesktopControl?.('rd-disconnect')
     }
     const hold = this.hold
