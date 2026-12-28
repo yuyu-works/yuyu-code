@@ -10531,7 +10531,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  private discardHostDrafts(hostId: string): void {
+  private releaseHostDrafts(hostId: string): void {
     for (const edit of this.roleDrafts.get(hostId) ?? []) {
       edit.editor.close();
       edit.notify = undefined;
@@ -10543,7 +10543,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const id of Array.from(this.knownDraftIds)) {
       if (id.startsWith(prefix)) this.discardSessionDraft(id, true);
     }
-    void this.drafts.discardPrefix(prefix);
+  }
+
+  private discardHostDrafts(hostId: string): Promise<void> {
+    this.releaseHostDrafts(hostId);
+    return this.drafts.discardPrefix(hostId + '/');
   }
 
   restoreHeld(id: string, itemId: string): void {
@@ -14069,6 +14073,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.rememberReview(review);
       return;
     }
+    const retired = this.discardHostDrafts(host.id);
     member.phase = 'added';
     member.review = undefined;
     void this.clearReview(review);
@@ -14084,6 +14089,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.savedHosts.set(host.id, host);
     this.showHost(host, 'connecting');
     this.finishOnboarding();
+    await retired;
+    if (hostGeneration !== this.hostGeneration || this.savedHosts.get(host.id) !== host) return;
     await this.reconnect(host.id);
     if (!this.isCurrentMember(round, member) || this.savedHosts.get(host.id) !== host) return;
     if (round.members.length === 1) {
@@ -14754,6 +14761,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.forgetComposerLists(id);
         this.disconnectGitWatches(id);
         if (reason === 'removed' || reason === 'rejected') {
+          if (reason === 'removed') void this.discardHostDrafts(id);
           deleteAppearancePref(this.notificationChoicesKey(id));
           this.stopReadAhead(id);
           this.hostSummariesByHost.delete(id);
@@ -15153,6 +15161,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  private async forgetPairing(id: string, samePairing?: () => boolean): Promise<boolean> {
+    const scope = currentHostStorageScope();
+    const pairing = LiveHost.pairingKey?.(id);
+    const current = (): boolean => currentHostStorageScope() === scope && LiveHost.pairingKey?.(id) === pairing &&
+      (!samePairing || samePairing());
+    const removed = await this.drafts.forgetPairing(id + '/', async (): Promise<boolean> =>
+      !this.isAppLocked() && current() && await LiveHost.forgetHost(id, current) !== false);
+    if (removed && current()) {
+      this.releaseHostDrafts(id);
+      this.drafts.clearPrefix(id + '/');
+    }
+    return removed;
+  }
+
   /** Removes the unreadable records there is a copy of, and nothing else. Returns why it did not work, or null. */
   async removeUnreadableHosts(): Promise<string | null> {
     if (this.isAppLocked()) return yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst;
@@ -15161,8 +15183,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (this.savedHosts.has(id)) { continue; }
       try {
         const choicesKey = this.notificationChoicesKey(id);
-        if (await LiveHost.forgetHost(id) === false) continue;
-        this.discardHostDrafts(id);
+        if (!await this.forgetPairing(id, (): boolean => !this.savedHosts.has(id))) continue;
         this.clearMcpInstalls(id);
         deleteAppearancePref(choicesKey);
       } catch (error) {
@@ -15448,6 +15469,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         return false;
       }
       if (host.id !== id || host.hostKey !== id) throw new Error('Wrong pairing target');
+      const retired = this.discardHostDrafts(id);
       this.pairedAgainOrRemoved(host.id);
       const previous = this.savedHosts.get(id);
       const wasKnown = previous !== undefined;
@@ -15466,6 +15488,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.pendingPair = null;
         link.disconnect();
       }
+      await retired;
       if (hostGeneration !== this.hostGeneration || this.savedHosts.get(id) !== host) return true;
       await this.connectCommittedPair(id, host);
       if (this.pairingGeneration !== generation) return true;
@@ -15513,7 +15536,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const cache = this.deviceCache;
     const drafts = this.fileDrafts;
     try {
-      if (await LiveHost.forgetHost(hostId, samePairing) === false) return;
+      if (!await this.forgetPairing(hostId, samePairing)) return;
     } catch {
       if (scope !== currentHostStorageScope() || (samePairing && !samePairing())) return;
       this.hostStorageError = true;
@@ -15596,7 +15619,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!id.startsWith(hostId + '/')) { retained[id] = this.threads[id]; }
     }
     this.threads = retained;
-    this.discardHostDrafts(hostId);
     if (this.activeSessionId?.startsWith(hostId + '/')) { this.closeSession(); }
     this.hosts = this.hosts.filter((h) => h.id !== hostId);
     const nextHostOrder = removeFromSequence(hostId, this.hostOrder);
