@@ -78,11 +78,18 @@ final class AccountModel {
   var privacyURL: URL { core.page("/privacy/") }
   /// The website's downloads of Kettu for computers.
   var downloadURL: URL { core.page("/download/") }
+  func supportsReportAssistant(owner: PairingAccount) async -> Bool {
+    await core.supportsReportAssistant(owner: owner)
+  }
+
   /// Sends a problem report of this iPhone with the account; its id.
-  func submitReport(bundle: Data, description: String, owner: PairingAccount) async throws -> String {
+  func submitReport(
+    bundle: Data, description: String, owner: PairingAccount, assistantConsent: Bool, submissionID: UUID?
+  ) async throws -> String {
     try await core.submitReport(
       bundle: bundle, description: description, version: AboutView.versionAndBuild,
-      platform: UIDevice.current.canonicalPlatform, owner: owner)
+      platform: UIDevice.current.canonicalPlatform, owner: owner, assistantConsent: assistantConsent,
+      submissionID: submissionID)
   }
 
   /// The Kettu website home page.
