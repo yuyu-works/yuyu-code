@@ -43,6 +43,108 @@ function entryOf(over, permission = {}) {
 }
 const permissionOf = (over, permission) => entryOf(over, permission).permission;
 
+test('command privacy protects notice text and preserves the full command', () => {
+  const file = '../../../../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/command-privacy.json';
+  const fixture = JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
+  for (const env of [fixture.visible, fixture.hidden]) {
+    const perm = permissionOf({ rawInput: 'pwd', commandInput: JSON.stringify({ command: 'pwd', env }) });
+    const detail = permissionTarget(perm).detail;
+    for (const [key, value] of Object.entries(env)) {
+      assert.ok(detail.includes(JSON.stringify(key)));
+      assert.ok(detail.includes(JSON.stringify(env === fixture.visible ? value : '<redacted>')));
+    }
+    assert.doesNotMatch(detail, /hidden/);
+  }
+  const perm = permissionOf({ rawInput: fixture.command }, { commandPreview: fixture.preview });
+  assert.equal(permissionTarget(perm).text, fixture.command);
+  const standalone = permissionOf({ commandInput: JSON.stringify({ command: 'API_TOKEN=sample pwd', cwd: '/demo' }) });
+  assert.match(permissionTarget(standalone).text, /API_TOKEN=sample pwd/);
+  assert.deepEqual(permissionNotice(perm, '', false), { body: fixture.preview, expanded: fixture.preview, allowOnce: false });
+});
+
+test('command context requires review and binds the answer to the original input', () => {
+  const rawInput = 'pwd';
+  const plain = permissionOf({ rawInput });
+  assert.equal(permissionNotice(plain, '', false).allowOnce, true);
+  for (const extra of [{ cwd: '/demo/sub' }, { env: { NODE_ENV: 'demo', API_TOKEN: 'sample' } }, { remote: { host: 'demo' } }]) {
+    const commandInput = JSON.stringify({ command: rawInput, ...extra });
+    const perm = permissionOf({ rawInput, commandInput });
+    const notice = permissionNotice(perm, '', false);
+    assert.equal(notice.allowOnce, false);
+    assert.doesNotMatch(notice.body + notice.expanded, /demo|sample/);
+    assert.match(permissionTarget(perm).detail, /demo/);
+    assert.doesNotMatch(permissionTarget(perm).detail, /sample/);
+    assert.equal(permissionFitsLine(perm), false);
+    assert.equal(dockAllowStep(perm, 'line', false, true), 'open');
+    assert.notEqual(permissionToVerify(perm, 'allow'), permissionToVerify(plain, 'allow'));
+    assert.notEqual(permissionOpenKey(perm), permissionOpenKey(plain));
+  }
+  for (const commandInput of [false, '', '{', '{}', '{"command":{"lengths":[8]}}', '{"command":"pwd","cwd":"/demo"}\n{"env":\n…']) {
+    const perm = permissionOf({ rawInput, commandInput });
+    assert.equal(permissionNotice(perm, '', false).allowOnce, false);
+    assert.equal(mayAllowPermission(perm, 'open'), false);
+  }
+});
+
+test('read, search and list commands carry their own command and directory without raw input', () => {
+  for (const [toolKind, command] of [['read', 'cat file'], ['search', 'rg word'], ['read', ['ls', 'a b']]]) {
+    const input = { command, cwd: '/demo/sub', env: { DEMO_TOKEN: 'sample' } };
+    const perm = permissionOf({ toolKind, commandInput: JSON.stringify(input) });
+    const target = permissionTarget(perm);
+    assert.equal(target.missing, false);
+    assert.equal(target.cutShort, false);
+    const shown = permissionTargetText(target, false);
+    assert.ok(shown.includes(typeof command === 'string' ? command : JSON.stringify(command)));
+    assert.match(shown, /\/demo\/sub/);
+    assert.doesNotMatch(shown, /sample/);
+    assert.equal(mayAllowPermission(perm, 'open'), true);
+    assert.equal(dockAllowStep(perm, 'line', false, true), 'open');
+    assert.equal(permissionFitsLine(perm), false);
+    const notice = permissionNotice(perm, '', false);
+    assert.equal(notice.allowOnce, false);
+    assert.doesNotMatch(notice.body + notice.expanded, /demo|sample/);
+    const changed = { ...perm, commandInput: perm.commandInput.replace('sample', 'other') };
+    assert.notEqual(permissionToVerify(perm, 'allow'), permissionToVerify(changed, 'allow'));
+  }
+});
+
+test('a title cannot supply missing command input or restore references', () => {
+  const full = '{"command":"ls","cwd":"/demo"}';
+  for (const commandInput of [
+    '{"cwd":"/demo"}', '{"command":"ls"}', '{"command":[" "],"cwd":"/demo"}',
+    '{"command":"ls","cwd":" "}', '{"command":["ls",2],"cwd":"/demo"}',
+    '{"command":"ls","cwd":"/token=sample"}',
+    '{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}',
+    '{"command":{"lengths":[2]},"cwd":"/demo"}', full + '\n{"env":"sample\n…',
+  ]) {
+    const perm = permissionOf({ title: 'ls', toolKind: 'read', commandInput });
+    assert.equal(mayAllowPermission(perm, 'open'), false);
+    assert.doesNotMatch(permissionTargetText(permissionTarget(perm), false), /sample/);
+  }
+  const inconsistent = permissionOf({ rawInput: 'ls', commandInput: '{"command":{"lengths":[1,1]},"cwd":"/demo"}' });
+  assert.equal(mayAllowPermission(inconsistent, 'open'), false);
+  const digest = permissionOf({ toolKind: 'read', commandInput: full, rawInputDigest: { size: 100, lines: 2 } });
+  assert.equal(mayAllowPermission(digest, 'open'), false);
+});
+
+test('command references keep the shell wrapper and argument boundaries, even before a clipped tail', () => {
+  const rawInput = 'echo a b';
+  const args = permissionOf({ rawInput, commandInput: '{"command":{"lengths":[4,3]},"cwd":"/demo"}' });
+  assert.match(permissionTarget(args).detail, /\["echo","a b"\]/);
+  const wrapped = permissionOf({ rawInput, commandInput:
+    '{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}\n{"env":"sample\n…' });
+  assert.match(permissionTarget(wrapped).detail, /sh -c echo a b/);
+  assert.match(permissionTarget(wrapped).detail, /demo/);
+  assert.doesNotMatch(permissionTarget(wrapped).detail, /sample/);
+  assert.equal(mayAllowPermission(wrapped, 'open'), false);
+  const work = parseBotWorkRequestEntry({
+    id: 'w', workSessionId: 's', toolKind: 'execute', toolTitle: 'Run', rawInput,
+    commandInput: args.commandInput, permission: { requestId: 'r1', options: OPTIONS },
+  });
+  assert.equal(permissionFitsLine(work.permission), false);
+  assert.match(permissionTarget(work.permission).detail, /demo/);
+});
+
 /** Every text a place shows for a request: the box, the lines, the notification, the swarm and Bot cards. */
 function everyPlace(entry) {
   const perm = entry.permission;

@@ -2113,7 +2113,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
       const displayMcpTool = parseMcpToolRef(permission?.displayMcpTool);
       const elicitation = parsePendingElicitation(permission?.elicitation);
       const isElicitation = elicitation !== undefined && elicitation.kind !== 'other' || askedElicitation !== undefined;
-      return {
+      const entry: ThreadEntry = {
         id,
         kind: isElicitation ? 'elicitation' : 'permission',
         createdAt,
@@ -2130,6 +2130,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           texts: raw.permissionResult == null ? parseRequestTexts(raw.content) : undefined,
           hasOtherContent: hasOtherRequestContent(raw.content) || undefined,
           command: permissionCommandOf(category, text(raw.title), input || text(raw.command), mcpTool ?? displayMcpTool),
+          commandPreview: text(permission?.commandPreview) || undefined,
           commandInput: text(raw.commandInput) || undefined,
           filePath: locationPaths[0],
           locationPaths: locationPaths.length > 0 ? locationPaths : undefined,
@@ -2173,6 +2174,11 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           answeredFields,
         },
       };
+      // A present but unreadable field must not look like an older host that sent no context.
+      if (raw.commandInput != null && entry.permission && entry.permission.commandInput === undefined) {
+        entry.permission.commandInput = '';
+      }
+      return entry;
     }
     const workflowSuggestionId = extractWorkflowSuggestionId(raw, output);
     const contentDigests = parseToolContentDigests(raw.content);

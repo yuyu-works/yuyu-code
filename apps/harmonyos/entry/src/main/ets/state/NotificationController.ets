@@ -22,7 +22,6 @@ import {
   buildPersonalAgentNotificationSpec,
   isQuietTurnNotice,
   parseHostSoundScenario,
-  permissionHeadline,
   botWorkEditMissing,
   permissionNotice,
   permissionRiskOf,
@@ -1087,7 +1086,7 @@ class NotificationController {
       const firstReq = first.request?.asks ?? first.request;
       const firstPermission = firstReq?.kind === 'permission' ? firstReq.entry?.permission : undefined;
       const permCmd = firstPermission !== undefined
-        ? permissionHeadline(firstPermission, first.folder, zh)
+        ? permissionNotice(firstPermission, first.folder, zh).body
         : firstReq?.entry?.question?.prompt ?? '';
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }

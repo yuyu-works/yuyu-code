@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as decisionNote from '../main/ets/state/OverviewDecisionNote.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
+import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { openApp } from './app-store.mjs';
 import { HostCallError, HostRequestNotStarted, HostSessions, ownAnswers } from '../main/ets/state/HostSessions.ts';
 
@@ -839,6 +840,52 @@ test('a missing batch receipt stays visible when a later host refuses its answer
   await tick();
   assert.deepEqual([marked, records], [[], []]);
   assert.deepEqual(notices, [words.needWords('en').writeFailed]);
+});
+
+test('an allowing write still checks the reviewed command context without a prompt', async () => {
+  const { store } = openApp();
+  const perm = request('h1').request.entry.permission;
+  perm.rawInput = perm.command;
+  perm.commandInput = JSON.stringify({ command: perm.command, cwd: '/demo' });
+  store.permissionForAnswer = () => perm;
+  store.hostOnline = () => true;
+  store.botWorkApprovalRouteFor = () => undefined;
+  let guard;
+  store.clients.get('h1').call = async (_frame, _upload, check) => {
+    guard = check;
+    return {};
+  };
+  await store.resolvePermission('h1/s', 'token', 'yes');
+  assert.equal(guard(), true);
+  perm.commandInput = JSON.stringify({ command: perm.command, cwd: '/demo/sub' });
+  assert.equal(guard(), false);
+});
+
+test('a verified batch rechecks the command after refreshing and reports a failed read', async () => {
+  for (const language of ['en', 'zh-CN']) {
+    const { store, calls } = openApp(new Map(), {
+      securityLock: { verifySensitiveAction: async () => 'success' },
+      notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    });
+    const permission = request('h1').request.entry.permission;
+    store.effectiveAppLanguage = () => language;
+    store.permissionForAnswer = () => permission;
+    store.hostOnline = () => true;
+    store.botWorkApprovalRouteFor = () => undefined;
+    const allow = () => store.resolveBatchPermission('h1/s', 'token', 'yes', () => true);
+    store.waitForPendingAsks = async () => {
+      permission.commandInput = JSON.stringify({ command: permission.command, cwd: '/demo/sub' });
+    };
+    const changed = await allow();
+    assert.equal(changed.status, 'failed');
+    assert.equal(changed.verificationFailed, true);
+    assert.equal(changed.error, yuyuSecurityText(language).verificationRequired);
+    store.waitForPendingAsks = async () => 'refresh failed';
+    const failed = await allow();
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.error, 'refresh failed');
+    assert.deepEqual(calls, []);
+  }
 });
 
 test('single permission answers still report a host failure and do not use the batch guard', async () => {

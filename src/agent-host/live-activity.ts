@@ -23,6 +23,7 @@ import type {
 import { template, type MessageTemplate } from '@shared/message-templates'
 import { LIMIT_ACTIVITY_MS } from '@shared/remote/limit-activity'
 import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
+import { maskCommand } from '@shared/command-preview'
 import { displayActivityText } from '@shared/yuyu/tool-labels'
 import { currentLocale, translate, type HostMessage } from './i18n'
 import { limitActivityOwner, type ActivitySession } from './sessions/limit-windows'
@@ -329,7 +330,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
           title,
           turnStartedAt: s.turnStartedAt ?? s.updatedAt,
           ...(project ? { project } : {}),
-          ...(activityBody ? { body: activityBody } : {}),
+          ...(activityBody ? { body: maskCommand(activityBody) } : {}),
           ...(s.phase ? { phase: s.phase } : {}),
           ...(s.activity?.toolKind ? { activityKind: s.activity.toolKind } : {}),
           ...(s.plan && s.plan.total > 0
@@ -584,6 +585,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         phase = focusStepSummary.phase || 'working'
         activityKind = focusStepSummary.activity?.toolKind || undefined
         body = displayActivityText(focusStepSummary.activity, currentLocale())
+        if (body) body = maskCommand(body)
         if (!body && (focusRound.asking || focusStepSummary.permissionCount > 0)) {
           state = template('tasks.liveAsking')
         }

@@ -64,8 +64,8 @@ data class LivePendingApproval(
         val request = matchedPermission(waiting) ?: return copy(allowOnce = null, denyRequestId = requestId)
         val presentation = buildPermissionRequestPresentation(request)
         return copy(
-            allowOnce = allowOnce.takeIf { !request.tool.asksForAccess && !request.permission.asksForAccess && presentation.offersAllowOnce },
-            summary = presentation.headline,
+            allowOnce = allowOnce.takeIf { !request.tool.asksForAccess && !request.permission.asksForAccess && request.permission.commandPreview == null && presentation.offersAllowOnce },
+            summary = request.permission.commandPreview ?: presentation.headline,
             summaryTemplate = null,
             denyRequestId = requestId,
         )
