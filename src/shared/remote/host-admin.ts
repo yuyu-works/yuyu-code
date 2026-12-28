@@ -643,6 +643,9 @@ function remoteDesktopOf(
   }
 }
 
+type RemoteSettingsMessage =
+  'hostAdmin.settingLocalOnly' | 'hostAdmin.privacyLocalOnly' | 'hostAdmin.privacyUnavailable'
+
 /**
  * Security guard for remote `settings.update` patches: a paired remote device may tighten
  * remote desktop protections or tune its quality, but may never enable `remoteDesktop.enabled`,
@@ -651,39 +654,35 @@ function remoteDesktopOf(
 export function assertRemoteSettingsPatchAllowed(
   current: SettingsFile,
   patch: Record<string, unknown>,
+  translate?: (key: RemoteSettingsMessage) => string,
 ): void {
+  const deny = (fallback: string, key: RemoteSettingsMessage = 'hostAdmin.settingLocalOnly') => {
+    throw new PortRequestError({ code: 'forbidden', message: translate?.(key) ?? fallback })
+  }
   const rd = patch.remoteDesktop
   if (typeof rd === 'object' && rd !== null && !Array.isArray(rd)) {
     const rdPatch = rd as Record<string, unknown>
     if (rdPatch.enabled === true && !current.remoteDesktop.enabled) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Remote desktop can only be enabled locally on the host computer',
-      })
+      deny('Remote desktop can only be enabled locally on the host computer')
     }
     if (rdPatch.shareClipboard === true && !current.remoteDesktop.shareClipboard) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Clipboard sharing can only be enabled locally on the host computer',
-      })
+      deny('Clipboard sharing can only be enabled locally on the host computer')
     }
+    const disablesPrivacy = rdPatch.privacyScreen === false && current.remoteDesktop.privacyScreen
     if (!PRIVACY_SCREEN && ('privacyScreen' in rdPatch || 'privacyLook' in rdPatch)) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Privacy screen settings are unavailable',
-      })
+      deny(
+        'Privacy screen settings are unavailable',
+        disablesPrivacy ? 'hostAdmin.privacyLocalOnly' : 'hostAdmin.privacyUnavailable',
+      )
     }
-    if (rdPatch.privacyScreen === false && current.remoteDesktop.privacyScreen) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'The privacy screen can only be disabled locally on the host computer',
-      })
+    if (disablesPrivacy) {
+      deny(
+        'The privacy screen can only be disabled locally on the host computer',
+        'hostAdmin.privacyLocalOnly',
+      )
     }
     if (rdPatch.autoLockOnDisconnect === false && current.remoteDesktop.autoLockOnDisconnect) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Auto-lock on disconnect can only be disabled locally on the host computer',
-      })
+      deny('Auto-lock on disconnect can only be disabled locally on the host computer')
     }
   }
   const cu = patch.computerUse
@@ -693,10 +692,7 @@ export function assertRemoteSettingsPatchAllowed(
       allowRemote !== undefined &&
       allowRemote !== current.computerUse.allowRemoteAgentAutomation
     ) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Remote Agent automation can only be changed locally on the host computer',
-      })
+      deny('Remote Agent automation can only be changed locally on the host computer')
     }
   }
 }

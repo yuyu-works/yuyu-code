@@ -189,9 +189,13 @@ export interface SettingsAsk {
   items: SettingChangeItem[]
 }
 
+interface SettingsConfirmation {
+  decision: 'change'
+  remote?: boolean
+}
+
 /** The user's answer to a card, or how it ended without one. */
-export type SettingsAnswer =
-  { decision: 'change'; remote?: boolean } | { decision: 'keep' | 'expired' | 'ended' }
+export type SettingsAnswer = SettingsConfirmation | { decision: 'keep' | 'expired' | 'ended' }
 
 /** What the host knows of itself beyond the settings file, for the catalog and its facts. */
 export interface LocalFacts {
@@ -225,6 +229,8 @@ export interface SettingsToolsDeps {
    * user session or personal Bot main chat not in read-only or plan mode.
    */
   directAccess(sessionId: string): boolean
+  /** Only an identified local user turn may make local-only edits without a card. */
+  localTurn?(sessionId: string): boolean
   /**
    * Kettu's shared gate for the session (`gateFor`): `allow` applies ordinary settings directly;
    * `default` keeps the rule above. The rows that always ask do so whatever it says.
@@ -863,6 +869,7 @@ export class SettingsTools {
     const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
     if (waiting) return this.follow(caller.sessionId, waiting, deadline)
 
+    const localTurn = heldSinceCall(() => this.deps.localTurn?.(caller.sessionId) === true)
     const snapshot = await this.deps.read()
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
@@ -968,8 +975,12 @@ export class SettingsTools {
       items.map(({ item }) => item),
       already,
       this.direct(caller.sessionId) && !askAlways,
-      async (confirmed, remote) =>
-        this.applyItems(items, confirmed ? await this.deps.read() : snapshot, remote),
+      async (answer) =>
+        this.applyItems(
+          items,
+          answer ? await this.deps.read() : snapshot,
+          answer ? answer.remote === true : !localTurn(),
+        ),
     )
   }
 
@@ -980,13 +991,13 @@ export class SettingsTools {
     items: SettingChangeItem[],
     already: string,
     direct: boolean,
-    apply: (confirmed: boolean, remote: boolean) => Promise<void>,
+    apply: (answer?: SettingsConfirmation) => Promise<void>,
   ): Promise<CallToolResult> {
     const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
     if (waiting) return this.follow(caller.sessionId, waiting, deadline)
     if (direct) {
       try {
-        await apply(false, false)
+        await apply()
       } catch (error) {
         throw new Refusal(`Nothing was changed: ${(error as Error).message}`)
       }
@@ -1022,7 +1033,7 @@ export class SettingsTools {
     items: SettingChangeItem[],
     answer: SettingsAnswer,
     already: string,
-    apply: (confirmed: boolean, remote: boolean) => Promise<void>,
+    apply: (answer?: SettingsConfirmation) => Promise<void>,
   ): Promise<CallToolResult> {
     if (answer.decision !== 'change') {
       const text =
@@ -1034,7 +1045,7 @@ export class SettingsTools {
       return reply(text, { changed: false })
     }
     try {
-      await apply(true, answer.remote === true)
+      await apply(answer)
     } catch (error) {
       const message = (error as Error).message
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })

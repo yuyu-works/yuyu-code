@@ -19,6 +19,21 @@ function setup(origin = 'user') {
 }
 
 describe('PluginMessages', () => {
+  it('keeps the device that resends the original prompt for the settings check', async () => {
+    const { live } = setup()
+    live.thread.byId = {
+      e1: { kind: 'user', id: 'e1', at: 1, content, rewritten: { original: 'Ship', by: [] } },
+    }
+    const queue = vi.fn()
+    const messages = new PluginMessages({
+      revive: async () => live,
+      queue,
+    } as unknown as PluginMessagesHost)
+    const phone = { id: 'device-1', name: 'Phone' }
+    await messages.sendOriginal('s1', 'e1', 'port', phone)
+    expect(queue).toHaveBeenCalledWith('s1', expect.any(Array), 'port', phone)
+  })
+
   it('shows plugins only what the user wrote in a session of theirs', async () => {
     const { live, messages, rewrite } = setup()
     expect(messages.offers(live, { content })).toBe(true)

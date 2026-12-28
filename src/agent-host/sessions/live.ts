@@ -223,6 +223,8 @@ export interface Turn {
   deferredSteers?: Set<string>
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
+  /** Every prompt in this turn segment came from the user on this computer. */
+  localUser?: boolean
   /** Whose message it opened with; not told of several that went as one. */
   source?: TurnSource
   madeAt?: number

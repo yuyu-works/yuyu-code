@@ -2,6 +2,7 @@
 // on, through the `computer_*` tools of the `kettu` MCP server.
 
 import type { ActiveControl, ControlAsk, SurfaceControl } from './control'
+import type { RemoteDesktopModifier } from './remote-desktop'
 import type { FileAccessStatus } from './file-access'
 import { SINCE_KETTU_0_1_109 } from './yuyu/kettu-version'
 
@@ -180,6 +181,50 @@ const OTHER_KEYS: Record<string, string> = { Control: 'Ctrl', Command: 'Super' }
 export function acceleratorKeys(accelerator: string, platform: string): string[] {
   const names = platform === 'darwin' ? MAC_KEYS : OTHER_KEYS
   return accelerator.split('+').map((part) => names[part] ?? part)
+}
+
+const KEY_CODES: Record<string, string> = {
+  '.': 'Period',
+  ',': 'Comma',
+  ';': 'Semicolon',
+  "'": 'Quote',
+  '/': 'Slash',
+  '\\': 'Backslash',
+  '[': 'BracketLeft',
+  ']': 'BracketRight',
+  '`': 'Backquote',
+  '=': 'Equal',
+  '-': 'Minus',
+  Up: 'ArrowUp',
+  Down: 'ArrowDown',
+  Left: 'ArrowLeft',
+  Right: 'ArrowRight',
+}
+const KEY_MODIFIERS: Record<string, RemoteDesktopModifier> = {
+  Control: 'ctrl',
+  Command: 'meta',
+  Super: 'meta',
+  Alt: 'alt',
+  Shift: 'shift',
+}
+
+/** Only pass through a complete, valid stop shortcut. */
+export function acceleratorKey(accelerator: string, platform: string) {
+  const normalized = accelerator.replace(
+    /^CommandOrControl\+/,
+    platform === 'darwin' ? 'Command+' : 'Control+',
+  )
+  if (!normalized || !isStopShortcut(normalized)) return null
+  const parts = normalized.split('+')
+  const key = parts.pop()!
+  const modifiers = parts.map((part) => KEY_MODIFIERS[part]!)
+  if (new Set(modifiers).size !== modifiers.length) return null
+  const code = /^[A-Z]$/.test(key)
+    ? 'Key' + key
+    : /^[0-9]$/.test(key)
+      ? 'Digit' + key
+      : (KEY_CODES[key] ?? key)
+  return { code, modifiers }
 }
 
 /** The stop shortcut as a label writes it, `⌃⌥⌘.` or `Ctrl+Alt+Shift+.`; empty is the default. */

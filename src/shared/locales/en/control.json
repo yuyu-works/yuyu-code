@@ -29,6 +29,7 @@
     "remoteDesktop": {
       "controlling": "<b>{{device}}</b> is controlling this computer",
       "viewing": "<b>{{device}}</b> is viewing screen (read-only)",
+      "lockFailed": "Couldn't lock the screen, so the privacy screen stays on",
       "collapse": "Collapse to top edge",
       "tuckedControlling": "{{device}} is controlling this computer",
       "tuckedViewing": "{{device}} is viewing screen (read-only)"
@@ -72,6 +73,7 @@
     "skip": "Skip",
     "stop": "Stop",
     "readOnly": "Read-only",
+    "removePrivacy": "Remove privacy screen",
     "disconnect": "Disconnect"
   },
   "dock": {
