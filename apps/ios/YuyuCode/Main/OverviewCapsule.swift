@@ -13,6 +13,9 @@ struct OverviewCapsule: View {
       ViewThatFits(in: .horizontal) {
         face(showDots: true)
         face(showDots: false)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+          Image(icon: .overview).font(.system(size: 20)).frame(width: 44, height: 44)
+        }
       }
       .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: count)
     }

@@ -58,6 +58,7 @@ import type { ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
 import type { RenderedTurn } from '../carried-context'
 import type { DamagedRecords } from '../damaged-records'
 import type { Exec } from '../git/exec'
+import type { BeforeProjectAdd } from '../projects'
 import type { BotWorkActivitySnapshot } from '../sessions/thread-activity'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { LeavingBotChats, MovedBotChats } from '../sessions/moved-bot-chats'
@@ -598,10 +599,7 @@ export interface BotManagerDeps {
   /** Optional scanned project list (ensures local multi-repo discovery before list_targets/dispatch). */
   projectsScanned?(): Promise<readonly Project[]>
   /** Registers an existing local directory as a sidebar project after explicit user confirmation. */
-  addProject?(
-    folderPath: string,
-    beforeAdd: (project: Pick<Project, 'path' | 'name'>) => Promise<void>,
-  ): Promise<Project>
+  addProject?(folderPath: string, beforeAdd: BeforeProjectAdd): Promise<Project>
   /** Unregisters a local sidebar project by primary path without deleting files or session history. */
   removeProject?(projectPath: string): Promise<boolean>
   agents(): readonly AgentStatus[]

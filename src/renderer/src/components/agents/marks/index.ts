@@ -43,6 +43,7 @@ import * as kiro from './kiro'
 import * as mistralVibe from './mistral-vibe'
 import * as nova from './nova'
 import * as omp from './omp'
+import * as openclaw from './openclaw'
 import * as opencode from './opencode'
 import * as pi from './pi'
 import * as plugin from './plugin'
@@ -120,7 +121,7 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   kiro,
   trae,
   doubao,
-  openclaw: fakeAgent,
+  openclaw,
   plugin,
   'fake-agent': fakeAgent,
 }

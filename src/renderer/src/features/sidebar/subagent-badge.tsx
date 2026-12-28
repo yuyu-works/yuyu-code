@@ -29,7 +29,7 @@ import { setShowFinishedSubagents, useViewStore } from '@renderer/stores/view'
 import { SessionMenuItems } from './session-menu'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { SubagentStatus } from './subagent-status'
-import { listedSubagents, subagentFailed } from './subagents'
+import { activeSubagent, listedSubagents, subagentFailed } from './subagents'
 
 const glideSubagents = rowGlide('li > button', '[data-popup-open]')
 
@@ -56,10 +56,9 @@ export function SubagentBadge({
   const listed = listedSubagents(subagents, showFinished)
   if (listed.length === 0) return null
   const running = listed.filter(subagentRunning).length
-  const count = running || listed.length
-  const label = running
-    ? t('subagents.running', { count: running })
-    : t('subagents.count', { count: listed.length })
+  const count = listed.filter(activeSubagent).length || listed.length
+  const label =
+    running === count ? t('subagents.running', { count: running }) : t('subagents.count', { count })
 
   return (
     <HoverCard
@@ -103,6 +102,8 @@ export function SubagentBadge({
           side="bottom"
           align="center"
           sideOffset={12}
+          // The row's click would reopen the root after we reveal a nested sub-agent.
+          onClick={(event) => event.stopPropagation()}
           className="w-[calc(300px*var(--ui-scale))] p-[5px]"
         >
           <div className="flex items-center px-2 pt-1.5 pb-1">
@@ -145,10 +146,9 @@ function SubagentItem({ child }: { child: SessionSummary }) {
   const parentConfig = useSessionView(parentId)?.config
   const model = subagentModelName(parentConfig, digest?.model)
   const agent = agentName(child.agentId, hostOfSession(child))
-  const running = subagentRunning(child)
   const failed = subagentFailed(child)
   const elapsed = progress.elapsedMs === null ? null : duration(progress.elapsedMs)
-  const meta = running
+  const meta = activeSubagent(child)
     ? [
         agent,
         model,

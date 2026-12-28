@@ -342,6 +342,88 @@ describe('two-way pairing with remote access off', () => {
 })
 
 describe('RemoteHost liveActivity lifecycle', () => {
+  it('excludes offline quota pauses from the first report and count after a switch', async () => {
+    let account = 'one'
+    const { host } = createRemoteHost({ account: () => account })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      await host.setEnabled(false)
+      const activity = {
+        running: [],
+        error: [],
+        ended: [],
+        waitingMeta: {},
+        limit: {
+          limitAccount: account,
+          agentId: 'codex',
+          label: 'Window',
+          planLabel: 'First plan',
+          pausedAt: 900,
+          pausedSessions: 1,
+        },
+      }
+      // No report was built for the first account while remote access was off.
+      account = 'two'
+      host.accountChanged()
+      clock.mockReturnValue(1200)
+      await host.setEnabled(true)
+      const child = fakeHosts.instances.at(-1)!
+      host.setLiveActivity(activity)
+      expect(child.posted.at(-1)).toMatchObject({ activity: { limit: null } })
+      expect(child.config.initMessage()).toMatchObject({ account, liveActivity: { limit: null } })
+
+      const limit = {
+        ...activity.limit,
+        limitAccount: account,
+        planLabel: 'Second plan',
+        pausedAt: 1300,
+      }
+      clock.mockReturnValue(1400)
+      host.setLiveActivity({
+        ...activity,
+        limit: { ...limit, pausedSessions: 3, pauseTimes: [900, 1100, 1300] },
+      })
+      expect(child.config.initMessage()).toMatchObject({
+        account,
+        liveActivity: { limit: { ...limit, pausedSessions: 2, pauseTimes: [1100, 1300] } },
+      })
+    } finally {
+      clock.mockRestore()
+      await host.stop()
+    }
+  })
+
+  it('keeps a cached quota pause out of a new account after a remote host restart', async () => {
+    let account = 'one'
+    const { host } = createRemoteHost({ account: () => account })
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const activity = {
+      running: [],
+      error: [],
+      ended: [],
+      waitingMeta: { task: { agentId: 'codex', title: 'Task', since: 1 } },
+      limit: {
+        limitAccount: account,
+        agentId: 'codex',
+        label: 'Window',
+        planLabel: 'First plan',
+        pausedAt: Date.now(),
+        pausedSessions: 1,
+      },
+    }
+    host.setLiveActivity(activity)
+    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: activity })
+    account = 'two'
+    host.accountChanged()
+    const safe = { ...activity, limit: null }
+    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: safe })
+    // An unrelated host update can repeat the same pause after the restart.
+    host.setLiveActivity(activity)
+    expect(child.posted.at(-1)).toEqual({ type: 'remote-host:live-activity', activity: safe })
+    await host.stop()
+  })
+
   it('clears cached liveActivity on setEnabled(false) and drops late updates while disabled', () => {
     const posted: MainToRemoteHost[] = []
     const host = new RemoteHost({

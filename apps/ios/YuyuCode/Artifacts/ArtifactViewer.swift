@@ -61,13 +61,15 @@ final class ArtifactViewerModel {
   private(set) var threads: [CommentThread]?
   /// Whether the host publishes artifacts, and what it published.
   private var hostPublishes = false
-  private(set) var sharing: SharingStatus?
+  let sharing: ShareSession
 
   /// Older hosts update an existing page in place, even when asked to publish to Cloudflare. A company
   /// server may keep pages from going public.
-  var publishes: Bool {
-    guard hostPublishes, host.app?.instancePolicy.allowsPublicSharing != false else { return false }
-    guard !YuyuBrand.CLOUD_SHARING, let page = sharing?.page(id) else { return true }
+  var publishes: Bool { (sharing.supported ?? hostPublishes) && sharingAllowed }
+
+  var sharingAllowed: Bool {
+    guard !isRemoteDeliverable, host.app?.instancePolicy.allowsPublicSharing != false else { return false }
+    guard !YuyuBrand.CLOUD_SHARING, let page = sharing.page else { return true }
     return page.target == .cloudflare
   }
 
@@ -122,6 +124,7 @@ final class ArtifactViewerModel {
     self.deliverable = deliverable
     self.host = host
     self.id = id
+    sharing = ShareSession(id: id, client: host.client)
     let scope = PersonalAgentHelpers.deliverableRPCScope(
       supportsPersonalAgent: host.supportsPersonalAgent,
       sourceHostId: deliverable?.sourceHostId,
@@ -243,7 +246,7 @@ final class ArtifactViewerModel {
     await loadVersions()
     await loadComments()
     hostPublishes = await ArtifactsModel.publishes(host)
-    if hostPublishes { sharing = try? await host.client.sharingStatus() }
+    if hostPublishes { await sharing.prefetch() }
     for await json in events {
       if json["type"]?.stringValue == "artifacts.runtime" {
         handler.receive(json)
@@ -257,10 +260,6 @@ final class ArtifactViewerModel {
         asks.removeAll { $0.requestId == json["requestId"]?.stringValue }
         // The page stopped waiting before the user allowed it, so it loads again to use it.
         if json["artifactId"]?.stringValue == id, json["reload"]?.boolValue == true { reloads += 1 }
-        continue
-      }
-      if json["type"]?.stringValue == "sharing.changed" {
-        sharing = (try? (json["status"] ?? .null).decode(as: SharingStatus.self)) ?? sharing
         continue
       }
       switch ArtifactEvent(json: json) {
@@ -287,25 +286,7 @@ final class ArtifactViewerModel {
   }
 
   /// Its page on Kettu, when it is published there.
-  var published: PublishedArtifact? { publishes ? sharing?.page(id) : nil }
-
-  /// Has the host ask the sharing service again, as the share sheet opens.
-  func refreshSharing() async {
-    guard publishes, let status = try? await host.client.refreshSharing() else { return }
-    sharing = status
-  }
-
-  /// Takes what a sharing call answered, or says why it failed.
-  func share(_ action: @escaping () async throws -> SharingStatus) async {
-    guard publishes else { return }
-    do {
-      sharing = try await action()
-    } catch let failure as SharingFailure {
-      actionError = ShareSheet.failureText(failure)
-    } catch {
-      actionError = host.words(for: error)
-    }
-  }
+  var published: PublishedArtifact? { publishes ? sharing.page : nil }
 
   /// Runs a comment change and reports a failure; the host's `artifacts.comments` brings the rest.
   func comments(_ action: @escaping () async throws -> Void) async {
@@ -744,6 +725,15 @@ struct ArtifactViewer: View {
         .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
+    // The bar stays behind the keyboard, or it would cover the field the page is typed in.
+    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .task {
+      // Version and comment reads in the viewer must not hold up a change of sharing account.
+      guard !model.isRemoteDeliverable else { return }
+      for await event in host.events() where event["type"]?.stringValue == "sharing.changed" {
+        if let status = try? event["status"]?.decode(as: SharingStatus.self) { model.sharing.receive(status) }
+      }
+    }
     .onChange(of: host.state.isConnected) { _, connected in
       if connected { model.reconnected() }
     }
@@ -998,7 +988,9 @@ struct ArtifactViewer: View {
             model.mainPage(url, in: page, version: shown.version, reload: reload)
           }, onScroll: scrolled,
           pins: sheet == .comments ? Comments.pins(model.threads ?? []) : [],
-          mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] }
+          mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] },
+          // The bars that stay. The rest under the title come and go, and the page would jump.
+          bars: UIEdgeInsets(top: model.inTrash ? topRoom : 0, left: 0, bottom: bottomRoom, right: 0)
         )
         .id("\(shown.version)/\(model.reloads)")
         // The page scrolls under the glass bar; the web view keeps its top clear of it.
@@ -1012,11 +1004,16 @@ struct ArtifactViewer: View {
         .contentMargins(.bottom, showsPersonalAgentBar ? max(bottomRoom + 12, 76) : 0, for: .scrollContent)
       case .slides(let deck):
         SlidesViewer(
-          deck: deck, version: shown.version, files: model.handler, top: topRoom, initialPlace: model.initialPlace)
+          deck: deck, version: shown.version, files: model.handler, top: topRoom, initialPlace: model.initialPlace
+        )
+        .padding(.bottom, bottomRoom)
       case .sheet(let workbook):
         SheetArtifactView(
           workbook: workbook, top: topRoom, initialPlace: model.initialPlace,
-          rotated: supportsRotationButton && !model.inTrash ? isLandscape : nil)
+          rotated: supportsRotationButton && !model.inTrash ? isLandscape : nil
+        )
+        // The sheets' tabs stay above the bar.
+        .padding(.bottom, bottomRoom)
       case .unknownType:
         ContentUnavailableView {
           Label("This Kettu can't show it yet", image: .alert)
@@ -1627,6 +1624,9 @@ struct ArtifactViewer: View {
         if let page = model.published, page.takenDown {
           Image(icon: .alert).font(Typography.icon(15))
           Text("Taken down", tableName: "Yuyu")
+        } else if model.published?.unconfirmed != nil {
+          Image(icon: .share).font(Typography.icon(15))
+          Text("Access uncertain", tableName: "Yuyu")
         } else if let page = model.published {
           Image(icon: Self.symbol(page.access)).font(Typography.icon(15))
           Text(
@@ -1660,8 +1660,8 @@ struct ArtifactViewer: View {
 
   static func symbol(_ access: ShareAccess) -> ImageResource {
     switch access {
-    case .private: .user
-    case .code: .lock
+    case .private: .lock
+    case .code: .key
     case .public: .globe
     }
   }

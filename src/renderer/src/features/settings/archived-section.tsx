@@ -64,6 +64,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { archivedProjects, findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
+import { botStashAccountId } from '@renderer/stores/prompt-stash'
 import {
   archivedSessions,
   projectGroupSummaries,
@@ -585,7 +586,7 @@ export function ArchivedSection() {
       key: entry.summary.id,
       restoreFlight: sessionRestoreFlight,
       rpcFlight: sessionUnarchiveFlight,
-      run: () => unarchiveSession(entry.summary.id),
+      run: () => unarchiveSession(entry.summary),
       onRestored: () => {
         if (supportsLazy) {
           pruneLazyIds([entry.summary.id])
@@ -605,6 +606,7 @@ export function ArchivedSection() {
   const restoreSelected = (): Promise<boolean> => {
     const ids = [...activeSelected]
     if (ids.length === 0) return Promise.resolve(false)
+    const owner = botStashAccountId()
     return bulkRestoreAction.run(
       async () => {
         const restoredIds: string[] = []
@@ -612,7 +614,9 @@ export function ArchivedSection() {
         let firstError: string | null = null
         for (const id of ids) {
           try {
-            await sessionUnarchiveFlight.run(id, () => unarchiveSession(id))
+            await sessionUnarchiveFlight.run(id, () =>
+              unarchiveSession(entryById.get(id)!.summary, owner),
+            )
             restoredIds.push(id)
           } catch (error) {
             failed.add(id)

@@ -69,6 +69,11 @@ export class TeamTaskDesk {
   /** The server no longer lists the project as one of the member's. */
   leftProject(teamId: string, projectId: string, teamDir: string): void {
     this.tasks.leftProject(teamId, projectId, teamDir)
+    this.holdProject(teamDir, projectId)
+  }
+
+  /** A missing project stops its runs even when the outbox must be kept. */
+  holdProject(teamDir: string, projectId: string): void {
     void this.runner.left(teamDir, projectId)
   }
 

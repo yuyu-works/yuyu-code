@@ -123,7 +123,10 @@ import {
   type CreateProjectInput,
   type CreateTeamInput,
   type DecryptedResourceVersion,
+  type LeaveMembershipInput,
+  type LeaveMembershipResult,
   type LocalRepoBindingRecord,
+  type MembershipScope,
   type MyPendingEnrollmentView,
   type PreparedRecoveryCode,
   type ProjectRole,
@@ -177,6 +180,18 @@ import {
   type WireTeamSummary,
   type WireTransferAccept,
 } from './http'
+import {
+  computerRefusal,
+  isServerRefusal,
+  isShutOut,
+  isSignInOver,
+  mapDeviceError,
+  mapHttpError,
+  mapQuotaError,
+  whyLeft,
+  type TeamFailure,
+} from './failures'
+import { DepartureCleanup, isRestoring, matchesMembership, withoutProject } from './leave'
 import { inspectLocalFolderForRepo } from './repo-binding'
 import {
   deleteTeamLocalDirectory,
@@ -315,6 +330,8 @@ export interface TeamManagerOptions {
   wiped?: (teamId: string, teamDir: string) => void
   /** The server no longer lists the project as one of the member's. Said again with every sync. */
   leftProject?: (teamId: string, projectId: string, teamDir: string) => void
+  /** Stop and lock runs without discarding tasks while a leave is unconfirmed. */
+  holdProject?: (teamDir: string, projectId: string) => void
   log: TeamLogger
   /** Max auto-rekey jitter in ms (default 3000ms per protocol; set 0 in deterministic tests). */
   rekeyJitterMs?: number
@@ -409,62 +426,6 @@ function isConfirmedServerNotFound(err: TeamHttpError): boolean {
   return (err.fromServer && err.status === 404) || err.errorCode === 'version_rollback'
 }
 
-/** The server wants this computer enrolled or its user signed in again, whatever was asked for. */
-const REFUSED_COMPUTER = ['device_not_allowed', 'reauth_required'] as const
-
-function computerRefusal(err: TeamHttpError): (typeof REFUSED_COMPUTER)[number] | null {
-  return (err.fromServer && REFUSED_COMPUTER.find((code) => code === err.errorCode)) || null
-}
-
-/** Whether the server says that what was asked for is not there, or not for this account. */
-function isServerRefusal(err: TeamHttpError): boolean {
-  return err.fromServer && (err.status === 403 || err.status === 404) && !computerRefusal(err)
-}
-
-/** Why the server does not take a record. Null when that is not about the record at all. */
-function whyLeft(err: TeamHttpError): TeamRestoreReport['left'][number]['reason'] | null {
-  if (!err.fromServer || computerRefusal(err)) return null
-  if (err.errorCode === 'chain_conflict') return 'conflict'
-  if (err.status === 404 || err.errorCode === 'not_initialized') return 'absent'
-  return err.status === 400 || err.status === 403 ? 'refused' : null
-}
-
-const isShutOut = (err: TeamHttpError) => computerRefusal(err) === 'device_not_allowed'
-const isSignInOver = (err: TeamHttpError) =>
-  err.fromServer && (err.status === 401 || err.errorCode === 'reauth_required')
-
-type TeamFailure = Extract<TeamActionResult, { ok: false }>
-
-function mapHttpError(err: TeamHttpError): TeamFailure {
-  if (!err.fromServer) return { ok: false, code: 'network', message: err.message }
-  if (err.errorCode === 'rekey_pending')
-    return { ok: false, code: 'rekey_pending', message: err.message }
-  if (err.errorCode === 'restore_replay_mode') {
-    return { ok: false, code: 'restore_replay_mode', message: err.message }
-  }
-  if (err.errorCode === 'chain_conflict')
-    return { ok: false, code: 'chain_conflict', message: err.message }
-  if (err.errorCode === 'not_in_restore_mode') return { ok: false, code: 'restore_over' }
-  if (err.errorCode === 'last_lead') {
-    return { ok: false, code: 'last_lead', projectIds: err.projectIds, message: err.message }
-  }
-  const refusal = computerRefusal(err)
-  if (refusal) return { ok: false, code: refusal, message: err.message }
-  if (err.status === 401 || err.status === 403 || err.errorCode === 'commit_forbidden') {
-    return { ok: false, code: 'unauthorized', message: err.message }
-  }
-  if (err.status === 404) return { ok: false, code: 'not_found', message: err.message }
-  if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'storage_full' }
-  return { ok: false, code: 'service', message: err.message ?? err.errorCode }
-}
-
-/** For asking and approving, where the server counts devices and open requests. */
-function mapDeviceError(err: TeamHttpError): TeamFailure {
-  if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'device_limit' }
-  if (err.errorCode === 'rate_limited') return { ok: false, code: 'too_many_requests' }
-  return mapHttpError(err)
-}
-
 /**
  * For a list or a link that went back with a restored server. That numbers its versions on from
  * the one it has, and the record from the newest one, so no next version suits both.
@@ -478,11 +439,6 @@ function mapPublishError(
   const wentBack = accepted.has(objectKey(type, uuidToBytes(objectId)))
   const refused = err.errorCode === 'version_conflict' || err.status === 404
   return wentBack && refused ? { ok: false, code: 'list_rolled_back' } : mapHttpError(err)
-}
-
-/** The server says only that something is full. What was asked for tells what that is. */
-function mapQuotaError(err: TeamHttpError, full: TeamErrorCode): TeamFailure {
-  return err.errorCode === 'quota_exceeded' ? { ok: false, code: full } : mapHttpError(err)
 }
 
 /** Whether time alone may bring what could not be read of a team. */
@@ -620,7 +576,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** A team's files as read, with what a sync has changed in them since. */
-interface LocalTeam {
+export interface LocalTeam {
   secrets: StoredTeamSecrets | null
   /** The secrets are there and the keyring would not open them. */
   keysUnread: boolean
@@ -1211,6 +1167,7 @@ function unreadProject(teamId: string, projectId: string): TeamProjectSummary {
 }
 
 export class TeamManager {
+  private readonly departures: DepartureCleanup
   private activeTeamId: string | null = null
   private keyringAvailable = true
   /** Why the alarms that stand were raised, by team and project. */
@@ -1232,6 +1189,7 @@ export class TeamManager {
   private readonly rekeyJitterMs: number
 
   constructor(private readonly options: TeamManagerOptions) {
+    this.departures = new DepartureCleanup(options)
     this.now = options.now ?? Date.now
     this.rekeyJitterMs = options.rekeyJitterMs ?? 3_000
   }
@@ -1377,11 +1335,12 @@ export class TeamManager {
   }
 
   /** Where this computer keeps what it has of each team it knows. */
-  teamDirs(): string[] {
+  teamDirs(scope?: MembershipScope): string[] {
     const { userDataPath } = this.options
     return [...this.details.keys()].flatMap((teamId) => {
       const account = this.accountOf(teamId)
       if (!account) return []
+      if (scope && !matchesMembership(scope, teamId, account)) return []
       return [teamDirPath(userDataPath, account.storageKey, account.accountId, teamId)]
     })
   }
@@ -2066,6 +2025,11 @@ export class TeamManager {
         if (needsRetry(summary)) waiting.add(summary.instanceId)
       }
       for (const account of this.options.listAccounts()) {
+        for (const id of this.departures.pendingFor(account)) {
+          void this.exclusive(id, () => this.departures.readState(account, id)).catch(() =>
+            this.retryLater(),
+          )
+        }
         if (waiting.has(account.instanceId)) void this.syncAccount(account, true)
       }
     }, RETRY_MS)
@@ -2095,13 +2059,15 @@ export class TeamManager {
       try {
         await this.exclusive(teamId, run)
       } catch (err) {
+        if (this.departures.pendingFor(account).length) this.retryLater()
         this.options.log.warn('Team sync failed', { teamId, error: String(err) })
       }
     }
     const showSaved = (teamId: string, connection: TeamConnection) =>
       each(teamId, async () => {
+        const local = await this.readLocal(account, teamId, 'saved')
+        if (local.localState.leftVoluntarily) return this.forgetTeam(teamId)
         this.teamInstances.set(teamId, instanceId)
-        const local = await this.readLocal(account, teamId)
         this.show(this.savedDetail(account, teamId, local, connection))
       })
 
@@ -2157,7 +2123,8 @@ export class TeamManager {
     } catch (err) {
       if (err instanceof ReceiptKeysUnreadError) {
         const local = await this.readLocal(account, teamId)
-        this.show(this.savedDetail(account, teamId, local, 'offline'))
+        if (!local.localState.leftVoluntarily)
+          this.show(this.savedDetail(account, teamId, local, 'offline'))
       }
       this.options.log.warn('Team sync failed', { teamId, error: String(err) })
       return mapProtocolError(err)
@@ -2170,12 +2137,19 @@ export class TeamManager {
     listed: readonly WireTeamSummary[] | null | undefined,
     recheck: Recheck | undefined,
   ): Promise<SyncOutcome> {
-    const local = await this.readLocal(account, teamId)
+    const local = await this.readLocal(account, teamId, 'sync')
     const { localState } = local
     const asSaved = (connection: TeamConnection, failure?: TeamFailure): SyncOutcome => ({
-      detail: this.savedDetail(account, teamId, local, connection),
+      detail: localState.leftVoluntarily
+        ? undefined
+        : this.savedDetail(account, teamId, local, connection),
       failure,
     })
+    if (localState.pendingLeave !== undefined) {
+      if (account.access === 'open') this.teamLists.set(account.instanceId, 'failed')
+      this.retryLater()
+      return asSaved('offline', { ok: false, code: 'network' })
+    }
 
     const ctx = await this.options.resolveTransport(account.instanceId)
     if (!ctx || ctx.accountId !== account.accountId) {
@@ -2196,6 +2170,7 @@ export class TeamManager {
       this.pullChain(localState.teamChain, (seq) => http.getTeamChain(teamId, seq)),
     ])
     const meta = teams?.find((t) => t.id === teamId)
+    if (localState.leftVoluntarily && !pulled.ok) return {}
     if (!pulled.ok) {
       // A refusal alone says nothing about a removal: the account's own list has to agree.
       const out = isServerRefusal(pulled) && teams !== null && !meta
@@ -2220,7 +2195,7 @@ export class TeamManager {
         const mayBeRemoved = Boolean(known?.owner && known.owner !== me)
         // A server that went back to a backup knows nobody who came after it, so its word counts
         // for no removal until that is over. Without an answer to that it does not either.
-        const restoring = await this.isRestoring(http, teams)
+        const restoring = await isRestoring(http, teams)
         if (restoring === null) return asSaved('offline', { ok: false, code: 'network' })
         if (restoring) {
           localState.missingInRestoreAt = this.now()
@@ -2257,6 +2232,7 @@ export class TeamManager {
     const replay = await this.acceptTeamChain(ctx, teamId, localState, chain)
     if (!replay) return asSaved('online')
     localState.removedInfo = null
+    delete localState.leftVoluntarily
     delete localState.missingInRestoreAt
     const checking = new Set(
       recheck
@@ -2300,22 +2276,6 @@ export class TeamManager {
   }
 
   /**
-   * Whether the server is being restored from a backup. It says so with a team of this account, or
-   * when it is asked to make one: without a name nothing comes of that either way. Null when its
-   * answer settles nothing.
-   */
-  private async isRestoring(
-    http: TeamHttpClient,
-    teams: readonly WireTeamSummary[] | null,
-  ): Promise<boolean | null> {
-    if (teams?.some((team) => team.restoreReplayMode)) return true
-    const res = await http.tryToWrite()
-    if (res.ok || !res.fromServer) return null
-    if (res.errorCode === 'restore_replay_mode') return true
-    return res.status === 400 ? false : null
-  }
-
-  /**
    * Whether this account's last place in a project was that of a plain member, by the checked
    * record. The keys that a lead holds may be the only ones left, and so may those of a project
    * whose record says nothing.
@@ -2332,6 +2292,43 @@ export class TeamManager {
     const me = bytesToHex(uuidToBytes(ctx.accountId))
     const place = [...project.statesBySeq.values()].findLast((state) => state.members.has(me))
     return place !== undefined && place.members.get(me)!.role !== 1
+  }
+
+  async leave(input: LeaveMembershipInput): Promise<LeaveMembershipResult> {
+    const { teamId, projectId, instanceId, myAccountId } = input
+    const detail = this.details.get(teamId)
+    const resolved = await this.resolveTeamContext(teamId)
+    if (
+      !detail ||
+      !resolved ||
+      detail.summary.instanceId !== instanceId ||
+      detail.summary.myAccountId !== myAccountId ||
+      !matchesMembership(input, teamId, resolved.ctx)
+    ) {
+      return { ok: false, code: 'unauthorized' }
+    }
+    const { ctx, http } = resolved
+    const local = projectId === null ? null : await this.readLocal(ctx, teamId)
+    if (local?.keysUnread) return { ok: false, code: 'keyring_unavailable' }
+    const left = await this.departures.request(ctx, http, input)
+    if (!left.ok) {
+      const pending = (await this.departures.readState(ctx, teamId)).pendingLeave
+      if (pending) this.show(withoutProject(detail, pending))
+      // A frozen team can also answer 404. Use the usual restore and membership checks.
+      if (pending !== undefined || left.code === 'not_found' || left.code === 'network')
+        await this.syncTeam(instanceId, teamId)
+      return left
+    }
+    if (input.confirmedEmptyProjects === null) return left
+    const cleaned = await this.departures.confirmed(ctx, teamId, projectId)
+    if (!cleaned) this.retryLater()
+    if (projectId === null) {
+      this.forgetTeam(teamId)
+      this.emit()
+    } else {
+      this.show(withoutProject(detail, projectId))
+    }
+    return cleaned ? left : { ...left, cleanupPending: true }
   }
 
   /** Forgets a team this account or computer is no longer in, except for the notice of it. */
@@ -2668,8 +2665,14 @@ export class TeamManager {
       const { userDataPath, leftProject } = this.options
       const dir = teamDirPath(userDataPath, ctx.storageKey, ctx.accountId, teamId)
       const listed = new Set(projectsRes.data.projects.map(({ id }) => id))
+      const held = localState.unconfirmedProjectLeaves
+      if (held) localState.unconfirmedProjectLeaves = held.filter((id) => !listed.has(id))
       for (const projectId of Object.keys(localState.projectChains)) {
         if (listed.has(projectId)) continue
+        if (held?.includes(projectId)) {
+          this.options.holdProject?.(dir, projectId)
+          continue
+        }
         leftProject?.(teamId, projectId, dir)
         const { activations, withdrawals } = pass.lists
         const kept = [secrets?.projectKeys ?? {}, activations, withdrawals]
@@ -2779,18 +2782,14 @@ export class TeamManager {
     return { detail: applyLocks(detail, localState), behind: pass.behind }
   }
 
-  private async readLocal(account: TeamAccountContext, teamId: string): Promise<LocalTeam> {
-    const { userDataPath, cipher } = this.options
-    const { storageKey, accountId } = account
-    const localState = await readTeamState(userDataPath, storageKey, accountId, teamId)
-    try {
-      const secrets = await readTeamSecrets(userDataPath, storageKey, accountId, teamId, cipher)
-      return { secrets, keysUnread: false, localState }
-    } catch (err) {
-      if (!(err instanceof KeyringUnavailableError)) throw err
-      await this.refreshKeyringStatus()
-      return { secrets: null, keysUnread: true, localState }
-    }
+  private async readLocal(
+    account: TeamAccountContext,
+    teamId: string,
+    mode: 'use' | 'saved' | 'sync' = 'use',
+  ): Promise<LocalTeam> {
+    const local = await this.departures.readLocal(account, teamId, mode)
+    if (local.keysUnread) await this.refreshKeyringStatus()
+    return local
   }
 
   /** Saves the team's keys. `unread`: the ones saved before would not open, and are kept aside. */
@@ -2952,8 +2951,10 @@ export class TeamManager {
   ): TeamDetailSnapshot {
     const { secrets, localState } = local
     if (localState.removedInfo) return this.removedDetail(account, teamId, localState)
-    const last =
-      this.lastDetail(account, teamId, secrets) ?? this.emptyDetail(account, teamId, localState)
+    const cached = localState.pendingLeave
+      ? secrets?.offlineCache?.detail
+      : this.lastDetail(account, teamId, secrets)
+    const last = cached ?? this.emptyDetail(account, teamId, localState)
     const pending = secrets?.pendingEnrollment
     return applyLocks(
       {
@@ -7500,11 +7501,15 @@ export class TeamManager {
   ): Promise<TeamProjectScope | null> {
     const account = this.accountOf(teamId)
     if (!account) return null
-    const { secrets, keysUnread, localState } = await this.readLocal(account, teamId)
+    const { secrets, keysUnread, localState } = await this.readLocal(account, teamId, 'saved')
+    if (localState.pendingLeave === null || localState.pendingLeave === projectId) return null
+    if (localState.unconfirmedProjectLeaves?.includes(projectId)) return null
+    if (localState.pendingLeave) pull = false
     const resolved = await this.resolveTeamContext(teamId)
     const open = resolved?.ctx.accountId === account.accountId ? resolved : null
     const device = secrets?.device ?? null
-    const detail = this.details.get(teamId) ?? null
+    const detail =
+      (localState.pendingLeave ? secrets?.offlineCache?.detail : this.details.get(teamId)) ?? null
     const scope: TeamProjectScope = {
       account,
       ctx: open?.ctx ?? null,

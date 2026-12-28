@@ -36,6 +36,7 @@ import type { Platform } from '@shared/platform'
 import type { Attachment } from '@shared/thread'
 import type { StepInputAttachment } from '@shared/workflow'
 import type { PromptBlock } from './connection'
+import { uploadedTextUri } from './embedded-text'
 import { HostError, invalidParams, notFound } from './errors'
 import { t } from './i18n'
 import { canonicalizePath, folderName, isAbsolutePath, isInside } from './paths'
@@ -1096,8 +1097,9 @@ export async function sendAttachment(
     if (prompt?.embeddedContext) {
       // Under a copy of its own, which stays after the draft's goes, so the URI still opens.
       const uri = await store.sentLink(record, data, options?.sessionId)
+      const promptUri = uploadedTextUri(uri, record.name, blob.mime)
       return {
-        block: pastedTextBlock(data.toString('utf8'), uri, record.mimeType!),
+        block: pastedTextBlock(data.toString('utf8'), promptUri, blob.mime),
         changes: { uri, sent: 'embedded', size: record.size, blob: blob.hash },
         blob,
       }

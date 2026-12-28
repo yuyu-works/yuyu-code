@@ -230,6 +230,8 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
   public var needs: Int
   /// 正在运行中的会话或任务数量。
   public var running: Int
+  /// Full computer totals before limiting the rows shown in the widget.
+  public private(set) var runningByHost: [String: Int]?
   /// 按“待处理（最新在前）→ 运行中（最新开始在前）”排序的条目列表。
   public var rows: [Row]
   /// 当前在线电脑数，用于 Large 看板底栏。
@@ -256,12 +258,13 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
   public static let shown = 10
 
   public init(
-    needs: Int = 0, running: Int = 0, rows: [Row] = [],
+    needs: Int = 0, running: Int = 0, runningByHost: [String: Int]? = nil, rows: [Row] = [],
     onlineHosts: Int? = nil, finishedToday: Int? = nil, syncedAt: Double? = nil,
     hostNames: [String: String]? = nil
   ) {
     self.needs = needs
-    self.running = running
+    self.runningByHost = runningByHost
+    self.running = runningByHost?.values.reduce(0, +) ?? running
     self.rows = Self.ordered(rows)
     self.onlineHosts = onlineHosts
     self.finishedToday = finishedToday
@@ -273,6 +276,7 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
   public func filtered(hostId: String?) -> SessionsSnapshot {
     guard let hostId, !hostId.isEmpty else { return self }
     var shown = narrowed { $0.hostId == hostId }
+    if let running = runningByHost?[hostId] { shown.running = running }
     shown.bots = bots?.filter { $0.hostId == hostId }
     shown.projects = projects?.filter { $0.hostId == hostId }
     return shown
@@ -308,6 +312,33 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
     }
     return map.map { (id: $0.key, name: $0.value) }.sorted {
       $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+    }
+  }
+
+  /// Work on one computer, before the widget picks its visible rows. Home already groups
+  /// descendants under their parent. Bot conversations and jobs live outside that tree.
+  public struct ComputerActivity {
+    public let running: Int
+    public private(set) var runningBots: [SessionSummary] = []
+    public private(set) var finishedBotsToday = 0
+
+    public init(
+      nodes: some Sequence<HomeTreeNode>, summaries: [String: SessionSummary], startOfDayMs: Double,
+      isArchivedChat: (SessionSummary) -> Bool, isWaiting: (String) -> Bool = { _ in false }
+    ) {
+      for summary in summaries.values where summary.origin == .botMain || summary.origin == .botWork {
+        guard let bucket = SessionsSnapshot.classifyBotSession(summary, startOfDayMs: startOfDayMs),
+          bucket == .running || bucket == .finishedToday,
+          summary.parentId == nil || !HomeTreeBuilder.isArchived(summary.id, summaries: summaries),
+          summary.origin != .botMain || !isArchivedChat(summary)
+        else { continue }
+        if bucket == .running {
+          if !isWaiting(summary.id) { runningBots.append(summary) }
+        } else {
+          finishedBotsToday += 1
+        }
+      }
+      running = nodes.count(where: \.running) + runningBots.count
     }
   }
 

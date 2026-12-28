@@ -35,6 +35,7 @@ import {
 } from '../connection'
 import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
+import { embeddedTextRef } from '../embedded-text'
 import { extractStderrSummary, stripAnsi } from '../exit-reason'
 import { named, t } from '../i18n'
 import type { DshProviderLaunchPayload } from '../providers/adapters'
@@ -457,15 +458,18 @@ export function promptContent(
       case 'audio':
         if (block.uri) content.push({ type: 'text', text: fileOf(block.uri, platform) })
         break
-      case 'resource':
+      case 'resource': {
+        const { uri, name } = embeddedTextRef(block.resource, 'file')
+        const label = name ? ` name="${name.replaceAll('&', '&amp;')}"` : ''
         content.push({
           type: 'text',
           text:
             'text' in block.resource
-              ? `<file path="${fileOf(block.resource.uri, platform)}">\n${block.resource.text}\n</file>`
-              : fileOf(block.resource.uri, platform),
+              ? `<file path="${fileOf(uri, platform)}"${label}>\n${block.resource.text}\n</file>`
+              : fileOf(uri, platform),
         })
         break
+      }
     }
   }
   return content
