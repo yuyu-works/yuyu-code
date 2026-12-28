@@ -540,9 +540,9 @@ struct TickBox: View {
       .frame(width: 20, height: 20)
       .overlay {
         if on {
-          Image(icon: .check).font(Typography.icon(14)).foregroundStyle(.white)
+          Image(icon: .check).font(Typography.icon(14)).foregroundStyle(Palette.onFill)
         } else if partly {
-          Capsule().fill(.white).frame(width: 9, height: 2)
+          Capsule().fill(Palette.onFill).frame(width: 9, height: 2)
         }
       }
       .accessibilityHidden(true)

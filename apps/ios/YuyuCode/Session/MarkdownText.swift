@@ -981,7 +981,7 @@ private struct TaskBox: View {
       .fill(done ? Palette.control : Palette.card)
       .overlay {
         if done {
-          Image(icon: .check).font(Typography.icon(13)).foregroundStyle(.white)
+          Image(icon: .check).font(Typography.icon(13)).foregroundStyle(Palette.onFill)
         } else {
           shape.strokeBorder(Palette.ink3, lineWidth: 1.5)
         }
@@ -1008,7 +1008,7 @@ private struct TaskBox: View {
             UIBezierPath(roundedRect: rect, cornerRadius: 4.5).fill()
             let check = UIImage(resource: .check)
               .applyingSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: 13))?
-              .withTintColor(.white, renderingMode: .alwaysOriginal)
+              .withTintColor(UIColor(Palette.onFill).resolvedColor(with: traits), renderingMode: .alwaysOriginal)
             if let check {
               check.draw(
                 at: CGPoint(x: (side - check.size.width) / 2, y: (side - check.size.height) / 2))

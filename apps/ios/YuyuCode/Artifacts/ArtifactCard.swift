@@ -96,7 +96,7 @@ private struct ArtifactSelectionBadge: View {
           .fill(Palette.control)
         Image(icon: .check)
           .font(Typography.icon(12, .bold))
-          .foregroundStyle(.white)
+          .foregroundStyle(Palette.onFill)
       } else {
         Circle()
           .fill(Palette.card.opacity(0.92))

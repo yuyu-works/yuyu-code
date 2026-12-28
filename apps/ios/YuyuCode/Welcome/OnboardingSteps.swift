@@ -407,7 +407,7 @@ private struct OnboardingRadio: View {
     ZStack {
       if on {
         Circle().fill(Palette.control)
-        Circle().fill(.white).frame(width: 8, height: 8)
+        Circle().fill(Palette.onFill).frame(width: 8, height: 8)
       } else {
         Circle().strokeBorder(Palette.lineStrong, lineWidth: 1.5)
       }

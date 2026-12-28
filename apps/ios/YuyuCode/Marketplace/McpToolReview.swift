@@ -273,7 +273,7 @@ private struct CheckBox: View {
     ZStack {
       if on {
         shape.fill(Palette.control)
-        Image(icon: .check).font(Typography.icon(14, .semibold)).foregroundStyle(.white)
+        Image(icon: .check).font(Typography.icon(14, .semibold)).foregroundStyle(Palette.onFill)
       } else {
         shape.strokeBorder(Palette.lineStrong, lineWidth: 1.5)
       }

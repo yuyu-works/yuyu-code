@@ -124,12 +124,12 @@ struct ChoiceMark: View {
           .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(on ? Palette.control : .clear))
           .overlay {
             if on {
-              Image(icon: .check).font(Typography.icon(14)).foregroundStyle(.white)
+              Image(icon: .check).font(Typography.icon(14)).foregroundStyle(Palette.onFill)
             }
           }
       } else {
         Circle().fill(on ? Palette.control : .clear)
-          .overlay { if on { Circle().fill(.white).frame(width: 7, height: 7) } }
+          .overlay { if on { Circle().fill(Palette.onFill).frame(width: 7, height: 7) } }
           .overlay { if !on { Circle().strokeBorder(Palette.lineStrong, lineWidth: 1.5) } }
       }
     }
