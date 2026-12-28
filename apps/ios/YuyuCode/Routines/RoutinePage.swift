@@ -58,7 +58,7 @@ struct RoutinePage: View {
       .frame(maxWidth: .infinity)
     }
     .deskGround()
-    .yuyuNavigationTitle(Text(verbatim: routine?.name ?? "")) { subtitle(routine) }
+    .yuyuNavigationTitle(Text(verbatim: routine?.name ?? ""), ground: Palette.desk) { subtitle(routine) }
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if let routine {
@@ -177,6 +177,7 @@ struct RoutinePage: View {
   }
 
   private func next(_ routine: Routine, now: Date) -> Text {
+    if case .owed(let wait, _) = routine.activity { return Text(verbatim: RoutineFormat.waitingTitle(wait)) }
     switch routine.state {
     case .off: return Text("Off (routine)", tableName: "Yuyu")
     case .done: return Text("Done")
@@ -194,12 +195,15 @@ struct RoutinePage: View {
   }
 
   private func often(_ routine: Routine, now: Date) -> String {
+    if case .owed(let wait, let pause) = routine.activity {
+      return RoutineFormat.waitingNotice(wait, pause: pause, on: host, now: now)
+    }
     let cadence = RoutineFormat.cadence(routine.schedule)
     if case .paused = routine.state, let until = routine.pause?.resetsAt {
       return String(localized: "until \(RoutineFormat.resume(until, now: now)) · \(cadence)")
     }
     guard routine.enabled, let at = routine.nextRunAt else { return cadence }
-    return "\(RoutineFormat.away(at, now: now)) · \(cadence)"
+    return "\(RoutineFormat.away(at, now: host.clock.hostTime(now))) · \(cadence)"
   }
 
   private func tally(_ runs: ArraySlice<RoutineRun>) -> String {
@@ -238,14 +242,17 @@ struct RoutinePage: View {
       switch run.status {
       case .waiting:
         let items = RoutineNeeds.items(waiting, asks: asks) { open($0) }
-        if items.isEmpty {
-          DeskLoadingRow().padding(.horizontal, -16)
-        } else {
-          ForEach(items) { item in
-            NeedBody(item: item, asks: asks, view: nil) { openRun(routine, run) }
-              .disabled(!live)
+        VStack(alignment: .leading, spacing: 0) {
+          if items.isEmpty {
+            DeskLoadingRow().padding(.horizontal, -16)
+          } else {
+            ForEach(items) { item in
+              NeedBody(item: item, asks: asks, view: nil) { openRun(routine, run) }
+                .disabled(!live)
+            }
           }
         }
+        .holdsAnswers(ofCards: items.map { $0.answersId(nil) }, asks: asks)
       case .failed, .timedOut: failed(routine, run)
       case .queued, .starting, .running: working(run)
       case .succeeded:
@@ -617,20 +624,24 @@ private struct RoutinePromptPage: View {
   let store: RoutinesStore
   let host: HostModel
   let routine: Routine
-  @State private var text: String
+  @State private var edit: RoutinePromptEdit
+  @State private var pendingSaves = 0
+  @State private var saveTask: Task<Void, Never>?
   @FocusState private var focused: Bool
 
   init(store: RoutinesStore, host: HostModel, routine: Routine) {
     self.store = store
     self.host = host
     self.routine = routine
-    _text = State(initialValue: routine.prompt)
+    _edit = State(initialValue: RoutinePromptEdit(prompt: store.routine(host.id, routine.id)?.prompt ?? routine.prompt))
   }
+
+  private var current: String { store.routine(host.id, routine.id)?.prompt ?? routine.prompt }
 
   var body: some View {
     Form {
       Section {
-        TextField("What should the agent do each time?", text: $text, axis: .vertical)
+        TextField("What should the agent do each time?", text: $edit.text, axis: .vertical)
           .font(Typography.scaled(16, relativeTo: .callout))
           .lineSpacing(4)
           .lineLimit(6...)
@@ -648,17 +659,37 @@ private struct RoutinePromptPage: View {
         ToolbarItem(placement: .topBarTrailing) { Button("Done") { focused = false }.fontWeight(.medium) }
       }
     }
+    .onChange(of: current) {
+      if pendingSaves == 0 { edit.sync(remote: current, focused: focused) }
+    }
     .onChange(of: focused) { if !focused { save() } }
     .onDisappear(perform: save)
+    .routineFailure(store)
   }
 
   private func save() {
-    let saved = store.routine(host.id, routine.id)?.prompt ?? routine.prompt
-    guard text != saved else { return }
-    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      text = saved
-    } else {
-      store.update(host, routine.id, [.prompt(text)])
+    let saved = current
+    guard let attempt = edit.commit(remote: saved, canSync: pendingSaves == 0) else { return }
+    pendingSaves += 1
+    let prior = saveTask
+    let host = host
+    let store = store
+    let routineId = routine.id
+    saveTask = Task {
+      defer {
+        pendingSaves -= 1
+        if pendingSaves == 0 { saveTask = nil }
+      }
+      await prior?.value
+      do {
+        let updated = try await host.client.updateRoutine(routineId, [.prompt(attempt.prompt)])
+        if edit.succeeded(id: attempt.id, prompt: updated.prompt) {
+          store.put(host.id, updated)
+        }
+      } catch {
+        edit.failed(id: attempt.id)
+        store.actionError = host.words(for: error)
+      }
     }
   }
 }
@@ -716,7 +747,7 @@ private struct RoutineRunsPage: View {
       .frame(maxWidth: .infinity)
     }
     .deskGround()
-    .navigationTitle(Text("All runs"))
+    .yuyuNavigationTitle(Text("All runs"), ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
   }
 
@@ -759,7 +790,7 @@ private struct RoutineRunsPage: View {
         : String(localized: "Paused · plan use reached \(percent)", table: "Yuyu")
     }
     let words = RoutineFormat.outcome(run)
-    if run.count > 1, run.status == .skipped { return String(localized: "\(run.count) times: \(words)") }
+    if run.count > 1, run.status == .skipped { return String(localized: "\(run.count) times · \(words)") }
     switch run.trigger {
     case .manual: return String(localized: "Run by you · \(words)")
     case .catchUp: return String(localized: "Caught up · \(words)")

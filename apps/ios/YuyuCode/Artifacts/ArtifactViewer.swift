@@ -289,12 +289,15 @@ final class ArtifactViewerModel {
   var published: PublishedArtifact? { publishes ? sharing.page : nil }
 
   /// Runs a comment change and reports a failure; the host's `artifacts.comments` brings the rest.
-  func comments(_ action: @escaping () async throws -> Void) async {
+  @discardableResult
+  func comments(_ action: @escaping () async throws -> Void) async -> Bool {
     do {
       try await action()
       await loadComments()
+      return true
     } catch {
       actionError = host.words(for: error)
+      return false
     }
   }
 
@@ -539,6 +542,8 @@ struct ArtifactViewer: View {
   @State private var model: ArtifactViewerModel
   @State private var controls = CanvasControls()
   @State private var sheet: ViewerSheet?
+  /// The color of the page itself, as the web view reads it from the page.
+  @State private var pageColor: UIColor?
   @State private var renaming = false
   @State private var showDocumentSource = false
   @State private var openSession: SessionRef?
@@ -561,6 +566,7 @@ struct ArtifactViewer: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Environment(\.verticalSizeClass) private var verticalSizeClass
+  @Environment(\.colorScheme) private var colorScheme
 
   /// True on portrait-locked phones where a manual rotation override button is helpful
   /// (hidden on iPad and unfolded iPhone Duo where all orientations rotate freely).
@@ -698,6 +704,8 @@ struct ArtifactViewer: View {
       }
     }
     .animation(.easeOut(duration: 0.2), value: offline)
+    // No inline text input here; ignore keyboard bottom insets so bottom overlays stay at the foot.
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .allowsHitTesting(!(menuOpen && !menuHidden))
     .overlay {
       // A tap or drag outside the open menu closes it and does not reach the page.
@@ -768,6 +776,7 @@ struct ArtifactViewer: View {
     .toolbarVisibility(.hidden, for: .tabBar)
     .toolbarVisibility(chromeHidden ? .hidden : .visible, for: .navigationBar)
     .statusBarHidden(chromeHidden)
+    .yuyuScrollEdgeSoftTop()
     .navigationTitle(model.title)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { toolbar }
@@ -777,13 +786,23 @@ struct ArtifactViewer: View {
     .onChange(of: openSession) { _, next in if next != nil { menuOpen = false } }
     .onDisappear { menuOpen = false }
     .drawer(item: $sheet) { sheet in
-      switch sheet {
-      case .versions: VersionsSheet(model: model)
-      case .comments:
-        CommentsSheet(model: model, page: commentPage?.page, path: commentPage?.path ?? model.pagePath) {
-          openSession = $0
+      Group {
+        switch sheet {
+        case .versions: VersionsSheet(model: model)
+        case .comments:
+          CommentsSheet(model: model, page: commentPage?.page, path: commentPage?.path ?? model.pagePath) {
+            openSession = $0
+          }
+        case .share: ShareSheet(model: model)
         }
-      case .share: ShareSheet(model: model)
+      }
+      .alert(
+        "Something went wrong",
+        isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })
+      ) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(model.actionError ?? "")
       }
     }
     .artifactSharing(sharing)
@@ -804,7 +823,8 @@ struct ArtifactViewer: View {
     }
     .alert(
       "Something went wrong",
-      isPresented: Binding(get: { model.actionError != nil }, set: { _ in model.actionError = nil })
+      isPresented: Binding(
+        get: { sheet == nil && model.actionError != nil }, set: { if !$0 { model.actionError = nil } })
     ) {
       Button("OK", role: .cancel) {}
     } message: {
@@ -988,7 +1008,7 @@ struct ArtifactViewer: View {
           },
           onMainPage: { [reload = model.reloads] page, url in
             model.mainPage(url, in: page, version: shown.version, reload: reload)
-          }, onScroll: scrolled,
+          }, onColor: { pageColor = $0 }, onScroll: scrolled,
           pins: sheet == .comments ? Comments.pins(model.threads ?? []) : [],
           mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] },
           // The bars that stay. The rest under the title come and go, and the page would jump.
@@ -1061,6 +1081,13 @@ struct ArtifactViewer: View {
 
   // MARK: Bars
 
+  /// What the title lies on: the page's own color, or the app's where the title could not be read on it.
+  private var titleGround: Color {
+    guard case .page? = model.shown?.kind else { return Palette.desk }
+    guard let pageColor, pageColor.isDark == (colorScheme == .dark) else { return Palette.app }
+    return Color(pageColor)
+  }
+
   @ToolbarContentBuilder private var toolbar: some ToolbarContent {
     ToolbarItem(placement: .principal) {
       Button {
@@ -1092,6 +1119,7 @@ struct ArtifactViewer: View {
             .lineLimit(1)
           }
         }
+        .modifier(TitleGround(color: titleGround))
         .frame(maxWidth: 232)
       }
       .buttonStyle(.plain)
@@ -1512,7 +1540,7 @@ struct ArtifactViewer: View {
   private var topBars: some View {
     VStack(spacing: isLandscape ? 4 : 8) {
       if model.inTrash, let deletedAt = model.summary?.deletedAt {
-        let days = Artifacts.daysLeft(deletedAt: deletedAt, now: Date.now.timeIntervalSince1970 * 1000)
+        let days = Artifacts.daysLeft(deletedAt: deletedAt, now: host.clock.hostMs())
         StatusCapsule(lead: Text("In Recently deleted · \(days) days left"), action: Text("Restore")) {
           Task { await model.undelete() }
         }
@@ -1978,6 +2006,15 @@ private struct StatusCapsule: View {
     .padding(.trailing, 5)
     .frame(minHeight: 44)
     .yuyuGlass(in: Capsule())
+  }
+}
+
+extension UIColor {
+  /// Whether light words are the ones to read on it.
+  fileprivate var isDark: Bool {
+    var white: CGFloat = 1
+    getWhite(&white, alpha: nil)
+    return white < 0.5
   }
 }
 

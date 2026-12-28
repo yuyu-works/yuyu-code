@@ -3,21 +3,22 @@ import SwiftUI
 
 /// Drives a low-overhead live clock for prompt cache countdowns: zero timers when there is no
 /// fixed expiry or once it has expired, coarse ticks above 5 minutes, and 1-second ticks during
-/// the final 5-minute countdown.
+/// the final 5-minute countdown. The content gets now on the host's clock, as the host said when the
+/// last request was.
 struct PromptCacheClock<Content: View>: View {
   let expiry: CacheExpiry?
+  let clock: HostClock
   @ViewBuilder let content: (Double) -> Content
-  @State private var nowMs = Date.now.timeIntervalSince1970 * 1000
+  @State private var now = Date.now
 
   var body: some View {
-    content(nowMs)
-      .task(id: expiry) {
-        nowMs = Date.now.timeIntervalSince1970 * 1000
+    content(clock.hostMs(now))
+      .task(id: CacheWait(expiry: expiry, offset: clock.offset)) {
+        now = .now
         guard let expiry else { return }
         while !Task.isCancelled {
-          let current = Date.now.timeIntervalSince1970 * 1000
-          nowMs = current
-          guard let waitMs = expiry.nextTickDelayMs(now: current) else { break }
+          now = .now
+          guard let waitMs = expiry.nextTickDelayMs(now: clock.hostMs(now)) else { break }
           do {
             try await Task.sleep(for: .milliseconds(Int64(waitMs.rounded(.up))))
           } catch {
@@ -26,6 +27,13 @@ struct PromptCacheClock<Content: View>: View {
         }
       }
   }
+}
+
+/// What a wait for the cache's end starts again for: another request, or another reading of the
+/// host's clock.
+struct CacheWait: Equatable {
+  let expiry: CacheExpiry?
+  let offset: Double
 }
 
 struct CacheTrayIndicator: View {
@@ -211,7 +219,7 @@ struct CacheNoticeRow: View {
   private func detail(short: Bool) -> Text {
     switch notice {
     case .expired(let tokens, let estimate):
-      let amount = Text(verbatim: UsageFormat.count(tokens)).fontWeight(.medium).foregroundStyle(Palette.ink)
+      let amount = Text(verbatim: UsageFormat.tokens(tokens)).fontWeight(.medium).foregroundStyle(Palette.ink)
       if short { return Text("Next message rereads ~\(amount)") }
       return estimate
         ? Text("If it has expired, the next message reads about \(amount) tokens again at full price")
@@ -228,10 +236,10 @@ struct CacheNoticeRow: View {
       String(localized: "Prompt cache probably expired") + ". "
         + String(
           localized:
-            "If it has expired, the next message reads about \(UsageFormat.count(tokens)) tokens again at full price.")
+            "If it has expired, the next message reads about \(UsageFormat.tokens(tokens)) tokens again at full price.")
     case .expired(let tokens, false):
       String(localized: "Prompt cache expired") + ". "
-        + String(localized: "The next message reads about \(UsageFormat.count(tokens)) tokens again at full price.")
+        + String(localized: "The next message reads about \(UsageFormat.tokens(tokens)) tokens again at full price.")
     case .dropped(let drop):
       String(localized: "Prompt cache hit dropped") + ". " + drop.words(short: false)
     }
@@ -245,7 +253,7 @@ extension PromptCacheDrop {
     let change = "\(percent(baselineShare))% \u{2192} \(percent(currentShare))%"
     var parts = [change]
     if !short, currentTotalInput > 0 {
-      let (cached, total) = (UsageFormat.count(currentCacheRead), UsageFormat.count(currentTotalInput))
+      let (cached, total) = (UsageFormat.tokens(currentCacheRead), UsageFormat.tokens(currentTotalInput))
       parts = [String(localized: "\(change) (\(cached) of \(total) input tokens cached)")]
     }
     switch reason {

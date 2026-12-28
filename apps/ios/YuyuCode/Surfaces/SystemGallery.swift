@@ -299,17 +299,17 @@
               [
                 try session("sample-mac", "s1", "Fix midnight streak reset", "habit-tracker", ago: 2),
                 try session("sample-mac", "s2", "JSON flag for habits report", "habit-tracker", ago: 30),
-              ], agents
+              ], agents, ["/Users/sam/Dev/habit-tracker": "claude-code"]
             ), false
           ),
           (
             build,
             (
               [projects[2]], [try session("sample-box", "s3", "Speed up the sync job", "notes-api", ago: 50)],
-              agents
+              agents, ["/Users/sam/Dev/notes-api": "claude-code"]
             ), false
           ),
-          (studio, (projects, [], agents), true),
+          (studio, (projects, [], agents, [:]), true),
         ], previous: nil)
     }
   }

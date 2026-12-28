@@ -75,6 +75,7 @@ struct InboxDetailPage: View {
       }
     }
     .background(Palette.app)
+    .yuyuScrollEdgeSoftTop()
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.hidden, for: .tabBar)
     .toolbar {
@@ -85,6 +86,7 @@ struct InboxDetailPage: View {
             .foregroundStyle(Palette.ink3)
             .monospacedDigit()
             .lineLimit(1)
+            .modifier(TitleGround())
         }
       }
       if section.routes.count > 1 {
@@ -1141,7 +1143,7 @@ struct InboxDetailPage: View {
         InboxTagPill(text: tagLabel, tone: tagTone)
         Spacer(minLength: 4)
         TimelineView(.periodic(from: .now, by: 30)) { context in
-          Text(verbatim: RelativeTime.short(timestampMs, now: context.date))
+          Text(verbatim: RelativeTime.short(host?.clock.local(timestampMs) ?? timestampMs, now: context.date))
             .font(Typography.scaled(14, relativeTo: .subheadline))
             .foregroundStyle(Palette.ink3)
             .monospacedDigit()

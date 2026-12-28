@@ -204,12 +204,12 @@ struct AgentPanel: View {
         card(id, sources: sources, short: short, more: total - short.count)
       }
     }
-    foot(footWords(id, item: item, signedOut: signedOut, held: short.first?.disabled == true))
+    foot(footWords(id, item: item, signedOut: signedOut, held: heldReason(short)))
   }
 
   private func head(_ id: String, item: AgentStatus?, columns: Bool) -> some View {
     let name = host.agentName(id)
-    let provider = id == agentId ? activeProvider.map { host.provider(id: $0.providerId)?.name ?? $0.providerId } : nil
+    let provider = id == agentId ? activeProvider.flatMap { host.modelTitle($0, agentId: id).origin?.source } : nil
     let plan = provider ?? item?.account?.planTier
     let who = provider == nil ? item?.account?.email ?? item?.account?.label : nil
     let tag = item.flatMap { AgentStatus.tag($0, host: host, displayMode: limitMode) }
@@ -289,8 +289,10 @@ struct AgentPanel: View {
     }
   }
 
-  private func row(_ entry: ModelSources.Entry, of id: String, sources: ModelSources, plain: Bool = false) -> some View
-  {
+  /// `underHeading` in More models, where the heading names the source.
+  private func row(
+    _ entry: ModelSources.Entry, of id: String, sources: ModelSources, underHeading: Bool = false
+  ) -> some View {
     let chosen = id == agentId && entry.id == sources.chosenId
     let held = entry.disabled || (id != agentId && (running || choose == nil))
     return Button {
@@ -300,11 +302,13 @@ struct AgentPanel: View {
         AgentMark(entry.mark, size: 17).padding(.trailing, 8)
         VStack(alignment: .leading, spacing: 0) {
           HStack(spacing: 6) {
-            Text(verbatim: entry.title).font(Typography.scaled(16, .medium, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
+            Text(verbatim: underHeading ? entry.wholeTitle : entry.title).font(
+              Typography.scaled(16, .medium, relativeTo: .callout)
+            )
+            .foregroundStyle(Palette.ink)
             if chosen { Image(icon: .check).font(Typography.icon(14, .bold)).foregroundStyle(Palette.control) }
           }
-          if !plain, let line = entry.line {
+          if !underHeading, let line = entry.line {
             Text(verbatim: line).font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3)
               .allowsTightening(true)
               .minimumScaleFactor(0.85)
@@ -312,22 +316,45 @@ struct AgentPanel: View {
         }
         .lineLimit(1)
         Spacer(minLength: 4)
-        if let rating = entry.rating { Pips(rating: rating, lit: chosen) }
+        if underHeading {
+          ends(entry)
+        } else if let rating = entry.rating {
+          Pips(rating: rating, lit: chosen)
+        }
       }
       .padding(.horizontal, 13)
-      .frame(minHeight: plain || entry.line == nil ? 44 : 46)
+      .frame(minHeight: underHeading || entry.line == nil ? 44 : 46)
       .opacity(held ? 0.45 : 1)
       .contentShape(Rectangle())
     }
     .buttonStyle(RowPressStyle())
     .disabled(held)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: [entry.title, entry.line].compactMap(\.self).joined(separator: ", ")))
+    .accessibilityLabel(Text(verbatim: entry.words))
     .accessibilityValue(
-      entry.rating.map { Text("Speed \($0.speed) of 5, quality \($0.quality) of 5, cost \($0.cost) of 5") }
-        ?? Text(verbatim: "")
+      underHeading
+        ? Text(verbatim: "")
+        : entry.rating.map { Text("Speed \($0.speed) of 5, quality \($0.quality) of 5, cost \($0.cost) of 5") }
+          ?? Text(verbatim: "")
     )
     .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+  }
+
+  /// The upstream at a row's end, and why the model cannot be used.
+  @ViewBuilder private func ends(_ entry: ModelSources.Entry) -> some View {
+    let upstream = entry.upstream.map { Text(verbatim: $0).foregroundStyle(Palette.ink3) }
+    let reason = entry.reason.map { Text(verbatim: $0).foregroundStyle(Palette.warning) }
+    Group {
+      if let upstream, let reason {
+        Text("\(upstream)\(Text(verbatim: " \u{00B7} ").foregroundStyle(Palette.ink3))\(reason)")
+      } else if let words = upstream ?? reason {
+        words
+      }
+    }
+    .font(Typography.scaled(12, relativeTo: .caption))
+    .lineLimit(1)
+    .truncationMode(.middle)
+    .padding(.leading, 6)
   }
 
   private func pick(_ entry: ModelSources.Entry, of id: String, sources: ModelSources) {
@@ -526,8 +553,7 @@ struct AgentPanel: View {
       }
       .buttonStyle(.plain)
       .accessibilityHint(Text("Back"))
-      Spacer(minLength: 4)
-      columns
+      Spacer(minLength: 0)
     }
     .padding(.leading, 11)
     .padding(.trailing, 13)
@@ -575,7 +601,7 @@ struct AgentPanel: View {
           }
         }
         ForEach(groups) { group in
-          if groups.count > 1 {
+          if all.count > 1 {
             HStack(spacing: 8) {
               Text(verbatim: group.title)
               Spacer(minLength: 8)
@@ -591,33 +617,23 @@ struct AgentPanel: View {
             .padding(.bottom, 2)
             .accessibilityAddTraits(.isHeader)
           }
-          ForEach(group.entries) { row($0, of: id, sources: sources, plain: $0.provider == nil) }
+          ForEach(group.entries) { row($0, of: id, sources: sources, underHeading: true) }
         }
       }
     }
     .scrollIndicators(.hidden)
   }
 
-  /// What the short list leaves out, under each source, or under the headings the agent itself
-  /// gives when it has one source.
+  /// What the short list leaves out, or what the search finds, under each source.
   private func groups(_ all: [ModelSources.Source], without short: Set<String>) -> [ModelSources.Source] {
     let wanted = query.trimmingCharacters(in: .whitespaces)
-    let left = all.compactMap { source -> ModelSources.Source? in
+    return all.compactMap { source -> ModelSources.Source? in
       let entries = source.entries.filter { entry in
         wanted.isEmpty ? !short.contains(entry.id) : entry.searchText.localizedCaseInsensitiveContains(wanted)
       }
       guard !entries.isEmpty else { return nil }
       return .init(id: source.id, title: source.title, detail: source.detail, warn: source.warn, entries: entries)
     }
-    guard left.count == 1, let only = left.first, only.entries.contains(where: { $0.group != nil }) else { return left }
-    var order: [String] = []
-    var by: [String: [ModelSources.Entry]] = [:]
-    for entry in only.entries {
-      let name = entry.group ?? ""
-      if by[name] == nil { order.append(name) }
-      by[name, default: []].append(entry)
-    }
-    return order.map { .init(id: "group-\($0)", title: $0, detail: nil, warn: false, entries: by[$0] ?? []) }
   }
 
   // MARK: Nothing to pick
@@ -741,7 +757,16 @@ struct AgentPanel: View {
       .animation(.easeOut(duration: 0.2), value: hint)
   }
 
-  private func footWords(_ id: String, item: AgentStatus?, signedOut: Bool, held: Bool) -> Text {
+  /// Why models in `short` cannot be picked; a stopped provider wins over a running turn because
+  /// waiting does not bring it back.
+  private func heldReason(_ short: [ModelSources.Entry]) -> String? {
+    let blocked = short.filter(\.disabled)
+    if let note = blocked.first(where: { $0.provider != nil })?.note, !note.isEmpty { return note }
+    guard !blocked.isEmpty else { return nil }
+    return running ? String(localized: "Changes between turns") : blocked.first?.note
+  }
+
+  private func footWords(_ id: String, item: AgentStatus?, signedOut: Bool, held: String?) -> Text {
     let name = host.agentName(id)
     if signedOut { return Text("Sign in to use \(name)") }
     if id != agentId {
@@ -749,7 +774,7 @@ struct AgentPanel: View {
         ? Text("Switch between turns") : takeoverNote ?? Text("Pick a model to start with \(name)")
     }
     if let hint { return Text(verbatim: hint) }
-    if held { return Text("Changes between turns") }
+    if let held { return Text(verbatim: held) }
     if activeProvider == nil, let item, let near = limit(item) {
       let resets = near.limit.resetsAt.map(UsageFormat.resetShort)
       if near.reached {

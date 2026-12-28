@@ -18,15 +18,14 @@ struct SessionProviderNotice: Equatable, Sendable {
   }
 
   let target: SessionProviderTarget
-  let targetProviderName: String
-  let targetModelName: String
+  let targetTitle: ModelTitle
   let mode: Mode
   let previousProvider: SessionProviderView?
   let previousModelValue: String
 }
 
-/// The models an agent can run, from wherever they come: its own account, and the providers bound
-/// to it on its computer, each a section with the ones it offers.
+/// The models an agent can run, from wherever they come: its own account or the providers it signed
+/// in to, and the providers bound to it on its computer, each a section with the ones it offers.
 struct ModelSources {
   let agentId: String
   let host: HostModel
@@ -44,11 +43,20 @@ struct ModelSources {
 
   struct Entry: Identifiable {
     let id: String
+    /// The name and version alone.
     let title: String
+    /// The name with what qualifies it, for a row without a line under it.
+    let wholeTitle: String
     let rawModelId: String
+    /// Under the name in a list of several sources: where it comes from, then its context length or
+    /// why it cannot be used.
     let line: String?
-    /// The heading its agent lists it under.
-    let group: String?
+    /// At the row's end under the heading of its source: its upstream.
+    let upstream: String?
+    /// Why it alone cannot be used, beside the upstream.
+    let reason: String?
+    /// All that tells it apart, for VoiceOver.
+    let words: String
     let provider: HostModelProvider?
     let `protocol`: ProviderProtocol?
     let mark: String
@@ -127,68 +135,105 @@ struct ModelSources {
 
   /// The first few of the source in use, the one in use always among them.
   func short(_ all: [Source], rows: Int = 5) -> [Entry] {
-    let source =
-      all.first { $0.id == activeProvider?.providerId }
-      ?? all.first { $0.id == Self.officialId } ?? all.first
-    let entries = source?.entries ?? []
+    let own = all.flatMap(\.entries).filter { $0.provider == nil }
+    let entries =
+      all.first { $0.id == activeProvider?.providerId }?.entries ?? (own.isEmpty ? all.first?.entries ?? [] : own)
     let first = Array(entries.prefix(rows))
     guard let chosen = entries.first(where: { $0.id == chosenId }), !first.contains(where: { $0.id == chosen.id })
     else { return first }
     return Array(first.prefix(rows - 1)) + [chosen]
   }
 
-  /// Every source with what it offers, the providers bound to the agent before its own account.
+  /// A model before it is known what tells it apart from the others.
+  private struct Draft {
+    let item: ModelOrigins.Item
+    let name: String
+    /// What its line ends with: its context length and the like, or why it cannot be used.
+    var ends: String?
+    /// Whether `ends` is such a reason, of this model alone.
+    var gone = false
+    /// The whole line, for a row that stands for no one model.
+    var line: String?
+    let entry: (Shown) -> Entry
+  }
+
+  private struct Shown {
+    var line: String?
+    var upstream: String?
+    var reason: String?
+    var words = ""
+    var source = ""
+  }
+
+  /// Every source with what it offers: the agent's own first, then the providers bound to it.
   var all: [Source] {
-    var sources: [Source] = []
-    for bound in boundProviders {
-      let provider = bound.provider
-      let state = provider.status.state
-      let available = provider.models.filter { $0.missingUpstream != true }
-      let enabled = available.filter(\.enabled)
-      var models = enabled.isEmpty ? (available.isEmpty ? provider.models : available) : enabled
-      let needed = [
-        activeProvider?.providerId == provider.id ? activeProvider?.model : nil,
-        models.isEmpty ? bound.mainModel : nil,
-      ].compactMap { $0?.isEmpty == false ? $0 : nil }
-      for id in needed where !models.contains(where: { $0.id == id }) {
-        models.insert(ProviderModel(id: id, name: nil, enabled: true, source: .custom), at: 0)
-      }
-      guard !models.isEmpty else { continue }
-      sources.append(
-        Source(
-          id: provider.id, title: provider.name,
-          detail: state == .unreachable
-            ? String(localized: "Not running")
-            : state == .authError ? String(localized: "Auth error") : ProviderFormat.balance(provider.balance),
-          warn: state == .unreachable || state == .authError,
-          entries: models.map { entry($0, of: provider, speaking: bound.protocol) }))
-    }
-    // The provider in use stays listed after it was unbound.
-    if let activeProvider, !sources.contains(where: { $0.id == activeProvider.providerId }) {
-      let record = activeProviderRecord
-      let name = record?.name ?? activeProvider.providerId
-      let model =
-        record?.models.first { $0.id == activeProvider.model }
-        ?? ProviderModel(id: activeProvider.model, name: nil, enabled: true, source: .custom)
-      let provider = record ?? HostModelProvider(id: activeProvider.providerId, name: name, models: [model])
-      let speaking = AgentProviderRouting.resolveProtocol(
-        agentId: agentId, activeProvider: activeProvider, providerRecord: record)
-      sources.insert(
-        Source(
-          id: activeProvider.providerId, title: name, detail: nil, warn: false,
-          entries: [entry(model, of: provider, speaking: speaking)]), at: 0)
-    }
-    let own = ownChoices
-    if !own.isEmpty {
+    var drafts: [(id: String, down: String?, balance: String?, models: [Draft])] = []
+    let own = OwnModels(ownChoices, account: agent?.account, official: String(localized: "Official"))
+    if !own.models.isEmpty {
       let mode = AgentProviderRouting.classifySwitch(
         agentId: agentId, hasTurns: hasTurns, current: currentProviderTarget, next: .official)
-      let vendor = vendorDetail
-      sources.append(
-        Source(
-          id: Self.officialId, title: String(localized: "Official"), detail: vendor, warn: false,
-          entries: own.map { entry($0, mode: mode, vendor: vendor) }))
+      for model in own.models {
+        let id = model.item.sourceId == OwnModels.accountSource ? Self.officialId : model.item.sourceId
+        let draft = draft(model, of: own, mode: mode)
+        if let at = drafts.firstIndex(where: { $0.id == id }) {
+          drafts[at].models.append(draft)
+        } else {
+          drafts.append((id, nil, nil, [draft]))
+        }
+      }
     }
-    return sources
+    var bound = boundProviders
+    // The provider in use stays listed after it was unbound.
+    if let activeProvider, !bound.contains(where: { $0.provider.id == activeProvider.providerId }) {
+      let record = activeProviderRecord
+      var provider =
+        record ?? HostModelProvider(id: activeProvider.providerId, name: activeProvider.providerId, models: [])
+      provider.models.removeAll { $0.id != activeProvider.model }
+      let speaking = AgentProviderRouting.resolveProtocol(
+        agentId: agentId, activeProvider: activeProvider, providerRecord: record)
+      bound.insert((provider, speaking, activeProvider.model), at: 0)
+    }
+    for (provider, speaking, mainModel) in bound {
+      let active = activeProvider?.providerId == provider.id ? activeProvider?.model : nil
+      let models = provider.offeredModels(needed: [active ?? (provider.models.isEmpty ? mainModel : "")])
+      guard !models.isEmpty else { continue }
+      let down: String? =
+        switch provider.status.state {
+        case .unreachable: String(localized: "Not running")
+        case .authError: String(localized: "Auth error")
+        default: nil
+        }
+      let items = provider.originItems(models)
+      drafts.append(
+        (
+          provider.id, down, ProviderFormat.balance(provider.balance),
+          zip(models, items).map { draft($0, $1, of: provider, speaking: speaking) }
+        ))
+    }
+    let origins = ModelOrigins.resolve(drafts.flatMap { $0.models.map(\.item) })
+    let several = drafts.count > 1
+    return drafts.map { source in
+      let entries = source.models.map { model in
+        let origin = origins[model.item.id] ?? ModelOrigin(source: model.item.sourceName)
+        let ends = source.down ?? model.ends
+        let named = several || !origin.upstream.isEmpty
+        return model.entry(
+          Shown(
+            line: model.line ?? Self.joined([named ? origin.words : nil, ends]),
+            upstream: origin.upstream.isEmpty ? nil : origin.upstream,
+            reason: (several ? nil : source.down) ?? (model.gone ? model.ends : nil),
+            words: Self.joined([origin.words, model.name, model.line ?? ends]) ?? model.name,
+            source: origin.source))
+      }
+      return Source(
+        id: source.id, title: source.models.first.flatMap { origins[$0.item.id]?.source } ?? "",
+        detail: source.down ?? source.balance, warn: source.down != nil, entries: entries)
+    }
+  }
+
+  private static func joined(_ parts: [String?]) -> String? {
+    let words = parts.compactMap(\.self).filter { !$0.isEmpty }
+    return words.isEmpty ? nil : words.joined(separator: " \u{00B7} ")
   }
 
   /// The agent's own models, without the ones its account is turned off for.
@@ -202,37 +247,59 @@ struct ModelSources {
     return own.filter { $0.value == current }
   }
 
-  private func entry(_ choice: ConfigOption.Choice, mode: ProviderSwitchMode, vendor: String?) -> Entry {
+  private func draft(_ model: OwnModels.Model, of own: OwnModels, mode: ProviderSwitchMode) -> Draft {
+    let choice = model.choice
     let facts = ModelFacts.of(choice, agentId: agentId)
-    return Entry(
-      id: choice.value, title: facts.name, rawModelId: choice.modelId ?? choice.value, line: facts.line,
-      group: choice.group, provider: nil, protocol: nil, mark: facts.mark, rating: facts.rating, switchMode: mode,
-      disabled: running && modelOption?.idleOnly == true, note: note(mode, vendor ?? String(localized: "Official")),
-      searchText: (
-        [facts.name, choice.name, choice.value, choice.modelId ?? "", vendor ?? "", host.agentName(agentId)]
-        + HarnessSearch.aliases(for: agentId)
-      ).joined(separator: " "),
-      officialChoice: choice)
+    // A gateway may write the size a model runs with after its ID, as in `glm-5.4[1m]`.
+    let whole = choice.wholeModelId
+    let size =
+      own.viaGateway && whole.hasSuffix("]")
+      ? whole.firstMatch(of: /(?i)\[(\d+[km])\]$/).map { $0.1.uppercased() } : nil
+    var uses: String?
+    if model.isDefault, let id = choice.modelId, !id.isEmpty {
+      let name = own.models.first { !$0.isDefault && ($0.choice.modelId ?? $0.id) == id }?.name ?? id
+      uses = String(localized: "Uses \(name)")
+    }
+    let qualifier = model.qualifier.prefix(1).uppercased() + model.qualifier.dropFirst()
+    return Draft(
+      item: model.item, name: model.name, ends: Self.joined([qualifier, size]), line: uses
+    ) { shown in
+      Entry(
+        id: choice.value, title: model.name, wholeTitle: model.fullName, rawModelId: choice.modelId ?? choice.value,
+        line: shown.line,
+        upstream: shown.upstream, reason: shown.reason, words: shown.words, provider: nil, protocol: nil,
+        mark: facts.mark, rating: facts.rating, switchMode: mode,
+        disabled: running && modelOption?.idleOnly == true, note: note(mode, shown.source),
+        searchText: (
+          [model.name, choice.name, choice.value, choice.modelId ?? "", shown.source, host.agentName(agentId)]
+          + HarnessSearch.aliases(for: agentId)
+        ).joined(separator: " "),
+        officialChoice: choice)
+    }
   }
 
-  private func entry(_ model: ProviderModel, of provider: HostModelProvider, speaking: ProviderProtocol) -> Entry {
-    let name = AgentProviderRouting.displayModelName(modelId: model.id, modelName: model.name)
-    let window = model.contextWindow.map(ProviderFormat.contextTokens).flatMap { $0.isEmpty ? nil : $0 }
-    let like = ConfigOption.Choice(value: model.id, name: name)
+  private func draft(
+    _ model: ProviderModel, _ item: ModelOrigins.Item, of provider: HostModelProvider, speaking: ProviderProtocol
+  ) -> Draft {
+    let gone = model.missingUpstream == true
+    let window = model.contextWindow(for: agentId).map(ProviderFormat.contextTokens)
+    let facts = ModelFacts.of(ConfigOption.Choice(value: model.id, name: item.name), agentId: agentId)
     let mode = AgentProviderRouting.classifySwitch(
       agentId: agentId, hasTurns: hasTurns, current: currentProviderTarget,
       next: .provider(providerId: provider.id, protocol: speaking, model: model.id))
     let state = provider.status.state
-    let line = [provider.name, name == model.id ? nil : model.id, window].compactMap(\.self).joined(separator: " · ")
-    return Entry(
-      id: AgentProviderRouting.encodeProviderModelChoice(providerId: provider.id, modelId: model.id), title: name,
-      rawModelId: model.id, line: line, group: nil, provider: provider, protocol: speaking,
-      mark: ModelVendor.mark(of: like, agentId: agentId), rating: ModelRating.of(row: like), switchMode: mode,
-      disabled: state == .unreachable || state == .authError,
-      note: state == .unreachable
-        ? String(localized: "\(provider.name) is not running")
-        : state == .authError ? String(localized: "Check API key for \(provider.name)") : note(mode, provider.name),
-      searchText: [name, model.id, provider.name, window ?? ""].joined(separator: " "), officialChoice: nil)
+    return Draft(item: item, name: item.name, ends: gone ? String(localized: "No longer offered") : window, gone: gone)
+    { shown in
+      Entry(
+        id: item.id, title: item.name, wholeTitle: item.name, rawModelId: model.id, line: shown.line,
+        upstream: shown.upstream,
+        reason: shown.reason, words: shown.words, provider: provider, protocol: speaking, mark: facts.mark,
+        rating: facts.rating, switchMode: mode, disabled: state == .unreachable || state == .authError,
+        note: state == .unreachable
+          ? String(localized: "\(provider.name) is not running")
+          : state == .authError ? String(localized: "Check API key for \(provider.name)") : note(mode, provider.name),
+        searchText: [item.name, model.id, shown.source, window ?? ""].joined(separator: " "), officialChoice: nil)
+    }
   }
 
   private func note(_ mode: ProviderSwitchMode, _ source: String) -> String? {
@@ -243,17 +310,6 @@ struct ModelSources {
     }
   }
 
-  private var vendorDetail: String? {
-    if let tier = agent?.account?.planTier, !tier.isEmpty { return tier }
-    if let label = agent?.account?.label, !label.isEmpty { return label }
-    return switch AgentProviderRouting.harnessId(of: agentId) {
-    case "codex": "OpenAI"
-    case "claude-code": "Anthropic"
-    case "gemini": "Google"
-    case "deepseek": "DeepSeek"
-    default: nil
-    }
-  }
 }
 
 extension AgentStatus {
@@ -311,14 +367,12 @@ private struct KeyboardAway: ViewModifier {
   }
 }
 
-/// What a model row shows that the model alone decides: its rating, its vendor's mark and its name
-/// split from its qualifier. Worked out once per model, since the regexes behind them cost a good
-/// share of a frame and the menu can redraw on every batch of a running turn.
+/// What a model row shows that the model alone decides: its rating and its vendor's mark. Worked out
+/// once per model, since the regexes behind them cost a good share of a frame and the menu can
+/// redraw on every batch of a running turn.
 struct ModelFacts {
   let rating: ModelRating?
   let mark: String
-  let name: String
-  let line: String?
 
   private struct Key: Hashable {
     let choice: ConfigOption.Choice
@@ -330,29 +384,11 @@ struct ModelFacts {
   static func of(_ choice: ConfigOption.Choice, agentId: String) -> ModelFacts {
     let key = Key(choice: choice, agentId: agentId)
     if let found = known[key] { return found }
-    let words = split(choice)
-    let facts = ModelFacts(
-      rating: ModelRating.of(row: choice), mark: ModelVendor.mark(of: choice, agentId: agentId), name: words.name,
-      line: words.line)
+    let facts = ModelFacts(rating: ModelRating.of(row: choice), mark: ModelVendor.mark(of: choice, agentId: agentId))
     // Agents list tens of models at most; the bound only keeps a long-lived app from growing it.
     if known.count >= 1024 { known.removeAll(keepingCapacity: true) }
     known[key] = facts
     return facts
-  }
-
-  /// A row's name without what qualifies it, which leads the line under it: "Opus 5.5 (1M context)"
-  /// is Opus 5.5 over "1M context", and "Default (recommended)" fits as Default.
-  static func split(_ choice: ConfigOption.Choice) -> (name: String, line: String?) {
-    let name = choice.name
-    guard let at = name.firstMatch(of: /\s+(?:·|\()/) else {
-      return (name, choice.description)
-    }
-    var rest = name[at.range.lowerBound...].trimmingCharacters(in: .whitespaces)
-    if rest.hasPrefix("·") { rest = rest.dropFirst().trimmingCharacters(in: .whitespaces) }
-    if rest.hasPrefix("("), rest.hasSuffix(")") { rest = String(rest.dropFirst().dropLast()) }
-    let qualifier = rest.prefix(1).uppercased() + rest.dropFirst()
-    let line = [qualifier, choice.description].compactMap { $0?.isEmpty == false ? $0 : nil }
-    return (String(name[..<at.range.lowerBound]), line.joined(separator: " · "))
   }
 }
 

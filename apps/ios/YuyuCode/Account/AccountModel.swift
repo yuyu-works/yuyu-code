@@ -301,7 +301,11 @@ final class AccountModel {
         throw SignInCancelled()
       }
     }
-    let task = Task { await core.signIn(with: web) }
+    let client = Self.client(for: scope)
+    let task = Task {
+      await core.describe(client)
+      return await core.signIn(with: web)
+    }
     signing = task
     isReplacingSignIn = isPrivateInstance && isSignedIn
     defer {
@@ -325,6 +329,12 @@ final class AccountModel {
       if gallery != nil { return }
     #endif
     await core.check()
+  }
+
+  /// Tries the same instance again after protected data becomes available.
+  func readStored() async -> Bool {
+    await core.describe(Self.client(for: scope))
+    return await core.readStored()
   }
 
   /// Tells whether the app is in front, where a company sign-in is renewed by itself.
@@ -424,12 +434,17 @@ final class AccountModel {
     Task { await core.signOut() }
   }
 
+  /// A locked launch must never overwrite a device ID that defaults could not read.
+  private static var unreadDeviceIds: Set<String> = []
+
   /// Stable installation identifier persisted per instance so re-sign-ins never link across instances.
-  private static func deviceId(for scope: InstanceStorageScope) -> String {
+  private static func deviceId(for scope: InstanceStorageScope) -> String? {
     let key = scope.deviceIdDefaultsKey
     if let existing = AccountClientInfo.normalizedDeviceId(UserDefaults.standard.string(forKey: key)) {
       return existing
     }
+    if !UIApplication.shared.isProtectedDataAvailable { unreadDeviceIds.insert(key) }
+    guard !unreadDeviceIds.contains(key) else { return nil }
     let created = UUID().uuidString.lowercased()
     UserDefaults.standard.set(created, forKey: key)
     return created
@@ -449,8 +464,9 @@ final class AccountModel {
       deviceId: deviceId(for: scope))
   }
 
-  /// The language the website's pages and the plan's name come in, as the app shows its own.
-  nonisolated private static var language: String {
+  /// The language the website's pages and the plan's name come in, as the app shows its own; a
+  /// computer is told it too.
+  nonisolated static var language: String {
     (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first)?.hasPrefix("zh") == true ? "zh-CN" : "en"
   }
 }

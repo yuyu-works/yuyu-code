@@ -26,8 +26,7 @@ struct UsageTrendCard: View {
   }
 
   private func valueText(_ value: Double) -> String {
-    trend.kind == .cost
-      ? UsageFormat.cost(value, activeCurrency, symbols: board.currencySymbols) : UsageFormat.figure(value)
+    UsageWords.value(value, trend.kind, currency: activeCurrency, symbols: board.currencySymbols)
   }
 
   var body: some View {
@@ -335,7 +334,9 @@ struct UsagePlotView: View {
   }
 
   var body: some View {
-    Canvas { context, size in draw(context, size) }
+    // Read here rather than while drawing, so a change of unit redraws the axis.
+    let unit = TokenUnitStore.shared.unit
+    Canvas { context, size in draw(context, size, unit) }
       .frame(height: tall + text + 13)
       .onGeometryChange(for: CGFloat.self) {
         $0.size.width
@@ -350,7 +351,7 @@ struct UsagePlotView: View {
       }
   }
 
-  private func draw(_ context: GraphicsContext, _ size: CGSize) {
+  private func draw(_ context: GraphicsContext, _ size: CGSize, _ unit: TokenUnit) {
     let trend = plot.trend
     let bars = trend.bars
     guard !bars.isEmpty, size.width > gutter else { return }
@@ -378,7 +379,9 @@ struct UsagePlotView: View {
         part == 0
         ? "0"
         : trend.kind == .cost
-          ? UsageFormat.compactCost(value, currency, symbols: currencySymbols) : UsageFormat.figure(value)
+          ? UsageFormat.compactCost(value, currency, symbols: currencySymbols)
+          : trend.kind == .tokens
+            ? unit.text(value, followingLanguage: UsageFormat.figure) : UsageFormat.figure(value)
       context.draw(label(name), at: CGPoint(x: gutter - 7, y: y(value)), anchor: .trailing)
     }
 

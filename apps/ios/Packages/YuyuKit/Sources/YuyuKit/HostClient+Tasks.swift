@@ -39,6 +39,19 @@ extension HostClient {
     return try await call("tasks.retry", .object(params))
   }
 
+  /// Continues a task paused at its limit, with more rounds or minutes and a note for its agents.
+  public func extendCircuitBreaker(taskId: String, by recovery: TaskRecovery, note: String?) async throws -> TaskView {
+    var params: JSONObject = ["taskId": .string(taskId)]
+    if case .extendRounds(let rounds) = recovery { params["addRounds"] = .int(rounds) }
+    if case .extendMinutes(let minutes) = recovery { params["addDurationMinutes"] = .int(minutes) }
+    if let note { params["note"] = .string(note) }
+    return try await call("tasks.extendCircuitBreaker", .object(params))
+  }
+
+  public func extendSendBackLimit(taskId: String, stepId: String) async throws -> TaskView {
+    try await call("tasks.extendSendBackLimit", ["taskId": .string(taskId), "stepId": .string(stepId)])
+  }
+
   public func cancelTask(_ taskId: String) async throws -> TaskView {
     try await call("tasks.cancel", ["taskId": .string(taskId)])
   }
@@ -82,14 +95,19 @@ extension HostClient {
   }
 
   /// The changes given, applied together; the others stay as they are.
+  /// `pinScope` is sent only together with `pinned == true` and `sidebarPins == true`.
   public func updateTask(
-    _ taskId: String, title: String? = nil, pinned: Bool? = nil, archived: Bool? = nil, unread: Bool? = nil
+    _ taskId: String,
+    title: String? = nil,
+    pinned: Bool? = nil,
+    pinScope: PinScope? = nil,
+    archived: Bool? = nil,
+    unread: Bool? = nil,
+    sidebarPins: Bool = false
   ) async throws -> TaskView {
-    var params: JSONObject = ["taskId": .string(taskId)]
-    if let title { params["title"] = .string(title) }
-    if let pinned { params["pinned"] = .bool(pinned) }
-    if let archived { params["archived"] = .bool(archived) }
-    if let unread { params["unread"] = .bool(unread) }
+    let params = try PinWireParams.taskUpdatePin(
+      taskId: taskId, title: title, pinned: pinned, pinScope: pinScope, archived: archived, unread: unread,
+      sidebarPins: sidebarPins)
     return try await call("tasks.update", .object(params))
   }
 
@@ -97,7 +115,13 @@ extension HostClient {
 
   public func workflowRows() async throws -> [WorkflowListRow] {
     let list: [JSONValue] = try await call("workflows.list")
-    return list.enumerated().map { WorkflowListRow(index: $0.offset, raw: $0.element) }
+    // A duplicate id cannot safely identify a workflow for approval, even when only one row decodes.
+    var ids = Set<String>()
+    var duplicates = Set<String>()
+    for raw in list {
+      if let id = raw["id"]?.stringValue, !ids.insert(id).inserted { duplicates.insert(id) }
+    }
+    return list.enumerated().map { WorkflowListRow(index: $0.offset, raw: $0.element, duplicates: duplicates) }
   }
 
   public func workflows() async throws -> [WorkflowEntry] { try await workflowRows().compactMap(\.entry) }

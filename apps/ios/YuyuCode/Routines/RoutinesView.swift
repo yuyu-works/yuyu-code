@@ -218,7 +218,9 @@ private struct RoutinesBar: ViewModifier {
       content.tabTopBar(ground: Palette.desk)
     } else {
       content
-        .yuyuNavigationTitle(Text("Routines"), subtitle: host.map { Text(verbatim: $0.displayName) })
+        .yuyuNavigationTitle(
+          Text("Routines"), subtitle: host.map { Text(verbatim: $0.displayName) }, ground: Palette.desk
+        )
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           if let add {

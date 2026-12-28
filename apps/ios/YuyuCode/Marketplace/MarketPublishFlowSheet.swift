@@ -72,7 +72,7 @@ struct MarketPublishFlowSheet: View {
           SheetCloseButton()
         }
         ToolbarItem(placement: .principal) {
-          stepHeader
+          stepHeader.modifier(TitleGround(color: Palette.desk))
         }
       }
       .sheet(isPresented: $showingFolderBrowser) {

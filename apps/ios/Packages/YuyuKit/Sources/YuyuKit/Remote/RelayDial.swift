@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import os
 
 /// How asking a host's relays to join it ended.
 public enum RelayDialResult: Sendable {
@@ -161,6 +162,7 @@ extension RemoteChannel.RelayAccess {
   /// A renewal can also change the permitted regions and their individual node tokens.
   func dial(
     id: String, timeout: Duration?, stagger: Duration,
+    roundExpired: @escaping @Sendable () -> Bool = { false },
     plan: @Sendable () async -> (endpoints: [RelayEndpoint], mode: RelayRoutingMode),
     waiting: (@Sendable (Bool) async -> Void)? = nil,
     comparing: Bool = false,
@@ -179,7 +181,7 @@ extension RemoteChannel.RelayAccess {
       let official = Set(endpoints.filter(\.sendsToken).map(\.origin))
       let result = try await Relay.dial(
         relays: endpoints, id: id, token: credential, shared: shared, stagger: stagger, mode: mode,
-        allowed: { canUseOfficial }, regions: regions, comparing: comparing, open: open,
+        allowed: { canUseOfficial }, regions: regions, roundExpired: roundExpired, comparing: comparing, open: open,
         attempted: { origin, attempt in attempted(origin, attempt, official.contains(origin)) })
       if result.isOfficialAuthRefusal, !refreshed, canUseOfficial, let current = await shared.given,
         let fresh = await shared.value({ await token(current) }, refresh: true), fresh != current
@@ -233,7 +235,8 @@ extension Relay {
   fileprivate static func dial(
     relays: [RelayEndpoint], id: String, token: @escaping @Sendable () async -> String?,
     shared: DialToken, stagger: Duration, mode: RelayRoutingMode, tierStagger: Duration? = nil,
-    allowed: @escaping @Sendable () -> Bool, regions: RelayRegionService?, comparing: Bool = false,
+    allowed: @escaping @Sendable () -> Bool, regions: RelayRegionService?,
+    roundExpired: @escaping @Sendable () -> Bool = { false }, comparing: Bool = false,
     open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
     attempted: @escaping @Sendable (String, RelayAttempt) -> Void
   ) async throws -> RelayDialResult {
@@ -243,23 +246,26 @@ extension Relay {
     }
 
     enum Event: Sendable {
-      case joined(any RelaySocket, String)
-      /// A relay that did not join, with its refusal and tier index (for priority mode).
-      case settled(SettledRefusal?, tierIndex: Int)
+      case joined(any RelaySocket, String, attemptId: Int)
+      /// A relay that did not join, with its refusal, attempt outcome, tier index, and attempt id.
+      case settled(SettledRefusal?, outcome: RelayAttempt?, tierIndex: Int, attemptId: Int)
       /// The wait after the `started`th relay or tier ran out.
       case stagger(Int)
       case timeout
+      case cancelled
     }
 
+    // Waiting for an account or a node grant does not mean the endpoint failed.
+    let startedDials = OSAllocatedUnfairLock(initialState: Set<Int>())
     @Sendable func attempt(
-      _ endpoint: RelayEndpoint, tierIndex: Int, mixed: Bool, scheduled: ContinuousClock.Instant
+      _ endpoint: RelayEndpoint, tierIndex: Int, attemptId: Int, mixed: Bool, scheduled: ContinuousClock.Instant
     ) async -> Event {
       let relay = endpoint.origin
       let credential: String?
       let nodeToken: String?
       if endpoint.sendsToken {
         guard allowed(), let token = await shared.value(token) else {
-          return .settled(nil, tierIndex: tierIndex)
+          return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
         }
         if let start = await shared.sponsorStart(
           for: endpoint, scheduled: scheduled, mixed: mixed, hasRegions: regions != nil)
@@ -267,13 +273,15 @@ extension Relay {
           do {
             try await Task.sleep(until: start)
           } catch {
-            return .settled(nil, tierIndex: tierIndex)
+            return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
           }
         }
-        guard !Task.isCancelled, allowed() else { return .settled(nil, tierIndex: tierIndex) }
+        guard !Task.isCancelled, allowed() else {
+          return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
+        }
         if let regions {
           guard let current = await regions.authorizedForDial(endpoint), !Task.isCancelled, allowed() else {
-            return .settled(nil, tierIndex: tierIndex)
+            return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
           }
           nodeToken = current.token
         } else {
@@ -284,25 +292,28 @@ extension Relay {
         nodeToken = nil
         credential = nil
       }
+      guard !Task.isCancelled else {
+        return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
+      }
+      startedDials.withLock { _ = $0.insert(attemptId) }
       guard let url = socketURL(relay, path: connectPath(id)), let socket = try? open(url, endpoint.pin) else {
-        attempted(relay, .unreachable)
-        return .settled(nil, tierIndex: tierIndex)
+        return .settled(nil, outcome: .unreachable, tierIndex: tierIndex, attemptId: attemptId)
       }
       do {
         try await socket.open()
       } catch {
         socket.close()
-        if !Task.isCancelled { attempted(relay, .unreachable) }
-        return .settled(nil, tierIndex: tierIndex)
+        return .settled(
+          nil, outcome: Task.isCancelled ? nil : .unreachable, tierIndex: tierIndex, attemptId: attemptId)
       }
       // Policy can change while the socket is opening, before the connect frame carries a grant.
       if endpoint.sendsToken, let regions, await regions.excludes(relay, comparing: comparing) {
         socket.close()
-        return .settled(nil, tierIndex: tierIndex)
+        return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
       }
       guard !Task.isCancelled, !endpoint.sendsToken || allowed() else {
         socket.close()
-        return .settled(nil, tierIndex: tierIndex)
+        return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
       }
       socket.send(.text(connectMessage(token: credential)))
       do {
@@ -311,11 +322,10 @@ extension Relay {
           if comparing, isDrain(text) {
             socket.close()
             if endpoint.sendsToken { await regions?.drained(relay) }
-            return .settled(nil, tierIndex: tierIndex)
+            return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
           }
           if isJoined(text) {
-            attempted(relay, .joined)
-            return .joined(socket, relay)
+            return .joined(socket, relay, attemptId: attemptId)
           }
         }
       } catch let closed as RelaySocketClosed {
@@ -323,12 +333,13 @@ extension Relay {
         var refusal = closed.code.flatMap(RelayRefusal.init(closeCode:)) ?? .offline
         // What a node says of its own token says nothing of the account or the host.
         let nodeRefused = nodeToken != nil && (refusal == .unauthorized || refusal == .forbidden)
-        if !Task.isCancelled { attempted(relay, nodeRefused ? .refusedNodeToken : .answered) }
         if nodeRefused { refusal = .offline }
-        return .settled(SettledRefusal(refusal: refusal, sendsToken: endpoint.sendsToken), tierIndex: tierIndex)
+        return .settled(
+          SettledRefusal(refusal: refusal, sendsToken: endpoint.sendsToken),
+          outcome: nodeRefused ? .refusedNodeToken : .answered, tierIndex: tierIndex, attemptId: attemptId)
       } catch {
         socket.close()
-        return .settled(nil, tierIndex: tierIndex)
+        return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
       }
     }
 
@@ -367,6 +378,8 @@ extension Relay {
 
     let result = await withTaskGroup(of: Event.self) { group -> RelayDialResult in
       var nextBatch = 0
+      var nextAttemptId = 0
+      var inFlight: [Int: String] = [:]
       var remainingPerBatch = batches.map(\.count)
       var unsettled = relays.count
       var refusals: [SettledRefusal] = []
@@ -380,8 +393,11 @@ extension Relay {
         let mixed = batch.contains { !$0.isSponsor }
         let scheduled = ContinuousClock.now
         for endpoint in batch {
+          let attemptId = nextAttemptId
+          nextAttemptId += 1
+          inFlight[attemptId] = endpoint.origin
           group.addTask {
-            await attempt(endpoint, tierIndex: batchIndex, mixed: mixed, scheduled: scheduled)
+            await attempt(endpoint, tierIndex: batchIndex, attemptId: attemptId, mixed: mixed, scheduled: scheduled)
           }
         }
         if nextBatch < batches.count {
@@ -410,7 +426,7 @@ extension Relay {
       func finish(_ result: RelayDialResult) async -> RelayDialResult {
         group.cancelAll()
         while let late = await group.next() {
-          if case .joined(let socket, _) = late { socket.close() }
+          if case .joined(let socket, _, _) = late { socket.close() }
         }
         return result
       }
@@ -418,15 +434,31 @@ extension Relay {
       if let timeout = shared.timeout {
         group.addTask {
           await shared.waitForTimeout(timeout)
-          return .timeout
+          return Task.isCancelled ? .cancelled : .timeout
         }
       }
       startNextBatch()
       while let event = await group.next() {
+        if Task.isCancelled {
+          if case .joined(let socket, _, _) = event { socket.close() }
+          if roundExpired() {
+            let started = startedDials.withLock { $0 }
+            for id in inFlight.keys.sorted() where started.contains(id) {
+              if let origin = inFlight[id] { attempted(origin, .unreachable) }
+            }
+          }
+          return await finish(verdict())
+        }
         switch event {
-        case .joined(let socket, let relay):
+        case .joined(let socket, let relay, let attemptId):
+          if inFlight.removeValue(forKey: attemptId) != nil {
+            attempted(relay, .joined)
+          }
           return await finish(.joined(socket, relay: relay))
-        case .settled(let refusal, let tierIndex):
+        case .settled(let refusal, let outcome, let tierIndex, let attemptId):
+          if let origin = inFlight.removeValue(forKey: attemptId), let outcome {
+            attempted(origin, outcome)
+          }
           unsettled -= 1
           remainingPerBatch[tierIndex] -= 1
           if let refusal { refusals.append(refusal) }
@@ -440,6 +472,18 @@ extension Relay {
           // Only the wait after the latest batch start counts.
           if started == nextBatch { startNextBatch() }
         case .timeout:
+          // Report started endpoints that never answered so the next round cools them down and
+          // advances to relays later in the list instead of repeating the same timed-out prefix.
+          if !Task.isCancelled {
+            let started = startedDials.withLock { $0 }
+            for attemptId in inFlight.keys.sorted() where started.contains(attemptId) {
+              if let origin = inFlight.removeValue(forKey: attemptId) {
+                attempted(origin, .unreachable)
+              }
+            }
+          }
+          return await finish(verdict())
+        case .cancelled:
           return await finish(verdict())
         }
       }

@@ -263,7 +263,7 @@ struct HarnessesPage: View {
     case "login-shell":
       let name = environment?.shell.map { ($0 as NSString).lastPathComponent } ?? String(localized: "your shell")
       if let at = environment?.resolvedAt {
-        let ago = Date(timeIntervalSince1970: at / 1000).formatted(.relative(presentation: .named))
+        let ago = Date(timeIntervalSince1970: host.clock.local(at) / 1000).formatted(.relative(presentation: .named))
         how = Text("Found through \(name), read \(ago).")
       } else {
         how = Text("Found through \(name).")
@@ -724,7 +724,7 @@ struct HarnessPage: View {
 
   /// "0.168.0 to 0.169.0, 2 days ago".
   private func moved(_ move: AgentStatus.Automatic.Move) -> Text {
-    let ago = Date(timeIntervalSince1970: move.at / 1000).formatted(.relative(presentation: .named))
+    let ago = Date(timeIntervalSince1970: host.clock.local(move.at) / 1000).formatted(.relative(presentation: .named))
     return Text("\(move.from) to \(move.to), \(ago)")
   }
 

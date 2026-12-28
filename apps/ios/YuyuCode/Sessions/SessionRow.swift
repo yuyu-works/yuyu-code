@@ -7,7 +7,7 @@ import SwiftUI
 struct SessionRow: View {
   let host: HostModel
   let summary: SessionSummary
-  /// Direct unarchived sub-agents of this session, rendered as a tappable `SubagentBadge`.
+  /// Every unarchived sub-agent under this session, at any depth, rendered as a tappable `SubagentBadge`.
   var subagents: [SessionSummary] = []
   /// Number of folded child sub-sessions under this row when collapsed in a sidebar.
   var foldedChildren: Int? = nil
@@ -38,7 +38,7 @@ struct SessionRow: View {
             .accessibilityLabel("In a worktree")
         }
         if !subagents.isEmpty {
-          SubagentBadge(host: host, subagents: subagents)
+          SubagentBadge(host: host, session: summary, subagents: subagents)
         }
       }
     )
@@ -127,7 +127,7 @@ struct SessionLinkRow: View {
 
   var body: some View {
     HomeSessionRow(host: host, summary: summary) {
-      SessionRow(host: host, summary: summary, subagents: host.subagents(of: summary.id))
+      SessionRow(host: host, summary: summary, subagents: host.allSubagents(of: summary.id))
     }
     .dustAnchor(key: DustKey.session(hostId: host.id, sessionId: summary.id), background: Palette.app)
   }

@@ -273,4 +273,3 @@ struct DeviceActivityPage: View {
     .task { activity = try? await host.client.deviceActivity(deviceId) }
   }
 }
-

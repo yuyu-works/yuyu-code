@@ -147,6 +147,7 @@ enum InboxCopy {
       return e.bot.name
     case .botTargetAccess(let e):
       if e.unregisterProjectOnly { return BotTargetAccessCopy.placeLine(for: e) }
+      if let handoff = e.handoff { return BotTargetAccessCopy.handoffBotLabel(handoff) }
       return e.requestedProjectName ?? e.hostName
     case .botSshAccess(let e):
       return e.alias.isEmpty ? e.endpoint : e.alias

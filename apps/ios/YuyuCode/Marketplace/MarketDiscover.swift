@@ -554,15 +554,23 @@ struct MarketDiscoverBody: View {
 
   @ViewBuilder private var browse: some View {
     let groups = DiscoverCatalog.groups(model: model, library: library, filter: model.discoverFilter)
+    let scope = model.communityScope()
+    let community = model.communityPages[scope]
+    let communityError = community?.loading == true ? nil : community?.error
     if let note = sourceNote {
       Section { MarketNote(text: Text(note)).padding(.top, 4) }
     }
+    if let error = communityError, !error.isEmpty {
+      communityErrorSection(error, scope: scope)
+    }
     if groups.isEmpty {
-      Section {
-        if loading || model.communityPages[model.communityScope()]?.read != true {
-          FormLoadingRow().padding(.vertical, 40).formBareRow()
-        } else {
-          ContentUnavailableView("Nothing here yet", image: .search, description: Text(nothing)).formBareRow()
+      if communityError?.isEmpty != false {
+        Section {
+          if loading || community?.loading == true || community?.read != true {
+            FormLoadingRow().padding(.vertical, 40).formBareRow()
+          } else {
+            ContentUnavailableView("Nothing here yet", image: .search, description: Text(nothing)).formBareRow()
+          }
         }
       }
     } else {
@@ -576,11 +584,17 @@ struct MarketDiscoverBody: View {
   @ViewBuilder private var results: some View {
     let all = DiscoverCatalog.searchMatches(model: model, library: library)
     let hits = model.discoverFilter == .all ? all : all.filter { $0.filterKind == model.discoverFilter }
+    let scope = model.communityScope()
+    let community = model.communityPages[scope]
+    let communityError = community?.loading == true ? nil : community?.error
+    if let error = communityError, !error.isEmpty {
+      communityErrorSection(error, scope: scope)
+    }
     if hits.isEmpty {
-      Section {
-        if model.searching {
-          FormLoadingRow().padding(.vertical, 28).formBareRow()
-        } else {
+      if model.searching || community?.loading == true {
+        Section { FormLoadingRow().padding(.vertical, 28).formBareRow() }
+      } else if communityError?.isEmpty != false {
+        Section {
           ContentUnavailableView(
             "Nothing found", image: .search, description: Text("Nothing matches “\(query)”.")
           )
@@ -603,6 +617,23 @@ struct MarketDiscoverBody: View {
       byHand(Text("Add from a folder"), .folder, .skillFolder)
     } header: {
       Text("Not what you were looking for?")
+    }
+  }
+
+  private func communityErrorSection(_ error: String, scope: CommunityScope) -> some View {
+    Section {
+      Text("Couldn't read the Kettu Marketplace: \(error)")
+        .font(Typography.scaled(14, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink2)
+      Button("Try again") {
+        Task {
+          await model.loadCommunity(scope, refresh: true)
+          if scope.kind != nil {
+            let all = CommunityScope(kind: nil, query: scope.query, category: nil, publisher: nil, sort: .popular)
+            await model.loadCommunity(all, refresh: true)
+          }
+        }
+      }
     }
   }
 

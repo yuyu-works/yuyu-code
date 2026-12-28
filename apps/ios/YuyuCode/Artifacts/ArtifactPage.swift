@@ -42,6 +42,7 @@ struct ArtifactPage: UIViewControllerRepresentable {
   let onStopped: (WKWebView) -> Void
   let onMainPage: (WKWebView, URL?) -> Void
   /// How far the page moved down since the last call; up is negative.
+  var onColor: ((UIColor) -> Void)?
   var onScroll: ((CGFloat) -> Void)?
   /// The open comments' pins, while the comments show.
   var pins: [CommentPinPlace] = []
@@ -59,6 +60,12 @@ struct ArtifactPage: UIViewControllerRepresentable {
     view.isOpaque = false
     view.backgroundColor = UIColor(Palette.app)
     let guardian = context.coordinator
+    if #available(iOS 26.0, *) { view.scrollView.topEdgeEffect.style = .soft }
+    guardian.coloring = view.observe(\.underPageBackgroundColor) { [weak guardian] view, _ in
+      MainActor.assumeIsolated {
+        if let color = view.underPageBackgroundColor { guardian?.onColor?(color) }
+      }
+    }
     var last: CGFloat = 0
     guardian.scrolling = view.scrollView.observe(\.contentOffset, options: [.new]) { [weak guardian] scrollView, _ in
       let y = scrollView.contentOffset.y
@@ -80,6 +87,7 @@ struct ArtifactPage: UIViewControllerRepresentable {
   func updateUIViewController(_ controller: ArtifactPageController, context: Context) {
     guard !context.coordinator.requests.invalidated else { return }
     context.coordinator.onBlocked = onBlocked
+    context.coordinator.onColor = onColor
     context.coordinator.onMainPage = onMainPage
     context.coordinator.onScroll = onScroll
     context.coordinator.pinMark = mark

@@ -319,17 +319,15 @@ private struct RoleEditor: View {
             .row(one.name, art: AgentMark(one.id, size: 20), on: one.id == draft.suggests.agent) { pick(one.id) }
           }
       }
-      if let models = options?.config.first(where: { $0.category == .model })?.choices, !models.isEmpty {
+      if let agent, options?.config.first(where: { $0.category == .model })?.choices?.isEmpty == false {
         SetMenu(
           Text("Suggested model"), lead: .icon(.cpu),
           value: draft.suggests.model.map { id in
-            Text(verbatim: host.formatModelChoiceLabel(agentId: draft.suggests.agent ?? "", model: id) ?? id)
-          } ?? Text("Agent default")
+            Text(verbatim: host.modelTitle(id, agentId: agent.id).words)
+          } ?? Text("Agent default"), cut: .head
         ) {
           [.row(String(localized: "Agent default"), on: draft.suggests.model == nil) { draft.suggests.model = nil }]
-            + models.map { model in
-              .row(model.name, on: model.value == draft.suggests.model) { draft.suggests.model = model.value }
-            }
+            + host.modelItems(of: agent.id, on: draft.suggests.model) { draft.suggests.model = $0 }
         }
       }
       if let levels {

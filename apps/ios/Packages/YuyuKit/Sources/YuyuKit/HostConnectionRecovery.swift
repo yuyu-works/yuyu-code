@@ -26,6 +26,24 @@ public struct HostConnectionRecovery: Equatable, Sendable {
   /// The last reload of this connection ended without all of the lists, so Retry has something to do.
   public private(set) var lacksLists = false
 
+  /// Only a live NoProject reply or event can enable scoped pins. A welcome can replace
+  /// the transport without changing the displayed state.
+  public private(set) var supportsSidebarPins = false
+  public private(set) var pinRevision = 0
+
+  public mutating func resetSidebarPins() {
+    pinRevision += 1
+    supportsSidebarPins = false
+  }
+
+  @discardableResult
+  public mutating func recordSidebarPins(_ supported: Bool, revision: Int) -> Bool {
+    guard displayedState == .connected, revision == pinRevision else { return false }
+    pinRevision += 1
+    supportsSidebarPins = supported
+    return true
+  }
+
   public init() {}
 
   /// Applies a `.state(...)` message from the underlying channel.
@@ -33,6 +51,7 @@ public struct HostConnectionRecovery: Equatable, Sendable {
   /// reload is needed (either disconnected or a clean resume whose initial reload already succeeded).
   @discardableResult
   public mutating func channelStateChanged(_ next: ConnectionState, resuming: Bool) -> Int? {
+    resetSidebarPins()
     displayedState = next
     lacksLists = false
     guard next == .connected else {
@@ -86,6 +105,7 @@ public struct HostConnectionRecovery: Equatable, Sendable {
 
   /// Invalidates any in-flight reload when the host model stops.
   public mutating func stop() {
+    resetSidebarPins()
     reloadGeneration += 1
   }
 }

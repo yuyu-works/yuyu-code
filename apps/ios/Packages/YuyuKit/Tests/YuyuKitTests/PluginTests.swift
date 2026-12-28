@@ -86,6 +86,15 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     current = shown
     current.revision = "reinstalled"
     #expect(!shown.matchesReviewedUpdate(current))
+    current = shown
+    current.updatedAt += 1
+    #expect(!shown.matchesReviewedUpdate(current))
+    current = shown
+    current.enabled.toggle()
+    #expect(!shown.matchesReviewedUpdate(current))
+    current = shown
+    current.origin = "another"
+    #expect(!shown.matchesReviewedUpdate(current))
     var legacy = shown
     legacy.held?.updateToken = nil
     #expect(legacy.matchesReviewedUpdate(legacy))
@@ -100,7 +109,7 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
       raw.merge(fields) { _, value in value }
       return try JSONDecoder().decode(PluginHeldUpdate.self, from: JSONSerialization.data(withJSONObject: raw))
     }
-    #expect(try !held(["updateToken": "package"]).requiresDesktopUpdate)
+    #expect(try held(["updateToken": "package"]).requiresDesktopUpdate)
     #expect(try held(["updateToken": "package", "contents": ["version": "2"]]).requiresDesktopUpdate)
     #expect(try held(["contents": [:]]).requiresDesktopUpdate)
     #expect(try held(["native": true]).requiresDesktopUpdate)

@@ -150,8 +150,10 @@ struct SessionExportSheet: View {
     lines.append("")
     let agentName = model.agentName
     lines.append("- \(yuyuText("Agent: \(agentName)"))")
-    if let modelName = model.config.first(where: { $0.category == .model })?.valueName, !modelName.isEmpty {
-      lines.append("- \(yuyuText("Model: \(modelName)"))")
+    if let session = model.session,
+      let title = model.host.modelTitle(model.config, provider: model.effectiveProvider, agentId: session.agentId)
+    {
+      lines.append("- \(yuyuText("Model: \(title.words)"))")
     }
     if let projectPath = model.projectPath, model.summary?.scratch != true {
       lines.append("- \(yuyuText("Project: \(model.host.projectName(projectPath))"))")
@@ -177,7 +179,7 @@ struct SessionExportSheet: View {
         lines.append(body)
 
       case .agent(let agent):
-        let body = agent.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = ReplyCard.plain(agent.markdown).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { continue }
         lines.append("")
         lines.append("## \(agentName)")

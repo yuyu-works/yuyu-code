@@ -101,6 +101,7 @@ struct FilePreview: View {
             .padding(.bottom, 12)
         }
       }
+      .ignoresSafeArea(.keyboard, edges: .bottom)
       .panelPage(Text(verbatim: FilePath.name(target.path)), subtitle: folderLine, gradient: false)
       .toolbar {
         if blocks != nil {
@@ -250,8 +251,6 @@ struct FilePreview: View {
           .padding(.top, 8)
           .padding(.bottom, 84)
         }
-        // Text scrolled under the bar would show through its title.
-        .yuyuScrollEdgeHardTop()
       } else {
         CodeView(code: code, marked: target.line, changes: changes, facts: facts(code, changes, size: size))
           .safeAreaPadding(.bottom, 64)
@@ -372,7 +371,11 @@ struct FilePreview: View {
         self.editable = editable
         self.fileSize = size
         await rerender(text: text, size: size)
-        if target.editOnOpen, !openedInitialEdit, editable, !isOffline, size <= FileWriteLimits.limit(for: path) {
+        // A file left with unsaved edits opens in the editor again, which shows them.
+        let unsaved = host.unsavedFileDraft(projectPath, path: path, current: text) != nil
+        if target.editOnOpen || unsaved, !openedInitialEdit, editable,
+          !isOffline, size <= FileWriteLimits.limit(for: path)
+        {
           openedInitialEdit = true
           editing = true
         }
@@ -415,11 +418,20 @@ struct FilePreview: View {
             size: media.size, openViewer: false)
         }
       case .binary(_, let size):
-        if FilePath.isDocument(path),
-          let url = await fetchRawToTemp()
-        {
-          downloadedFile = url
-          state = .quickLook(url, size: size)
+        if FilePath.isDocument(path) {
+          do {
+            let url = try await host.client.downloadFileToTemp(path: target.path, projectPath: projectPath).url
+            downloadedFile = url
+            state = .quickLook(url, size: size)
+          } catch let error as HostRequestError where error.unknownMethod {
+            state = .failed(host.words(for: error) ?? error.localizedDescription)
+          } catch {
+            state = .downloadable(
+              icon: .pdf,
+              title: Text(verbatim: FilePath.name(path)),
+              detail: Text("\(Self.bytes(size)) · Download to preview or open in another app."),
+              size: size, openViewer: false)
+          }
         } else {
           state = .downloadable(
             icon: .file,
@@ -443,37 +455,41 @@ struct FilePreview: View {
           size: nil, openViewer: false)
       }
     } catch {
-      state = .failed(error.localizedDescription)
+      state = .failed(host.words(for: error) ?? error.localizedDescription)
     }
   }
 
   /// Auto-downloads a document or audio file up to 64 MiB for instant native QuickLook preview.
   private func fetchDocumentForQuickLook(media: MediaFile) async -> URL? {
-    guard media.size <= 64 * 1024 * 1024 else { return nil }
+    let limit = 64 * 1024 * 1024
+    guard (0...limit).contains(media.size), !Task.isCancelled else { return nil }
     do {
-      if let url = try await host.client.downloadFileIfAvailable(path: target.path, projectPath: projectPath) {
+      if let url = try await host.client.downloadUnlessLegacy(
+        path: target.path, projectPath: projectPath, limit: limit)
+      {
         return url
       }
     } catch {
       return nil
     }
-    // Fallback to `media.read` for hosts prior to `file.read`.
+    guard !Task.isCancelled else { return nil }
     let reader = MediaRangeReader(client: host.client, projectPath: projectPath, path: target.path)
     guard let data = try? await reader.readContents(size: media.size, chunkSize: 2 * 1024 * 1024),
-      !data.isEmpty
+      !Task.isCancelled, !data.isEmpty, data.count == media.size
     else { return nil }
+    let name = FilePath.name(target.path)
+    guard !name.isEmpty, name != ".", name != "..", !name.utf8.contains(0) else { return nil }
     let folder = FileManager.default.temporaryDirectory.appending(
       path: "kettu-ql-\(UUID().uuidString)", directoryHint: .isDirectory)
-    guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+    do {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let url = folder.appending(component: name)
+      try data.write(to: url)
+      return url
+    } catch {
+      try? FileManager.default.removeItem(at: folder)
       return nil
     }
-    let url = folder.appending(path: FilePath.name(target.path))
-    guard (try? data.write(to: url)) != nil else { return nil }
-    return url
-  }
-
-  private func fetchRawToTemp() async -> URL? {
-    try? await host.client.downloadFileToTemp(path: target.path, projectPath: projectPath).url
   }
 
   private func downloadAndShare() async {
@@ -495,7 +511,7 @@ struct FilePreview: View {
       downloadedFile = downloaded.url
       sharingFile = SharedFileItem(url: downloaded.url, name: downloaded.name)
     } catch {
-      downloadError = error.localizedDescription
+      downloadError = host.words(for: error) ?? error.localizedDescription
     }
   }
 
