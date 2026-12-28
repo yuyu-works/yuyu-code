@@ -2,7 +2,7 @@
 // to the turn its report starts, since the server that is stopped for an idle session takes them
 // along. The recorded streams are those of OpenCode 2.3.2 (`background`) and 2.6.7 (`stopped`).
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BackgroundTaskView } from '@shared/thread'
 import type { HostedContext } from '../driver'
 import { OpenCodeConnection } from './connection'
@@ -116,8 +116,9 @@ describe('a command in the background', () => {
 
     // Between its end and the report nothing else holds the session.
     server.push(after[0]!)
-    await wait(5)
-    expect(tasks(thread)).toMatchObject([{ status: 'completed', summary: expect.any(String) }])
+    await vi.waitFor(() => {
+      expect(tasks(thread)).toMatchObject([{ status: 'completed', summary: expect.any(String) }])
+    })
     expect(running(thread)).toEqual([true])
 
     server.push(after[1]!)
@@ -135,8 +136,7 @@ describe('a command in the background', () => {
     expect(running(thread)).toEqual([true])
     server.push(exited('sh_1', 2))
     expect(tasks(thread)).toMatchObject([{ status: 'failed' }])
-    await wait(40)
-    expect(running(thread)).toEqual([true, false])
+    await vi.waitFor(() => expect(running(thread)).toEqual([true, false]))
   })
 
   it('is not one whose call waits for it, unless the turn ends without it', async () => {
@@ -258,12 +258,16 @@ describe('what the stream did not tell', () => {
       throw new ServerError(404, 'ShellNotFoundError', 'Shell command not found: sh_2')
     })
     server.drop()
-    await wait(350)
-    expect(tasks(thread)).toMatchObject([
-      { id: 'sh_1', status: 'completed', endedAt: 9 },
-      { id: 'sh_2', status: 'stopped', outputReadable: false },
-      { id: 'sh_3', status: 'running' },
-    ])
+    await vi.waitFor(
+      () => {
+        expect(tasks(thread)).toMatchObject([
+          { id: 'sh_1', status: 'completed', endedAt: 9 },
+          { id: 'sh_2', status: 'stopped', outputReadable: false },
+          { id: 'sh_3', status: 'running' },
+        ])
+      },
+      { timeout: 5000 },
+    )
     expect(running(thread)).toEqual([true])
   })
 })
