@@ -80,7 +80,7 @@ internal fun PlanAttentionSummary(cards: List<PlanCardItem>, today: LocalDate) {
     Text(
         if (count == 1) t("1 account needs your attention") else tf("%lld accounts need your attention", count),
         style = YuyuType.buttonSmall,
-        color = if (stopped > 0) colors.danger else colors.warning,
+        color = if (stopped > 0) colors.danger else colors.att,
     )
     Text(
         tf("Stopped %lld · Sign in %lld · Expiring %lld", stopped,
@@ -161,9 +161,9 @@ private fun SubscriptionRow(
                 }
                 Column(horizontalAlignment = Alignment.End, modifier = Modifier.widthIn(max = 154.dp)) {
                     if (badge != null) Text(badge,
-                        Modifier.background(if (stopped) colors.dangerTint else colors.warningTint,
+                        Modifier.background(if (stopped) colors.dangerTint else colors.attTint,
                             RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-                        style = YuyuType.buttonSmall, color = if (stopped) colors.danger else colors.warning)
+                        style = YuyuType.buttonSmall, color = if (stopped) colors.danger else colors.att)
                     if (sub != null && !stopped) {
                         Text(sub.dateText(today), style = YuyuType.facts, color = colors.ink2)
                         sub.date?.asOf?.let(::calendarDay)?.let {

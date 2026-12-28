@@ -45,12 +45,12 @@ internal fun SubscriptionPanel(
         val badge = card.status.badge(today)
         val background = when {
             stopped != null -> colors.dangerTint
-            badge != null -> colors.warningTint
+            badge != null -> colors.attTint
             else -> colors.card
         }
         val ink = when {
             stopped != null -> colors.danger
-            badge != null -> colors.warning
+            badge != null -> colors.att
             else -> colors.ink
         }
         YuyuCard(Modifier.fillMaxWidth(), backgroundColor = background) {
@@ -78,7 +78,7 @@ internal fun SubscriptionPanel(
                         style = YuyuType.facts, color = colors.ink2)
                 }
                 for (ref in card.hosts.filter { it.loginRequired }) {
-                    Text(tf("Sign in again on %@", ref.hostName), style = YuyuType.rowTitle, color = colors.warning)
+                    Text(tf("Sign in again on %@", ref.hostName), style = YuyuType.rowTitle, color = colors.att)
                     if (!inAgent && ref.deviceCode) YuyuButton(text = t("Sign in with a device code"),
                         compact = true, onClick = { onNavigate(AppRoute.AgentDetail(ref.hostId, ref.agentId)) })
                 }
