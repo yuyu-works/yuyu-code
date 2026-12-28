@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser, type Page } from 'playwright-core'
 import { build, preview, type PreviewServer } from 'vite'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { ContextBreakdown, ContextEstimates, ContextReport } from '@shared/context'
 import type { ContextButtonState, ContextPopoverPage } from './context-popover/page'
 
@@ -105,6 +105,13 @@ describe.skipIf(!CHROME)('the context popover in Chromium', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
+  beforeEach(async () => {
+    page = await browser.newPage({ viewport: { width: 700, height: 800 }, deviceScaleFactor: 2 })
+    page.on('pageerror', (error) => errors.push(error))
+    await page.goto(server.resolvedUrls!.local[0]!)
+    page.setDefaultTimeout(8_000)
+  }, 60_000)
+
   afterEach(async () => {
     await page?.close()
     expect(errors.splice(0)).toEqual([])
@@ -119,12 +126,7 @@ describe.skipIf(!CHROME)('the context popover in Chromium', () => {
   async function open(
     state: ContextButtonState,
     answers: (ContextBreakdown | null)[] = [null],
-    height = 800,
   ): Promise<void> {
-    page = await browser.newPage({ viewport: { width: 700, height }, deviceScaleFactor: 2 })
-    page.setDefaultTimeout(8_000)
-    page.on('pageerror', (error) => errors.push(error))
-    await page.goto(server.resolvedUrls!.local[0]!)
     await page.evaluate(([given, sizes]) => window.contextPopover.host(given, sizes), [
       answers,
       DEFINITIONS,
@@ -199,7 +201,8 @@ describe.skipIf(!CHROME)('the context popover in Chromium', () => {
   })
 
   it('keeps the bottom edge still as its lists open, in a window too low for them', async () => {
-    await open(ESTIMATING, [null], 330)
+    await page.setViewportSize({ width: 700, height: 330 })
+    await open(ESTIMATING)
     await settled()
     const bottom = (await popup().boundingBox())!
     await page.evaluate(() => window.contextPopover.record())
